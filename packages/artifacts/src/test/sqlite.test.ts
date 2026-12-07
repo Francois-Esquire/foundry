@@ -1,8 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   type Artifact,
   type ArtifactId,
@@ -30,11 +26,12 @@ import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import {
   type ChildScript,
   execInAnotherProcess,
-  startScript,
+  startLibsqlWriter,
+  tempDir,
 } from "@foundry/lib/testing";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { afterAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { required } from "./helpers/required";
 import { libsqlDatabases } from "./helpers/sqlite";
 import {
@@ -56,16 +53,7 @@ const READS_BLOBS = /^select .* from "artifact_blobs"/;
 
 const memory = libsqlDatabases("memory");
 const files = libsqlDatabases("file");
-const roots: string[] = [];
-afterAll(() =>
-  Promise.all(roots.map((root) => rm(root, { force: true, recursive: true })))
-);
-
-async function scratch(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "artifact-sqlite-"));
-  roots.push(root);
-  return root;
-}
+const scratch = () => tempDir("artifact-sqlite-");
 
 const artifactId = (value: string) => value as ArtifactId;
 const contentId = (value: string) => value as ContentId;
@@ -1425,13 +1413,11 @@ describe("SqliteArtifactStore against another connection or process", () => {
 
     try {
       const outcome = await store.transaction(async (view) => {
-        writer = await startScript(WRITER, [
-          pathToFileURL(
-            createRequire(import.meta.url).resolve("@libsql/client")
-          ).href,
-          `file:${files.path(database)}`,
-          "outside",
-        ]);
+        writer = startLibsqlWriter(
+          files.path(database),
+          "UPDATE artifacts SET name = ?, name_lower = lower(?) WHERE scope = 's' AND id = 'a'",
+          ["outside", "outside"]
+        );
         const probe = await writer.line();
         const after = await view.getArtifact(artifactId("a"));
         await view.commit({
@@ -1484,26 +1470,3 @@ describe("SqliteArtifactStore against another connection or process", () => {
     expect((await artifacts.list({})).total, "both Artifacts").toBe(2);
   });
 });
-
-const WRITER = `const [client, url, name] = process.argv.slice(2);
-const { createClient } = await import(client);
-const probe = createClient({ url });
-try {
-  const attempt = await probe.transaction("write");
-  await attempt.rollback();
-  console.log("free");
-} catch (error) {
-  console.log(String(error));
-} finally {
-  probe.close();
-}
-const db = createClient({ url, timeout: 10000 });
-const transaction = await db.transaction("write");
-await transaction.execute({
-  sql: "UPDATE artifacts SET name = ?, name_lower = lower(?) WHERE scope = 's' AND id = 'a'",
-  args: [name, name],
-});
-await transaction.commit();
-db.close();
-console.log("written");
-`;

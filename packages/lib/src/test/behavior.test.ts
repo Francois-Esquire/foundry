@@ -4,7 +4,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -12,7 +11,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withAbort } from "@foundry/lib/abort";
@@ -47,7 +45,7 @@ import {
   writePrivate,
 } from "@foundry/lib/node/spawn-record";
 import { startedAt } from "@foundry/lib/process-identity";
-import { anotherStart, startScript } from "@foundry/lib/testing";
+import { anotherStart, startScript, tempDirSync } from "@foundry/lib/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { lockedBy } from "./helpers/locks";
 import { pidWritten } from "./helpers/pid-file";
@@ -66,7 +64,6 @@ const PROCESS_IDENTITY = fileURLToPath(
   import.meta.resolve("@foundry/lib/node/process-identity")
 );
 
-const made: string[] = [];
 const children: ChildProcess[] = [];
 const leftovers: { pid: number; started: string }[] = [];
 
@@ -81,16 +78,9 @@ afterEach(() => {
   for (const { pid, started } of leftovers.splice(0)) {
     stopLeftover(pid, started);
   }
-  for (const dir of made.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
 });
 
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "lib-behavior-"));
-  made.push(dir);
-  return dir;
-}
+const scratch = () => tempDirSync("lib-behavior-");
 
 function exited(child: ChildProcess): Promise<unknown> {
   return child.exitCode === null && child.signalCode === null

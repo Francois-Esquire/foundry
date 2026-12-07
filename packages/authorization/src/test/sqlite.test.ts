@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   Authorization,
   AuthorizationRevisionError,
@@ -14,7 +14,7 @@ import {
 import type { AuthorizationStoreWrite } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import { SQLITE_D1_MAX_PARAMETERS, UNSTORABLE_TEXT } from "@foundry/lib/sqlite";
-import { type ChildScript, startScript } from "@foundry/lib/testing";
+import { type ChildScript, startScriptFile } from "@foundry/lib/testing";
 import { describe, expect, test } from "vitest";
 import { libsqlDatabases } from "./helpers/sqlite";
 
@@ -510,12 +510,16 @@ describe("SqliteAuthorizationStore", () => {
     });
     let racer: ChildScript | undefined;
     try {
-      racer = await startScript(CLAIM_RACER, [
-        pathToFileURL(createRequire(import.meta.url).resolve("@libsql/client"))
-          .href,
-        `file:${files.path(database)}`,
-        oneShot.id,
-      ]);
+      racer = startScriptFile(
+        fileURLToPath(new URL("./fixtures/claim-racer.mjs", import.meta.url)),
+        [
+          pathToFileURL(
+            createRequire(import.meta.url).resolve("@libsql/client")
+          ).href,
+          `file:${files.path(database)}`,
+          oneShot.id,
+        ]
+      );
       expect(await racer.line()).toBe("locked");
       const outcome = await auth.authorize(
         { action: "payment.send", principal: AGENT, target: "tx-1" },
@@ -536,37 +540,3 @@ describe("SqliteAuthorizationStore", () => {
     }
   }, 20_000);
 });
-
-const CLAIM_RACER = `const [clientPath, url, grantId] = process.argv.slice(2);
-const { createClient } = await import(clientPath);
-const db = createClient({ url, timeout: 10000 });
-const tx = await db.transaction("write");
-console.log("locked");
-await new Promise((resolve) => setTimeout(resolve, 150));
-const result = await tx.execute({
-  sql: "SELECT state, record FROM authorization_grants WHERE scope = 's' AND id = ?",
-  args: [grantId],
-});
-const row = result.rows[0];
-const grant = JSON.parse(String(row.record));
-if (row.state === "active" && grant.usesRemaining > 0) {
-  const remaining = grant.usesRemaining - 1;
-  grant.usesRemaining = remaining;
-  grant.state = remaining === 0 ? "exhausted" : "active";
-  grant.revision += 1;
-  await tx.execute({
-    sql: "UPDATE authorization_grants SET state = ?, revision = ?, record = ? WHERE scope = 's' AND id = ?",
-    args: [grant.state, grant.revision, JSON.stringify(grant), grantId],
-  });
-  await tx.execute({
-    sql: "INSERT INTO authorization_claims (scope, invocation_id, grant_id, claimed_at) VALUES ('s', 'inv-child', ?, 1)",
-    args: [grantId],
-  });
-  await tx.commit();
-  console.log("claimed");
-} else {
-  await tx.commit();
-  console.log("exhausted");
-}
-db.close();
-`;

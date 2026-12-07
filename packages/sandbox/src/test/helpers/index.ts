@@ -4,7 +4,6 @@ export * from "./fake-microsandbox";
 export * from "./fetch";
 export * from "./guest";
 export * from "./host-process";
-export * from "./module-gateway-server";
 export * from "./recording-store";
 export * from "./runtime";
 export * from "./sqlite";

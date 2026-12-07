@@ -1,6 +1,4 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { tempDir } from "@foundry/lib/testing";
 import {
   CONTAINER_ENVIRONMENT_ID_LABEL,
   CONTAINER_ID_LABEL,
@@ -57,19 +55,11 @@ const ALPINE = "docker.io/library/alpine:3";
 const BUN = "docker.io/oven/bun:1";
 const START = Date.parse("2026-11-29T00:00:00.000Z");
 
-const roots: string[] = [];
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
-  await Promise.all(
-    roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))
-  );
 });
 
-async function scratch(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "sandbox-test-")));
-  roots.push(root);
-  return root;
-}
+const scratch = () => tempDir("sandbox-test-", { realpath: true });
 
 function steppingClock(): () => number {
   let now = START;

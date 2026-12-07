@@ -1,3 +1,4 @@
+import { settlesWithin } from "@foundry/core/testing";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import { execInAnotherProcess } from "@foundry/lib/testing";
 import {
@@ -280,17 +281,7 @@ describe("SqliteWorkspaceStore", () => {
     const workspace = registration({ path: newRoot("hooked") });
     const entries = rootFiles(workspace.id, 2);
     const attempt = async (call: () => Promise<unknown>) => {
-      outcomes.push(
-        await Promise.race([
-          call().then(
-            () => "resolved",
-            (error: unknown) => String(error)
-          ),
-          new Promise<string>((resolve) => {
-            setTimeout(() => resolve("still pending"), 1000);
-          }),
-        ])
-      );
+      outcomes.push(await settlesWithin(call(), 1000));
     };
     let store: SqliteWorkspaceStore | undefined;
     store = new SqliteWorkspaceStore({
