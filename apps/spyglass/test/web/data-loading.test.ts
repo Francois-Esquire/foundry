@@ -1,4 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  footprint,
+  labelPriority,
+  latitude,
+  territoryLabelSize,
+} from "../../src/web/data/bindings";
+import {
+  pinnedRead,
+  REPLACED_MESSAGE,
+  viewerDataset,
+} from "../../src/web/data/dataset";
+import { datasetReader } from "../../src/web/data/dataset-reader";
 import type {
   DependencyEdge,
   DependencyInventory,
@@ -8,6 +20,270 @@ import {
   deriveFoundations,
   deriveInternalFoundations,
 } from "../../src/web/layout/islands-layout/foundations";
+import {
+  prepareVisualization,
+  visualizationInputKey,
+} from "../../src/web/layout/islands-layout/prepare";
+import { readVisualizationInput } from "../../src/web/layout/islands-layout/read";
+import { loadSpyglass } from "../../src/web/layout/load-spyglass";
+import { memoryTransport, stubFetch } from "../helpers/dataset-transport";
+
+describe("viewer dataset", () => {
+  const manifest = {
+    files: { workspace: "workspace.json" },
+    generatedAt: "2026-10-10T00:00:00.000Z",
+    packages: [
+      { id: "@s/a", report: "packages/@s__a.json", status: "complete" },
+    ],
+    schemaVersion: 5,
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    "http://localhost:4173/",
+    "http://localhost:4173/foundry/spyglass/examples/foundry/",
+  ])("reads the dataset served beneath %s", async (base) => {
+    stubFetch(
+      memoryTransport({
+        "manifest.json": manifest,
+        "packages/@s__a.json": { churn: { available: false } },
+      }),
+      { base }
+    );
+    await expect(viewerDataset().packageReport("@s/a")).resolves.toEqual({
+      churn: { available: false },
+    });
+  });
+
+  it("asks every time, and stops when the viewer does", async () => {
+    const fetch = stubFetch(memoryTransport({ "manifest.json": manifest }));
+    const { signal } = new AbortController();
+    await viewerDataset({ signal }).manifest();
+    expect(fetch).toHaveBeenCalledWith("./data/manifest.json", {
+      cache: "no-store",
+      signal,
+    });
+  });
+
+  it("treats a file the server does not have as missing from the dataset", async () => {
+    stubFetch(memoryTransport({ "manifest.json": manifest }));
+    await expect(viewerDataset().workspaceReport()).rejects.toThrow(
+      "The dataset is missing workspace.json. Run spyglass scan again."
+    );
+    stubFetch(memoryTransport({}));
+    await expect(viewerDataset().manifest()).rejects.toThrow(
+      "No dataset found. Run spyglass scan to save one."
+    );
+  });
+
+  it("names the file the server failed to serve", async () => {
+    stubFetch(memoryTransport({ "manifest.json": manifest }), { status: 500 });
+    await expect(viewerDataset().workspaceReport()).rejects.toThrow(
+      "Could not load workspace.json (500)."
+    );
+  });
+
+  it("names the file the server served that is not JSON", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("<html>")));
+    await expect(viewerDataset().manifest()).rejects.toThrow(
+      "Could not parse manifest.json."
+    );
+  });
+
+  it("tells a reader to reload when a read after load finds a later scan's dataset, and lets other failures through", async () => {
+    stubFetch(memoryTransport({ "manifest.json": manifest }));
+    const pinned = viewerDataset({ pin: "2026-01-01T00:00:00.000Z" });
+    await expect(pinnedRead(() => pinned.manifest())).rejects.toThrow(
+      REPLACED_MESSAGE
+    );
+    expect(REPLACED_MESSAGE).toBe(
+      "A later scan replaced this dataset. Reload to see it."
+    );
+    await expect(
+      pinnedRead(() => Promise.reject(new Error("offline")))
+    ).rejects.toThrow("offline");
+    await expect(pinnedRead(() => Promise.resolve(3))).resolves.toBe(3);
+  });
+});
+
+describe("visualization loading", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  function scanned(): Record<string, unknown> {
+    const ids = ["b", "a"];
+    const scanInventory = {
+      graph: {
+        edges: ids.map((source) => ({
+          kind: "dependencies",
+          name: "zod",
+          range: "4",
+          resolution: "resolved",
+          source,
+          target: "lock:zod",
+        })),
+        nodes: [
+          ...ids.map((id) => ({ id, kind: "workspace", name: id })),
+          { id: "lock:zod", kind: "external", name: "zod", version: "4.0.0" },
+        ],
+        resolution: { issues: [], source: "bun.lock", status: "complete" },
+        schemaVersion: 1,
+      },
+      packages: ids.map((id) => ({
+        analysis: "available",
+        declaredDependencies: { dependencies: { zod: "4" } },
+        id,
+        name: id,
+        path: `packages/${id}`,
+        role: "workspace",
+      })),
+      schemaVersion: 1,
+      skipped: [],
+    };
+    return {
+      "dependencies/inventory.json": scanInventory,
+      "lenses/domains.json": { domains: [], placements: [] },
+      "lenses/file-roles.json": { packages: [] },
+      "lenses/import-traffic.json": { pairs: [] },
+      "lenses/package-sizes.json": {
+        packages: ids.map((id, index) => ({
+          analyzed: true,
+          id,
+          layer: index,
+          modules: { byKind: { source: 1 }, total: 1 },
+        })),
+      },
+      "lenses/placement.json": {
+        packages: [],
+        places: [],
+        policy: { dominantShare: 0.6 },
+      },
+      "lenses/responsibility-groups.json": { packages: [] },
+      "manifest.json": {
+        coverage: "complete",
+        files: {
+          dependencyInventory: "dependencies/inventory.json",
+          moduleIndex: "modules/index.json",
+          projections: { dependencyGraph: "projections/graph.json" },
+          visualization: "visualization/map.json",
+        },
+        generatedAt: "2026-10-19T00:00:00.000Z",
+        lenses: Object.fromEntries(
+          [
+            "domains",
+            "file-roles",
+            "import-traffic",
+            "package-sizes",
+            "placement",
+            "responsibility-groups",
+          ].map((id) => [
+            id,
+            {
+              file: `lenses/${id}.json`,
+              schemaVersion: id === "responsibility-groups" ? 2 : 1,
+            },
+          ])
+        ),
+        packages: ids.map((id) => ({
+          declaredDependencies: { dependencies: { zod: "4" } },
+          id,
+          path: `packages/${id}`,
+        })),
+        schemaVersion: 5,
+      },
+      "modules/index.json": {
+        modules: ["a", "b"].map((id, index) => ({
+          fanIn: 1,
+          fanOut: 1,
+          fileKind: "source",
+          id: `packages/${id}/index.ts`,
+          mapPosition: { x: index * 10, y: 3 },
+          package: id,
+          path: `packages/${id}/index.ts`,
+          shard: `modules/${id}.json`,
+        })),
+      },
+      "projections/graph.json": {
+        edges: [
+          {
+            concepts: { total: 0 },
+            dependency: { moduleEdges: 2 },
+            from: "b",
+            kind: "dependency",
+            to: "a",
+          },
+        ],
+      },
+    };
+  }
+
+  it("uses scan-prepared geometry with exactly the viewer input key, including differently ordered module indexes", async () => {
+    const files = scanned();
+    const input = await readVisualizationInput(
+      datasetReader(memoryTransport(files))
+    );
+    const baked = prepareVisualization(input);
+    expect(visualizationInputKey(input)).toBe(baked.inputKey);
+    expect(
+      visualizationInputKey({
+        ...input,
+        modules: [...input.modules].reverse(),
+      })
+    ).toBe(baked.inputKey);
+
+    const [firstIsland] = baked.islands;
+    if (!firstIsland) {
+      throw new Error("Expected at least one baked island.");
+    }
+    const sentinelX = 12_345;
+    const saved = {
+      ...baked,
+      islands: baked.islands.map((island) =>
+        island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+      ),
+    };
+    files["visualization/map.json"] = saved;
+    stubFetch(memoryTransport(files));
+    const data = await loadSpyglass();
+    expect(data.foundations).toEqual(saved.foundations);
+    expect(data.foundationGroups).toEqual(saved.groups);
+    expect(data.internalFoundations).toEqual(saved.internalFoundations);
+    expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+      sentinelX
+    );
+  });
+
+  it("prepares compatible geometry locally when a saved artifact has a future policy", async () => {
+    const files = scanned();
+    const input = await readVisualizationInput(
+      datasetReader(memoryTransport(files))
+    );
+    const baked = prepareVisualization(input);
+    const [firstIsland] = baked.islands;
+    if (!firstIsland) {
+      throw new Error("Expected at least one baked island.");
+    }
+    const sentinelX = 12_345;
+    files["visualization/map.json"] = {
+      ...baked,
+      islands: baked.islands.map((island) =>
+        island.id === firstIsland.id ? { ...island, x: sentinelX } : island
+      ),
+      policyVersion: 7,
+      schemaVersion: 1,
+    };
+    stubFetch(memoryTransport(files));
+    const data = await loadSpyglass();
+    expect(data.territories).toHaveLength(2);
+    expect(data.foundationGroups).toHaveLength(1);
+    expect(data.territories.find((item) => item.id === firstIsland.id)?.x).toBe(
+      firstIsland.x
+    );
+  });
+});
 
 const workspace = (id: string): DependencyNode => ({
   id,
@@ -376,5 +652,32 @@ describe("internal workspace foundations", () => {
         ["lib", "b", "a"]
       )
     );
+  });
+});
+
+describe("package bindings", () => {
+  it("grows the footprint with the square root of size", () => {
+    expect(footprint(0)).toBe(28);
+    expect(footprint(100)).toBeCloseTo(86);
+    expect(footprint(400)).toBeCloseTo(144);
+  });
+
+  it("places higher layers further north, the foundation at 0", () => {
+    expect(latitude(0)).toBe(-0);
+    expect(latitude(1)).toBe(-220);
+    expect(latitude(7)).toBe(-1540);
+  });
+
+  it("bounds territory labels between 13 and 22", () => {
+    expect(territoryLabelSize(40)).toBe(13);
+    expect(territoryLabelSize(100)).toBeCloseTo(15);
+    expect(territoryLabelSize(200)).toBe(22);
+  });
+});
+
+describe("module bindings", () => {
+  it("ranks labels by imports in both directions", () => {
+    expect(labelPriority(0, 0)).toBe(0);
+    expect(labelPriority(3, 4)).toBe(7);
   });
 });
