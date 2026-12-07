@@ -114,7 +114,7 @@ Configuration is pure JSON and never executes workspace code.
 ```sh
 bun run --cwd apps/spyglass build:wasm:dev   # fast test WASM build ([profile.wasm-dev])
 bun run --cwd apps/spyglass build:wasm       # release WASM build ([profile.wasm])
-SPYGLASS_WASM_PROFILE=wasm-dev bun run --filter @foundry.sh/spyglass test
+SPYGLASS_WASM_PROFILE=wasm-dev bun run test --filter=@foundry.sh/spyglass  # build wasm-dev & run unit tests via Turbo
 bun run --filter @foundry.sh/spyglass build  # dist/wasm, dist/lib, dist/web
 bun run --filter @foundry.sh/spyglass typecheck
 bun run --cwd apps/spyglass test:package     # pack tarball, install & test Bun + Node + tsc
