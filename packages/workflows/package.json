@@ -79,8 +79,8 @@
     "@effect/language-service": "^0.87.5",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "typescript": "7.1.0-beta",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }

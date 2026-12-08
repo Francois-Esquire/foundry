@@ -34,10 +34,11 @@ with development dependencies for builds and tests. Never put them in
 `optionalDependencies`: package managers install those by default.
 Users install adapters alongside Marbles. Discovery checks adapter resolution
 and the CLI before offering Claude Code, Codex or Pi; execution loads SDKs
-on demand. Keep
-`@anthropic-ai/sdk` pinned when it is installed to satisfy the Claude Agent
-SDK peer requirement. Pi also depends on an older SDK, so relying on peer
-hoisting can select an incompatible version in a fresh standalone install.
+on demand. Local patches move the Claude adapter's Agent SDK and Pi AI's
+Anthropic SDK dependencies to optional peers. The root version-scoped
+overrides align Bun's dependency resolution with those patches, sharing the
+workspace SDKs instead of installing Pi's older Anthropic SDK. These local
+patches do not propagate to standalone consumers.
 `@modelcontextprotocol/sdk` is a runtime dependency: `marbles mcp` serves
 MCP over STDIO with it, and it also satisfies a required Claude Agent SDK
 peer.

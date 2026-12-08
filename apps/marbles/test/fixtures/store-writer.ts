@@ -4,6 +4,7 @@ import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { createContainers } from "@foundry/sandbox/node";
 import { createFakeDriver } from "@foundry/sandbox/testing";
+import { WorkspaceConflictError } from "@foundry/workspaces";
 import { artifactBlobs } from "~/database/local-artifacts";
 import { openDatabase } from "~/database/open";
 import { workspaceStores } from "~/database/stores";
@@ -44,6 +45,21 @@ const containers = createContainers({
   store: stores.containers,
 });
 const catalogue = localWorkspaces({}, stores.workspaces);
+
+async function loadSharedWorkspace(path: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await catalogue.load({ path });
+      return;
+    } catch (error) {
+      if (!(error instanceof WorkspaceConflictError) || attempt >= 5) {
+        throw error;
+      }
+      await new Promise((settle) => setTimeout(settle, 10 * (attempt + 1)));
+    }
+  }
+}
+
 process.stdout.write("ready\n");
 while (!existsSync(go)) {
   await new Promise((settle) => setTimeout(settle, 5));
@@ -51,7 +67,7 @@ while (!existsSync(go)) {
 try {
   for (let index = 0; index < Number(count); index += 1) {
     const label = `${name}-${String(index)}`;
-    await catalogue.load({ path: shared });
+    await loadSharedWorkspace(shared);
     await manager.create({
       entries: {
         "a.txt": { bytes: new TextEncoder().encode(label), mime: "text/plain" },

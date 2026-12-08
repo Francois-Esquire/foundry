@@ -950,6 +950,7 @@ describe("supervision", () => {
           handles.push(handle);
           return Promise.resolve(handle);
         },
+        teardownObservationMs: 1000,
       });
       const second = await fixture.install("second-installation");
       const first = await fixture.begin();
