@@ -207,6 +207,7 @@ describe("supervision", () => {
       readonly ownership?: ModuleOwnershipPolicy;
       readonly start?: ModuleProgramRuntimeAdapter["start"];
       readonly stopRetainedContainer?: (containerId: string) => Promise<void>;
+      readonly teardownObservationMs?: number;
     } = {}
   ) {
     const h = await platformHost();
@@ -243,7 +244,7 @@ describe("supervision", () => {
         },
         stopRetainedContainer,
         store: h.store.value,
-        teardownObservationMs: OBSERVATION_MS,
+        teardownObservationMs: options.teardownObservationMs ?? OBSERVATION_MS,
         versions,
         ...overrides,
       });
@@ -949,6 +950,7 @@ describe("supervision", () => {
           handles.push(handle);
           return Promise.resolve(handle);
         },
+        teardownObservationMs: 1000,
       });
       const second = await fixture.install("second-installation");
       const first = await fixture.begin();

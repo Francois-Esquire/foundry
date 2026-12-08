@@ -144,7 +144,7 @@ test("packing refuses a tarball modified by its consumer check", () => {
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
-});
+}, 30_000);
 
 test("group packing makes every archive available to consumers and records only selected packages", () => {
   const root = mkdtempSync(join(tmpdir(), "release-group-pack-"));

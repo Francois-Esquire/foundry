@@ -81,11 +81,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/mcp": "2.0.102",
+    "@ai-sdk/mcp": "2.0.106",
     "@foundry/authorization": "workspace:*",
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
-    "ai": "7.0.179",
+    "ai": "7.0.184",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -93,10 +93,10 @@
     "@foundry/tsconfig": "workspace:*",
     "@libsql/client": "^0.18.0",
     "@types/bun": "1.4.5",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "drizzle-orm": "^0.45.4",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "drizzle-orm": "^0.45.4"
