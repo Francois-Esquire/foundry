@@ -6,6 +6,8 @@ import { StoreError } from "@foundry/queue";
 import { feed, run } from "@foundry.sh/marbles";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
+import { MemoryWorkspaceRecords } from "~/lib/events/records";
+import { TASKS } from "~/lib/events/source";
 import { Launcher } from "~/lib/runs";
 import { QueuedWorkflows } from "~/lib/runs/queued";
 import { MemoryRunStore } from "~/lib/runs/store";
@@ -285,7 +287,10 @@ it.each([
 
     const started = deferred();
     const aborted = deferred();
-    const engine = testEngine({ runs });
+    const records = new MemoryWorkspaceRecords({ scope: "stop-failure" });
+    const released = vi.spyOn(records, "releaseDelivery");
+    const engine = testEngine({ records, runs });
+    engine.observe(TASKS, () => undefined, { name: "stop-failure" });
     if (kind === "workflow") {
       engine.define({
         fn: async () => {
@@ -334,6 +339,7 @@ it.each([
     launched.result.catch(() => undefined);
     await started.promise;
 
+    released.mockClear();
     storeState.failing = true;
     try {
       let graceful: Promise<void> | undefined;
@@ -350,6 +356,10 @@ it.each([
         );
       }
       await aborted.promise;
+      expect(
+        released,
+        "delivery lease released before stop rejects"
+      ).toHaveBeenCalled();
       await expect(engine.dispose()).rejects.toThrow(
         "Failed to dispose the engine"
       );

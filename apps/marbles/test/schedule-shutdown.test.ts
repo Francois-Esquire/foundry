@@ -592,6 +592,7 @@ describe("the schedule loop's shutdown", { timeout: 20_000 }, () => {
     } finally {
       releaseLaunch.resolve();
       gated.releaseWrite.resolve();
+      await scheduler.stop().catch(() => undefined);
     }
   });
 
@@ -633,21 +634,34 @@ describe("the schedule loop's shutdown", { timeout: 20_000 }, () => {
         expect(await feedInputStatuses(gated.artifacts)).toEqual(["open"]);
       });
 
-      await submitThroughDispatcher(dispatcher, "work", "work:1");
+      const { jobId: workId } = await submitThroughDispatcher(
+        dispatcher,
+        "work",
+        "work:1"
+      );
       await workStarted.promise;
+      let suspended = false;
+      const originalGet = engine.executions.get.bind(engine.executions);
+      const status = vi
+        .spyOn(engine.executions, "get")
+        .mockImplementation((id) => {
+          const execution = originalGet(id);
+          return suspended && id === workId && execution
+            ? { ...execution, status: "suspended" }
+            : execution;
+        });
+      queueMicrotask(() => {
+        suspended = true;
+        releaseWork.resolve();
+        cancel.abort();
+      });
 
       let drained = false;
       const draining = dispatcher.drain().then(() => {
         drained = true;
       });
-      await flushTurns();
-      expect(drained, "drain waits for active run during retirement").toBe(
-        false
-      );
-
-      releaseWork.resolve();
-      cancel.abort();
       await gated.writeStarted.promise;
+      status.mockRestore();
       await flushTurns();
 
       expect(

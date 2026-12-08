@@ -1017,6 +1017,9 @@ export class Engine {
       failure.abort();
       this.#launcher.close(new Error("engine is stopping"));
       this.#executions.detach();
+      await this.#delivery.stop({ grace: 0 }).catch((error: unknown) => {
+        this.#print(`[engine] delivery cleanup failed: ${String(error)}`);
+      });
       await running.stop();
       await this.#executions.flush();
     }
