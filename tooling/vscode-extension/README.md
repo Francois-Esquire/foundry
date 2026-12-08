@@ -60,6 +60,8 @@ checked here yet; `tooling/linting` covers those.
 
 ## Install
 
+Requires VS Code 1.110 or newer for the built-in prompt, skill, and Claude-file language support.
+
 Install **Foundry Prompts** (`foundry-sh.prompts`) from the Visual Studio
 Marketplace once it is published there:
 
@@ -75,7 +77,7 @@ Download `prompts.vsix` and run **Extensions: Install from VSIX…**, or:
 code --install-extension ./prompts.vsix
 ```
 
-Other editors take the same file through their own CLI, such as
+Other editors based on VS Code 1.110 or newer take the same file through their own CLI, such as
 `cursor --install-extension ./prompts.vsix`. Uninstall with
 `code --uninstall-extension foundry-sh.prompts`. A local build from before the
 rename installed as `foundry.foundry-prompts`; remove it with
@@ -131,7 +133,7 @@ grammar reads one line at a time, so:
 - **Custom dialect keys** (`mine.house`): no grammar can know which dialect they are.
 - **`.claude/commands/*.md`**: VS Code opens these as plain markdown, and an injection there would colour every README.
 - **Diagnostics in TypeScript and JavaScript**: only templates are checked. `tooling/linting` checks prompts in code through ESLint, Oxlint, or Biome, and their extensions show the findings.
-- **Older editors**: before VS Code had `prompt-basics`, which includes Cursor's current base, skill files open as plain markdown and only the TypeScript half works.
+- **Older editors**: versions and forks based on VS Code before 1.110 are outside the supported editor range.
 
 ## Releases
 
