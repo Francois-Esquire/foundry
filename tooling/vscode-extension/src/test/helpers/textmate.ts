@@ -9,10 +9,6 @@ import { createOnigurumaEngine } from "shiki/engine/oniguruma";
 import markdown from "shiki/langs/markdown.mjs";
 import typescript from "shiki/langs/typescript.mjs";
 import yaml from "shiki/langs/yaml.mjs";
-import darkPlus from "shiki/themes/dark-plus.mjs";
-import githubDarkDefault from "shiki/themes/github-dark-default.mjs";
-import githubLightDefault from "shiki/themes/github-light-default.mjs";
-import lightPlus from "shiki/themes/light-plus.mjs";
 
 interface GrammarContribution {
   readonly injectTo?: string[];
@@ -57,20 +53,6 @@ const promptMarkdown: LanguageRegistration = {
   scopeName: "text.html.markdown.prompt",
 };
 
-const THEME_REGISTRATIONS = [
-  darkPlus,
-  lightPlus,
-  githubDarkDefault,
-  githubLightDefault,
-];
-export const THEMES = [
-  "dark-plus",
-  "light-plus",
-  "github-dark-default",
-  "github-light-default",
-] as const;
-export type Theme = (typeof THEMES)[number];
-
 let loading: Promise<HighlighterCore> | undefined;
 
 function highlighter(): Promise<HighlighterCore> {
@@ -83,40 +65,9 @@ function highlighter(): Promise<HighlighterCore> {
       promptMarkdown,
       ...contributedGrammars(),
     ],
-    themes: THEME_REGISTRATIONS,
+    themes: [],
   });
   return loading;
-}
-
-export interface Painted {
-  readonly color: string;
-  readonly kind?: TokenKind;
-  readonly text: string;
-}
-
-export async function paint(
-  language: "skill" | "typescript",
-  source: string,
-  theme: Theme
-): Promise<Painted[]> {
-  const { tokens } = (await highlighter()).codeToTokens(source, {
-    includeExplanation: true,
-    lang: language,
-    theme,
-  });
-  return tokens.flat().map((token) => ({
-    color: token.color ?? "",
-    kind: token.explanation
-      ?.flatMap((part) => part.scopes)
-      .map(({ scopeName }) => KIND_BY_SCOPE.get(scopeName))
-      .filter((candidate) => candidate !== undefined)
-      .at(-1),
-    text: token.content,
-  }));
-}
-
-export async function foreground(theme: Theme): Promise<string> {
-  return (await highlighter()).getTheme(theme).fg;
 }
 
 export async function highlight(

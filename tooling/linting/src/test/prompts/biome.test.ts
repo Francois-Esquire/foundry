@@ -2,11 +2,12 @@ import {
   copyFileSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { gritRules } from "../../prompts/grit";
 import {
   type BiomeFinding,
@@ -34,6 +35,7 @@ function within(
 
 function workspace(): string {
   const cwd = mkdtempSync(join(tmpdir(), "foundry-biome-"));
+  onTestFinished(() => rmSync(cwd, { force: true, recursive: true }));
   for (const file of FILES) {
     copyFileSync(join(FIXTURES, file), join(cwd, file));
   }

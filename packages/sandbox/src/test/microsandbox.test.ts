@@ -1,19 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storageChecks } from "@foundry/core/testing";
+import { tempDir } from "@foundry/lib/testing";
 import {
   type Container,
   type ContainerSpecInput,
@@ -23,10 +14,7 @@ import {
   prepareSandboxProcess,
   resolveHostMountSpecs,
 } from "@foundry/sandbox/node";
-import {
-  createMicrosandboxDriver,
-  microsandboxRemovalHint,
-} from "@foundry/sandbox/providers/microsandbox";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { createSandboxToolkit } from "@foundry/sandbox/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,7 +25,6 @@ const { runtime, sdk } = await vi.hoisted(async () =>
 vi.mock("microsandbox", () => sdk);
 
 const MIB = 1024 * 1024;
-const roots: string[] = [];
 const servers: Server[] = [];
 
 beforeEach(() => runtime.reset());
@@ -47,16 +34,9 @@ afterEach(async () => {
       .splice(0)
       .map((server) => new Promise((resolve) => server.close(resolve)))
   );
-  await Promise.all(
-    roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))
-  );
 });
 
-async function scratch(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "microsandbox-")));
-  roots.push(root);
-  return root;
-}
+const scratch = () => tempDir("microsandbox-", { realpath: true });
 
 async function booted(
   input: ContainerSpecInput = {},
@@ -104,6 +84,7 @@ function piped(container: Container, argv: string[], signal?: AbortSignal) {
 
 describe("the MicroSandbox driver", () => {
   it("checks, and installs once, the runtime version its SDK pins", async () => {
+    const pinnedVersion = runtime.version;
     const driver = createMicrosandboxDriver();
     expect(await driver.isInstalled?.(), "the pinned runtime").toBe(true);
     for (const version of [null, "0.6.18", "0.8.3"]) {
@@ -113,7 +94,7 @@ describe("the MicroSandbox driver", () => {
       );
     }
     runtime.installed = false;
-    runtime.version = "0.7.16";
+    runtime.version = pinnedVersion;
     expect(await driver.isInstalled?.(), "no runtime at all").toBe(false);
     runtime.installFails = true;
     await expect(driver.install?.(), "a failed download").rejects.toThrow(
@@ -122,15 +103,13 @@ describe("the MicroSandbox driver", () => {
     runtime.installFails = false;
     await Promise.all([driver.install?.(), driver.install?.()]);
     expect(runtime.installs, "retried, then installed once").toEqual([
-      [{}, { version: "0.7.16" }],
-      [{}, { version: "0.7.16" }],
+      [{}, { version: pinnedVersion }],
+      [{}, { version: pinnedVersion }],
     ]);
-    expect(driver.manualRemovalHint?.("vm-1"), "removal hint").toBe(
-      microsandboxRemovalHint("vm-1")
-    );
-    expect(microsandboxRemovalHint("vm-1"), "names the msb command").toContain(
-      "msb rm -f vm-1"
-    );
+    expect(
+      driver.manualRemovalHint?.("vm-1"),
+      "names the msb command"
+    ).toContain("msb rm -f vm-1");
   });
 
   it("boots a VM to the spec, runs real processes in it, moves files, and removes it", async () => {

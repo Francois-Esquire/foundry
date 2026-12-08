@@ -263,7 +263,11 @@ function ResultPanel({
   );
 }
 
-export function ScanPage() {
+export function ScanPage({
+  scanner: providedScanner,
+}: {
+  readonly scanner?: BrowserScanner;
+}) {
   const [fields, setFields] = useState(() =>
     fieldsFromQuery(window.location.search)
   );
@@ -275,7 +279,7 @@ export function ScanPage() {
     setChoosing(false);
     setInputProblems([]);
   }, []);
-  const scanner = useRef<BrowserScanner | undefined>(undefined);
+  const scanner = useRef<BrowserScanner | undefined>(providedScanner);
   const latest = useRef(0);
 
   useEffect(

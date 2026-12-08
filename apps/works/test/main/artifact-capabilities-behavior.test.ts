@@ -171,8 +171,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
       await midflightReadCheck;
       rangeSpy.mockRestore();
 
-      // Regression (#6): revoking works.artifacts.create mid-flight must not open a write binding
-      // on either a fresh create or a receipt replay.
       const openBindingSpy = vi.spyOn(bindings, "open");
       const originalCreate = userArtifacts.create.bind(userArtifacts);
       const createEntered = Promise.withResolvers<void>();
@@ -330,7 +328,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         modId = mod.id;
         versionContentId = version.contentId;
 
-        // Deterministic concurrency barrier for 5 identical creates (#2)
         const originalLimits =
           composed1.works.rpc.moduleSettings.artifactLimits.bind(
             composed1.works.rpc.moduleSettings
@@ -398,7 +395,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "reused create request with different content rejected"
         ).rejects.toMatchObject({ code: "invalid-input" });
 
-        // Deterministic barrier for 5 concurrent identical saves (#2)
         const originalGet = artifactSubstrate1.get.bind(artifactSubstrate1);
         const saveBarrier = Promise.withResolvers<void>();
         let saveArrivals = 0;
@@ -463,7 +459,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "reused save request with different text refused"
         ).toMatchObject({ kind: "refused" });
 
-        // Deterministic barrier for two racing saves targeting the same artifact (#2)
         const raceBarrier = Promise.withResolvers<void>();
         let raceArrivals = 0;
         const raceGetSpy = vi
@@ -509,7 +504,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "exactly one racing writer gets conflict"
         ).toHaveLength(1);
 
-        // Audit outage (#1, #4): errors are logged via print, receipts stay recovery-required during outage
         failFileObservations = true;
         const retryReconcileCreate = await client.call<CreatedArtifactResponse>(
           "create",
@@ -571,7 +565,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           retried: true,
         });
 
-        // Also create + save a pair left unrecorded until restart for startup recovery (#1)
         const startupCreate = await client.call<CreatedArtifactResponse>(
           "create",
           {
@@ -598,7 +591,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           retried: false,
         });
 
-        // Audit store recovers: retrying reconciles pending evidence to recorded (#1)
         failFileObservations = false;
         expect(
           await client.call<CreatedArtifactResponse>("create", {
@@ -636,7 +628,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           "both create and save observations recorded on retry reconciliation"
         ).toEqual(["created", "saved"]);
 
-        // ExecutionRetention compacts file mutation runs instead of pinning them permanently (#7)
         const retention = new ExecutionRetention({
           policy: () =>
             Promise.resolve({ maxTerminalEntries: 0, retentionDays: 365 }),
@@ -662,7 +653,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         authority1.close();
       }
 
-      // Restart: composeWorks startup recovery reconciles remaining recovery-required receipts (#1)
       const composed2 = await composeTestWorks(dir);
       try {
         const recoveredOnStartup = artifactSaves(
@@ -804,7 +794,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
     try {
       const { client, session } = await startApp("Receipt Failure App");
 
-      // Fail committed receipt persistence on create (#5, #8)
       failCommittedPut = true;
       const created = await client.call<CreatedArtifactResponse>("create", {
         content: "Receipt write failure create",
@@ -833,7 +822,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "receipt write error is reported via onError"
       ).toBe(true);
 
-      // Receipt store recovers: retrying create reconciles pending receipt without duplicating artifact
       failCommittedPut = false;
       const retriedCreate = await client.call<CreatedArtifactResponse>(
         "create",
@@ -867,7 +855,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "create audit observation recorded after reconciliation"
       ).toHaveLength(1);
 
-      // Fail committed receipt persistence on save (#5, #8)
       failCommittedPut = true;
       const saved = await client.call<{
         digest: string;
@@ -896,7 +883,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "success save audit does not fire before committed receipt is persisted"
       ).toHaveLength(0);
 
-      // Receipt store recovers: retrying save reconciles from durable pending receipt without conflict
       failCommittedPut = false;
       const retriedSave = await client.call<{
         digest: string;
@@ -932,7 +918,7 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
     }
   });
 
-  it("handles mixed-case MIME listing consistently, bounds multi-batch scans with cursor resumption, and preserves settings error cause", async () => {
+  it("lists mixed-case MIME types consistently, bounds multi-batch scans with cursor resumption, and preserves settings error causes", async () => {
     const dir = await tempDir("works-artifact-list-and-limits-");
     let tick = 1_700_000_000_000;
     const clockedArtifacts = new Artifacts({
@@ -994,7 +980,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         multiTypeCaps
       );
 
-      // Create mixed-case artifacts directly in substrate AND via WorksArtifacts.create (#9)
       const mixedSubstrate = await userArtifacts.create({
         entries: { "upper.md": { bytes: "# Upper", mime: "Text/Markdown" } },
         metadata: { entry: "upper.md" },
@@ -1028,7 +1013,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "multi-type scope matches single-type scope identically"
       ).toEqual([mixedSubstrate.id, mixedViaService.id]);
 
-      // Populate many out-of-scope artifacts followed by a matching artifact to test bounded scan (#10)
       for (let index = 0; index < 30; index += 1) {
         await userArtifacts.create({
           entries: { "data.json": { bytes: "{}", mime: "application/json" } },
@@ -1089,7 +1073,6 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
         "resuming bounded scan cursors yields every matching artifact without duplicates or skips"
       ).toEqual([mixedSubstrate.id, mixedViaService.id, trailingMatch.id]);
 
-      // Settings error cause preserved (#3)
       const rootCause = new ModuleSettingsError([
         { key: "explorer.pageSize", message: "Missing required setting" },
       ]);

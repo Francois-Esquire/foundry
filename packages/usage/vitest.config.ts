@@ -8,9 +8,23 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "html", "json-summary"],
     },
-    exclude: ["src/test/integration/**"],
-    globals: true,
-    include: ["src/test/**/*.test.ts"],
-    setupFiles: ["src/test/helpers/setup.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          exclude: ["src/test/integration/**"],
+          include: ["src/test/**/*.test.ts"],
+          name: "unit",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          include: ["src/test/integration/**/*.test.ts"],
+          name: "integration",
+          testTimeout: 60_000,
+        },
+      },
+    ],
   },
 });

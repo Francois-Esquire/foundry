@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   fstatSync,
   mkdirSync,
@@ -6,13 +6,16 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Layout, layout } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import {
   connect,
+  daemonAlive,
   explainDisconnect,
   NoProcessError,
   ProcessMismatchError,
@@ -20,7 +23,10 @@ import {
 } from "~/process/client";
 import { type HelloResult, PROTOCOL } from "~/process/protocol";
 import { recordSpawned, SPAWN_RECORD_ENV } from "~/process/spawned";
+import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
+import { outputLines } from "./helpers/output-lines";
+import { temporaryDirectory } from "./helpers/temporary";
 
 const cleanup: (() => Promise<void> | void)[] = [];
 
@@ -244,3 +250,63 @@ describe("connecting to the Marbles process", () => {
     expect(descriptorsOn(join(at.state, "daemon.log"))).toEqual([]);
   });
 });
+
+describe("output line framing", () => {
+  it("collects complete daemon lines across byte boundaries, including UTF-8", () => {
+    const output = new PassThrough();
+    const lines = outputLines(output);
+    const ready = "ready /tmp/marbles.sock";
+    const waiting =
+      "[workspace] detaching · waiting for engine generation 1 to finish its work";
+    const bytes = Buffer.from(`${ready}\n${waiting}\n`);
+    for (const byte of bytes) {
+      output.write(Buffer.from([byte]));
+    }
+    output.end();
+    expect(lines).toEqual([ready, waiting]);
+  });
+});
+
+it("starts, unhosts with --workspace, and stops the Marbles process under marbles start/stop", async () => {
+  const home = testHome();
+  const root = await realpath(temporaryDirectory("marbles-daemon-cli-"));
+  const source = join(root, "marbles.ts");
+  writeFileSync(source, 'import "@foundry.sh/marbles";\n');
+  const marbles = (...args: string[]) =>
+    spawnSync("bun", cliArgs(...args, "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      input: "",
+      timeout: 60_000,
+    });
+
+  const started = marbles("start");
+  expect(started.status, started.stderr).toBe(0);
+  expect(started.stdout).toContain(`hosts ${root}`);
+  expect(daemonAlive(home.layout)).toBe(true);
+  expect(marbles("workspaces").stdout).toContain(root);
+
+  const detached = marbles("stop", "--workspace");
+  expect(detached.status, detached.stderr).toBe(0);
+  expect(detached.stdout).toContain(`detached ${root}`);
+  expect(daemonAlive(home.layout)).toBe(true);
+
+  const stopped = marbles("stop");
+  expect(stopped.status, stopped.stderr).toBe(0);
+  expect(stopped.stdout).toContain("stopped Marbles process pid");
+  expect(daemonAlive(home.layout)).toBe(false);
+  expect(marbles("stop").stdout).toContain("no Marbles process is running");
+
+  for (const [removed, hint] of [
+    ["daemon", "marbles start or marbles stop"],
+    ["attach", "marbles start"],
+    ["detach", "marbles stop --workspace"],
+  ] as const) {
+    const refused = marbles(removed);
+    expect(refused.status, removed).toBe(1);
+    expect(refused.stderr).toContain(
+      `unknown command "${removed}"; ${removed} is now ${hint}`
+    );
+  }
+}, 120_000);

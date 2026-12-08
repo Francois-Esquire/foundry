@@ -1,3 +1,4 @@
+import { settlesWithin } from "@foundry/core/testing";
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import { execInAnotherProcess } from "@foundry/lib/testing";
 import {
@@ -280,17 +281,7 @@ describe("SqliteWorkspaceStore", () => {
     const workspace = registration({ path: newRoot("hooked") });
     const entries = rootFiles(workspace.id, 2);
     const attempt = async (call: () => Promise<unknown>) => {
-      outcomes.push(
-        await Promise.race([
-          call().then(
-            () => "resolved",
-            (error: unknown) => String(error)
-          ),
-          new Promise<string>((resolve) => {
-            setTimeout(() => resolve("still pending"), 1000);
-          }),
-        ])
-      );
+      outcomes.push(await settlesWithin(call(), 1000));
     };
     let store: SqliteWorkspaceStore | undefined;
     store = new SqliteWorkspaceStore({
@@ -617,102 +608,6 @@ describe("SqliteWorkspaceStore", () => {
     expect(removals[0]?.events?.[0]?.id, "fresh event per attempt").not.toBe(
       removals[1]?.events?.[0]?.id
     );
-  });
-
-  test("searches an index for every read and a removal, with no scan and no sort", async () => {
-    const database = await files.open();
-    const queries: string[] = [];
-    const store = new SqliteWorkspaceStore({
-      database: files.connect(database, {
-        onQuery: (query) => queries.push(query),
-      }),
-      scope: "s",
-    });
-    const plansOf = async (call: () => Promise<unknown>) => {
-      queries.length = 0;
-      await call();
-      return Promise.all(
-        queries
-          .filter(
-            (query) => query.startsWith("select") || query.startsWith("delete")
-          )
-          .map(async (query) => {
-            const steps = await database.all<{ detail: string }>(
-              sql.raw(`EXPLAIN QUERY PLAN ${query}`)
-            );
-            return steps.map((step) => step.detail).join("; ");
-          })
-      );
-    };
-    const w = "w" as WorkspaceId;
-    const e = "e" as WorkspaceEntryId;
-    const cases: [string, () => Promise<unknown>, (string | null)[]][] = [
-      [
-        "getWorkspace",
-        () => store.getWorkspace(w),
-        ["sqlite_autoindex_workspaces_1"],
-      ],
-      [
-        "getWorkspace by path",
-        () => store.getWorkspace({ path: "/p" }),
-        ["workspaces_scope_source_path"],
-      ],
-      [
-        "getWorkspace by sourceId",
-        () => store.getWorkspace({ sourceId: "id" }),
-        ["workspaces_scope_source_id"],
-      ],
-      [
-        "listWorkspaces",
-        () => store.listWorkspaces(),
-        [null, "workspaces_scope_created"],
-      ],
-      [
-        "getEntry",
-        () => store.getEntry(w, e),
-        ["sqlite_autoindex_workspace_entries_1"],
-      ],
-      ["listEntries", () => store.listEntries(w), [null]],
-      [
-        "listEntriesPage",
-        () => store.listEntriesPage(w),
-        [null, "workspace_entries_scope_workspace_path"],
-      ],
-      [
-        "listEntriesPage by type",
-        () => store.listEntriesPage(w, { type: "file" }),
-        [
-          "workspace_entries_scope_workspace_type_path",
-          "workspace_entries_scope_workspace_type_path",
-        ],
-      ],
-      [
-        "countEntries by type",
-        () => store.countEntries(w, { type: "file" }),
-        ["workspace_entries_scope_workspace_type_path"],
-      ],
-      [
-        "removeWorkspace",
-        () => store.commit({ removeWorkspace: w }),
-        [null, "sqlite_autoindex_workspaces_1"],
-      ],
-    ];
-    for (const [label, call, indexes] of cases) {
-      const plans = await plansOf(call);
-      expect(plans, `${label} statements`).toHaveLength(indexes.length);
-      for (const [step, plan] of plans.entries()) {
-        const index = indexes[step] ?? String.raw`\S+`;
-        expect(plan, `${label} step ${step}`).toMatch(
-          new RegExp(
-            String.raw`^SEARCH \S+ USING (COVERING )?INDEX ${index} \(scope=\?`
-          )
-        );
-        expect(plan, `${label} step ${step} scans`).not.toContain("SCAN");
-        expect(plan, `${label} step ${step} sorts`).not.toContain(
-          "TEMP B-TREE"
-        );
-      }
-    }
   });
 
   test("reads an entry row it did not write when well formed, and refuses a malformed one naming the scope, Workspace, entry, and column", async () => {

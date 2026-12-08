@@ -1,11 +1,43 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 
 const appRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(appRoot, "../..");
 const outDir = resolve(appRoot, "dist/wasm");
 const outFile = join(outDir, "spyglass_wasm.wasm");
+
+const WASM_OPT_FLAGS = [
+  "-Oz",
+  "--strip-debug",
+  "--strip-producers",
+  "--enable-bulk-memory",
+  "--enable-nontrapping-float-to-int",
+  "--enable-sign-ext",
+  "--enable-mutable-globals",
+  "--enable-multivalue",
+  "--enable-reference-types",
+] as const;
+
+type WasmProfile = "wasm" | "wasm-dev";
+
+function resolveProfile(): WasmProfile {
+  const raw = process.env.SPYGLASS_WASM_PROFILE ?? "wasm";
+  if (raw === "wasm" || raw === "wasm-dev") {
+    return raw;
+  }
+  throw new Error(
+    `Unsupported SPYGLASS_WASM_PROFILE=${JSON.stringify(raw)}. Expected "wasm" or "wasm-dev".`
+  );
+}
 
 function toolEnv(): NodeJS.ProcessEnv {
   const home = process.env.HOME ?? "";
@@ -31,20 +63,19 @@ function run(command: string, args: string[], cwd = repoRoot): void {
   });
 }
 
-function hasTool(command: string): boolean {
+function toolVersion(command: string): string | undefined {
   try {
-    execFileSync(command, ["--version"], {
+    return execFileSync(command, ["--version"], {
+      encoding: "utf8",
       env: toolEnv(),
-      stdio: "ignore",
-    });
-    return true;
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-const profile = process.argv.includes("--dev") ? "dev" : "wasm";
-const targetSubdir = profile === "dev" ? "debug" : "wasm";
+const profile = resolveProfile();
 const targetDir = process.env.CARGO_TARGET_DIR
   ? resolve(repoRoot, process.env.CARGO_TARGET_DIR)
   : resolve(repoRoot, "target");
@@ -63,45 +94,46 @@ run("cargo", [
 const wasmInput = join(
   targetDir,
   "wasm32-wasip1",
-  targetSubdir,
+  profile,
   "spyglass_wasm.wasm"
 );
 if (!existsSync(wasmInput)) {
   throw new Error(`Expected compiled WASM artifact at ${wasmInput}`);
 }
 
-const upToDate =
-  existsSync(outFile) &&
-  statSync(outFile).mtimeMs >= statSync(wasmInput).mtimeMs;
-
-if (!upToDate) {
-  rmSync(outDir, { force: true, recursive: true });
-  mkdirSync(outDir, { recursive: true });
-
-  if (profile === "wasm" && hasTool("wasm-opt")) {
-    run("wasm-opt", [
-      "-Oz",
-      "--strip-debug",
-      "--strip-producers",
-      "--enable-bulk-memory",
-      "--enable-nontrapping-float-to-int",
-      "--enable-sign-ext",
-      "--enable-mutable-globals",
-      "--enable-multivalue",
-      "--enable-reference-types",
-      wasmInput,
-      "-o",
-      outFile,
-    ]);
+let chosen = wasmInput;
+if (profile === "wasm") {
+  const wasmOptVersion = toolVersion("wasm-opt");
+  if (wasmOptVersion === undefined) {
+    process.stderr.write(
+      "warning: wasm-opt not found on PATH; copying unoptimized spyglass_wasm.wasm\n"
+    );
   } else {
-    if (profile === "wasm") {
-      process.stderr.write(
-        "warning: wasm-opt not found on PATH; copying unoptimized spyglass_wasm.wasm\n"
-      );
+    const optFile = join(
+      targetDir,
+      "wasm32-wasip1",
+      profile,
+      "spyglass_wasm.opt.wasm"
+    );
+    const optKeyFile = `${optFile}.key`;
+    const optKey = `${wasmOptVersion}\n${WASM_OPT_FLAGS.join(" ")}\n`;
+    const matchesKey =
+      existsSync(optKeyFile) && readFileSync(optKeyFile, "utf8") === optKey;
+    const needsOpt =
+      !(existsSync(optFile) && matchesKey) ||
+      statSync(optFile).mtimeMs < statSync(wasmInput).mtimeMs;
+    if (needsOpt) {
+      const tempOpt = `${optFile}.tmp`;
+      run("wasm-opt", [...WASM_OPT_FLAGS, wasmInput, "-o", tempOpt]);
+      renameSync(tempOpt, optFile);
+      writeFileSync(optKeyFile, optKey);
     }
-    copyFileSync(wasmInput, outFile);
+    chosen = optFile;
   }
 }
+
+mkdirSync(outDir, { recursive: true });
+copyFileSync(chosen, outFile);
 
 const bytes = statSync(outFile).size;
 process.stdout.write(

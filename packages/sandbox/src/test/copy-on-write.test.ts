@@ -103,8 +103,6 @@ describe("copy-on-write staging", () => {
     await symlink("src/same-size.txt", join(staged.path, "link.txt"));
     await symlink("src/new.ts", join(staged.path, "new-link.txt"));
 
-    // Mutate the live host workspace after staging: host-only edits must not
-    // pollute diff() or extract() as guest changes.
     await writeFile(
       join(source, "src/nested/keep.bin"),
       new Uint8Array([9, 9, 9, 9])

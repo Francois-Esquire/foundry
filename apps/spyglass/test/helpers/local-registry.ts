@@ -90,12 +90,6 @@ function indexLockedPackages(
   return registry;
 }
 
-/**
- * Installs a temporary consumer directory against an ephemeral loopback npm
- * registry populated strictly from the workspace's `bun.lock` and local Bun
- * cache. Never touches the public npm registry and always passes
- * `--ignore-scripts`.
- */
 export async function installFromLockedCache(
   consumerDir: string,
   repoRoot: string

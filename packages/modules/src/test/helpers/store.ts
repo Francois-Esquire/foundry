@@ -1,4 +1,5 @@
 import type { ArtifactId, ContentId } from "@foundry/artifacts";
+import { settlesWithin } from "@foundry/core/testing";
 import type {
   Installation,
   InstallationId,
@@ -941,28 +942,6 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("still pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        (error: unknown) =>
-          `refused: ${error instanceof Error ? error.message : String(error)}`
-      ),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function transactionOf(

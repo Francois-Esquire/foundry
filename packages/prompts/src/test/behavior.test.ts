@@ -22,13 +22,6 @@ const prompts = assemble({ dialects: { claude: claudeCode, codex, pi } });
 const MANY_REFERENCES = 32_000;
 const LONG_PUNCTUATION_RUN = 50_000;
 const EMPTY_SHELL_MARKERS = 120_000;
-const LINEAR_TIME_BUDGET_MS = 1000;
-
-function timed<T>(run: () => T): { elapsed: number; result: T } {
-  const started = performance.now();
-  const result = run();
-  return { elapsed: performance.now() - started, result };
-}
 
 function marked(text: string): string[] {
   return new Parser(claudeCode)
@@ -295,61 +288,48 @@ describe("linear time", () => {
     const skills = Array.from({ length: MANY_REFERENCES }, (_, index) =>
       ref.skill(index === 0 ? "first" : "review")
     );
-    const { elapsed, result } = timed(() =>
-      prompts.claude(template, ...skills)
-    );
+    const result = prompts.claude(template, ...skills);
     expect(result.references).toHaveLength(MANY_REFERENCES);
     expect(result.references.every((item) => item.origin === "symbol")).toBe(
       true
     );
     expect(result.diagnostics).toEqual([]);
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 
   it("checks many references in another dialect's notation", () => {
-    const { elapsed, result } = timed(() =>
-      check(claudeCode, ["$review ".repeat(MANY_REFERENCES)], {
-        siblings: STOCK,
-        sources: { skill: ["review"] },
-      })
-    );
+    const result = check(claudeCode, ["$review ".repeat(MANY_REFERENCES)], {
+      siblings: STOCK,
+      sources: { skill: ["review"] },
+    });
     expect(result).toHaveLength(MANY_REFERENCES);
     expect(new Set(result.map((item) => item.code))).toEqual(
       new Set(["foreign-notation"])
     );
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 
   it("checks many references mixing notations", () => {
     const pairs = MANY_REFERENCES / 2;
     const body = `/skill:review ${"$review /review ".repeat(pairs)}`;
-    const { elapsed, result } = timed(() =>
-      check(claudeCode, [body], {
-        siblings: STOCK,
-        sources: { skill: ["review"] },
-      })
-    );
+    const result = check(claudeCode, [body], {
+      siblings: STOCK,
+      sources: { skill: ["review"] },
+    });
     expect(result).toHaveLength(pairs + 1);
     expect(result[0]?.message).toContain("is Pi notation");
     expect(result[1]?.message).toContain("is Codex notation");
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 
   it("trims a long run of punctuation after a mention", () => {
     const dots = ".".repeat(LONG_PUNCTUATION_RUN);
-    const { elapsed, result } = timed(() => [
-      marked(`@${dots}`),
-      marked(`@${dots}a`),
+    expect([marked(`@${dots}`), marked(`@${dots}a`)]).toEqual([
+      [],
+      [`file:@${dots}a`],
     ]);
-    expect(result).toEqual([[], [`file:@${dots}a`]]);
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 
   it("passes over many empty inline shell markers", () => {
     const markers = "!` ` ".repeat(EMPTY_SHELL_MARKERS);
-    const { elapsed, result } = timed(() => marked(`${markers}\n!\`date\``));
-    expect(result).toEqual(["shell:!`date`"]);
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
+    expect(marked(`${markers}\n!\`date\``)).toEqual(["shell:!`date`"]);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   SessionRevisionError,
 } from "@foundry/agents/session";
 import type { SessionStore } from "@foundry/agents/store";
+import { settlesWithin } from "@foundry/core/testing";
 import { describe, expect, it } from "vitest";
 
 export type SessionStorage = (scope: string) => SessionStore;
@@ -1383,28 +1384,6 @@ function appended(sessionId: string, messageIds: string[]): SessionChangeEvent {
 }
 
 const REFUSAL = /refused: .*use the view/;
-
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("still pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        (error: unknown) =>
-          `refused: ${error instanceof Error ? error.message : String(error)}`
-      ),
-      pending,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function session(
   id: string,

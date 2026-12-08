@@ -1,14 +1,59 @@
-import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { WorkspaceId } from "@foundry/workspaces";
 import { afterEach, expect, it } from "vitest";
 import { DatabaseBusyError } from "~/database/busy";
-import type { MarblesDatabase } from "~/database/open";
-import { initializeDatabase, openDatabase } from "~/database/open";
+import {
+  initializeDatabase,
+  type MarblesDatabase,
+  openDatabase,
+} from "~/database/open";
 import { workspaceStores } from "~/database/stores";
-import { holdWriteLock } from "./helpers/busy";
+
+const CLIENT = resolve("../../node_modules/@libsql/client/lib-esm/node.js");
+
+interface WriteLockHolder {
+  release(): Promise<void>;
+}
+
+async function holdWriteLock(
+  file: string,
+  spawned: ChildProcess[]
+): Promise<WriteLockHolder> {
+  const release = `${file}.release-write`;
+  const script = `import { createClient } from ${JSON.stringify(CLIENT)};
+import { existsSync } from "node:fs";
+const client = createClient({ url: ${JSON.stringify(pathToFileURL(file).href)} });
+const held = await client.transaction("write");
+await held.execute("SELECT 1");
+process.stdout.write("held\\n");
+while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 5));
+await held.rollback();
+client.close();
+`;
+  const child = spawn("bun", ["-e", script], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  spawned.push(child);
+  await new Promise<void>((ready, failed) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (chunk.toString().includes("held")) {
+        ready();
+      }
+    });
+    child.once("exit", (code) => failed(new Error(`exited ${code}`)));
+  });
+  return {
+    async release() {
+      const exited = new Promise((done) => child.once("exit", done));
+      writeFileSync(release, "");
+      await exited;
+    },
+  };
+}
 
 const roots: string[] = [];
 const children: ChildProcess[] = [];

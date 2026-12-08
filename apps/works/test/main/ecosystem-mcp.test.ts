@@ -136,7 +136,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     });
     onTestFinished(() => hub.shutdown());
 
-    // Duplicate registration is rejected to avoid leaking open adapters
     expect(() => hub.register(linearServer)).toThrow("already registered");
 
     const caps = mcpCapabilities(hub);
@@ -151,7 +150,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     const callTool = unary(caps, MCP_CAPABILITIES.callTool);
     const readResource = unary(caps, MCP_CAPABILITIES.readResource);
 
-    // listTools filters to allowlisted servers and tools
     expect(
       await listTools.call(
         {},
@@ -173,7 +171,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // callTool allows approved tool and blocks unapproved tool/server
     expect(
       await callTool.call(
         { arguments: { q: "bug" }, server: "linear", tool: "issues.search" },
@@ -196,7 +193,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // readResource enforces URI prefixes, traversal/sibling boundary checks, and byte cap
     expect(
       await readResource.call(
         { server: "linear", uri: "linear://issues/42" },
@@ -301,7 +297,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "invalid-output" });
 
-    // Dashboard attributes both MCP tool and MCP resource invocations to mod-a
     const runs = scopedRuns(
       {
         gaps: [],
@@ -315,14 +310,12 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     expect(labels).toContain("MCP tool");
     expect(labels).toContain("MCP resource");
 
-    // Unregistering closes the displaced adapter immediately
     expect(await hub.unregister("internal-admin")).toBe(true);
     expect(adminClosed).toHaveBeenCalledTimes(1);
     expect(hub.serverIds()).toEqual(["linear"]);
 
     await hub.shutdown();
     expect(closed).toHaveBeenCalledTimes(1);
-    // Repeated shutdown is idempotent
     await hub.shutdown();
     expect(closed).toHaveBeenCalledTimes(1);
   });
@@ -377,7 +370,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       "works_modules_operations",
     ]);
 
-    // Unauthorized external caller is denied cleanly
     const deniedReply = await server.handle(
       {
         id: 3,
@@ -389,7 +381,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     );
     expect(deniedReply.error?.code).toBe(-32_003);
 
-    // Least-privilege caller permitted for one operation is denied another
     await host.modules.authorization.grant({
       holder: { kind: "exact", principal: narrowCaller },
       requestedBy: MODULE_HOST_PRINCIPAL,
@@ -442,7 +433,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     );
     expect(narrowDenied.error?.code).toBe(-32_003);
 
-    // Colon-smuggled identifiers are rejected as invalid params before authorization
     const invalidTarget = await server.handle(
       {
         id: 33,
@@ -460,12 +450,10 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     );
     expect(invalidTarget.error?.code).toBe(-32_602);
 
-    // External invocations are recorded on the execution audit trail
     expect((execution.runs.list() as AuditRun[]).map(runLabel)).toContain(
       "Inter-module call"
     );
 
-    // Grant prefix scope for works_modules_* to the external caller
     const grant = await host.modules.authorization.grant({
       holder: { kind: "exact", principal: caller },
       requestedBy: MODULE_HOST_PRINCIPAL,
@@ -517,7 +505,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       },
     });
 
-    // Revoking the grant immediately blocks subsequent MCP calls
     await host.modules.authorization.revoke(
       { grantId: grant.id, kind: "grant" },
       "Client disconnected"
@@ -572,7 +559,7 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
         url,
       });
       if (url.includes("/stream-huge")) {
-        const chunk = new Uint8Array(64 * 1024).fill(65); // 64 KiB of 'A'
+        const chunk = new Uint8Array(64 * 1024).fill(65);
         const stream = new ReadableStream<Uint8Array>({
           pull(controller) {
             chunksPulled += 1;
@@ -627,7 +614,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       secrets: ["claude:apiKey", "fal:apiKey"],
     };
 
-    // Host injects Vault secrets, sets redirect:manual, scrubs Set-Cookie, and redacts short & long secrets in body AND headers
     const result = (await secretFetch.call(
       {
         body: JSON.stringify({ ping: true }),
@@ -671,7 +657,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     expect(result.body).not.toContain("k9!");
     expect(result.body).toContain("[REDACTED]");
 
-    // Legitimate fc*/fd* DNS hosts (fcm.googleapis.com, fdic.gov) are accepted
     for (const host of ["fcm.googleapis.com", "fdic.gov"]) {
       const ok = (await secretFetch.call(
         {
@@ -684,7 +669,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       expect(ok.status, `allow ${host}`).toBe(200);
     }
 
-    // Approved domains resolving to private/loopback/ULA/IPv4-mapped addresses are blocked before fetch
     const callsBeforeRebind = seenRequests.length;
     for (const host of [
       "rebind-ipv4.example.com",
@@ -705,7 +689,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     }
     expect(seenRequests).toHaveLength(callsBeforeRebind);
 
-    // Huge streaming response stops reading early without buffering the whole stream
     const huge = (await secretFetch.call(
       {
         inject: [{ header: "x-api-key", secret: "claude:apiKey" }],
@@ -720,7 +703,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     );
     expect(chunksPulled).toBeLessThan(60);
 
-    // Rejects HTTP, unapproved hosts, SSRF/loopback, unapproved methods, unapproved secrets, and header collisions
     await expect(
       secretFetch.call(
         {
@@ -783,12 +765,10 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "invalid-input" });
 
-    // Audit records host + secret ref without ever recording the secret value
     const runs = execution.runs.list();
     expect(JSON.stringify(runs)).not.toContain("sk-ant-super-secret-value");
     expect((runs as AuditRun[]).map(runLabel)).toContain("Secret proxy fetch");
 
-    // Long (>4096-byte) Vault secrets straddling the 2 MiB boundary never leak partial prefixes on either transport
     const longSecret = `sk-long-boundary-${"x".repeat(5000)}`;
     await vault.set("claude", "apiKey", longSecret);
     const padding = "A".repeat(SECRET_PROXY_LIMITS.maxResponseBodyBytes - 100);
@@ -799,7 +779,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       secrets: ["claude:apiKey"],
     };
 
-    // 1) Response.body streaming path
     const fetchBoundaryProxy = new SecretProxy({
       execution,
       fetch: () => {
@@ -849,7 +828,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       "fetch path leaks zero prefix of >4096-byte secret"
     ).not.toContain("sk-long-boundary-");
 
-    // 2) Default node:https pinned transport path
     const resDestroy = vi.fn();
     const reqDestroy = vi.fn();
     let pinnedAddresses: unknown;
@@ -944,7 +922,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
     const caps = moduleBusCapabilities(bus);
     const callMod = unary(caps, MODULE_BUS_CAPABILITIES.call);
 
-    // Stateful class-backed handler preserves `this` on both internal and external calls
     bus.registerOperation("mod-b", "format", new PrefixFormatterHandler("OK:"));
     bus.registerOperation("mod-cycle", "bounce", {
       handle: async (_input, { signal }) =>
@@ -959,7 +936,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       handle: () => Promise.resolve({ pong: true }),
     });
 
-    // Allowed inter-module call succeeds even while mod-a's workflows queue slot (concurrency 1) is occupied
     let releaseWorkflow: (() => void) | undefined;
     let workflowStarted: (() => void) | undefined;
     const workflowRunning = new Promise<void>((resolve) => {
@@ -1014,7 +990,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       await launched.result;
     }
 
-    // Unlisted target is refused
     await expect(
       callMod.call(
         { operation: "other", targetModuleId: "mod-b" },
@@ -1022,7 +997,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Self-call is refused
     await expect(
       callMod.call(
         { operation: "ping", targetModuleId: "mod-a" },
@@ -1030,7 +1004,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
       )
     ).rejects.toMatchObject({ code: "invalid-input" });
 
-    // Cyclic A -> mod-cycle -> A call is detected and rejected
     await expect(
       callMod.call(
         { operation: "bounce", targetModuleId: "mod-cycle" },

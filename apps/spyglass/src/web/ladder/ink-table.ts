@@ -2,7 +2,7 @@ import { districtPigment, inks } from "./ink-ladder";
 
 type Dash = readonly number[];
 
-export interface InkStyle {
+interface InkStyle {
   cue?: string;
   dash: Dash;
   hue: string;
@@ -39,7 +39,7 @@ const flat = <Id extends string>(
   meaning: string
 ): InkRow<Id> => ({ dash: [], hue, id, kind, meaning, weight: 0 });
 
-export const inkTable = [
+const inkTable = [
   line(
     "selection",
     inks.selection,
@@ -391,7 +391,7 @@ export const inkTable = [
   ),
 ] as const satisfies readonly InkStyle[];
 
-export type InkId = (typeof inkTable)[number]["id"];
+type InkId = (typeof inkTable)[number]["id"];
 
 const inkRows = new Map<InkId, InkStyle>(inkTable.map((row) => [row.id, row]));
 

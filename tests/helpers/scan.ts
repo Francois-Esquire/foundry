@@ -66,7 +66,7 @@ export function packageDirs(root = PACKAGES_DIR): string[] {
 }
 
 export function workspaceDirs(): string[] {
-  return ["apps", "examples", "packages", "tooling"]
+  return ["apps", "examples", "modules", "packages", "tooling"]
     .map((group) => join(REPO_ROOT, group))
     .filter((dir) => existsSync(dir))
     .flatMap((dir) => packageDirs(dir))

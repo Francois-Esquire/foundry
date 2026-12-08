@@ -1,12 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ProcessTable, stopOrphans } from "@foundry/lib/node/orphans";
 import {
@@ -19,7 +12,7 @@ import {
   type SpawnRecord,
   writePrivate,
 } from "@foundry/lib/node/spawn-record";
-import { anotherStart, startScript } from "@foundry/lib/testing";
+import { anotherStart, startScript, tempDirSync } from "@foundry/lib/testing";
 import { afterEach, expect, it } from "vitest";
 import { pidWritten } from "./helpers/pid-file";
 import { stopLeftover } from "./helpers/process-cleanup";
@@ -28,7 +21,6 @@ type Started = ProcessIdentity & { readonly started: string };
 
 const children: ChildProcess[] = [];
 const leftovers: Started[] = [];
-const made: string[] = [];
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
@@ -43,16 +35,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) {
     await cleanup();
   }
-  for (const dir of made.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
 });
 
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "orphans-"));
-  made.push(dir);
-  return dir;
-}
+const scratch = () => tempDirSync("orphans-");
 
 function identityOf(pid: number | undefined): Started {
   const started = pid === undefined ? undefined : nodeStartedAt(pid);

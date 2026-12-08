@@ -12,14 +12,12 @@ export default defineConfig({
       {
         test: {
           exclude: ["src/test/**/*.integration.test.ts"],
-          globals: true,
           include: ["src/test/**/*.test.ts"],
           name: "unit",
         },
       },
       {
         test: {
-          globals: true,
           include: ["src/test/**/*.integration.test.ts"],
           name: "integration",
         },

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   mkdtemp,
@@ -20,10 +20,21 @@ import { readDatabase } from "~/database/open";
 import { marblesDeliveries, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 import type { DeliveryRecord } from "~/lib/events/store";
+import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
-import { stopDaemon } from "./helpers/daemon";
-import { testHome } from "./helpers/home";
+import { type TestHome, testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
+
+async function stopDaemon(home: TestHome): Promise<void> {
+  execFileSync("bun", cliArgs("stop"), {
+    env: home.env,
+    stdio: "pipe",
+  });
+  await vi.waitFor(() => expect(daemonAlive(home.layout)).toBe(false), {
+    interval: 100,
+    timeout: 30_000,
+  });
+}
 
 const records = z.object({
   deliveries: z.array(z.unknown()),

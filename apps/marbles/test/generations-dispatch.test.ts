@@ -7,6 +7,7 @@ import { readLiveGenerations } from "~/database/open";
 import type { Engine } from "~/lib/engine";
 import type { DispatchInfo, DispatchOptions } from "~/model/connection";
 import { BackgroundRuns } from "~/workspace/background-runs";
+import { dispatchSchema } from "~/workspace/dispatch";
 import { type TestEngineOptions, testEngine } from "./helpers/engine";
 import {
   gone,
@@ -407,4 +408,19 @@ describe("a dispatched run that moves between engine generations", () => {
     await gone(first);
     expect((await workspace.getRun(started.runId)).status).toBe("completed");
   }, 150_000);
+});
+
+describe("dispatch schema", () => {
+  it("keeps a continued session's whole reference", () => {
+    const session = {
+      id: "s1",
+      implementation: "codex",
+      instance: "0123456789abcdef0123456789abcdef",
+      model: "gpt-5.5",
+      provider: "codex",
+    };
+    expect(dispatchSchema.parse({ prompt: "again", session }).session).toEqual(
+      session
+    );
+  });
 });

@@ -8,7 +8,6 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "html", "json-summary"],
     },
-    globals: true,
     include: ["src/test/**/*.test.ts"],
   },
 });

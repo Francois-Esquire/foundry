@@ -11,7 +11,7 @@ import { Workspace, WorkspaceCatalog, Workspaces } from "@foundry/workspaces";
 import { directory, directorySource } from "@foundry/workspaces/node";
 import { Git, git, Worktree } from "@foundry/workspaces/node/git";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
 import { makeRepository, runGit } from "./helpers/git";
 import { registration, seed } from "./helpers/records";
@@ -31,23 +31,6 @@ function change(path: string, ...flags: Flag[]): GitPathStatus {
 
 function onMain(...paths: GitPathStatus[]): GitSnapshot {
   return { branch: "main", detached: false, kind: "repository", paths };
-}
-
-async function withGitDir<T>(
-  gitDir: string,
-  work: () => Promise<T>
-): Promise<T> {
-  const inherited = process.env.GIT_DIR;
-  process.env.GIT_DIR = gitDir;
-  try {
-    return await work();
-  } finally {
-    if (inherited === undefined) {
-      Reflect.deleteProperty(process.env, "GIT_DIR");
-    } else {
-      process.env.GIT_DIR = inherited;
-    }
-  }
 }
 
 function recordingRunner() {
@@ -183,10 +166,19 @@ describe("Git status", () => {
     expect(await Git.at(gone).status(), "directory that is gone").toEqual({
       kind: "none",
     });
-    expect(
-      await withGitDir(join(elsewhere, ".git"), () => Git.at(plain).status()),
-      "inherited GIT_DIR pointing at another repository"
-    ).toEqual({ kind: "none" });
+    const previousGitDir = process.env.GIT_DIR;
+    vi.stubEnv("GIT_DIR", join(elsewhere, ".git"));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    try {
+      expect(
+        await Git.at(plain).status(),
+        "inherited GIT_DIR pointing at another repository"
+      ).toEqual({ kind: "none" });
+    } finally {
+      vi.stubEnv("GIT_DIR", previousGitDir);
+    }
 
     const refusals: readonly [string, (root: string) => Promise<unknown>][] = [
       [

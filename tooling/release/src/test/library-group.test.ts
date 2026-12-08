@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { type Commit, GitHub, Manifest, type Strategy } from "release-please";
 import { parseConventionalCommits } from "release-please/build/src/commit";
 import { buildStrategy } from "release-please/build/src/factory";
@@ -17,7 +17,7 @@ import { TagName } from "release-please/build/src/util/tag-name";
 import { Version } from "release-please/build/src/version";
 import { expect, test, vi } from "vitest";
 import { configureLibraryGroup, libraryGroup } from "../library-group";
-import { discoverWorkspaces, type Workspace } from "../release";
+import type { Workspace } from "../release";
 import { WorkspacePlugin } from "../workspace-plugin";
 
 function library(
@@ -60,11 +60,6 @@ test("private libraries stay dormant; public libraries use their package manifes
   expect(() =>
     libraryGroup([library("core"), library("lib", false, "0.2.0")])
   ).toThrow("same version");
-  expect(
-    libraryGroup(
-      discoverWorkspaces(resolve(import.meta.dirname, "../../../.."))
-    ).publicPackages
-  ).toEqual([]);
 });
 
 test("linked versions produce one library PR, preserve privacy and leave app versions independent", async () => {

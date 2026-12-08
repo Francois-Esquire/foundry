@@ -52,7 +52,11 @@ paths you changed. The `ultracite` skill holds the full code standards.
 
 - Vitest is the only test runner; never `bun test`. A package's `test` script is
   one `vitest run`. Packages whose code needs Bun (OpenTUI, `Bun.serve`) run it
-  on Bun with `bun ../../node_modules/vitest/vitest.mjs run`.
+  on Bun with `bun --bun vitest run`.
+- Keep at most one `vitest.config.ts` per workspace; never add secondary
+  `vitest.*.config.ts` files. Put specialized suites (`integration`, `browser`,
+  `package`, `electron`, etc.) in `test.projects` and select them with
+  `--project <name>` (with `test` running the base project(s)).
 - Packages keep tests in `src/test/`; apps keep tests in root `test/`. That
   folder is the `<tests>/` the skill refers to.
 - The `test-discipline` skill ([skills/test-discipline](./skills/test-discipline/SKILL.md))

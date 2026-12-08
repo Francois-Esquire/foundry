@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { loadWasmModule, WASM_PATH } from "../../src/host/engine";
 import { SpyglassWasmWorkspace } from "../../src/wasm/runtime";
 import { datasetReader } from "../../src/web/data/dataset-reader";
 import {
@@ -8,26 +8,6 @@ import {
   LENS_IDS,
   LENS_SCHEMA_VERSIONS,
 } from "../../src/web/data/wire-types";
-
-const WASM_FILE = resolve(
-  import.meta.dirname,
-  "../../dist/wasm/spyglass_wasm.wasm"
-);
-
-let cachedModule: WebAssembly.Module | undefined;
-
-function loadWasmModule(): WebAssembly.Module {
-  if (cachedModule !== undefined) {
-    return cachedModule;
-  }
-  if (!existsSync(WASM_FILE)) {
-    throw new Error(
-      `Missing compiled WASM binary at ${WASM_FILE}. Run \`bun run --cwd apps/spyglass build:wasm\` first.`
-    );
-  }
-  cachedModule = new WebAssembly.Module(readFileSync(WASM_FILE));
-  return cachedModule;
-}
 
 describe("spyglass-wasm universal runtime", () => {
   it("runs full analysis, progress callbacks, dependency inventory, and lazy file reads", async () => {
@@ -171,7 +151,7 @@ describe("spyglass-wasm universal runtime", () => {
 
   it("supports async instantiation, suffix-colliding package names, and safe progress callbacks", async () => {
     const workspace = await SpyglassWasmWorkspace.fromBytesAsync(
-      readFileSync(WASM_FILE)
+      readFileSync(WASM_PATH)
     );
     const sourceTree = {
       files: {
