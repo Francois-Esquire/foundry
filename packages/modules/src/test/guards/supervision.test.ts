@@ -207,6 +207,7 @@ describe("supervision", () => {
       readonly ownership?: ModuleOwnershipPolicy;
       readonly start?: ModuleProgramRuntimeAdapter["start"];
       readonly stopRetainedContainer?: (containerId: string) => Promise<void>;
+      readonly teardownObservationMs?: number;
     } = {}
   ) {
     const h = await platformHost();
@@ -243,7 +244,7 @@ describe("supervision", () => {
         },
         stopRetainedContainer,
         store: h.store.value,
-        teardownObservationMs: OBSERVATION_MS,
+        teardownObservationMs: options.teardownObservationMs ?? OBSERVATION_MS,
         versions,
         ...overrides,
       });
@@ -1014,12 +1015,18 @@ describe("supervision", () => {
   it("settles a start that cannot stop its retained container idle with one spent attempt, keeping the container ID", async () => {
     const fixture = await supervised({
       stopRetainedContainer: () => Promise.reject(new Error("driver down")),
+      teardownObservationMs: 1000,
     });
     await fixture.h.registry.setInstallationContainerId({
       containerId: "retained-1",
       expectedGeneration: 0,
       installationId: forecastInstallationId,
       now: 1,
+    });
+
+    fixture.h.files.once("release", async (id) => {
+      await elapse(OBSERVATION_MS * 2);
+      await fixture.h.files.value.release(id);
     });
 
     await expect(fixture.begin(), "start").rejects.toMatchObject({

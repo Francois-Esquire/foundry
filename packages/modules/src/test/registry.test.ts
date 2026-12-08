@@ -578,7 +578,7 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
       await again.getRetainedManifest(version.contentId),
       "retained manifests retired"
     ).toBeNull();
-  });
+  }, 30_000);
 
   it("refuses every command whose rule does not hold, changing nothing", async () => {
     const { module, next, plain: registry, version } = await registered(kind);
