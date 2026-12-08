@@ -56,11 +56,15 @@ export interface QueryAllOptions extends QueryOptions {
   readonly provider?: string;
 }
 
+export type UsageErrorCode = "account_not_found";
+
+export class UsageError extends DomainError<UsageErrorCode> {}
+
 export interface UsageAccountNotFoundErrorOptions extends DomainErrorOptions {
   readonly message?: string;
 }
 
-export class UsageAccountNotFoundError extends DomainError<"account_not_found"> {
+export class UsageAccountNotFoundError extends UsageError {
   readonly account: string;
   readonly registeredAccounts: readonly string[];
 

@@ -688,27 +688,29 @@ step(123);
       `
 import { packedWorkflow } from "./marbles.config";
 import {
+  CommandError,
+  PromptError,
   step,
-  TaskConflictError,
   TaskError,
   type TaskErrorCode,
-  TaskNotFoundError,
-  TaskRevisionConflictError,
+  UsageError,
+  type UsageErrorCode,
 } from "@foundry.sh/marbles";
 import {
   Artifacts,
+  CommandError as LibCommandError,
   Engine,
   MemoryArtifactStore,
   MemoryRunOutputSink,
   MemorySessionStore,
   Models,
   PORTABLE_OWNER_LIVENESS,
+  PromptError as LibPromptError,
   Sessions,
   TaskConflictError as LibTaskConflictError,
   TaskError as LibTaskError,
-  TaskNotFoundError as LibTaskNotFoundError,
-  TaskRevisionConflictError as LibTaskRevisionConflictError,
   Tasks,
+  UsageError as LibUsageError,
 } from "@foundry.sh/marbles/lib";
 import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
 import { piProvider } from "@foundry.sh/marbles/providers/pi";
@@ -752,18 +754,22 @@ const recorded = engine.executions.list().find((entry) => entry.name === "host-s
 const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
 if (
   TaskError !== LibTaskError ||
-  TaskConflictError !== LibTaskConflictError ||
-  TaskNotFoundError !== LibTaskNotFoundError ||
-  TaskRevisionConflictError !== LibTaskRevisionConflictError
+  UsageError !== LibUsageError ||
+  CommandError !== LibCommandError ||
+  PromptError !== LibPromptError
 ) {
-  throw new Error("TaskError classes must be identical across @foundry.sh/marbles and @foundry.sh/marbles/lib");
+  throw new Error("Root error classes must be identical across @foundry.sh/marbles and @foundry.sh/marbles/lib");
+}
+const usageCodeCheck: UsageErrorCode = "account_not_found";
+if (usageCodeCheck !== "account_not_found") {
+  throw new Error("Expected UsageErrorCode type to resolve");
 }
 const duplicateError = await new Tasks({ store: engine.taskStore })
   .create({ id: created.id, title: "Duplicate packed task" })
   .catch((error: unknown) => error);
 if (
   !(duplicateError instanceof TaskError) ||
-  !(duplicateError instanceof TaskConflictError) ||
+  !(duplicateError instanceof LibTaskConflictError) ||
   !(duplicateError instanceof LibTaskError)
 ) {
   throw new Error("TaskError instanceof must hold across entry points");

@@ -7,6 +7,7 @@ import {
   meteredAccount,
   type Snapshot,
   UsageAccountNotFoundError,
+  UsageError,
 } from "@foundry/usage";
 import {
   createCatalogPricing,
@@ -874,6 +875,7 @@ describe("usage scenarios", () => {
       ["share unknown (empty)", () => emptyUsage.share("nobody")],
     ] as const) {
       const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
       expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
       expect(error, stage).toMatchObject({
         account: "nobody",
@@ -891,6 +893,7 @@ describe("usage scenarios", () => {
       ["share unknown", () => usage.share("nobody")],
     ] as const) {
       const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
       expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
       expect(error, stage).toMatchObject({
         account: "nobody",

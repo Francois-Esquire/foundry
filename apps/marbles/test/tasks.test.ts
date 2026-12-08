@@ -12,7 +12,7 @@ import {
   workflow,
   workspace,
 } from "@foundry.sh/marbles";
-import { Catalog } from "@foundry.sh/marbles/lib";
+import { Catalog, TaskConflictError } from "@foundry.sh/marbles/lib";
 import {
   afterAll,
   afterEach,
@@ -24,11 +24,8 @@ import {
 } from "vitest";
 import {
   tasks as authoringTasks,
-  TaskConflictError,
   TaskError,
   type TaskErrorCode,
-  TaskNotFoundError,
-  TaskRevisionConflictError,
 } from "~/authoring";
 import type { CollectInput } from "~/authoring/catalog";
 import { setHost } from "~/authoring/runtime";
@@ -109,8 +106,6 @@ describe("tasks", () => {
     const code: TaskErrorCode | undefined =
       caught instanceof TaskError ? caught.code : undefined;
     expect(code).toBe("conflict");
-    expect(TaskNotFoundError.prototype).toBeInstanceOf(TaskError);
-    expect(TaskRevisionConflictError.prototype).toBeInstanceOf(TaskError);
   });
 
   it("is the host's workspace tasks, delivered to what the source observes", async () => {

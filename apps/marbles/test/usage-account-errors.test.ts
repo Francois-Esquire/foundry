@@ -1,6 +1,7 @@
 import { createUsage, UsageAccountNotFoundError } from "@foundry/usage";
 import { defineProvider, window } from "@foundry/usage/provider";
 import { afterEach, describe, expect, it } from "vitest";
+import { UsageError, type UsageErrorCode } from "~/authoring";
 import { dispose, setHost } from "~/authoring/runtime";
 import { usage } from "~/authoring/usage";
 import { isActionableError } from "~/cli/errors";
@@ -33,7 +34,11 @@ describe("usage missing-account errors in Marbles", () => {
       ["share (empty)", () => usage.share("anthropic")],
     ] as const) {
       const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
       expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
+      const code: UsageErrorCode | undefined =
+        error instanceof UsageError ? error.code : undefined;
+      expect(code, `${stage} code`).toBe("account_not_found");
       expect(isActionableError(error), `${stage} actionable`).toBe(true);
       expect(error, stage).toMatchObject({
         account: "anthropic",
@@ -76,7 +81,11 @@ describe("usage missing-account errors in Marbles", () => {
       ["share (populated)", () => usage.share("anthropic")],
     ] as const) {
       const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
       expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
+      const code: UsageErrorCode | undefined =
+        error instanceof UsageError ? error.code : undefined;
+      expect(code, `${stage} code`).toBe("account_not_found");
       expect(isActionableError(error), `${stage} actionable`).toBe(true);
       expect(error, stage).toMatchObject({
         account: "anthropic",
