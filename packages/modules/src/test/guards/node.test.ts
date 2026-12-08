@@ -18,7 +18,10 @@ import {
   ModuleInstallationFilesError,
 } from "@foundry/modules/node";
 import { buildModuleSdkPack } from "@foundry/modules/sdk";
-import { upgradeModuleWorkspaceSource } from "@foundry/modules/template";
+import {
+  MODULE_TEMPLATE_COMPOSER_VERSION,
+  upgradeModuleWorkspaceSource,
+} from "@foundry/modules/template";
 import { describe, expect, it } from "vitest";
 import { moduleFixture, VALID_MANIFEST } from "../helpers/module-fixture";
 import {
@@ -42,10 +45,12 @@ import {
   heartbeatTranscript,
   inlineProgramGateway,
   jsonOf,
+  LEGACY_ESLINT_CONFIG,
   linesAround,
   NOTES_MIGRATION_PATH,
   SERVER_PATH,
   type WorkspaceFiles,
+  withProvenanceFormat,
 } from "../helpers/template-workspace";
 
 describe("node", () => {
@@ -717,10 +722,14 @@ Bun.serve({
     const upgraded = upgradeModuleWorkspaceSource(legacy);
 
     expect(upgraded["package.json"]).not.toContain("@parcel/watcher");
+    expect(upgraded["package.json"]).not.toContain("typescript-eslint");
     expect(upgraded["packages/server/scripts/watch.ts"]).toBeUndefined();
     expect(upgraded["package.json"]).toContain('"build": "turbo run build"');
+    expect(upgraded["package.json"]).toContain('"typescript": "7.1.0-beta"');
+    expect(upgraded["package.json"]).toContain('"oxlint": "1.94.0"');
     expect(upgraded["turbo.json"]).toContain('"persistent": true');
-    expect(upgraded["eslint.config.js"]).toContain('"**/.tmp/**"');
+    expect(upgraded["eslint.config.js"]).toBeUndefined();
+    expect(upgraded[".oxlintrc.json"]).toContain('"**/.tmp/**"');
     expect(upgraded[".foundry/scripts/watch-build.ts"]).toBeUndefined();
     expect(upgraded["packages/server/package.json"]).toContain(
       '"dev": "bun --watch src/index.ts"'
@@ -729,7 +738,7 @@ Bun.serve({
       '"dev": "bunx vite --host 0.0.0.0"'
     );
     expect(upgraded[".foundry/provenance.json"]).toContain(
-      '"format": "foundry.module-template/13"'
+      `"format": "${MODULE_TEMPLATE_COMPOSER_VERSION}"`
     );
     expect(upgraded["packages/server/src/index.ts"]).toContain(
       "return serveApplication(request)"
@@ -928,8 +937,99 @@ Bun.serve({
     expect(upgraded["foundry.module.json"]).toContain('"Repaired Module"');
     expect(upgraded["turbo.json"]).toContain('"persistent": true');
     expect(upgraded[".foundry/provenance.json"]).toContain(
-      '"format": "foundry.module-template/13"'
+      `"format": "${MODULE_TEMPLATE_COMPOSER_VERSION}"`
     );
+  });
+
+  it("upgrades generation 13 TypeScript 6 and ESLint workspaces to TypeScript 7 and Oxlint while preserving authored linter configs and custom devDependencies", async () => {
+    const { files } = await composeReactWorkspace();
+    const rootPackage = jsonOf<{ devDependencies: Record<string, string> }>(
+      files,
+      "package.json"
+    );
+    rootPackage.devDependencies = {
+      ...rootPackage.devDependencies,
+      "@eslint/js": "^10.0.1",
+      eslint: "^10.7.0",
+      typescript: "^6.0.3",
+      "typescript-eslint": "^8.62.1",
+      vitest: "^5.1.1",
+    };
+    Reflect.deleteProperty(rootPackage.devDependencies, "oxlint");
+
+    const sdkPackage = jsonOf<{ scripts: Record<string, string> }>(
+      files,
+      "packages/module-sdk/package.json"
+    );
+    sdkPackage.scripts.lint = "eslint src scripts";
+    sdkPackage.scripts["lint:fix"] = "eslint src scripts --fix";
+
+    const legacy: Record<string, string> = {
+      ...withProvenanceFormat(files, 13),
+      "eslint.config.js": LEGACY_ESLINT_CONFIG,
+      "package.json": `${JSON.stringify(rootPackage, null, 2)}\n`,
+      "packages/module-sdk/package.json": `${JSON.stringify(sdkPackage, null, 2)}\n`,
+    };
+    Reflect.deleteProperty(legacy, ".oxlintrc.json");
+
+    const upgraded = upgradeModuleWorkspaceSource(legacy);
+    expect(upgraded["eslint.config.js"]).toBeUndefined();
+    expect(upgraded[".oxlintrc.json"]).toBe(files[".oxlintrc.json"]);
+    expect(
+      jsonOf<{ devDependencies: Record<string, string> }>(
+        upgraded,
+        "package.json"
+      ).devDependencies
+    ).toMatchObject({
+      oxlint: "1.94.0",
+      typescript: "7.1.0-beta",
+      vitest: "^5.1.1",
+    });
+    expect(
+      jsonOf<{ devDependencies: Record<string, string> }>(
+        upgraded,
+        "package.json"
+      ).devDependencies["@eslint/js"]
+    ).toBeUndefined();
+    expect(
+      jsonOf<{ devDependencies: Record<string, string> }>(
+        upgraded,
+        "package.json"
+      ).devDependencies.eslint
+    ).toBeUndefined();
+    expect(
+      jsonOf<{ devDependencies: Record<string, string> }>(
+        upgraded,
+        "package.json"
+      ).devDependencies["typescript-eslint"]
+    ).toBeUndefined();
+    expect(
+      jsonOf<{ scripts: Record<string, string> }>(
+        upgraded,
+        "packages/module-sdk/package.json"
+      ).scripts
+    ).toMatchObject({
+      lint: "oxlint src scripts",
+      "lint:fix": "oxlint src scripts --fix",
+    });
+    expect(upgradeModuleWorkspaceSource(upgraded)).toBe(upgraded);
+
+    const authoredEslint = `${LEGACY_ESLINT_CONFIG}// custom rule\n`;
+    expect(() =>
+      upgradeModuleWorkspaceSource({
+        ...legacy,
+        "eslint.config.js": authoredEslint,
+      })
+    ).toThrow("Migrate the authored eslint.config.js to .oxlintrc.json");
+    const authoredOxlint = `${JSON.stringify({ rules: { "no-console": "error" } }, null, 2)}\n`;
+    const preserved = upgradeModuleWorkspaceSource({
+      ...legacy,
+      ".oxlintrc.json": authoredOxlint,
+      "eslint.config.js": authoredEslint,
+    });
+    expect(preserved["eslint.config.js"]).toBe(authoredEslint);
+    expect(preserved[".oxlintrc.json"]).toBe(authoredOxlint);
+    expect(upgradeModuleWorkspaceSource(preserved)).toBe(preserved);
   });
 
   it("gives a composed workspace with no views a home view named after its package", () => {

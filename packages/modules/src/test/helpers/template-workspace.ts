@@ -10,7 +10,8 @@ import {
   type ModuleProjectIdentity,
   type ModuleTemplate,
 } from "@foundry/modules/template";
-import { ScriptTarget, transpileModule } from "typescript";
+import { ScriptTarget } from "typescript/ast";
+import { API } from "typescript/sync";
 
 import { reactModuleBase } from "./module-base";
 
@@ -20,6 +21,24 @@ export const SERVER_PATH = "packages/server/src/index.ts";
 export const DATABASE_INDEX_PATH = "packages/database/src/index.ts";
 export const NOTES_MIGRATION_PATH = "packages/database/drizzle/0000_notes.sql";
 const SDK_ENTRY_PATH = "packages/module-sdk/dist/index.js";
+
+export const LEGACY_ESLINT_CONFIG = `import eslint from "@eslint/js";
+import tseslint from "typescript-eslint";
+
+export default tseslint.config(
+  {
+    ignores: [
+      "**/.tmp/**",
+      "**/.turbo/**",
+      "**/dist/**",
+      "**/generated/**",
+      "**/node_modules/**",
+    ],
+  },
+  eslint.configs.recommended,
+  ...tseslint.configs.recommended,
+);
+`;
 
 export const weatherProject: ModuleProjectIdentity = {
   displayName: "Weather Module",
@@ -189,19 +208,23 @@ export function inlineProgramGateway(
   if (start < 0) {
     throw new Error(`Program has no ${from}`);
   }
-  runInNewContext(
-    transpileModule(server.slice(start), {
+  const api = new API();
+  let outputText: string;
+  try {
+    ({ outputText } = api.transpileModule(server.slice(start), {
       compilerOptions: { target: ScriptTarget.ESNext },
-    }).outputText,
-    {
-      Bun: {
-        serve(options: { websocket: GatewaySocketHandler }) {
-          handler = options.websocket;
-        },
+    }));
+  } finally {
+    api.close();
+  }
+  runInNewContext(outputText, {
+    Bun: {
+      serve(options: { websocket: GatewaySocketHandler }) {
+        handler = options.websocket;
       },
-      port: 3000,
-    }
-  );
+    },
+    port: 3000,
+  });
   if (handler === undefined) {
     throw new Error("Program did not register its gateway");
   }
@@ -267,7 +290,12 @@ export function generationNineWorkspace(
     current,
     "package.json"
   );
+  rootPackage.devDependencies["@eslint/js"] = "^10.0.1";
   rootPackage.devDependencies["@parcel/watcher"] = "2.5.1";
+  rootPackage.devDependencies.eslint = "^10.7.0";
+  Reflect.deleteProperty(rootPackage.devDependencies, "oxlint");
+  rootPackage.devDependencies.typescript = "^6.0.3";
+  rootPackage.devDependencies["typescript-eslint"] = "^8.62.1";
   const legacyDatabase = `import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
@@ -276,11 +304,12 @@ import * as schema from "./schema";
 const path = process.env.FOUNDRY_MODULE_DATA_PATH ?? "/foundry/data/data.sqlite";
 const client = new Database(path);
 `;
-  return {
+  const workspace: Record<string, string> = {
     ...current,
     ".foundry/provenance.json": JSON.stringify({
       format: "foundry.module-template/9",
     }),
+    "eslint.config.js": LEGACY_ESLINT_CONFIG,
     "package.json": `${JSON.stringify(rootPackage, null, 2)}\n`,
     "packages/database/src/index.ts": legacyDatabase,
     "packages/server/scripts/watch.ts": `export {};
@@ -289,4 +318,6 @@ const commands = [
 ];
 `,
   };
+  Reflect.deleteProperty(workspace, ".oxlintrc.json");
+  return workspace;
 }

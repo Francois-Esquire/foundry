@@ -1,8 +1,32 @@
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import ts from "typescript";
+import {
+  type ClassDeclaration,
+  type HeritageClause,
+  type InterfaceDeclaration,
+  isClassDeclaration,
+  isExpressionWithTypeArguments,
+  isGetAccessorDeclaration,
+  isIdentifier,
+  isInterfaceDeclaration,
+  isMethodDeclaration,
+  isMethodSignatureDeclaration,
+  isNoSubstitutionTemplateLiteral,
+  isPrivateIdentifier,
+  isPropertyDeclaration,
+  isPropertySignatureDeclaration,
+  isStringLiteral,
+  isTypeAliasDeclaration,
+  isUnionTypeNode,
+  isVariableStatement,
+  type Node,
+  type PropertyName,
+  type SourceFile,
+  SyntaxKind,
+} from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
+  nodeModifiers,
   PACKAGES_DIR,
   packageDirs,
   parseModuleImports,
@@ -51,20 +75,17 @@ function domainPackages(): DomainPackage[] {
   return domains;
 }
 
-function isExported(node: ts.Node): boolean {
-  return (
-    ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node) ?? []).some(
-      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
-    )
+function isExported(node: Node): boolean {
+  return nodeModifiers(node).some(
+    (modifier) => modifier.kind === SyntaxKind.ExportKeyword
   );
 }
 
-function memberName(name: ts.PropertyName | undefined): string | null {
+function memberName(name: PropertyName | undefined): string | null {
   if (name === undefined) {
     return null;
   }
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) {
+  if (isIdentifier(name) || isStringLiteral(name)) {
     return name.text;
   }
   return null;
@@ -75,66 +96,80 @@ interface MemberInfo {
   readonly optional: boolean;
 }
 
-function interfaceMembers(node: ts.InterfaceDeclaration): MemberInfo[] {
+function interfaceMembers(node: InterfaceDeclaration): MemberInfo[] {
   const members: MemberInfo[] = [];
   for (const member of node.members) {
-    if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
+    if (
+      isMethodSignatureDeclaration(member) ||
+      isPropertySignatureDeclaration(member)
+    ) {
       const name = memberName(member.name);
       if (name !== null) {
-        members.push({ name, optional: member.questionToken !== undefined });
+        members.push({
+          name,
+          optional: member.postfixToken?.kind === SyntaxKind.QuestionToken,
+        });
       }
     }
   }
   return members;
 }
 
-function classPublicMembers(node: ts.ClassDeclaration): MemberInfo[] {
+function classPublicMembers(node: ClassDeclaration): MemberInfo[] {
   const members: MemberInfo[] = [];
   for (const member of node.members) {
     if (
       !(
-        ts.isMethodDeclaration(member) ||
-        ts.isPropertyDeclaration(member) ||
-        ts.isGetAccessorDeclaration(member)
+        isMethodDeclaration(member) ||
+        isPropertyDeclaration(member) ||
+        isGetAccessorDeclaration(member)
       )
     ) {
       continue;
     }
-    const modifiers = ts.getModifiers(member) ?? [];
-    const isPrivate = modifiers.some(
+    const isPrivate = nodeModifiers(member).some(
       (modifier) =>
-        modifier.kind === ts.SyntaxKind.PrivateKeyword ||
-        modifier.kind === ts.SyntaxKind.ProtectedKeyword
+        modifier.kind === SyntaxKind.PrivateKeyword ||
+        modifier.kind === SyntaxKind.ProtectedKeyword
     );
     if (isPrivate) {
       continue;
     }
-    if (ts.isPrivateIdentifier(member.name)) {
+    if (isPrivateIdentifier(member.name)) {
       continue;
     }
     const name = memberName(member.name);
     if (name !== null) {
-      members.push({ name, optional: member.questionToken !== undefined });
+      members.push({
+        name,
+        optional:
+          "postfixToken" in member &&
+          member.postfixToken?.kind === SyntaxKind.QuestionToken,
+      });
     }
   }
   return members;
 }
 
-function heritageExpressionText(clause: ts.HeritageClause): string[] {
-  return clause.types.map((type) => type.expression.getText());
+function heritageExpressionText(
+  clause: HeritageClause,
+  sourceFile: SourceFile
+): string[] {
+  return clause.types.map((type) =>
+    isExpressionWithTypeArguments(type)
+      ? type.expression.getText(sourceFile)
+      : type.getText(sourceFile)
+  );
 }
 
-function collectStringLiterals(node: ts.Node): string[] {
+function collectStringLiterals(node: Node): string[] {
   const values: string[] = [];
-  const visit = (current: ts.Node): void => {
-    if (
-      ts.isStringLiteral(current) ||
-      ts.isNoSubstitutionTemplateLiteral(current)
-    ) {
+  const visit = (current: Node): void => {
+    if (isStringLiteral(current) || isNoSubstitutionTemplateLiteral(current)) {
       values.push(current.text);
       return;
     }
-    ts.forEachChild(current, visit);
+    current.forEachChild(visit);
   };
   visit(node);
   return values;
@@ -153,8 +188,8 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
       }
       const sourceFile = parseSourceFile(storeTarget);
       const storeInterfaces = sourceFile.statements.filter(
-        (statement): statement is ts.InterfaceDeclaration =>
-          ts.isInterfaceDeclaration(statement) &&
+        (statement): statement is InterfaceDeclaration =>
+          isInterfaceDeclaration(statement) &&
           isExported(statement) &&
           STORE_PORT_NAME.test(statement.name.text)
       );
@@ -222,10 +257,10 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
           }
           let containerName: string | undefined;
           let members: MemberInfo[] = [];
-          if (ts.isClassDeclaration(statement) && statement.name) {
+          if (isClassDeclaration(statement) && statement.name) {
             containerName = statement.name.text;
             members = classPublicMembers(statement);
-          } else if (ts.isInterfaceDeclaration(statement)) {
+          } else if (isInterfaceDeclaration(statement)) {
             containerName = statement.name.text;
             members = interfaceMembers(statement);
           }
@@ -295,14 +330,14 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
           continue;
         }
         if (
-          ts.isClassDeclaration(statement) &&
+          isClassDeclaration(statement) &&
           statement.name?.text.endsWith("Error")
         ) {
           const extendsClause = statement.heritageClauses?.find(
-            (clause) => clause.token === ts.SyntaxKind.ExtendsKeyword
+            (clause) => clause.token === SyntaxKind.ExtendsKeyword
           );
           const bases = extendsClause
-            ? heritageExpressionText(extendsClause)
+            ? heritageExpressionText(extendsClause, sourceFile)
             : [];
           if (bases.includes("Error")) {
             violations.push(
@@ -311,9 +346,9 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
           }
         }
         if (
-          ts.isTypeAliasDeclaration(statement) &&
+          isTypeAliasDeclaration(statement) &&
           statement.name.text.endsWith("ErrorCode") &&
-          ts.isUnionTypeNode(statement.type)
+          isUnionTypeNode(statement.type)
         ) {
           for (const literal of collectStringLiterals(statement.type)) {
             if (!SNAKE_CASE_CODE.test(literal)) {
@@ -323,10 +358,10 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
             }
           }
         }
-        if (ts.isVariableStatement(statement)) {
+        if (isVariableStatement(statement)) {
           for (const decl of statement.declarationList.declarations) {
             if (
-              ts.isIdentifier(decl.name) &&
+              isIdentifier(decl.name) &&
               decl.name.text.endsWith("_ERROR_CODES") &&
               decl.initializer !== undefined
             ) {

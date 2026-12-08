@@ -2,9 +2,9 @@
 import { foundry } from "@foundry/prompts";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import type { ESTree } from "@oxlint/plugins";
-import { parse } from "@typescript-eslint/parser";
 import { describe, expect, it } from "vitest";
 import { type PromptNode, promptOf } from "../../prompts/nodes";
+import { parse } from "../helpers/ts-parser";
 
 const MANY_HOLES = 40_000;
 

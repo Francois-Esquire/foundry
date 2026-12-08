@@ -57,7 +57,7 @@
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "ai": "7.0.179",
-    "typescript-7": "npm:typescript@^7.0.2"
+    "typescript": "7.1.0-beta"
   },
   "peerDependencies": {
     "@ai-sdk/provider": "4.0.39",

@@ -12,8 +12,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { Archive, JSONC, serve, sleep, spawn } from "bun";
 import {
-  createSourceFile,
-  forEachChild,
   isCallExpression,
   isExportDeclaration,
   isExternalModuleReference,
@@ -25,10 +23,11 @@ import {
   isModuleDeclaration,
   isStringLiteral,
   type Node,
-  ScriptTarget,
+  type SourceFile,
   SyntaxKind,
-} from "typescript";
-import { expect, test } from "vitest";
+} from "typescript/ast";
+import { API } from "typescript/async";
+import { afterAll, expect, test } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { stateDatabase } from "~/layout";
@@ -308,37 +307,65 @@ function specifierOf(node: Node): Node | undefined {
     : undefined;
 }
 
-function moduleSpecifiers(source: string): string[] {
+let parserApi: API | undefined;
+
+function getParserApi(): API {
+  if (parserApi === undefined) {
+    parserApi = new API({ cwd: PACKAGE_ROOT });
+  }
+  return parserApi;
+}
+
+afterAll(async () => {
+  await parserApi?.close();
+  parserApi = undefined;
+});
+
+async function parseText(
+  fileName: string,
+  source: string
+): Promise<SourceFile> {
+  const retained = await getParserApi().createSourceFile(fileName, source);
+  const { sourceFile } = retained;
+  await retained.dispose();
+  return sourceFile;
+}
+
+async function moduleSpecifiers(
+  source: string,
+  fileName = "package.ts"
+): Promise<string[]> {
   const imports: string[] = [];
   function inspect(node: Node) {
     const specifier = specifierOf(node);
     if (specifier && isStringLiteral(specifier)) {
       imports.push(specifier.text);
     }
-    forEachChild(node, inspect);
+    node.forEachChild(inspect);
   }
-  const file = createSourceFile(
-    "package.ts",
-    source,
-    ScriptTarget.Latest,
-    true
-  );
+  const file = await parseText(fileName, source);
   inspect(file);
   return [
-    ...file.typeReferenceDirectives.map(({ fileName }) => fileName),
+    ...file.typeReferenceDirectives.map(({ fileName: ref }) => ref),
     ...imports,
   ];
 }
 
-function privateImports(source: string): string[] {
-  return moduleSpecifiers(source).filter(
+async function privateImports(
+  source: string,
+  fileName = "package.ts"
+): Promise<string[]> {
+  return (await moduleSpecifiers(source, fileName)).filter(
     (specifier) =>
       specifier.startsWith("@foundry/") || specifier.startsWith("~/")
   );
 }
 
-function importedPackages(source: string): string[] {
-  return moduleSpecifiers(source).flatMap((specifier) => {
+async function importedPackages(
+  source: string,
+  fileName = "package.ts"
+): Promise<string[]> {
+  return (await moduleSpecifiers(source, fileName)).flatMap((specifier) => {
     if (specifier.startsWith(".") || specifier.startsWith("node:")) {
       return [];
     }
@@ -459,18 +486,16 @@ function distFiles(dist: string, directory = dist): string[] {
   });
 }
 
-function staticGraph(dist: string, entry: string): string[] {
+async function staticGraph(dist: string, entry: string): Promise<string[]> {
   const seen = new Set<string>();
-  function visit(file: string) {
+  async function visit(file: string) {
     if (seen.has(file)) {
       return;
     }
     seen.add(file);
-    const source = createSourceFile(
+    const source = await parseText(
       file,
-      readFileSync(join(dist, file), "utf8"),
-      ScriptTarget.Latest,
-      true
+      readFileSync(join(dist, file), "utf8")
     );
     for (const node of source.statements) {
       if (
@@ -479,27 +504,25 @@ function staticGraph(dist: string, entry: string): string[] {
         isStringLiteral(node.moduleSpecifier) &&
         node.moduleSpecifier.text.startsWith(".")
       ) {
-        visit(join(dirname(file), node.moduleSpecifier.text));
+        await visit(join(dirname(file), node.moduleSpecifier.text));
       }
     }
   }
-  visit(entry);
+  await visit(entry);
   return [...seen];
 }
 
-function staticImports(dist: string, entry: string): string[] {
+async function staticImports(dist: string, entry: string): Promise<string[]> {
   const seen = new Set<string>();
   const specifiers = new Set<string>();
-  function visit(file: string) {
+  async function visit(file: string) {
     if (seen.has(file)) {
       return;
     }
     seen.add(file);
-    const source = createSourceFile(
+    const source = await parseText(
       file,
-      readFileSync(join(dist, file), "utf8"),
-      ScriptTarget.Latest,
-      true
+      readFileSync(join(dist, file), "utf8")
     );
     for (const node of source.statements) {
       if (
@@ -509,14 +532,14 @@ function staticImports(dist: string, entry: string): string[] {
       ) {
         const { text } = node.moduleSpecifier;
         if (text.startsWith(".")) {
-          visit(join(dirname(file), text));
+          await visit(join(dirname(file), text));
         } else {
           specifiers.add(text);
         }
       }
     }
   }
-  visit(entry);
+  await visit(entry);
   return [...specifiers];
 }
 
@@ -643,9 +666,9 @@ test("the tarball installs and shares the library registry with the CLI", async 
     for (const file of distFiles(join(installed, "dist"))) {
       if (file.endsWith(".js") || file.endsWith(".d.ts")) {
         const source = readFileSync(join(installed, "dist", file), "utf8");
-        expect(privateImports(source)).toEqual([]);
+        expect(await privateImports(source, file)).toEqual([]);
         expect(
-          moduleSpecifiers(source).filter((specifier) =>
+          (await moduleSpecifiers(source, file)).filter((specifier) =>
             specifier.startsWith("@fal-ai/")
           ),
           `${file} imports fal`
@@ -654,8 +677,9 @@ test("the tarball installs and shares the library registry with the CLI", async 
       if (file.endsWith(".d.ts")) {
         expect(
           undeclaredPackages(
-            importedPackages(
-              readFileSync(join(installed, "dist", file), "utf8")
+            await importedPackages(
+              readFileSync(join(installed, "dist", file), "utf8"),
+              file
             ),
             manifest.dependencies
           ),
@@ -800,35 +824,44 @@ console.log(nested.text, "|", typeof PromptError === "function");
     ];
     for (const entry of [...entries, ...PROVIDER_ENTRIES]) {
       expect(
-        staticImports(join(installed, "dist"), `${entry}.js`).filter(
+        (await staticImports(join(installed, "dist"), `${entry}.js`)).filter(
           (specifier) => OPTIONAL_PROVIDER_SDKS.includes(specifier)
         ),
         `${entry} eagerly imports an optional provider SDK`
       ).toEqual([]);
     }
-    const graphText = (entry: string) =>
-      staticGraph(join(installed, "dist"), `${entry}.js`)
+    const graphCache = new Map<string, string>();
+    const graphText = async (entry: string) => {
+      const cached = graphCache.get(entry);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const text = (await staticGraph(join(installed, "dist"), `${entry}.js`))
         .map((file) => readFileSync(join(installed, "dist", file), "utf8"))
         .join("\n");
+      graphCache.set(entry, text);
+      return text;
+    };
     for (const [provider, marker] of Object.entries(OPT_IN_MODELS)) {
-      expect(graphText(provider)).toContain(marker);
+      expect(await graphText(provider)).toContain(marker);
       for (const entry of [...entries, ...PROVIDER_ENTRIES].filter(
         (each) => each !== provider && !MODEL_FACTORY_ENTRIES.has(each)
       )) {
         expect(
-          graphText(entry).includes(marker),
+          (await graphText(entry)).includes(marker),
           `${entry} imports the models behind ${provider}`
         ).toBe(false);
       }
     }
     for (const [provider, marker] of Object.entries(OPT_IN_MARKERS)) {
-      expect(graphText(provider), `${provider} holds its provider`).toContain(
-        marker
-      );
+      expect(
+        await graphText(provider),
+        `${provider} holds its provider`
+      ).toContain(marker);
       for (const entry of [...entries, ...PROVIDER_ENTRIES]) {
         if (entry !== provider) {
           expect(
-            graphText(entry).includes(marker),
+            (await graphText(entry)).includes(marker),
             `${entry} imports ${provider}`
           ).toBe(false);
         }

@@ -39,8 +39,8 @@ function sdkFiles(): Readonly<Record<string, string>> {
           "format:fix":
             "prettier --write . --ignore-path ../../.prettierignore",
           generate: "bun scripts/generate.ts",
-          lint: "eslint src scripts",
-          "lint:fix": "eslint src scripts --fix",
+          lint: "oxlint src scripts",
+          "lint:fix": "oxlint src scripts --fix",
           typecheck: "tsc --noEmit -p tsconfig.json",
         },
         type: "module",

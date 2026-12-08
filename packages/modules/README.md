@@ -420,10 +420,19 @@ whether to apply it. Workspace upgrades remain explicit through
 workspace from a `ModuleBase`: an `id`, a `name`, a file tree, and optional agent
 `instructions`. The base becomes `packages/app`; the composer adds the server,
 database, SDK, and workspace files and records the base digest and SDK version in
-`.foundry/provenance.json`. `moduleTemplateBaseIssue` applies the same rule up front:
-the base needs a valid `package.json` with a non-empty `scripts.build`, no
-`workspaces`, and no files under composer-owned paths. Choosing which bases to offer
-is the caller's concern.
+`.foundry/provenance.json`. Composed and upgraded Module workspaces pin
+`typescript` `7.1.0-beta` for `tsc --noEmit` typechecking, format with Prettier,
+and lint with `oxlint` (`1.94.0`) via root `.oxlintrc.json` (preserving the
+previous ESLint and `typescript-eslint` recommended syntax ruleset without a
+TypeScript 6 parser dependency); upgrades remove unmodified legacy composer
+`eslint.config.js` files and ESLint root devDependencies while preserving
+authored linter configurations. If a workspace has a customized `eslint.config.js`,
+migrate its rules to `.oxlintrc.json` before upgrading; otherwise the upgrade
+stops with an error to avoid silently dropping those rules.
+`moduleTemplateBaseIssue` applies the same rule
+up front: the base needs a valid `package.json` with a non-empty `scripts.build`,
+no `workspaces`, and no files under composer-owned paths. Choosing which bases
+to offer is the caller's concern.
 
 ## Package and move a Module
 

@@ -1,7 +1,30 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import {
+  type CallExpression,
+  type ExportDeclaration,
+  type ExportSpecifier,
+  type ImportClause,
+  type ImportSpecifier,
+  isCallExpression,
+  isExportDeclaration,
+  isExternalModuleReference,
+  isIdentifier,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
+  isImportTypeNode,
+  isLiteralTypeNode,
+  isNamedExports,
+  isNamedImports,
+  isNoSubstitutionTemplateLiteral,
+  isStringLiteral,
+  type Node,
+  type NodeArray,
+  type SourceFile,
+  SyntaxKind,
+} from "typescript/ast";
+import { API } from "typescript/async";
 import { expect, it } from "vitest";
 
 const source = fileURLToPath(new URL("../src/", import.meta.url));
@@ -18,47 +41,47 @@ type ModuleReference =
   | { readonly kind: "dynamic"; readonly expression: string };
 
 function namedTypeOnly(
-  elements: ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>
+  elements: NodeArray<ImportSpecifier | ExportSpecifier>
 ): boolean {
   return elements.length > 0 && elements.every((element) => element.isTypeOnly);
 }
 
-function importIsTypeOnly(clause: ts.ImportClause | undefined): boolean {
+function importIsTypeOnly(clause: ImportClause | undefined): boolean {
   if (!clause) {
     return false;
   }
-  if (clause.isTypeOnly) {
+  if (clause.phaseModifier === SyntaxKind.TypeKeyword) {
     return true;
   }
   const bindings = clause.namedBindings;
   return (
     clause.name === undefined &&
     bindings !== undefined &&
-    ts.isNamedImports(bindings) &&
+    isNamedImports(bindings) &&
     namedTypeOnly(bindings.elements)
   );
 }
 
-function exportIsTypeOnly(declaration: ts.ExportDeclaration): boolean {
+function exportIsTypeOnly(declaration: ExportDeclaration): boolean {
   const clause = declaration.exportClause;
   return (
     declaration.isTypeOnly ||
     (clause !== undefined &&
-      ts.isNamedExports(clause) &&
+      isNamedExports(clause) &&
       namedTypeOnly(clause.elements))
   );
 }
 
-function staticSpecifier(node: ts.Node | undefined): string | undefined {
+function staticSpecifier(node: Node | undefined): string | undefined {
   return node &&
-    (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+    (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node))
     ? node.text
     : undefined;
 }
 
 function moduleReference(
-  file: ts.SourceFile,
-  node: ts.Node | undefined,
+  file: SourceFile,
+  node: Node | undefined,
   typeOnly: boolean
 ): ModuleReference {
   const specifier = staticSpecifier(node);
@@ -67,31 +90,31 @@ function moduleReference(
     : { kind: "static", specifier, typeOnly };
 }
 
-function isModuleCall(node: ts.Node): node is ts.CallExpression {
+function isModuleCall(node: Node): node is CallExpression {
   return (
-    ts.isCallExpression(node) &&
-    (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-      (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    isCallExpression(node) &&
+    (node.expression.kind === SyntaxKind.ImportKeyword ||
+      (isIdentifier(node.expression) && node.expression.text === "require"))
   );
 }
 
 function referenceOf(
-  file: ts.SourceFile,
-  node: ts.Node
+  file: SourceFile,
+  node: Node
 ): ModuleReference | undefined {
-  if (ts.isImportDeclaration(node)) {
+  if (isImportDeclaration(node)) {
     return moduleReference(
       file,
       node.moduleSpecifier,
       importIsTypeOnly(node.importClause)
     );
   }
-  if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+  if (isExportDeclaration(node) && node.moduleSpecifier) {
     return moduleReference(file, node.moduleSpecifier, exportIsTypeOnly(node));
   }
   if (
-    ts.isImportEqualsDeclaration(node) &&
-    ts.isExternalModuleReference(node.moduleReference)
+    isImportEqualsDeclaration(node) &&
+    isExternalModuleReference(node.moduleReference)
   ) {
     return moduleReference(
       file,
@@ -102,25 +125,25 @@ function referenceOf(
   if (isModuleCall(node)) {
     return moduleReference(file, node.arguments[0], false);
   }
-  if (ts.isImportTypeNode(node)) {
+  if (isImportTypeNode(node)) {
     const { argument } = node;
     return moduleReference(
       file,
-      ts.isLiteralTypeNode(argument) ? argument.literal : argument,
+      isLiteralTypeNode(argument) ? argument.literal : argument,
       true
     );
   }
   return undefined;
 }
 
-function references(file: ts.SourceFile): ModuleReference[] {
+function references(file: SourceFile): ModuleReference[] {
   const found: ModuleReference[] = [];
-  const visit = (node: ts.Node) => {
+  const visit = (node: Node) => {
     const reference = referenceOf(file, node);
     if (reference) {
       found.push(reference);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return found;
@@ -190,11 +213,20 @@ function describeReference(reference: ModuleReference): string {
 
 type Rule = (path: string, reference: ModuleReference) => boolean;
 
-function violations(path: string, text: string, rule: Rule): string[] {
-  const parsed = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  return references(parsed)
-    .filter((reference) => rule(path, reference))
-    .map(describeReference);
+async function violations(
+  api: API,
+  path: string,
+  text: string,
+  rule: Rule
+): Promise<string[]> {
+  const retained = await api.createSourceFile(path, text);
+  try {
+    return references(retained.sourceFile)
+      .filter((reference) => rule(path, reference))
+      .map(describeReference);
+  } finally {
+    await retained.dispose();
+  }
 }
 
 const forbidden: Rule = (path, reference) => !allowed(path, reference);
@@ -202,12 +234,17 @@ const forbidden: Rule = (path, reference) => !allowed(path, reference);
 async function componentViolations(rule: Rule): Promise<string[]> {
   const files = await readdir(components, { recursive: true });
   const found: string[] = [];
-  for (const file of files.filter((name) => SOURCE_FILE.test(name))) {
-    const path = resolve(components, file);
-    const text = await readFile(path, "utf8");
-    for (const violation of violations(path, text, rule)) {
-      found.push(`${file}: ${violation}`);
+  const api = new API({ cwd: source });
+  try {
+    for (const file of files.filter((name) => SOURCE_FILE.test(name))) {
+      const path = resolve(components, file);
+      const text = await readFile(path, "utf8");
+      for (const violation of await violations(api, path, text, rule)) {
+        found.push(`${file}: ${violation}`);
+      }
     }
+  } finally {
+    await api.close();
   }
   return found;
 }

@@ -3,6 +3,7 @@ import type { ModuleSdkPack } from "../sdk";
 import {
   MODULE_TEMPLATE_COMPOSER_GENERATION,
   MODULE_TEMPLATE_COMPOSER_VERSION,
+  ModuleTemplateCompositionError,
 } from "./compose";
 import { formatJson, isRecord, parseJsonRecord } from "./json";
 import {
@@ -22,6 +23,7 @@ import {
   LEGACY_MODULE_CLIENT_SOURCE,
   MODULE_CLIENT_SOURCE,
   NOTES_MIGRATION_SOURCE,
+  OXLINT_CONFIGURATION_SOURCE,
   PACKAGE_MANAGER,
   PACKAGE_WIRING_FILES,
   PRETTIER_IGNORE_SOURCE,
@@ -95,6 +97,7 @@ const FILE_UPGRADES: readonly (readonly [string, FileUpgrade])[] = [
     "packages/database/package.json",
     (source) => upgradePackageScripts(source, DATABASE_PACKAGE_SCRIPTS),
   ],
+  ["packages/module-sdk/package.json", upgradeLegacySdkLintScripts],
   ["tsconfig.json", upgradeApplicationTypeScript],
   [
     SERVER_INDEX_PATH,
@@ -120,8 +123,8 @@ const FILE_UPGRADES: readonly (readonly [string, FileUpgrade])[] = [
 ];
 
 const COMPOSER_INFRASTRUCTURE: Readonly<Record<string, string>> = {
+  ".oxlintrc.json": OXLINT_CONFIGURATION_SOURCE,
   ".prettierignore": PRETTIER_IGNORE_SOURCE,
-  "eslint.config.js": ESLINT_CONFIGURATION_SOURCE,
   "turbo.json": TURBO_CONFIGURATION_SOURCE,
   ...PACKAGE_WIRING_FILES,
   "packages/server/scripts/generate-schema.ts": GENERATE_SCHEMA_SOURCE,
@@ -136,11 +139,25 @@ export function upgradeModuleWorkspaceSource(
     return source;
   }
 
+  const eslint = source["eslint.config.js"];
+  if (
+    Object.hasOwn(source, "eslint.config.js") &&
+    eslint !== ESLINT_CONFIGURATION_SOURCE &&
+    !Object.hasOwn(source, ".oxlintrc.json")
+  ) {
+    throw new ModuleTemplateCompositionError(
+      "Migrate the authored eslint.config.js to .oxlintrc.json before upgrading this Module workspace"
+    );
+  }
+
   const files = { ...source };
   for (const filePath of Object.keys(files)) {
     if (OBSOLETE_PATHS.has(filePath) || isGeneratedPath(filePath)) {
       Reflect.deleteProperty(files, filePath);
     }
+  }
+  if (files["eslint.config.js"] === ESLINT_CONFIGURATION_SOURCE) {
+    Reflect.deleteProperty(files, "eslint.config.js");
   }
   for (const [filePath, upgrade] of FILE_UPGRADES) {
     const current = files[filePath];
@@ -293,22 +310,53 @@ function upgradeDevelopmentScripts(source: string): string {
   }
   return formatJson({
     ...parsed,
-    devDependencies: {
+    devDependencies: sortRecordKeys({
       ...cleanRootDevDependencies(parsed.devDependencies),
       ...ROOT_DEV_DEPENDENCIES,
-    },
+    }),
     packageManager: PACKAGE_MANAGER,
     scripts: WORKSPACE_SCRIPTS,
   });
 }
 
+function sortRecordKeys(
+  record: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, record[key]])
+  );
+}
+
 function cleanRootDevDependencies(value: unknown): Record<string, unknown> {
   const dependencies = isRecord(value) ? { ...value } : {};
+  Reflect.deleteProperty(dependencies, "@eslint/js");
   Reflect.deleteProperty(dependencies, "@graphql-codegen/cli");
   Reflect.deleteProperty(dependencies, "@graphql-codegen/client-preset");
   Reflect.deleteProperty(dependencies, "@graphql-typed-document-node/core");
+  Reflect.deleteProperty(dependencies, "eslint");
   Reflect.deleteProperty(dependencies, "graphql");
+  Reflect.deleteProperty(dependencies, "typescript-eslint");
   return dependencies;
+}
+
+function upgradeLegacySdkLintScripts(source: string): string {
+  const parsed = parseJsonRecord(source);
+  if (parsed === null || !isRecord(parsed.scripts)) {
+    return source;
+  }
+  const scripts = { ...parsed.scripts };
+  let changed = false;
+  if (scripts.lint === "eslint src scripts") {
+    scripts.lint = "oxlint src scripts";
+    changed = true;
+  }
+  if (scripts["lint:fix"] === "eslint src scripts --fix") {
+    scripts["lint:fix"] = "oxlint src scripts --fix";
+    changed = true;
+  }
+  return changed ? formatJson({ ...parsed, scripts }) : source;
 }
 
 function upgradePackageScripts(

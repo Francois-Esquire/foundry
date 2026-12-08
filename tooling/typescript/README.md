@@ -2,7 +2,7 @@
 
 Shared TypeScript compiler configuration presets for the Foundry monorepo (`tooling/typescript`).
 
-Workspace `tsc` commands use TypeScript 7 through the `typescript-7` alias. Tools that require the JavaScript compiler API retain the official TypeScript 6 compatibility package under `typescript`; Astro checking also uses that API. The root `typescript-7` dependency supplies the compiler used by Turbo tasks and consumer package tests.
+Workspace `tsc` commands and first-party compiler tooling use TypeScript 7 directly (`typescript`). Programmatic consumers use the TypeScript 7 subpath APIs (`typescript/sync`, `typescript/async`, `typescript/ast`) or config-driven `tsc` invocations, and `apps/website` checks `.astro` files directly with `tsc --noEmit --runExternalCode` through `@astrojs/ts-content-mapper`.
 
 `@foundry/tsconfig` is a private workspace package (`"private": true`, MIT) with no runtime code. Workspace apps, packages, modules, examples, and tooling declare `"@foundry/tsconfig": "workspace:*"` in `devDependencies` and extend one of the presets below.
 

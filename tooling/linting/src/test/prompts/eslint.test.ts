@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import tsParser from "@typescript-eslint/parser";
 import { type Rule, RuleTester } from "eslint";
 import { describe, it } from "vitest";
 import plugin from "../../index";
 import { FIXTURES, RULE_NAMES } from "../helpers/lint";
+import { tsParser } from "../helpers/ts-parser";
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -297,6 +297,18 @@ describe("unresolved-reference", () => {
             column: 8,
             endColumn: 13,
             line: 3,
+            message: 'Unknown skill "nope".',
+          },
+        ],
+        settings: { foundry: { prompts: { skills: [] } } },
+      },
+      {
+        code: "const p: string = prompts.claude`/nope` satisfies string;",
+        errors: [
+          {
+            column: 34,
+            endColumn: 39,
+            line: 1,
             message: 'Unknown skill "nope".',
           },
         ],

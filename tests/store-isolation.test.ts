@@ -1,6 +1,14 @@
 import { existsSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import ts from "typescript";
+import {
+  type Expression,
+  isCallExpression,
+  isExportDeclaration,
+  isIdentifier,
+  isPropertyAccessExpression,
+  isStringLiteral,
+  type Node,
+} from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
   exportedNames,
@@ -41,11 +49,11 @@ const HELPERS_STORE = "src/test/helpers/store.ts";
 function reExportsStore(barrel: string): boolean {
   return parseSourceFile(barrel).statements.some(
     (statement) =>
-      ts.isExportDeclaration(statement) &&
+      isExportDeclaration(statement) &&
       statement.exportClause === undefined &&
       !statement.isTypeOnly &&
       statement.moduleSpecifier !== undefined &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
+      isStringLiteral(statement.moduleSpecifier) &&
       statement.moduleSpecifier.text === "./store"
   );
 }
@@ -62,20 +70,20 @@ function barrelSuiteNames(dir: string, testingExport: unknown): string[] {
   return exportedNames(parseSourceFile(store));
 }
 
-function calleeName(expression: ts.Expression): string | undefined {
-  if (ts.isIdentifier(expression)) {
+function calleeName(expression: Expression): string | undefined {
+  if (isIdentifier(expression)) {
     return expression.text;
   }
-  return ts.isPropertyAccessExpression(expression)
+  return isPropertyAccessExpression(expression)
     ? expression.name.text
     : undefined;
 }
 
 function callsAny(file: string, names: readonly string[]): boolean {
-  const visit = (node: ts.Node): boolean =>
-    (ts.isCallExpression(node) &&
+  const visit = (node: Node): boolean =>
+    (isCallExpression(node) &&
       names.includes(calleeName(node.expression) ?? "")) ||
-    (ts.forEachChild(node, visit) ?? false);
+    (node.forEachChild(visit) ?? false);
   return visit(parseSourceFile(file));
 }
 

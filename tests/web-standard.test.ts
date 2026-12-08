@@ -1,7 +1,37 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import ts from "typescript";
+import {
+  type BinaryExpression,
+  type Expression,
+  type Identifier,
+  isBinaryExpression,
+  isBindingElement,
+  isConditionalExpression,
+  isElementAccessExpression,
+  isExportDeclaration,
+  isIdentifier,
+  isIfStatement,
+  isImportDeclaration,
+  isInterfaceDeclaration,
+  isMetaProperty,
+  isMethodDeclaration,
+  isParameterDeclaration,
+  isParenthesizedExpression,
+  isPrefixUnaryExpression,
+  isPropertyAccessExpression,
+  isPropertyAssignment,
+  isPropertySignatureDeclaration,
+  isStringLiteralLikeNode,
+  isTypeAliasDeclaration,
+  isTypeNode,
+  isTypeOfExpression,
+  isVariableDeclaration,
+  type Node,
+  type SourceFile,
+  SyntaxKind,
+} from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
   collectModuleImports,
@@ -112,23 +142,23 @@ function resolveRelative(fromFile: string, specifier: string): string | null {
 
 type GuardState = "defined" | "undefined";
 
-function unwrapParens(expr: ts.Expression): ts.Expression {
+function unwrapParens(expr: Expression): Expression {
   let cur = expr;
-  while (ts.isParenthesizedExpression(cur)) {
+  while (isParenthesizedExpression(cur)) {
     cur = cur.expression;
   }
   return cur;
 }
 
-function qualifiedGlobalName(node: ts.Node): string | null {
+function qualifiedGlobalName(node: Node): string | null {
   let name: string | null = null;
-  let owner: ts.Expression | null = null;
-  if (ts.isPropertyAccessExpression(node)) {
+  let owner: Expression | null = null;
+  if (isPropertyAccessExpression(node)) {
     owner = node.expression;
     name = node.name.text;
   } else if (
-    ts.isElementAccessExpression(node) &&
-    ts.isStringLiteralLike(node.argumentExpression)
+    isElementAccessExpression(node) &&
+    isStringLiteralLikeNode(node.argumentExpression)
   ) {
     owner = node.expression;
     name = node.argumentExpression.text;
@@ -137,53 +167,53 @@ function qualifiedGlobalName(node: ts.Node): string | null {
     return null;
   }
   const target = unwrapParens(owner);
-  return ts.isIdentifier(target) &&
+  return isIdentifier(target) &&
     target.text === "globalThis" &&
     NODE_GLOBALS.has(name)
     ? name
     : null;
 }
 
-function importMetaName(node: ts.Node): string | null {
-  return ts.isPropertyAccessExpression(node) &&
-    ts.isMetaProperty(node.expression) &&
-    node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+function importMetaName(node: Node): string | null {
+  return isPropertyAccessExpression(node) &&
+    isMetaProperty(node.expression) &&
+    node.expression.keywordToken === SyntaxKind.ImportKeyword &&
     NODE_IMPORT_META.has(node.name.text)
     ? `import.meta.${node.name.text}`
     : null;
 }
 
-function isTypeofTarget(expr: ts.Expression, name: string): boolean {
+function isTypeofTarget(expr: Expression, name: string): boolean {
   const inner = unwrapParens(expr);
-  if (!ts.isTypeOfExpression(inner)) {
+  if (!isTypeOfExpression(inner)) {
     return false;
   }
   const operand = unwrapParens(inner.expression);
-  return ts.isIdentifier(operand)
+  return isIdentifier(operand)
     ? operand.text === name
     : (qualifiedGlobalName(operand) ?? importMetaName(operand)) === name;
 }
 
 function typeofComparisonState(
-  expr: ts.BinaryExpression,
+  expr: BinaryExpression,
   name: string
 ): GuardState | null {
   const op = expr.operatorToken.kind;
   const isEqualOp =
-    op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-    op === ts.SyntaxKind.EqualsEqualsToken;
+    op === SyntaxKind.EqualsEqualsEqualsToken ||
+    op === SyntaxKind.EqualsEqualsToken;
   const isNotEqualOp =
-    op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-    op === ts.SyntaxKind.ExclamationEqualsToken;
+    op === SyntaxKind.ExclamationEqualsEqualsToken ||
+    op === SyntaxKind.ExclamationEqualsToken;
   if (!(isEqualOp || isNotEqualOp)) {
     return null;
   }
   const left = unwrapParens(expr.left);
   const right = unwrapParens(expr.right);
   let literal: string | null = null;
-  if (isTypeofTarget(left, name) && ts.isStringLiteralLike(right)) {
+  if (isTypeofTarget(left, name) && isStringLiteralLikeNode(right)) {
     literal = right.text;
-  } else if (isTypeofTarget(right, name) && ts.isStringLiteralLike(left)) {
+  } else if (isTypeofTarget(right, name) && isStringLiteralLikeNode(left)) {
     literal = left.text;
   }
   if (literal === null) {
@@ -196,14 +226,14 @@ function typeofComparisonState(
 }
 
 function provesState(
-  expr: ts.Expression,
+  expr: Expression,
   name: string,
   target: GuardState
 ): boolean {
   const inner = unwrapParens(expr);
   if (
-    ts.isPrefixUnaryExpression(inner) &&
-    inner.operator === ts.SyntaxKind.ExclamationToken
+    isPrefixUnaryExpression(inner) &&
+    inner.operator === SyntaxKind.ExclamationToken
   ) {
     return provesState(
       inner.operand,
@@ -211,14 +241,14 @@ function provesState(
       target === "defined" ? "undefined" : "defined"
     );
   }
-  if (ts.isBinaryExpression(inner)) {
+  if (isBinaryExpression(inner)) {
     const compared = typeofComparisonState(inner, name);
     if (compared !== null) {
       return compared === target;
     }
     if (
       target === "defined" &&
-      inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+      inner.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken
     ) {
       return (
         provesState(inner.left, name, "defined") ||
@@ -227,7 +257,7 @@ function provesState(
     }
     if (
       target === "undefined" &&
-      inner.operatorToken.kind === ts.SyntaxKind.BarBarToken
+      inner.operatorToken.kind === SyntaxKind.BarBarToken
     ) {
       return (
         provesState(inner.left, name, "undefined") &&
@@ -238,28 +268,28 @@ function provesState(
   return false;
 }
 
-function isGuardedUse(node: ts.Node, name: string): boolean {
-  let prev: ts.Node = node;
-  let cur: ts.Node | undefined = node.parent;
+function isGuardedUse(node: Node, name: string): boolean {
+  let prev: Node = node;
+  let cur: Node | undefined = node.parent;
   while (cur) {
-    if (ts.isTypeOfExpression(cur) && isTypeofTarget(cur, name)) {
+    if (isTypeOfExpression(cur) && isTypeofTarget(cur, name)) {
       return true;
     }
-    if (ts.isBinaryExpression(cur) && cur.right === prev) {
+    if (isBinaryExpression(cur) && cur.right === prev) {
       if (
-        cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        cur.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken &&
         provesState(cur.left, name, "defined")
       ) {
         return true;
       }
       if (
-        cur.operatorToken.kind === ts.SyntaxKind.BarBarToken &&
+        cur.operatorToken.kind === SyntaxKind.BarBarToken &&
         provesState(cur.left, name, "undefined")
       ) {
         return true;
       }
     }
-    if (ts.isConditionalExpression(cur)) {
+    if (isConditionalExpression(cur)) {
       if (
         cur.whenTrue === prev &&
         provesState(cur.condition, name, "defined")
@@ -273,7 +303,7 @@ function isGuardedUse(node: ts.Node, name: string): boolean {
         return true;
       }
     }
-    if (ts.isIfStatement(cur)) {
+    if (isIfStatement(cur)) {
       if (
         cur.thenStatement === prev &&
         provesState(cur.expression, name, "defined")
@@ -293,21 +323,21 @@ function isGuardedUse(node: ts.Node, name: string): boolean {
   return false;
 }
 
-function isNonReferenceIdentifier(node: ts.Identifier): boolean {
+function isNonReferenceIdentifier(node: Identifier): boolean {
   const { parent } = node;
   return (
-    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-    (ts.isPropertyAssignment(parent) && parent.name === node) ||
-    (ts.isPropertySignature(parent) && parent.name === node) ||
-    (ts.isMethodDeclaration(parent) && parent.name === node) ||
-    (ts.isBindingElement(parent) && parent.propertyName === node) ||
-    (ts.isVariableDeclaration(parent) && parent.name === node) ||
-    (ts.isParameter(parent) && parent.name === node)
+    (isPropertyAccessExpression(parent) && parent.name === node) ||
+    (isPropertyAssignment(parent) && parent.name === node) ||
+    (isPropertySignatureDeclaration(parent) && parent.name === node) ||
+    (isMethodDeclaration(parent) && parent.name === node) ||
+    (isBindingElement(parent) && parent.propertyName === node) ||
+    (isVariableDeclaration(parent) && parent.name === node) ||
+    (isParameterDeclaration(parent) && parent.name === node)
   );
 }
 
-function nodeGlobalName(node: ts.Node): string | null {
-  if (ts.isIdentifier(node)) {
+function nodeGlobalName(node: Node): string | null {
+  if (isIdentifier(node)) {
     return NODE_GLOBALS.has(node.text) && !isNonReferenceIdentifier(node)
       ? node.text
       : null;
@@ -315,15 +345,15 @@ function nodeGlobalName(node: ts.Node): string | null {
   return qualifiedGlobalName(node) ?? importMetaName(node);
 }
 
-function unguardedNodeGlobals(sourceFile: ts.SourceFile): string[] {
+function unguardedNodeGlobals(sourceFile: SourceFile): string[] {
   const globals: string[] = [];
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Node): void => {
     if (
-      ts.isTypeNode(node) ||
-      ts.isInterfaceDeclaration(node) ||
-      ts.isTypeAliasDeclaration(node) ||
-      ts.isImportDeclaration(node) ||
-      ts.isExportDeclaration(node)
+      isTypeNode(node) ||
+      isInterfaceDeclaration(node) ||
+      isTypeAliasDeclaration(node) ||
+      isImportDeclaration(node) ||
+      isExportDeclaration(node)
     ) {
       return;
     }
@@ -331,7 +361,7 @@ function unguardedNodeGlobals(sourceFile: ts.SourceFile): string[] {
     if (name !== null && !isGuardedUse(node, name)) {
       globals.push(name);
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return globals;
@@ -474,6 +504,25 @@ const STORE_PACKAGES = ALL_PACKAGES.filter(
 );
 
 describe("Web-standard portable exports", () => {
+  it("rechecks portability when an audited source file changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "foundry-portable-audit-"));
+    const file = join(dir, "index.ts");
+    try {
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ exports: { ".": "./index.ts" }, name: "audit-probe" })
+      );
+      writeFileSync(file, "export const value = 1;\n");
+      expect(auditWebStandard(dir, ["."], WORKSPACE_GRAPH)).toEqual([]);
+      writeFileSync(file, 'import "node:fs";\n');
+      expect(auditWebStandard(dir, ["."], WORKSPACE_GRAPH)).toEqual([
+        'index.ts: forbidden Node built-in "node:fs"',
+      ]);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
   it.each(ALL_PACKAGES)(
     "keeps every portable subpath of packages/$name Web-standard",
     ({ dir, name }) => {

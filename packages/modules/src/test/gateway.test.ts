@@ -26,7 +26,7 @@ import {
   type ModuleGatewayRuntimeDispatcher,
 } from "@foundry/modules/gateway";
 import { buildModuleSdkPack } from "@foundry/modules/sdk";
-import ts from "typescript";
+import { API, type Diagnostic } from "typescript/async";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   arrivals,
@@ -1479,11 +1479,20 @@ describe("the Module Gateway serving a Program", () => {
   });
 });
 
+function formatDiagnostic(diagnostic: Diagnostic): string {
+  const parts = [diagnostic.text];
+  for (const chained of diagnostic.messageChain ?? []) {
+    parts.push(formatDiagnostic(chained));
+  }
+  return parts.join(" ");
+}
+
 async function typecheck(generated: string): Promise<string[]> {
   const root = await mkdtemp(path.join(os.tmpdir(), "module-gateway-"));
   try {
     const sdk = await buildModuleSdkPack();
     const sdkRoot = path.join(root, "node_modules/@foundry/module-sdk");
+    const tsconfigPath = path.join(root, "tsconfig.json");
     await mkdir(sdkRoot, { recursive: true });
     await writeFile(path.join(root, "gateway.ts"), generated);
     await writeFile(
@@ -1508,21 +1517,42 @@ void gateway.activity.call({});
       path.join(sdkRoot, "package.json"),
       JSON.stringify({ name: "@foundry/module-sdk", types: "index.d.ts" })
     );
-    const program = ts.createProgram({
-      options: {
-        module: ts.ModuleKind.Preserve,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        noEmit: true,
-        strict: true,
-        target: ts.ScriptTarget.ES2022,
-      },
-      rootNames: [path.join(root, "usage.ts")],
-    });
-    return ts
-      .getPreEmitDiagnostics(program)
-      .map((diagnostic) =>
-        ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")
-      );
+    await writeFile(
+      tsconfigPath,
+      JSON.stringify({
+        compilerOptions: {
+          module: "preserve",
+          moduleResolution: "bundler",
+          noEmit: true,
+          strict: true,
+          target: "es2022",
+        },
+        files: ["usage.ts"],
+      })
+    );
+    const api = new API({ cwd: root });
+    try {
+      const snapshot = await api.createSnapshot({
+        openProjects: [tsconfigPath],
+      });
+      try {
+        const project = snapshot.getConfiguredProject(tsconfigPath);
+        if (project === undefined) {
+          throw new Error("Expected TypeScript 7 project for generated client");
+        }
+        const diagnostics = [
+          ...(await project.program.getSyntacticDiagnostics()),
+          ...(await project.program.getBindDiagnostics()),
+          ...(await project.program.getSemanticDiagnostics()),
+          ...(await project.program.getGlobalDiagnostics()),
+        ];
+        return diagnostics.map(formatDiagnostic);
+      } finally {
+        await snapshot.dispose();
+      }
+    } finally {
+      await api.close();
+    }
   } finally {
     await rm(root, { force: true, recursive: true });
   }

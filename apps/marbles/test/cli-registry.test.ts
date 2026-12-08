@@ -1,7 +1,12 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import {
+  isExportDeclaration,
+  isImportDeclaration,
+  isStringLiteral,
+} from "typescript/ast";
+import { API } from "typescript/async";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineCommand } from "~/cli/command";
 import type { CliIo } from "~/cli/context";
@@ -38,29 +43,32 @@ function captureIo(): {
   };
 }
 
-function topLevelImports(path: string, text: string): string[] {
-  const sourceFile = ts.createSourceFile(
-    path,
-    text,
-    ts.ScriptTarget.Latest,
-    true
-  );
-  const specifiers: string[] = [];
-  for (const statement of sourceFile.statements) {
-    if (
-      ts.isImportDeclaration(statement) &&
-      ts.isStringLiteral(statement.moduleSpecifier)
-    ) {
-      specifiers.push(statement.moduleSpecifier.text);
-    } else if (
-      ts.isExportDeclaration(statement) &&
-      statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier)
-    ) {
-      specifiers.push(statement.moduleSpecifier.text);
+async function topLevelImports(
+  api: API,
+  path: string,
+  text: string
+): Promise<string[]> {
+  const retained = await api.createSourceFile(path, text);
+  try {
+    const specifiers: string[] = [];
+    for (const statement of retained.sourceFile.statements) {
+      if (
+        isImportDeclaration(statement) &&
+        isStringLiteral(statement.moduleSpecifier)
+      ) {
+        specifiers.push(statement.moduleSpecifier.text);
+      } else if (
+        isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        isStringLiteral(statement.moduleSpecifier)
+      ) {
+        specifiers.push(statement.moduleSpecifier.text);
+      }
     }
+    return specifiers;
+  } finally {
+    await retained.dispose();
   }
-  return specifiers;
 }
 
 describe("CLI command registry and help generation", () => {
@@ -157,20 +165,25 @@ describe("CLI command registry and help generation", () => {
   it("keeps src/cli/ free of top-level React, OpenTUI, and ~/tui imports", async () => {
     const files = await readdir(cliDir, { recursive: true });
     const violations: string[] = [];
-    for (const file of files.filter((name) => SOURCE_FILE.test(name))) {
-      const fullPath = resolve(cliDir, file);
-      const text = await readFile(fullPath, "utf8");
-      for (const specifier of topLevelImports(fullPath, text)) {
-        if (
-          specifier === "react" ||
-          specifier.startsWith("react/") ||
-          specifier.startsWith("@opentui/") ||
-          specifier === "~/tui" ||
-          specifier.startsWith("~/tui/")
-        ) {
-          violations.push(`${file}: ${specifier}`);
+    const api = new API({ cwd: cliDir });
+    try {
+      for (const file of files.filter((name) => SOURCE_FILE.test(name))) {
+        const fullPath = resolve(cliDir, file);
+        const text = await readFile(fullPath, "utf8");
+        for (const specifier of await topLevelImports(api, fullPath, text)) {
+          if (
+            specifier === "react" ||
+            specifier.startsWith("react/") ||
+            specifier.startsWith("@opentui/") ||
+            specifier === "~/tui" ||
+            specifier.startsWith("~/tui/")
+          ) {
+            violations.push(`${file}: ${specifier}`);
+          }
         }
       }
+    } finally {
+      await api.close();
     }
     expect(violations).toEqual([]);
   });

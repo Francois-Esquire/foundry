@@ -8,7 +8,7 @@
     "clean": "rm -rf .astro .turbo dist",
     "dev": "astro dev --host 127.0.0.1",
     "preview": "astro preview --host 127.0.0.1",
-    "typecheck": "astro check"
+    "typecheck": "astro sync && tsc --noEmit --runExternalCode"
   },
   "dependencies": {
     "@astrojs/react": "7.1.9",
@@ -25,11 +25,11 @@
     "vgpu": "0.6.0"
   },
   "devDependencies": {
-    "@astrojs/check": "0.9.12",
+    "@astrojs/ts-content-mapper": "0.2.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/three": "^0.187.0",
     "astro": "7.4.13",
-    "typescript": "npm:@typescript/typescript6@^6.0.2"
+    "typescript": "7.1.0-beta"
   }
 }

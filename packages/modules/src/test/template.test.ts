@@ -4,6 +4,7 @@ import { parseModuleManifestSourceText } from "@foundry/modules";
 import { buildModuleSdkPack, type ModuleSdkPack } from "@foundry/modules/sdk";
 import {
   composeModuleTemplate,
+  MODULE_TEMPLATE_COMPOSER_GENERATION,
   MODULE_TEMPLATE_COMPOSER_VERSION,
   type ModuleBase,
   type ModuleProjectIdentity,
@@ -25,6 +26,7 @@ import {
   heartbeatTranscript,
   importComposedSdk,
   jsonOf,
+  LEGACY_ESLINT_CONFIG,
   lineIndex,
   linesAround,
   NOTES_MIGRATION_PATH,
@@ -120,6 +122,7 @@ function driftedOlderWorkspace(
     ".foundry/scripts/watch-build.ts": "export {};\n",
     ".gitignore": gitignore,
     "codegen.ts": "export default {};\n",
+    "eslint.config.js": LEGACY_ESLINT_CONFIG,
     "foundry.module.json": editJson<{ program: { entry: string } }>(
       current,
       "foundry.module.json",
@@ -132,8 +135,13 @@ function driftedOlderWorkspace(
       packageManager: string;
       scripts: Record<string, string>;
     }>(current, "package.json", (root) => {
+      root.devDependencies["@eslint/js"] = "^10.0.1";
       root.devDependencies["@graphql-codegen/cli"] = "5.0.0";
       root.devDependencies["@parcel/watcher"] = "2.5.1";
+      root.devDependencies.eslint = "^10.7.0";
+      Reflect.deleteProperty(root.devDependencies, "oxlint");
+      root.devDependencies.typescript = "^6.0.3";
+      root.devDependencies["typescript-eslint"] = "^8.62.1";
       root.packageManager = "bun@1.1.0";
       root.scripts = {
         dev: "bun run generate && bun packages/server/scripts/watch.ts",
@@ -144,6 +152,8 @@ function driftedOlderWorkspace(
       "packages/app/package.json",
       (app) => {
         app.scripts.dev = "bunx vite --host 0.0.0.0 --port 5173";
+        app.scripts.lint = "eslint src";
+        app.scripts["lint:fix"] = "eslint src --fix";
       }
     ),
     "packages/app/src/foundry-env.d.ts": "export {};\n",
@@ -169,6 +179,8 @@ function driftedOlderWorkspace(
       scripts: Record<string, string>;
     }>(current, "packages/database/package.json", (database) => {
       database.scripts.build = "tsc";
+      database.scripts.lint = "eslint src";
+      database.scripts["lint:fix"] = "eslint src --fix";
     }),
     "packages/module-sdk/dist/index.js": "stale",
     "packages/module-sdk/dist/legacy.js": "stale",
@@ -177,6 +189,8 @@ function driftedOlderWorkspace(
     }>(current, "packages/server/package.json", (serverPackage) => {
       serverPackage.scripts.build =
         "bun build src/index.ts --outdir dist --target bun";
+      serverPackage.scripts.lint = "eslint src";
+      serverPackage.scripts["lint:fix"] = "eslint src --fix";
     }),
     "packages/server/scripts/generate.ts": "export {};\n",
     "packages/server/scripts/watch.ts": "export {};\n",
@@ -202,8 +216,8 @@ function driftedOlderWorkspace(
     }),
   };
   for (const filePath of [
+    ".oxlintrc.json",
     ".prettierignore",
-    "eslint.config.js",
     "packages/app/codegen.ts",
     "packages/server/scripts/generate-schema.ts",
   ]) {
@@ -299,11 +313,17 @@ describe("Module template", () => {
         value
       );
     }
-    expect(
-      jsonOf(files, "package.json"),
-      "composed root package"
-    ).toMatchObject({
-      devDependencies: { "@types/react": "19.2.17" },
+    const rootPackage = jsonOf<{
+      devDependencies: Record<string, string>;
+      scripts: Record<string, string>;
+      workspaces: string[];
+    }>(files, "package.json");
+    expect(rootPackage, "composed root package").toMatchObject({
+      devDependencies: {
+        "@types/react": "19.2.17",
+        oxlint: "1.94.0",
+        typescript: "7.1.0-beta",
+      },
       scripts: {
         build: "turbo run build",
         generate: "turbo run generate",
@@ -311,6 +331,18 @@ describe("Module template", () => {
       },
       workspaces: ["packages/*"],
     });
+    expect(
+      rootPackage.devDependencies["@eslint/js"],
+      "composed root package"
+    ).toBeUndefined();
+    expect(
+      rootPackage.devDependencies.eslint,
+      "composed root package"
+    ).toBeUndefined();
+    expect(
+      rootPackage.devDependencies["typescript-eslint"],
+      "composed root package"
+    ).toBeUndefined();
     expect(
       fileOf(files, "package.json"),
       "composed root package"
@@ -324,6 +356,8 @@ describe("Module template", () => {
       scripts: {
         build: "bunx vite build",
         dev: "bunx vite --host 0.0.0.0",
+        lint: "oxlint src",
+        "lint:fix": "oxlint src --fix",
       },
     });
     expect(
@@ -341,6 +375,17 @@ describe("Module template", () => {
         build:
           "bun build src/index.ts --outdir dist --target bun && rm -rf dist/drizzle && cp -R ../database/drizzle dist/drizzle",
         dev: "bun --watch src/index.ts",
+        lint: "oxlint src",
+        "lint:fix": "oxlint src --fix",
+      },
+    });
+    expect(
+      jsonOf(files, "packages/module-sdk/package.json"),
+      "composed sdk package"
+    ).toMatchObject({
+      scripts: {
+        lint: "oxlint src scripts",
+        "lint:fix": "oxlint src scripts --fix",
       },
     });
     expect(
@@ -395,9 +440,32 @@ describe("Module template", () => {
     expect(fileOf(files, "tsconfig.json"), "composed tsconfig").toContain(
       '"jsx": "react-jsx"'
     );
-    expect(fileOf(files, "eslint.config.js"), "composed lint").toContain(
-      '"**/.tmp/**"'
-    );
+    expect(files["eslint.config.js"], "composed lint").toBeUndefined();
+    expect(jsonOf(files, ".oxlintrc.json"), "composed lint").toMatchObject({
+      categories: { correctness: "off" },
+      ignorePatterns: expect.arrayContaining([
+        "**/.tmp/**",
+        "**/.turbo/**",
+        "**/dist/**",
+        "**/generated/**",
+        "**/node_modules/**",
+      ]),
+      overrides: [
+        {
+          files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+          rules: expect.objectContaining({
+            "no-undef": "off",
+            "no-var": "error",
+            "prefer-const": "error",
+          }),
+        },
+      ],
+      plugins: ["typescript"],
+      rules: expect.objectContaining({
+        "no-unused-vars": "error",
+        "typescript/no-explicit-any": "error",
+      }),
+    });
     expect(fileOf(files, ".prettierignore"), "composed format").toContain(
       ".tmp/"
     );
@@ -750,6 +818,7 @@ describe("Module template", () => {
       "package.json",
       "packages/app/package.json",
       "packages/database/package.json",
+      "packages/module-sdk/package.json",
       "tsconfig.json",
       "turbo.json",
     ];
@@ -796,8 +865,13 @@ describe("Module template", () => {
       { "package.json": "{}" },
       { ...files, ".foundry/provenance.json": "{ not json" },
       { ...files, ".foundry/provenance.json": json({ format: "other/1" }) },
-      withProvenanceFormat(files, 14),
-      { ...files, ".foundry/provenance.json": json({ format: 13 }) },
+      withProvenanceFormat(files, MODULE_TEMPLATE_COMPOSER_GENERATION + 1),
+      {
+        ...files,
+        ".foundry/provenance.json": json({
+          format: MODULE_TEMPLATE_COMPOSER_GENERATION,
+        }),
+      },
     ];
     for (const source of sources) {
       expect(upgradeModuleWorkspaceSource(source)).toBe(source);

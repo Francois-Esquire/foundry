@@ -14,9 +14,9 @@ import {
   APP_DEV_DEPENDENCIES,
   APP_PACKAGE_SCRIPTS,
   DATABASE_PACKAGE_FILES,
-  ESLINT_CONFIGURATION_SOURCE,
   MODULE_VITE_CONFIGURATION_SOURCE,
   moduleProjectReadme,
+  OXLINT_CONFIGURATION_SOURCE,
   PACKAGE_MANAGER,
   PACKAGE_WIRING_FILES,
   PRETTIER_IGNORE_SOURCE,
@@ -28,7 +28,7 @@ import {
 
 export type { ModuleProjectIdentity } from "./scaffold";
 
-export const MODULE_TEMPLATE_COMPOSER_GENERATION = 13;
+export const MODULE_TEMPLATE_COMPOSER_GENERATION = 14;
 export const MODULE_TEMPLATE_COMPOSER_VERSION =
   `foundry.module-template/${MODULE_TEMPLATE_COMPOSER_GENERATION}` as const;
 
@@ -236,6 +236,7 @@ function rootWorkspaceFiles(
     ".foundry/provenance.json": formatJson(provenance),
     ".gitignore":
       ".tmp/\n.turbo/\nnode_modules/\npackages/*/dist/\n!packages/module-sdk/dist/\n!packages/module-sdk/dist/**\npackages/*/generated/\npackages/database/.data/\n*.sqlite*\n",
+    ".oxlintrc.json": OXLINT_CONFIGURATION_SOURCE,
     ".prettierignore": PRETTIER_IGNORE_SOURCE,
     "package.json": formatJson({
       devDependencies: {
@@ -258,7 +259,6 @@ function rootWorkspaceFiles(
       program: { entry: "outputs/packages/server/dist/index.js" },
       views: { home: { path: "/", title: project.displayName } },
     }),
-    "eslint.config.js": ESLINT_CONFIGURATION_SOURCE,
     "tsconfig.json": formatJson({
       compilerOptions: {
         jsx: "react-jsx",

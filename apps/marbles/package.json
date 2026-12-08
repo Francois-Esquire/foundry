@@ -60,7 +60,7 @@
     "LICENSE.vendors"
   ],
   "scripts": {
-    "build": "rm -rf dist && bun run db:generate && NODE_OPTIONS=--max-old-space-size=8192 tsup",
+    "build": "rm -rf dist && bun run db:generate && NODE_OPTIONS=--max-old-space-size=8192 tsdown",
     "clean": "rm -rf dist .cache .turbo coverage src/database/migrations",
     "db:generate": "bun drizzle.generate.ts",
     "dev": "bun run --no-env-file --watch src/cli.ts",
@@ -121,9 +121,8 @@
     "ai-sdk-provider-pi": "0.1.0",
     "drizzle-kit": "^0.31.11",
     "textbook-sh": "0.2.0",
-    "tsup": "^9.0.0",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-7": "npm:typescript@^7.0.2",
+    "tsdown": "0.23.7",
+    "typescript": "7.1.0-beta",
     "vitest": "^5.1.1"
   },
   "peerDependencies": {

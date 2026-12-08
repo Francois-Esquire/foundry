@@ -1,7 +1,7 @@
 # Marbles packaging
 
-The declaration build combines all public entries and needs an 8 GB Node heap
-budget. The package's build script sets it for tsup only; runtime processes
+The declaration build combines all public entries and uses an 8 GB Node heap
+budget. The package's build script sets it for tsdown only; runtime processes
 keep their normal heap settings.
 
 Marbles is published as a standalone package. Its build inlines the Foundry
@@ -56,7 +56,7 @@ installing root manifest. It does not propagate from this repository.
 The `@ai-sdk/provider` exception covers model types referenced by the published
 declarations; those generated imports are absent in a fresh checkout.
 The `@foundry/core` development dependency supplies transitive pagination types
-to the declaration bundler through the explicit mappings in `tsup.config.ts`.
+to the declaration bundler through the explicit mappings in `tsdown.config.ts`.
 
 # Marbles source layout
 

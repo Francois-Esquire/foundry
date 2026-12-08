@@ -15,8 +15,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "bun";
 import {
-  createSourceFile,
-  forEachChild,
   isCallExpression,
   isExportDeclaration,
   isImportDeclaration,
@@ -24,9 +22,9 @@ import {
   isLiteralTypeNode,
   isStringLiteral,
   type Node,
-  ScriptTarget,
   SyntaxKind,
-} from "typescript";
+} from "typescript/ast";
+import { API } from "typescript/async";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { installFromLockedCache } from "./helpers/local-registry";
 import {
@@ -47,7 +45,19 @@ const TEST_TIMEOUT_MS = 300_000;
 const COMMAND_TIMEOUT_MS = 300_000;
 const MAX_RELEASE_WASM_BYTES = 13 * 1024 * 1024;
 
-function importedModules(source: string): string[] {
+let parserApi: API | undefined;
+
+function getParserApi(): API {
+  if (parserApi === undefined) {
+    parserApi = new API({ cwd: PACKAGE_ROOT });
+  }
+  return parserApi;
+}
+
+async function importedModules(
+  source: string,
+  fileName = "package.ts"
+): Promise<string[]> {
   const imports: string[] = [];
   function inspect(node: Node) {
     let specifier: Node | undefined;
@@ -64,27 +74,37 @@ function importedModules(source: string): string[] {
     if (specifier && isStringLiteral(specifier)) {
       imports.push(specifier.text);
     }
-    forEachChild(node, inspect);
+    node.forEachChild(inspect);
   }
-  inspect(createSourceFile("package.ts", source, ScriptTarget.Latest, true));
+  const retained = await getParserApi().createSourceFile(fileName, source);
+  try {
+    inspect(retained.sourceFile);
+  } finally {
+    await retained.dispose();
+  }
   return imports;
 }
 
-function privateImports(source: string): string[] {
-  return importedModules(source).filter(
+async function privateImports(
+  source: string,
+  fileName = "package.ts"
+): Promise<string[]> {
+  return (await importedModules(source, fileName)).filter(
     (specifier) =>
       specifier.startsWith("@foundry/") || specifier.startsWith("~/")
   );
 }
 
-test("package import inspection checks declarations and dynamic imports, not config source strings", () => {
+test("package import inspection checks declarations and dynamic imports, not config source strings", async () => {
   expect(
-    privateImports(
+    await privateImports(
       'import type { T } from "@foundry/private"; type X = import("@foundry/query").X; import("~/dynamic");'
     )
   ).toEqual(["@foundry/private", "@foundry/query", "~/dynamic"]);
   expect(
-    privateImports('const config = `import { step } from "@foundry/marbles";`;')
+    await privateImports(
+      'const config = `import { step } from "@foundry/marbles";`;'
+    )
   ).toEqual([]);
 });
 
@@ -112,7 +132,7 @@ function run(
   }
 }
 
-function expectSelfContained(
+async function expectSelfContained(
   packageDirectory: string,
   manifest: { dependencies: Record<string, string> }
 ) {
@@ -129,8 +149,9 @@ function expectSelfContained(
   for (const file of built) {
     if (file.endsWith(".js") || file.endsWith(".d.ts")) {
       expect(
-        privateImports(
-          readFileSync(join(packageDirectory, "dist", file), "utf8")
+        await privateImports(
+          readFileSync(join(packageDirectory, "dist", file), "utf8"),
+          file
         )
       ).toEqual([]);
     }
@@ -206,7 +227,9 @@ beforeAll(async () => {
   );
 }, TEST_TIMEOUT_MS);
 
-afterAll(() => {
+afterAll(async () => {
+  await parserApi?.close();
+  parserApi = undefined;
   if (consumer) {
     rmSync(consumer, { force: true, recursive: true });
   }
@@ -236,10 +259,11 @@ test(
     expect(existsSync(wasmPath)).toBe(true);
     expect(statSync(wasmPath).size).toBeLessThan(MAX_RELEASE_WASM_BYTES);
     expect(existsSync(join(installed, "dist/web/index.html"))).toBe(true);
-    expectSelfContained(installed, manifest);
+    await expectSelfContained(installed, manifest);
     expect(
-      importedModules(
-        readFileSync(join(installed, "dist/lib/index.d.ts"), "utf8")
+      await importedModules(
+        readFileSync(join(installed, "dist/lib/index.d.ts"), "utf8"),
+        "index.d.ts"
       )
     ).toEqual([]);
 

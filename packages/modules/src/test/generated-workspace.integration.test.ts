@@ -37,7 +37,7 @@ describe.skipIf(!runGeneratedWorkspace)("generated Module workspace", () => {
         "--offline",
         "--ignore-scripts",
         "--minimum-release-age",
-        "0",
+        "604800",
       ]);
       await run(root, ["run", "generate"]);
       await run(root, ["run", "validate"]);

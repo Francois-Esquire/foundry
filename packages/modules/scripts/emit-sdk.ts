@@ -1,9 +1,16 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-import ts from "typescript";
 
 import { MODULE_SDK_ENTRYPOINT } from "../src/sdk/entrypoint-source";
 
@@ -14,9 +21,14 @@ export interface ModuleSdkEmit {
   readonly generatorEsm: string;
 }
 
-const SDK_SOURCE_PATH = "/foundry/module-sdk/src/index.ts";
-const SDK_GENERATOR_SOURCE_PATH = "/foundry/module-sdk/src/generate.ts";
-const SDK_DIST_PATH = "/foundry/module-sdk/dist";
+const require = createRequire(import.meta.url);
+const TSC_PATH = path.join(
+  path.dirname(require.resolve("typescript/package.json")),
+  "bin/tsc"
+);
+const NODE_TYPE_ROOT = path.dirname(
+  path.dirname(require.resolve("@types/node/package.json"))
+);
 const SDK_AUTHORED_DIRECTORY = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../src/sdk"
@@ -47,82 +59,111 @@ export async function writeModuleGatewayClient(input: { readonly root: string; r
 `;
 }
 
-export function emitModuleSdk(): ModuleSdkEmit {
-  const files = new Map<string, string>();
-  const generatorSource = buildModuleSdkGeneratorSource();
-  const options: ts.CompilerOptions = {
-    declaration: true,
-    module: 99,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    outDir: SDK_DIST_PATH,
-    rootDir: "/foundry/module-sdk/src",
-    skipLibCheck: true,
-    strict: true,
-    target: ts.ScriptTarget.ES2022,
-    types: ["node"],
-  };
-  const host = ts.createCompilerHost(options);
-  const readFile = host.readFile.bind(host);
-  const fileExists = host.fileExists.bind(host);
-  host.readFile = (sourcePath) => {
-    if (sourcePath === SDK_SOURCE_PATH) {
-      return MODULE_SDK_ENTRYPOINT;
+function readOptionalFile(filePath: string): string | undefined {
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
     }
-    if (sourcePath === SDK_GENERATOR_SOURCE_PATH) {
-      return generatorSource;
-    }
-    return readFile(sourcePath);
-  };
-  host.fileExists = (sourcePath) =>
-    sourcePath === SDK_SOURCE_PATH ||
-    sourcePath === SDK_GENERATOR_SOURCE_PATH ||
-    fileExists(sourcePath);
-  host.getSourceFile = (sourcePath, languageVersion) => {
-    const source = host.readFile(sourcePath);
-    return source === undefined
-      ? undefined
-      : ts.createSourceFile(sourcePath, source, languageVersion, true);
-  };
-  host.writeFile = (sourcePath, content) => {
-    files.set(sourcePath, content);
-  };
+    throw error;
+  }
+}
 
-  const program = ts.createProgram({
-    host,
-    options,
-    rootNames: [SDK_SOURCE_PATH, SDK_GENERATOR_SOURCE_PATH],
-  });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-  if (
-    diagnostics.some(
-      (diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error
-    )
-  ) {
-    throw new Error(
-      `Module SDK source could not be emitted: ${ts.flattenDiagnosticMessageText(diagnostics[0]?.messageText ?? "unknown compiler error", " ")}`
+function readOutputStream(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim();
+  }
+  if (Buffer.isBuffer(value)) {
+    return value.toString("utf8").trim();
+  }
+  return "";
+}
+
+function formatCompilerFailure(error: unknown): string {
+  if (error instanceof Error) {
+    const record = error as { stdout?: unknown; stderr?: unknown };
+    const parts = [
+      readOutputStream(record.stdout),
+      readOutputStream(record.stderr),
+    ].filter((text) => text.length > 0);
+    if (parts.length > 0) {
+      return parts.join("\n");
+    }
+    return error.message;
+  }
+  return "unknown compiler error";
+}
+
+export function emitModuleSdk(): ModuleSdkEmit {
+  const generatorSource = buildModuleSdkGeneratorSource();
+  const root = mkdtempSync(path.join(tmpdir(), "foundry-module-sdk-"));
+  try {
+    const srcDir = path.join(root, "src");
+    const distDir = path.join(root, "dist");
+    const tsconfigPath = path.join(root, "tsconfig.json");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(path.join(srcDir, "index.ts"), MODULE_SDK_ENTRYPOINT, "utf8");
+    writeFileSync(path.join(srcDir, "generate.ts"), generatorSource, "utf8");
+    writeFileSync(
+      tsconfigPath,
+      JSON.stringify({
+        compilerOptions: {
+          declaration: true,
+          module: "esnext",
+          moduleResolution: "bundler",
+          noEmitOnError: true,
+          outDir: "./dist",
+          rootDir: "./src",
+          skipLibCheck: true,
+          strict: true,
+          target: "es2022",
+          typeRoots: [NODE_TYPE_ROOT],
+          types: ["node"],
+        },
+        files: ["src/index.ts", "src/generate.ts"],
+      }),
+      "utf8"
     );
+
+    try {
+      execFileSync(process.execPath, [TSC_PATH, "-p", tsconfigPath], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    } catch (error) {
+      throw new Error(
+        `Module SDK source could not be emitted: ${formatCompilerFailure(error)}`,
+        { cause: error }
+      );
+    }
+
+    const esm = readOptionalFile(path.join(distDir, "index.js"));
+    const declarations = readOptionalFile(path.join(distDir, "index.d.ts"));
+    const generatorEsm = readOptionalFile(path.join(distDir, "generate.js"));
+    const generatorDeclarations = readOptionalFile(
+      path.join(distDir, "generate.d.ts")
+    );
+    if (
+      esm === undefined ||
+      declarations === undefined ||
+      generatorEsm === undefined ||
+      generatorDeclarations === undefined
+    ) {
+      throw new Error(
+        "Module SDK compiler did not emit its package entrypoint"
+      );
+    }
+    return Object.freeze({
+      declarations,
+      esm,
+      generatorDeclarations,
+      generatorEsm,
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
   }
-  if (program.emit().emitSkipped) {
-    throw new Error("Module SDK compiler skipped its package entrypoint");
-  }
-  const esm = files.get(`${SDK_DIST_PATH}/index.js`);
-  const declarations = files.get(`${SDK_DIST_PATH}/index.d.ts`);
-  const generatorEsm = files.get(`${SDK_DIST_PATH}/generate.js`);
-  const generatorDeclarations = files.get(`${SDK_DIST_PATH}/generate.d.ts`);
-  if (
-    esm === undefined ||
-    declarations === undefined ||
-    generatorEsm === undefined ||
-    generatorDeclarations === undefined
-  ) {
-    throw new Error("Module SDK compiler did not emit its package entrypoint");
-  }
-  return Object.freeze({
-    declarations,
-    esm,
-    generatorDeclarations,
-    generatorEsm,
-  });
 }
 
 export function renderModuleSdkEmit(emit: ModuleSdkEmit): string {

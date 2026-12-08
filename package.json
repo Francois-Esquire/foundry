@@ -71,8 +71,7 @@
     "knip": "6.47.0",
     "sherif": "1.13.0",
     "turbo": "^2.11.13",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-7": "npm:typescript@^7.0.2",
+    "typescript": "7.1.0-beta",
     "ultracite": "7.11.0",
     "varlock": "1.25.0",
     "vitest": "^5.1.1"

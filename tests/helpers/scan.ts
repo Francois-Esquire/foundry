@@ -1,6 +1,38 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import ts from "typescript";
+import {
+  type BindingName,
+  type CallExpression,
+  type ExportDeclaration,
+  type ImportClause,
+  isBindingElement,
+  isCallExpression,
+  isClassDeclaration,
+  isEnumDeclaration,
+  isExportDeclaration,
+  isExternalModuleReference,
+  isFunctionDeclaration,
+  isIdentifier,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
+  isImportTypeNode,
+  isInterfaceDeclaration,
+  isLiteralTypeNode,
+  isNamedExports,
+  isNamedImports,
+  isNamespaceExport,
+  isPropertyAccessExpression,
+  isStringLiteralLikeNode,
+  isTypeAliasDeclaration,
+  isVariableStatement,
+  type Node,
+  type NodeArray,
+  ScriptKind,
+  type SourceFile,
+  type Statement,
+  SyntaxKind,
+} from "typescript/ast";
+import { API } from "typescript/sync";
 
 export const REPO_ROOT = resolve(import.meta.dirname, "../..");
 export const PACKAGES_DIR = join(REPO_ROOT, "packages");
@@ -123,22 +155,51 @@ export function sourceFiles(
   return files.sort();
 }
 
-function scriptKindOf(file: string): ts.ScriptKind {
-  const jsx = file.endsWith("x");
-  if (JS_FILE_PATTERN.test(file)) {
-    return jsx ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+let parserApi: API | undefined;
+const parsedFiles = new Map<string, SourceFile>();
+
+function getParserApi(): API {
+  if (parserApi === undefined) {
+    parserApi = new API({ cwd: REPO_ROOT });
+    process.once("exit", () => {
+      parserApi?.close();
+      parserApi = undefined;
+    });
   }
-  return jsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return parserApi;
 }
 
-export function parseSourceFile(file: string): ts.SourceFile {
-  return ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-    scriptKindOf(file)
-  );
+function scriptKindOf(file: string): ScriptKind {
+  const jsx = file.endsWith("x");
+  if (JS_FILE_PATTERN.test(file)) {
+    return jsx ? ScriptKind.JSX : ScriptKind.JS;
+  }
+  return jsx ? ScriptKind.TSX : ScriptKind.TS;
+}
+
+export function parseSourceFile(file: string): SourceFile {
+  const text = readFileSync(file, "utf8");
+  const cached = parsedFiles.get(file);
+  if (cached?.text === text) {
+    return cached;
+  }
+  const retained = getParserApi().createSourceFile(file, text, {
+    scriptKind: scriptKindOf(file),
+  });
+  const { sourceFile } = retained;
+  retained.dispose();
+  parsedFiles.set(file, sourceFile);
+  return sourceFile;
+}
+
+export function nodeModifiers(node: Node): readonly Node[] {
+  if ("modifiers" in node) {
+    const { modifiers } = node as { readonly modifiers?: NodeArray<Node> };
+    if (modifiers !== undefined) {
+      return modifiers;
+    }
+  }
+  return [];
 }
 
 type ModuleImportKind =
@@ -158,59 +219,59 @@ export interface ModuleImport {
 
 type FoundImport = Omit<ModuleImport, "line">;
 
-function literalText(node: ts.Node | undefined): string | null {
-  return node !== undefined && ts.isStringLiteralLike(node) ? node.text : null;
+function literalText(node: Node | undefined): string | null {
+  return node !== undefined && isStringLiteralLikeNode(node) ? node.text : null;
 }
 
 function foundImport(
   kind: ModuleImportKind,
-  node: ts.Node | undefined,
+  node: Node | undefined,
   typeOnly = false
 ): FoundImport | null {
   const specifier = literalText(node);
   return specifier === null ? null : { kind, specifier, typeOnly };
 }
 
-function isTypeOnlyImportClause(clause: ts.ImportClause | undefined): boolean {
+function isTypeOnlyImportClause(clause: ImportClause | undefined): boolean {
   if (clause === undefined) {
     return false;
   }
-  if (clause.phaseModifier === ts.SyntaxKind.TypeKeyword) {
+  if (clause.phaseModifier === SyntaxKind.TypeKeyword) {
     return true;
   }
   const bindings = clause.namedBindings;
   return (
     clause.name === undefined &&
     bindings !== undefined &&
-    ts.isNamedImports(bindings) &&
+    isNamedImports(bindings) &&
     bindings.elements.length > 0 &&
     bindings.elements.every((element) => element.isTypeOnly)
   );
 }
 
-function isTypeOnlyExport(node: ts.ExportDeclaration): boolean {
+function isTypeOnlyExport(node: ExportDeclaration): boolean {
   const clause = node.exportClause;
   return (
     node.isTypeOnly ||
     (clause !== undefined &&
-      ts.isNamedExports(clause) &&
+      isNamedExports(clause) &&
       clause.elements.length > 0 &&
       clause.elements.every((element) => element.isTypeOnly))
   );
 }
 
-function callImport(node: ts.CallExpression): FoundImport | null {
+function callImport(node: CallExpression): FoundImport | null {
   const { expression } = node;
   const [argument] = node.arguments;
-  if (expression.kind === ts.SyntaxKind.ImportKeyword) {
+  if (expression.kind === SyntaxKind.ImportKeyword) {
     return foundImport("dynamic", argument);
   }
-  if (ts.isIdentifier(expression) && expression.text === "require") {
+  if (isIdentifier(expression) && expression.text === "require") {
     return foundImport("require", argument);
   }
   if (
-    ts.isPropertyAccessExpression(expression) &&
-    ts.isIdentifier(expression.expression) &&
+    isPropertyAccessExpression(expression) &&
+    isIdentifier(expression.expression) &&
     expression.expression.text === "vi" &&
     MOCK_METHODS.has(expression.name.text)
   ) {
@@ -219,20 +280,20 @@ function callImport(node: ts.CallExpression): FoundImport | null {
   return null;
 }
 
-function moduleImportOf(node: ts.Node): FoundImport | null {
-  if (ts.isImportDeclaration(node)) {
+function moduleImportOf(node: Node): FoundImport | null {
+  if (isImportDeclaration(node)) {
     return foundImport(
       "import",
       node.moduleSpecifier,
       isTypeOnlyImportClause(node.importClause)
     );
   }
-  if (ts.isExportDeclaration(node)) {
+  if (isExportDeclaration(node)) {
     return foundImport("export", node.moduleSpecifier, isTypeOnlyExport(node));
   }
   if (
-    ts.isImportEqualsDeclaration(node) &&
-    ts.isExternalModuleReference(node.moduleReference)
+    isImportEqualsDeclaration(node) &&
+    isExternalModuleReference(node.moduleReference)
   ) {
     return foundImport(
       "require",
@@ -240,17 +301,15 @@ function moduleImportOf(node: ts.Node): FoundImport | null {
       node.isTypeOnly
     );
   }
-  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+  if (isImportTypeNode(node) && isLiteralTypeNode(node.argument)) {
     return foundImport("type", node.argument.literal, true);
   }
-  return ts.isCallExpression(node) ? callImport(node) : null;
+  return isCallExpression(node) ? callImport(node) : null;
 }
 
-export function collectModuleImports(
-  sourceFile: ts.SourceFile
-): ModuleImport[] {
+export function collectModuleImports(sourceFile: SourceFile): ModuleImport[] {
   const imports: ModuleImport[] = [];
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Node): void => {
     const found = moduleImportOf(node);
     if (found !== null) {
       const { line } = sourceFile.getLineAndCharacterOfPosition(
@@ -258,7 +317,7 @@ export function collectModuleImports(
       );
       imports.push({ ...found, line: line + 1 });
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return imports;
@@ -268,53 +327,54 @@ export function parseModuleImports(file: string): ModuleImport[] {
   return collectModuleImports(parseSourceFile(file));
 }
 
-function bindingNames(name: ts.BindingName): string[] {
-  if (ts.isIdentifier(name)) {
+function bindingNames(name: BindingName | undefined): string[] {
+  if (name === undefined) {
+    return [];
+  }
+  if (isIdentifier(name)) {
     return [name.text];
   }
   return name.elements.flatMap((element) =>
-    ts.isBindingElement(element) ? bindingNames(element.name) : []
+    isBindingElement(element) ? bindingNames(element.name) : []
   );
 }
 
-function reExportedNames({ exportClause }: ts.ExportDeclaration): string[] {
-  if (exportClause && ts.isNamedExports(exportClause)) {
+function reExportedNames({ exportClause }: ExportDeclaration): string[] {
+  if (exportClause && isNamedExports(exportClause)) {
     return exportClause.elements.map((element) => element.name.text);
   }
-  return exportClause && ts.isNamespaceExport(exportClause)
+  return exportClause && isNamespaceExport(exportClause)
     ? [exportClause.name.text]
     : [];
 }
 
-function declaredNames(statement: ts.Statement): string[] {
-  const isExported =
-    ts.canHaveModifiers(statement) &&
-    (ts.getModifiers(statement) ?? []).some(
-      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
-    );
+function declaredNames(statement: Statement): string[] {
+  const isExported = nodeModifiers(statement).some(
+    (modifier) => modifier.kind === SyntaxKind.ExportKeyword
+  );
   if (!isExported) {
     return [];
   }
-  if (ts.isVariableStatement(statement)) {
+  if (isVariableStatement(statement)) {
     return statement.declarationList.declarations.flatMap((declaration) =>
-      bindingNames(declaration.name)
+      declaration.name === undefined ? [] : bindingNames(declaration.name)
     );
   }
   if (
-    ts.isClassDeclaration(statement) ||
-    ts.isFunctionDeclaration(statement) ||
-    ts.isInterfaceDeclaration(statement) ||
-    ts.isTypeAliasDeclaration(statement) ||
-    ts.isEnumDeclaration(statement)
+    isClassDeclaration(statement) ||
+    isFunctionDeclaration(statement) ||
+    isInterfaceDeclaration(statement) ||
+    isTypeAliasDeclaration(statement) ||
+    isEnumDeclaration(statement)
   ) {
     return statement.name ? [statement.name.text] : [];
   }
   return [];
 }
 
-export function exportedNames(sourceFile: ts.SourceFile): string[] {
+export function exportedNames(sourceFile: SourceFile): string[] {
   return sourceFile.statements.flatMap((statement) =>
-    ts.isExportDeclaration(statement)
+    isExportDeclaration(statement)
       ? reExportedNames(statement)
       : declaredNames(statement)
   );

@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import tsParser from "@typescript-eslint/parser";
 import { ESLint } from "eslint";
 import type { PromptsSettings } from "../../index";
+import { tsParser } from "./ts-parser";
 
 const require = createRequire(import.meta.url);
 
