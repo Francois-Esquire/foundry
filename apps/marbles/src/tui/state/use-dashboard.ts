@@ -302,6 +302,12 @@ export function useDashboard({
     }
   }
 
+  function changeSettings(changes: SettingsChange) {
+    if (onSettings && !quit.quitting) {
+      control.run(() => onSettings(changes));
+    }
+  }
+
   function drawerContent(): DrawerContent {
     if (state.picker !== undefined) {
       return {
@@ -320,6 +326,7 @@ export function useDashboard({
         kind: "settings",
         settings: {
           onRail: workspaces.length ? onWorkspaceRail : undefined,
+          onSettingsChange: onSettings ? changeSettings : undefined,
           onTheme: onSettings ? changeTheme : undefined,
           rail: workspaceRail ?? false,
           settings: snapshot.settings && settingsView(snapshot.settings),

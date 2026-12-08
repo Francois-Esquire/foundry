@@ -111,3 +111,25 @@ export function renderModule(draft: SetupDraft): string {
     "",
   ].join("\n");
 }
+
+export interface IndexConfigOverrides {
+  readonly sandbox?: boolean;
+  readonly worktree?: boolean;
+}
+
+export function renderIndexConfig(overrides?: IndexConfigOverrides): string {
+  const entries: string[] = [];
+  if (overrides?.sandbox !== undefined) {
+    entries.push(`  sandbox: ${overrides.sandbox},`);
+  }
+  if (overrides?.worktree !== undefined) {
+    entries.push(`  worktree: ${overrides.worktree},`);
+  }
+  const body = entries.length === 0 ? "{}" : ["{", ...entries, "}"].join("\n");
+  return [
+    'import { defineConfig } from "@foundry.sh/marbles";',
+    "",
+    `export default defineConfig(${body});`,
+    "",
+  ].join("\n");
+}

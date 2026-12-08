@@ -33,6 +33,7 @@ import {
   setDefaultRoot,
   setDefaultRuntime,
 } from "~/authoring/runtime";
+import { globalExecutionDefaults } from "~/cli/settings";
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
@@ -591,6 +592,9 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...kept,
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     defaults: {
+      ...(options.stateRoot === undefined
+        ? {}
+        : globalExecutionDefaults(options.stateRoot)),
       ...catalog.executionDefaults(),
       ...options.defaults,
     },
