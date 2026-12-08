@@ -14,8 +14,8 @@
   "dependencies": {
     "@foundry.sh/marbles": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@opentui/core": "0.9.7",
-    "@opentui/react": "0.9.7",
+    "@opentui/core": "0.9.12",
+    "@opentui/react": "0.9.12",
     "ai": "7.0.179",
     "evlog": "^2.36.0",
     "react": "19.3.1",

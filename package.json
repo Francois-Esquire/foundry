@@ -60,7 +60,7 @@
       "@anthropic-ai/claude-agent-sdk": "0.3.330"
     },
     "textbook-sh@0.2.0": {
-      "@opentui/core": "0.9.7"
+      "@opentui/core": "0.9.12"
     }
   },
   "devDependencies": {
@@ -78,19 +78,19 @@
   },
   "packageManager": "bun@1.4.5",
   "packageExtensions": {
-    "@opentui/react@0.9.7": {
+    "bun-ffi-structs@0.3.1": {
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "@opentui/react@0.9.12": {
       "peerDependenciesMeta": {
         "react-devtools-core": {
           "optional": true
         },
         "ws": {
-          "optional": true
-        }
-      }
-    },
-    "bun-ffi-structs@0.3.1": {
-      "peerDependenciesMeta": {
-        "typescript": {
           "optional": true
         }
       }

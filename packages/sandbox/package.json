@@ -82,14 +82,14 @@
     "@types/node": "^26.6.6",
     "drizzle-orm": "^0.45.4",
     "just-bash": "^3.6.1",
-    "microsandbox": "0.7.16",
+    "microsandbox": "0.8.4",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "drizzle-orm": "^0.45.4",
     "just-bash": "^3.6.1",
-    "microsandbox": "0.7.16"
+    "microsandbox": "^0.8.4"
   },
   "peerDependenciesMeta": {
     "drizzle-orm": {

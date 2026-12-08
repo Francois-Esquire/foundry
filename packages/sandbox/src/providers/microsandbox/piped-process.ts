@@ -74,11 +74,7 @@ async function forwardOutput(
   let exitCode: number | undefined;
   for await (const event of handle) {
     if (event === undefined) {
-      await handle.wait();
-      throw new SandboxError(
-        "provider_failed",
-        "MicroSandbox returned an invalid exec event"
-      );
+      continue;
     }
     if (event.kind === "stdout" || event.kind === "stderr") {
       const output = event.kind === "stdout" ? process.stdout : process.stderr;
