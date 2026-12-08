@@ -40,6 +40,7 @@ export interface ModelsOptions {
 
 export class Models {
   private readonly _providers = new Map<string, Provider>();
+  private aliases: ReadonlyMap<string, string> = new Map();
   private readonly leaseCounts = new Map<Provider, number>();
   private readonly leaving = new Set<Provider>();
   private readonly disposing = new Set<Promise<void>>();
@@ -98,7 +99,10 @@ export class Models {
     return [...this._providers.values()];
   }
 
-  setProviders(providers: readonly Provider[]): void {
+  setProviders(
+    providers: readonly Provider[],
+    aliases: ReadonlyMap<string, string> = new Map()
+  ): void {
     const ids = new Set(providers.map((provider) => provider.id));
     if (ids.size !== providers.length) {
       throw new Error("Each provider id may appear once in the set");
@@ -109,6 +113,7 @@ export class Models {
         this.leave(provider);
       }
     }
+    this.aliases = new Map(aliases);
     this._providers.clear();
     for (const provider of providers) {
       this._providers.set(provider.id, provider);
@@ -154,25 +159,58 @@ export class Models {
 
   private find(kind: ModelKind, selection: ModelSelection | undefined): Match {
     if (typeof selection !== "string") {
-      return this.findRoute(kind, selection?.provider, selection?.model);
+      const requested = selection?.provider;
+      const provider =
+        requested === undefined || selection?.exact
+          ? requested
+          : (this.aliases.get(requested) ?? requested);
+      return this.findRoute(kind, provider, selection?.model);
     }
-    const slash = selection.indexOf("/");
-    const prefix = slash > 0 ? selection.slice(0, slash) : undefined;
-    const qualified =
-      prefix !== undefined && this._providers.has(prefix)
-        ? { model: selection.slice(slash + 1), provider: prefix }
-        : undefined;
+    const start = selection.startsWith("@") ? selection.indexOf("/") + 1 : 0;
+    const slash = selection.indexOf("/", start);
+    const name = selection.slice(0, slash);
+    if (slash > 0 && name.includes(":")) {
+      return this.findRoute(
+        kind,
+        this.aliases.get(name) ?? name,
+        selection.slice(slash + 1)
+      );
+    }
+    const qualified = this.qualified(selection);
+    if (qualified === undefined) {
+      return this.findRoute(kind, undefined, selection);
+    }
     const bare = this.lists(kind, undefined, selection);
-    if (qualified && this.lists(kind, qualified.provider, qualified.model)) {
+    if (this.lists(kind, qualified.provider, qualified.model)) {
       if (bare) {
         throw modelErrors.SELECTION_AMBIGUOUS({ selection });
       }
       return this.findRoute(kind, qualified.provider, qualified.model);
     }
-    if (bare || !qualified) {
+    if (bare && !qualified.aliased) {
       return this.findRoute(kind, undefined, selection);
     }
     return this.findRoute(kind, qualified.provider, qualified.model);
+  }
+
+  private qualified(
+    selection: string
+  ): { aliased: boolean; model: string; provider: string } | undefined {
+    for (
+      let slash = selection.lastIndexOf("/");
+      slash > 0;
+      slash = selection.lastIndexOf("/", slash - 1)
+    ) {
+      const name = selection.slice(0, slash);
+      const alias = this.aliases.get(name);
+      if (alias !== undefined || this._providers.has(name)) {
+        return {
+          aliased: alias !== undefined,
+          model: selection.slice(slash + 1),
+          provider: alias ?? name,
+        };
+      }
+    }
   }
 
   private lists(

@@ -5,7 +5,8 @@ import {
 import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { configurableProvider } from "~/lib/providers/plugins";
+import { credential } from "~/providers/credential";
 
 const GATEWAY = z.strictObject({
   apiKey: z.string().optional(),
@@ -18,13 +19,11 @@ function gatewayConfig(
 ) {
   return {
     baseURL: settings.baseURL,
-    ...(settings.apiKey && env[settings.apiKey] !== undefined
-      ? { apiKey: env[settings.apiKey] }
-      : {}),
+    ...(settings.apiKey ? { apiKey: credential(env, settings.apiKey) } : {}),
   };
 }
 
-export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
+export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
     dialect: direct,
@@ -42,7 +41,7 @@ export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
     gatewayModels(gatewayConfig(settings, env), { signal }),
   secrets: ["apiKey"],
   settings: GATEWAY,
-};
+});
 
 // biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factories.
 export {

@@ -30,6 +30,7 @@ export class InvalidStoredConfiguration extends ConfigurationError {
 }
 
 export interface ProviderEntryRecord {
+  readonly default?: boolean;
   readonly defaults?: Partial<Record<ModelKind, string>>;
   readonly enabled: boolean;
   readonly id: string;
@@ -43,17 +44,20 @@ export interface ProvidersFile {
   readonly version: 1;
 }
 
+export const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+
+export const providerEntrySchema = z.object({
+  default: z.boolean().optional(),
+  defaults: z.record(z.string(), z.string()).optional(),
+  enabled: z.boolean(),
+  id: z.string(),
+  plugin: z.string(),
+  settings: z.record(z.string(), z.unknown()).optional(),
+});
+
 const SCOPE_CONFIGURATION = z.object({
   order: z.array(z.string()).optional(),
-  providers: z.array(
-    z.object({
-      defaults: z.record(z.string(), z.string()).optional(),
-      enabled: z.boolean(),
-      id: z.string(),
-      plugin: z.string(),
-      settings: z.record(z.string(), z.unknown()).optional(),
-    })
-  ),
+  providers: z.array(providerEntrySchema),
   version: z.literal(1),
 });
 

@@ -330,6 +330,43 @@ describe.each(ADAPTERS)(
 );
 
 describe("refusals", () => {
+  it("keeps an explicit instance even when another catalog lists the full selector", () => {
+    const ids = [
+      "family:work/org/chat",
+      "family:missing/org/chat",
+      "other:work/org/chat",
+      "family:work/absent",
+      "@vendor/family:missing/org/chat",
+      "offline/org/chat",
+    ];
+    const rows = (names: string[]) =>
+      names.map((id) => ({ id, kind: "text" as const, modelId: id }));
+    const models = new Models();
+    models.setProviders(
+      [
+        fakeProvider("primary", { models: rows(["org/chat", ...ids]) }),
+        fakeProvider("work", { models: rows(["org/chat"]) }),
+      ],
+      new Map([
+        ["family", "primary"],
+        ["family:work", "work"],
+        ["@vendor/family:work", "work"],
+        ["offline", "offline"],
+      ])
+    );
+    expect(models.resolve("text", "family/org/chat").provider).toBe("primary");
+    expect(models.resolve("text", "family:work/org/chat").route).toEqual({
+      model: "org/chat",
+      provider: "work",
+    });
+    expect(
+      models.resolve("text", "@vendor/family:work/org/chat").provider
+    ).toBe("work");
+    for (const selector of ids.slice(1)) {
+      expect(models.available(selector)).toBe(false);
+    }
+  });
+
   it("refuses every selection no provider can serve, before or at open", async () => {
     const text = (id: string): ProviderModelDefinition => ({
       id,

@@ -1,5 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   Capability,
   HarnessPermissionRequest,
@@ -1204,6 +1207,52 @@ describe("the Pi native driver", () => {
 });
 
 describe("the Pi provider", () => {
+  it("uses the selected Pi credential for a host request and refuses a missing key on the next turn", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-account-test-"));
+    const reference = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+    const provider = piProvider({
+      config: { apiKeyVariable: reference, available: true },
+    });
+    const seen: string[] = [];
+    vi.stubEnv("HOME", home);
+    vi.stubEnv(reference, "sk-ant-api03-selected");
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-api03-other");
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined)
+      );
+      seen.push(headers.get("x-api-key") ?? headers.get("authorization") ?? "");
+      return Promise.resolve(
+        new Response("{}", {
+          headers: { "content-type": "application/json" },
+          status: 401,
+        })
+      );
+    });
+    try {
+      const model = provider.languageModel(PI_DEFAULT_MODEL, {
+        workingDirectory: home,
+      });
+      const ask = () =>
+        model.doGenerate({
+          prompt: [
+            { content: [{ text: "hello", type: "text" }], role: "user" },
+          ],
+        });
+      await ask();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("sk-ant-api03-selected");
+      vi.stubEnv(reference, "");
+      await expect(ask()).rejects.toThrow(reference);
+      expect(seen).toHaveLength(1);
+    } finally {
+      await provider.dispose?.();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   it("serves Pi models through the registry and loads the SDK only when used", async () => {
     const provider = piProvider({
       config: { available: true, defaultSettings: { thinkingLevel: "low" } },
@@ -1233,6 +1282,25 @@ describe("the Pi provider", () => {
     ).toEqual({});
     route.release();
     await models.dispose();
+
+    const rows = [
+      { id: "other", kind: "text" as const, modelId: "other" },
+      ...PI_DEFAULT_MODELS,
+    ];
+    for (const [defaults, expected] of [
+      [undefined, PI_DEFAULT_MODEL],
+      [{ text: "other" }, "other"],
+    ] as const) {
+      const named = piProvider({
+        config: { available: true },
+        defaults,
+        id: "team",
+        models: rows,
+      });
+      const registry = new Models({ providers: [named] });
+      expect(registry.resolve("text").model).toBe(expected);
+      await registry.dispose();
+    }
 
     const unused = piProvider({
       defaults: { text: "x" },

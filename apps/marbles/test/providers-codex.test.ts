@@ -12,6 +12,7 @@ import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
+import { guestAuth } from "~/host/guest/credentials";
 import { stateDatabase } from "~/layout";
 import { selectExecutor } from "~/lib/managers/executor";
 import { ProviderConfiguration } from "~/lib/providers";
@@ -46,7 +47,10 @@ it("loads the configured Codex accounts independently and honors model defaults"
           ...provider,
           defaults: { text: "workspace-preferred" },
           id: "work",
-          settings: { binPath: homedCli(binPath, "CODEX_HOME", workspaceHome) },
+          settings: {
+            apiKey: "CODEX_API_KEY",
+            binPath: homedCli(binPath, "TEST_CATALOG_DIR", workspaceHome),
+          },
         },
       ],
       version: 1,
@@ -54,7 +58,13 @@ it("loads the configured Codex accounts independently and honors model defaults"
   }));
   const models = new Models();
   const config = new ProviderConfiguration({
-    environment: { CODEX_HOME: machineHome, PATH: "" },
+    environment: {
+      CODEX_API_KEY: "team-key",
+      CODEX_HOME: machineHome,
+      OPENAI_API_KEY: "personal-key",
+      PATH: "",
+      TEST_CATALOG_DIR: machineHome,
+    },
     models,
     plugins: [pluginOf(codexPlugin)],
     store,
@@ -74,6 +84,69 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(await config.refresh()).toEqual([]);
     expect(selectExecutor(models).model).toBe("machine-default");
     expect(models.available("codex/sol")).toBe(true);
+    for (const [id, key] of [
+      ["codex", "personal-key"],
+      ["work", "team-key"],
+    ] as const) {
+      const execution = config.executionOf(id);
+      expect(await guestAuth("codex", { env: execution?.env })).toEqual({
+        apiKey: key,
+        kind: "apiKey",
+      });
+    }
+    expect(readFileSync(join(machineHome, "listing-login"), "utf8")).toBe(
+      "personal-key"
+    );
+    expect(readFileSync(join(workspaceHome, "listing-login"), "utf8")).toBe(
+      "team-key"
+    );
+    using keyed = models.resolve("text", "codex:work/workspace-default");
+    await expect(
+      keyed.open().doGenerate({
+        prompt: [{ content: [{ text: "test", type: "text" }], role: "user" }],
+      })
+    ).rejects.toThrow();
+    expect(readFileSync(join(workspaceHome, "turn-login"), "utf8")).toBe(
+      "team-key"
+    );
+    const subscriptionSettings = { binPath, codexHome: workspaceHome };
+    const subscriptionEnv = {
+      CODEX_HOME: machineHome,
+      OPENAI_API_KEY: "unrelated",
+    };
+    const listSubscription = () =>
+      codexPlugin.list?.({
+        env: subscriptionEnv,
+        settings: subscriptionSettings,
+        signal: new AbortController().signal,
+      });
+    await expect(listSubscription()).rejects.toThrow("could not list models");
+    writeFileSync(join(workspaceHome, "subscription"), "");
+    writeFileSync(
+      join(workspaceHome, "auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: { access_token: "subscription-b", account_id: "b" },
+      })
+    );
+    expect(await listSubscription()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "workspace-default" }),
+      ])
+    );
+    const subscription = codexPlugin.create({
+      env: subscriptionEnv,
+      id: "subscription",
+      models: [],
+      scope: "workspace",
+      settings: subscriptionSettings,
+    });
+    expect(
+      await guestAuth("codex", { env: subscription.execution?.env })
+    ).toMatchObject({
+      kind: "chatgpt",
+      tokens: { accessToken: "subscription-b", chatgptAccountId: "b" },
+    });
     using held = models.resolve("text", "codex/sol");
     expect(held.open().modelId).toBe("gpt-6.2-sol");
     listing(machineHome, [

@@ -15,7 +15,7 @@ import type {
   Query,
   WarmQuery,
 } from "ai-sdk-provider-claude-code";
-import { CLAUDE_CODE_FRESH } from "../claude-code-cost";
+import { CLAUDE_CODE_FRESH, claudeCodeCallCost } from "../claude-code-cost";
 import { deferredLanguageModel } from "../deferred-language-model";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
@@ -38,6 +38,7 @@ export interface ClaudeCodeProviderOptions {
   env: Readonly<Record<string, string>>;
   id?: string;
   models?: ProviderModelDefinition[];
+  resolveEnv?: () => Promise<Readonly<Record<string, string>>>;
 }
 
 export const CLAUDE_CODE_DEFAULT_MODELS: ProviderModelDefinition[] = [
@@ -167,16 +168,29 @@ export function claudeCodeProvider(
         );
       }
       const settings = {
-        env: liveEnvironmentOverlay(options.env, undefined),
         spawnClaudeCodeProcess: spawnRecordedCli,
         ...(opts?.workingDirectory ? { cwd: opts.workingDirectory } : {}),
         ...(limit === undefined ? {} : { maxTurns: limit }),
       };
       return deferredLanguageModel("claude-code", modelId, async () =>
-        markFreshCalls((await open()).languageModel(modelId, settings))
+        markFreshCalls(
+          (await open()).languageModel(modelId, {
+            ...settings,
+            env: liveEnvironmentOverlay(
+              (await options.resolveEnv?.()) ?? options.env,
+              undefined
+            ),
+          })
+        )
       );
     },
     models: options.models ?? [],
+    reportedCallCost(metadata) {
+      const amount = claudeCodeCallCost(metadata);
+      return amount === undefined
+        ? undefined
+        : { amount, estimate: true, reference: "claude-code total_cost_usd" };
+    },
     turnLimit: "native",
   };
 }

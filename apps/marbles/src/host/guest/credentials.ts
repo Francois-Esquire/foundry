@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
+import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
 import { z } from "zod";
 import type { CliHarness, GuestAuth } from "~/lib/managers/cli-harnesses";
 
@@ -15,6 +16,8 @@ const claudeLogin = z.object({
 });
 
 const codexLogin = z.object({
+  auth_mode: z.enum(["chatgpt", "chatgptAuthTokens"]).optional(),
+  OPENAI_API_KEY: z.null().optional(),
   tokens: z.object({
     access_token: z.string().min(1),
     account_id: z.string().min(1),
@@ -159,20 +162,67 @@ type SubscriptionLogins = {
   ) => Promise<GuestAuth<H>>;
 };
 
+const CLOUD_ROUTES = [
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+function isEnabled(value?: string): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
 const SUBSCRIPTIONS: SubscriptionLogins = {
-  "claude-code": async (oauthToken, _modelId, env) => ({
-    kind: "oauth",
-    token: await claudeSubscriptionToken({
-      ...(env ? { env } : {}),
-      ...((oauthToken ?? env?.CLAUDE_CODE_OAUTH_TOKEN)
-        ? { oauthToken: oauthToken ?? env?.CLAUDE_CODE_OAUTH_TOKEN }
-        : {}),
-    }),
-  }),
-  codex: async (_oauthToken, _modelId, env) => ({
-    kind: "chatgpt",
-    tokens: await codexSubscriptionTokens(env),
-  }),
+  "claude-code": async (override, _modelId, env) => {
+    if (override) {
+      return { kind: "oauth", token: override };
+    }
+    if (
+      CLOUD_ROUTES.some((name) => isEnabled(env?.[name])) ||
+      env?.ANTHROPIC_AUTH_TOKEN?.trim()
+    ) {
+      throw new Error(
+        "This Claude Code provider's cloud or bearer-token authentication is unsupported in a sandbox."
+      );
+    }
+    const apiKey = env?.ANTHROPIC_API_KEY?.trim();
+    const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
+    if (apiKey) {
+      return { apiKey, kind: "apiKey", ...(baseURL ? { baseURL } : {}) };
+    }
+    if (baseURL && new URL(baseURL).origin !== "https://api.anthropic.com") {
+      throw new Error(
+        "A custom Claude Code endpoint requires its API key for sandbox sessions."
+      );
+    }
+    return {
+      kind: "oauth",
+      token: await claudeSubscriptionToken({
+        env,
+        oauthToken: env?.CLAUDE_CODE_OAUTH_TOKEN,
+      }),
+    };
+  },
+  codex: async (_oauthToken, _modelId, env) => {
+    if (
+      (env?.OPENAI_BASE_URL?.trim() &&
+        new URL(env.OPENAI_BASE_URL).origin !== "https://api.openai.com") ||
+      env?.AZURE_OPENAI_ENDPOINT?.trim() ||
+      env?.AZURE_OPENAI_API_KEY?.trim()
+    ) {
+      throw new Error(
+        "This Codex provider's custom endpoint is unsupported in a sandbox."
+      );
+    }
+    const apiKey = env?.OPENAI_API_KEY?.trim();
+    return apiKey
+      ? { apiKey, kind: "apiKey" }
+      : {
+          kind: "chatgpt",
+          tokens: await codexSubscriptionTokens(env),
+        };
+  },
   pi: async (_oauthToken, modelId, env, bin) => ({
     apiKey: await piCredential(modelId, (model) =>
       execute(bin ?? "pi", ["auth", "print-api-key", "--model", model], {
@@ -186,7 +236,7 @@ const SUBSCRIPTIONS: SubscriptionLogins = {
 };
 
 export async function piCredential(
-  modelId = "anthropic/claude-sonnet-4-5",
+  modelId = PI_DEFAULT_MODEL,
   readKey: (model: string) => Promise<string> = async (model) =>
     (
       await execute("pi", ["auth", "print-api-key", "--model", model], {

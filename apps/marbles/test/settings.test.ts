@@ -11,8 +11,10 @@ import {
   settingsPath,
 } from "~/cli/settings";
 import { theme } from "~/components/ui/theme";
+import { providerStoreForState } from "~/database/open";
 import { THEME_NAMES } from "~/model/settings";
 import { applyTheme, settingsView, terminalTheme } from "~/tui/theme";
+import { fakeClaude } from "./helpers/claude";
 
 let state: string;
 
@@ -114,6 +116,82 @@ it("lists all bundled themes and prints and saves settings from the CLI", () => 
   expect(
     loadSettings(settingsPath(join(state, "marbles"))).settings.theme
   ).toBe("opencode");
+}, 15_000);
+
+it("saves machine settings by variable name and switches the default independently for each plugin", async () => {
+  fakeClaude(state);
+  const env = {
+    ANTHROPIC_API_KEY: "fixture-secret",
+    FOUNDRY_ROOT: state,
+    HOME: state,
+    PATH: state,
+  };
+  const configure = (plugin: string, ...args: string[]) =>
+    spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        "src/cli.ts",
+        "settings",
+        plugin,
+        ...args,
+      ],
+      { env }
+    );
+  const work = configure(
+    "claude-code",
+    "work",
+    "ANTHROPIC_API_KEY",
+    "--default"
+  );
+  expect(work.stderr.toString()).not.toContain(env.ANTHROPIC_API_KEY);
+  expect(work.exitCode, work.stderr.toString()).toBe(0);
+  expect(configure("claude-code", "personal", "--default").exitCode).toBe(0);
+  expect(
+    configure(
+      "codex",
+      "engineering",
+      '{"apiKey":"OPENAI_API_KEY"}',
+      "--default"
+    ).exitCode
+  ).toBe(0);
+  expect(configure("pi", "usage", "ANTHROPIC_API_KEY").exitCode).toBe(0);
+  expect(configure("codex", "engineering", "--no-default").exitCode).toBe(0);
+  expect(configure("claude-code", "work", "{}").exitCode).toBe(0);
+  expect(configure("typo", "unknown").exitCode).toBe(1);
+  const saved = (await providerStoreForState(join(state, "marbles")).read())
+    .machine;
+  expect(saved?.providers).toEqual([
+    {
+      enabled: true,
+      id: "work",
+      plugin: "claude-code",
+      settings: {},
+    },
+    {
+      default: true,
+      enabled: true,
+      id: "personal",
+      plugin: "claude-code",
+      settings: {},
+    },
+    {
+      default: false,
+      enabled: true,
+      id: "engineering",
+      plugin: "codex",
+      settings: { apiKey: "OPENAI_API_KEY" },
+    },
+    {
+      enabled: true,
+      id: "usage",
+      plugin: "pi",
+      settings: { apiKey: "ANTHROPIC_API_KEY" },
+    },
+  ]);
+  expect(configure("claude-code", "work", env.ANTHROPIC_API_KEY).exitCode).toBe(
+    1
+  );
 }, 15_000);
 
 it("ignores an unreadable file, and refuses to overwrite it", async () => {

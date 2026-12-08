@@ -3,7 +3,7 @@ import {
   type StreamPart,
   validateHarnessProfile,
 } from "@foundry/core/agents";
-import type { CliProcess } from "../harness/cli-process";
+import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
@@ -32,14 +32,7 @@ export interface CodexDriverOptions {
     signal: AbortSignal;
   }) => Promise<CodexSubscriptionTokens>;
   sandboxPolicy?: "workspace-write" | "read-only";
-  spawn: (
-    argv: readonly string[],
-    options: {
-      cwd: string;
-      env: Readonly<Record<string, string>>;
-      signal: AbortSignal;
-    }
-  ) => Promise<CliProcess>;
+  spawn: CliSpawn;
 }
 
 export interface CodexSubscriptionTokens {

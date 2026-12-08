@@ -73,7 +73,7 @@ describe("guest CLI preparation", () => {
           return {
             exitCode: installed ? 0 : 127,
             stderr: "",
-            stdout: installed ? "2.1.205" : "",
+            stdout: installed ? "2.1.330" : "",
           };
         }
         return { exitCode: 0, stderr: "", stdout: "" };
@@ -106,6 +106,16 @@ describe("guest CLI preparation", () => {
         signal: new AbortController().signal,
       });
       expect(download).toHaveBeenCalledTimes(1);
+      const codex = await prepareGuest(container, {
+        auth: { apiKey: "codex-key", kind: "apiKey" },
+        harness: "codex",
+        preinstalledExecutable: "/opt/foundry/bin/codex",
+        sessionId: "codex",
+        signal: new AbortController().signal,
+      });
+      expect(codex.environment.PATH).toContain("/opt/foundry/codex-path");
+      expect(first.environment.PATH).toBe(second.environment.PATH);
+      expect(first.environment.PATH).not.toContain("/opt/foundry/codex-path");
       expect(first.environment.CLAUDE_CONFIG_DIR).not.toBe(
         second.environment.CLAUDE_CONFIG_DIR
       );

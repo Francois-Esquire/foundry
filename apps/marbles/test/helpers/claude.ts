@@ -6,7 +6,7 @@ export function fakeClaude(dir: string): string {
   writeFileSync(
     path,
     `#!${process.execPath}
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -18,6 +18,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
   if (request.type !== "control_request" || request.request?.subtype !== "initialize") {
     if (catalog) writeFileSync(join(home, "unexpected-request"), request.type);
+    if (request.type === "user" && process.env.HOME === ${JSON.stringify(dir)}) {
+      const {ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_AUTH_TOKEN,CLAUDE_CODE_USE_VERTEX,ANTHROPIC_BASE_URL}=process.env;
+      const account = ANTHROPIC_BASE_URL || ANTHROPIC_AUTH_TOKEN || CLAUDE_CODE_USE_VERTEX || (ANTHROPIC_API_KEY && CLAUDE_CODE_OAUTH_TOKEN) || ANTHROPIC_API_KEY || CLAUDE_CODE_OAUTH_TOKEN;
+      appendFileSync(join(process.env.HOME, "local-accounts"), String(account)+"\\n");
+    }
     process.exit(2);
   }
   const models = catalog && existsSync(catalog)

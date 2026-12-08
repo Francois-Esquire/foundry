@@ -11,13 +11,18 @@ import { join } from "node:path";
 import { recordPath } from "@foundry/lib/node/spawn-record";
 import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
+import { Catalog } from "~/authoring/catalog";
+import { defineConfig } from "~/authoring/config";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
+import { guestAuth } from "~/host/guest/credentials";
+import { prepareGuest } from "~/host/guest/prepare";
 import { stateDatabase } from "~/layout";
 import { selectExecutor } from "~/lib/managers/executor";
 import { ProviderConfiguration } from "~/lib/providers";
 import { claudeCode as claudeCodePlugin } from "~/providers/claude-code";
 import { fakeClaude } from "./helpers/claude";
+import { testEngine } from "./helpers/engine";
 import { homedCli } from "./helpers/homed-cli";
 import { pluginOf } from "./helpers/plugins";
 
@@ -153,6 +158,194 @@ it("records the owned Claude Code listing process and stops it when aborted", as
   } finally {
     controller.abort();
     vi.unstubAllEnvs();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+it("opens sandbox sessions with the selected Claude account and keeps a resumed session on that account", async () => {
+  const root = mkdtempSync(join(tmpdir(), "claude-accounts-"));
+  const models = new Models();
+  const keyVariable = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+  const missingVariable = `${keyVariable}_MISSING`;
+  const env = {
+    ANTHROPIC_API_KEY: "standard",
+    ANTHROPIC_AUTH_TOKEN: "unrelated-bearer",
+    ANTHROPIC_BASE_URL: "https://unrelated.invalid",
+    CLAUDE_CODE_OAUTH_TOKEN: "subscription-a",
+    CLAUDE_CODE_USE_VERTEX: "1",
+    HOME: root,
+    PATH: root,
+    PRIVATE: "unrelated",
+    [keyVariable]: "team-secret",
+  };
+  const team = claudeCodePlugin.configure({
+    apiKey: keyVariable,
+    default: true,
+    id: "team",
+  });
+  const missing = claudeCodePlugin.configure({
+    apiKey: missingVariable,
+    id: "missing",
+  });
+  const configuration = new ProviderConfiguration({
+    declared: Catalog.collect({
+      config: defineConfig({
+        providers: [
+          team,
+          missing,
+          claudeCodePlugin.configure({
+            id: "personal",
+            oauthToken: "CLAUDE_CODE_OAUTH_TOKEN",
+          }),
+        ],
+      }),
+    }).providerEntries,
+    environment: env,
+    models,
+    plugins: [claudeCodePlugin],
+    workspace: { dir: root, id: "test", root },
+  });
+  const launches: Readonly<Record<string, string>>[] = [];
+  const host = testEngine({
+    models,
+    providers: configuration,
+    root,
+    sandboxGuest: {
+      guestAuth,
+      prepareGuest: async (box, options) => {
+        const guest = await prepareGuest(box, {
+          ...options,
+          preinstalledExecutable: "/opt/foundry/bin/claude",
+        });
+        launches.push(guest.environment);
+        return guest;
+      },
+    },
+  });
+  try {
+    fakeClaude(root);
+    await configuration.configureMachine(
+      claudeCodePlugin.configure({
+        auth: "subscription",
+        default: true,
+        id: "office",
+      }).entry
+    );
+    const problems = await configuration.refresh();
+    expect(problems.join(" ")).toContain(missingVariable);
+    expect(host.harnesses).toEqual(["claude-code"]);
+    expect(models.available({ provider: "missing" })).toBe(false);
+    expect(models.resolve("text", "claude-code/sonnet").provider).toBe("team");
+    expect(models.resolve("text", { provider: "office" }).provider).toBe(
+      "office"
+    );
+    expect(
+      claudeCodePlugin.settings.safeParse({
+        apiKey: keyVariable,
+        auth: "subscription",
+      }).success
+    ).toBe(false);
+    const local = async (provider: string) => {
+      using selected = models.resolve("text", { model: "sonnet", provider });
+      await expect(
+        selected.open().doGenerate({
+          prompt: [{ content: [{ text: "test", type: "text" }], role: "user" }],
+        })
+      ).rejects.toThrow();
+    };
+    await local("claude-code:office");
+    await local("claude-code:team");
+    expect(
+      readFileSync(join(root, "local-accounts"), "utf8")
+        .trim()
+        .split("\n")
+        .slice(-2)
+    ).toEqual(["subscription-a", "team-secret"]);
+    const sandbox = await host.sandboxes.start({});
+    const agent = {
+      id: "writer",
+      kind: "agent" as const,
+      model: "sonnet",
+      prompt: "Read the workspace.",
+      provider: "claude-code",
+    };
+    await expect(
+      host.agents.session(
+        { ...agent, provider: "claude-code:missing" },
+        { sandbox }
+      )
+    ).rejects.toThrow(missingVariable);
+    expect(launches).toHaveLength(0);
+    const preferred = await host.agents.session(agent, { sandbox });
+    expect(preferred.ref.provider).toBe("team");
+    expect(configuration.instance("team")?.usage?.billing).toBe("metered");
+    const named = await host.agents.session(
+      { ...agent, provider: "claude-code:office" },
+      { sandbox }
+    );
+    expect(named.ref.provider).toBe("office");
+    const resumed = await host.agents.session(agent, {
+      sandbox,
+      session: preferred.ref,
+    });
+    expect(resumed.ref).toEqual(preferred.ref);
+    await host.agents.session(agent, { oauthToken: "once", sandbox });
+    expect(
+      launches.map(
+        (environment) =>
+          environment.ANTHROPIC_API_KEY ?? environment.CLAUDE_CODE_OAUTH_TOKEN
+      )
+    ).toEqual(["team-secret", "subscription-a", "team-secret", "once"]);
+    for (const environment of launches) {
+      expect(environment).not.toHaveProperty(keyVariable);
+      expect(environment).not.toHaveProperty("PRIVATE");
+      expect(environment).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+      expect(environment).not.toHaveProperty("ANTHROPIC_BASE_URL");
+      expect(environment).not.toHaveProperty("CLAUDE_CODE_USE_VERTEX");
+    }
+    expect(JSON.stringify(configuration.list())).not.toContain("team-secret");
+    await configuration.configureMachine(
+      claudeCodePlugin.configure({
+        auth: "subscription",
+        default: true,
+        id: "claude-code",
+      }).entry
+    );
+    await configuration.setOrder(["office", "personal"]);
+    expect(models.resolve("text", { provider: "claude-code" }).provider).toBe(
+      "office"
+    );
+    await configuration.setOrder(["claude-code", "office"]);
+    const original = await host.agents.session(agent, { sandbox });
+    expect(original.ref.provider).toBe("claude-code");
+    await configuration.setOrder(undefined);
+    expect(models.resolve("text", { provider: "claude-code" }).provider).toBe(
+      "team"
+    );
+    expect(
+      models.resolve("text", "claude-code:claude-code/sonnet").provider
+    ).toBe("claude-code");
+    expect(models.available("codex:office/sonnet")).toBe(false);
+    const explicit = {
+      id: "writer",
+      kind: "agent" as const,
+      model: "claude-code:office/sonnet",
+      prompt: agent.prompt,
+    };
+    expect(
+      (await host.agents.session(explicit, { sandbox })).ref.provider
+    ).toBe("office");
+    expect(
+      (await host.agents.session(explicit, { sandbox, session: named.ref })).ref
+    ).toEqual(named.ref);
+    await expect(
+      host.agents.session(explicit, { sandbox, session: preferred.ref })
+    ).rejects.toMatchObject({ code: "SESSION_ROUTE_CONFLICT" });
+    expect(
+      (await host.agents.session(agent, { sandbox, session: original.ref })).ref
+    ).toEqual(original.ref);
+  } finally {
+    await host.dispose();
     rmSync(root, { force: true, recursive: true });
   }
 });

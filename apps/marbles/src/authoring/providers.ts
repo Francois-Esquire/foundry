@@ -1,16 +1,19 @@
 import { trackCreatedDeclaration } from "~/authoring/runtime";
 import { PROVIDER_DECLARATION } from "~/lib/definitions/handles";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
+import {
+  configurableProvider,
+  type ProviderPlugin,
+} from "~/lib/providers/plugins";
 
 export type {
+  ConfigurableProvider,
+  ConfiguredProvider,
   ProviderInstance,
   ProviderPlugin,
   ProviderSetup,
 } from "~/lib/providers/plugins";
 
-export function defineProvider<S>(
-  provider: ProviderPlugin<S>
-): ProviderPlugin<S> {
+export function defineProvider<S>(provider: ProviderPlugin<S>) {
   if (
     typeof provider?.id !== "string" ||
     typeof provider.create !== "function"
@@ -19,16 +22,9 @@ export function defineProvider<S>(
       "defineProvider: pass a provider, such as vercel from @foundry.sh/marbles/providers/vercel, or an object with an id, a label, settings, catalog() and create()"
     );
   }
-  const descriptors = Object.getOwnPropertyDescriptors(provider);
-  const tagged = Object.create(Object.getPrototypeOf(provider), {
-    ...descriptors,
-    [PROVIDER_DECLARATION]: {
-      configurable: false,
-      enumerable: false,
-      value: provider,
-      writable: false,
-    },
-  }) as ProviderPlugin<S>;
+  const tagged = configurableProvider(provider, {
+    [PROVIDER_DECLARATION]: { value: provider },
+  });
   const frozen = Object.freeze(tagged);
   trackCreatedDeclaration(frozen);
   return frozen;

@@ -13,6 +13,15 @@ export interface CliProcess {
   readonly stdout: ReadableStream<Uint8Array>;
 }
 
+export type CliSpawn = (
+  argv: readonly string[],
+  options: {
+    cwd: string;
+    env: Readonly<Record<string, string>>;
+    signal: AbortSignal;
+  }
+) => Promise<CliProcess>;
+
 export type CliLineChannelCloseReason =
   | "aborted"
   | "exited"

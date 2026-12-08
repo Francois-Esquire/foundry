@@ -5,6 +5,7 @@ import { recordChild } from "@foundry/lib/node/spawn-record";
 import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
+import { appServer, authorize } from "./codex/account";
 import { fromCodexListing } from "./codex/listing";
 import { environmentOverlay } from "./environment-overlay";
 
@@ -18,6 +19,7 @@ export { createCodexDriver } from "./codex/driver";
 export interface CodexProviderConfig {
   available?: boolean;
   binPath?: string;
+  subscription?: boolean;
 }
 
 export interface CodexProviderOptions {
@@ -39,28 +41,16 @@ type ListedModels = Awaited<
   ReturnType<AppServerClient["listModels"]>
 >["models"];
 
-function appServer(
-  create: typeof createCodexAppServer,
-  binPath: string | undefined,
-  env: Record<string, string>
-): AppServerClient {
-  return create({
-    defaultSettings: {
-      ...(binPath ? { codexPath: binPath } : {}),
-      env,
-      logger: false,
-    },
-  });
-}
-
 export async function codexModels({
   binPath,
   env,
   signal,
+  subscription,
 }: {
   readonly binPath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  readonly subscription?: boolean;
 }): Promise<readonly ProviderModelDefinition[]> {
   signal?.throwIfAborted();
   if (!(env.CODEX_HOME || env.HOME)) {
@@ -72,13 +62,26 @@ export async function codexModels({
     "ai-sdk-provider-codex-cli"
   );
   signal?.throwIfAborted();
-  const client = appServer(create, binPath, environmentOverlay(env, ""));
+  const { client, close } = appServer(
+    create,
+    binPath,
+    environmentOverlay(env, ""),
+    env.OPENAI_API_KEY
+  );
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
   try {
     const { models } = await Promise.race([
-      client.listModels(),
+      (async () => {
+        await authorize(
+          client.languageModel("default"),
+          env.OPENAI_API_KEY,
+          subscription
+        );
+        signal?.throwIfAborted();
+        return client.listModels();
+      })(),
       cancelled.promise,
     ]);
     const preferred = models.find((model) => model.isDefault && model.id)?.id;
@@ -91,7 +94,7 @@ export async function codexModels({
     throw new Error("Codex app-server could not list models", { cause: error });
   } finally {
     signal?.removeEventListener("abort", abort);
-    await client.close();
+    await close();
   }
 }
 
@@ -145,6 +148,7 @@ function codexFamilies(
 interface AppServer {
   calls: number;
   readonly client: AppServerClient;
+  close(): Promise<void>;
   readonly connections: Set<object>;
   readonly key: string;
   retired: boolean;
@@ -163,7 +167,7 @@ export function codexProvider(options: CodexProviderOptions): Provider {
     const processes = [...server.connections]
       .map((connection) => (connection as { child?: ChildProcess }).child)
       .filter((child): child is ChildProcess => child !== undefined);
-    await server.client.close();
+    await server.close();
     if (server.unobservable) {
       throw new Error("the Codex SDK no longer exposes its app-server process");
     }
@@ -203,7 +207,7 @@ export function codexProvider(options: CodexProviderOptions): Provider {
     }
     const server: AppServer = {
       calls: 0,
-      client: appServer(create, config.binPath, env),
+      ...appServer(create, config.binPath, env, options.env.OPENAI_API_KEY),
       connections: new Set(),
       key,
       retired: false,
@@ -241,19 +245,23 @@ export function codexProvider(options: CodexProviderOptions): Provider {
       server.unobservable = true;
     }
     server.calls += 1;
-    return {
-      model,
-      release: () => {
-        if (released) {
-          return;
-        }
-        released = true;
-        server.calls -= 1;
-        if (server.retired && server.calls === 0) {
-          stop(server).catch(() => undefined);
-        }
-      },
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      server.calls -= 1;
+      if (server.retired && server.calls === 0) {
+        stop(server).catch(() => undefined);
+      }
     };
+    try {
+      await authorize(model, options.env.OPENAI_API_KEY, config.subscription);
+      return { model, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
   };
 
   const stopAll = async (): Promise<void> => {

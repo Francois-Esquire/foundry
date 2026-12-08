@@ -28,6 +28,7 @@ import type { Engine } from "~/lib/engine";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import { gateway as gatewayPlugin } from "~/providers/gateway";
+import { vercel } from "~/providers/vercel";
 import { pluginOf } from "./helpers/plugins";
 
 const ENV = { GW_KEY: "secret" };
@@ -538,4 +539,10 @@ it("asks no plugin for its models once disposed", async () => {
   await configured.dispose();
   expect(await configured.refresh()).toEqual([]);
   expect(calls).toBe(0);
+});
+
+it("reads an existing Vercel entry with additional stored settings", () => {
+  expect(
+    vercel.settings.parse({ apiKey: "AI_GATEWAY_API_KEY", legacy: true })
+  ).toEqual({ apiKey: "AI_GATEWAY_API_KEY" });
 });

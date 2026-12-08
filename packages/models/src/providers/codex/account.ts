@@ -1,0 +1,94 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
+
+export function appServer(
+  create: typeof createCodexAppServer,
+  binPath: string | undefined,
+  env: Record<string, string>,
+  apiKey: string | undefined
+) {
+  const home = apiKey
+    ? mkdtempSync(join(tmpdir(), "codex-account-"))
+    : undefined;
+  const cleanup = () => {
+    if (home) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+  try {
+    if (home) {
+      writeFileSync(
+        join(home, "config.toml"),
+        'cli_auth_credentials_store = "ephemeral"\n'
+      );
+    }
+    const client = create({
+      defaultSettings: {
+        ...(binPath ? { codexPath: binPath } : {}),
+        env: home
+          ? { ...env, CODEX_API_KEY: "", CODEX_HOME: home, OPENAI_API_KEY: "" }
+          : env,
+        logger: false,
+      },
+    });
+    return {
+      client,
+      close: async () => {
+        try {
+          await client.close();
+        } finally {
+          cleanup();
+        }
+      },
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+export async function authorize(
+  model: LanguageModelV4,
+  apiKey?: string,
+  subscription?: boolean
+) {
+  if (!(apiKey || subscription)) {
+    return;
+  }
+  const rpc = (
+    model as {
+      client?: {
+        request(
+          method: string,
+          params: object
+        ): Promise<{ account?: { type?: string }; type?: string }>;
+      };
+    }
+  ).client;
+  if (!rpc?.request) {
+    throw new Error(
+      "The Codex app-server connection cannot verify the selected account."
+    );
+  }
+  if (apiKey) {
+    const login = await rpc.request("account/login/start", {
+      apiKey,
+      type: "apiKey",
+    });
+    if (login.type !== "apiKey") {
+      throw new Error("Codex did not accept the selected API account.");
+    }
+  } else {
+    const { account } = await rpc.request("account/read", {
+      refreshToken: false,
+    });
+    if (account?.type !== "chatgpt") {
+      throw new Error(
+        "The selected Codex home requires a signed-in ChatGPT subscription."
+      );
+    }
+  }
+}

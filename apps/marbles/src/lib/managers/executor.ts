@@ -1,34 +1,25 @@
 import type { Models } from "@foundry/models";
 import { servesKind } from "@foundry/models";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
-import { CLI_HARNESSES, harnessOf } from "~/lib/managers/cli-harnesses";
+import { harnessOf } from "~/lib/managers/cli-harnesses";
+import type { Execution } from "~/lib/providers/plugins";
 
-export function selectExecutor(models: Models): TurnExecutorRef {
+export function selectExecutor(
+  models: Models,
+  executionOf?: (id: string) => Execution | null | undefined
+): TurnExecutorRef {
   if (
     !models.providers.some(
       (candidate) => servesKind(candidate, "text") && candidate.available
     )
   ) {
     throw new Error(
-      "No configured model provider is available. Install Claude Code, Codex, or Pi, or configure another provider."
+      "No configured model provider is available. Enable a provider with a text model in Marbles settings."
     );
   }
-  const chosen = models.resolve("text");
-  const provider = models.providers.find(({ id }) => id === chosen.provider);
-  const preferred = CLI_HARNESSES.pi.executor;
-  const route =
-    preferred.provider === chosen.provider &&
-    provider?.defaults?.text === undefined &&
-    provider?.models.some(
-      (entry) => entry.id === preferred.model && entry.kind === "text"
-    )
-      ? models.resolve("text", {
-          model: preferred.model,
-          provider: chosen.provider,
-        })
-      : chosen;
+  const route = models.resolve("text");
   return {
-    harness: harnessOf(route.provider),
+    harness: harnessOf(route.provider, executionOf?.(route.provider)),
     model: route.model,
     provider: route.provider,
   };

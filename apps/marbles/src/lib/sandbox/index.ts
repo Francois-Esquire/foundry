@@ -19,6 +19,7 @@ import type { Tool, ToolSet } from "ai";
 import type { SandboxAgentOptions } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
+  CLI_HARNESSES,
   type CliHarness,
   type GuestAuth,
   isCliHarness,
@@ -270,8 +271,14 @@ async function cliSession(
       `CLI harness "${harness}" requires a guest driver to be configured.`
     );
   }
+  if (!(options.apiKey || options.oauthToken)) {
+    execution?.assertAccount?.(modelId);
+  }
   const auth = await resolveAuth(harness, {
     ...options,
+    ...(options.apiKey === undefined && execution?.apiKey
+      ? { apiKey: execution.apiKey }
+      : {}),
     ...(execution ? { env: execution.env } : {}),
     ...(execution?.bin ? { bin: execution.bin } : {}),
     modelId,
@@ -317,7 +324,9 @@ async function cliSession(
       question: options.question,
       tools: {
         ...hostTools,
-        ...(harness === "pi" ? createCodingTools(container) : {}),
+        ...((execution?.guest ?? CLI_HARNESSES[harness]).usesHostCodingTools
+          ? createCodingTools(container)
+          : {}),
         ask_user: askUser,
       },
     },

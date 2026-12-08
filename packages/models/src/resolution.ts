@@ -38,6 +38,7 @@ export interface Resolution<K extends ModelKind = ModelKind> {
   open(...options: OpenArgs<K>): KindModels[K];
   readonly provider: string;
   release(): void;
+  readonly reportedCallCost?: Provider["reportedCallCost"];
   readonly route: Route;
   readonly turnLimit: TurnLimit;
   [Symbol.dispose](): void;
@@ -97,6 +98,9 @@ export function resolution<K extends ModelKind>(
       }
     },
     provider: provider.id,
+    ...(provider.reportedCallCost && {
+      reportedCallCost: provider.reportedCallCost.bind(provider),
+    }),
     release,
     route,
     [Symbol.dispose]: release,

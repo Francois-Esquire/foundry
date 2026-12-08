@@ -1,6 +1,7 @@
 import type {
   LanguageModelV4Middleware,
   LanguageModelV4StreamPart,
+  SharedV4ProviderMetadata,
 } from "@ai-sdk/provider";
 import type { AgentModel } from "@foundry/agents/harness";
 import type {
@@ -8,8 +9,7 @@ import type {
   SessionMessage,
   SessionUsage,
 } from "@foundry/agents/session";
-import type { Models } from "@foundry/models";
-import { claudeCodeCallCost } from "@foundry/models";
+import type { Models, Provider, ReportedCost } from "@foundry/models";
 import type { BillingModel } from "@foundry/usage";
 import {
   costFromUsage,
@@ -140,31 +140,43 @@ function tokensOf(usage: SessionUsage): UsageTokens | undefined {
   };
 }
 
-export interface ReportedCost {
-  readonly amount: number;
-  readonly estimate?: true;
-  readonly reference: string;
-}
+export type { ReportedCost } from "@foundry/models";
 
 export interface CostMeter {
   take(): ReportedCost | undefined;
   wrap(model: AgentModel): AgentModel;
 }
 
-export function costMeter(): CostMeter {
+export function costMeter(
+  read: NonNullable<Provider["reportedCallCost"]>
+): CostMeter {
   let calls = 0;
   let taken = 0;
-  let last: number | undefined;
+  let last: ReportedCost | undefined;
   const call = () => {
     calls += 1;
     last = undefined;
+  };
+  const capture = (metadata: SharedV4ProviderMetadata | undefined) => {
+    try {
+      const cost = read(metadata);
+      last =
+        cost &&
+        Number.isFinite(cost.amount) &&
+        cost.amount >= 0 &&
+        cost.reference.trim()
+          ? cost
+          : undefined;
+    } catch {
+      last = undefined;
+    }
   };
   const middleware: LanguageModelV4Middleware = {
     specificationVersion: "v4",
     async wrapGenerate({ doGenerate }) {
       call();
       const result = await doGenerate();
-      last = claudeCodeCallCost(result.providerMetadata);
+      capture(result.providerMetadata);
       return result;
     },
     async wrapStream({ doStream }) {
@@ -179,7 +191,7 @@ export function costMeter(): CostMeter {
           >({
             transform(part, controller) {
               if (part.type === "finish") {
-                last = claudeCodeCallCost(part.providerMetadata);
+                capture(part.providerMetadata);
               }
               controller.enqueue(part);
             },
@@ -192,9 +204,7 @@ export function costMeter(): CostMeter {
     take: () => {
       const own = calls - taken === 1 ? last : undefined;
       taken = calls;
-      return own === undefined
-        ? undefined
-        : { amount: own, estimate: true, reference: CLAUDE_CODE_REPORTED };
+      return own;
     },
     wrap: (model) =>
       Object.assign(wrapLanguageModel({ middleware, model }), {
@@ -203,8 +213,6 @@ export function costMeter(): CostMeter {
       }),
   };
 }
-
-const CLAUDE_CODE_REPORTED = "claude-code total_cost_usd";
 
 function costOf(
   tokens: UsageTokens | undefined,
