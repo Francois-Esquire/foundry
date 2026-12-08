@@ -41,7 +41,7 @@ const ESLINT_CONFIGURATION_PATH = /(?:^|\/)eslint\.config\.[cm]?[jt]s$/u;
 const WORKSPACE_PACKAGE_MANIFEST_PATH =
   /^(?:packages\/[^/]+\/)?package\.json$/u;
 const ESLINT_SCRIPT_REFERENCE =
-  /(?:^|[\s/\\;&|()'"])eslint(?:\.[cm]?js)?(?=$|[\s@;&|()'"])/u;
+  /(?:^|&&|\|\||[;|\n])\s*(?:(?:bunx|npx)(?:\s+(?:--yes|-y|--no-install|--bun))*\s+)?["']?(?:[^\s"';&|]*[/\\])?eslint(?:\.[cm]?js)?(?:@[^\s"';&|]+)?["']?(?=$|[\s;&|])/u;
 
 const DATABASE_INDEX_PATH = "packages/database/src/index.ts";
 const NOTES_MIGRATION_PATH = "packages/database/drizzle/0000_notes.sql";

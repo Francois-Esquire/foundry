@@ -1051,6 +1051,10 @@ Bun.serve({
     );
     for (const lint of [
       "bunx eslint@10.7.0 src",
+      "npm view eslint@10.7.0 version && npx eslint@10.7.0 src",
+      "./node_modules/.bin/eslint src",
+      "npx --yes eslint@latest src",
+      "bunx --bun eslint@10.7.0 src",
       "npx eslint@latest src",
       'bunx "eslint@^10.7.0" src --fix',
     ]) {
@@ -1065,6 +1069,8 @@ Bun.serve({
       ).toThrow(`${extraPackagePath} scripts.lint`);
     }
     const migratedExtraScripts = {
+      "eslint-info": "echo eslint && npm info eslint@latest",
+      "eslint-version": "npm view eslint@10.7.0 version",
       lint: "oxlint src",
       "lint:fix": "oxlint src --fix",
     };
