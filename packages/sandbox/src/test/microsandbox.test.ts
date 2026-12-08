@@ -83,18 +83,27 @@ function piped(container: Container, argv: string[], signal?: AbortSignal) {
 }
 
 describe("the MicroSandbox driver", () => {
-  it("checks, and installs once, the runtime version its SDK pins", async () => {
-    const pinnedVersion = runtime.version;
+  it("checks its supported 0.8.x runtime range and installs once", async () => {
     const driver = createMicrosandboxDriver();
-    expect(await driver.isInstalled?.(), "the pinned runtime").toBe(true);
-    for (const version of [null, "0.6.18", "0.8.3"]) {
+    for (const version of ["0.8.4", "0.8.5"]) {
+      runtime.version = version;
+      expect(await driver.isInstalled?.(), `runtime ${version}`).toBe(true);
+    }
+    for (const version of [
+      null,
+      "0.6.18",
+      "0.7.16",
+      "0.8.3",
+      "0.9.0-rc.1",
+      "0.9.0",
+    ]) {
       runtime.version = version;
       expect(await driver.isInstalled?.(), `runtime ${String(version)}`).toBe(
         false
       );
     }
     runtime.installed = false;
-    runtime.version = pinnedVersion;
+    runtime.version = "0.8.4";
     expect(await driver.isInstalled?.(), "no runtime at all").toBe(false);
     runtime.installFails = true;
     await expect(driver.install?.(), "a failed download").rejects.toThrow(
@@ -103,8 +112,8 @@ describe("the MicroSandbox driver", () => {
     runtime.installFails = false;
     await Promise.all([driver.install?.(), driver.install?.()]);
     expect(runtime.installs, "retried, then installed once").toEqual([
-      [{}, { version: pinnedVersion }],
-      [{}, { version: pinnedVersion }],
+      [{}, { force: true }],
+      [{}, { force: true }],
     ]);
     expect(
       driver.manualRemovalHint?.("vm-1"),
