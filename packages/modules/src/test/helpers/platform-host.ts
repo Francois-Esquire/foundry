@@ -311,11 +311,18 @@ export async function platformHost(
     snapshotDatabase: () =>
       Promise.reject(new Error("No database to snapshot")),
   });
+  const fileReleases = new Set<Promise<void>>();
   const files = faultable<ModuleInstallationFiles>({
     ...realFiles,
     release: async (id) => {
       events.push("release files");
-      await realFiles.release(id);
+      const release = realFiles.release(id);
+      fileReleases.add(release);
+      try {
+        await release;
+      } finally {
+        fileReleases.delete(release);
+      }
     },
   });
 
@@ -384,8 +391,10 @@ export async function platformHost(
     context,
     async dispose() {
       await sandbox.shutdown();
-      // Supervision tests bound shutdown to 20 ms; late installation-file releases can race removal.
-      await rm(root, { force: true, maxRetries: 3, recursive: true });
+      while (fileReleases.size > 0) {
+        await Promise.all(fileReleases);
+      }
+      await rm(root, { force: true, recursive: true });
     },
     driver,
     events,
