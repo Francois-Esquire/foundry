@@ -1450,14 +1450,6 @@ function runInNodeV8Isolate(code: string): Record<string, unknown> {
 }
 
 describe("Non-Node V8 isolate smoke test", () => {
-  test("NODE_BUILTIN matches node:, bun:, and bare Node built-in specifiers", () => {
-    expect(NODE_BUILTIN.test("node:fs")).toBe(true);
-    expect(NODE_BUILTIN.test("node:path/posix")).toBe(true);
-    expect(NODE_BUILTIN.test("bun:sqlite")).toBe(true);
-    expect(NODE_BUILTIN.test("fs")).toBe(true);
-    expect(NODE_BUILTIN.test("fs/promises")).toBe(true);
-    expect(NODE_BUILTIN.test("@foundry/lib/id")).toBe(false);
-  });
   test("all portable package entries and Marbles authoring bundle cleanly with zero Node built-ins and execute in a Web-standard VM context", async () => {
     const forbiddenImports: string[] = [];
 

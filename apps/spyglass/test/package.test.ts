@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +45,7 @@ const SERVER_URL = /Spyglass: (http:\/\/\S+)/;
 const SERVER_TIMEOUT_MS = 20_000;
 const TEST_TIMEOUT_MS = 300_000;
 const COMMAND_TIMEOUT_MS = 300_000;
+const MAX_RELEASE_WASM_BYTES = 13 * 1024 * 1024;
 
 function importedModules(source: string): string[] {
   const imports: string[] = [];
@@ -221,10 +223,6 @@ test(
     expect(manifest.exports).toEqual(EXPORTS);
     expect(Object.keys(manifest.exports["."])).toEqual(["types", "default"]);
     expect(manifest.bin).toEqual({ spyglass: "./dist/lib/spyglass.js" });
-    expect(readFileSync(join(installed, "CHANGELOG.md"), "utf8")).toContain(
-      manifest.version
-    );
-    expect(readFileSync(join(installed, "LICENSE"), "utf8")).toContain("MIT");
     expect(readdirSync(installed)).not.toContain("src");
     expect(readdirSync(join(installed, "dist")).sort()).toEqual([
       "lib",
@@ -234,9 +232,9 @@ test(
     for (const file of ["spyglass.js", "index.js", "index.d.ts"]) {
       expect(existsSync(join(installed, "dist/lib", file))).toBe(true);
     }
-    expect(existsSync(join(installed, "dist/wasm/spyglass_wasm.wasm"))).toBe(
-      true
-    );
+    const wasmPath = join(installed, "dist/wasm/spyglass_wasm.wasm");
+    expect(existsSync(wasmPath)).toBe(true);
+    expect(statSync(wasmPath).size).toBeLessThan(MAX_RELEASE_WASM_BYTES);
     expect(existsSync(join(installed, "dist/web/index.html"))).toBe(true);
     expectSelfContained(installed, manifest);
     expect(

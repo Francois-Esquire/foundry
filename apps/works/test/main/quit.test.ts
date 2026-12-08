@@ -233,7 +233,6 @@ describe("registerQuitCleanup", () => {
     expect(first.close).toHaveBeenCalledOnce();
     expect(second.close).not.toHaveBeenCalled();
 
-    // Repeat quit while confirmation is still pending must not restart confirmation.
     expect(await requestQuit()).toBe(false);
     expect(first.close).toHaveBeenCalledOnce();
     expect(backend.shutdown).not.toHaveBeenCalled();
@@ -248,7 +247,6 @@ describe("registerQuitCleanup", () => {
     const confirmedQuit = requestQuit();
     expect(first.close).toHaveBeenCalledTimes(2);
 
-    // Repeat quit while the confirmed close is still settling starts cleanup only once.
     expect(await requestQuit()).toBe(false);
     expect(first.close).toHaveBeenCalledTimes(2);
     expect(backend.shutdown).not.toHaveBeenCalled();

@@ -181,12 +181,10 @@ describe("provider usage cache and report", () => {
       usage,
     });
 
-    // Deduplicate concurrent reads
     const [first, second] = await Promise.all([cache.read(), cache.read()]);
     expect(queries, "deduplicated concurrent read").toBe(1);
     expect(first, "same report reference").toBe(second);
 
-    // Verify serialized accounts including untracked configured provider "pi"
     expect(
       first.accounts.map((a) => a.name),
       "account names"
@@ -220,7 +218,6 @@ describe("provider usage cache and report", () => {
       "does not report"
     );
 
-    // Verify model list prices (openai matched by codex's provider id, so no duplicate untracked account)
     expect(first.prices, "model price count").toHaveLength(3);
     expect(first.prices[0], "first model list price").toMatchObject({
       cachedInputPer1M: 0.3,
@@ -231,19 +228,16 @@ describe("provider usage cache and report", () => {
       provider: "claude-code",
     });
 
-    // Cached read within TTL does not re-query accounts, while returning fresh price list
     now += 30_000;
     const cached = await cache.read();
     expect(queries, "within TTL").toBe(1);
     expect(cached.accounts, "cached accounts reused").toBe(first.accounts);
     expect(cached.fetchedAt, "cached timestamp reused").toBe(first.fetchedAt);
 
-    // Forced read bypasses TTL
     const forced = await cache.read({ force: true });
     expect(queries, "after force refresh").toBe(2);
     expect(forced.fetchedAt, "forced timestamp updated").toBe(now);
 
-    // Expired TTL triggers fresh query
     now += 61_000;
     await cache.read();
     expect(queries, "after TTL expiry").toBe(3);
@@ -363,7 +357,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
     expect(claudeRow.status).toBe("high");
     expect(claudeRow.spend).toContain("$18.40 / $50.00");
 
-    // Reset interval counts down as time advances and clamps at "now"
     const oneHourLater = providerAccountRow(
       claudeAccount,
       capturedNow + 3_600_000
@@ -375,7 +368,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
     );
     expect(pastReset.hourly?.reset).toBe("now");
 
-    // Account-wide custom window exhaustion is never reported as "ok"
     const customExhausted = providerAccountRow({
       at: claudeAccount.at,
       customWindows: [
@@ -426,7 +418,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
     expect(filtered[0]?.input).toBe("$3.00");
     expect(filtered[0]?.output).toBe("$15.00");
 
-    // Sub-cent token rates stay distinct from $0
     const tinyPrice = modelPriceRows([
       {
         cachedInputPer1M: 0.001,
@@ -441,7 +432,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
     expect(tinyPrice[0]?.input).toBe("$0.005");
     expect(tinyPrice[0]?.output).toBe("$0");
 
-    // Credit-denominated consumption renders in detail pane
     const creditDetail = providerAccountDetail({
       at: "2026-12-01T12:00:00.000Z",
       consumption: {
@@ -496,7 +486,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
     await flush(ui);
     expect(attempts, "no auto-retry loop after failure").toBe(1);
 
-    // Leaving and reopening the Usage tab triggers one fresh check
     await act(async () => {
       ui.mockInput.pressKey("D", { shift: true });
     });
@@ -532,7 +521,6 @@ describe("provider usage TUI formatting and dashboard view", () => {
       { height: 28, width: 120 }
     );
 
-    // Open Usage tab via Shift+U
     await act(async () => {
       ui.mockInput.pressKey("U", { shift: true });
     });
@@ -546,17 +534,14 @@ describe("provider usage TUI formatting and dashboard view", () => {
     );
     expect(calls, "initial lazy load").toEqual([false]);
 
-    // Move down to codex and check detail panel updates
     await press(ui, "j");
     const codexFrame = await frameWith(ui, "Account · codex");
     expect(codexFrame, "shows codex credits").toContain("120 remaining");
 
-    // Refresh with r
     await press(ui, "r");
     await flush(ui);
     expect(calls, "force refresh on r").toEqual([false, true]);
 
-    // Switch to Model Prices sub-tab with Tab
     await act(async () => {
       ui.mockInput.pressTab();
     });

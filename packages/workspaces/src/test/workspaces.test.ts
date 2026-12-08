@@ -1015,11 +1015,9 @@ describe("opening and closing", () => {
   });
 
   it("reports listener failures to the console when no reporter is given", async () => {
-    const logged: unknown[][] = [];
-    const original = console.error;
-    console.error = (...args: unknown[]) => {
-      logged.push(args);
-    };
+    const errorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     try {
       const hub = new Workspaces().extend(memorySource({ "a.md": "a" }));
       hub.on("change", () => {
@@ -1027,12 +1025,15 @@ describe("opening and closing", () => {
       });
       await hub.load({ mem: "logged" });
       expect(
-        logged.map(([prefix, error]) => [prefix, (error as Error).message]),
+        errorSpy.mock.calls.map(([prefix, error]) => [
+          prefix,
+          (error as Error).message,
+        ]),
         "logged"
       ).toEqual([["[workspaces]", "listener broke"]]);
       await hub.closeAll();
     } finally {
-      console.error = original;
+      errorSpy.mockRestore();
     }
   });
 

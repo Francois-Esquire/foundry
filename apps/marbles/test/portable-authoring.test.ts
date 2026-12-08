@@ -326,7 +326,6 @@ export const release = step("release").do(() => "release");
         "release"
       );
 
-      // Empty include loads only index.ts
       writeFileSync(
         join(marblesDir, "index.ts"),
         `import { defineConfig, step } from "@foundry.sh/marbles";
@@ -347,7 +346,6 @@ export const onlyIndex = step("only-index").do(() => "only");
         "empty include keeps index.ts"
       ).toEqual(["only-index"]);
 
-      // Non-index files cannot declare include/exclude
       writeFileSync(
         join(marblesDir, "index.ts"),
         `import { defineConfig } from "@foundry.sh/marbles";
@@ -373,7 +371,6 @@ export default defineConfig({ exclude: ["ignored.ts"] });
         `workspace-level options; configure them in ${join(marblesDir, "index.ts")}`
       );
 
-      // Standalone source files get a directory-migration instruction instead of `<file>/index.ts`
       const standaloneFile = join(root, "standalone.ts");
       writeFileSync(
         standaloneFile,

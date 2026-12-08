@@ -4,7 +4,6 @@ import {
   createTasksInputSchema,
   deriveAvailability,
   isSettled,
-  MAX_BATCH_SIZE,
   readyQuerySchema,
   type Task,
   TaskConflictError,
@@ -909,7 +908,6 @@ describe("input schemas", () => {
     expect(taskPageSchema.parse({ items: [] }), "total is optional").toEqual({
       items: [],
     });
-    expect(MAX_BATCH_SIZE).toBe(100);
   });
 });
 

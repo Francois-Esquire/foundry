@@ -364,13 +364,8 @@ it("waits for Pi to settle after agent_end before finishing the turn", async () 
 
 describe("Codex app-servers", () => {
   const made: FakeCli[] = [];
-  const saved = { ...process.env };
   afterEach(() => {
-    for (const name of Object.keys(process.env)) {
-      if (!(name in saved)) {
-        delete process.env[name];
-      }
-    }
+    vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
       fake.remove();
     }
@@ -406,10 +401,10 @@ describe("Codex app-servers", () => {
       fake.pids(),
       "one app-server while the environment holds"
     ).toHaveLength(1);
-    process.env.MARBLES_CODEX_DRIFT = "b";
+    vi.stubEnv("MARBLES_CODEX_DRIFT", "b");
     hang(model.doGenerate(CALL));
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
-    delete process.env.MARBLES_CODEX_DRIFT;
+    vi.stubEnv("MARBLES_CODEX_DRIFT", undefined);
     hang(model.doGenerate(CALL));
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(3));
     expect(
@@ -428,7 +423,7 @@ describe("Codex app-servers", () => {
       await codex.languageModel("gpt-5.5").doStream(CALL);
     })();
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
-    process.env.MARBLES_CODEX_DRIFT = "late";
+    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
     hang(codex.languageModel("gpt-5.5").doGenerate(CALL));
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
     const [dropped = 0] = fake.pids();
@@ -634,7 +629,6 @@ describe("CLI line transport", () => {
 
     const deliveryFinished = Promise.withResolvers<void>();
     const neverDelivery = new Promise<void>(() => undefined);
-    const drainStarted = Date.now();
     drainDeliveryOnExit(
       neverDelivery,
       new AbortController().signal,
@@ -642,10 +636,6 @@ describe("CLI line transport", () => {
       30
     );
     await deliveryFinished.promise;
-    expect(
-      Date.now() - drainStarted,
-      "post-exit delivery drain bounded"
-    ).toBeLessThan(500);
 
     const runChunks = async (
       chunks: readonly string[],

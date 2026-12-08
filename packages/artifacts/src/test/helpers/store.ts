@@ -18,6 +18,7 @@ import type {
   ArtifactStore,
   ArtifactStoreWrite,
 } from "@foundry/artifacts/store";
+import { settlesWithin } from "@foundry/core/testing";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { describe, expect, it } from "vitest";
 import { isTransactional } from "./transactional";
@@ -154,28 +155,6 @@ function inlineBlob(digest = DIGEST): Blob {
 }
 
 const REFUSAL = /refused: .*use the view/;
-
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("still pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        (error: unknown) =>
-          `refused: ${error instanceof Error ? error.message : String(error)}`
-      ),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function requireTransaction(
   store: ArtifactStore

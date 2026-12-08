@@ -12,7 +12,17 @@ import { RunScopes } from "~/lib/runs/scope";
 import { factoryFor } from "~/lib/runs/tree";
 import { createLog } from "~/lib/shared/log";
 import { named } from "../helpers/launch";
-import { unbound } from "../helpers/unbound";
+
+function unbound<T extends object>(name: string): T {
+  return new Proxy({} as T, {
+    get(_target, property) {
+      if (property === "then") {
+        return;
+      }
+      throw new Error(`${name} is not available in this host`);
+    },
+  });
+}
 
 const TYPED_INPUT = /"typed" input: n/;
 const TYPED_OUTPUT = /"typed" output/;

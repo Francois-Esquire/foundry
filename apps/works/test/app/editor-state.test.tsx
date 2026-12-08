@@ -226,7 +226,6 @@ describe("editor frame state lifecycle", () => {
     await waitFor(() => expect(result.current, "reported dirty").toBe("dirty"));
     expect(guardsEditorFrame(result.current)).toBe(true);
 
-    // Malformed reports on the active port are ignored.
     first.port.postMessage({
       dirty: false,
       type: "foundry.editor-state/report",
@@ -598,7 +597,6 @@ describe("module editor navigation and unload guards", () => {
     expect(screen.getByTitle("Docs editor")).toBe(editor.iframe);
     expect(editor.iframe.src).toBe(oldSrc);
 
-    // Block navigation while dirty, then report clean in the background.
     editor.clickHome();
     await screen.findByRole("dialog", { name: "Unsaved changes" });
 

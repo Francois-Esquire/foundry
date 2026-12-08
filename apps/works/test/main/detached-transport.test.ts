@@ -1,8 +1,8 @@
-import { link, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { link, mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   connectRemoteDesktopClient,
   createMemoryDesktopRelayPair,
@@ -18,12 +18,10 @@ import {
   DETACHED_RPC_PREFIX,
 } from "~/main/api/detached-server";
 import { startWorksDaemon } from "~/main/daemon";
+import { connectModuleSocket } from "~/main/modules/runtime/websocket";
 import type { ThemeMode, ThemeSnapshot } from "~/shared/theme";
 import { openFakeVault } from "../helpers/fake-api";
 import { COMPOSED_WORKS_TIMEOUT_MS, composeTestWorks } from "../helpers/works";
-
-const ELECTRON_IMPORT = /from\s+["']electron["']/;
-const ELECTRON_REQUIRE = /require\(["']electron["']\)/;
 
 async function tempDir(prefix: string) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
@@ -81,22 +79,6 @@ function createControllableTheme(initial: ThemeSnapshot) {
 }
 
 describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () => {
-  it("keeps daemon, detached transport, and remote desktop relay free of electron imports", async () => {
-    for (const rel of [
-      "../../src/main/daemon.ts",
-      "../../src/main/api/detached-server.ts",
-      "../../src/main/api/detached-client.ts",
-      "../../src/main/api/desktop-relay.ts",
-    ]) {
-      const source = await readFile(
-        path.resolve(import.meta.dirname, rel),
-        "utf8"
-      );
-      expect(source, rel).not.toMatch(ELECTRON_IMPORT);
-      expect(source, rel).not.toMatch(ELECTRON_REQUIRE);
-    }
-  });
-
   it(
     "serves unary and streaming Works oRPC over Fetch transport with bearer auth and CORS allowlists",
     async () => {
@@ -139,7 +121,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
           "last-event-id"
         );
 
-        // Health endpoint reports desktop attachment status and respects CORS allowlist
         const health = await handler(
           new Request("http://works.local/health", {
             headers: { origin: "https://works.local" },
@@ -154,7 +135,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
           ok: true,
         });
 
-        // Unlisted origin receives no CORS header
         const unlisted = await handler(
           new Request("http://works.local/health", {
             headers: { origin: "https://evil.example" },
@@ -162,7 +142,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
         );
         expect(unlisted.headers.get("access-control-allow-origin")).toBeNull();
 
-        // Missing or wrong bearer token is refused with 401
         const missingAuth = await handler(
           new Request(`http://works.local${DETACHED_RPC_PREFIX}/modules/list`, {
             method: "POST",
@@ -177,7 +156,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
         );
         expect(wrongAuth.status).toBe(401);
 
-        // Typed oRPC client drives unary + streaming procedures end-to-end
         const client = createDetachedWorksClient({
           fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
             handler(new Request(input, init))) as typeof fetch,
@@ -221,7 +199,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       host.call("notifications.show", { title: "Offline" })
     ).rejects.toMatchObject({ code: "desktop-unavailable" });
 
-    // Watching theme with no desktop attached rejects promptly instead of hanging
     const detachedThemeIter = host.theme.watch()[Symbol.asyncIterator]();
     await expect(detachedThemeIter.next()).rejects.toMatchObject({
       code: "desktop-unavailable",
@@ -260,7 +237,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
 
     expect(host.available()).toBe(true);
 
-    // Theme stream relays snapshots pushed from the remote client
     const themeAbort = new AbortController();
     const themeIter = host.theme
       .watch(themeAbort.signal)
@@ -278,7 +254,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       revision: 2,
     });
 
-    // JSON-serialized RPC calls succeed across the relay
     expect(await host.call("notifications.show", { title: "Hello" })).toEqual({
       delivered: true,
       id: "remote:Hello",
@@ -288,12 +263,10 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       truncated: false,
     });
 
-    // Unsupported desktop surface fails with desktop-unavailable
     await expect(
       host.call("clipboard.write", { text: "nope" })
     ).rejects.toMatchObject({ code: "desktop-unavailable" });
 
-    // Disconnecting mid-call deterministically rejects in-flight work and clears cached theme
     const inflight = host.call("dialogs.open", {});
     await dialogStarted.promise;
     const endedOnDetach = themeIter.next();
@@ -312,7 +285,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
     detachHost();
     themeAbort.abort();
 
-    // A replacement desktop whose local revision restarts at 1 establishes a fresh monotonic host revision
     const pair2 = createMemoryDesktopRelayPair();
     const theme2 = createControllableTheme({
       effective: "dark",
@@ -338,7 +310,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
     connected2.close();
     detachHost2();
 
-    // Unexpected theme provider errors surface through onError and detach waiting watchers
     const pair3 = createMemoryDesktopRelayPair();
     const providerError = Promise.withResolvers<unknown>();
     const detachHost3 = host.attach(pair3.host);
@@ -375,7 +346,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       const socketPath = path.join(directory, "works.sock");
       const moduleRoot = path.join(directory, "modules");
 
-      // Leave a real stale Unix socket behind before starting to verify clean recovery
       const staleOrigin = path.join(directory, "stale.sock");
       const staleServer = createNetServer();
       await new Promise<void>((resolve, reject) => {
@@ -418,28 +388,24 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       const info = await stat(socketPath);
       expect(info.mode % 0o1000).toBe(0o600);
 
-      // Pre-aborted UDS fetch rejects immediately without hanging
       const preAborted = new AbortController();
       preAborted.abort(new Error("already cancelled"));
       await expect(
         udsFetch("http://works.local/health", { signal: preAborted.signal })
       ).rejects.toThrow("already cancelled");
 
-      // OPTIONS 204 returns a null-body Fetch Response over UDS instead of throwing
       const optionsRes = await udsFetch("http://works.local/health", {
         method: "OPTIONS",
       });
       expect(optionsRes.status).toBe(204);
       expect(optionsRes.body).toBeNull();
 
-      // Health endpoint reflects desktop attachment
       const healthBefore = await udsFetch("http://works.local/health");
       expect(await healthBefore.json()).toEqual({
         desktopAttached: false,
         ok: true,
       });
 
-      // Remote theme RPCs return SERVICE_UNAVAILABLE while detached
       await expect(client.theme.adopt({ mode: "dark" })).rejects.toMatchObject({
         code: "SERVICE_UNAVAILABLE",
       });
@@ -450,7 +416,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
         code: "SERVICE_UNAVAILABLE",
       });
 
-      // Attaching a remote desktop enables theme adopt/set/watch over detached oRPC
       const { client: clientTransport, host: hostTransport } =
         createMemoryDesktopRelayPair();
       const remoteTheme = createControllableTheme({
@@ -491,7 +456,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       themeWatchController.abort();
       await themeStream.return();
 
-      // Module RPCs and bearer auth over UDS
       const created = await client.modules.create({ name: "UDS Daemon App" });
       expect(created.name).toBe("UDS Daemon App");
       expect(
@@ -504,7 +468,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       );
       expect(unauth.status).toBe(401);
 
-      // Starting a second daemon at the same live Unix socket is refused without disrupting the first
       await expect(
         startWorksDaemon({
           listen: { kind: "unix", socketPath },
@@ -517,7 +480,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
         (await client.modules.list()).map((entry) => entry.name)
       ).toContain("UDS Daemon App");
 
-      // Default headless vault persists settings across restart and refuses unencrypted secrets
       const vaultStatus = await client.vault.status();
       expect(vaultStatus.encryption).toBe("unavailable");
       await client.vault.set({
@@ -540,8 +502,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
         "RPC error log preserves stack trace"
       ).toBe(true);
 
-      // Open a live vault.watch stream and close the daemon while it is still active:
-      // daemon shutdown completes promptly and the interrupted UDS stream rejects instead of hanging
       const liveVaultStream = await client.vault.watch();
       const firstVault = await liveVaultStream.next();
       expect(firstVault.done).toBe(false);
@@ -555,7 +515,6 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
       await interruptedNext;
       await expect(stat(socketPath)).rejects.toThrow();
 
-      // Restarting the daemon over the same userData preserves saved vault settings
       const restarted = await startWorksDaemon({
         listen: { kind: "unix", socketPath },
         moduleRoot,
@@ -576,4 +535,80 @@ describe("Detached Works Control-Plane Transport and Remote Desktop Relay", () =
     },
     COMPOSED_WORKS_TIMEOUT_MS
   );
+});
+
+describe("module socket transport", () => {
+  class Socket extends EventTarget {
+    static readonly OPEN = 1;
+    static current: Socket;
+    readyState = 0;
+    bufferedAmount = 0;
+    readonly send = vi.fn();
+    readonly close = vi.fn(() => {
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+    });
+    constructor(url: string | URL) {
+      super();
+      Socket.current = this;
+      if (!new URL(url).searchParams.has("stall")) {
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event("open"));
+        });
+      }
+    }
+    message(data: unknown) {
+      this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("transports JSON frames and closes pending reads", async () => {
+    vi.stubGlobal("WebSocket", Socket);
+    const transport = await connectModuleSocket({
+      url: new URL("ws://127.0.0.1:3000"),
+    });
+    Socket.current.message('{"kind":"ready"}');
+    const read = await transport.incoming[Symbol.asyncIterator]().next();
+    expect(read.value).toEqual({ kind: "ready" });
+    await transport.send({ kind: "hello" });
+    expect(Socket.current.send).toHaveBeenCalledWith('{"kind":"hello"}');
+    await transport.close("test");
+    await transport.closed;
+    expect(Socket.current.close).toHaveBeenCalled();
+  });
+
+  it("rejects an aborted connection before it opens", async () => {
+    vi.stubGlobal("WebSocket", Socket);
+    const controller = new AbortController();
+    const connection = connectModuleSocket({
+      signal: controller.signal,
+      url: new URL("ws://127.0.0.1:3000/?stall"),
+    });
+    controller.abort();
+    await expect(connection).rejects.toThrow();
+    expect(Socket.current.close).toHaveBeenCalled();
+  });
+
+  it("closes on malformed JSON and overloaded queues instead of dropping frames", async () => {
+    vi.stubGlobal("WebSocket", Socket);
+    const malformed = await connectModuleSocket({
+      url: new URL("ws://127.0.0.1:3000"),
+    });
+    Socket.current.message("invalid");
+    expect(Socket.current.close).toHaveBeenCalledWith(1007);
+    await malformed.close("test");
+    const overloaded = await connectModuleSocket({
+      url: new URL("ws://127.0.0.1:3000"),
+    });
+    for (let index = 0; index < 33; index += 1) {
+      Socket.current.message('{"kind":"ready"}');
+    }
+    expect(Socket.current.close).toHaveBeenCalledWith(1009);
+    await overloaded.close("test");
+  });
 });

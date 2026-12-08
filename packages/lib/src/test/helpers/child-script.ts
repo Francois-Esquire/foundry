@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export interface ChildScript {
   readonly exited: (ms?: number) => Promise<void>;
@@ -12,14 +14,18 @@ export interface ChildScript {
 
 const STARTUP = 10_000;
 const GRACE = 2000;
+const SQLITE_EXEC_FIXTURE = fileURLToPath(
+  new URL("../fixtures/sqlite-exec.mjs", import.meta.url)
+);
+const LIBSQL_WRITER_FIXTURE = fileURLToPath(
+  new URL("../fixtures/libsql-writer.mjs", import.meta.url)
+);
 
-export async function startScript(
-  source: string,
-  args: readonly string[]
-): Promise<ChildScript> {
-  const directory = await mkdtemp(join(tmpdir(), "foundry-child-"));
-  const script = join(directory, "script.mjs");
-  await writeFile(script, source);
+export function startScriptFile(
+  script: string,
+  args: readonly string[],
+  onStop?: () => Promise<void>
+): ChildScript {
   const child = spawn(process.execPath, [script, ...args], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -105,7 +111,49 @@ export async function startScript(
       } finally {
         clearTimeout(escalation);
       }
-      await rm(directory, { force: true, recursive: true });
+      await onStop?.();
     },
   };
+}
+
+export async function startScript(
+  source: string,
+  args: readonly string[]
+): Promise<ChildScript> {
+  const directory = await mkdtemp(join(tmpdir(), "foundry-child-"));
+  const script = join(directory, "script.mjs");
+  await writeFile(script, source);
+  return startScriptFile(script, args, () =>
+    rm(directory, { force: true, recursive: true })
+  );
+}
+
+export function execInAnotherProcess(
+  path: string,
+  statements: readonly string[]
+): string {
+  return execFileSync(
+    process.execPath,
+    [SQLITE_EXEC_FIXTURE, path, JSON.stringify(statements)],
+    {
+      encoding: "utf8",
+      timeout: 30_000,
+    }
+  ).trim();
+}
+
+export function startLibsqlWriter(
+  databasePath: string,
+  sql: string,
+  args: readonly (string | number | null)[] = []
+): ChildScript {
+  const clientUrl = pathToFileURL(
+    createRequire(import.meta.url).resolve("@libsql/client")
+  ).href;
+  return startScriptFile(LIBSQL_WRITER_FIXTURE, [
+    clientUrl,
+    `file:${databasePath}`,
+    sql,
+    JSON.stringify(args),
+  ]);
 }

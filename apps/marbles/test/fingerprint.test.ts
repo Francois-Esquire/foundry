@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { canonicalizeJson } from "@foundry/lib/json";
+import { agent, schedule, step } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   FileDigests,
   fingerprintOf,
@@ -10,6 +15,7 @@ import {
   treeDigest,
   withRead,
 } from "~/process/fingerprint";
+import { jsonData } from "~/state/json";
 import { temporaryDirectory } from "./helpers/temporary";
 
 function build(): { readonly dist: string; readonly entry: string } {
@@ -244,5 +250,44 @@ describe("fingerprintOf", () => {
       ).digest
     ).not.toBe(one.digest);
     expect(fingerprintOf("other", one.sources).digest).not.toBe(one.digest);
+  });
+});
+
+describe("canonical json", () => {
+  const literal = {
+    a: undefined,
+    b: 1,
+    list: [undefined, "x", { y: [1, 2], z: null }],
+    nested: { c: true, d: "é" },
+    when: new Date(0),
+  };
+
+  it("serializes what a trigger's input may hold as it always has", () => {
+    expect(canonicalizeJson(jsonData(literal))).toBe(
+      '{"a":null,"b":1,"list":[null,"x",{"y":[1,2],"z":null}],"nested":{"c":true,"d":"é"},"when":{}}'
+    );
+    expect(canonicalizeJson(jsonData([Number.NaN, () => 1]))).toBe(
+      "[null,null]"
+    );
+    expect(() => jsonData({ big: 1n })).toThrow(TypeError);
+  });
+
+  it("keeps the schedule key of an input holding undefined and a Date", () => {
+    const shout = step("shout")
+      .input(z.record(z.string(), z.unknown()))
+      .do(() => 1);
+    const scheduled = schedule(shout({}, literal)).every("1h");
+    const collected = Catalog.collect([shout, scheduled]);
+    expect([...collected.schedules.keys()]).toEqual(["shout-09e13586"]);
+  });
+
+  it("keeps a nameless agent's id", () => {
+    const reviewer = agent({ prompt: "Review the diff", provider: "codex" });
+    expect(reviewer.id).toBe("agent-7588dead4a7db85e");
+    expect(
+      createHash("sha256")
+        .update(canonicalizeJson(["Review the diff"]))
+        .digest("hex")
+    ).toBe("7588dead4a7db85e1073e9c743cfa9f6955e19c917f8a215bfc94254484fdcd9");
   });
 });

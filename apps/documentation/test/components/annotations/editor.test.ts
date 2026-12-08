@@ -40,9 +40,7 @@ beforeEach(() => {
       constructor(callback: () => void) {
         resize = callback;
       }
-      observe() {
-        /* Geometry updates are triggered explicitly by the test. */
-      }
+      observe = () => undefined;
       disconnect() {
         resize = undefined;
       }
