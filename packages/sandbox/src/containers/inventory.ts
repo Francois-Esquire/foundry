@@ -1,4 +1,4 @@
-import { SandboxError } from "../errors";
+import { isProviderFailure, SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import type { ContainerRow } from "../store/schema";
@@ -35,6 +35,7 @@ type RecordedByAnother = (name: string, except?: string) => Promise<boolean>;
 
 export function createInventory(options: {
   readonly driver: Driver;
+  readonly holder: string;
   readonly report: CreateContainersOptions["report"];
   readonly selection: Readonly<Record<string, string>>;
   readonly store: ContainerStore;
@@ -162,7 +163,6 @@ export function createInventory(options: {
     readonly removed: string[];
     readonly resources: readonly DriverResourceSummary[];
   }> => {
-    const recordedByAnother = recordedNames();
     const passedOver: string[] = [];
     const removed: string[] = [];
     let failure: { readonly error: unknown } | undefined;
@@ -172,7 +172,7 @@ export function createInventory(options: {
         continue;
       }
       try {
-        if (await isForeignReference(rowId, name, recordedByAnother)) {
+        if (await isForeignReference(rowId, name, claimedByAnother)) {
           passedOver.push(name);
           abandoned.delete(name);
           continue;
@@ -210,7 +210,6 @@ export function createInventory(options: {
     if (driver.listResources === undefined) {
       return reclaimDirect(candidates, signal);
     }
-    const recordedByAnother = recordedNames();
     const passedOver: string[] = [];
     const resources = await enumerate(driver, selection, signal);
     const listed = new Map(
@@ -227,7 +226,7 @@ export function createInventory(options: {
         if (resource !== undefined) {
           if (
             isRowsResource(resource, rowId, own) &&
-            !(await recordedByAnother(name, rowId))
+            !(await claimedByAnother(name, rowId))
           ) {
             await dispose(driver, resource);
             removed.push(name);
@@ -261,15 +260,19 @@ export function createInventory(options: {
     const resource = { labels: attached.labels, name: attached.nativeId };
     const own = await store.identity();
     if (!isRowsResource(resource, rowId, own)) {
-      report(
-        `container ${rowId}: resource ${resource.name} is not provably owned by this store, so ${action} left it; ${hint(resource.name)}`
-      );
+      const message = `container ${rowId}: resource ${resource.name} is not provably owned by this store, so ${action} left it; ${hint(resource.name)}`;
+      if (action === "close") {
+        throw new SandboxError("invalid_contract", message);
+      }
+      report(message);
       return;
     }
     try {
       await attached.vm.remove();
     } catch (error: unknown) {
-      abandon(resource, rowId, own);
+      if (isProviderFailure(error)) {
+        abandon(resource, rowId, own);
+      }
       throw error;
     }
   };
@@ -301,7 +304,8 @@ export function createInventory(options: {
       await driver.removeResource(row.nativeId);
       abandoned.delete(row.nativeId);
       return { conflicts: [], stuck: [], unjudged: false };
-    } catch {
+    } catch (error) {
+      throwIfProviderRefused(error);
       return {
         conflicts: [],
         stuck: [{ labels: {}, name: row.nativeId, status: "running" }],
@@ -319,15 +323,15 @@ export function createInventory(options: {
     let resources: readonly DriverResourceSummary[];
     try {
       resources = await enumerate(driver, selection, undefined);
-    } catch {
+    } catch (error) {
+      throwIfProviderRefused(error);
       return { conflicts, stuck, unjudged: true };
     }
-    const recordedByAnother = recordedNames();
     for (const resource of resources) {
       if (!matchesRow(row, resource)) {
         continue;
       }
-      const others = await anotherOwns(row, resource, recordedByAnother);
+      const others = await anotherOwns(row, resource);
       if (others === undefined) {
         return { conflicts, stuck, unjudged: true };
       }
@@ -344,8 +348,7 @@ export function createInventory(options: {
 
   const anotherOwns = async (
     row: ContainerRow,
-    resource: ResourceMeta,
-    recordedByAnother: RecordedByAnother
+    resource: ResourceMeta
   ): Promise<boolean | undefined> => {
     try {
       const ownStore = await store.identity();
@@ -358,17 +361,24 @@ export function createInventory(options: {
     }
   };
 
-  const recordedNames = (): RecordedByAnother => async (name, except) =>
+  const recordedByAnother: RecordedByAnother = async (name, except) =>
     (await store.list()).some(
-      (stored) => stored.id !== except && stored.nativeId === name
+      (row) => row.nativeId === name && row.id !== except
+    );
+
+  const claimedByAnother: RecordedByAnother = async (name, id) =>
+    (await store.list()).some(
+      (row) =>
+        row.nativeId === name &&
+        (row.id !== id || row.holder !== options.holder)
     );
 
   const isForeignReference = async (
     rowId: string,
     name: string,
-    recordedByAnother: RecordedByAnother = recordedNames()
+    recorded: RecordedByAnother = recordedByAnother
   ): Promise<boolean> =>
-    isForeignNativeName(rowId, name) || (await recordedByAnother(name, rowId));
+    isForeignNativeName(rowId, name) || (await recorded(name, rowId));
 
   const disposeListed = async (
     resource: DriverResourceSummary
@@ -376,7 +386,8 @@ export function createInventory(options: {
     try {
       await dispose(driver, resource);
       return true;
-    } catch {
+    } catch (error) {
+      throwIfProviderRefused(error);
       try {
         const listed = await enumerate(driver, selection, undefined);
         return !listed.some((each) => each.name === resource.name);
@@ -421,7 +432,6 @@ export function createInventory(options: {
       removed: swept,
       resources,
     } = await reclaim(signal, own);
-    const recordedByAnother = recordedNames();
     for (const resource of resources) {
       assertNotAborted(signal, "container sweep was cancelled");
       if (swept.includes(resource.name) || passedOver.includes(resource.name)) {
@@ -445,17 +455,33 @@ export function createInventory(options: {
   };
 
   return {
+    claimed(name: string, id: string) {
+      if (abandoned.get(name) === id) {
+        abandoned.delete(name);
+      }
+    },
     clearRow,
     discardBooted,
     hint,
     isForeignReference,
     removeAttached,
     removeSuperseded,
+    report,
     retryAtShutdown,
     retryByName,
     retryStuck,
     sweep,
   };
+}
+
+function throwIfProviderRefused(error: unknown): void {
+  if (
+    error instanceof SandboxError &&
+    error.code !== "not_found" &&
+    !isProviderFailure(error)
+  ) {
+    throw error;
+  }
 }
 
 function ownsNativeName(rowId: string, name: string): boolean {

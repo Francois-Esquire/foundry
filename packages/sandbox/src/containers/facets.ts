@@ -76,7 +76,11 @@ export function attachContainer(
         return;
       }
       lifetime.abort(new SandboxError("cancelled", "Sandbox disconnected"));
-      await handle.disconnect?.();
+      try {
+        await handle.disconnect?.();
+      } catch (error) {
+        throw providerError(error);
+      }
       removed = true;
     },
     facets: buildContainerFacets(guest, handle, spec.mounts, fetchImpl),
@@ -86,10 +90,24 @@ export function attachContainer(
         return;
       }
       lifetime.abort(new SandboxError("cancelled", "Sandbox removed"));
-      await handle.remove();
+      try {
+        await handle.remove();
+      } catch (error) {
+        throw providerError(error);
+      }
       removed = true;
     },
   });
+}
+
+function providerError(error: unknown): SandboxError {
+  return error instanceof SandboxError
+    ? error
+    : new SandboxError(
+        "provider_failed",
+        error instanceof Error ? error.message : String(error),
+        { cause: error }
+      );
 }
 
 type GuestAdapter = ReturnType<typeof createGuestAdapter>;

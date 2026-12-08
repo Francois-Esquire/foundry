@@ -24,3 +24,7 @@ export class SandboxConflictError extends SandboxError {
     super("conflict", message, options);
   }
 }
+
+export function isProviderFailure(error: unknown): error is SandboxError {
+  return error instanceof SandboxError && error.code === "provider_failed";
+}

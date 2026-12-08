@@ -516,8 +516,15 @@ is already gone as removed.
 A service id is free again once `services.stop(id)` completes or the service
 fails to become ready. Stopping an id that is not held is refused.
 
-A `close` that rejects can be called again: it retries the removal unless the
-row has since been reopened or removed.
+When the provider fails to release the last handle, `close()` rejects and
+`Containers` reports the failure. It retries that container in the background
+with exponential backoff from one second to one minute. Calling `close()`
+again or calling `shutdown()` attempts the pending release immediately. A kept
+VM is disconnected. For removal, the retry claims the same VM and row for its
+holder, records `removing`, and marks the row `stopped` once removal succeeds.
+A different holder or VM ends the retry. An ownership refusal leaves the VM
+alone and ends automatic retries. A row already claimed for removal stays
+`removing` until cleanup or recovery resolves it.
 
 `stop(id)` is for a row that is not live here but may still have a VM, left by a
 failed close or an earlier process. It removes every VM that is provably the

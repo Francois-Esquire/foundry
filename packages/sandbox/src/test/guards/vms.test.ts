@@ -17,7 +17,7 @@ import {
   type FakeDriver,
   type FakeDriverOptions,
 } from "@foundry/sandbox/testing";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   byName,
   containerStores,
@@ -555,12 +555,14 @@ describe("retained VMs", () => {
     expect((await containers.get(handle.id))?.status, "still running").toBe(
       "running"
     );
-    await expect(containers.shutdown(), "shutdown retries").rejects.toThrow(
-      "could not remove"
-    );
+    await expect(
+      containers.shutdown(),
+      "shutdown retries"
+    ).rejects.toMatchObject({ code: "provider_failed" });
     failRemove.length = 0;
     await containers.shutdown();
     expect(instance.removed, "removed").toBe(true);
+    expect((await containers.get(handle.id))?.status).toBe("stopped");
   });
 
   it("refuses to stop a live row, an unknown one, and one another holder is removing", async () => {
@@ -615,6 +617,23 @@ describe("retained VMs", () => {
 });
 
 describe("a handle whose close failed", () => {
+  it("leaves a VM reattached by another holder running through cleanup retries and shutdown", async () => {
+    const { containers, handle, instance, runtime, store } = await stuckClose({
+      connect: true,
+    });
+    const successor = engine(store, runtime);
+    const active = await successor.open(handle.id);
+    try {
+      await handle.close();
+      await containers.shutdown();
+      expect(instance.removed).toBe(false);
+      expect((await active.commands.exec(["true"])).exitCode).toBe(0);
+    } finally {
+      await active.close();
+      await successor.shutdown();
+    }
+  });
+
   it("retries the removal on a second close, then keeps rejecting while the VM will not go", async () => {
     const { containers, handle, instance } = await stuckClose();
     await expect(
@@ -684,6 +703,86 @@ describe("a handle whose close failed", () => {
       "left alone"
     ).toEqual([false, "running"]);
     await second.containers.shutdown();
+  });
+
+  it("retries each failed close while idle and finishes pending removals at shutdown", async () => {
+    const failRemove: string[] = [];
+    const driver = createFakeDriver({ inventory: { failRemove } });
+    const report = vi.fn();
+    const containers = engine(new MemoryContainerStore(), driver, { report });
+    const first = await containers.start(SPEC);
+    const second = await containers.start(SPEC);
+    const [one, two] = driver.handles;
+    if (!(one && two)) {
+      throw new Error("expected two VMs");
+    }
+    for (const vm of [one, two]) {
+      vi.spyOn(vm, "remove").mockRejectedValueOnce(
+        new Error("provider unavailable")
+      );
+    }
+    failRemove.push(two.id);
+    vi.useFakeTimers();
+    try {
+      for (const handle of [first, second]) {
+        await expect(handle.close()).rejects.toMatchObject({
+          code: "provider_failed",
+        });
+      }
+      await vi.advanceTimersToNextTimerAsync();
+      expect(
+        [one.removed, two.removed],
+        "only the available VM was removed"
+      ).toEqual([true, false]);
+      expect((await containers.get(first.id))?.status).toBe("stopped");
+      expect((await containers.get(second.id))?.status).toBe("removing");
+      expect(report).toHaveBeenCalledWith(
+        expect.stringContaining("provider unavailable")
+      );
+      failRemove.length = 0;
+      await Promise.all([containers.shutdown(), containers.shutdown()]);
+      expect(two.removed, "shutdown drains the pending retry").toBe(true);
+      expect((await containers.get(second.id))?.status).toBe("stopped");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports an ownership refusal once and leaves the VM alone through shutdown", async () => {
+    const driver = createFakeDriver();
+    const report = vi.fn();
+    const containers = engine(new MemoryContainerStore(), driver, { report });
+    const handle = await containers.start(SPEC);
+    const [vm] = driver.handles;
+    if (!vm) {
+      throw new Error("expected a VM");
+    }
+    vi.spyOn(vm, "remove").mockRejectedValueOnce(
+      new Error("provider unavailable")
+    );
+    vi.useFakeTimers();
+    try {
+      await expect(handle.close()).rejects.toMatchObject({
+        code: "provider_failed",
+      });
+      relabel(driver, (_name, labels) => ({
+        ...labels,
+        [CONTAINER_STORE_LABEL]: "foreign",
+      }));
+      report.mockClear();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(report).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("not provably owned")
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      await containers.shutdown();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect([vm.stopped, vm.removed]).toEqual([false, false]);
+      expect((await containers.get(handle.id))?.status).toBe("removing");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("disconnects a kept resource again without removing it when its disconnect failed once", async () => {
