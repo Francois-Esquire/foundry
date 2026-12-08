@@ -58,7 +58,7 @@
     "@vgpu/wgsl": "0.6.0",
     "@vgpu/wgsl-std": "0.6.0",
     "@vitejs/plugin-react": "6.3.0",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "d3-contour": "^4.0.3",
     "happy-dom": "^21.0.4",
     "playwright-core": "1.65.1",
@@ -68,7 +68,7 @@
     "typescript": "^6.0.3",
     "vgpu": "0.6.0",
     "vite": "8.4.0",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "bun": ">=1.3.14"
