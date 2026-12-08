@@ -82,8 +82,8 @@
     "@libsql/client": "^0.18.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@noble/hashes": "^2.4.0",
-    "@opentui/core": "0.9.7",
-    "@opentui/react": "0.9.7",
+    "@opentui/core": "0.9.12",
+    "@opentui/react": "0.9.12",
     "@standard-schema/spec": "1.1.0",
     "@types/node": "^26.6.11",
     "ai": "7.0.184",
@@ -131,7 +131,7 @@
     "ai-sdk-provider-claude-code": "4.4.1",
     "ai-sdk-provider-codex-cli": "2.4.0",
     "ai-sdk-provider-pi": "0.1.0",
-    "microsandbox": "0.7.16"
+    "microsandbox": "^0.8.4"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {

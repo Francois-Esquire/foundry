@@ -361,8 +361,8 @@ describe("real MicroSandbox command IO", () => {
     ]);
     child.stdout.resume();
     child.stderr.resume();
-    await expect(child.exited).rejects.toThrow(
-      "exec session ended without exit event"
-    );
+    await expect(child.exited).rejects.toMatchObject({
+      code: "execFailed",
+    });
   });
 });

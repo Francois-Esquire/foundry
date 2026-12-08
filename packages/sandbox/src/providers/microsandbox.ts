@@ -4,6 +4,7 @@ import type {
   ExecHandle,
   Sandbox as MicroSandbox,
   SandboxBuilder,
+  SandboxConfigInspection,
 } from "microsandbox";
 import { BoundedBytes } from "../containers/bounded-bytes";
 import type {
@@ -47,46 +48,13 @@ async function sdk() {
 
 type ExecBuilder = Parameters<Parameters<MicroSandbox["execWith"]>[1]>[0];
 
-interface MicrosandboxMountBuilder {
-  bind(path: string): MicrosandboxMountBuilder;
-  hostPermissions(mode: "private"): MicrosandboxMountBuilder;
-  nodev(): MicrosandboxMountBuilder;
-  noexec(): MicrosandboxMountBuilder;
-  nosuid(): MicrosandboxMountBuilder;
-  readonly(): MicrosandboxMountBuilder;
-  statVirtualization(mode: "relaxed"): MicrosandboxMountBuilder;
-}
-
-interface MicrosandboxNetworkBuilder {
-  http(
-    configure: (http: MicrosandboxHttpBuilder) => MicrosandboxHttpBuilder
-  ): MicrosandboxNetworkBuilder;
-  policy(policy: MicrosandboxNetworkPolicy): MicrosandboxNetworkBuilder;
-  portBind(
-    bind: string,
-    hostPort: number,
-    guestPort: number
-  ): MicrosandboxNetworkBuilder;
-  strict(enabled: boolean): MicrosandboxNetworkBuilder;
-  tls(
-    configure: (tls: MicrosandboxTlsBuilder) => MicrosandboxTlsBuilder
-  ): MicrosandboxNetworkBuilder;
-}
-
-interface MicrosandboxHttpBuilder {
-  denyResponse(enabled: boolean): MicrosandboxHttpBuilder;
-}
-
-interface MicrosandboxTlsBuilder {
-  interceptedPorts(ports: number[]): MicrosandboxTlsBuilder;
-  verifyUpstream(enabled: boolean): MicrosandboxTlsBuilder;
-}
-
-interface MicrosandboxNetworkPolicy {
-  readonly defaultEgress: "deny";
-  readonly defaultIngress: "allow";
-  readonly rules: readonly unknown[];
-}
+type MicrosandboxMountBuilder = Parameters<
+  Parameters<SandboxBuilder["volume"]>[1]
+>[0];
+type MicrosandboxNetworkBuilder = Parameters<
+  Parameters<SandboxBuilder["network"]>[0]
+>[0];
+type MicrosandboxNetworkPolicy = import("microsandbox").NetworkPolicy;
 
 const PULL_POLICY = {
   always: "always",
@@ -114,7 +82,8 @@ const MICROSANDBOX_CAPABILITIES: DriverCapabilities = Object.freeze({
 });
 
 let installing: Promise<void> | undefined;
-const MICROSANDBOX_RUNTIME_VERSION = "0.7.16";
+const MICROSANDBOX_MIN_RUNTIME_PATCH = 4;
+const MICROSANDBOX_SUPPORTED_RUNTIME_PATTERN = /^0\.8\.(\d+)$/;
 const MAX_SERVICE_OUTPUT_BYTES = 1024 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 16 * 1024 * 1024;
 const REMOVE_STOP_TIMEOUT_MS = 2000;
@@ -146,7 +115,7 @@ export function createMicrosandboxDriver(
     async install() {
       installing ??= (async () => {
         const { installRuntime } = await sdk();
-        await installRuntime({}, { version: MICROSANDBOX_RUNTIME_VERSION });
+        await installRuntime({}, { force: true });
       })().catch((error: unknown) => {
         installing = undefined;
         throw error;
@@ -159,13 +128,12 @@ export function createMicrosandboxDriver(
       if (!isRuntimeInstalled()) {
         return false;
       }
-      return (
-        (await resolveRuntimeVersion(resolveRuntime().msbPath)) ===
-        MICROSANDBOX_RUNTIME_VERSION
+      return isSupportedRuntimeVersion(
+        await resolveRuntimeVersion(resolveRuntime().msbPath)
       );
     },
     async listResources(query) {
-      const { Sandbox } = await sdk();
+      const { Sandbox, SandboxNotFoundError } = await sdk();
       const page = await Sandbox.listWith((list) => {
         let configured = list.labels({ ...query.labels });
         if (query.limit !== undefined) {
@@ -176,12 +144,28 @@ export function createMicrosandboxDriver(
         }
         return configured;
       });
+      const inspected = await Promise.all(
+        page.sandboxes.map(async (handle) => {
+          try {
+            const [info, config] = await Promise.all([
+              handle.info(),
+              handle.config(),
+            ]);
+            return {
+              labels: labelsOf(config),
+              name: handle.name,
+              status: info.status,
+            };
+          } catch (error: unknown) {
+            if (error instanceof SandboxNotFoundError) {
+              return;
+            }
+            throw error;
+          }
+        })
+      );
       return {
-        resources: page.sandboxes.map((handle) => ({
-          labels: labelsOf(handle.config()),
-          name: handle.name,
-          status: handle.status,
-        })),
+        resources: inspected.filter((resource) => resource !== undefined),
         ...(page.nextCursor === undefined
           ? {}
           : { nextCursor: page.nextCursor }),
@@ -212,8 +196,19 @@ async function removeIfPresent(name: string): Promise<void> {
   }
 }
 
-function labelsOf(config: Record<string, unknown>): Record<string, string> {
-  const { labels } = config;
+function isSupportedRuntimeVersion(version: string | null): boolean {
+  if (version === null) {
+    return false;
+  }
+  const match = MICROSANDBOX_SUPPORTED_RUNTIME_PATTERN.exec(version);
+  if (match === null) {
+    return false;
+  }
+  return Number(match[1]) >= MICROSANDBOX_MIN_RUNTIME_PATCH;
+}
+
+function labelsOf(config: SandboxConfigInspection): Record<string, string> {
+  const labels: unknown = config.spec?.labels;
   if (labels === null || typeof labels !== "object") {
     return {};
   }
@@ -426,7 +421,10 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
 
     (async () => {
       for await (const event of handle) {
-        if (event.kind !== "stdout" && event.kind !== "stderr") {
+        if (
+          event === undefined ||
+          (event.kind !== "stdout" && event.kind !== "stderr")
+        ) {
           continue;
         }
         const text = decoder.decode(event.data, { stream: true });
@@ -579,6 +577,9 @@ async function collectBoundedProcess(
   const stderr = new BoundedBytes(limit);
   let exitCode: number | undefined;
   for await (const event of handle) {
+    if (event === undefined) {
+      continue;
+    }
     if (event.kind === "stdout") {
       stdout.append(event.data);
     }
