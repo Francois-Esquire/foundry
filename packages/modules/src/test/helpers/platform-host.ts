@@ -384,6 +384,7 @@ export async function platformHost(
     context,
     async dispose() {
       await sandbox.shutdown();
+      // Supervision tests bound shutdown to 20 ms; late installation-file releases can race removal.
       await rm(root, { force: true, maxRetries: 3, recursive: true });
     },
     driver,
