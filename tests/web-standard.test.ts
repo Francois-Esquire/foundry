@@ -426,6 +426,7 @@ function auditWebStandard(
           pending.push(next);
         }
       } else if (
+        specifier.startsWith("@foundry/") &&
         isOptInSubpath(splitSpecifier(specifier).subpath) &&
         !(
           entryFiles.length > 0 &&

@@ -2,6 +2,7 @@ import {
   Cause,
   Effect,
   Exit,
+  Scheduler as FxScheduler,
   Layer,
   ManagedRuntime,
   Scope,
@@ -55,9 +56,11 @@ export const createSchedulerClient = (
   } = options;
   const runtime = ManagedRuntime.make(
     Scheduler.layer(schedulerOptions).pipe(
-      Layer.provide(Layer.merge(dispatch, store))
+      Layer.provideMerge(Layer.merge(dispatch, store))
     )
   );
+  // Preserve microtask ordering for client callbacks and cancellation.
+  const runOptions = { scheduler: new FxScheduler.MixedScheduler("sync") };
   const listeners = new Set<(event: ScheduleEvent) => void>();
   const fanOut = Effect.runSync(Scope.make());
   const announce = (event: ScheduleEvent) =>
@@ -65,7 +68,7 @@ export const createSchedulerClient = (
       [...listeners],
       (listener) =>
         Effect.try(() => listener(event)).pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.logWarning("schedule listener failed", error)
           )
         ),
@@ -73,17 +76,21 @@ export const createSchedulerClient = (
     );
   const ready = runtime.runPromiseExit(
     Effect.flatMap(Scheduler, (scheduler) =>
-      Effect.flatMap(Scope.extend(scheduler.subscribe, fanOut), (events) =>
+      Effect.flatMap(Scope.provide(scheduler.subscribe, fanOut), (events) =>
         Effect.forkIn(Stream.runForEach(events, announce), fanOut)
       )
-    )
+    ),
+    runOptions
   );
   const use = async <A, E>(
     operation: (scheduler: SchedulerService) => Effect.Effect<A, E>
   ): Promise<A> => {
     settledValue(await ready);
     return settledValue(
-      await runtime.runPromiseExit(Effect.flatMap(Scheduler, operation))
+      await runtime.runPromiseExit(
+        Effect.flatMap(Scheduler, operation),
+        runOptions
+      )
     );
   };
 

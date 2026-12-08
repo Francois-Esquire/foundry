@@ -586,7 +586,7 @@ export const settleRun = (
       if (job === undefined) {
         return false;
       }
-      if (Exit.isFailure(exit) && Cause.isInterruptedOnly(exit.cause)) {
+      if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
         yield* settlement.interrupt(job, run, "interrupted");
         return true;
       }

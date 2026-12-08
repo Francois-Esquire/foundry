@@ -12,7 +12,8 @@ import {
   makeSqliteQueueStore,
   SqliteQueueStore,
 } from "@foundry/queue/store/sqlite";
-import { Effect, Fiber, Layer, TestClock } from "effect";
+import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, test } from "vitest";
 import { run, until, withQueue } from "./helpers/queue";
 import { libsqlDatabases } from "./helpers/sqlite";
@@ -179,7 +180,12 @@ describe("SqliteQueueStore", () => {
       Effect.flip(holder.store.commit({ jobs: [job("jb-1")] }))
     );
     expect(error._tag).toBe("StoreError");
-    expect(String(error.cause)).toContain("own transaction");
+    expect(error.cause).toMatchObject({
+      _tag: "StoreError",
+      cause: expect.objectContaining({
+        message: expect.stringContaining("own transaction"),
+      }),
+    });
     expect(await run(holder.store.listJobs())).toEqual([]);
   });
 
@@ -316,16 +322,16 @@ describe("SqliteQueueStore", () => {
                   })
                 );
                 const submitted = yield* worker.submit({ handler: work });
-                const waiting = yield* Effect.fork(
+                const waiting = yield* Effect.forkChild(
                   watcher.awaitJob(submitted.id)
                 );
                 yield* worker.awaitJob(submitted.id);
                 yield* until(
-                  Effect.zipRight(
+                  Effect.andThen(
                     TestClock.adjust(500),
                     Effect.map(
-                      Fiber.poll(waiting),
-                      (exit) => exit._tag === "Some"
+                      Effect.sync(() => waiting.pollUnsafe()),
+                      (exit) => exit !== undefined
                     )
                   ),
                   "the watcher notices"
@@ -354,7 +360,7 @@ describe("SqliteQueueStore", () => {
         const queued = yield* enqueueJob(first, { handler: work });
         const results = yield* Effect.all(
           [claimRun(first), claimRun(second)].map((claim) =>
-            Effect.either(claim)
+            Effect.result(claim)
           ),
           { concurrency: "unbounded" }
         );
@@ -365,14 +371,14 @@ describe("SqliteQueueStore", () => {
       })
     );
     const claimed = claims.results.filter(
-      (result) => result._tag === "Right" && result.right !== undefined
+      (result) => result._tag === "Success" && result.success !== undefined
     );
     expect(claimed).toHaveLength(1);
     const loser = claims.results.find(
-      (result) => !(result._tag === "Right" && result.right !== undefined)
+      (result) => !(result._tag === "Success" && result.success !== undefined)
     );
     expect(["StoreError", "nothing"]).toContain(
-      loser?._tag === "Left" ? loser.left._tag : "nothing"
+      loser?._tag === "Failure" ? loser.failure._tag : "nothing"
     );
     expect(claims.runs.map((each) => each.state.kind)).toEqual(["running"]);
   });

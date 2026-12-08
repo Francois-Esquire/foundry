@@ -70,13 +70,16 @@ export class ScheduleDispatcher {
         ScheduleDispatch.of({
           cancel: (jobId) => dispatchEffect(() => this.#cancel(jobId)),
           status: (jobId) => dispatchEffect(() => this.#status(jobId)),
-          submit: (request) => dispatchEffect(() => this.#dispatch(request)),
+          // Track a launched run before shutdown can interrupt dispatch.
+          submit: (request) =>
+            dispatchEffect(() => this.#dispatch(request)).pipe(
+              Effect.uninterruptible
+            ),
         })
       ),
-      Logger.replace(
-        Logger.defaultLogger,
-        Logger.make(({ message }) => print(`[schedule] ${logLine(message)}`))
-      )
+      Logger.layer([
+        Logger.make(({ message }) => print(`[schedule] ${logLine(message)}`)),
+      ])
     );
   }
 
@@ -86,6 +89,9 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
+    if (this.#options.cancel.aborted) {
+      await this.#cancelOpen();
+    }
     for (;;) {
       const running = [...this.#open]
         .filter(
@@ -201,10 +207,12 @@ export class ScheduleDispatcher {
     }
   }
 
-  #cancelOpen(): void {
-    for (const id of this.#open.keys()) {
-      this.#engine.cancel(id).catch(() => undefined);
-    }
+  async #cancelOpen(): Promise<void> {
+    await Promise.all(
+      [...this.#open.keys()].map((id) =>
+        this.#engine.cancel(id).catch(() => undefined)
+      )
+    );
   }
 
   async #status(jobId: string): Promise<DispatchStatus> {

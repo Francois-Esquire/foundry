@@ -69,7 +69,7 @@
     "@foundry/lib": "workspace:*",
     "@foundry/queue": "workspace:*",
     "croner": "^11.0.1",
-    "effect": "^3.22.5"
+    "effect": "^4.1.7"
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",

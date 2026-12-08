@@ -62,7 +62,7 @@
   },
   "dependencies": {
     "@foundry/lib": "workspace:*",
-    "effect": "^3.22.5"
+    "effect": "^4.1.7"
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",

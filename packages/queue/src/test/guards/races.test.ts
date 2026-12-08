@@ -7,16 +7,8 @@ import {
 } from "@foundry/queue";
 import { createQueueClient } from "@foundry/queue/client";
 import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
-import {
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Ref,
-  Stream,
-  TestClock,
-} from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Ref, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   jobIn,
@@ -55,7 +47,7 @@ describe("races between queues", () => {
           const job = yield* queue.submit({ handler: work });
           yield* jobIn(queue, job.id, "suspended");
           const [suspension] = yield* queue.listSuspensions();
-          return suspension ?? (yield* Effect.dieMessage("not suspended"));
+          return suspension ?? (yield* Effect.die(new Error("not suspended")));
         })
       )
     );
@@ -64,7 +56,7 @@ describe("races between queues", () => {
     const gated: QueueStoreService = {
       ...store,
       commit: (write) =>
-        Effect.zipRight(Deferred.await(bothRead), store.commit(write)),
+        Effect.andThen(Deferred.await(bothRead), store.commit(write)),
       getSuspension: (id) =>
         Effect.tap(store.getSuspension(id), () =>
           Effect.flatMap(
@@ -76,7 +68,7 @@ describe("races between queues", () => {
     };
     const resolver = (value: string) =>
       withQueue(gated, {}, (queue) =>
-        Effect.either(queue.resolveSuspension(suspended.id, value))
+        Effect.result(queue.resolveSuspension(suspended.id, value))
       );
     const outcomes = await run(
       Effect.all([resolver("first"), resolver("second")], {
@@ -85,7 +77,7 @@ describe("races between queues", () => {
     );
     expect(
       outcomes.map((outcome) =>
-        outcome._tag === "Left" ? outcome.left._tag : "resolved"
+        outcome._tag === "Failure" ? outcome.failure._tag : "resolved"
       )
     ).toEqual(
       expect.arrayContaining(["resolved", "SuspensionAlreadySettledError"])
@@ -101,13 +93,13 @@ describe("races between queues", () => {
     const gated: QueueStoreService = {
       ...store,
       getJob: (id) =>
-        Effect.zipRight(
+        Effect.andThen(
           Effect.flatMap(
             Ref.updateAndGet(reads, (n) => n + 1),
             (n) =>
               n >= 2 ? Deferred.succeed(bothRead, undefined) : Effect.void
           ),
-          Effect.zipRight(Deferred.await(bothRead), store.getJob(id))
+          Effect.andThen(Deferred.await(bothRead), store.getJob(id))
         ),
     };
     const claims = await run(
@@ -128,8 +120,8 @@ describe("races between queues", () => {
     const stale: QueueStoreService = {
       ...store,
       listSuspensions: (filter) =>
-        Effect.zipRight(
-          Effect.zipRight(
+        Effect.andThen(
+          Effect.andThen(
             Deferred.succeed(read, undefined),
             Deferred.await(removed)
           ),
@@ -143,14 +135,14 @@ describe("races between queues", () => {
             yield* first.register("work", () => Effect.succeed(complete()));
             const job = yield* first.submit({ handler: work });
             yield* first.awaitJob(job.id);
-            const late = yield* Effect.fork(
-              Effect.either(second.deleteJob(job.id))
+            const late = yield* Effect.forkChild(
+              Effect.result(second.deleteJob(job.id))
             );
             yield* Deferred.await(read);
             yield* first.deleteJob(job.id);
             yield* Deferred.succeed(removed, undefined);
             const result = yield* Fiber.join(late);
-            return result._tag === "Left" ? result.left._tag : "removed";
+            return result._tag === "Failure" ? result.failure._tag : "removed";
           })
         )
       )
@@ -171,7 +163,7 @@ describe("races between queues", () => {
           const job = yield* owning.submit({ handler: work });
           return yield* withQueue(store, {}, (watcher) =>
             Effect.gen(function* () {
-              const waiting = yield* Effect.fork(
+              const waiting = yield* Effect.forkChild(
                 Effect.flip(watcher.awaitJob(job.id))
               );
               yield* TestClock.adjust(0);
@@ -290,7 +282,7 @@ describe("a store that refuses writes", () => {
             })
           );
           const job = yield* queue.submit({ handler: work });
-          const draining = yield* Effect.fork(queue.drain());
+          const draining = yield* Effect.forkChild(queue.drain());
           yield* TestClock.adjust(1000);
           yield* Fiber.join(draining);
           return { calls, job: yield* queue.getJob(job.id) };
@@ -317,7 +309,7 @@ describe("a store that refuses writes", () => {
         Effect.gen(function* () {
           yield* queue.register("work", () => Effect.succeed(complete()));
           const job = yield* queue.submit({ handler: work });
-          const draining = yield* Effect.fork(queue.drain());
+          const draining = yield* Effect.forkChild(queue.drain());
           yield* TestClock.adjust(10_000);
           yield* Fiber.join(draining);
           return {
@@ -387,7 +379,7 @@ describe("a store that refuses writes", () => {
           yield* queue.register("work", () => Effect.succeed(complete("ok")));
           const job = yield* queue.submit({ handler: work });
           yield* until(
-            Effect.zipRight(
+            Effect.andThen(
               TestClock.adjust(1000),
               Effect.map(
                 queue.getJob(job.id),
@@ -449,7 +441,7 @@ describe("a store that refuses writes", () => {
         Effect.gen(function* () {
           const signals: AbortSignal[] = [];
           yield* queue.register("long", ({ signal }) =>
-            Effect.zipRight(
+            Effect.andThen(
               Effect.sync(() => signals.push(signal)),
               Effect.never
             )

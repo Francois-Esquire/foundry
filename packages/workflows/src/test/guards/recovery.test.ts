@@ -14,18 +14,8 @@ import { StepSnapshotSchema } from "@foundry/workflows/snapshot";
 import { Step, type StepSpec } from "@foundry/workflows/step";
 import type { RetryPolicy } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
-import {
-  Chunk,
-  Clock,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Option,
-  TestClock,
-  TestContext,
-} from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { chunkTrail, collect, eventsOf, read, tick } from "../helpers/messages";
 import { hosted, jobIn, queueStores, until } from "../helpers/queue";
@@ -423,7 +413,7 @@ describe("recovery from stored records", () => {
           (count) => count > 0,
           "hang started"
         );
-        const draining = yield* Effect.fork(queue.drain(10));
+        const draining = yield* Effect.forkChild(queue.drain(10));
         yield* TestClock.adjust(10);
         yield* Fiber.join(draining);
         const [run] = yield* queue.listRuns({ jobId: job.id });
@@ -832,7 +822,7 @@ describe("checkpoint failures and retry bounds", () => {
         makeRunContext({
           saveCheckpoint: () =>
             Effect.promise(() => step2Entered).pipe(
-              Effect.zipRight(
+              Effect.andThen(
                 Effect.fail(
                   new StoreError({ cause: new Error("write failed") })
                 )
@@ -851,45 +841,45 @@ describe("checkpoint failures and retry bounds", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           let attempts = 0;
-          const delays: number[] = [];
+          const attemptTimes: number[] = [];
+          const clock = yield* TestClock.testClockWith((value) =>
+            Effect.succeed(value)
+          );
           const step = Step.create<void, string>({
             config: { retry: policy },
             execute: () => {
               attempts += 1;
+              attemptTimes.push(clock.currentTimeMillisUnsafe());
               return Promise.reject(new Error(`attempt-${attempts}`));
             },
             input: undefined,
             name: "retry-bounds",
           });
-          const fiber = yield* Effect.fork(
+          const fiber = yield* Effect.forkChild(
             step.executable
               .drive(
                 { channels: step.channels, composer: step.composer },
                 loose(step),
                 { stepMode: true }
               )
-              .pipe(Effect.either)
+              .pipe(Effect.result)
           );
-          for (let round = 0; round < 200; round += 1) {
-            const polled = yield* Fiber.poll(fiber);
-            if (Option.isSome(polled)) {
+          for (let round = 0; round < 10_000; round += 1) {
+            yield* Effect.promise(() => tick());
+            if (fiber.pollUnsafe() !== undefined) {
               break;
             }
-            const sleeps = Chunk.toReadonlyArray(yield* TestClock.sleeps());
-            if (sleeps.length > 0) {
-              const now = yield* Clock.currentTimeMillis;
-              const nextWake = Math.min(...sleeps);
-              const delta = Math.max(0, nextWake - now);
-              delays.push(delta);
-              yield* TestClock.adjust(Duration.millis(delta));
-            } else {
-              yield* Effect.promise(() => tick());
-            }
+            yield* TestClock.adjust(Duration.millis(1));
           }
           yield* Fiber.await(fiber);
           yield* Effect.promise(() => step.dispose());
-          return { attempts, delays };
-        }).pipe(Effect.provide(TestContext.TestContext))
+          return {
+            attempts,
+            delays: attemptTimes
+              .slice(1)
+              .map((at, index) => at - (attemptTimes[index] ?? at)),
+          };
+        }).pipe(Effect.provide(TestClock.layer()))
       );
 
     const exp = await driveRetries({
@@ -967,14 +957,14 @@ describe("checkpoint failures and retry bounds", () => {
           name: "slow-first-attempt",
         });
 
-        const fiber = yield* Effect.fork(
+        const fiber = yield* Effect.forkChild(
           step.executable
             .drive(
               { channels: step.channels, composer: step.composer },
               loose(step),
               { stepMode: true }
             )
-            .pipe(Effect.either)
+            .pipe(Effect.result)
         );
         yield* Deferred.await(attempt1Entered);
         yield* TestClock.adjust(Duration.millis(100));
@@ -982,7 +972,7 @@ describe("checkpoint failures and retry bounds", () => {
         const result = yield* Fiber.await(fiber);
         yield* Effect.promise(() => step.dispose());
         return result;
-      }).pipe(Effect.provide(TestContext.TestContext))
+      }).pipe(Effect.provide(TestClock.layer()))
     );
     expect(Exit.isSuccess(slowOutcome), "slow-first-attempt settled").toBe(
       true
