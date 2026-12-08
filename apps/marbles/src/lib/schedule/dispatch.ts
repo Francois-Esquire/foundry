@@ -52,6 +52,7 @@ export class ScheduleDispatcher {
   readonly #options: DispatcherOptions;
   readonly #followed = new Map<string, Followed>();
   readonly #open = new Map<string, Promise<unknown>>();
+  readonly #handoffs = new Set<Promise<void>>();
   readonly #cancellations = new Map<string, Promise<void>>();
   readonly #cancelled = new Set<string>();
   readonly #jobs = new Map<string, string>();
@@ -92,37 +93,27 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
-    let failedAttempts = 0;
+    const attempts = new Map<string, number>();
+    const exhausted = new Map<string, unknown>();
     for (;;) {
       if (this.#options.cancel.aborted) {
-        this.#startOpenCancellations();
+        this.#startOpenCancellations(exhausted);
       }
-      const cancelling = [...this.#cancellations.values()];
-      if (cancelling.length > 0) {
-        const outcomes = await Promise.allSettled(cancelling);
-        const failures = outcomes.flatMap((outcome) =>
-          outcome.status === "rejected" ? [outcome.reason] : []
-        );
-        if (this.#options.cancel.aborted && failures.length > 0) {
-          failedAttempts += 1;
-          if (failedAttempts >= MAX_CANCELLATION_ATTEMPTS) {
-            throw new AggregateError(
-              failures,
-              "Unable to cancel scheduled runs during shutdown"
-            );
-          }
-          await new Promise((resolve) =>
-            setTimeout(resolve, SUSPENDED_POLL_MS)
-          );
-        }
+      if (await this.#drainCancellations(attempts, exhausted)) {
         continue;
       }
-      const running = [...this.#open]
-        .filter(
-          ([id]) => this.#engine.executions.get(id)?.status !== "suspended"
-        )
-        .map(([, ending]) => ending);
+      if (this.#handoffs.size > 0) {
+        await Promise.allSettled([...this.#handoffs]);
+        continue;
+      }
+      const running = this.#runningOpen(exhausted);
       if (running.length === 0) {
+        if (exhausted.size > 0) {
+          throw new AggregateError(
+            [...exhausted.values()],
+            "Unable to cancel scheduled runs during shutdown"
+          );
+        }
         return;
       }
       await Promise.race([
@@ -130,6 +121,55 @@ export class ScheduleDispatcher {
         new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS)),
       ]);
     }
+  }
+
+  async #drainCancellations(
+    attempts: Map<string, number>,
+    exhausted: Map<string, unknown>
+  ): Promise<boolean> {
+    const cancelling = [...this.#cancellations.entries()];
+    if (cancelling.length === 0) {
+      return false;
+    }
+    const outcomes = await Promise.allSettled(
+      cancelling.map(([, pending]) => pending)
+    );
+    let retryable = false;
+    for (const [index, outcome] of outcomes.entries()) {
+      const entry = cancelling[index];
+      if (entry === undefined) {
+        continue;
+      }
+      const [id] = entry;
+      if (outcome.status === "fulfilled") {
+        attempts.delete(id);
+        continue;
+      }
+      if (!this.#options.cancel.aborted) {
+        continue;
+      }
+      const count = (attempts.get(id) ?? 0) + 1;
+      attempts.set(id, count);
+      if (count >= MAX_CANCELLATION_ATTEMPTS) {
+        exhausted.set(id, outcome.reason);
+      } else {
+        retryable = true;
+      }
+    }
+    if (retryable) {
+      await new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS));
+    }
+    return true;
+  }
+
+  #runningOpen(exhausted: ReadonlyMap<string, unknown>): Promise<unknown>[] {
+    return [...this.#open]
+      .filter(
+        ([id]) =>
+          !exhausted.has(id) &&
+          this.#engine.executions.get(id)?.status !== "suspended"
+      )
+      .map(([, ending]) => ending);
   }
 
   #submit({
@@ -227,8 +267,7 @@ export class ScheduleDispatcher {
           }
         }
         if (launch !== undefined && !this.#stopping.signal.aborted) {
-          const target = await startPending(this.#engine, schedule.key, launch);
-          this.#track(target.id, target.result);
+          await this.#handoff(schedule.key, launch);
         }
       } catch (error) {
         followed.failed = true;
@@ -240,6 +279,23 @@ export class ScheduleDispatcher {
       }
     })();
     this.#track(started.id, done);
+  }
+
+  #handoff(key: string, launch: Launch): Promise<void> {
+    const handoff = (async () => {
+      const target = await startPending(this.#engine, key, launch);
+      this.#track(target.id, target.result);
+    })();
+    const tracked = handoff.then(
+      () => {
+        this.#handoffs.delete(tracked);
+      },
+      () => {
+        this.#handoffs.delete(tracked);
+      }
+    );
+    this.#handoffs.add(tracked);
+    return handoff;
   }
 
   #track(id: string, ending: Promise<unknown>): void {
@@ -268,9 +324,11 @@ export class ScheduleDispatcher {
     this.#cancel(id).catch(() => undefined);
   }
 
-  #startOpenCancellations(): void {
+  #startOpenCancellations(skip?: ReadonlyMap<string, unknown>): void {
     for (const id of this.#open.keys()) {
-      this.#cancelTracked(id);
+      if (!skip?.has(id)) {
+        this.#cancelTracked(id);
+      }
     }
   }
 

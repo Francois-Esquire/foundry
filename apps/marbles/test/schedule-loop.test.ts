@@ -823,6 +823,187 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     }
   });
 
+  it.each(["during-final-attempt", "after-exhaustion"] as const)(
+    "finishes held monitor handoffs and joins late Feed cancellations %s before rejecting for an exhausted run",
+    async (timing) => {
+      const root = temporaryDirectory(`marbles-exhaust-${timing}-`);
+      writeFileSync(join(root, "guide.md"), "one\n");
+
+      const holdStarted = Promise.withResolvers<void>();
+      const hold = step("hold").do(async () => {
+        holdStarted.resolve();
+        const { signal } = run;
+        if (!signal) {
+          throw new Error("expected active run signal");
+        }
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve, { once: true })
+        );
+        signal.throwIfAborted();
+      });
+      const askTarget = step("ask-target").do(() =>
+        run.ask.question({ title: `Approve ${timing}?` })
+      );
+      const watch = monitor("**/*.md")
+        .name("watch-exhaust")
+        .do(() => askTarget({}));
+
+      const gated = gateCancelledFeedWrites();
+      const engine = await startEngine({
+        artifacts: gated.artifacts,
+        askable: true,
+        catalog: Catalog.collect([hold, askTarget, watch]),
+        pools: { default: { limit: 4 } },
+        print: () => undefined,
+        root,
+      });
+      engines.push(engine);
+      engine.schedule(every("hold", 50));
+
+      const clearReached = Promise.withResolvers<void>();
+      const releaseClear = Promise.withResolvers<void>();
+      const originalClear = engine.triggers.clearPendingLaunch.bind(
+        engine.triggers
+      );
+      engine.triggers.clearPendingLaunch = async (key) => {
+        if (key === "watch-exhaust") {
+          clearReached.resolve();
+          await releaseClear.promise;
+        }
+        await originalClear(key);
+      };
+
+      const cancel = new AbortController();
+      const dispatcher = new ScheduleDispatcher(engine, {
+        cancel: cancel.signal,
+        print: () => undefined,
+      });
+
+      const originalCancel = engine.cancel.bind(engine);
+      let holdJobId = "";
+      let targetRunId = "";
+      let holdAttempts = 0;
+      let targetAttempts = 0;
+      const holdExhausted = Promise.withResolvers<void>();
+      let drained = false;
+      let draining: Promise<void> | undefined;
+
+      try {
+        const submitted = await submitThroughDispatcher(
+          dispatcher,
+          "hold",
+          "hold:1"
+        );
+        holdJobId = submitted.jobId;
+        await holdStarted.promise;
+
+        await submitThroughDispatcher(
+          dispatcher,
+          "watch-exhaust",
+          "watch-exhaust:1"
+        );
+        await clearReached.promise;
+        await vi.waitFor(async () => {
+          const target = engine.executions
+            .list()
+            .find((item) => item.name === "ask-target");
+          expect(target?.status).toBe("suspended");
+          targetRunId = target?.id ?? "";
+          expect(await feedInputStatuses(gated.artifacts)).toEqual(["open"]);
+        });
+
+        engine.cancel = async (runId) => {
+          if (runId === holdJobId) {
+            holdAttempts += 1;
+            if (timing === "during-final-attempt" && holdAttempts === 3) {
+              releaseClear.resolve();
+              await gated.writeStarted.promise;
+            }
+            if (holdAttempts >= 3) {
+              holdExhausted.resolve();
+            }
+            throw new Error("cancellation store unavailable");
+          }
+          if (runId === targetRunId) {
+            targetAttempts += 1;
+            if (timing === "after-exhaustion" && targetAttempts === 1) {
+              throw new Error("transient target cancel error");
+            }
+          }
+          return await originalCancel(runId);
+        };
+
+        cancel.abort();
+        draining = dispatcher.drain();
+        draining.then(
+          () => {
+            drained = true;
+          },
+          () => {
+            drained = true;
+          }
+        );
+
+        await holdExhausted.promise;
+        await flushTurns();
+        expect(
+          drained,
+          "drain stays pending after hold exhausts while handoff/Feed write is still open"
+        ).toBe(false);
+
+        if (timing === "after-exhaustion") {
+          releaseClear.resolve();
+          await gated.writeStarted.promise;
+          await flushTurns();
+          expect(
+            drained,
+            "drain waits for gated Feed write after late monitor handoff"
+          ).toBe(false);
+        }
+
+        expect(
+          await feedInputStatuses(gated.artifacts),
+          "Feed status stays open while write is held"
+        ).toEqual(["open"]);
+        expect(
+          holdAttempts,
+          "exhausted run is not retried beyond its attempt limit"
+        ).toBe(3);
+
+        gated.releaseWrite.resolve();
+        await expect(draining).rejects.toThrow(
+          "Unable to cancel scheduled runs during shutdown"
+        );
+
+        expect(
+          engine.executions.get(targetRunId)?.status,
+          "late monitor target cancelled"
+        ).toBe("cancelled");
+        expect(
+          await feedInputStatuses(gated.artifacts),
+          "late monitor target Feed cancellation persisted before drain rejected"
+        ).toEqual(["cancelled"]);
+        expect(
+          engine.executions.get(holdJobId)?.status,
+          "exhausted run remained running without blocking drain indefinitely"
+        ).toBe("running");
+        expect(holdAttempts, "exhausted run still not retried again").toBe(3);
+        expect(
+          targetAttempts,
+          "late target received its own retry accounting"
+        ).toBe(timing === "after-exhaustion" ? 2 : 1);
+      } finally {
+        engine.cancel = originalCancel;
+        releaseClear.resolve();
+        gated.releaseWrite.resolve();
+        await draining?.catch(() => undefined);
+        if (holdJobId !== "") {
+          await originalCancel(holdJobId).catch(() => undefined);
+        }
+      }
+    }
+  );
+
   it("finishes shutdown without releasing a hanging schedule lookup before launch", async () => {
     let launches = 0;
     const work = step("work").do(() => {

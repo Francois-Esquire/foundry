@@ -2,8 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import { StoreError } from "@foundry/queue";
 import { feed, run } from "@foundry.sh/marbles";
+import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
+import { MemoryRunStore } from "~/lib/runs/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -246,4 +249,146 @@ it.each(["stop", "dispose"] as const)(
     }
   },
   20_000
+);
+
+it.each([
+  ["workflow", "fresh"],
+  ["workflow", "escalated"],
+  ["task", "fresh"],
+  ["task", "escalated"],
+] as const)(
+  "aborts a running %s and rejects a %s cancelling stop when the cancellation store persistently fails",
+  async (kind, mode) => {
+    const storeState: { failing: boolean } = { failing: false };
+    const runs = new MemoryRunStore();
+    const originalOpen = runs.open.bind(runs);
+    runs.open = async (recorded) => {
+      const store = await originalOpen(recorded);
+      const unavailable = () =>
+        Effect.fail(
+          new StoreError({ cause: new Error("cancellation store unavailable") })
+        );
+      return {
+        ...store,
+        commit: (write) =>
+          Effect.suspend(() =>
+            storeState.failing ? unavailable() : store.commit(write)
+          ),
+        getRun: (id) =>
+          Effect.suspend(() =>
+            storeState.failing ? unavailable() : store.getRun(id)
+          ),
+      };
+    };
+
+    const started = deferred();
+    const aborted = deferred();
+    const engine = testEngine({ runs });
+    if (kind === "workflow") {
+      engine.define({
+        fn: async () => {
+          started.resolve();
+          const { signal } = run;
+          if (!signal) {
+            throw new Error("expected active run signal");
+          }
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                aborted.resolve();
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          signal.throwIfAborted();
+        },
+        kind: "step",
+        name: "hold",
+      });
+    } else {
+      engine.task({
+        name: "hold",
+        run: async (_input, { signal }) => {
+          started.resolve();
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                aborted.resolve();
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          signal.throwIfAborted();
+        },
+      });
+    }
+
+    await engine.start();
+    const launched = await engine.launch("hold", {});
+    launched.result.catch(() => undefined);
+    await started.promise;
+
+    storeState.failing = true;
+    try {
+      let graceful: Promise<void> | undefined;
+      if (mode === "escalated") {
+        graceful = engine.stop();
+        graceful.catch(() => undefined);
+      }
+      await expect(engine.stop({ cancel: true })).rejects.toThrow(
+        "cancellation store unavailable"
+      );
+      if (graceful !== undefined) {
+        await expect(graceful).rejects.toThrow(
+          "cancellation store unavailable"
+        );
+      }
+      await aborted.promise;
+      await expect(engine.dispose()).rejects.toThrow(
+        "Failed to dispose the engine"
+      );
+    } finally {
+      storeState.failing = false;
+    }
+  },
+  15_000
+);
+
+it.each(["fresh", "escalated"] as const)(
+  "bounds %s cancellation with graceMs when a task ignores abort",
+  async (mode) => {
+    const started = deferred();
+    const release = deferred();
+    const engine = testEngine();
+    engine.task({
+      name: "stuck",
+      run: async () => {
+        started.resolve();
+        await release.promise;
+      },
+    });
+    await engine.start();
+    const launched = await engine.launch("stuck", {});
+    launched.result.catch(() => undefined);
+    await started.promise;
+
+    try {
+      if (mode === "escalated") {
+        engine.stop().catch(() => undefined);
+      }
+      await expect(engine.stop({ cancel: true, graceMs: 100 })).rejects.toThrow(
+        "engine stop timed out"
+      );
+      await expect(engine.dispose()).rejects.toThrow(
+        "Failed to dispose the engine"
+      );
+    } finally {
+      release.resolve();
+    }
+  },
+  10_000
 );

@@ -193,6 +193,12 @@ function loadResult(load: WorkspaceLoad): WorkspaceLoadResult {
     : { error: load.error.message, root: load.root };
 }
 
+const CANCEL_STOP_GRACE_MS = 5000;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 interface Ticking {
   readonly cancel: AbortController;
   readonly done: Promise<void>;
@@ -205,6 +211,7 @@ async function main(): Promise<void> {
   let staged: StagedWorkspaces | undefined;
   const ticking = new Map<string, Ticking>();
   const loops = new Set<Ticking>();
+  const loopFailures = new Map<string, unknown>();
   let retiring: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let orphaning = false;
@@ -223,6 +230,12 @@ async function main(): Promise<void> {
     }
   };
 
+  const escalateStop = (host: WorkspaceHost): void => {
+    host.engine
+      .stop({ cancel: true, graceMs: CANCEL_STOP_GRACE_MS })
+      .catch(() => undefined);
+  };
+
   const tick = (host: WorkspaceHost): void => {
     const stop = new AbortController();
     const cancel = new AbortController();
@@ -233,12 +246,18 @@ async function main(): Promise<void> {
           : "Watching triggers"
       );
       await host.run(stop.signal, cancel.signal);
-    })().catch((error: unknown) =>
+    })().catch((error: unknown) => {
+      if (cancel.signal.aborted) {
+        loopFailures.set(host.id, error);
+      }
       notify(GENERATION_NOTIFICATIONS.line, {
         line: `[schedule] ${String(error)}`,
         root: host.root,
-      })
-    );
+      });
+      if (orphaning && cancel.signal.aborted) {
+        escalateStop(host);
+      }
+    });
     const loop = { cancel, done, stop };
     ticking.set(host.id, loop);
     loops.add(loop);
@@ -364,13 +383,44 @@ async function main(): Promise<void> {
   };
 
   const leave = async (cancel: boolean): Promise<void> => {
-    await Promise.all([...ticking.keys()].map((id) => untick(id, cancel)));
+    const failures: unknown[] = [];
     await Promise.allSettled(
-      (hosted?.list() ?? []).map((each) => each.engine.stop())
+      [...ticking.keys()].map((id) => untick(id, cancel))
     );
+    const affected = new Set<string>();
+    for (const [id, error] of loopFailures) {
+      affected.add(id);
+      failures.push(error);
+    }
+    loopFailures.clear();
+    const hosts = hosted?.list() ?? [];
+    const stopped = await Promise.allSettled(
+      hosts.map((each) =>
+        affected.has(each.id)
+          ? each.engine.stop({ cancel: true, graceMs: CANCEL_STOP_GRACE_MS })
+          : each.engine.stop()
+      )
+    );
+    for (const [index, outcome] of stopped.entries()) {
+      const host = hosts[index];
+      if (outcome.status === "rejected" && host && affected.has(host.id)) {
+        failures.push(outcome.reason);
+      }
+    }
     await Promise.allSettled(unhosting.values());
     await staged?.abandon().catch(() => undefined);
-    await hosted?.close();
+    try {
+      await hosted?.close();
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length > 0) {
+      if (failures.length === 1) {
+        throw failures[0];
+      }
+      const details = [...new Set(failures.map(errorMessage))].join("; ");
+      throw new AggregateError(failures, details);
+    }
   };
 
   const retire = async (raw: unknown): Promise<void> => {

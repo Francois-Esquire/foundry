@@ -218,14 +218,33 @@ export class QueuedWorkflows {
         ? ["queued", "running"]
         : ["queued", "running", "suspended"]
     );
-    await Promise.all(
+    const settled = await Promise.allSettled(
       this.#followed.ids().map(async (runId) => {
-        const state = await this.queue.stateOf(runId).catch(() => undefined);
+        const state = await this.queue.stateOf(runId);
         if (state !== undefined && doomed.has(state)) {
           await this.queue.cancelRun(runId);
         }
       })
     );
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : []
+    );
+    if (failures.length > 0) {
+      if (failures.length === 1) {
+        throw failures[0];
+      }
+      const details = [
+        ...new Set(
+          failures.map((error) =>
+            error instanceof Error ? error.message : String(error)
+          )
+        ),
+      ].join("; ");
+      throw new AggregateError(
+        failures,
+        `Failed to cancel followed runs: ${details}`
+      );
+    }
   }
 
   async cancelQuestions(): Promise<void> {
@@ -234,8 +253,8 @@ export class QueuedWorkflows {
     }
   }
 
-  async drain(): Promise<void> {
-    await this.queue.drain();
+  async drain(graceMs?: number): Promise<void> {
+    await this.queue.drain(graceMs);
   }
 
   settle(): Promise<void> {

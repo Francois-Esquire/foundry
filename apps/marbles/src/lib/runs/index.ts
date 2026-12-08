@@ -520,47 +520,97 @@ export class Launcher {
     }
     await queue.pause();
     const owned = this.#pending();
+    const failures: unknown[] = [];
     for (const run of owned.filter((each) => each.status === "queued")) {
-      await this.#cancelOwned(run, cancelledBefore(run.id));
+      try {
+        await this.#cancelOwned(run, cancelledBefore(run.id));
+      } catch (error) {
+        failures.push(error);
+      }
     }
-    await Promise.all(
+    const running = await Promise.allSettled(
       owned
         .filter((each) => each.status !== "queued")
         .map((run) =>
           this.#cancelOwned(run, `run ${run.id} stopped with the engine`)
         )
     );
+    for (const outcome of running) {
+      if (outcome.status === "rejected") {
+        failures.push(outcome.reason);
+      }
+    }
+    if (failures.length > 0) {
+      if (failures.length === 1) {
+        throw failures[0];
+      }
+      const details = [
+        ...new Set(
+          failures.map((error) =>
+            error instanceof Error ? error.message : String(error)
+          )
+        ),
+      ].join("; ");
+      throw new AggregateError(
+        failures,
+        `Failed to cancel pending runs: ${details}`
+      );
+    }
   }
 
   async #cancelOwned(run: ExecutionRun, reason: string): Promise<void> {
-    await this.#cancelRun(run.id, reason).catch((error: unknown) => {
+    try {
+      await this.#cancelRun(run.id, reason);
+    } catch (error) {
       this.#options.print(`[run] ${run.id} not cancelled: ${String(error)}`);
-    });
+      throw error;
+    }
     await this.#live.get(run.id);
     await this.#refreshed(run.id);
   }
 
-  async idle(): Promise<void> {
+  async idle(signal?: AbortSignal): Promise<void> {
     await Promise.all(this.#launching);
-    while (this.#pending().length > 0) {
+    while (!signal?.aborted && this.#pending().length > 0) {
       const changed = Promise.withResolvers<void>();
       const unwatch = this.executions.watch(() => changed.resolve());
+      const onAbort = () => changed.resolve();
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
         const pending = this.#pending();
         await Promise.all(pending.map((run) => this.#refreshed(run.id)));
-        if (this.#pending().length > 0) {
+        if (!signal?.aborted && this.#pending().length > 0) {
+          let settledFailed = false;
           await Promise.race([
             changed.promise,
             ...pending.map((run) =>
-              this.executions.settled(run.id).catch(() => undefined)
+              this.executions.settled(run.id).catch(() => {
+                settledFailed = true;
+              })
             ),
           ]);
+          if (settledFailed && !signal?.aborted && this.#pending().length > 0) {
+            await new Promise<void>((resolve) => {
+              const done = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+              const timer = setTimeout(() => {
+                signal?.removeEventListener("abort", done);
+                resolve();
+              }, 50);
+              signal?.addEventListener("abort", done, { once: true });
+            });
+          }
         }
       } finally {
+        signal?.removeEventListener("abort", onAbort);
         unwatch();
       }
     }
-    await Promise.all(this.#live.values());
+    if (!signal?.aborted) {
+      await Promise.all(this.#live.values());
+    }
   }
 
   beginRetiring(): void {
