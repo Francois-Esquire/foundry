@@ -835,9 +835,8 @@ console.log(nested.text, "|", typeof PromptError === "function");
       }
     }
     run(
-      "bun",
+      resolve(PACKAGE_ROOT, "../../node_modules/.bin/tsc"),
       [
-        resolve(PACKAGE_ROOT, "../../node_modules/typescript/bin/tsc"),
         "--noEmit",
         "--strict",
         "--skipLibCheck",

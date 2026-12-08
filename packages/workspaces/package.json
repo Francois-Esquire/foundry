@@ -2,7 +2,7 @@
   "name": "@foundry/workspaces",
   "version": "0.1.0",
   "private": true,
-  "description": "Workspaces \u2014 one durable catalog over one authoritative source.",
+  "description": "Workspaces — one durable catalog over one authoritative source.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -82,7 +82,7 @@
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.1",
     "drizzle-orm": "^0.45.4",
-    "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.0.2",
     "vitest": "^5.1.1"
   },
   "peerDependencies": {

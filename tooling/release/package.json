@@ -19,7 +19,7 @@
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "@types/semver": "7.8.0",
-    "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.0.2",
     "vitest": "^5.1.1"
   }
 }

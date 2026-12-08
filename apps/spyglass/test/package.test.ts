@@ -358,12 +358,8 @@ test(
       JSON.stringify(TYPES_CONFIG)
     );
     run(
-      "bun",
-      [
-        join(REPO_ROOT, "node_modules/typescript/bin/tsc"),
-        "--project",
-        "tsconfig.json",
-      ],
+      join(REPO_ROOT, "node_modules/.bin/tsc"),
+      ["--project", "tsconfig.json"],
       consumer
     );
   },

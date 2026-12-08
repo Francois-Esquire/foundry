@@ -18,7 +18,7 @@
     "@types/bun": "1.4.5",
     "blume": "2.2.7",
     "happy-dom": "^21.0.4",
-    "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.0.2",
     "vitest": "^5.1.1"
   }
 }

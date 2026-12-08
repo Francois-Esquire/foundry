@@ -78,7 +78,7 @@
     "ai-sdk-provider-claude-code": "4.4.1",
     "ai-sdk-provider-codex-cli": "2.4.0",
     "ai-sdk-provider-pi": "0.1.0",
-    "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.0.2",
     "vitest": "^5.1.1"
   },
   "peerDependencies": {
