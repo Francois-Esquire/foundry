@@ -6,6 +6,8 @@ import { StoreError } from "@foundry/queue";
 import { feed, run } from "@foundry.sh/marbles";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
+import { Launcher } from "~/lib/runs";
+import { QueuedWorkflows } from "~/lib/runs/queued";
 import { MemoryRunStore } from "~/lib/runs/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
@@ -392,3 +394,60 @@ it.each(["fresh", "escalated"] as const)(
   },
   10_000
 );
+
+it("joins a late cancellation escalation before reporting successful shutdown", async () => {
+  const finalWaitEntered = deferred();
+  const releaseFinalWait = deferred();
+  const cancelEntered = deferred();
+  const releaseCancel = Promise.withResolvers<void>();
+  const failure = new Error("late cancellation store failure");
+  const originalSettle = QueuedWorkflows.prototype.settle;
+  const settle = vi
+    .spyOn(QueuedWorkflows.prototype, "settle")
+    .mockImplementation(async function (this: QueuedWorkflows) {
+      await originalSettle.call(this);
+      finalWaitEntered.resolve();
+      await releaseFinalWait.promise;
+    });
+  const cancel = vi
+    .spyOn(Launcher.prototype, "cancelPending")
+    .mockImplementation(() => {
+      cancelEntered.resolve();
+      return releaseCancel.promise;
+    });
+  const engine = testEngine();
+  let graceful: Promise<void> | undefined;
+  let escalated: Promise<void> | undefined;
+  try {
+    await engine.start();
+    let finished = false;
+    graceful = engine.stop();
+    graceful.then(
+      () => {
+        finished = true;
+      },
+      () => {
+        finished = true;
+      }
+    );
+    await finalWaitEntered.promise;
+    escalated = engine.stop({ cancel: true, graceMs: 5000 });
+    escalated.catch(() => undefined);
+    await cancelEntered.promise;
+    releaseFinalWait.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(finished, "graceful stop joins the in-flight escalation").toBe(
+      false
+    );
+    releaseCancel.reject(failure);
+    await expect(graceful).rejects.toBe(failure);
+    await expect(escalated).rejects.toBe(failure);
+  } finally {
+    releaseFinalWait.resolve();
+    releaseCancel.reject(failure);
+    await Promise.allSettled([graceful, escalated]);
+    await engine.dispose().catch(() => undefined);
+    settle.mockRestore();
+    cancel.mockRestore();
+  }
+}, 10_000);

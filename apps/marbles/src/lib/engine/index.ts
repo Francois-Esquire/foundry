@@ -1050,6 +1050,9 @@ export class Engine {
       await awaitOrFail(this.#launcher.idle(abort.signal));
       await awaitOrFail(running.drain(remainingGrace()));
       await awaitOrFail(running.settle());
+      if (cancellation !== undefined) {
+        await awaitOrFail(cancellation);
+      }
     } finally {
       clearTimeout(deadlineTimer);
       ended = true;
