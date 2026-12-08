@@ -131,7 +131,7 @@
     "ai-sdk-provider-claude-code": "4.4.1",
     "ai-sdk-provider-codex-cli": "2.4.0",
     "ai-sdk-provider-pi": "0.1.0",
-    "microsandbox": "0.7.16"
+    "microsandbox": "^0.8.4"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
