@@ -75,11 +75,11 @@ function createRuntime(): FakeRuntime {
       this.launching = undefined;
       this.noStdin = false;
       this.umountFails = false;
-      this.version = "0.7.16";
+      this.version = "0.8.4";
       this.vms.clear();
     },
     umountFails: false,
-    version: "0.7.16",
+    version: "0.8.4",
     vms: new Map(),
   };
 }
@@ -449,11 +449,36 @@ export function createFakeMicrosandbox() {
         const end = offset + page.length;
         return Promise.resolve({
           ...(end < all.length ? { nextCursor: String(end) } : {}),
-          sandboxes: page.map((vm) => ({
-            config: () => ({ labels: { ...vm.labels, odd: 1 } }),
-            name: vm.name,
-            status: vm.status,
-          })),
+          sandboxes: page.map((vm) => {
+            const current = () => {
+              const live = runtime.vms.get(vm.name);
+              if (live === undefined) {
+                throw new SandboxNotFoundError(vm.name);
+              }
+              return live;
+            };
+            return {
+              config: () =>
+                Promise.resolve().then(() => ({
+                  kind: "local" as const,
+                  name: vm.name,
+                  redacted: [],
+                  spec: { labels: { ...current().labels, odd: 1 } },
+                  unavailable: [],
+                })),
+              info: () =>
+                Promise.resolve().then(() => ({
+                  createdAt: null,
+                  id: vm.name,
+                  lastFailureMessage: null,
+                  name: vm.name,
+                  status: current().status,
+                  updatedAt: null,
+                })),
+              name: vm.name,
+              status: () => Promise.resolve().then(() => current().status),
+            };
+          }),
         });
       },
       remove(name: string) {
