@@ -594,4 +594,85 @@ describe("the schedule loop's shutdown", { timeout: 20_000 }, () => {
       gated.releaseWrite.resolve();
     }
   });
+
+  it("waits for suspended-run cancellation persistence when retirement escalates to abort mid-drain", async () => {
+    const workStarted = Promise.withResolvers<void>();
+    const releaseWork = Promise.withResolvers<void>();
+    const hold = step("hold").do(() =>
+      run.ask.question({ title: "Cancel when retirement aborts?" })
+    );
+    const work = step("work").do(async () => {
+      workStarted.resolve();
+      await releaseWork.promise;
+    });
+    const gated = gateCancelledFeedWrites();
+    const engine = await startEngine({
+      artifacts: gated.artifacts,
+      askable: true,
+      collect: [hold, work],
+      print: () => undefined,
+    });
+    engines.push(engine);
+    engine.schedule(every("hold", 50));
+    engine.schedule(every("work", 50));
+
+    const cancel = new AbortController();
+    const dispatcher = new ScheduleDispatcher(engine, {
+      cancel: cancel.signal,
+      print: () => undefined,
+    });
+
+    try {
+      const { jobId: holdId } = await submitThroughDispatcher(
+        dispatcher,
+        "hold",
+        "hold:1"
+      );
+      await vi.waitFor(async () => {
+        expect(engine.executions.get(holdId)?.status).toBe("suspended");
+        expect(await feedInputStatuses(gated.artifacts)).toEqual(["open"]);
+      });
+
+      await submitThroughDispatcher(dispatcher, "work", "work:1");
+      await workStarted.promise;
+
+      let drained = false;
+      const draining = dispatcher.drain().then(() => {
+        drained = true;
+      });
+      await flushTurns();
+      expect(drained, "drain waits for active run during retirement").toBe(
+        false
+      );
+
+      releaseWork.resolve();
+      cancel.abort();
+      await gated.writeStarted.promise;
+      await flushTurns();
+
+      expect(
+        drained,
+        "drain waits for suspended-run Feed cancellation after mid-drain abort"
+      ).toBe(false);
+      expect(
+        await feedInputStatuses(gated.artifacts),
+        "Feed status remains open while write is held"
+      ).toEqual(["open"]);
+
+      gated.releaseWrite.resolve();
+      await draining;
+
+      expect(
+        engine.executions.get(holdId)?.status,
+        "suspended run cancelled after mid-drain abort"
+      ).toBe("cancelled");
+      expect(
+        await feedInputStatuses(gated.artifacts),
+        "Feed status persisted as cancelled before drain returned"
+      ).toEqual(["cancelled"]);
+    } finally {
+      releaseWork.resolve();
+      gated.releaseWrite.resolve();
+    }
+  });
 });

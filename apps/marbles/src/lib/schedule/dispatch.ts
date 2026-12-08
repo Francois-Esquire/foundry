@@ -100,7 +100,8 @@ export class ScheduleDispatcher {
       if (this.#options.cancel.aborted) {
         this.#startOpenCancellations(exhausted);
       }
-      if (await this.#drainCancellations(attempts, exhausted)) {
+      if (this.#cancellations.size > 0) {
+        await this.#drainCancellations(attempts, exhausted);
         continue;
       }
       if (this.#handoffs.size > 0) {
@@ -127,10 +128,10 @@ export class ScheduleDispatcher {
   async #drainCancellations(
     attempts: Map<string, number>,
     exhausted: Map<string, unknown>
-  ): Promise<boolean> {
+  ): Promise<void> {
     const cancelling = [...this.#cancellations.entries()];
     if (cancelling.length === 0) {
-      return false;
+      return;
     }
     const outcomes = await Promise.allSettled(
       cancelling.map(([, pending]) => pending)
@@ -160,7 +161,6 @@ export class ScheduleDispatcher {
     if (retryable) {
       await sleep(SUSPENDED_POLL_MS);
     }
-    return true;
   }
 
   #runningOpen(exhausted: ReadonlyMap<string, unknown>): Promise<unknown>[] {
