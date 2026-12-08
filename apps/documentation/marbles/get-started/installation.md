@@ -84,6 +84,13 @@ alongside Marbles, configure the installation-root override in the
 [Marbles README](https://github.com/Francois-Esquire/foundry/tree/main/apps/marbles#install)
 before installing. The override is not inherited from Marbles.
 
+SDK `0.3.330` below is the tested example. If you choose another version
+compatible with Marbles' peer range, update the direct
+`@anthropic-ai/claude-agent-sdk` dependency and the adapter override to the same
+version, then run `bun install` in that installation root. Keeping the old
+override while upgrading the direct dependency can install two SDK copies and
+their platform binaries.
+
 Install the adapter for the CLI you already use:
 
 ```sh

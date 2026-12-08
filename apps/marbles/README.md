@@ -54,8 +54,12 @@ or Bun's global package directory for `--global`) to keep one SDK copy:
 }
 ```
 
-Run `bun install` in that root after adding the override. Without it, the
-adapter also installs SDK 0.3.283 and its native binary alongside 0.3.330.
+SDK `0.3.330` is the tested example. If you choose another version compatible
+with Marbles' peer range, update the direct `@anthropic-ai/claude-agent-sdk`
+dependency and the adapter override to the same version, then run `bun install`
+in that installation root. Leaving the override at `0.3.330` while upgrading
+the direct dependency can install two SDK copies and their platform binaries.
+Without the override, the adapter also installs SDK `0.3.283`.
 
 Omit `--global` for a project installation. Codex needs CLI 0.156.0 or newer.
 Authenticate the corresponding CLI
