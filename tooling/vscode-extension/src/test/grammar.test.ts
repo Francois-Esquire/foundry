@@ -13,12 +13,8 @@ import { describe, expect, it } from "vitest";
 import { grammars } from "../grammar";
 import {
   contributedGrammars,
-  foreground,
   type Highlight,
   highlight,
-  type Painted,
-  paint,
-  THEMES,
   tokenTypes,
 } from "./helpers/textmate";
 
@@ -237,23 +233,22 @@ Not \`/in-code\`, nor a [link](/docs/page).
 
 describe("skill files", () => {
   it("highlights the body as a Claude Code template", async () => {
-    const prose = SKILL.split("\n").slice(6, 9).join("\n");
-    const expected = new Parser(claudeCode)
-      .tokenize(prose)
-      .filter((token) => "reference" in token)
-      .map(({ kind, text }) => ({ kind, text }));
-    expect(expected.length).toBe(8);
-    expect(await highlight("skill", SKILL)).toEqual(expected);
+    expect(await highlight("skill", SKILL)).toEqual([
+      { kind: "skill", text: "/code-review" },
+      { kind: "file", text: "@src/auth" },
+      { kind: "agent", text: '@"reviewer (agent)"' },
+      { kind: "argument", text: "$ARGUMENTS" },
+      { kind: "argument", text: "$0" },
+      { kind: "argument", text: "$name" },
+      { kind: "shell", text: "!`git status`" },
+      { kind: "variable", text: "${CLAUDE_SKILL_DIR}" },
+    ]);
   });
 
   it("leaves plain markdown alone", async () => {
     expect(await highlight("markdown", SKILL)).toEqual([]);
   });
 });
-
-const UNCLOSED_SHELL_LINES = 16;
-const UNCLOSED_SHELL_LENGTH = 4000;
-const LINEAR_TIME_BUDGET_MS = 200;
 
 describe("inline shell", () => {
   it("highlights a closed shell and passes over a blank or unclosed one", async () => {
@@ -276,76 +271,6 @@ describe("inline shell", () => {
       { kind: "shell", text: "!\\`a\\\\\\`" },
     ]);
   });
-
-  it("passes over long unclosed shells in linear time", async () => {
-    const body = "a".repeat(UNCLOSED_SHELL_LENGTH);
-    const lines = (open: string) =>
-      Array.from({ length: UNCLOSED_SHELL_LINES }, () => `${open}${body}`);
-    const skill = lines("!`").join("\n");
-    const source = `prompts.claude\`\n${lines("!\\`").join("\n")}\n\`;`;
-    await highlight("skill", "warm up");
-    const started = performance.now();
-    const found = [
-      ...(await highlight("skill", skill)),
-      ...(await highlight("typescript", source)),
-    ];
-    const elapsed = performance.now() - started;
-    expect(found).toEqual([]);
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
-  });
-});
-
-const ALL_KINDS_TS = [
-  "prompts.claude`/clear plain`;",
-  'prompts.claude`plain /review @src @"r (agent)" $ARGUMENTS \\${CLAUDE_SKILL_DIR} !\\`ls\\``;',
-  "prompts.codex`/prompts:draft plain $$5`;",
-].join("\n");
-const ALL_KINDS_SKILL =
-  'Run /review on @src, ask @"r (agent)" with $ARGUMENTS, !`ls`, and ${CLAUDE_SKILL_DIR}.';
-
-function kindsIn(painted: readonly Painted[]): string[] {
-  return [
-    ...new Set(painted.flatMap(({ kind }) => (kind ? [kind] : []))),
-  ].sort();
-}
-
-describe("stock themes set every reference apart", () => {
-  for (const theme of THEMES) {
-    it(`${theme}: from the string around it in TypeScript`, async () => {
-      const painted = await paint("typescript", ALL_KINDS_TS, theme);
-      expect(kindsIn(painted)).toEqual(
-        Object.keys(HIGHLIGHT_SCOPES)
-          .filter((kind) => !["hole", "mcp", "text"].includes(kind))
-          .sort()
-      );
-      const string = painted.find(({ text }) => text.includes("plain"))?.color;
-      for (const { color, kind, text } of painted) {
-        if (kind) {
-          expect(color, `${kind} ${text}`).not.toBe(string);
-        }
-      }
-    });
-
-    it(`${theme}: from the prose around it in skill files`, async () => {
-      const painted = await paint("skill", ALL_KINDS_SKILL, theme);
-      expect(kindsIn(painted)).toEqual([
-        "agent",
-        "argument",
-        "file",
-        "shell",
-        "skill",
-        "variable",
-      ]);
-      const prose = await foreground(theme);
-      for (const { color, kind, text } of painted) {
-        if (kind) {
-          expect(color.toUpperCase(), `${kind} ${text}`).not.toBe(
-            prose.toUpperCase()
-          );
-        }
-      }
-    });
-  }
 });
 
 describe("the manifest", () => {

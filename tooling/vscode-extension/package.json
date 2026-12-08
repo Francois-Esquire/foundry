@@ -1,7 +1,7 @@
 {
   "name": "@foundry/vscode-extension",
   "displayName": "Foundry Prompts",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Highlights what a prompt references (skills, agents, files, arguments, commands) inside prompts tags and Claude skill files.",
   "categories": [
@@ -101,18 +101,18 @@
     "@foundry/prompts": "workspace:*",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
-    "@types/vscode": "1.99.1",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@types/vscode": "1.110.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vscode/vsce": "4.1.1",
     "shiki": "^4.6.0",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1",
-    "vscode-languageclient": "11.0.1",
-    "vscode-languageserver": "11.0.1",
+    "vitest": "^5.1.2",
+    "vscode-languageclient": "12.0.0",
+    "vscode-languageserver": "11.0.2",
     "vscode-languageserver-textdocument": "1.0.16"
   },
   "engines": {
-    "vscode": "^1.99.0"
+    "vscode": "^1.110.0"
   },
   "preview": true
 }

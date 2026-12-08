@@ -744,7 +744,6 @@ export const plain = step("plain").do(() => 1);
 `
   );
 
-  // 1. liveActivities excludes completed/non-live runs from liveWork IPC payloads.
   const liveRunActivity: ActivityRecord = {
     event: { ...event, id: "live-act" },
     source: { ...source, runId: "run-live" },
@@ -765,7 +764,6 @@ export const plain = step("plain").do(() => 1);
     "no live runs produces no liveWork activities"
   ).toEqual([]);
 
-  // 1b. liveActivities bounds large histories for a single live run under the IPC line budget, keeping active and newest records first.
   const heavyCommand = "x".repeat(1800);
   const heavyPrompt = "y".repeat(1800);
   const bigLiveHistory: ActivityRecord[] = [
@@ -827,7 +825,6 @@ export const plain = step("plain").do(() => 1);
     "oldest completed activities trimmed when exceeding budget"
   ).toBe(false);
 
-  // 1c. Combined activities from multiple retiring generations also stay within one snapshot IPC budget.
   const secondGenHistory: ActivityRecord[] = [
     ...Array.from({ length: 200 }, (_, index) => ({
       event: {
@@ -879,7 +876,6 @@ export const plain = step("plain").do(() => 1);
     "active activities from both retiring generations are preserved"
   ).toBe(true);
 
-  // 2. Retiring generation rev 2 completion must not revert to rev 1 unknown after retiring gen exits.
   const host = await hostWorkspace({
     artifacts: join(root, "artifacts"),
     source: sourceFile,
@@ -972,7 +968,6 @@ export const plain = step("plain").do(() => 1);
   });
   await activityStore.put("handoff-key", handoffRev1);
 
-  // Start a fresh host while the retiring runs are still live (loads rev 1 active at startup).
   await host.close();
   const nextHost = await (
     await stageWorkspace({
@@ -989,7 +984,6 @@ export const plain = step("plain").do(() => 1);
     "startup caches rev 1 as unknown locally while owned by retiring generation"
   ).toMatchObject({ revision: 1, status: "unknown" });
 
-  // Retiring generation finishes both activities (persists rev 2) while still reporting liveWork.
   await activityStore.put("retiring-key", rev2Complete);
   await activityStore.put("handoff-key", handoffRev2);
   const runRecord = await readRun(queueStore, retiringRunId);
@@ -1011,7 +1005,6 @@ export const plain = step("plain").do(() => 1);
     "while retiring gen is alive, dashboard shows rev 2 complete"
   ).toMatchObject({ revision: 2, status: "complete" });
 
-  // Retiring generation settles retiringRunId and suspends/hands off handoffRunId into local scopes before exiting.
   await putRun(queueStore, retiringRunId, "complete", {
     at: 1_700_000_050_000,
     step: "plain",

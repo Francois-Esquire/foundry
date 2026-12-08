@@ -6,6 +6,7 @@ import type {
 } from "@foundry/authorization";
 import { grantId, restrictionId } from "@foundry/authorization";
 import type { AuthorizationStore } from "@foundry/authorization/store";
+import { settlesWithin } from "@foundry/core/testing";
 import { describe, expect, test } from "vitest";
 
 export type ScopedAuthorizationStores = (scope: string) => AuthorizationStore;
@@ -267,28 +268,6 @@ function transactionOf(
     throw new Error("store does not implement transaction()");
   }
   return transaction.bind(store);
-}
-
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("still pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        (error: unknown) =>
-          `refused: ${error instanceof Error ? error.message : String(error)}`
-      ),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function sampleGrant(id: string, overrides: Partial<Grant> = {}): Grant {

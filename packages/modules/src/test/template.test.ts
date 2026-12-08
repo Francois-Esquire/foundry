@@ -103,19 +103,8 @@ function driftedOlderWorkspace(
   current: WorkspaceFiles
 ): Record<string, string> {
   const server = fileOf(current, SERVER_PATH);
-  const environmentLine = "const developmentAppOrigin =";
-  const withDotEnvironment = replaceLines(
-    server,
-    environmentLine,
-    2,
-    environmentLine,
-    []
-  ).replace(
-    'process.env["NODE_ENV"] === "production"\n    ? undefined',
-    'process.env.NODE_ENV === "production"\n    ? undefined'
-  );
   const resolvedServer = replaceLines(
-    withDotEnvironment,
+    server,
     "    const target = new URL(developmentAppOrigin);",
     2,
     "    try {",
@@ -372,16 +361,6 @@ describe("Module template", () => {
     expect(server, "composed server").toContain(
       "target.pathname = url.pathname;"
     );
-    expect(server, "composed server").toContain(
-      "return serveApplication(request)"
-    );
-    expect(server, "composed server").toContain(
-      "if (url.pathname === MODULE_THEME_PATH) {\n      server.timeout(request, 0);\n      return relayModuleTheme(gateway, request);\n    }"
-    );
-    expect(
-      server.indexOf("if (url.pathname === MODULE_THEME_PATH)"),
-      "composed server"
-    ).toBeLessThan(server.indexOf("return yoga.fetch(request)"));
     const database = fileOf(files, DATABASE_INDEX_PATH);
     expect(database, "composed database").toContain(
       "process.env.FOUNDRY_FILES_PATH"

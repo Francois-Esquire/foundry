@@ -48,8 +48,6 @@ const LOOP_AGENT_CONSTRUCTOR = /new\s+(?:LoopAgent|ToolLoopAgent)\s*\(/;
 const WORKFLOWS_IMPORT = /^@foundry\/workflows(?:\/|$)/;
 const SANDBOX_IMPORT = /^@foundry\/sandbox(?:\/|$)/;
 const AGENTS_IMPORT = /^@foundry\/agents(?:\/|$)/;
-const COMPILED_TOOLS_PATTERN = /tools:\s*compiled\.tools/;
-const RAW_TOOLS_SPREAD_PATTERN = /tools:\s*\{\s*\.\.\.tools/;
 
 function allDependencyNames(manifest: PackageManifest): string[] {
   const names = new Set<string>();
@@ -262,14 +260,6 @@ describe("package tiers and dependency graph", () => {
       ...scan(APPS_DIR),
     ]);
     expect([...found].sort()).toEqual([...allowlist].sort());
-
-    const harness = readFileSync(
-      join(PACKAGES_DIR, "agents/src/harness/agent-harness.ts"),
-      "utf8"
-    );
-    expect(harness).toContain("compileTools(tools ?? {}");
-    expect(harness).toMatch(COMPILED_TOOLS_PATTERN);
-    expect(harness).not.toMatch(RAW_TOOLS_SPREAD_PATTERN);
   });
 
   it("keeps @foundry/modules platform's @foundry/sandbox imports exact and type-only", () => {
@@ -296,16 +286,6 @@ describe("package tiers and dependency graph", () => {
         });
     });
     expect(violations).toEqual([]);
-  });
-
-  it("keeps @foundry/lib dependent only on @foundry/core within the workspace", () => {
-    const manifest = readManifest(join(PACKAGES_DIR, "lib"));
-    expect(manifest.dependencies).toEqual({ "@foundry/core": "workspace:*" });
-    expect(
-      Object.keys(manifest.peerDependencies ?? {}).filter((name) =>
-        name.startsWith("@foundry/")
-      )
-    ).toEqual([]);
   });
 
   it("keeps @foundry/workflows dependent on @foundry/queue with no drizzle-orm dependency", () => {

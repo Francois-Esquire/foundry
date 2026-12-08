@@ -1,12 +1,14 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { lines } from "~/process/daemon";
 import {
   FileDigests,
   fingerprintOf,
   printNow,
   watching,
 } from "~/process/fingerprint";
+import { MAX_LINE_BYTES } from "~/process/protocol";
 import {
   generationFiles,
   startSwitchingWorkspace,
@@ -67,14 +69,14 @@ describe("refused candidates", () => {
     mkdirSync(shared);
     const helper = join(shared, "helper.ts");
     writeFileSync(helper, "export const value = 1;\n");
-    const lines: string[] = [];
+    const logged: string[] = [];
     const { client, summary } = await startSwitchingWorkspace(
       fixture,
       `import { value } from ${JSON.stringify(helper)};
 import { step } from "@foundry.sh/marbles";
 export const read = step("read").do(() => value);
 `,
-      { print: (line) => lines.push(line) }
+      { print: (line) => logged.push(line) }
     );
     const first = summary.pid ?? 0;
     const workspace = client.workspace(summary);
@@ -84,27 +86,64 @@ export const read = step("read").do(() => value);
     await vi.waitFor(
       async () => {
         const [refusing] = await client.workspaces();
-        expect(refusing?.error, lines.join("\n")).toBeDefined();
+        expect(refusing?.error, logged.join("\n")).toBeDefined();
       },
       { interval: 200, timeout: 60_000 }
     );
     expect((await client.workspaces())[0]?.pid).toBe(first);
     await new Promise((resolve) => setTimeout(resolve, 5000));
     expect(
-      lines.filter((line) => line.includes(" starting: ")),
-      lines.join("\n")
+      logged.filter((line) => line.includes(" starting: ")),
+      logged.join("\n")
     ).toHaveLength(2);
 
     writeFileSync(helper, "export const value = 200;\n");
     await vi.waitFor(
       async () => {
         const [repaired] = await client.workspaces();
-        expect(repaired?.state, lines.join("\n")).toBe("ready");
-        expect(repaired?.pid, lines.join("\n")).not.toBe(first);
+        expect(repaired?.state, logged.join("\n")).toBe("ready");
+        expect(repaired?.pid, logged.join("\n")).not.toBe(first);
       },
       { interval: 200, timeout: 60_000 }
     );
     expect((await workspace.roll("read")).value).toBe(200);
     client.close();
   }, 150_000);
+});
+
+describe("generation log lines", () => {
+  function reader(): { readonly seen: string[]; feed(chunk: Buffer): void } {
+    const seen: string[] = [];
+    return { feed: lines((line) => seen.push(line)), seen };
+  }
+
+  describe("a generation's log lines", () => {
+    it("keeps a character whose bytes arrive in two chunks", () => {
+      const { feed, seen } = reader();
+      const bytes = Buffer.from("café ✓\n");
+      feed(bytes.subarray(0, 4));
+      feed(bytes.subarray(4, 7));
+      feed(bytes.subarray(7));
+      expect(seen).toEqual(["café ✓"]);
+    });
+
+    it("truncates a line over the limit with a marker and reads on", () => {
+      const { feed, seen } = reader();
+      feed(Buffer.from("x".repeat(MAX_LINE_BYTES - 1)));
+      feed(Buffer.from("éyyyy"));
+      feed(Buffer.from("zzzz\nnext\n"));
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toBe(
+        `${"x".repeat(MAX_LINE_BYTES - 1)} [line truncated at ${String(MAX_LINE_BYTES)} bytes]`
+      );
+      expect(seen[1]).toBe("next");
+    });
+
+    it("passes a line exactly at the limit whole", () => {
+      const { feed, seen } = reader();
+      const line = "y".repeat(MAX_LINE_BYTES);
+      feed(Buffer.from(`${line}\n`));
+      expect(seen).toEqual([line]);
+    });
+  });
 });

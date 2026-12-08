@@ -173,7 +173,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     const generate = unary(capabilities, AI_CAPABILITIES.generate);
     const streamCap = stream(capabilities, AI_CAPABILITIES.stream);
 
-    // Rejects unlisted model before calling provider
     await expect(
       generate.call(
         { model: "openai/unapproved-model", prompt: "Hi" },
@@ -181,7 +180,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Rejects single request whose prompt+system exceeds maxTokensPerRequest before calling provider
     await expect(
       generate.call(
         { prompt: "x".repeat(120) },
@@ -189,7 +187,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "capacity-exceeded" });
 
-    // Runs generate using Vault credentials without exposing key (consumes 10/20)
     const generated = (await generate.call(
       { model: "scripted/coder", prompt: "Say hello", system: "Be brief." },
       baseContext("inv-gen-1", constraints)
@@ -206,7 +203,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     expect(keys).toEqual(["sk-secret-vault-token"]);
     expect(JSON.stringify(generated)).not.toContain("sk-secret-vault-token");
 
-    // Streams deltas + finish event (consumes 10 more -> total 20/20)
     const events: unknown[] = [];
     for await (const event of streamCap.observe(
       { prompt: "Stream please" },
@@ -224,7 +220,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       }),
     ]);
 
-    // Session token budget ceiling blocks further calls
     await expect(
       generate.call(
         { prompt: "Over" },
@@ -232,10 +227,8 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "capacity-exceeded" });
 
-    // Stopping installation resets the session token budget
     await ai.stoppedInstallation(installationId);
 
-    // Concurrent calls reserve capacity atomically so two calls cannot both bypass maxTokensPerSession
     const heldPromise = generate.call(
       { prompt: "Hold" },
       baseContext("inv-held-1", constraints)
@@ -248,23 +241,20 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "capacity-exceeded" });
 
-    // Stopping installation cancels the in-flight AI call and resets accounting cleanly
     await ai.stoppedInstallation(installationId);
     await expect(heldPromise).rejects.toThrow();
     expect(budget.consumed(installationId, runtimeInstanceId)).toBe(0);
 
-    // Errored stream still charges resolved provider usage to the session budget
     await expect(async () => {
-      for await (const _event of streamCap.observe(
-        { prompt: "Fail mid-stream" },
-        baseContext("inv-errored-stream", constraints)
-      )) {
-        // drain until error
-      }
+      await Array.fromAsync(
+        streamCap.observe(
+          { prompt: "Fail mid-stream" },
+          baseContext("inv-errored-stream", constraints)
+        )
+      );
     }).rejects.toMatchObject({ code: "provider-failure" });
     expect(budget.consumed(installationId, runtimeInstanceId)).toBe(12);
 
-    // Remaining session budget (8 tokens) still admits a small call after the failed stream
     const afterError = (await generate.call(
       { prompt: "Short" },
       baseContext("inv-after-error", constraints)
@@ -272,7 +262,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     expect(afterError.text).toBe("After reset");
     expect(budget.consumed(installationId, runtimeInstanceId)).toBe(16);
 
-    // Modules Dashboard attributes runs and token usage to this module
     const moduleRuns = scopedRuns(
       auditStateOf(execution.runs.list() as AuditRun[]),
       { moduleId: version.moduleId }
@@ -386,7 +375,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     )) as { execution: string; retried: boolean; status: string };
     expect(started.retried).toBe(false);
 
-    // Idempotent retry returns the same execution; conflicting input refuses
     const retried = (await runCap.call(
       { prompt: "Summarize status", request: "req-1" },
       makeCtx("inv-agent-1-retry", { maxSteps: 4 })
@@ -402,7 +390,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "invalid-input" });
 
-    // Stream yields snapshot/deltas/settled completion
     const streamed: { kind: string; status?: string; text?: string }[] = [];
     for await (const event of streamCap.observe(
       { execution: started.execution },
@@ -416,7 +403,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       text: "Agent finished task.",
     });
 
-    // A fresh ModuleAgents instance without process-local live state still reconstructs answer/steps/usage
     const restartedAgents = new ModuleAgents({
       authorization: wired.modules.authorization,
       execution,
@@ -441,7 +427,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       }),
     ]);
 
-    // Pruning a settled execution expires its receipt so retrying starts a fresh execution
     await execution.runs.prune(
       [started.execution],
       () => `module:${version.moduleId}`
@@ -463,7 +448,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       text: "Fresh after prune.",
     });
 
-    // Another runtime cannot inspect or cancel this execution
     const otherPrincipal = {
       ...principal,
       runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-other"),
@@ -478,7 +462,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       code: "unauthorized",
     });
 
-    // Held run can be cancelled via works.agents.cancel
     const held = (await runCap.call(
       { prompt: "Hold forever", request: "req-hold" },
       makeCtx("inv-agent-hold", { maxSteps: 4 })
@@ -489,7 +472,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     )) as { status: string };
     expect(cancelled.status).toBe("cancelled");
 
-    // Dashboard attributes Agent runs to moduleId
     const moduleRuns = scopedRuns(
       auditStateOf(execution.runs.list() as AuditRun[]),
       { moduleId: version.moduleId }
@@ -537,7 +519,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     };
     const modulePrincipal = moduleInstallationPrincipal(installationId);
 
-    // Grant works.agents.run directly (matching policy digest)
     const runCapEntry = caps.find(
       (cap) => cap.capability === AGENT_CAPABILITIES.run
     );
@@ -567,7 +548,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       }),
     });
 
-    // Delegable parent grant for works.desktop.notify@1
     const delegableParent = await host.modules.authorization.grant({
       canDelegate: true,
       holder: { kind: "exact", principal: modulePrincipal },
@@ -579,7 +559,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       }),
     });
 
-    // Non-delegable parent grant for works.desktop.screen.capture@1 (sorts after works.desktop.notify)
     await host.modules.authorization.grant({
       canDelegate: false,
       holder: { kind: "exact", principal: modulePrincipal },
@@ -611,7 +590,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       signal: new AbortController().signal,
     });
 
-    // Refuses delegating capability not in policy allowlist
     await expect(
       runCap.call(
         {
@@ -623,7 +601,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       )
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Refuses delegating from a non-delegable parent grant AND rolls back earlier child grants from the same request
     await expect(
       runCap.call(
         {
@@ -639,7 +616,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     ).rejects.toMatchObject({ code: "unauthorized" });
     expect(await activeChildGrantsOf()).toHaveLength(0);
 
-    // Stopping installation waits until delegated child grants are revoked
     const stoppedRun = (await runCap.call(
       {
         delegateCapabilities: ["works.desktop.notify"],
@@ -653,7 +629,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
     expect(await activeChildGrantsOf()).toHaveLength(0);
     expect(execution.runs.get(stoppedRun.execution)?.status).toBe("cancelled");
 
-    // Launches held run with attenuated child grant from delegableParent
     const started = (await runCap.call(
       {
         delegateCapabilities: ["works.desktop.notify"],
@@ -670,7 +645,6 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       sessionId: principal.runtimeInstanceId,
     });
 
-    // Watch the stream while revoking the parent grant -> cascading abort settles run!
     const eventsPromise = (async () => {
       const seen: { kind: string; status?: string }[] = [];
       for await (const event of streamCap.observe(

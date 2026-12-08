@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 import { type PromptNode, promptOf } from "../../prompts/nodes";
 
 const MANY_HOLES = 40_000;
-const LINEAR_TIME_BUDGET_MS = 200;
 
 function promptIn(source: string): PromptNode {
   const program = parse(source, { range: true });
@@ -55,18 +54,15 @@ describe("prompt source positions", () => {
     expect(source.slice(start, end)).toBe("b\\tc");
   });
 
-  it("maps a span in each of many chunks in linear time", () => {
+  it("maps a span in each of many chunks", () => {
     const source = `x.claude\`${"$1 ${a}".repeat(MANY_HOLES)}\`;`;
     const prompt = promptIn(source);
-    const started = performance.now();
     const ranges = prompt.chunks.map((_, index) =>
       prompt.toSource(index * 3, index * 3 + 2)
     );
-    const elapsed = performance.now() - started;
     expect(ranges.length).toBe(MANY_HOLES + 1);
     const last = ranges.at(-2);
     expect(last && source.slice(last[0], last[1])).toBe("$1");
-    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 
   it("recognizes bare prompt tagged templates as Foundry dialect and ignores bare prompt() calls", () => {

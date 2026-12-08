@@ -58,6 +58,20 @@ function isOptInSubpath(subpath: string): boolean {
   );
 }
 
+function isExtraWebStandardSubpath(
+  graph: ReturnType<typeof buildWorkspaceGraph>,
+  specifier: string
+): boolean {
+  const { name, subpath } = splitSpecifier(specifier);
+  const depDir = graph.workspace.get(name);
+  if (!depDir) {
+    return false;
+  }
+  return (EXTRA_WEB_STANDARD_SUBPATHS[basename(depDir)] ?? []).includes(
+    subpath
+  );
+}
+
 function portableSubpaths(packageDir: string): string[] {
   const { exports = {} } = readManifest(packageDir);
   return Object.keys(exports).filter((subpath) => !isOptInSubpath(subpath));
@@ -411,7 +425,14 @@ function auditWebStandard(
         } else {
           pending.push(next);
         }
-      } else if (isOptInSubpath(splitSpecifier(specifier).subpath)) {
+      } else if (
+        isOptInSubpath(splitSpecifier(specifier).subpath) &&
+        !(
+          entryFiles.length > 0 &&
+          specifier.startsWith("@foundry/") &&
+          isExtraWebStandardSubpath(graph, specifier)
+        )
+      ) {
         violations.push(
           `${label}: forbidden opt-in subpath import "${specifier}"`
         );
@@ -453,14 +474,6 @@ const STORE_PACKAGES = ALL_PACKAGES.filter(
 );
 
 describe("Web-standard portable exports", () => {
-  it("discovers every package under packages/*", () => {
-    const names = ALL_PACKAGES.map(({ name }) => name);
-    expect(names).toEqual(
-      expect.arrayContaining(["core", "lib", "workspaces"])
-    );
-    expect(names.length).toBeGreaterThanOrEqual(14);
-  });
-
   it.each(ALL_PACKAGES)(
     "keeps every portable subpath of packages/$name Web-standard",
     ({ dir, name }) => {

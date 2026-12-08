@@ -34,10 +34,10 @@
   },
   "scripts": {
     "clean": "rm -rf .cache .turbo coverage",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
-    "test:watch": "vitest",
+    "test": "vitest run --project unit",
+    "test:coverage": "vitest run --project unit --coverage",
+    "test:integration": "vitest run --project integration",
+    "test:watch": "vitest --project unit",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -48,12 +48,12 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.330"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.330"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {

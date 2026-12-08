@@ -84,9 +84,7 @@ describe("SQLite / Drizzle store isolation", () => {
     "keeps Drizzle confined and @libsql/* out of packages/$name/src",
     ({ dir, manifest, name }) => {
       const srcDir = join(dir, "src");
-      if (!existsSync(srcDir)) {
-        return;
-      }
+      expect(existsSync(srcDir), `packages/${name} missing src/`).toBe(true);
 
       const allowedDrizzle = new Set(
         ALLOWED_DRIZZLE_FILES[name] ?? DEFAULT_ALLOWED_DRIZZLE_FILES

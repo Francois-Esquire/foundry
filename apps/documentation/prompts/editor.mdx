@@ -161,10 +161,9 @@ bun run editor:install   # installs it into VS Code, replacing any earlier copy
 Reload open windows afterwards. To remove it, run
 `code --uninstall-extension foundry-sh.prompts`.
 
-Other VS Code builds take the same file through their own CLI, such as
-`cursor --install-extension dist/prompts.vsix --force`. An editor
-built on an older VS Code may open skill files as plain markdown; there, only
-the TypeScript half works.
+The extension requires VS Code 1.110 or newer for built-in prompt, skill,
+and Claude-file language support. Other editors based on VS Code 1.110 or
+newer take the same file through their own CLI.
 
 ## Limits
 

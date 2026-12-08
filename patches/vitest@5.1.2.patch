@@ -1,0 +1,36 @@
+diff --git a/vitest.mjs b/vitest.mjs
+index 3e048b9c317be0d7eb1f0c44a3a72aa1f85a2042..d9c4b0e1e2b8f6f9768d808f43f8e0a1e8f9a1c2 100755
+--- a/vitest.mjs
++++ b/vitest.mjs
+@@ -1,2 +1,30 @@
+ #!/usr/bin/env node
+-import './dist/cli.js'
++import { existsSync, realpathSync } from 'node:fs'
++import { delimiter, join } from 'node:path'
++
++if ('Bun' in globalThis) {
++  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
++  const currentPath = process.env[pathKey]
++  if (currentPath) {
++    try {
++      const bunReal = realpathSync(process.execPath)
++      const nodeName = process.platform === 'win32' ? 'node.exe' : 'node'
++      const entries = currentPath.split(delimiter)
++      const filtered = entries.filter((dir) => {
++        if (dir === '') return true
++        const candidate = join(dir, nodeName)
++        if (!existsSync(candidate)) return true
++        try {
++          return realpathSync(candidate) !== bunReal
++        } catch {
++          return true
++        }
++      })
++      if (filtered.length !== entries.length) {
++        process.env[pathKey] = filtered.join(delimiter)
++      }
++    } catch {}
++  }
++}
++
++await import('./dist/cli.js')

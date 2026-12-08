@@ -30,8 +30,8 @@ async function tempDir(prefix: string) {
   return directory;
 }
 
-describe("Governed agentic capabilities behavior and regressions", () => {
-  it("admits works.agents.run through ModuleGatewayRuntimeDispatcher with a single Allow-once grant and denies a second invocation", async () => {
+describe("Governed agentic capabilities", () => {
+  it("admits a single works.agents.run under an allow-once grant and denies a second invocation", async () => {
     const root = await tempDir("works-agents-once-");
     const { models } = scriptedModels([{ text: "Approved once." }]);
     const execution = await startTestExecution({ models });
@@ -510,7 +510,7 @@ describe("Governed agentic capabilities behavior and regressions", () => {
     });
   });
 
-  it("bounds RequestCancellationTracker tombstones per installation via FIFO eviction without evicting in-flight starts", async () => {
+  it("evicts oldest cancelled request records per installation without dropping in-flight starts", async () => {
     const tracker = new RequestCancellationTracker();
     const key = (installationId: string, request: string) => ({
       installationId,
