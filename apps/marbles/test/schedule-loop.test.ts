@@ -371,6 +371,71 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     ).toEqual([["hold", "cancelled"]]);
   });
 
+  it.each(["transient", "persistent"] as const)(
+    "retries %s cancellation failures during shutdown without waiting indefinitely",
+    async (failure) => {
+      const started = Promise.withResolvers<void>();
+      const hold = step("hold").do(async () => {
+        started.resolve();
+        const { signal } = run;
+        if (!signal) {
+          throw new Error("expected active run signal");
+        }
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve, { once: true })
+        );
+        signal.throwIfAborted();
+      });
+      const engine = await engineWith([hold], every("hold", 50));
+      const originalCancel = engine.cancel.bind(engine);
+      const firstAttempt = Promise.withResolvers<void>();
+      let attempts = 0;
+      engine.cancel = (id) => {
+        attempts += 1;
+        firstAttempt.resolve();
+        if (failure === "persistent" || attempts === 1) {
+          return Promise.reject(new Error("cancellation store unavailable"));
+        }
+        return originalCancel(id);
+      };
+      const cancel = new AbortController();
+      const dispatcher = new ScheduleDispatcher(engine, {
+        cancel: cancel.signal,
+        print: () => undefined,
+      });
+      const { jobId } = await submitThroughDispatcher(
+        dispatcher,
+        "hold",
+        "hold:1"
+      );
+      await started.promise;
+      let draining: Promise<void> | undefined;
+      try {
+        cancel.abort();
+        await firstAttempt.promise;
+        await flushTurns();
+        draining = dispatcher.drain();
+        draining.catch(() => undefined);
+        await vi.waitFor(() => expect(attempts).toBeGreaterThan(1));
+        if (failure === "transient") {
+          await draining;
+          expect(engine.executions.get(jobId)?.status).toBe("cancelled");
+          expect(attempts).toBe(2);
+        } else {
+          await expect(draining).rejects.toThrow(
+            "Unable to cancel scheduled runs during shutdown"
+          );
+          expect(attempts).toBeLessThanOrEqual(4);
+          expect(engine.executions.get(jobId)?.status).toBe("running");
+        }
+      } finally {
+        engine.cancel = originalCancel;
+        await originalCancel(jobId);
+        await draining?.catch(() => undefined);
+      }
+    }
+  );
+
   it("stops waiting for a run it started once that run is suspended, leaving it suspended", async () => {
     const hold = step("hold").do(() => run.ask.question({ title: "Go on?" }));
     const engine = await startEngine({

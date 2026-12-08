@@ -19,6 +19,7 @@ import type { Schedule } from "~/lib/schedule/triggers";
 
 const REFUSED = /^refused-(\d+)-/;
 const SUSPENDED_POLL_MS = 250;
+const MAX_CANCELLATION_ATTEMPTS = 3;
 
 const refusedJob = (key: string) => `refused-${String(Date.now())}-${key}`;
 
@@ -91,25 +92,41 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
+    let failedAttempts = 0;
     for (;;) {
       if (this.#options.cancel.aborted) {
         this.#startOpenCancellations();
+      }
+      const cancelling = [...this.#cancellations.values()];
+      if (cancelling.length > 0) {
+        const outcomes = await Promise.allSettled(cancelling);
+        const failures = outcomes.flatMap((outcome) =>
+          outcome.status === "rejected" ? [outcome.reason] : []
+        );
+        if (this.#options.cancel.aborted && failures.length > 0) {
+          failedAttempts += 1;
+          if (failedAttempts >= MAX_CANCELLATION_ATTEMPTS) {
+            throw new AggregateError(
+              failures,
+              "Unable to cancel scheduled runs during shutdown"
+            );
+          }
+          await new Promise((resolve) =>
+            setTimeout(resolve, SUSPENDED_POLL_MS)
+          );
+        }
+        continue;
       }
       const running = [...this.#open]
         .filter(
           ([id]) => this.#engine.executions.get(id)?.status !== "suspended"
         )
         .map(([, ending]) => ending);
-      const cancelling = [...this.#cancellations.values()];
-      if (running.length === 0 && cancelling.length === 0) {
+      if (running.length === 0) {
         return;
       }
-      if (running.length === 0) {
-        await Promise.allSettled(cancelling);
-        continue;
-      }
       await Promise.race([
-        Promise.allSettled([...running, ...cancelling]),
+        Promise.allSettled(running),
         new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS)),
       ]);
     }
@@ -294,9 +311,11 @@ export class ScheduleDispatcher {
     if (pending !== undefined) {
       return await pending;
     }
-    this.#cancelled.add(jobId);
     const cancelling = Promise.resolve()
       .then(() => this.#engine.cancel(jobId))
+      .then(() => {
+        this.#cancelled.add(jobId);
+      })
       .finally(() => {
         if (this.#cancellations.get(jobId) === cancelling) {
           this.#cancellations.delete(jobId);
