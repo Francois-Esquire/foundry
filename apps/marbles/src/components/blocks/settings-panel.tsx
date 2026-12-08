@@ -370,6 +370,61 @@ function WorkspaceConfigSection({
   );
 }
 
+function SettingsProblemBanner({
+  path,
+  problem,
+}: {
+  readonly path: string;
+  readonly problem: string;
+}) {
+  return (
+    <box flexDirection="column">
+      <text fg={theme.colors.warning} wrapMode="word">
+        {problem}
+      </text>
+      <text fg={theme.colors.mutedForeground} wrapMode="word">
+        {path}
+      </text>
+    </box>
+  );
+}
+
+function WorkspaceSettingsPanel({
+  onScope,
+  onSettingsChange,
+  settings,
+  workspaceConfig,
+}: {
+  readonly onScope: (scope: SettingsScope) => void;
+  readonly onSettingsChange?: (changes: SettingsChange) => void;
+  readonly settings?: SettingsView;
+  readonly workspaceConfig: WorkspaceConfigSnapshot;
+}) {
+  const header = (
+    <box flexDirection="column" gap={1} paddingBottom={1}>
+      <ScopeTabs
+        activeScope="workspace"
+        onSelect={onScope}
+        workspaceName={workspaceConfig.workspaceName}
+      />
+      {settings?.problem && (
+        <SettingsProblemBanner
+          path={settings.path}
+          problem={settings.problem}
+        />
+      )}
+    </box>
+  );
+  return (
+    <Panel active header={header} id="panel:settings" title="Settings">
+      <WorkspaceConfigSection
+        config={workspaceConfig}
+        onSettingsChange={onSettingsChange}
+      />
+    </Panel>
+  );
+}
+
 export function SettingsBlock({
   settings,
   onTheme,
@@ -425,27 +480,13 @@ export function SettingsBlock({
     onTheme ?? (onSettingsChange ? changeThemeViaSettings : undefined);
 
   if (activeScope === "workspace" && workspaceConfig !== undefined) {
-    const workspaceHeader = (
-      <box flexDirection="column" gap={1} paddingBottom={1}>
-        <ScopeTabs
-          activeScope={activeScope}
-          onSelect={selectScope}
-          workspaceName={workspaceConfig.workspaceName}
-        />
-      </box>
-    );
     return (
-      <Panel
-        active
-        header={workspaceHeader}
-        id="panel:settings"
-        title="Settings"
-      >
-        <WorkspaceConfigSection
-          config={workspaceConfig}
-          onSettingsChange={onSettingsChange}
-        />
-      </Panel>
+      <WorkspaceSettingsPanel
+        onScope={selectScope}
+        onSettingsChange={onSettingsChange}
+        settings={settings}
+        workspaceConfig={workspaceConfig}
+      />
     );
   }
 
@@ -479,14 +520,10 @@ export function SettingsBlock({
             )}
           </Text>
           {settings.problem && (
-            <box flexDirection="column">
-              <text fg={theme.colors.warning} wrapMode="word">
-                {settings.problem}
-              </text>
-              <text fg={theme.colors.mutedForeground} wrapMode="word">
-                {settings.path}
-              </text>
-            </box>
+            <SettingsProblemBanner
+              path={settings.path}
+              problem={settings.problem}
+            />
           )}
           <Text>Applies to all workspaces</Text>
           <Text>
