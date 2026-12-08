@@ -1,4 +1,4 @@
-import { isProviderFailure } from "../errors";
+import { isProviderFailure, ProviderReleaseError } from "../errors";
 import type { ContainerRow } from "../store/schema";
 
 const FIRST_RETRY_MS = 1000;
@@ -12,7 +12,9 @@ export function canRetryRelease(
   return (
     row?.holder === holder &&
     row.nativeId === nativeId &&
-    (row.status === "running" || row.status === "removing")
+    (row.status === "running" ||
+      row.status === "removing" ||
+      row.status === "restarting")
   );
 }
 
@@ -67,8 +69,14 @@ export class ContainerReleases {
             this.#pending.add(close);
             if (!this.#stopped()) {
               timer = setTimeout(retryInBackground, delay);
+              timer.unref?.();
+              const detail =
+                error.cause === undefined ||
+                error instanceof ProviderReleaseError
+                  ? error.message
+                  : `${error.message} (${String(error.cause)})`;
               this.#report(
-                `container ${id}: ${error.message}; retrying close in ${delay} ms`
+                `container ${id}: ${detail}; retrying close in ${delay} ms`
               );
               delay = Math.min(delay * 2, MAX_RETRY_MS);
             }
@@ -76,7 +84,7 @@ export class ContainerReleases {
             this.#pending.delete(close);
             this.#report(`container ${id}: close failed: ${String(error)}`);
           }
-          throw error;
+          throw error instanceof ProviderReleaseError ? error.cause : error;
         }
       );
       return attempt;

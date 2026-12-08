@@ -1,6 +1,7 @@
 import { systemClock } from "@foundry/lib/time";
 import {
   isProviderFailure,
+  ProviderReleaseError,
   SandboxConflictError,
   SandboxError,
   SandboxNotFoundError,
@@ -361,7 +362,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         async () => {
           await entry.turn;
           if (entry.spec.lifetime?.whenReleased === "keep") {
-            await entry.vm.disconnect();
+            await entry.vm.disconnect().catch(ProviderReleaseError.rethrow);
             return;
           }
           await inventory.removeAttached(entry.row.id, entry, "close");
@@ -386,7 +387,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         return;
       }
       if (entry.spec.lifetime?.whenReleased === "keep") {
-        await entry.vm.disconnect();
+        await entry.vm.disconnect().catch(ProviderReleaseError.rethrow);
         return;
       }
       const claimed = await claimForRemoval(id, row);
@@ -534,14 +535,15 @@ export function createContainers(options: CreateContainersOptions): Containers {
   ): Promise<void> => {
     const { id } = row;
     assertNotClaimedElsewhere(row);
-    const { conflicts, stuck, unjudged } = await inventory.clearRow(row);
+    const { cause, conflicts, stuck, unjudged } = await inventory.clearRow(row);
     if (unjudged) {
       if (row.nativeId !== undefined) {
         inventory.retryByName(row.nativeId, id);
       }
       throw new SandboxError(
         "provider_failed",
-        `container ${id}: its resources could not be checked; stop it again to retry`
+        `container ${id}: its resources could not be checked; stop it again to retry`,
+        { cause }
       );
     }
     if (stuck.length > 0) {
@@ -556,7 +558,8 @@ export function createContainers(options: CreateContainersOptions): Containers {
     if (stuck.length > 0) {
       throw new SandboxError(
         "provider_failed",
-        `container ${id}: resources ${stuck.map((each) => each.name).join(", ")} could not be removed; stop it again to retry`
+        `container ${id}: resources ${stuck.map((each) => each.name).join(", ")} could not be removed; stop it again to retry`,
+        { cause }
       );
     }
     await update({ row }, (current) => {

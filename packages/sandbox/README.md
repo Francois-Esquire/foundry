@@ -516,9 +516,10 @@ is already gone as removed.
 A service id is free again once `services.stop(id)` completes or the service
 fails to become ready. Stopping an id that is not held is refused.
 
-When the provider fails to release the last handle, `close()` rejects and
-`Containers` reports the failure. It retries that container in the background
-with exponential backoff from one second to one minute. Calling `close()`
+When the provider fails to release the last handle, `close()` rejects with
+the driver's original error. `Containers` reports the failure and retries
+while the host is running, with exponential backoff from one second to one
+minute. A pending retry timer lets an otherwise idle process exit. Calling `close()`
 again or calling `shutdown()` attempts the pending release immediately. A kept
 VM is disconnected. For removal, the retry claims the same VM and row for its
 holder, records `removing`, and marks the row `stopped` once removal succeeds.

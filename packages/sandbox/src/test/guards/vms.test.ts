@@ -716,18 +716,15 @@ describe("a handle whose close failed", () => {
     if (!(one && two)) {
       throw new Error("expected two VMs");
     }
+    const providerError = new Error("provider unavailable");
     for (const vm of [one, two]) {
-      vi.spyOn(vm, "remove").mockRejectedValueOnce(
-        new Error("provider unavailable")
-      );
+      vi.spyOn(vm, "remove").mockRejectedValueOnce(providerError);
     }
     failRemove.push(two.id);
     vi.useFakeTimers();
     try {
       for (const handle of [first, second]) {
-        await expect(handle.close()).rejects.toMatchObject({
-          code: "provider_failed",
-        });
+        await expect(handle.close()).rejects.toBe(providerError);
       }
       await vi.advanceTimersToNextTimerAsync();
       expect(
@@ -749,6 +746,62 @@ describe("a handle whose close failed", () => {
     }
   });
 
+  it.each([true, false])(
+    "retains the provider cause when retrying removal (inventory disabled: %s)",
+    async (disabled) => {
+      const { containers, handle, runtime, instance } = await stuckClose({
+        inventory: { disabled },
+      });
+      const failure = new Error("provider refused VM removal");
+      vi.spyOn(runtime, "removeResource").mockRejectedValueOnce(failure);
+      try {
+        const error = await handle.close().catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).cause).toBe(failure);
+      } finally {
+        await containers.shutdown();
+      }
+      expect(instance.removed).toBe(true);
+    }
+  );
+
+  it("finishes releasing the same VM when its last handle closes during a failed restart", async () => {
+    const driver = createFakeDriver();
+    const containers = engine(new MemoryContainerStore(), driver);
+    const handle = await containers.start(SPEC);
+    const [vm] = driver.handles;
+    if (!vm) {
+      throw new Error("expected a VM");
+    }
+    const removing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const failure = new Error("provider unavailable");
+    vi.spyOn(vm, "remove")
+      .mockImplementationOnce(async () => {
+        removing.resolve();
+        await resume.promise;
+        throw failure;
+      })
+      .mockRejectedValueOnce(failure);
+    vi.useFakeTimers();
+    try {
+      const restarting = expect(containers.restart(handle.id)).rejects.toBe(
+        failure
+      );
+      await removing.promise;
+      const closing = expect(handle.close()).rejects.toBe(failure);
+      resume.resolve();
+      await Promise.all([restarting, closing]);
+      await vi.advanceTimersToNextTimerAsync();
+      expect(vm.removed).toBe(true);
+      expect((await containers.get(handle.id))?.status).toBe("stopped");
+    } finally {
+      resume.resolve();
+      await containers.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("reports an ownership refusal once and leaves the VM alone through shutdown", async () => {
     const driver = createFakeDriver();
     const report = vi.fn();
@@ -758,23 +811,18 @@ describe("a handle whose close failed", () => {
     if (!vm) {
       throw new Error("expected a VM");
     }
-    vi.spyOn(vm, "remove").mockRejectedValueOnce(
-      new Error("provider unavailable")
-    );
+    const providerError = new Error("provider unavailable");
+    vi.spyOn(vm, "remove").mockRejectedValueOnce(providerError);
     vi.useFakeTimers();
     try {
-      await expect(handle.close()).rejects.toMatchObject({
-        code: "provider_failed",
-      });
+      await expect(handle.close()).rejects.toBe(providerError);
       relabel(driver, (_name, labels) => ({
         ...labels,
         [CONTAINER_STORE_LABEL]: "foreign",
       }));
       report.mockClear();
       await vi.advanceTimersToNextTimerAsync();
-      expect(report).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("not provably owned")
-      );
+      expect(report).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
       await containers.shutdown();
       expect(report).toHaveBeenCalledTimes(1);

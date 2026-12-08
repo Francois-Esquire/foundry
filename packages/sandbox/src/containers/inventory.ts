@@ -1,4 +1,8 @@
-import { isProviderFailure, SandboxError } from "../errors";
+import {
+  isProviderFailure,
+  ProviderReleaseError,
+  SandboxError,
+} from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import type { ContainerRow } from "../store/schema";
@@ -26,6 +30,7 @@ interface Attached {
 }
 
 interface Clearance {
+  readonly cause?: unknown;
   readonly conflicts: readonly string[];
   readonly stuck: readonly DriverResourceSummary[];
   readonly unjudged: boolean;
@@ -270,8 +275,11 @@ export function createInventory(options: {
     try {
       await attached.vm.remove();
     } catch (error: unknown) {
-      if (isProviderFailure(error)) {
+      if (!(error instanceof SandboxError) || isProviderFailure(error)) {
         abandon(resource, rowId, own);
+      }
+      if (action === "close") {
+        ProviderReleaseError.rethrow(error);
       }
       throw error;
     }
@@ -284,8 +292,8 @@ export function createInventory(options: {
     let foreign: boolean;
     try {
       foreign = await isForeignReference(row.id, row.nativeId);
-    } catch {
-      return { conflicts: [], stuck: [], unjudged: true };
+    } catch (cause) {
+      return { cause, conflicts: [], stuck: [], unjudged: true };
     }
     if (foreign) {
       return { conflicts: [row.nativeId], stuck: [], unjudged: false };
@@ -307,6 +315,7 @@ export function createInventory(options: {
     } catch (error) {
       throwIfProviderRefused(error);
       return {
+        cause: error,
         conflicts: [],
         stuck: [{ labels: {}, name: row.nativeId, status: "running" }],
         unjudged: false,
@@ -325,8 +334,9 @@ export function createInventory(options: {
       resources = await enumerate(driver, selection, undefined);
     } catch (error) {
       throwIfProviderRefused(error);
-      return { conflicts, stuck, unjudged: true };
+      return { cause: error, conflicts, stuck, unjudged: true };
     }
+    let failure: { cause: unknown } | undefined;
     for (const resource of resources) {
       if (!matchesRow(row, resource)) {
         continue;
@@ -337,13 +347,17 @@ export function createInventory(options: {
       }
       if (others) {
         conflicts.push(resource.name);
-      } else if (await disposeListed(resource)) {
+        continue;
+      }
+      const issue = await disposeListed(resource);
+      if (issue === undefined) {
         abandoned.delete(resource.name);
       } else {
+        failure ??= issue;
         stuck.push(resource);
       }
     }
-    return { conflicts, stuck, unjudged: false };
+    return { ...failure, conflicts, stuck, unjudged: false };
   };
 
   const anotherOwns = async (
@@ -382,17 +396,19 @@ export function createInventory(options: {
 
   const disposeListed = async (
     resource: DriverResourceSummary
-  ): Promise<boolean> => {
+  ): Promise<{ cause: unknown } | undefined> => {
     try {
       await dispose(driver, resource);
-      return true;
     } catch (error) {
       throwIfProviderRefused(error);
-      try {
-        const listed = await enumerate(driver, selection, undefined);
-        return !listed.some((each) => each.name === resource.name);
-      } catch {
-        return false;
+      const listed = await enumerate(driver, selection, undefined).catch(
+        () => undefined
+      );
+      if (
+        listed === undefined ||
+        listed.some((each) => each.name === resource.name)
+      ) {
+        return { cause: error };
       }
     }
   };
