@@ -384,7 +384,7 @@ export async function platformHost(
     context,
     async dispose() {
       await sandbox.shutdown();
-      await rm(root, { force: true, recursive: true });
+      await rm(root, { force: true, maxRetries: 3, recursive: true });
     },
     driver,
     events,
