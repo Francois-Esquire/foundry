@@ -426,9 +426,11 @@ and lint with `oxlint` (`1.94.0`) via root `.oxlintrc.json` (preserving the
 previous ESLint and `typescript-eslint` recommended syntax ruleset without a
 TypeScript 6 parser dependency); upgrades remove unmodified legacy composer
 `eslint.config.js` files and ESLint root devDependencies while preserving
-authored linter configurations. If a workspace has a customized `eslint.config.js`,
-migrate its rules to `.oxlintrc.json` before upgrading; otherwise the upgrade
-stops with an error to avoid silently dropping those rules.
+authored linter configurations. Migrate authored `eslint.config.*` files at the
+root or inside packages to a `.oxlintrc.json` in the same directory before
+upgrading. Added workspace packages must also migrate their ESLint scripts.
+The upgrade identifies remaining configurations or scripts and stops with an
+error to avoid dropping rules or leaving commands that cannot run.
 `moduleTemplateBaseIssue` applies the same rule
 up front: the base needs a valid `package.json` with a non-empty `scripts.build`,
 no `workspaces`, and no files under composer-owned paths. Choosing which bases

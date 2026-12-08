@@ -1021,7 +1021,63 @@ Bun.serve({
         "eslint.config.js": authoredEslint,
       })
     ).toThrow("Migrate the authored eslint.config.js to .oxlintrc.json");
+    for (const extension of ["js", "mjs", "cjs", "ts", "mts", "cts"]) {
+      for (const directory of ["", "packages/app/", "packages/extra/src/"]) {
+        const configPath = `${directory}eslint.config.${extension}`;
+        const withAuthoredConfig = { ...legacy, [configPath]: authoredEslint };
+        if (directory === "" && extension !== "js") {
+          Reflect.deleteProperty(withAuthoredConfig, "eslint.config.js");
+        }
+        expect(
+          () => upgradeModuleWorkspaceSource(withAuthoredConfig),
+          configPath
+        ).toThrow(`Migrate the authored ${configPath} to .oxlintrc.json`);
+      }
+    }
+    const extraPackagePath = "packages/extra/package.json";
+    const extraScripts = { lint: "eslint src", "lint:fix": "eslint src --fix" };
+    const withExtraPackage = {
+      ...legacy,
+      [extraPackagePath]: JSON.stringify({
+        name: "extra",
+        scripts: extraScripts,
+      }),
+    };
+    expect(() => upgradeModuleWorkspaceSource(withExtraPackage)).toThrow(
+      `${extraPackagePath} scripts.lint`
+    );
+    expect(() => upgradeModuleWorkspaceSource(withExtraPackage)).toThrow(
+      `${extraPackagePath} scripts.lint:fix`
+    );
+    const migratedExtraScripts = {
+      lint: "oxlint src",
+      "lint:fix": "oxlint src --fix",
+    };
+    const migratedExtra = upgradeModuleWorkspaceSource({
+      ...withExtraPackage,
+      [extraPackagePath]: JSON.stringify({
+        name: "extra",
+        scripts: migratedExtraScripts,
+      }),
+    });
+    expect(
+      jsonOf<{ scripts: typeof migratedExtraScripts }>(
+        migratedExtra,
+        extraPackagePath
+      ).scripts
+    ).toEqual(migratedExtraScripts);
     const authoredOxlint = `${JSON.stringify({ rules: { "no-console": "error" } }, null, 2)}\n`;
+    const preservedPackageConfig = upgradeModuleWorkspaceSource({
+      ...legacy,
+      "packages/app/.oxlintrc.json": authoredOxlint,
+      "packages/app/eslint.config.mjs": authoredEslint,
+    });
+    expect(preservedPackageConfig["packages/app/eslint.config.mjs"]).toBe(
+      authoredEslint
+    );
+    expect(preservedPackageConfig["packages/app/.oxlintrc.json"]).toBe(
+      authoredOxlint
+    );
     const preserved = upgradeModuleWorkspaceSource({
       ...legacy,
       ".oxlintrc.json": authoredOxlint,

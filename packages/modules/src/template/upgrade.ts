@@ -36,6 +36,12 @@ import {
   WORKSPACE_SCRIPTS,
 } from "./scaffold";
 
+const ESLINT_CONFIGURATION_PATH = /(?:^|\/)eslint\.config\.[cm]?[jt]s$/u;
+const WORKSPACE_PACKAGE_MANIFEST_PATH =
+  /^(?:packages\/[^/]+\/)?package\.json$/u;
+const ESLINT_SCRIPT_REFERENCE =
+  /(?:^|[\s/\\;&|()'"])eslint(?:\.[cm]?js)?(?=$|[\s;&|()'"])/u;
+
 const DATABASE_INDEX_PATH = "packages/database/src/index.ts";
 const NOTES_MIGRATION_PATH = "packages/database/drizzle/0000_notes.sql";
 const SERVER_INDEX_PATH = "packages/server/src/index.ts";
@@ -139,14 +145,22 @@ export function upgradeModuleWorkspaceSource(
     return source;
   }
 
-  const eslint = source["eslint.config.js"];
-  if (
-    Object.hasOwn(source, "eslint.config.js") &&
-    eslint !== ESLINT_CONFIGURATION_SOURCE &&
-    !Object.hasOwn(source, ".oxlintrc.json")
-  ) {
+  const authoredConfigs = Object.keys(source).filter((filePath) => {
+    if (!ESLINT_CONFIGURATION_PATH.test(filePath)) {
+      return false;
+    }
+    if (
+      filePath === "eslint.config.js" &&
+      source[filePath] === ESLINT_CONFIGURATION_SOURCE
+    ) {
+      return false;
+    }
+    const directory = filePath.slice(0, filePath.lastIndexOf("/") + 1);
+    return !Object.hasOwn(source, `${directory}.oxlintrc.json`);
+  });
+  if (authoredConfigs.length > 0) {
     throw new ModuleTemplateCompositionError(
-      "Migrate the authored eslint.config.js to .oxlintrc.json before upgrading this Module workspace"
+      `Migrate the authored ${authoredConfigs.sort().join(", ")} to .oxlintrc.json before upgrading this Module workspace`
     );
   }
 
@@ -177,6 +191,26 @@ export function upgradeModuleWorkspaceSource(
   }
   if (sdk !== undefined) {
     syncModuleSdk(files, sdk);
+  }
+  const eslintScripts = Object.entries(files).flatMap(([filePath, content]) => {
+    if (!WORKSPACE_PACKAGE_MANIFEST_PATH.test(filePath)) {
+      return [];
+    }
+    const manifest = parseJsonRecord(content);
+    if (manifest === null || !isRecord(manifest.scripts)) {
+      return [];
+    }
+    return Object.entries(manifest.scripts)
+      .filter(
+        ([, command]) =>
+          typeof command === "string" && ESLINT_SCRIPT_REFERENCE.test(command)
+      )
+      .map(([name]) => `${filePath} scripts.${name}`);
+  });
+  if (eslintScripts.length > 0) {
+    throw new ModuleTemplateCompositionError(
+      `Migrate ESLint scripts before upgrading this Module workspace: ${eslintScripts.sort().join(", ")}`
+    );
   }
   files[".foundry/provenance.json"] = formatJson({
     ...provenance,
