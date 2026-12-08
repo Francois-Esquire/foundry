@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { TaskConflictError, Tasks } from "@foundry/tasks";
+import { Tasks } from "@foundry/tasks";
 import type { DomainEvent, TaskEvent } from "@foundry.sh/marbles";
 import {
   agent,
@@ -22,6 +22,14 @@ import {
   it,
   vi,
 } from "vitest";
+import {
+  tasks as authoringTasks,
+  TaskConflictError,
+  TaskError,
+  type TaskErrorCode,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+} from "~/authoring";
 import type { CollectInput } from "~/authoring/catalog";
 import { setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
@@ -74,6 +82,35 @@ describe("tasks", () => {
   it("is held in memory in a script no host loaded", async () => {
     const task = await tasks.create({ title: "Scripted" });
     expect((await tasks.get(task.id))?.title).toBe("Scripted");
+  });
+
+  it("re-exports TaskError classes from authoring so duplicate create conflicts can be caught by instanceof", async () => {
+    const state = machine.workspace();
+    const engine = host(state);
+    await engine.start();
+
+    const created = await authoringTasks.create({
+      id: "tsk-authoring-conflict",
+      title: "Original",
+    });
+
+    let caught: unknown;
+    try {
+      await authoringTasks.create({
+        id: created.id,
+        title: "Duplicate",
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(TaskError);
+    expect(caught).toBeInstanceOf(TaskConflictError);
+    const code: TaskErrorCode | undefined =
+      caught instanceof TaskError ? caught.code : undefined;
+    expect(code).toBe("conflict");
+    expect(TaskNotFoundError.prototype).toBeInstanceOf(TaskError);
+    expect(TaskRevisionConflictError.prototype).toBeInstanceOf(TaskError);
   });
 
   it("is the host's workspace tasks, delivered to what the source observes", async () => {

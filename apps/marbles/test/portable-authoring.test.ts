@@ -168,6 +168,10 @@ describe("portable authoring and export-based registration", () => {
       Object.keys(authoring).sort(),
       "top-level authoring exports"
     ).toEqual([
+      "TaskConflictError",
+      "TaskError",
+      "TaskNotFoundError",
+      "TaskRevisionConflictError",
       "agent",
       "artifact",
       "bail",

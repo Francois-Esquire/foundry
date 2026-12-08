@@ -312,7 +312,7 @@ export class ProviderConfiguration {
     }
     throw new ConfigurationError(
       "PROVIDERS_NOT_CONFIGURED",
-      "No model providers are configured. Run marbles in a terminal to set them up."
+      "No model providers are configured. Run marbles providers setup --yes (or marbles providers to inspect detected providers)."
     );
   }
 

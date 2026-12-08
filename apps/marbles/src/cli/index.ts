@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline/promises";
 import { dispose as disposeDefaultRuntime } from "~/authoring/runtime";
 import {
   type CommandDefinition,
@@ -11,6 +10,7 @@ import {
 import { dashboardCommand } from "~/cli/commands/dashboard";
 import { listCommand } from "~/cli/commands/list";
 import { mcpCommand } from "~/cli/commands/mcp";
+import { askYes, providersCommand } from "~/cli/commands/providers";
 import {
   artifactsCommand,
   runsCommand,
@@ -67,6 +67,7 @@ export const COMMAND_LIST = [
   startCommand,
   stopCommand,
   mcpCommand,
+  providersCommand,
   settingsCommand,
 ] as const;
 
@@ -76,6 +77,7 @@ export const COMMANDS = {
   help: helpCommand,
   list: listCommand,
   mcp: mcpCommand,
+  providers: providersCommand,
   runs: runsCommand,
   sandboxes: sandboxesCommand,
   sessions: sessionsCommand,
@@ -321,19 +323,6 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   const parsed = definition.parse(positional, flags);
   return { ...flags, ...parsed, command: name } as ParsedArgs;
-}
-
-async function askYes(question: string): Promise<boolean> {
-  const prompt = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  try {
-    const answer = (await prompt.question(question)).trim().toLowerCase();
-    return answer === "" || answer === "y" || answer === "yes";
-  } finally {
-    prompt.close();
-  }
 }
 
 async function dispatch(

@@ -11,6 +11,7 @@ export type {
   TaskAvailability,
   TaskDelta,
   TaskDependenciesPatch,
+  TaskErrorCode,
   TaskEvent,
   TaskNode,
   TaskQuery,
@@ -19,6 +20,12 @@ export type {
   TaskToken,
   TaskUpdateEntry,
   TaskUpdatePatch,
+} from "@foundry/tasks";
+export {
+  TaskConflictError,
+  TaskError,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
 } from "@foundry/tasks";
 export type {
   Account,

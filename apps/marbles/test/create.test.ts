@@ -207,7 +207,7 @@ it("runs model-free work without provider configuration, and refuses a session w
     await engine.start();
     await expect(engine.run("count", {})).resolves.toBe(1);
     await expect(engine.run("review", {})).rejects.toThrow(
-      "No model providers are configured. Run marbles in a terminal to set them up."
+      "No model providers are configured. Run marbles providers setup --yes (or marbles providers to inspect detected providers)."
     );
     await engine.providers?.add(
       { id: "codex", plugin: "codex", settings: { binPath: fakeCodex(root) } },

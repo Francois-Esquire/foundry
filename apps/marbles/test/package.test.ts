@@ -504,7 +504,14 @@ step(123);
       join(consumer, "host.ts"),
       `
 import { packedWorkflow } from "./marbles.config";
-import { step } from "@foundry.sh/marbles";
+import {
+  step,
+  TaskConflictError,
+  TaskError,
+  type TaskErrorCode,
+  TaskNotFoundError,
+  TaskRevisionConflictError,
+} from "@foundry.sh/marbles";
 import {
   Artifacts,
   Engine,
@@ -514,6 +521,10 @@ import {
   Models,
   PORTABLE_OWNER_LIVENESS,
   Sessions,
+  TaskConflictError as LibTaskConflictError,
+  TaskError as LibTaskError,
+  TaskNotFoundError as LibTaskNotFoundError,
+  TaskRevisionConflictError as LibTaskRevisionConflictError,
   Tasks,
 } from "@foundry.sh/marbles/lib";
 import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
@@ -556,6 +567,28 @@ const greeted = await engine.run<{ greeting: string }>("packed-workflow", { name
 const value = await engine.run<number>("host-save", { n: 1 });
 const recorded = engine.executions.list().find((entry) => entry.name === "host-save");
 const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
+if (
+  TaskError !== LibTaskError ||
+  TaskConflictError !== LibTaskConflictError ||
+  TaskNotFoundError !== LibTaskNotFoundError ||
+  TaskRevisionConflictError !== LibTaskRevisionConflictError
+) {
+  throw new Error("TaskError classes must be identical across @foundry.sh/marbles and @foundry.sh/marbles/lib");
+}
+const duplicateError = await new Tasks({ store: engine.taskStore })
+  .create({ id: created.id, title: "Duplicate packed task" })
+  .catch((error: unknown) => error);
+if (
+  !(duplicateError instanceof TaskError) ||
+  !(duplicateError instanceof TaskConflictError) ||
+  !(duplicateError instanceof LibTaskError)
+) {
+  throw new Error("TaskError instanceof must hold across entry points");
+}
+const duplicateCode: TaskErrorCode = duplicateError.code;
+if (duplicateCode !== "conflict") {
+  throw new Error(\`Expected conflict error code, got \${duplicateCode}\`);
+}
 const listed = engine.definitions().map((entry) => entry.name).join(",");
 await engine.stop();
 await engine.dispose();

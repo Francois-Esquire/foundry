@@ -1,4 +1,5 @@
 import { ReentrantCallError } from "@foundry/lib/turns";
+import { UsageAccountNotFoundError } from "@foundry/usage";
 import { DatabaseBusyError } from "~/database/busy";
 import { IncompatibleDatabaseError } from "~/database/migrate";
 import { UnreadableDatabaseError } from "~/database/open";
@@ -40,6 +41,7 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof RunEndedError ||
     error instanceof RunOutputError ||
     error instanceof TaskStorageError ||
-    error instanceof UnreadableDatabaseError
+    error instanceof UnreadableDatabaseError ||
+    error instanceof UsageAccountNotFoundError
   );
 }
