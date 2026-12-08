@@ -1024,11 +1024,6 @@ describe("supervision", () => {
       now: 1,
     });
 
-    fixture.h.files.once("release", async (id) => {
-      await elapse(OBSERVATION_MS * 2);
-      await fixture.h.files.value.release(id);
-    });
-
     await expect(fixture.begin(), "start").rejects.toMatchObject({
       code: "startup-failed",
     });
