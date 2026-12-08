@@ -1,5 +1,6 @@
 import {
   claimRun,
+  type ErrorShape,
   enqueueJob,
   type QueueEvent,
   type RunOutcome,
@@ -539,5 +540,86 @@ describe("a store that refuses writes", () => {
     expect(runs.map((each) => each.state)).toEqual([
       { availableAt: 60_000, kind: "queued", queuedAt: 0 },
     ]);
+  });
+});
+
+describe("handler timeouts", () => {
+  it("preserves handler errors tagged TimeoutError before the deadline while still failing true timeouts", async () => {
+    const store = await memoryStore();
+    const entered = await Effect.runPromise(Deferred.make<void>());
+    let timedOutSignal: AbortSignal | undefined;
+    const upstreamError = {
+      _tag: "TimeoutError",
+      message: "upstream timed out",
+      name: "UpstreamTimeout",
+    } as ErrorShape;
+
+    const result = await run(
+      withQueue(store, {}, (queue) =>
+        Effect.gen(function* () {
+          yield* queue.register("upstream-timeout", () =>
+            Effect.fail(upstreamError)
+          );
+          yield* queue.register("hang", ({ signal }) => {
+            timedOutSignal = signal;
+            return Effect.andThen(
+              Deferred.succeed(entered, undefined),
+              Effect.never
+            );
+          });
+
+          const immediate = yield* queue.submit({
+            handler: { name: "upstream-timeout" },
+            policy: { timeoutMs: 10_000 },
+          });
+          const settledImmediate = yield* queue.awaitJob(immediate.id);
+          const immediateRuns = yield* runsOf(queue, immediate.id);
+
+          const slow = yield* queue.submit({
+            handler: { name: "hang" },
+            policy: { timeoutMs: 10_000 },
+          });
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust(10_000);
+          const settledSlow = yield* queue.awaitJob(slow.id);
+
+          return { immediateRuns, settledImmediate, settledSlow };
+        })
+      )
+    );
+
+    expect(
+      result.settledImmediate.state,
+      "preserves source error on job"
+    ).toMatchObject({
+      error: {
+        message: "upstream timed out",
+        name: "UpstreamTimeout",
+      },
+      kind: "failed",
+    });
+    expect(
+      result.immediateRuns[0]?.state,
+      "preserves source error on run"
+    ).toMatchObject({
+      error: {
+        message: "upstream timed out",
+        name: "UpstreamTimeout",
+      },
+      kind: "failed",
+    });
+    expect(
+      result.settledSlow.state,
+      "maps configured deadline expiry"
+    ).toMatchObject({
+      error: {
+        message: "run exceeded 10000ms",
+        name: "timeout",
+      },
+      kind: "failed",
+    });
+    expect(timedOutSignal?.aborted, "true timeout aborts handler signal").toBe(
+      true
+    );
   });
 });

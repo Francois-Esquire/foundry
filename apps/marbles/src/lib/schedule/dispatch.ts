@@ -51,15 +51,21 @@ export class ScheduleDispatcher {
   readonly #options: DispatcherOptions;
   readonly #followed = new Map<string, Followed>();
   readonly #open = new Map<string, Promise<unknown>>();
+  readonly #cancellations = new Map<string, Promise<void>>();
+  readonly #cancelled = new Set<string>();
   readonly #jobs = new Map<string, string>();
   readonly #stopping = new AbortController();
 
   constructor(engine: ScheduledEngine, options: DispatcherOptions) {
     this.#engine = engine;
     this.#options = options;
-    options.cancel.addEventListener("abort", () => this.#cancelOpen(), {
-      once: true,
-    });
+    options.cancel.addEventListener(
+      "abort",
+      () => {
+        this.#startOpenCancellations();
+      },
+      { once: true }
+    );
   }
 
   get layer(): Layer.Layer<ScheduleDispatch> {
@@ -70,11 +76,7 @@ export class ScheduleDispatcher {
         ScheduleDispatch.of({
           cancel: (jobId) => dispatchEffect(() => this.#cancel(jobId)),
           status: (jobId) => dispatchEffect(() => this.#status(jobId)),
-          // Track a launched run before shutdown can interrupt dispatch.
-          submit: (request) =>
-            dispatchEffect(() => this.#dispatch(request)).pipe(
-              Effect.uninterruptible
-            ),
+          submit: (request) => this.#submit(request),
         })
       ),
       Logger.layer([
@@ -89,34 +91,62 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
-    if (this.#options.cancel.aborted) {
-      await this.#cancelOpen();
-    }
     for (;;) {
+      if (this.#options.cancel.aborted) {
+        this.#startOpenCancellations();
+      }
       const running = [...this.#open]
         .filter(
           ([id]) => this.#engine.executions.get(id)?.status !== "suspended"
         )
         .map(([, ending]) => ending);
-      if (running.length === 0) {
+      const cancelling = [...this.#cancellations.values()];
+      if (running.length === 0 && cancelling.length === 0) {
         return;
       }
+      if (running.length === 0) {
+        await Promise.allSettled(cancelling);
+        continue;
+      }
       await Promise.race([
-        Promise.allSettled(running),
+        Promise.allSettled([...running, ...cancelling]),
         new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS)),
       ]);
     }
   }
 
-  async #dispatch({
+  #submit({
     idempotencyKey,
     scheduleId,
-  }: DispatchRequest): Promise<{ readonly jobId: string }> {
+  }: DispatchRequest): Effect.Effect<
+    { readonly jobId: string },
+    DispatchError
+  > {
+    return Effect.suspend(() => {
+      const known = this.#jobs.get(idempotencyKey);
+      if (known !== undefined) {
+        return Effect.succeed({ jobId: known });
+      }
+      return dispatchEffect(() => this.#live(scheduleId)).pipe(
+        Effect.flatMap((schedule) =>
+          // Track a launched run before shutdown can interrupt dispatch.
+          dispatchEffect(() => this.#launch(schedule, idempotencyKey)).pipe(
+            Effect.uninterruptible
+          )
+        )
+      );
+    });
+  }
+
+  async #launch(
+    schedule: Schedule,
+    idempotencyKey: string
+  ): Promise<{ readonly jobId: string }> {
     const known = this.#jobs.get(idempotencyKey);
     if (known !== undefined) {
       return { jobId: known };
     }
-    const schedule = await this.#live(scheduleId);
+    this.#refuseWhenStopped();
     const { print } = this.#options;
     print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
     let started: Launched<unknown>;
@@ -201,18 +231,30 @@ export class ScheduleDispatcher {
       () => undefined
     );
     this.#open.set(id, settled);
-    settled.finally(() => this.#open.delete(id)).catch(() => undefined);
+    settled
+      .finally(() => {
+        this.#open.delete(id);
+        if (!this.#cancellations.has(id)) {
+          this.#cancelled.delete(id);
+        }
+      })
+      .catch(() => undefined);
     if (this.#options.cancel.aborted) {
-      this.#cancelOpen();
+      this.#cancelTracked(id);
     }
   }
 
-  async #cancelOpen(): Promise<void> {
-    await Promise.all(
-      [...this.#open.keys()].map((id) =>
-        this.#engine.cancel(id).catch(() => undefined)
-      )
-    );
+  #cancelTracked(id: string): void {
+    if (this.#cancellations.has(id) || this.#cancelled.has(id)) {
+      return;
+    }
+    this.#cancel(id).catch(() => undefined);
+  }
+
+  #startOpenCancellations(): void {
+    for (const id of this.#open.keys()) {
+      this.#cancelTracked(id);
+    }
   }
 
   async #status(jobId: string): Promise<DispatchStatus> {
@@ -245,8 +287,25 @@ export class ScheduleDispatcher {
   }
 
   async #cancel(jobId: string): Promise<void> {
-    if (refusedAt(jobId) === undefined) {
-      await this.#engine.cancel(jobId);
+    if (refusedAt(jobId) !== undefined) {
+      return;
     }
+    const pending = this.#cancellations.get(jobId);
+    if (pending !== undefined) {
+      return await pending;
+    }
+    this.#cancelled.add(jobId);
+    const cancelling = Promise.resolve()
+      .then(() => this.#engine.cancel(jobId))
+      .finally(() => {
+        if (this.#cancellations.get(jobId) === cancelling) {
+          this.#cancellations.delete(jobId);
+        }
+        if (!this.#open.has(jobId)) {
+          this.#cancelled.delete(jobId);
+        }
+      });
+    this.#cancellations.set(jobId, cancelling);
+    await cancelling;
   }
 }

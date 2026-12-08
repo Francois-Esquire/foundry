@@ -981,4 +981,78 @@ describe("checkpoint failures and retry bounds", () => {
       1
     );
   });
+
+  it("preserves immediate source errors tagged TimeoutError while mapping true deadline expiry", async () => {
+    const upstream = Object.assign(new Error("upstream timeout"), {
+      _tag: "TimeoutError",
+    });
+    const seenByRetry: unknown[] = [];
+    const failing = Step.create<null, string>({
+      config: {
+        retry: {
+          maxAttempts: 2,
+          shouldRetry: (error) => {
+            seenByRetry.push(error);
+            return false;
+          },
+        },
+        timeout: "10s",
+      },
+      execute: () => Promise.reject(upstream),
+      input: null,
+      name: "upstream-timeout",
+    });
+
+    let caught: unknown;
+    try {
+      await failing.run();
+    } catch (error) {
+      caught = error;
+    } finally {
+      await failing.dispose();
+    }
+
+    expect(caught, "caller receives original error unchanged").toBe(upstream);
+    expect(
+      seenByRetry[0],
+      "retry predicate receives original error unchanged"
+    ).toBe(upstream);
+    expect(seenByRetry).toHaveLength(1);
+
+    const expired = await Effect.runPromise(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const slow = Step.create<null, string>({
+          config: { timeout: "10s" },
+          execute: () => {
+            Effect.runSync(Deferred.succeed(entered, undefined));
+            return new Promise(() => undefined);
+          },
+          input: null,
+          name: "slow-step",
+        });
+        const fiber = yield* Effect.forkChild(
+          slow.executable
+            .drive(
+              { channels: slow.channels, composer: slow.composer },
+              loose(slow),
+              { stepMode: true }
+            )
+            .pipe(Effect.result)
+        );
+        yield* Deferred.await(entered);
+        yield* TestClock.adjust(Duration.seconds(10));
+        const outcome = yield* Fiber.join(fiber);
+        yield* Effect.promise(() => slow.dispose());
+        return outcome;
+      }).pipe(Effect.provide(TestClock.layer()))
+    );
+
+    expect(expired._tag, "true timeout fails").toBe("Failure");
+    if (expired._tag === "Failure") {
+      expect(expired.failure.message).toBe(
+        'Step "slow-step" timed out after 10s'
+      );
+    }
+  });
 });

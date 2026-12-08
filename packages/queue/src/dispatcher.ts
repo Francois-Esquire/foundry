@@ -41,14 +41,14 @@ const withTimeout =
   (effect: Effect.Effect<RunOutcome, ErrorShape>) =>
     timeoutMs === undefined
       ? effect
-      : Effect.timeout(effect, Duration.millis(timeoutMs)).pipe(
-          Effect.catchTag("TimeoutError", () =>
+      : Effect.timeoutOrElse(effect, {
+          duration: Duration.millis(timeoutMs),
+          orElse: () =>
             Effect.fail<ErrorShape>({
               message: `run exceeded ${timeoutMs}ms`,
               name: "timeout",
-            })
-          )
-        );
+            }),
+        });
 
 export interface DispatcherOptions {
   readonly capacity: Capacity;

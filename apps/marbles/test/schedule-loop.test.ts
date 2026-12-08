@@ -1,5 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
@@ -15,6 +17,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectInput } from "~/authoring/catalog";
 import type { Engine } from "~/lib/engine";
+import { feedMetadataOf, listFeedArtifacts } from "~/lib/feed";
 import { runStoreEffect } from "~/lib/runs/records";
 import type { ScheduledEngine } from "~/lib/schedule";
 import { registration } from "~/lib/schedule";
@@ -73,6 +76,69 @@ function fakeEngine(
     schedules,
     triggers: new MemoryTriggerStore(),
   } as unknown as ScheduledEngine;
+}
+
+function isCancelledFeedWrite(
+  metadata: Record<string, unknown> | undefined
+): boolean {
+  const feed = metadata?.feed;
+  if (typeof feed !== "object" || feed === null || !("input" in feed)) {
+    return false;
+  }
+  const { input } = feed as { readonly input?: unknown };
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    "status" in input &&
+    (input as { readonly status?: unknown }).status === "cancelled"
+  );
+}
+
+function gateCancelledFeedWrites() {
+  const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
+  const writeStarted = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  const originalWrite = artifacts.write.bind(artifacts);
+  artifacts.write = async (input) => {
+    if (isCancelledFeedWrite(input.metadata)) {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    }
+    return await originalWrite(input);
+  };
+  return { artifacts, releaseWrite, writeStarted };
+}
+
+async function feedInputStatuses(artifacts: Artifacts): Promise<string[]> {
+  return (await listFeedArtifacts(artifacts)).flatMap((artifact) => {
+    const status = feedMetadataOf(artifact)?.input?.status;
+    return status === undefined ? [] : [status];
+  });
+}
+
+async function flushTurns(turns = 5): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+}
+
+function submitThroughDispatcher(
+  dispatcher: ScheduleDispatcher,
+  scheduleId: string,
+  idempotencyKey: string
+): Promise<{ readonly jobId: string }> {
+  return Effect.runPromise(
+    Effect.flatMap(ScheduleDispatch, (dispatch) =>
+      dispatch.submit({
+        idempotencyKey,
+        scheduledFor: 1,
+        scheduleId,
+        target: { handler: { name: scheduleId }, input: null },
+      })
+    ).pipe(Effect.provide(dispatcher.layer))
+  );
 }
 
 describe("the schedule loop", { timeout: 20_000 }, () => {
@@ -463,6 +529,334 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       lines.some((line) => line.includes("database busy")),
       "transient store error logged"
     ).toBe(true);
+  });
+
+  it.each(["abort", "scheduler"] as const)(
+    "waits for suspended-run Feed cancellation persistence after %s cancellation removes the run from open tracking",
+    async (source) => {
+      const hold = step("hold").do(() => run.ask.question({ title: "Go on?" }));
+      const gated = gateCancelledFeedWrites();
+      const engine = await startEngine({
+        artifacts: gated.artifacts,
+        askable: true,
+        collect: [hold],
+        print: () => undefined,
+      });
+      engines.push(engine);
+      engine.schedule(every("hold", 50));
+
+      let cancelCalls = 0;
+      const originalCancel = engine.cancel.bind(engine);
+      engine.cancel = (runId) => {
+        cancelCalls += 1;
+        return originalCancel(runId);
+      };
+
+      const cancel = new AbortController();
+      const dispatcher = new ScheduleDispatcher(engine, {
+        cancel: cancel.signal,
+        print: () => undefined,
+      });
+
+      try {
+        const { jobId } = await submitThroughDispatcher(
+          dispatcher,
+          "hold",
+          "hold:1"
+        );
+        await vi.waitFor(async () => {
+          expect(engine.executions.get(jobId)?.status).toBe("suspended");
+          expect(await feedInputStatuses(gated.artifacts)).toEqual(["open"]);
+        });
+
+        const cancelling =
+          source === "scheduler"
+            ? Effect.runPromise(
+                Effect.flatMap(ScheduleDispatch, (dispatch) =>
+                  dispatch.cancel(jobId, "superseded")
+                ).pipe(Effect.provide(dispatcher.layer))
+              )
+            : undefined;
+        if (source === "abort") {
+          cancel.abort();
+        }
+        await gated.writeStarted.promise;
+        cancel.abort();
+
+        const statusOf = Effect.flatMap(ScheduleDispatch, (dispatch) =>
+          dispatch.status(jobId)
+        ).pipe(Effect.provide(dispatcher.layer));
+        await vi.waitFor(async () =>
+          expect((await Effect.runPromise(statusOf)).kind).toBe("settled")
+        );
+
+        let drained = false;
+        const draining = dispatcher.drain().then(() => {
+          drained = true;
+        });
+        await flushTurns();
+        expect(
+          drained,
+          "drain waits for gated Feed cancellation write after run leaves #open"
+        ).toBe(false);
+        expect(
+          await feedInputStatuses(gated.artifacts),
+          "Feed status remains open while write is held"
+        ).toEqual(["open"]);
+
+        gated.releaseWrite.resolve();
+        await draining;
+        await cancelling;
+
+        expect(
+          await feedInputStatuses(gated.artifacts),
+          "Feed status persisted as cancelled before drain returned"
+        ).toEqual(["cancelled"]);
+        expect(cancelCalls, "cancellation deduplicated per run ID").toBe(1);
+      } finally {
+        gated.releaseWrite.resolve();
+      }
+    }
+  );
+
+  it("joins late-tracked suspended monitor target cancellations during drain and preserves non-aborted retirement", async () => {
+    const setupMonitor = async (name: string) => {
+      const root = temporaryDirectory(`marbles-${name}-`);
+      writeFileSync(join(root, "guide.md"), "one\n");
+      const askTarget = step("ask-target").do(() =>
+        run.ask.question({ title: `Approve ${name}?` })
+      );
+      const watch = monitor("**/*.md")
+        .name(name)
+        .do(() => askTarget({}));
+      const gated = gateCancelledFeedWrites();
+      const engine = await startEngine({
+        artifacts: gated.artifacts,
+        askable: true,
+        catalog: Catalog.collect([askTarget, watch]),
+        print: () => undefined,
+        root,
+      });
+      engines.push(engine);
+
+      const clearReached = Promise.withResolvers<void>();
+      const releaseClear = Promise.withResolvers<void>();
+      const originalClear = engine.triggers.clearPendingLaunch.bind(
+        engine.triggers
+      );
+      engine.triggers.clearPendingLaunch = async (key) => {
+        if (key === name) {
+          clearReached.resolve();
+          await releaseClear.promise;
+        }
+        await originalClear(key);
+      };
+
+      return { clearReached, engine, gated, releaseClear };
+    };
+
+    const aborted = await setupMonitor("watch-late-cancel");
+    try {
+      const cancel = new AbortController();
+      const dispatcher = new ScheduleDispatcher(aborted.engine, {
+        cancel: cancel.signal,
+        print: () => undefined,
+      });
+      await submitThroughDispatcher(
+        dispatcher,
+        "watch-late-cancel",
+        "watch-late-cancel:1"
+      );
+      await aborted.clearReached.promise;
+      await vi.waitFor(async () => {
+        const target = aborted.engine.executions
+          .list()
+          .find((item) => item.name === "ask-target");
+        expect(target?.status).toBe("suspended");
+        expect(await feedInputStatuses(aborted.gated.artifacts)).toEqual([
+          "open",
+        ]);
+      });
+
+      cancel.abort();
+      let drained = false;
+      const draining = dispatcher.drain().then(() => {
+        drained = true;
+      });
+      await flushTurns();
+
+      aborted.releaseClear.resolve();
+      await aborted.gated.writeStarted.promise;
+      await flushTurns();
+
+      expect(
+        drained,
+        "drain waits for late-tracked suspended target cancellation"
+      ).toBe(false);
+      expect(
+        await feedInputStatuses(aborted.gated.artifacts),
+        "target Feed entry still open while write is held"
+      ).toEqual(["open"]);
+
+      aborted.gated.releaseWrite.resolve();
+      await draining;
+
+      const target = aborted.engine.executions
+        .list()
+        .find((item) => item.name === "ask-target");
+      expect(target?.status, "late-tracked target cancelled").toBe("cancelled");
+      expect(
+        await feedInputStatuses(aborted.gated.artifacts),
+        "target Feed cancellation persisted"
+      ).toEqual(["cancelled"]);
+    } finally {
+      aborted.releaseClear.resolve();
+      aborted.gated.releaseWrite.resolve();
+    }
+
+    const retired = await setupMonitor("watch-retire");
+    try {
+      const cancel = new AbortController();
+      const dispatcher = new ScheduleDispatcher(retired.engine, {
+        cancel: cancel.signal,
+        print: () => undefined,
+      });
+      await submitThroughDispatcher(
+        dispatcher,
+        "watch-retire",
+        "watch-retire:1"
+      );
+      await retired.clearReached.promise;
+      await vi.waitFor(async () => {
+        const target = retired.engine.executions
+          .list()
+          .find((item) => item.name === "ask-target");
+        expect(target?.status).toBe("suspended");
+        expect(await feedInputStatuses(retired.gated.artifacts)).toEqual([
+          "open",
+        ]);
+      });
+
+      const draining = dispatcher.drain();
+      retired.releaseClear.resolve();
+      await draining;
+
+      const target = retired.engine.executions
+        .list()
+        .find((item) => item.name === "ask-target");
+      expect(
+        target?.status,
+        "non-aborted retirement leaves suspended target suspended"
+      ).toBe("suspended");
+      expect(
+        await feedInputStatuses(retired.gated.artifacts),
+        "non-aborted retirement leaves Feed entry open"
+      ).toEqual(["open"]);
+    } finally {
+      retired.releaseClear.resolve();
+      retired.gated.releaseWrite.resolve();
+    }
+  });
+
+  it("finishes shutdown without releasing a hanging schedule lookup before launch", async () => {
+    let launches = 0;
+    const work = step("work").do(() => {
+      launches += 1;
+      return "ok";
+    });
+    const engine = await engineWith([work], every("hold", 20));
+
+    const lookupEntered = Promise.withResolvers<void>();
+    const neverReleased = Promise.withResolvers<readonly Schedule[]>();
+    let reads = 0;
+    const originalSchedules = engine.schedules.bind(engine);
+    engine.schedules = () => {
+      reads += 1;
+      if (reads === 1) {
+        return originalSchedules();
+      }
+      lookupEntered.resolve();
+      return neverReleased.promise;
+    };
+
+    const scheduler = startScheduler(engine);
+    try {
+      await lookupEntered.promise;
+      await scheduler.stop();
+      expect(launches, "zero runs launched").toBe(0);
+      expect(engine.executions.list(), "no executions started").toEqual([]);
+    } finally {
+      neverReleased.resolve([]);
+    }
+  });
+
+  it("keeps launch handoff uninterruptible so an in-flight launch during shutdown is tracked and cancelled", async () => {
+    const hold = step("hold").do(() =>
+      run.ask.question({ title: "Cancel after launch handoff?" })
+    );
+    const gated = gateCancelledFeedWrites();
+    const engine = await startEngine({
+      artifacts: gated.artifacts,
+      askable: true,
+      collect: [hold],
+      print: () => undefined,
+    });
+    engines.push(engine);
+    engine.schedule(every("hold", 20));
+
+    const launchEntered = Promise.withResolvers<void>();
+    const releaseLaunch = Promise.withResolvers<void>();
+    const originalLaunch = engine.launch.bind(engine);
+    engine.launch = (async (...args: Parameters<Engine["launch"]>) => {
+      const started = await originalLaunch(...args);
+      launchEntered.resolve();
+      await releaseLaunch.promise;
+      return started;
+    }) as Engine["launch"];
+
+    const scheduler = startScheduler(engine);
+    try {
+      await launchEntered.promise;
+      await vi.waitFor(async () => {
+        expect(engine.executions.list().map((item) => item.status)).toEqual([
+          "suspended",
+        ]);
+        expect(await feedInputStatuses(gated.artifacts)).toEqual(["open"]);
+      });
+
+      let stopped = false;
+      const stopping = scheduler.stop().then(() => {
+        stopped = true;
+      });
+      await flushTurns();
+      expect(
+        stopped,
+        "shutdown waits for in-flight launch handoff before draining"
+      ).toBe(false);
+
+      releaseLaunch.resolve();
+      await gated.writeStarted.promise;
+      await flushTurns();
+      expect(
+        stopped,
+        "shutdown waits for cancelled Feed persistence after launch handoff"
+      ).toBe(false);
+
+      gated.releaseWrite.resolve();
+      await stopping;
+
+      expect(
+        engine.executions.list().map((item) => item.status),
+        "late-launched run cancelled"
+      ).toEqual(["cancelled"]);
+      expect(
+        await feedInputStatuses(gated.artifacts),
+        "late-launched Feed entry cancelled"
+      ).toEqual(["cancelled"]);
+    } finally {
+      releaseLaunch.resolve();
+      gated.releaseWrite.resolve();
+    }
   });
 });
 

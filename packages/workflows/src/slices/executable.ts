@@ -598,14 +598,15 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
             timeoutMs === null
               ? baseExec
               : baseExec.pipe(
-                  Effect.timeout(timeoutMs),
-                  Effect.catchTag("TimeoutError", () =>
-                    Effect.fail(
-                      new Error(
-                        `Step "${step.name}" timed out after ${String(policy.timeout)}`
-                      )
-                    )
-                  )
+                  Effect.timeoutOrElse({
+                    duration: timeoutMs,
+                    orElse: () =>
+                      Effect.fail(
+                        new Error(
+                          `Step "${step.name}" timed out after ${String(policy.timeout)}`
+                        )
+                      ),
+                  })
                 );
 
           return yield* withTimeout;
