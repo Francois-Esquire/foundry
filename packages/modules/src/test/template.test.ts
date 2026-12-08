@@ -483,6 +483,23 @@ describe("Module template", () => {
       files
     );
 
+    const baseEslint =
+      "export default [{ rules: { 'no-console': 'error' } }];\n";
+    const withUnusedEslint = await composeModuleTemplate({
+      base: {
+        ...reactModuleBase,
+        files: { ...reactModuleBase.files, "eslint.config.mjs": baseEslint },
+      },
+      project: weatherProject,
+      sdk,
+    });
+    expect(withUnusedEslint.files["packages/app/eslint.config.mjs"]).toBe(
+      baseEslint
+    );
+    expect(upgradeModuleWorkspaceSource(withUnusedEslint.files)).toBe(
+      withUnusedEslint.files
+    );
+
     const gateway = (await importComposedSdk(files)).createProgramGateway();
     for (const mode of ["runtime", "development"]) {
       const { bound, unbound } = exchangeHeartbeats(gateway.websocket, mode);

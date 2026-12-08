@@ -1049,6 +1049,21 @@ Bun.serve({
     expect(() => upgradeModuleWorkspaceSource(withExtraPackage)).toThrow(
       `${extraPackagePath} scripts.lint:fix`
     );
+    for (const lint of [
+      "bunx eslint@10.7.0 src",
+      "npx eslint@latest src",
+      'bunx "eslint@^10.7.0" src --fix',
+    ]) {
+      expect(() =>
+        upgradeModuleWorkspaceSource({
+          ...legacy,
+          [extraPackagePath]: JSON.stringify({
+            name: "extra",
+            scripts: { lint },
+          }),
+        })
+      ).toThrow(`${extraPackagePath} scripts.lint`);
+    }
     const migratedExtraScripts = {
       lint: "oxlint src",
       "lint:fix": "oxlint src --fix",

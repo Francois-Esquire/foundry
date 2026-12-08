@@ -36,11 +36,12 @@ import {
   WORKSPACE_SCRIPTS,
 } from "./scaffold";
 
+const FIRST_OXLINT_COMPOSER_GENERATION = 14;
 const ESLINT_CONFIGURATION_PATH = /(?:^|\/)eslint\.config\.[cm]?[jt]s$/u;
 const WORKSPACE_PACKAGE_MANIFEST_PATH =
   /^(?:packages\/[^/]+\/)?package\.json$/u;
 const ESLINT_SCRIPT_REFERENCE =
-  /(?:^|[\s/\\;&|()'"])eslint(?:\.[cm]?js)?(?=$|[\s;&|()'"])/u;
+  /(?:^|[\s/\\;&|()'"])eslint(?:\.[cm]?js)?(?=$|[\s@;&|()'"])/u;
 
 const DATABASE_INDEX_PATH = "packages/database/src/index.ts";
 const NOTES_MIGRATION_PATH = "packages/database/drizzle/0000_notes.sql";
@@ -145,8 +146,14 @@ export function upgradeModuleWorkspaceSource(
     return source;
   }
 
+  const generation = Number(
+    COMPOSER_FORMAT.exec(String(provenance.format))?.[1]
+  );
   const authoredConfigs = Object.keys(source).filter((filePath) => {
-    if (!ESLINT_CONFIGURATION_PATH.test(filePath)) {
+    if (
+      generation >= FIRST_OXLINT_COMPOSER_GENERATION ||
+      !ESLINT_CONFIGURATION_PATH.test(filePath)
+    ) {
       return false;
     }
     if (
