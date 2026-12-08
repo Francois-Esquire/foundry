@@ -88,11 +88,11 @@
         "vitest": "^5.1.1",
       },
       "peerDependencies": {
-        "@anthropic-ai/claude-agent-sdk": "0.3.330",
-        "@anthropic-ai/sdk": "1.12.0",
-        "ai-sdk-provider-claude-code": "4.4.1",
-        "ai-sdk-provider-codex-cli": "2.4.0",
-        "ai-sdk-provider-pi": "0.1.0",
+        "@anthropic-ai/claude-agent-sdk": "^0.3.330",
+        "@anthropic-ai/sdk": "^1.12.0",
+        "ai-sdk-provider-claude-code": "^4.4.1",
+        "ai-sdk-provider-codex-cli": "^2.4.0",
+        "ai-sdk-provider-pi": "^0.1.0",
         "microsandbox": "0.7.16",
       },
       "optionalPeers": [
@@ -392,8 +392,8 @@
         "typescript": "^6.0.3",
       },
       "peerDependencies": {
-        "@ai-sdk/provider": "4.0.39",
-        "ai": "7.0.179",
+        "@ai-sdk/provider": "^4.0.39",
+        "ai": "^7.0.179",
       },
       "optionalPeers": [
         "@ai-sdk/provider",
@@ -446,10 +446,10 @@
         "vitest": "^5.1.1",
       },
       "peerDependencies": {
-        "@anthropic-ai/claude-agent-sdk": "0.3.330",
-        "ai-sdk-provider-claude-code": "4.4.1",
-        "ai-sdk-provider-codex-cli": "2.4.0",
-        "ai-sdk-provider-pi": "0.1.0",
+        "@anthropic-ai/claude-agent-sdk": "^0.3.330",
+        "ai-sdk-provider-claude-code": "^4.4.1",
+        "ai-sdk-provider-codex-cli": "^2.4.0",
+        "ai-sdk-provider-pi": "^0.1.0",
       },
       "optionalPeers": [
         "@anthropic-ai/claude-agent-sdk",
@@ -619,7 +619,7 @@
         "vitest": "^5.1.1",
       },
       "peerDependencies": {
-        "@anthropic-ai/claude-agent-sdk": "0.3.330",
+        "@anthropic-ai/claude-agent-sdk": "^0.3.330",
       },
       "optionalPeers": [
         "@anthropic-ai/claude-agent-sdk",
@@ -727,9 +727,14 @@
     },
   },
   "patchedDependencies": {
+    "@mariozechner/pi-ai@0.52.12": "patches/@mariozechner%2Fpi-ai@0.52.12.patch",
     "vitest@5.1.1": "patches/vitest@5.1.1.patch",
+    "ai-sdk-provider-claude-code@4.4.1": "patches/ai-sdk-provider-claude-code@4.4.1.patch",
   },
   "overrides": {
+    "@mariozechner/pi-ai@0.52.12": {
+      "@anthropic-ai/sdk": "1.12.0",
+    },
     "ai-sdk-provider-claude-code@4.4.1": {
       "@anthropic-ai/claude-agent-sdk": "0.3.330",
     },
@@ -4397,8 +4402,6 @@
     "@mapbox/node-pre-gyp/detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
     "@mariozechner/jiti/std-env": ["std-env@3.10.0", "", {}, "sha512-5GS12FdOZNliM5mAOxFRg7Ir0pWz8MdpYm6AY6VPkGpbA7ZzmbzNcBJQ0GPvvyWgcY7QAhCgf9Uy89I03faLkg=="],
-
-    "@mariozechner/pi-ai/@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.73.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-URURVzhxXGJDGUGFunIOtBlSl7KWvZiAAKY/ttTkZAkXT9bTPqdk2eK0b8qqSxXpikh3QKPnPYpiyX98zf5ebw=="],
 
     "@mariozechner/pi-ai/chalk": ["chalk@5.6.2", "", {}, "sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA=="],
 

@@ -73,16 +73,21 @@ provider.
 
 | Provider | What to install alongside Marbles | Auth |
 | --- | --- | --- |
-| Claude Code | `ai-sdk-provider-claude-code` plus `@anthropic-ai/claude-agent-sdk` | `claude` login on `PATH` |
+| Claude Code | `ai-sdk-provider-claude-code`, `@anthropic-ai/claude-agent-sdk`, and `@anthropic-ai/sdk` | `claude` login on `PATH` |
 | Codex | `ai-sdk-provider-codex-cli` | `codex` login on `PATH` |
 | Pi | `ai-sdk-provider-pi` | `pi auth` on `PATH` |
 | Vercel AI Gateway | Built in via `@foundry.sh/marbles/providers/vercel` | `AI_GATEWAY_API_KEY` |
 | OpenAI-compatible gateway | Built in via `@foundry.sh/marbles/providers/gateway` | Configured `baseURL` and API key env var |
 
+Claude adapter 4.4.1 installs its own older Agent SDK. To share the SDK installed
+alongside Marbles, configure the installation-root override in the
+[Marbles README](https://github.com/Francois-Esquire/foundry/tree/main/apps/marbles#install)
+before installing. The override is not inherited from Marbles.
+
 Install the adapter for the CLI you already use:
 
 ```sh
-bun add --global ai-sdk-provider-claude-code @anthropic-ai/claude-agent-sdk
+bun add --global ai-sdk-provider-claude-code@4.4.1 @anthropic-ai/claude-agent-sdk@0.3.330 @anthropic-ai/sdk@1.12.0
 # or
 bun add --global ai-sdk-provider-codex-cli
 ```

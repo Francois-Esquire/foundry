@@ -60,8 +60,8 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@ai-sdk/provider": "4.0.39",
-    "ai": "7.0.179"
+    "@ai-sdk/provider": "^4.0.39",
+    "ai": "^7.0.179"
   },
   "peerDependenciesMeta": {
     "@ai-sdk/provider": {
