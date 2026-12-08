@@ -72,14 +72,14 @@
   "dependencies": {
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
-    "ignore": "^7.0.16",
+    "ignore": "^7.0.17",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@foundry/tsconfig": "workspace:*",
     "@libsql/client": "^0.18.0",
     "@types/bun": "1.4.5",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.1",
     "drizzle-orm": "^0.45.4",
     "typescript": "^6.0.3",
