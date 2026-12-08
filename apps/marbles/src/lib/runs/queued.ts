@@ -25,6 +25,7 @@ import type { RunRecord } from "~/lib/runs/records";
 import { readRun, readRuns } from "~/lib/runs/records";
 import type { RunScopes } from "~/lib/runs/scope";
 import { PAUSE_KIND } from "~/lib/runs/scope";
+import { rejectionsOf, throwFailures } from "~/lib/shared/failures";
 
 export interface QueuedWorkflowsOptions {
   readonly askable: boolean;
@@ -226,25 +227,7 @@ export class QueuedWorkflows {
         }
       })
     );
-    const failures = settled.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : []
-    );
-    if (failures.length > 0) {
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      const details = [
-        ...new Set(
-          failures.map((error) =>
-            error instanceof Error ? error.message : String(error)
-          )
-        ),
-      ].join("; ");
-      throw new AggregateError(
-        failures,
-        `Failed to cancel followed runs: ${details}`
-      );
-    }
+    throwFailures(rejectionsOf(settled), "Failed to cancel followed runs");
   }
 
   async cancelQuestions(): Promise<void> {

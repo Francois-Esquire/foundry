@@ -75,8 +75,9 @@ export const createQueueClient = (
   const runtime = ManagedRuntime.make(
     Queue.layer(queueOptions).pipe(Layer.provide(store))
   );
-  // Preserve microtask ordering for client callbacks and cancellation.
-  const runOptions = { scheduler: new FxScheduler.MixedScheduler("sync") };
+  const microtaskOrdered = {
+    scheduler: new FxScheduler.MixedScheduler("sync"),
+  };
   const listeners = new Set<(event: QueueEvent) => void>();
   const fanOut = Effect.runSync(Scope.make());
   const announce = (event: QueueEvent) =>
@@ -96,11 +97,11 @@ export const createQueueClient = (
         Effect.forkIn(Stream.runForEach(events, announce), fanOut)
       )
     ),
-    runOptions
+    microtaskOrdered
   );
   const run = async <A, E>(effect: Effect.Effect<A, E, Queue>): Promise<A> => {
     settledValue(await ready);
-    return settledValue(await runtime.runPromiseExit(effect, runOptions));
+    return settledValue(await runtime.runPromiseExit(effect, microtaskOrdered));
   };
   const use = <A, E>(
     operation: (queue: QueueService) => Effect.Effect<A, E>

@@ -17,7 +17,11 @@ import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
 import type { RunQueue, SubmitOptions } from "~/lib/runs/queue";
 import type { TaskContext, TaskDefinition } from "~/lib/runs/tasks";
+import { rejectionsOf, throwFailures } from "~/lib/shared/failures";
 import { storableJson } from "~/lib/shared/json-data";
+import { sleep } from "~/lib/shared/sleep";
+
+const SETTLED_RETRY_MS = 50;
 
 export interface DefinitionLaunch {
   readonly key?: string;
@@ -522,11 +526,11 @@ export class Launcher {
     const owned = this.#pending();
     const failures: unknown[] = [];
     for (const run of owned.filter((each) => each.status === "queued")) {
-      try {
-        await this.#cancelOwned(run, cancelledBefore(run.id));
-      } catch (error) {
-        failures.push(error);
-      }
+      await this.#cancelOwned(run, cancelledBefore(run.id)).catch(
+        (error: unknown) => {
+          failures.push(error);
+        }
+      );
     }
     const running = await Promise.allSettled(
       owned
@@ -535,27 +539,10 @@ export class Launcher {
           this.#cancelOwned(run, `run ${run.id} stopped with the engine`)
         )
     );
-    for (const outcome of running) {
-      if (outcome.status === "rejected") {
-        failures.push(outcome.reason);
-      }
-    }
-    if (failures.length > 0) {
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      const details = [
-        ...new Set(
-          failures.map((error) =>
-            error instanceof Error ? error.message : String(error)
-          )
-        ),
-      ].join("; ");
-      throw new AggregateError(
-        failures,
-        `Failed to cancel pending runs: ${details}`
-      );
-    }
+    throwFailures(
+      [...failures, ...rejectionsOf(running)],
+      "Failed to cancel pending runs"
+    );
   }
 
   async #cancelOwned(run: ExecutionRun, reason: string): Promise<void> {
@@ -571,7 +558,8 @@ export class Launcher {
 
   async idle(signal?: AbortSignal): Promise<void> {
     await Promise.all(this.#launching);
-    while (!signal?.aborted && this.#pending().length > 0) {
+    const busy = () => !signal?.aborted && this.#pending().length > 0;
+    while (busy()) {
       const changed = Promise.withResolvers<void>();
       const unwatch = this.executions.watch(() => changed.resolve());
       const onAbort = () => changed.resolve();
@@ -579,7 +567,7 @@ export class Launcher {
       try {
         const pending = this.#pending();
         await Promise.all(pending.map((run) => this.#refreshed(run.id)));
-        if (!signal?.aborted && this.#pending().length > 0) {
+        if (busy()) {
           let settledFailed = false;
           await Promise.race([
             changed.promise,
@@ -589,18 +577,8 @@ export class Launcher {
               })
             ),
           ]);
-          if (settledFailed && !signal?.aborted && this.#pending().length > 0) {
-            await new Promise<void>((resolve) => {
-              const done = () => {
-                clearTimeout(timer);
-                resolve();
-              };
-              const timer = setTimeout(() => {
-                signal?.removeEventListener("abort", done);
-                resolve();
-              }, 50);
-              signal?.addEventListener("abort", done, { once: true });
-            });
+          if (settledFailed && busy()) {
+            await sleep(SETTLED_RETRY_MS, signal);
           }
         }
       } finally {

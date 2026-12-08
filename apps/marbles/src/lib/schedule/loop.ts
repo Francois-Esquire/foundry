@@ -11,6 +11,7 @@ import type { ScheduledEngine } from "~/lib/schedule";
 import { registration } from "~/lib/schedule";
 import { ScheduleDispatcher } from "~/lib/schedule/dispatch";
 import type { Schedule } from "~/lib/schedule/triggers";
+import { sleep } from "~/lib/shared/sleep";
 
 const POLL_MS = 1000;
 const SETTLE_POLL_MS = 1000;
@@ -22,18 +23,6 @@ export interface ScheduleLoopOptions {
   readonly liveness?: OwnerLiveness;
   readonly print: (line: string) => void;
   readonly signal: AbortSignal;
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, ms);
-    function done() {
-      signal.removeEventListener("abort", done);
-      clearTimeout(timer);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
 }
 
 export async function runScheduler(

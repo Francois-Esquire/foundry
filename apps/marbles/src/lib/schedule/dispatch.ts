@@ -16,6 +16,7 @@ import {
   startScheduled,
 } from "~/lib/schedule";
 import type { Schedule } from "~/lib/schedule/triggers";
+import { sleep } from "~/lib/shared/sleep";
 
 const REFUSED = /^refused-(\d+)-/;
 const SUSPENDED_POLL_MS = 250;
@@ -118,7 +119,7 @@ export class ScheduleDispatcher {
       }
       await Promise.race([
         Promise.allSettled(running),
-        new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS)),
+        sleep(SUSPENDED_POLL_MS),
       ]);
     }
   }
@@ -157,7 +158,7 @@ export class ScheduleDispatcher {
       }
     }
     if (retryable) {
-      await new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS));
+      await sleep(SUSPENDED_POLL_MS);
     }
     return true;
   }
@@ -186,7 +187,6 @@ export class ScheduleDispatcher {
       }
       return dispatchEffect(() => this.#live(scheduleId)).pipe(
         Effect.flatMap((schedule) =>
-          // Track a launched run before shutdown can interrupt dispatch.
           dispatchEffect(() => this.#launch(schedule, idempotencyKey)).pipe(
             Effect.uninterruptible
           )

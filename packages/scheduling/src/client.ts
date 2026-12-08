@@ -59,8 +59,9 @@ export const createSchedulerClient = (
       Layer.provideMerge(Layer.merge(dispatch, store))
     )
   );
-  // Preserve microtask ordering for client callbacks and cancellation.
-  const runOptions = { scheduler: new FxScheduler.MixedScheduler("sync") };
+  const microtaskOrdered = {
+    scheduler: new FxScheduler.MixedScheduler("sync"),
+  };
   const listeners = new Set<(event: ScheduleEvent) => void>();
   const fanOut = Effect.runSync(Scope.make());
   const announce = (event: ScheduleEvent) =>
@@ -80,7 +81,7 @@ export const createSchedulerClient = (
         Effect.forkIn(Stream.runForEach(events, announce), fanOut)
       )
     ),
-    runOptions
+    microtaskOrdered
   );
   const use = async <A, E>(
     operation: (scheduler: SchedulerService) => Effect.Effect<A, E>
@@ -89,7 +90,7 @@ export const createSchedulerClient = (
     return settledValue(
       await runtime.runPromiseExit(
         Effect.flatMap(Scheduler, operation),
-        runOptions
+        microtaskOrdered
       )
     );
   };
