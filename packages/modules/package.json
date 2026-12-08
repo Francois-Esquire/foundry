@@ -90,7 +90,7 @@
   "devDependencies": {
     "@foundry/tsconfig": "workspace:*",
     "@libsql/client": "^0.18.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
     "drizzle-orm": "^0.45.4",
     "typescript": "^6.0.3",
