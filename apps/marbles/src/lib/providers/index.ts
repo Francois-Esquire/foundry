@@ -1012,7 +1012,7 @@ export class ProviderConfiguration {
     if (!plugin) {
       return undefinedProvider(entry.plugin);
     }
-    if (entry.id !== entry.plugin && this.#plugins.has(entry.id)) {
+    if (this.#isReservedId(entry)) {
       return `"${entry.id}" is reserved for the "${entry.id}" provider plugin`;
     }
     if (plugin.binding === "workspace" && scope === "machine") {
@@ -1263,6 +1263,10 @@ export class ProviderConfiguration {
     ).slice(0, 32);
   }
 
+  #isReservedId(entry: ProviderEntryRecord): boolean {
+    return entry.id !== entry.plugin && this.#plugins.has(entry.id);
+  }
+
   #listingOf(plugin: ProviderPlugin, settings: unknown): Listing | undefined {
     return plugin.list
       ? this.#listings.get(
@@ -1302,7 +1306,8 @@ export class ProviderConfiguration {
             entry.enabled &&
             plugin?.list &&
             parsed?.success &&
-            eligible(entry.id)
+            eligible(entry.id) &&
+            !this.#isReservedId(entry)
           )
         ) {
           return [];

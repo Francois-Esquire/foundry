@@ -243,7 +243,7 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
   if (!overridesAccount) {
     execution?.assertAccount?.(modelId);
   }
-  const apiKey = options.apiKey || execution?.apiKey;
+  const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
   return await resolveAuth(harness, {
     ...options,
     ...(apiKey === undefined ? {} : { apiKey }),

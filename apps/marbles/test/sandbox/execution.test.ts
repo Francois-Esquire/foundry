@@ -155,3 +155,38 @@ it("falls back to the first-party driver, with no instance environment, when no 
     expect.not.objectContaining({ env: expect.anything() }),
   ]);
 });
+
+it("does not override a per-session Claude OAuth token with an execution API key", async () => {
+  const driver = { custom: true } as unknown as HarnessTurnDriver;
+  await createSandboxSession({
+    agentId: "coder",
+    container,
+    drivers: FIRST_PARTY_DRIVERS,
+    execution: {
+      ...codex("claude-work", {}),
+      apiKey: "execution-key",
+      driver: vi.fn(() => driver),
+      harness: "claude-code",
+    },
+    guestAuth,
+    harness: "claude-code",
+    hostCwd: process.cwd(),
+    instructions: "inspect",
+    modelId: "sonnet",
+    options: {
+      authority: { authorization: createMemoryAuthorization() },
+      oauthToken: "session-oauth-token",
+      sandbox: {} as SandboxHandle,
+    },
+    prepareGuest,
+    provider: "claude-work",
+    sessionId: "session",
+    signal: new AbortController().signal,
+    store: new MemorySessionStore(),
+    write: () => undefined,
+  });
+  expect(seen.auth).toEqual([
+    expect.objectContaining({ oauthToken: "session-oauth-token" }),
+  ]);
+  expect(seen.auth[0]).not.toHaveProperty("apiKey");
+});

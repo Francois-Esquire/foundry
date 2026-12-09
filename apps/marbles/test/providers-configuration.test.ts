@@ -1461,6 +1461,8 @@ it("tells a configured instance with no execution from a host-supplied one", asy
 });
 
 it("reserves each plugin id for its own plugin and lets source declarations override stored workspace ids", async () => {
+  const listed = vi.fn(() => Promise.resolve([]));
+  const colliding = pluginOf(plugin("vercel", { list: listed }));
   store.put("ws1", {
     providers: [
       { enabled: true, id: "codex", plugin: "vercel" },
@@ -1469,8 +1471,10 @@ it("reserves each plugin id for its own plugin and lets source declarations over
   });
   const { config, models } = configuration(undefined, {
     declared: [{ enabled: true, id: "review", plugin: "codex" }],
+    plugins: [...PLUGINS.filter((entry) => entry.id !== "vercel"), colliding],
   });
-  await loaded(config);
+  await config.refresh();
+  expect(listed).not.toHaveBeenCalled();
   expect(config.list().find((entry) => entry.id === "codex")).toMatchObject({
     problem: '"codex" is reserved for the "codex" provider plugin',
     state: "unloadable",
