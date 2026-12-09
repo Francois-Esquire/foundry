@@ -62,7 +62,6 @@ export const codex = configurableProvider<CodexSettings>(
               path !== null &&
               models.length > 0 &&
               providerInstalled("ai-sdk-provider-codex-cli"),
-            isolated: Boolean(settings.apiKey),
             subscription: Boolean(settings.auth || settings.codexHome),
             ...(path === null ? {} : { binPath: path }),
           },
@@ -95,7 +94,6 @@ export const codex = configurableProvider<CodexSettings>(
         : await codexModels({
             binPath,
             env,
-            isolated: Boolean(settings.apiKey),
             signal,
             subscription: Boolean(settings.auth || settings.codexHome),
           });

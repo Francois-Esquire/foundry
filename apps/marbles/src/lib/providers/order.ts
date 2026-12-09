@@ -40,10 +40,6 @@ export function providerAliases(
       order.find((id) => instances.some((entry) => entry.id === id));
     if (preferred) {
       aliases.set(family, preferred);
-    } else if (
-      configured.some((entry) => entry.id === family && entry.plugin !== family)
-    ) {
-      aliases.set(family, `${family}:${family}`);
     }
   }
   return aliases;

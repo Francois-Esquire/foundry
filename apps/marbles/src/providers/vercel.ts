@@ -3,10 +3,11 @@ import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import { configurableProvider } from "~/lib/providers/plugins";
+import { ENV_NAME } from "~/lib/providers/store";
 import { credential } from "~/providers/credential";
 
 const VERCEL = z.object({
-  apiKey: z.string(),
+  apiKey: z.string().regex(ENV_NAME),
   baseURL: z.string().optional(),
 });
 

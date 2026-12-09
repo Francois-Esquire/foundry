@@ -559,8 +559,22 @@ it("asks no plugin for its models once disposed", async () => {
   expect(calls).toBe(0);
 });
 
-it("reads an existing Vercel entry with additional stored settings", () => {
+it("reads an existing Vercel entry with additional stored settings and rejects literal secrets", async () => {
   expect(
     vercel.settings.parse({ apiKey: "AI_GATEWAY_API_KEY", legacy: true })
   ).toEqual({ apiKey: "AI_GATEWAY_API_KEY" });
+  const literal = "sk-secret-value-not-env-name";
+  expect(() =>
+    gatewayPlugin.configure({ apiKey: literal, baseURL, id: "gw" })
+  ).toThrow();
+  expect(() => vercel.configure({ apiKey: literal, id: "vc" })).toThrow();
+  const error = await vercel
+    .list?.({
+      env: {},
+      settings: { apiKey: literal },
+      signal: new AbortController().signal,
+    })
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).not.toContain(literal);
 });

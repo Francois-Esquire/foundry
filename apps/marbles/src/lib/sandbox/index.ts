@@ -230,6 +230,29 @@ function builtinSession(
   );
 }
 
+async function resolveGuestSessionAuth<H extends CliHarness>(
+  harness: H,
+  modelId: string,
+  options: SandboxSessionOptions,
+  execution: Execution | undefined,
+  resolveAuth: SandboxGuestAuth
+): Promise<GuestAuth<H>> {
+  const overridesAccount = Boolean(
+    options.apiKey || (harness === "claude-code" && options.oauthToken)
+  );
+  if (!overridesAccount) {
+    execution?.assertAccount?.(modelId);
+  }
+  const apiKey = options.apiKey || execution?.apiKey;
+  return await resolveAuth(harness, {
+    ...options,
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(execution ? { env: execution.env } : {}),
+    ...(execution?.bin ? { bin: execution.bin } : {}),
+    modelId,
+  });
+}
+
 async function cliSession(
   settings: SandboxSessionSettings,
   harness: CliHarness,
@@ -271,18 +294,13 @@ async function cliSession(
       `CLI harness "${harness}" requires a guest driver to be configured.`
     );
   }
-  if (!(options.apiKey || options.oauthToken)) {
-    execution?.assertAccount?.(modelId);
-  }
-  const auth = await resolveAuth(harness, {
-    ...options,
-    ...(options.apiKey === undefined && execution?.apiKey
-      ? { apiKey: execution.apiKey }
-      : {}),
-    ...(execution ? { env: execution.env } : {}),
-    ...(execution?.bin ? { bin: execution.bin } : {}),
+  const auth = await resolveGuestSessionAuth(
+    harness,
     modelId,
-  });
+    options,
+    execution,
+    resolveAuth
+  );
   const guest = await prepare(container, {
     auth,
     harness,

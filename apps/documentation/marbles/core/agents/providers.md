@@ -81,18 +81,17 @@ environment variables. A missing named credential makes that account unavailable
 | Provider | Select a subscription or saved login | Select an API account |
 | --- | --- | --- |
 | Claude Code | `auth: "subscription"` uses the host Claude login or its setup token. Set `oauthToken` to the variable holding a particular account’s setup token. | Set `apiKey` to the key variable. For a custom Messages endpoint, set `baseURL` on that same instance. |
-| Codex | `auth: "subscription"` uses the current Codex login. For multiple logins, set `codexHome` to each account’s absolute Codex home. The guest needs a file-backed login in that home. | Set `apiKey` to the key variable. The local app-server signs in to a private, ephemeral credential store. |
+| Codex | `auth: "subscription"` uses the current Codex login. For multiple logins, set `codexHome` to each account’s absolute Codex home. Sandbox sessions need a file-backed login in that home. | Set `apiKey` to the key variable. The local app-server signs in to a private, ephemeral credential store. |
 | Pi | Set `agentDir` to the absolute Pi directory containing that model vendor’s saved credential. | Set `apiKey` to the key variable. |
 | Gateway and Vercel | These providers use HTTP API credentials. | Set `apiKey` to the key variable for each instance. |
 
 With automatic settings, Claude Code and Codex pick up `ANTHROPIC_API_KEY` and
 `OPENAI_API_KEY` respectively. Codex also accepts `CODEX_API_KEY`. With no key,
-they use their native login. On the host, an automatic Codex API account keeps
-its selected model provider, endpoint, approval policy, and sandbox settings
-from `config.toml`. The ephemeral home excludes the saved login. Provider routes
-that require inline credentials or unsupported options fail at startup. An
-explicitly bound Codex key uses an isolated configuration. Sandbox sessions
-refuse inherited custom Codex routes because the guest supports only the built-in OpenAI route.
+they use their native login. When Codex uses an API key on the host, Marbles
+launches its app-server against a private ephemeral `CODEX_HOME` so it never
+reads or overwrites the saved ChatGPT login. Sandbox sessions refuse custom
+Codex endpoint environment variables because sandboxes support only the
+built-in OpenAI route.
 
 Pi uses its native model-specific credentials by default. For an explicit key,
 the host adapter creates a private temporary Pi directory, writes the selected

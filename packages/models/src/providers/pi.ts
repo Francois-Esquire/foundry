@@ -61,11 +61,24 @@ export const PI_DEFAULT_MODELS: ProviderModelDefinition[] = [
 
 export function piProvider(options: PiProviderOptions = {}): Provider {
   const models = options.models ?? PI_DEFAULT_MODELS;
-  const defaults = models.some(
-    (row) => row.kind === "text" && row.id === PI_DEFAULT_MODEL
-  )
-    ? { ...options.defaults, text: options.defaults?.text ?? PI_DEFAULT_MODEL }
+  const preferredText = models.find(
+    (row) =>
+      row.kind === "text" &&
+      (row.id === PI_DEFAULT_MODEL || row.modelId === PI_DEFAULT_MODEL)
+  )?.id;
+  const defaults = preferredText
+    ? { ...options.defaults, text: options.defaults?.text ?? preferredText }
     : options.defaults;
+  const boundVendors = options.config?.apiKey
+    ? new Set(
+        models.map((row) =>
+          vendorOf(
+            row.modelId,
+            options.config?.defaultSettings?.defaultProvider
+          )
+        )
+      )
+    : undefined;
   const client = createRetryableLazy(() => build(options.config ?? {}, models));
   return {
     get available() {
@@ -83,6 +96,17 @@ export function piProvider(options: PiProviderOptions = {}): Provider {
           middleware: {
             specificationVersion: "v4",
             transformParams: ({ params }) => {
+              if (boundVendors) {
+                const vendor = vendorOf(
+                  modelId,
+                  options.config?.defaultSettings?.defaultProvider
+                );
+                if (!boundVendors.has(vendor)) {
+                  throw new Error(
+                    `Pi API key account is not configured for vendor "${vendor || "unknown"}".`
+                  );
+                }
+              }
               options.config?.assertAccount?.(modelId);
               return Promise.resolve(params);
             },
@@ -98,6 +122,11 @@ export function piProvider(options: PiProviderOptions = {}): Provider {
     models,
     turnLimit: "unsupported",
   };
+}
+
+function vendorOf(modelId: string, defaultProvider?: string): string {
+  const slash = modelId.indexOf("/");
+  return slash >= 0 ? modelId.slice(0, slash) : (defaultProvider ?? "");
 }
 
 async function build(
@@ -120,9 +149,7 @@ async function build(
       const key = fileCredential(path);
       const accounts = Object.fromEntries(
         models.map((row) => [
-          row.modelId.includes("/")
-            ? row.modelId.split("/")[0]
-            : (config.defaultSettings?.defaultProvider ?? ""),
+          vendorOf(row.modelId, config.defaultSettings?.defaultProvider),
           { key, type: "api_key" },
         ])
       );

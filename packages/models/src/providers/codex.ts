@@ -9,18 +9,16 @@ import { appServer, authorize } from "./codex/account";
 import { fromCodexListing } from "./codex/listing";
 import { environmentOverlay } from "./environment-overlay";
 
-// biome-ignore lint/performance/noBarrelFile: The provider subpath exposes its route and native driver.
-export { codexRoute } from "./codex/config";
 export type {
   CodexDriverOptions,
   CodexSubscriptionTokens,
 } from "./codex/driver";
+// biome-ignore lint/performance/noBarrelFile: The provider subpath exposes its native driver.
 export { createCodexDriver } from "./codex/driver";
 
 export interface CodexProviderConfig {
   available?: boolean;
   binPath?: string;
-  isolated?: boolean;
   subscription?: boolean;
 }
 
@@ -47,14 +45,12 @@ export async function codexModels({
   binPath,
   env,
   signal,
-  isolated,
   subscription,
 }: {
   readonly binPath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly subscription?: boolean;
-  readonly isolated?: boolean;
 }): Promise<readonly ProviderModelDefinition[]> {
   signal?.throwIfAborted();
   if (!(env.CODEX_HOME || env.HOME)) {
@@ -66,13 +62,7 @@ export async function codexModels({
     "ai-sdk-provider-codex-cli"
   );
   signal?.throwIfAborted();
-  const { client, close } = appServer(
-    create,
-    binPath,
-    env,
-    codexApiKey(env),
-    isolated
-  );
+  const { client, close } = appServer(create, binPath, env, codexApiKey(env));
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
@@ -216,8 +206,7 @@ export function codexProvider(options: CodexProviderOptions): Provider {
         create,
         config.binPath,
         options.env,
-        codexApiKey(options.env),
-        config.isolated
+        codexApiKey(options.env)
       ),
       connections: new Set(),
       key,

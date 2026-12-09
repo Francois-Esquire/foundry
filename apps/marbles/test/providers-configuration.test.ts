@@ -298,12 +298,15 @@ describe("the effective set", () => {
       a.configure({ default: true, id: "first" }).entry
     );
     await config.configureMachine(a.configure({ id: "later" }).entry);
-    await config.configureMachine(b.configure({ id: "local" }).entry);
+    await expect(
+      config.configureMachine(b.configure({ id: "local" }).entry)
+    ).rejects.toThrow('"local" is reserved for the "local" provider plugin');
+    await config.configureMachine(b.configure({ id: "remote" }).entry);
     expect(models.resolve("text", "local/shared").provider).toBe("first");
     await config.update("later", { default: true });
     expect(models.resolve("text", "local/shared").provider).toBe("later");
-    expect(models.resolve("text", "service:local/shared").provider).toBe(
-      "local"
+    expect(models.resolve("text", "service:remote/shared").provider).toBe(
+      "remote"
     );
     expect(
       (await store.read()).machine?.providers
@@ -323,11 +326,11 @@ describe("the effective set", () => {
         scope: "workspace",
       })
     ).rejects.toThrow("declared in workspace source");
-    await workspace.config.setOrder(["local"]);
+    await workspace.config.setOrder(["remote"]);
     expect(workspace.models.available("local/shared")).toBe(false);
     expect(
-      workspace.models.resolve("text", "service:local/shared").provider
-    ).toBe("local");
+      workspace.models.resolve("text", "service:remote/shared").provider
+    ).toBe("remote");
     await Promise.all([config.dispose(), workspace.config.dispose()]);
   });
 
@@ -1443,18 +1446,41 @@ it("refuses an entry with a host-supplied provider's id, and keeps its state whe
 
 it("tells a configured instance with no execution from a host-supplied one", async () => {
   store.put(MACHINE_SCOPE, {
-    providers: [{ enabled: true, id: "codex", plugin: "vercel" }],
+    providers: [{ enabled: true, id: "my-vercel", plugin: "vercel" }],
   });
   const { config } = configuration();
   await loaded(config);
-  expect(config.executionOf("codex")).toBeNull();
+  expect(config.executionOf("my-vercel")).toBeNull();
   const fixed = new ProviderConfiguration({
     environment: {},
     fixed: [],
     models: new Models(),
     plugins: PLUGINS,
   });
-  expect(fixed.executionOf("codex")).toBeUndefined();
+  expect(fixed.executionOf("my-vercel")).toBeUndefined();
+});
+
+it("reserves each plugin id for its own plugin and lets source declarations override stored workspace ids", async () => {
+  store.put("ws1", {
+    providers: [
+      { enabled: true, id: "codex", plugin: "vercel" },
+      { enabled: true, id: "review", plugin: "vercel" },
+    ],
+  });
+  const { config, models } = configuration(undefined, {
+    declared: [{ enabled: true, id: "review", plugin: "codex" }],
+  });
+  await loaded(config);
+  expect(config.list().find((entry) => entry.id === "codex")).toMatchObject({
+    problem: '"codex" is reserved for the "codex" provider plugin',
+    state: "unloadable",
+  });
+  expect(config.list().filter((entry) => entry.id === "review")).toMatchObject([
+    { id: "review", plugin: "codex", state: "ready" },
+  ]);
+  expect(models.resolve("text", { provider: "codex:review" }).provider).toBe(
+    "review"
+  );
 });
 
 it("proposes what each plugin detects, at the scope it would use", () => {
@@ -1775,12 +1801,19 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     vi.stubEnv(reference, "conflicting-process-key");
     await providers.refresh();
     const sandbox = await engine.sandboxes.start({});
-    const start = (provider: string) =>
+    const start = (
+      provider: string,
+      extra: { apiKey?: string; oauthToken?: string } = {}
+    ) =>
       engine.agents.session(
         { id: "coder", kind: "agent", prompt: "Hello", provider },
-        { sandbox }
+        { ...extra, sandbox }
       );
     await start("pi:usage");
+    await start("pi:usage", { apiKey: "" });
+    await expect(
+      start("pi:saved", { oauthToken: "ignored-token" })
+    ).rejects.toThrow("No Pi credential");
     await expect(start("pi:saved")).rejects.toThrow("No Pi credential");
     writeFileSync(
       join(root, "auth.json"),
@@ -1789,7 +1822,11 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
       })
     );
     await start("pi:saved");
-    expect(keys).toEqual(["selected-key", "selected-subscription"]);
+    expect(keys).toEqual([
+      "selected-key",
+      "selected-key",
+      "selected-subscription",
+    ]);
   } finally {
     await engine.dispose();
     rmSync(root, { force: true, recursive: true });

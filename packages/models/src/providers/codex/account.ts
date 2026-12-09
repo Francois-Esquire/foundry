@@ -4,14 +4,12 @@ import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
 import { environmentOverlay } from "../environment-overlay";
-import { privateConfig } from "./config";
 
 export function appServer(
   create: typeof createCodexAppServer,
   binPath: string | undefined,
   env: Readonly<Record<string, string>>,
-  apiKey: string | undefined,
-  isolated = false
+  apiKey: string | undefined
 ) {
   const home = apiKey
     ? mkdtempSync(join(tmpdir(), "codex-account-"))
@@ -24,9 +22,12 @@ export function appServer(
   try {
     const childEnv = environmentOverlay(env, "");
     if (home) {
-      const config = privateConfig(isolated ? undefined : env);
-      writeFileSync(join(home, "config.toml"), config.toml, { mode: 0o600 });
-      Object.assign(childEnv, config.env, {
+      writeFileSync(
+        join(home, "config.toml"),
+        'cli_auth_credentials_store = "ephemeral"\n',
+        { mode: 0o600 }
+      );
+      Object.assign(childEnv, {
         CODEX_API_KEY: "",
         CODEX_HOME: home,
         OPENAI_API_KEY: "",

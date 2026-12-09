@@ -1244,6 +1244,15 @@ describe("the Pi provider", () => {
       expect(seen[0]).toContain(key);
       await ask();
       expect(seen).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
+      await expect(
+        provider
+          .languageModel("openai/gpt-4o", { workingDirectory: home })
+          .doGenerate({
+            prompt: [
+              { content: [{ text: "hello", type: "text" }], role: "user" },
+            ],
+          })
+      ).rejects.toThrow('not configured for vendor "openai"');
     } finally {
       await provider.dispose?.();
       vi.unstubAllGlobals();

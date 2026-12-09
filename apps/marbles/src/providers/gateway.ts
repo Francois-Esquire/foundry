@@ -6,10 +6,11 @@ import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import { configurableProvider } from "~/lib/providers/plugins";
+import { ENV_NAME } from "~/lib/providers/store";
 import { credential, optionalCredential } from "~/providers/credential";
 
 const GATEWAY = z.strictObject({
-  apiKey: z.string().optional(),
+  apiKey: z.string().regex(ENV_NAME).optional(),
   baseURL: z.string(),
 });
 

@@ -329,9 +329,13 @@ export class ProviderConfiguration {
     if (!declared?.length || this.#options.fixed !== undefined) {
       return stored;
     }
+    const reserved = new Set(declared.map((entry) => entry.id));
     return {
       ...stored,
-      providers: [...declared, ...(stored?.providers ?? [])],
+      providers: [
+        ...declared,
+        ...(stored?.providers ?? []).filter((entry) => !reserved.has(entry.id)),
+      ],
     };
   }
 
@@ -1008,6 +1012,9 @@ export class ProviderConfiguration {
     if (!plugin) {
       return undefinedProvider(entry.plugin);
     }
+    if (entry.id !== entry.plugin && this.#plugins.has(entry.id)) {
+      return `"${entry.id}" is reserved for the "${entry.id}" provider plugin`;
+    }
     if (plugin.binding === "workspace" && scope === "machine") {
       return `"${entry.plugin}" must be configured for a workspace`;
     }
@@ -1015,14 +1022,9 @@ export class ProviderConfiguration {
     if (!parsed.success) {
       return `settings do not fit "${entry.plugin}": ${describeIssues(parsed.error)}`;
     }
-    for (const key of plugin.secrets ?? []) {
-      const value = entry.settings?.[key];
-      if (
-        value !== undefined &&
-        !(typeof value === "string" && ENV_NAME.test(value))
-      ) {
-        return `"${key}" must name an environment variable, not hold a value`;
-      }
+    const secretProblem = invalidSecretReference(plugin, entry.settings);
+    if (secretProblem) {
+      return secretProblem;
     }
     let catalog: ReturnType<ProviderPlugin["catalog"]>;
     try {
@@ -1434,6 +1436,22 @@ function take(drafts: Drafts, key: string): ProviderInstance | undefined {
   const draft = drafts.get(key);
   drafts.delete(key);
   return draft;
+}
+
+function invalidSecretReference(
+  plugin: ProviderPlugin,
+  settings: Readonly<Record<string, unknown>> | undefined
+): string | undefined {
+  for (const key of plugin.secrets ?? []) {
+    const value = settings?.[key];
+    if (
+      value !== undefined &&
+      !(typeof value === "string" && ENV_NAME.test(value))
+    ) {
+      return `"${key}" must name an environment variable, not hold a value`;
+    }
+  }
+  return undefined;
 }
 
 function usesAmbient(plugin: ProviderPlugin, settings: unknown) {

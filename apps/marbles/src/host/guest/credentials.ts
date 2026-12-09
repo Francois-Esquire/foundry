@@ -4,7 +4,7 @@ import { homedir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
-import { codexApiKey, codexRoute } from "@foundry/models/providers/codex";
+import { codexApiKey } from "@foundry/models/providers/codex";
 import { z } from "zod";
 import type { CliHarness, GuestAuth } from "~/lib/managers/cli-harnesses";
 
@@ -196,13 +196,9 @@ function claudeApiKey(apiKey: string, env?: Readonly<Record<string, string>>) {
 function checkCodexRoute(
   env: Readonly<Record<string, string | undefined>> = {}
 ) {
-  const { baseURL, baseURLSource, provider, overridesOpenAI } = codexRoute(env);
-  const url =
-    typeof baseURL === "string" ? endpoint(baseURLSource, baseURL) : undefined;
+  const baseURL = env.OPENAI_BASE_URL?.trim();
+  const url = baseURL ? endpoint("OPENAI_BASE_URL", baseURL) : undefined;
   if (
-    provider !== "openai" ||
-    overridesOpenAI ||
-    (baseURL !== undefined && typeof baseURL !== "string") ||
     (url &&
       ![
         "https://api.openai.com/",
@@ -310,10 +306,7 @@ export async function guestAuth<H extends CliHarness>(
   logins: SubscriptionLogins = SUBSCRIPTIONS
 ): Promise<GuestAuth<H>> {
   if (harness === "codex") {
-    const usesSavedLogin = !(options.apiKey || codexApiKey(options.env));
-    checkCodexRoute(
-      usesSavedLogin ? { HOME: homedir(), ...options.env } : options.env
-    );
+    checkCodexRoute(options.env);
   }
   let auth: GuestAuth<H>;
   if (options.apiKey) {
