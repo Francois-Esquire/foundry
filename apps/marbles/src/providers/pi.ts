@@ -4,7 +4,7 @@ import { which } from "~/host/which";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Bin } from "~/providers/cli";
-import { BIN, cli, guestOf } from "~/providers/cli";
+import { BIN, cli, cliUnavailableReason, guestOf } from "~/providers/cli";
 import { providerInstalled } from "~/providers/installed";
 
 export const pi: ProviderPlugin<Bin> = Object.defineProperty(
@@ -58,6 +58,8 @@ export const pi: ProviderPlugin<Bin> = Object.defineProperty(
       which("pi", env.PATH || "") !== null
         ? {}
         : null,
+    diagnose: ({ env }) =>
+      cliUnavailableReason("pi", "ai-sdk-provider-pi", env),
     id: "pi",
     label: "Pi",
     settings: BIN,

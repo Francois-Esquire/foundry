@@ -164,10 +164,22 @@ export async function setProviderEnabled(options: {
   });
   try {
     await configuration.read();
-    const existing = (await store.read()).machine?.providers.find(
+    const kept = await store.read();
+    const existing = kept.machine?.providers.find(
       (entry) => entry.id === options.id
     );
     if (existing === undefined) {
+      const workspaceOwner = kept.workspaces.find((workspaceId) =>
+        kept
+          .workspace(workspaceId)
+          ?.providers.some((entry) => entry.id === options.id)
+      );
+      if (workspaceOwner !== undefined) {
+        throw new ConfigurationError(
+          "PROVIDER_ENTRY_INVALID",
+          `provider "${options.id}" is configured for workspace ${workspaceOwner}; only machine-wide providers can be toggled here`
+        );
+      }
       throw new ConfigurationError(
         "PROVIDER_ENTRY_INVALID",
         `provider "${options.id}" is not configured; run marbles providers setup --yes (or marbles providers to inspect detected providers)`
