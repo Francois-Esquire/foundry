@@ -6,7 +6,7 @@ import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import { ACCOUNT, cli, guestOf, withoutVariables } from "~/providers/cli";
-import { credential, optionalCredential } from "~/providers/credential";
+import { credential } from "~/providers/credential";
 import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
@@ -24,24 +24,20 @@ function codexEnvironment(
   host: Readonly<Record<string, string>>,
   settings: CodexSettings
 ) {
-  const subscription = settings.auth || settings.codexHome;
+  if (!(settings.auth || settings.codexHome || settings.apiKey)) {
+    return host;
+  }
   const env = withoutVariables(host, [
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
-    ...(subscription || settings.apiKey
-      ? ["OPENAI_BASE_URL", "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY"]
-      : []),
+    "OPENAI_BASE_URL",
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_API_KEY",
   ]);
-  if (subscription) {
-    return settings.codexHome
-      ? { ...env, CODEX_HOME: settings.codexHome }
-      : env;
+  if (settings.apiKey) {
+    return { ...env, OPENAI_API_KEY: credential(host, settings.apiKey) };
   }
-  const key = settings.apiKey
-    ? credential(host, settings.apiKey)
-    : (optionalCredential(host, "OPENAI_API_KEY") ??
-      optionalCredential(host, "CODEX_API_KEY"));
-  return key ? { ...env, OPENAI_API_KEY: key } : env;
+  return settings.codexHome ? { ...env, CODEX_HOME: settings.codexHome } : env;
 }
 
 export const codex = configurableProvider<CodexSettings>(
@@ -53,7 +49,13 @@ export const codex = configurableProvider<CodexSettings>(
       const path = cli("codex", settings, env);
       return {
         dialect: codexDialect,
-        execution: guestOf("codex", env, path),
+        execution: guestOf(
+          "codex",
+          settings.apiKey
+            ? { OPENAI_API_KEY: credential(env, "OPENAI_API_KEY") }
+            : env,
+          path
+        ),
         provider: codexProvider({
           config: {
             available:

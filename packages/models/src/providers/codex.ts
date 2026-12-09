@@ -1,6 +1,5 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { recordChild } from "@foundry/lib/node/spawn-record";
 import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
@@ -10,11 +9,12 @@ import { appServer, authorize } from "./codex/account";
 import { fromCodexListing } from "./codex/listing";
 import { environmentOverlay } from "./environment-overlay";
 
+// biome-ignore lint/performance/noBarrelFile: The provider subpath exposes its route and native driver.
+export { codexRoute } from "./codex/config";
 export type {
   CodexDriverOptions,
   CodexSubscriptionTokens,
 } from "./codex/driver";
-// biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver.
 export { createCodexDriver } from "./codex/driver";
 
 export interface CodexProviderConfig {
@@ -69,9 +69,9 @@ export async function codexModels({
   const { client, close } = appServer(
     create,
     binPath,
-    environmentOverlay(env, ""),
-    env.OPENAI_API_KEY,
-    isolated ? undefined : codexHome(env)
+    env,
+    codexApiKey(env),
+    isolated
   );
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal?.reason);
@@ -81,7 +81,7 @@ export async function codexModels({
       (async () => {
         await authorize(
           client.languageModel("default"),
-          env.OPENAI_API_KEY,
+          codexApiKey(env),
           subscription
         );
         signal?.throwIfAborted();
@@ -215,9 +215,9 @@ export function codexProvider(options: CodexProviderOptions): Provider {
       ...appServer(
         create,
         config.binPath,
-        env,
-        options.env.OPENAI_API_KEY,
-        config.isolated ? undefined : codexHome(options.env)
+        options.env,
+        codexApiKey(options.env),
+        config.isolated
       ),
       connections: new Set(),
       key,
@@ -267,7 +267,7 @@ export function codexProvider(options: CodexProviderOptions): Provider {
       }
     };
     try {
-      await authorize(model, options.env.OPENAI_API_KEY, config.subscription);
+      await authorize(model, codexApiKey(options.env), config.subscription);
       return { model, release };
     } catch (error) {
       release();
@@ -416,6 +416,8 @@ function releasing<T>(
   });
 }
 
-function codexHome(env: Readonly<Record<string, string>>) {
-  return env.CODEX_HOME || (env.HOME ? join(env.HOME, ".codex") : undefined);
+export function codexApiKey(
+  env?: Readonly<Record<string, string | undefined>>
+) {
+  return env?.OPENAI_API_KEY?.trim() || env?.CODEX_API_KEY?.trim();
 }

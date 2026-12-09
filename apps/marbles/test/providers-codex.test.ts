@@ -38,6 +38,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
       "[model_providers.local]",
       'name = "Local"',
       'base_url = "http://localhost:8080/v1"',
+      'env_key = "CODEX_API_KEY"',
       "[model_providers.other]",
       'experimental_bearer_token = "private-value"',
     ].join("\n")
@@ -97,16 +98,18 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(await config.refresh()).toEqual([]);
     expect(selectExecutor(models).model).toBe("machine-default");
     expect(models.available("codex/sol")).toBe(true);
-    for (const [id, key] of [
-      ["codex", "personal-key"],
-      ["work", "team-key"],
-    ] as const) {
-      const execution = config.executionOf(id);
-      expect(await guestAuth("codex", { env: execution?.env })).toEqual({
-        apiKey: key,
-        kind: "apiKey",
-      });
-    }
+    const autoEnv = config.executionOf("codex")?.env;
+    const namedEnv = config.executionOf("work")?.env;
+    await expect(guestAuth("codex", { env: autoEnv })).rejects.toThrow(
+      "custom endpoint"
+    );
+    await expect(
+      guestAuth("codex", { apiKey: "override", env: autoEnv })
+    ).rejects.toThrow("custom endpoint");
+    expect(await guestAuth("codex", { env: namedEnv })).toEqual({
+      apiKey: "team-key",
+      kind: "apiKey",
+    });
     expect(readFileSync(join(machineHome, "listing-login"), "utf8")).toBe(
       "personal-key"
     );
@@ -118,9 +121,28 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(active).toContain('base_url = "http://localhost:8080/v1"');
     expect(active).toContain('approval_policy = "on-request"');
     expect(active).not.toContain("private-value");
+    expect(active).not.toContain("team-key");
+    expect(active).not.toContain("personal-key");
     expect(
       readFileSync(join(workspaceHome, "active-config"), "utf8")
     ).not.toContain("localhost");
+    writeFileSync(
+      join(machineHome, "config.toml"),
+      'openai_base_url = "http://localhost:8080/v1"'
+    );
+    await config.refresh();
+    expect(readFileSync(join(machineHome, "active-config"), "utf8")).toContain(
+      'openai_base_url = "http://localhost:8080/v1"'
+    );
+    expect(
+      readFileSync(join(workspaceHome, "active-config"), "utf8")
+    ).not.toContain("localhost");
+    await expect(guestAuth("codex", { env: autoEnv })).rejects.toThrow(
+      "custom endpoint"
+    );
+    expect(await guestAuth("codex", { env: namedEnv })).toMatchObject({
+      apiKey: "team-key",
+    });
     using keyed = models.resolve("text", "codex:work/workspace-default");
     await expect(
       keyed.open().doGenerate({

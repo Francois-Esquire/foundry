@@ -91,7 +91,8 @@ they use their native login. On the host, an automatic Codex API account keeps
 its selected model provider, endpoint, approval policy, and sandbox settings
 from `config.toml`. The ephemeral home excludes the saved login. Provider routes
 that require inline credentials or unsupported options fail at startup. An
-explicitly bound Codex key uses an isolated configuration.
+explicitly bound Codex key uses an isolated configuration. Sandbox sessions
+refuse inherited custom Codex routes because the guest supports only the built-in OpenAI route.
 
 Pi uses its native model-specific credentials by default. For an explicit key,
 the host adapter creates a private temporary Pi directory, writes the selected

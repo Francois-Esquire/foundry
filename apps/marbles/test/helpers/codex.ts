@@ -25,6 +25,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const ephemeral = readFileSync(join(privateHome, "config.toml"), "utf8").includes('"ephemeral"');
     if (!ephemeral || privateHome === home || params.type !== "apiKey") throw new Error("No private API login");
     if (catalog) writeFileSync(join(home, "active-config"), readFileSync(join(privateHome, "config.toml")));
+    if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) throw new Error("Ambient login variable reached the private account");
     if (existsSync(join(privateHome, "auth.json"))) throw new Error("Copied the saved login");
     loginKey = params.apiKey;
     console.log(JSON.stringify({ id, result: { type: "apiKey" } }));

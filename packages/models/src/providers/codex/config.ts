@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse, stringify, TomlError, type TomlTable } from "smol-toml";
 
@@ -16,30 +17,68 @@ const ROUTE_SETTINGS = new Set([
   "stream_idle_timeout_ms",
 ]);
 
-export function privateConfig(sourceHome?: string) {
-  let config: TomlTable = {};
-  const file = sourceHome && join(sourceHome, "config.toml");
-  if (file && existsSync(file)) {
-    const contents = readFileSync(file, "utf8");
-    try {
-      config = parse(contents);
-    } catch (error) {
-      // biome-ignore lint/style/useErrorCause: TOML errors contain the source line, which can include credentials.
-      throw new Error(
-        "Invalid TOML in the selected Codex home’s config.toml.",
-        {
-          cause:
-            error instanceof TomlError
-              ? `Line ${error.line}, column ${error.column}`
-              : undefined,
-        }
-      );
+type Environment = Readonly<Record<string, string | undefined>>;
+
+function readConfig(env?: Environment): TomlTable {
+  const home = env?.CODEX_HOME || (env?.HOME && join(env.HOME, ".codex"));
+  if (!home) {
+    return {};
+  }
+  let contents: string;
+  try {
+    contents = readFileSync(join(home, "config.toml"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {};
     }
+    throw error;
+  }
+  try {
+    return parse(contents);
+  } catch (error) {
+    // biome-ignore lint/style/useErrorCause: TOML errors can include credentials from the source line.
+    throw new Error("Invalid TOML in the selected Codex home’s config.toml.", {
+      cause:
+        error instanceof TomlError
+          ? `Line ${error.line}, column ${error.column}`
+          : undefined,
+    });
+  }
+}
+
+export function codexRoute(env: Environment) {
+  const config = readConfig(env);
+  return {
+    baseURL: config.openai_base_url,
+    overridesOpenAI: Boolean(
+      config.model_providers &&
+        typeof config.model_providers === "object" &&
+        Object.hasOwn(config.model_providers, "openai")
+    ),
+    provider: config.model_provider ?? "openai",
+  };
+}
+
+export function privateConfig(source?: Environment) {
+  const config = readConfig(source);
+  const env: Record<string, string> = {};
+  function childReference(reference: unknown) {
+    if (reference !== "OPENAI_API_KEY" && reference !== "CODEX_API_KEY") {
+      return reference;
+    }
+    const value = source?.[reference]?.trim();
+    if (!value) {
+      throw new Error(`The selected Codex route requires ${reference}.`);
+    }
+    const name = `FOUNDRY_CODEX_${randomUUID().replaceAll("-", "")}`;
+    env[name] = value;
+    return name;
   }
   const selected: TomlTable = { cli_auth_credentials_store: "ephemeral" };
   for (const name of [
     "model",
     "model_provider",
+    "openai_base_url",
     "model_reasoning_effort",
     "approval_policy",
     "sandbox_mode",
@@ -50,7 +89,7 @@ export function privateConfig(sourceHome?: string) {
     }
   }
   const providers = config.model_providers;
-  const id = config.model_provider;
+  const id = config.model_provider ?? "openai";
   if (
     typeof id === "string" &&
     providers &&
@@ -65,8 +104,20 @@ export function privateConfig(sourceHome?: string) {
           "The selected Codex model provider has settings that cannot be carried into an ephemeral API login."
         );
       }
-      selected.model_providers = { [id]: Object.fromEntries(route) };
+      const copy = Object.fromEntries(route);
+      if (copy.env_key) {
+        copy.env_key = childReference(copy.env_key);
+      }
+      if (copy.env_http_headers && typeof copy.env_http_headers === "object") {
+        copy.env_http_headers = Object.fromEntries(
+          Object.entries(copy.env_http_headers).map(([name, ref]) => [
+            name,
+            childReference(ref),
+          ])
+        );
+      }
+      selected.model_providers = { [id]: copy };
     }
   }
-  return stringify(selected);
+  return { env, toml: stringify(selected) };
 }

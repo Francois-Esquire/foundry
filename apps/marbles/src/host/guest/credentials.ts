@@ -4,6 +4,7 @@ import { homedir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
+import { codexApiKey, codexRoute } from "@foundry/models/providers/codex";
 import { z } from "zod";
 import type { CliHarness, GuestAuth } from "~/lib/managers/cli-harnesses";
 
@@ -192,6 +193,37 @@ function claudeApiKey(apiKey: string, env?: Readonly<Record<string, string>>) {
   return { apiKey, kind: "apiKey" as const, ...(baseURL ? { baseURL } : {}) };
 }
 
+function checkCodexRoute(
+  env: Readonly<Record<string, string | undefined>> = {}
+) {
+  const { baseURL: configured, provider, overridesOpenAI } = codexRoute(env);
+  const baseURL = configured ?? env.OPENAI_BASE_URL;
+  const url =
+    typeof baseURL === "string"
+      ? endpoint(
+          configured === undefined ? "OPENAI_BASE_URL" : "openai_base_url",
+          baseURL
+        )
+      : undefined;
+  if (
+    provider !== "openai" ||
+    overridesOpenAI ||
+    (baseURL !== undefined && typeof baseURL !== "string") ||
+    (url &&
+      ![
+        "https://api.openai.com/",
+        "https://api.openai.com/v1",
+        "https://api.openai.com/v1/",
+      ].includes(url.href)) ||
+    env.AZURE_OPENAI_ENDPOINT?.trim() ||
+    env.AZURE_OPENAI_API_KEY?.trim()
+  ) {
+    throw new Error(
+      "This Codex provider's custom endpoint is unsupported in a sandbox."
+    );
+  }
+}
+
 const SUBSCRIPTIONS: SubscriptionLogins = {
   "claude-code": async (override, _modelId, env) => {
     if (override) {
@@ -228,18 +260,7 @@ const SUBSCRIPTIONS: SubscriptionLogins = {
     };
   },
   codex: async (_oauthToken, _modelId, env) => {
-    if (
-      (env?.OPENAI_BASE_URL?.trim() &&
-        endpoint("OPENAI_BASE_URL", env.OPENAI_BASE_URL)?.origin !==
-          "https://api.openai.com") ||
-      env?.AZURE_OPENAI_ENDPOINT?.trim() ||
-      env?.AZURE_OPENAI_API_KEY?.trim()
-    ) {
-      throw new Error(
-        "This Codex provider's custom endpoint is unsupported in a sandbox."
-      );
-    }
-    const apiKey = env?.OPENAI_API_KEY?.trim();
+    const apiKey = codexApiKey(env);
     return apiKey
       ? { apiKey, kind: "apiKey" }
       : {
@@ -294,6 +315,12 @@ export async function guestAuth<H extends CliHarness>(
   },
   logins: SubscriptionLogins = SUBSCRIPTIONS
 ): Promise<GuestAuth<H>> {
+  if (harness === "codex") {
+    const usesSavedLogin = !(options.apiKey || codexApiKey(options.env));
+    checkCodexRoute(
+      usesSavedLogin ? { HOME: homedir(), ...options.env } : options.env
+    );
+  }
   let auth: GuestAuth<H>;
   if (options.apiKey) {
     auth =
