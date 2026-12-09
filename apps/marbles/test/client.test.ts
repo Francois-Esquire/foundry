@@ -7,7 +7,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+import {
+  connect as connectSocket,
+  createServer,
+  type Server,
+  type Socket,
+} from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +28,7 @@ import {
 } from "~/process/client";
 import { type HelloResult, PROTOCOL } from "~/process/protocol";
 import { recordSpawned, SPAWN_RECORD_ENV } from "~/process/spawned";
+import { version } from "../package.json";
 import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 import { outputLines } from "./helpers/output-lines";
@@ -118,7 +124,12 @@ describe("connecting to the Marbles process", () => {
     await expect(refused).rejects.toThrow(ProcessMismatchError);
     await expect(refused).rejects.toThrow("runs version 0.0.0-old");
     await expect(refused).rejects.toThrow("marbles stop");
-    expect(asked).toEqual(["hello"]);
+    await expect(
+      connect({ layout: at, start: true, timeoutMs: 500 })
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+    });
+    expect(asked).toEqual(["hello", "hello"]);
 
     const agreed: string[][] = [];
     const stopped = await stopProcess({
@@ -126,7 +137,41 @@ describe("connecting to the Marbles process", () => {
       onStopping: () => agreed.push([...asked]),
     });
     expect(stopped?.version).toBe("0.0.0-old");
-    expect(agreed).toEqual([["hello", "hello", "shutdown"]]);
+    expect(agreed).toEqual([["hello", "hello", "hello", "shutdown"]]);
+  });
+
+  it("checks the wire protocol even at the same package version", async () => {
+    const at = machine();
+    const asked = await fakeDaemon(at, () => ({
+      ...oldHello(at),
+      protocol: PROTOCOL - 1,
+      version,
+    }));
+    for (const start of [false, true]) {
+      await expect(
+        connect({ layout: at, start, timeoutMs: 500 })
+      ).rejects.toMatchObject({
+        code: "daemon_outdated",
+      });
+    }
+    expect(asked).toEqual(["hello", "hello"]);
+  });
+
+  it("rejects a malformed command result from the daemon", async () => {
+    const at = machine();
+    await fakeDaemon(at, (method) =>
+      method === "hello"
+        ? { ...oldHello(at), version }
+        : { items: [], total: "none" }
+    );
+    const client = await connect({ layout: at, start: false });
+    try {
+      await expect(client.command("workspaces.list", {})).rejects.toMatchObject(
+        { code: "invalid_result" }
+      );
+    } finally {
+      client.close();
+    }
   });
 
   it("does not report a stop the daemon never agreed to", async () => {
@@ -287,10 +332,49 @@ it("starts, unhosts with --workspace, and stops the Marbles process under marble
   expect(daemonAlive(home.layout)).toBe(true);
   expect(marbles("workspaces").stdout).toContain(root);
 
+  const socket = connectSocket(home.layout.socket);
+  const wire = new Channel(socketTransport(socket));
+  try {
+    await expect(
+      wire.request("command", {
+        input: { extra: true, root, source },
+        name: "workspaces.attach",
+      })
+    ).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(
+      wire.request("command", {
+        input: {},
+        name: "toString",
+      })
+    ).rejects.toMatchObject({ code: "unknown_command" });
+    await expect(
+      wire.request("command", {
+        input: { id: "absent" },
+        name: "workspaces.detach",
+      })
+    ).rejects.toMatchObject({
+      code: "not_hosted",
+      hint: expect.stringContaining("marbles start"),
+    });
+  } finally {
+    wire.close();
+  }
+
   const detached = marbles("stop", "--workspace");
   expect(detached.status, detached.stderr).toBe(0);
   expect(detached.stdout).toContain(`detached ${root}`);
   expect(daemonAlive(home.layout)).toBe(true);
+
+  const joined = await connect({ layout: home.layout, start: false });
+  try {
+    expect(await joined.workspaces()).toEqual([]);
+    expect(await joined.command("workspaces.list", {})).toMatchObject({
+      items: [{ root, state: "stopped" }],
+      total: 1,
+    });
+  } finally {
+    joined.close();
+  }
 
   const stopped = marbles("stop");
   expect(stopped.status, stopped.stderr).toBe(0);

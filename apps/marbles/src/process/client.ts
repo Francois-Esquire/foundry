@@ -20,6 +20,12 @@ import type { DashboardSnapshot } from "~/model/dashboard";
 import type { ProviderUsageReport } from "~/model/provider-usage";
 import type { TaskOutcome } from "~/model/tasks";
 import { Channel, socketTransport } from "~/process/channel";
+import {
+  type CommandInput,
+  type CommandName,
+  type CommandResult,
+  readCommandResult,
+} from "~/process/commands";
 import { readProcess, STATE_MODE } from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
@@ -28,6 +34,7 @@ import {
   type HelloResult,
   helloResultSchema,
   lineParamsSchema,
+  PROTOCOL,
   type SetupDraftParams,
   WORKSPACE_METHODS,
   WORKSPACE_PREFIX,
@@ -60,6 +67,10 @@ export interface MarblesClient {
   attach(source: string, options?: AttachOptions): Promise<WorkspaceSummary>;
   close(): void;
   readonly closed: Promise<Disconnect>;
+  command<K extends CommandName>(
+    name: K,
+    input: CommandInput<K>
+  ): Promise<CommandResult<K>>;
   detach(id: string): Promise<void>;
   readonly hello: HelloResult;
   reload(id: string): Promise<WorkspaceSummary>;
@@ -73,9 +84,20 @@ export interface MarblesClient {
 
 export class NoProcessError extends Error {
   override readonly name = "NoProcessError";
+  readonly code = "daemon_not_running";
 }
 
 export class ProcessMismatchError extends Error {
+  readonly code: "daemon_outdated" | "store_mismatch";
+
+  constructor(
+    message: string,
+    code: "daemon_outdated" | "store_mismatch" = "daemon_outdated"
+  ) {
+    super(message);
+    this.code = code;
+  }
+
   override readonly name = "ProcessMismatchError";
 }
 
@@ -274,21 +296,8 @@ async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
 
 export async function connect(options: ConnectOptions): Promise<MarblesClient> {
   const { layout, start = true, timeoutMs = START_TIMEOUT_MS } = options;
-  const found = await tryOpen(layout, timeoutMs).then(
-    (opened) => opened && sameStore(opened, layout)
-  );
-  if (found?.hello.version === version) {
-    return clientOver(found, layout);
-  }
-  if (found && !start) {
-    found.channel.close();
-    throw new ProcessMismatchError(
-      `the Marbles process for ${layout.state} runs version ${found.hello.version}, not ${version}; stop it with \`marbles stop\` first`
-    );
-  }
-  if (found) {
-    await stopOpened(found, layout, timeoutMs);
-  } else if (!start) {
+  const found = await tryOpen(layout, timeoutMs);
+  if (!(found || start)) {
     if (daemonAlive(layout)) {
       throw new ProcessTimeoutError(
         `the Marbles process for ${layout.state} did not answer on ${layout.socket}`
@@ -298,9 +307,23 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
       `no Marbles process runs for ${layout.state}; start one with \`marbles start\``
     );
   }
-  return clientOver(
-    sameStore(await dialUntil(options, timeoutMs), layout),
+  const opened = sameStore(
+    found ?? (await dialUntil(options, timeoutMs)),
     layout
+  );
+  if (opened.hello.version !== version || opened.hello.protocol !== PROTOCOL) {
+    opened.channel.close();
+    throw incompatible(opened.hello, layout);
+  }
+  return clientOver(opened, layout);
+}
+
+function incompatible(
+  hello: HelloResult,
+  layout: Layout
+): ProcessMismatchError {
+  return new ProcessMismatchError(
+    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client requires ${version} (protocol ${PROTOCOL}); stop it with \`marbles stop\` first`
   );
 }
 
@@ -335,7 +358,8 @@ function sameStore(opened: Opened, layout: Layout): Opened {
   }
   opened.channel.close();
   throw new ProcessMismatchError(
-    `the Marbles process for ${layout.state} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`
+    `the Marbles process for ${layout.state} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`,
+    "store_mismatch"
   );
 }
 
@@ -422,19 +446,23 @@ function clientOver(
   { channel, hello, subscriptions }: Opened,
   layout: Layout
 ): MarblesClient {
-  const summaries = (value: unknown): readonly WorkspaceSummary[] =>
-    workspaceSummarySchema.array().parse(value);
+  async function command<K extends CommandName>(
+    name: K,
+    input: CommandInput<K>
+  ): Promise<CommandResult<K>> {
+    return readCommandResult(
+      name,
+      await channel.request(DAEMON_METHODS.command, { input, name })
+    );
+  }
   let closedByUs = false;
   return {
-    async attach(source, options = {}) {
-      return workspaceSummarySchema.parse(
-        await channel.request(DAEMON_METHODS.attach, {
-          root: options.root ?? process.cwd(),
-          ...(options.setup === undefined ? {} : { setup: options.setup }),
-          source,
-        })
-      );
-    },
+    attach: (source, options = {}) =>
+      command("workspaces.attach", {
+        ...options,
+        root: options.root ?? process.cwd(),
+        source,
+      }),
     close() {
       closedByUs = true;
       channel.close();
@@ -442,15 +470,12 @@ function clientOver(
     closed: channel.closed.then((reason) =>
       explainDisconnect(layout, hello, reason, closedByUs)
     ),
+    command,
     async detach(id) {
-      await channel.request(DAEMON_METHODS.detach, { id });
+      await command("workspaces.detach", { id });
     },
     hello,
-    async reload(id) {
-      return workspaceSummarySchema.parse(
-        await channel.request(DAEMON_METHODS.reload, { id })
-      );
-    },
+    reload: (id) => command("workspaces.reload", { id }),
     async shutdown() {
       await channel.request(DAEMON_METHODS.shutdown);
     },
@@ -477,7 +502,17 @@ function clientOver(
     },
     workspace: (summary) => remoteWorkspace(channel, summary, layout),
     async workspaces() {
-      return summaries(await channel.request(DAEMON_METHODS.workspaces));
+      const items: WorkspaceSummary[] = [];
+      let cursor: number | undefined;
+      do {
+        const page = await command("workspaces.list", {
+          cursor,
+          hostedOnly: true,
+        });
+        items.push(...page.items);
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+      return items;
     },
   };
 }

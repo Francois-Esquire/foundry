@@ -7,7 +7,10 @@ One background Marbles process per machine hosts every attached workspace in a
 single engine subprocess and replaces it automatically whenever you edit a
 module. Commands that launch work (`marbles`, `marbles start`, and
 `marbles trigger`) start that process when none is running and leave the
-workspace hosted after exiting.
+workspace hosted after exiting. The CLI launches the packaged JavaScript daemon
+with Bun or Node. If a running daemon uses a different Marbles version or wire
+protocol, the CLI reports the mismatch and leaves it running. When you're ready
+to switch, run `marbles stop`, then `marbles start`.
 
 Everything lives under `$FOUNDRY_ROOT` (default `~/.foundry`):
 

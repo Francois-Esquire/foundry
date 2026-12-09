@@ -8,7 +8,7 @@ import {
 import type { RunListQuery, WorkspaceState } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 const requestSchema = z.object({
   id: z.number().int().nonnegative(),
@@ -18,6 +18,8 @@ const requestSchema = z.object({
 export type Request = z.infer<typeof requestSchema>;
 
 const errorSchema = z.object({
+  code: z.string().optional(),
+  hint: z.string().optional(),
   message: z.string(),
   name: z.string().optional(),
 });
@@ -109,31 +111,52 @@ export function lineSplitter(
 }
 
 export function wireError(error: unknown): WireError {
+  if (error instanceof CommandError || error instanceof RemoteError) {
+    return {
+      code: error.code ?? "failed",
+      hint: error.hint,
+      message: error.message,
+      name: error.name,
+    };
+  }
   if (error instanceof Error) {
     return error.name === "Error"
-      ? { message: error.message }
-      : { message: error.message, name: error.name };
+      ? { code: "failed", message: error.message }
+      : { code: "failed", message: error.message, name: error.name };
   }
-  return { message: String(error) };
+  return { code: "failed", message: String(error) };
+}
+
+export class CommandError extends Error {
+  readonly code: string;
+  readonly hint?: string;
+
+  constructor(code: string, message: string, hint?: string) {
+    super(message);
+    this.code = code;
+    this.hint = hint;
+  }
 }
 
 export class RemoteError extends Error {
+  readonly code?: string;
+  readonly hint?: string;
+
   constructor(wire: WireError) {
     super(wire.message);
     this.name = wire.name ?? "RemoteError";
+    this.code = wire.code;
+    this.hint = wire.hint;
   }
 }
 
 export const DAEMON_METHODS = {
-  attach: "attach",
-  detach: "detach",
+  command: "command",
   hello: "hello",
   register: "register",
-  reload: "reload",
   shutdown: "shutdown",
   subscribe: "subscribe",
   unsubscribe: "unsubscribe",
-  workspaces: "workspaces",
 } as const;
 
 export const helloResultSchema = z.object({
@@ -146,13 +169,13 @@ export const helloResultSchema = z.object({
 });
 export type HelloResult = z.infer<typeof helloResultSchema>;
 
-const setupDraftSchema = z.object({
+const setupDraftSchema = z.strictObject({
   instructions: z.string(),
   name: z.string(),
 });
 export type SetupDraftParams = z.infer<typeof setupDraftSchema>;
 
-export const attachParamsSchema = z.object({
+export const attachParamsSchema = z.strictObject({
   root: z.string().min(1).optional(),
   setup: setupDraftSchema.optional(),
   source: z.string().min(1),

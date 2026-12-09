@@ -34,6 +34,7 @@ import type { ActivityRecord } from "~/lib/sandbox/activities";
 import type { WorkspaceSummary } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
+import { executeCommand } from "~/process/commands";
 import {
   differences,
   FileDigests,
@@ -48,8 +49,8 @@ import {
 import type { ProcessInstance } from "~/process/instance";
 import { claimProcess, STATE_MODE } from "~/process/instance";
 import {
-  attachParamsSchema,
   CLIENT_NOTIFICATIONS,
+  CommandError,
   DAEMON_METHODS,
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
@@ -1718,7 +1719,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   function knownWorkspace(id: string): Hosted {
     const workspace = hosted.get(id);
     if (workspace === undefined) {
-      throw new Error(`no workspace "${id}" is hosted`);
+      throw new CommandError(
+        "not_hosted",
+        `no workspace "${id}" is hosted`,
+        "Run `marbles start` in the workspace root."
+      );
     }
     return workspace;
   }
@@ -1831,10 +1836,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     return (
-      method === DAEMON_METHODS.attach ||
-      method === DAEMON_METHODS.reload ||
-      (method.startsWith(WORKSPACE_PREFIX) &&
-        DISPATCHING.has(method.slice(WORKSPACE_PREFIX.length)))
+      method.startsWith(WORKSPACE_PREFIX) &&
+      DISPATCHING.has(method.slice(WORKSPACE_PREFIX.length))
     );
   }
 
@@ -2127,45 +2130,72 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
+  function requireAcceptingWork(): void {
+    if (stopping) {
+      throw new CommandError(
+        "not_ready",
+        "the Marbles process is stopping; retry once it has exited"
+      );
+    }
+  }
+
   async function answer(
     client: Client,
     method: string,
     params: unknown
   ): Promise<unknown> {
     if (stopping && startsWork(method, params)) {
-      throw new Error(
-        "the Marbles process is stopping; retry once it has exited"
-      );
+      requireAcceptingWork();
     }
     switch (method) {
       case DAEMON_METHODS.hello:
         return hello;
-      case DAEMON_METHODS.workspaces:
-        return [...hosted.values()].map((workspace) => workspace.summary);
-      case DAEMON_METHODS.attach: {
-        const { root, setup, source } = attachParamsSchema.parse(params);
-        return await timeout(
-          attach(source, setup, root),
-          READY_TIMEOUT_MS,
-          "starting the workspace"
-        );
-      }
-      case DAEMON_METHODS.reload: {
-        const { id } = workspaceIdSchema.parse(params);
-        const workspace = knownWorkspace(id);
-        await timeout(
-          switchGenerations(`workspace ${id} reloaded`),
-          READY_TIMEOUT_MS,
-          "reloading the workspace"
-        );
-        return workspace.summary;
-      }
-      case DAEMON_METHODS.detach: {
-        const { id } = workspaceIdSchema.parse(params);
-        knownWorkspace(id);
-        await detach(id);
-        return undefined;
-      }
+      case DAEMON_METHODS.command:
+        return await executeCommand(params, {
+          async "workspaces.attach"({ root, source, setup }) {
+            requireAcceptingWork();
+            return await timeout(
+              attach(source, setup, root),
+              READY_TIMEOUT_MS,
+              "starting the workspace"
+            );
+          },
+          async "workspaces.detach"({ id }) {
+            knownWorkspace(id);
+            await detach(id);
+            return null;
+          },
+          async "workspaces.list"({ hostedOnly, cursor = 0, limit = 100 }) {
+            const entries = new Map<string, WorkspaceSummary>();
+            if (!hostedOnly) {
+              for (const { config, id, root } of await registry.list()) {
+                entries.set(id, { config, id, root, state: "stopped" });
+              }
+            }
+            for (const { summary } of hosted.values()) {
+              entries.set(summary.id, summary);
+            }
+            const sorted = [...entries.values()].sort((a, b) =>
+              a.id.localeCompare(b.id)
+            );
+            const end = cursor + limit;
+            return {
+              items: sorted.slice(cursor, end),
+              ...(end < sorted.length ? { nextCursor: end } : {}),
+              total: sorted.length,
+            };
+          },
+          async "workspaces.reload"({ id }) {
+            requireAcceptingWork();
+            const workspace = knownWorkspace(id);
+            await timeout(
+              switchGenerations(`workspace ${id} reloaded`),
+              READY_TIMEOUT_MS,
+              "reloading the workspace"
+            );
+            return workspace.summary;
+          },
+        });
       case DAEMON_METHODS.subscribe: {
         const { id } = workspaceIdSchema.parse(params);
         client.subscriptions.add(id);
