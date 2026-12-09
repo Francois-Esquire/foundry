@@ -33,32 +33,36 @@ it("sends native Codex requests to the endpoint and credential selected by the h
   const openai = crypto.randomUUID();
   const alternate = crypto.randomUUID();
   const url = new URL("selected/v1", server.url).href;
+  const envURL = new URL("environment/v1", server.url).href;
+  const proxy = (ref: string) =>
+    [
+      'model_provider = "proxy"',
+      "[model_providers.proxy]",
+      'name = "Proxy"',
+      `base_url = "${url}"`,
+      'wire_api = "responses"',
+      `env_key = "${ref}"`,
+      'env_http_headers = { x-proxy-context = "CODEX_API_KEY" }',
+    ].join("\n");
   try {
-    for (const [ref, headerKey] of [
-      [undefined, undefined],
-      ["OPENAI_API_KEY", undefined],
-      ["OPENAI_API_KEY", "  "],
-      ["CODEX_API_KEY", alternate],
+    for (const [config, expectedURL, bearer, headerKey] of [
+      [`openai_base_url = "${url}"`, url, openai, undefined],
+      ['openai_base_url = ""', envURL, openai, undefined],
+      ["", envURL, openai, undefined],
+      [proxy("OPENAI_API_KEY"), url, openai, undefined],
+      [proxy("OPENAI_API_KEY"), url, openai, "  "],
+      [proxy("CODEX_API_KEY"), url, alternate, alternate],
     ] as const) {
-      const config = ref
-        ? [
-            'model_provider = "proxy"',
-            "[model_providers.proxy]",
-            'name = "Proxy"',
-            `base_url = "${url}"`,
-            'wire_api = "responses"',
-            `env_key = "${ref}"`,
-            'env_http_headers = { x-proxy-context = "CODEX_API_KEY" }',
-          ].join("\n")
-        : `openai_base_url = "${url}"`;
       writeFileSync(join(home, "config.toml"), config);
       const { provider } = codex.create({
         env: {
           ...(headerKey === undefined ? {} : { CODEX_API_KEY: headerKey }),
           CODEX_HOME: home,
           HOME: home,
+          HTTPS_PROXY: server.url.origin,
+          NO_PROXY: "127.0.0.1",
           OPENAI_API_KEY: openai,
-          OPENAI_BASE_URL: new URL("unselected/v1", server.url).href,
+          OPENAI_BASE_URL: envURL,
           PATH: process.env.PATH ?? "",
         },
         id: "local",
@@ -86,14 +90,13 @@ it("sends native Codex requests to the endpoint and credential selected by the h
         );
         expect(requests.length).toBeGreaterThan(0);
         for (const request of requests) {
-          expect(request.path).toBe("/selected/v1/responses");
+          expect(request.path).toBe(
+            new URL(`${expectedURL}/responses`).pathname
+          );
           expect(request.proxyHeader === (headerKey?.trim() || null)).toBe(
             true
           );
-          expect(
-            request.authorization ===
-              `Bearer ${ref === "CODEX_API_KEY" ? alternate : openai}`
-          ).toBe(true);
+          expect(request.authorization === `Bearer ${bearer}`).toBe(true);
         }
       } finally {
         await provider.dispose?.();

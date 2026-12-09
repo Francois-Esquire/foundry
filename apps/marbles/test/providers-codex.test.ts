@@ -76,6 +76,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
       CODEX_API_KEY: "team-key",
       CODEX_HOME: machineHome,
       OPENAI_API_KEY: "personal-key",
+      OPENAI_BASE_URL: "http://localhost:8081/env/v1",
       PATH: "",
       TEST_CATALOG_DIR: machineHome,
     },
@@ -151,18 +152,21 @@ it("loads the configured Codex accounts independently and honors model defaults"
       apiKey: "team-key",
     });
     writeFileSync(join(machineHome, "config.toml"), 'openai_base_url = ""');
-    const proxyEnv = {
-      ...autoEnv,
-      OPENAI_BASE_URL: "http://localhost:8080/v1",
-    };
-    await expect(guestAuth("codex", { env: proxyEnv })).rejects.toThrow(
+    await config.refresh();
+    expect(readFileSync(join(machineHome, "active-config"), "utf8")).toContain(
+      'openai_base_url = "http://localhost:8081/env/v1"'
+    );
+    expect(
+      readFileSync(join(workspaceHome, "active-config"), "utf8")
+    ).not.toContain("openai_base_url");
+    await expect(guestAuth("codex", { env: autoEnv })).rejects.toThrow(
       "custom endpoint"
     );
     writeFileSync(
       join(machineHome, "config.toml"),
       'openai_base_url = "invalid-url"'
     );
-    await expect(guestAuth("codex", { env: proxyEnv })).rejects.toThrow(
+    await expect(guestAuth("codex", { env: autoEnv })).rejects.toThrow(
       "Invalid openai_base_url"
     );
     using keyed = models.resolve("text", "codex:work/workspace-default");

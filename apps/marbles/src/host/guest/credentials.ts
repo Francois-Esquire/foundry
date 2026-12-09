@@ -196,15 +196,9 @@ function claudeApiKey(apiKey: string, env?: Readonly<Record<string, string>>) {
 function checkCodexRoute(
   env: Readonly<Record<string, string | undefined>> = {}
 ) {
-  const { baseURL: configured, provider, overridesOpenAI } = codexRoute(env);
-  const baseURL = configured ?? env.OPENAI_BASE_URL;
+  const { baseURL, baseURLSource, provider, overridesOpenAI } = codexRoute(env);
   const url =
-    typeof baseURL === "string"
-      ? endpoint(
-          configured === undefined ? "OPENAI_BASE_URL" : "openai_base_url",
-          baseURL
-        )
-      : undefined;
+    typeof baseURL === "string" ? endpoint(baseURLSource, baseURL) : undefined;
   if (
     provider !== "openai" ||
     overridesOpenAI ||

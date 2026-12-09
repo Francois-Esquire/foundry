@@ -46,12 +46,22 @@ function readConfig(env?: Environment): TomlTable {
   }
 }
 
+function openaiEndpoint(config: TomlTable, env?: Environment) {
+  const value = config.openai_base_url;
+  const configured =
+    typeof value === "string" ? value.trim() || undefined : value;
+  return configured === undefined
+    ? {
+        baseURL: env?.OPENAI_BASE_URL?.trim() || undefined,
+        baseURLSource: "OPENAI_BASE_URL",
+      }
+    : { baseURL: configured, baseURLSource: "openai_base_url" };
+}
+
 export function codexRoute(env: Environment) {
   const config = readConfig(env);
-  const baseURL = config.openai_base_url;
   return {
-    baseURL:
-      typeof baseURL === "string" ? baseURL.trim() || undefined : baseURL,
+    ...openaiEndpoint(config, env),
     overridesOpenAI: Boolean(
       config.model_providers &&
         typeof config.model_providers === "object" &&
@@ -68,7 +78,6 @@ export function privateConfig(source?: Environment) {
   for (const name of [
     "model",
     "model_provider",
-    "openai_base_url",
     "model_reasoning_effort",
     "approval_policy",
     "sandbox_mode",
@@ -80,6 +89,13 @@ export function privateConfig(source?: Environment) {
   }
   const providers = config.model_providers;
   const id = config.model_provider ?? "openai";
+  const { baseURL } = openaiEndpoint(
+    config,
+    id === "openai" ? source : undefined
+  );
+  if (baseURL !== undefined) {
+    selected.openai_base_url = baseURL;
+  }
   if (
     typeof id === "string" &&
     providers &&
