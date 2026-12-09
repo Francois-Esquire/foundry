@@ -48,8 +48,10 @@ function readConfig(env?: Environment): TomlTable {
 
 export function codexRoute(env: Environment) {
   const config = readConfig(env);
+  const baseURL = config.openai_base_url;
   return {
-    baseURL: config.openai_base_url,
+    baseURL:
+      typeof baseURL === "string" ? baseURL.trim() || undefined : baseURL,
     overridesOpenAI: Boolean(
       config.model_providers &&
         typeof config.model_providers === "object" &&
@@ -62,18 +64,6 @@ export function codexRoute(env: Environment) {
 export function privateConfig(source?: Environment) {
   const config = readConfig(source);
   const env: Record<string, string> = {};
-  function childReference(reference: unknown) {
-    if (reference !== "OPENAI_API_KEY" && reference !== "CODEX_API_KEY") {
-      return reference;
-    }
-    const value = source?.[reference]?.trim();
-    if (!value) {
-      throw new Error(`The selected Codex route requires ${reference}.`);
-    }
-    const name = `FOUNDRY_CODEX_${randomUUID().replaceAll("-", "")}`;
-    env[name] = value;
-    return name;
-  }
   const selected: TomlTable = { cli_auth_credentials_store: "ephemeral" };
   for (const name of [
     "model",
@@ -98,26 +88,50 @@ export function privateConfig(source?: Environment) {
   ) {
     const provider = (providers as TomlTable)[id];
     if (provider && typeof provider === "object") {
-      const route = Object.entries(provider);
-      if (route.some(([name]) => !ROUTE_SETTINGS.has(name))) {
-        throw new Error(
-          "The selected Codex model provider has settings that cannot be carried into an ephemeral API login."
-        );
-      }
-      const copy = Object.fromEntries(route);
-      if (copy.env_key) {
-        copy.env_key = childReference(copy.env_key);
-      }
-      if (copy.env_http_headers && typeof copy.env_http_headers === "object") {
-        copy.env_http_headers = Object.fromEntries(
-          Object.entries(copy.env_http_headers).map(([name, ref]) => [
-            name,
-            childReference(ref),
-          ])
-        );
-      }
-      selected.model_providers = { [id]: copy };
+      selected.model_providers = { [id]: privateRoute(provider, source, env) };
     }
   }
   return { env, toml: stringify(selected) };
+}
+
+function privateRoute(
+  provider: object,
+  source: Environment | undefined,
+  env: Record<string, string>
+) {
+  function childReference(reference: unknown) {
+    if (reference !== "OPENAI_API_KEY" && reference !== "CODEX_API_KEY") {
+      return reference;
+    }
+    const value = source?.[reference]?.trim();
+    if (!value) {
+      return;
+    }
+    const name = `FOUNDRY_CODEX_${randomUUID().replaceAll("-", "")}`;
+    env[name] = value;
+    return name;
+  }
+  const route = Object.entries(provider);
+  if (route.some(([name]) => !ROUTE_SETTINGS.has(name))) {
+    throw new Error(
+      "The selected Codex model provider has settings that cannot be carried into an ephemeral API login."
+    );
+  }
+  const copy = Object.fromEntries(route);
+  if (copy.env_key) {
+    const key = childReference(copy.env_key);
+    if (key === undefined) {
+      throw new Error(`The selected Codex route requires ${copy.env_key}.`);
+    }
+    copy.env_key = key;
+  }
+  if (copy.env_http_headers && typeof copy.env_http_headers === "object") {
+    copy.env_http_headers = Object.fromEntries(
+      Object.entries(copy.env_http_headers).flatMap(([name, ref]) => {
+        const header = childReference(ref);
+        return header === undefined ? [] : [[name, header]];
+      })
+    );
+  }
+  return copy;
 }

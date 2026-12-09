@@ -10,12 +10,17 @@ it("sends native Codex requests to the endpoint and credential selected by the h
   const binPath = which("codex");
   expect.assert(binPath);
   const home = mkdtempSync(join(tmpdir(), "codex-proxy-"));
-  const received: { path: string; authorization: string | null }[] = [];
+  const received: {
+    path: string;
+    authorization: string | null;
+    proxyHeader: string | null;
+  }[] = [];
   using server = serve({
     fetch(request) {
       received.push({
         authorization: request.headers.get("authorization"),
         path: new URL(request.url).pathname,
+        proxyHeader: request.headers.get("x-proxy-context"),
       });
       return Response.json(
         { error: { message: "Local fixture ended the turn" } },
@@ -29,7 +34,12 @@ it("sends native Codex requests to the endpoint and credential selected by the h
   const alternate = crypto.randomUUID();
   const url = new URL("selected/v1", server.url).href;
   try {
-    for (const ref of [undefined, "OPENAI_API_KEY", "CODEX_API_KEY"]) {
+    for (const [ref, headerKey] of [
+      [undefined, undefined],
+      ["OPENAI_API_KEY", undefined],
+      ["OPENAI_API_KEY", "  "],
+      ["CODEX_API_KEY", alternate],
+    ] as const) {
       const config = ref
         ? [
             'model_provider = "proxy"',
@@ -38,12 +48,13 @@ it("sends native Codex requests to the endpoint and credential selected by the h
             `base_url = "${url}"`,
             'wire_api = "responses"',
             `env_key = "${ref}"`,
+            'env_http_headers = { x-proxy-context = "CODEX_API_KEY" }',
           ].join("\n")
         : `openai_base_url = "${url}"`;
       writeFileSync(join(home, "config.toml"), config);
       const { provider } = codex.create({
         env: {
-          CODEX_API_KEY: alternate,
+          ...(headerKey === undefined ? {} : { CODEX_API_KEY: headerKey }),
           CODEX_HOME: home,
           HOME: home,
           OPENAI_API_KEY: openai,
@@ -76,6 +87,9 @@ it("sends native Codex requests to the endpoint and credential selected by the h
         expect(requests.length).toBeGreaterThan(0);
         for (const request of requests) {
           expect(request.path).toBe("/selected/v1/responses");
+          expect(request.proxyHeader === (headerKey?.trim() || null)).toBe(
+            true
+          );
           expect(
             request.authorization ===
               `Bearer ${ref === "CODEX_API_KEY" ? alternate : openai}`

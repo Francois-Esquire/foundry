@@ -85,6 +85,13 @@ it("loads the configured Codex accounts independently and honors model defaults"
     workspace: { dir: workspaceHome, id: "ws", root },
   });
   try {
+    await expect(
+      codexPlugin.list?.({
+        env: { CODEX_HOME: machineHome, OPENAI_API_KEY: "personal-key" },
+        settings: { binPath },
+        signal: new AbortController().signal,
+      })
+    ).rejects.toThrow("The selected Codex route requires CODEX_API_KEY.");
     expect(models.available("codex/machine-default")).toBe(false);
     expect(await config.refresh()).toEqual([
       '"codex" has no models; its models could not be listed: Codex app-server could not list models',
@@ -143,6 +150,21 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(await guestAuth("codex", { env: namedEnv })).toMatchObject({
       apiKey: "team-key",
     });
+    writeFileSync(join(machineHome, "config.toml"), 'openai_base_url = ""');
+    const proxyEnv = {
+      ...autoEnv,
+      OPENAI_BASE_URL: "http://localhost:8080/v1",
+    };
+    await expect(guestAuth("codex", { env: proxyEnv })).rejects.toThrow(
+      "custom endpoint"
+    );
+    writeFileSync(
+      join(machineHome, "config.toml"),
+      'openai_base_url = "invalid-url"'
+    );
+    await expect(guestAuth("codex", { env: proxyEnv })).rejects.toThrow(
+      "Invalid openai_base_url"
+    );
     using keyed = models.resolve("text", "codex:work/workspace-default");
     await expect(
       keyed.open().doGenerate({
