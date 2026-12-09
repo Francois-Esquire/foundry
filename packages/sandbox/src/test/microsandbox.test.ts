@@ -651,6 +651,18 @@ describe("the MicroSandbox driver", () => {
     await container.close();
     expect(runtime.vms.has(vm.name), "removed on the retry").toBe(false);
 
+    const unresponsive = await containers.open(container.id);
+    const live = runtime.vms.get(unresponsive.row.nativeId ?? "");
+    if (!live) {
+      throw new Error("expected a running VM");
+    }
+    live.gracefulStopFails = true;
+    await unresponsive.close();
+    expect(
+      runtime.vms.has(live.name),
+      "forced removal after graceful stop timed out"
+    ).toBe(false);
+
     const again = await containers.open(container.id);
     runtime.vms.clear();
     await again.close();

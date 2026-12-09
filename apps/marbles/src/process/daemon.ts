@@ -441,14 +441,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         )
       );
     }
-    return Promise.race([
-      channel.request(method, params),
-      generation.exited.then(() => {
+    return channel.request(method, params).catch((error: unknown) => {
+      if (generation.exit !== undefined) {
         throw new Error(
-          `engine generation ${String(generation.number)} exited: ${generation.exit?.why ?? "unknown"}`
+          `engine generation ${String(generation.number)} exited: ${generation.exit.why}`,
+          { cause: error }
         );
-      }),
-    ]);
+      }
+      throw error;
+    });
   }
 
   function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
@@ -551,6 +552,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       return;
     }
     generation.exit = exit;
+    generation.channel?.close();
     generation.channel = undefined;
     generation.registered.reject(new Error(exit.why));
     generation.started.reject(new Error(exit.why));

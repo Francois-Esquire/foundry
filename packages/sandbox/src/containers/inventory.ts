@@ -1,4 +1,8 @@
-import { SandboxError } from "../errors";
+import {
+  isProviderFailure,
+  ProviderReleaseError,
+  SandboxError,
+} from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import type { ContainerRow } from "../store/schema";
@@ -26,6 +30,7 @@ interface Attached {
 }
 
 interface Clearance {
+  readonly cause?: unknown;
   readonly conflicts: readonly string[];
   readonly stuck: readonly DriverResourceSummary[];
   readonly unjudged: boolean;
@@ -34,10 +39,21 @@ interface Clearance {
 type RecordedByAnother = (name: string, except?: string) => Promise<boolean>;
 
 export function createInventory(options: {
+  readonly clock: () => number;
   readonly driver: Driver;
+  readonly holder: string;
+  readonly markStopped: (row: ContainerRow) => Promise<void>;
   readonly report: CreateContainersOptions["report"];
   readonly selection: Readonly<Record<string, string>>;
+  readonly serialized: <T>(
+    work: (view: ContainerStore) => Promise<T>
+  ) => Promise<T>;
   readonly store: ContainerStore;
+  readonly whenIdle: (
+    id: string,
+    work: () => Promise<void>,
+    nativeId?: string
+  ) => Promise<void>;
 }) {
   const { driver, selection, store } = options;
   const abandoned = new Map<string, string>();
@@ -154,6 +170,113 @@ export function createInventory(options: {
     }
   };
 
+  const claimForReclaim = async (
+    view: ContainerStore,
+    rowId: string,
+    name: string
+  ): Promise<
+    | { readonly kind: "claimed"; readonly row: ContainerRow }
+    | { readonly kind: "foreign" }
+    | { readonly kind: "unreferenced" }
+  > => {
+    const rows = await view.list();
+    if (rows.some((row) => row.nativeId === name && row.id !== rowId)) {
+      return { kind: "foreign" };
+    }
+    const current = rows.find((row) => row.id === rowId);
+    if (current === undefined || current.nativeId !== name) {
+      return { kind: "unreferenced" };
+    }
+    if (current.holder !== options.holder) {
+      return { kind: "foreign" };
+    }
+    if (RECLAIMABLE_STATUSES.has(current.status)) {
+      const claimed: ContainerRow = Object.freeze({
+        ...current,
+        holder: options.holder,
+        status: "removing",
+        updatedAt: options.clock(),
+      });
+      await view.commit({ putContainers: [claimed] });
+      return { kind: "claimed", row: claimed };
+    }
+    return current.status === "removing"
+      ? { kind: "claimed", row: current }
+      : { kind: "unreferenced" };
+  };
+
+  const reclaimCandidate = async (
+    rowId: string,
+    name: string,
+    disposeResource: () => Promise<void>,
+    signal: AbortSignal | undefined
+  ): Promise<"passedOver" | "removed" | "skipped"> => {
+    let outcome: "passedOver" | "removed" | "skipped" = "skipped";
+    await options.whenIdle(
+      rowId,
+      async () => {
+        assertNotAborted(signal, "container sweep was cancelled");
+        if (abandoned.get(name) !== rowId) {
+          return;
+        }
+        const claim = await options.serialized((view) =>
+          claimForReclaim(view, rowId, name)
+        );
+        if (claim.kind === "foreign") {
+          outcome = "passedOver";
+          return;
+        }
+        await disposeResource();
+        if (claim.kind === "claimed") {
+          await options.markStopped(claim.row);
+        }
+        outcome = "removed";
+      },
+      name
+    );
+    return outcome;
+  };
+
+  const settleAbsent = (
+    rowId: string,
+    name: string,
+    signal: AbortSignal | undefined
+  ): Promise<void> =>
+    options.whenIdle(
+      rowId,
+      async () => {
+        assertNotAborted(signal, "container sweep was cancelled");
+        if (abandoned.get(name) !== rowId) {
+          return;
+        }
+        const current = await store.get(rowId);
+        if (
+          current !== null &&
+          current.nativeId === name &&
+          current.holder === options.holder &&
+          current.status === "removing"
+        ) {
+          await options.markStopped(current);
+        }
+      },
+      name
+    );
+
+  const applyReclaimOutcome = (
+    name: string,
+    outcome: "passedOver" | "removed" | "skipped",
+    removed: string[],
+    passedOver: string[]
+  ): void => {
+    if (outcome === "removed") {
+      removed.push(name);
+      abandoned.delete(name);
+    } else if (outcome === "passedOver") {
+      passedOver.push(name);
+      abandoned.delete(name);
+    }
+  };
+
   const reclaimDirect = async (
     candidates: readonly [string, string][],
     signal: AbortSignal | undefined
@@ -162,7 +285,6 @@ export function createInventory(options: {
     readonly removed: string[];
     readonly resources: readonly DriverResourceSummary[];
   }> => {
-    const recordedByAnother = recordedNames();
     const passedOver: string[] = [];
     const removed: string[] = [];
     let failure: { readonly error: unknown } | undefined;
@@ -172,16 +294,20 @@ export function createInventory(options: {
         continue;
       }
       try {
-        if (await isForeignReference(rowId, name, recordedByAnother)) {
-          passedOver.push(name);
-          abandoned.delete(name);
-          continue;
-        }
-        await driver.stopResource(name).catch(() => undefined);
-        await driver.removeResource(name);
-        removed.push(name);
-        abandoned.delete(name);
+        const outcome = isForeignNativeName(rowId, name)
+          ? "passedOver"
+          : await reclaimCandidate(
+              rowId,
+              name,
+              async () => {
+                await driver.stopResource(name).catch(() => undefined);
+                await driver.removeResource(name);
+              },
+              signal
+            );
+        applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
+        rethrowIfCancelled(error);
         failure ??= { error };
       }
     }
@@ -210,7 +336,6 @@ export function createInventory(options: {
     if (driver.listResources === undefined) {
       return reclaimDirect(candidates, signal);
     }
-    const recordedByAnother = recordedNames();
     const passedOver: string[] = [];
     const resources = await enumerate(driver, selection, signal);
     const listed = new Map(
@@ -219,24 +344,28 @@ export function createInventory(options: {
     const removed: string[] = [];
     let failure: { readonly error: unknown } | undefined;
     for (const [name, rowId] of candidates) {
+      assertNotAborted(signal, "container sweep was cancelled");
       if (abandoned.get(name) !== rowId) {
         continue;
       }
       const resource = listed.get(name);
       try {
-        if (resource !== undefined) {
-          if (
-            isRowsResource(resource, rowId, own) &&
-            !(await recordedByAnother(name, rowId))
-          ) {
-            await dispose(driver, resource);
-            removed.push(name);
-          } else {
-            passedOver.push(name);
-          }
+        if (resource === undefined) {
+          await settleAbsent(rowId, name, signal);
+          abandoned.delete(name);
+          continue;
         }
-        abandoned.delete(name);
+        const outcome = isRowsResource(resource, rowId, own)
+          ? await reclaimCandidate(
+              rowId,
+              name,
+              () => dispose(driver, resource),
+              signal
+            )
+          : "passedOver";
+        applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
+        rethrowIfCancelled(error);
         failure ??= { error };
       }
     }
@@ -261,15 +390,22 @@ export function createInventory(options: {
     const resource = { labels: attached.labels, name: attached.nativeId };
     const own = await store.identity();
     if (!isRowsResource(resource, rowId, own)) {
-      report(
-        `container ${rowId}: resource ${resource.name} is not provably owned by this store, so ${action} left it; ${hint(resource.name)}`
-      );
+      const message = `container ${rowId}: resource ${resource.name} is not provably owned by this store, so ${action} left it; ${hint(resource.name)}`;
+      if (action === "close") {
+        throw new SandboxError("invalid_contract", message);
+      }
+      report(message);
       return;
     }
     try {
       await attached.vm.remove();
     } catch (error: unknown) {
-      abandon(resource, rowId, own);
+      if (!(error instanceof SandboxError) || isProviderFailure(error)) {
+        abandon(resource, rowId, own);
+      }
+      if (action === "close") {
+        ProviderReleaseError.rethrow(error);
+      }
       throw error;
     }
   };
@@ -281,8 +417,8 @@ export function createInventory(options: {
     let foreign: boolean;
     try {
       foreign = await isForeignReference(row.id, row.nativeId);
-    } catch {
-      return { conflicts: [], stuck: [], unjudged: true };
+    } catch (cause) {
+      return { cause, conflicts: [], stuck: [], unjudged: true };
     }
     if (foreign) {
       return { conflicts: [row.nativeId], stuck: [], unjudged: false };
@@ -301,8 +437,10 @@ export function createInventory(options: {
       await driver.removeResource(row.nativeId);
       abandoned.delete(row.nativeId);
       return { conflicts: [], stuck: [], unjudged: false };
-    } catch {
+    } catch (error) {
+      throwIfProviderRefused(error);
       return {
+        cause: error,
         conflicts: [],
         stuck: [{ labels: {}, name: row.nativeId, status: "running" }],
         unjudged: false,
@@ -319,33 +457,37 @@ export function createInventory(options: {
     let resources: readonly DriverResourceSummary[];
     try {
       resources = await enumerate(driver, selection, undefined);
-    } catch {
-      return { conflicts, stuck, unjudged: true };
+    } catch (error) {
+      throwIfProviderRefused(error);
+      return { cause: error, conflicts, stuck, unjudged: true };
     }
-    const recordedByAnother = recordedNames();
+    let failure: { cause: unknown } | undefined;
     for (const resource of resources) {
       if (!matchesRow(row, resource)) {
         continue;
       }
-      const others = await anotherOwns(row, resource, recordedByAnother);
+      const others = await anotherOwns(row, resource);
       if (others === undefined) {
         return { conflicts, stuck, unjudged: true };
       }
       if (others) {
         conflicts.push(resource.name);
-      } else if (await disposeListed(resource)) {
+        continue;
+      }
+      const issue = await disposeListed(resource);
+      if (issue === undefined) {
         abandoned.delete(resource.name);
       } else {
+        failure ??= issue;
         stuck.push(resource);
       }
     }
-    return { conflicts, stuck, unjudged: false };
+    return { ...failure, conflicts, stuck, unjudged: false };
   };
 
   const anotherOwns = async (
     row: ContainerRow,
-    resource: ResourceMeta,
-    recordedByAnother: RecordedByAnother
+    resource: ResourceMeta
   ): Promise<boolean | undefined> => {
     try {
       const ownStore = await store.identity();
@@ -358,30 +500,33 @@ export function createInventory(options: {
     }
   };
 
-  const recordedNames = (): RecordedByAnother => async (name, except) =>
+  const recordedByAnother: RecordedByAnother = async (name, except) =>
     (await store.list()).some(
-      (stored) => stored.id !== except && stored.nativeId === name
+      (row) => row.nativeId === name && row.id !== except
     );
 
   const isForeignReference = async (
     rowId: string,
     name: string,
-    recordedByAnother: RecordedByAnother = recordedNames()
+    recorded: RecordedByAnother = recordedByAnother
   ): Promise<boolean> =>
-    isForeignNativeName(rowId, name) || (await recordedByAnother(name, rowId));
+    isForeignNativeName(rowId, name) || (await recorded(name, rowId));
 
   const disposeListed = async (
     resource: DriverResourceSummary
-  ): Promise<boolean> => {
+  ): Promise<{ cause: unknown } | undefined> => {
     try {
       await dispose(driver, resource);
-      return true;
-    } catch {
-      try {
-        const listed = await enumerate(driver, selection, undefined);
-        return !listed.some((each) => each.name === resource.name);
-      } catch {
-        return false;
+    } catch (error) {
+      throwIfProviderRefused(error);
+      const listed = await enumerate(driver, selection, undefined).catch(
+        () => undefined
+      );
+      if (
+        listed === undefined ||
+        listed.some((each) => each.name === resource.name)
+      ) {
+        return { cause: error };
       }
     }
   };
@@ -421,7 +566,6 @@ export function createInventory(options: {
       removed: swept,
       resources,
     } = await reclaim(signal, own);
-    const recordedByAnother = recordedNames();
     for (const resource of resources) {
       assertNotAborted(signal, "container sweep was cancelled");
       if (swept.includes(resource.name) || passedOver.includes(resource.name)) {
@@ -445,17 +589,39 @@ export function createInventory(options: {
   };
 
   return {
+    claimed(name: string, id: string) {
+      if (abandoned.get(name) === id) {
+        abandoned.delete(name);
+      }
+    },
     clearRow,
     discardBooted,
     hint,
     isForeignReference,
     removeAttached,
     removeSuperseded,
+    report,
     retryAtShutdown,
     retryByName,
     retryStuck,
     sweep,
   };
+}
+
+function rethrowIfCancelled(error: unknown): void {
+  if (error instanceof SandboxError && error.code === "cancelled") {
+    throw error;
+  }
+}
+
+function throwIfProviderRefused(error: unknown): void {
+  if (
+    error instanceof SandboxError &&
+    error.code !== "not_found" &&
+    !isProviderFailure(error)
+  ) {
+    throw error;
+  }
 }
 
 function ownsNativeName(rowId: string, name: string): boolean {
@@ -468,6 +634,24 @@ function ownsNativeName(rowId: string, name: string): boolean {
 export function isForeignNativeName(rowId: string, name: string): boolean {
   return NATIVE_NAME_PATTERN.test(name) && !ownsNativeName(rowId, name);
 }
+
+export function nextNativeName(
+  row: Pick<ContainerRow, "id" | "nativeId">
+): string {
+  const prefix = `${row.id}-`;
+  const previous =
+    row.nativeId?.startsWith(prefix) === true
+      ? Number.parseInt(row.nativeId.slice(prefix.length), 10)
+      : 0;
+  const generation = (Number.isNaN(previous) ? 0 : previous) + 1;
+  return `${row.id}-${String(generation)}`;
+}
+
+const RECLAIMABLE_STATUSES: ReadonlySet<ContainerRow["status"]> = new Set([
+  "paused",
+  "restarting",
+  "running",
+]);
 
 const GENERATION = /^\d+$/;
 const NATIVE_NAME_PATTERN =
