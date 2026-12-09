@@ -33,12 +33,12 @@ export interface ClaudeCodeProviderConfig {
 }
 
 export interface ClaudeCodeProviderOptions {
+  assertAccount?: (cwd?: string) => Promise<void>;
   config?: ClaudeCodeProviderConfig;
   defaults?: Partial<Record<ModelKind, string>>;
   env: Readonly<Record<string, string>>;
   id?: string;
   models?: ProviderModelDefinition[];
-  resolveEnv?: () => Promise<Readonly<Record<string, string>>>;
 }
 
 export const CLAUDE_CODE_DEFAULT_MODELS: ProviderModelDefinition[] = [
@@ -176,11 +176,9 @@ export function claudeCodeProvider(
         markFreshCalls(
           (await open()).languageModel(modelId, {
             ...settings,
-            env: liveEnvironmentOverlay(
-              (await options.resolveEnv?.()) ?? options.env,
-              undefined
-            ),
-          })
+            env: liveEnvironmentOverlay(options.env, undefined),
+          }),
+          () => options.assertAccount?.(opts?.workingDirectory)
         )
       );
     },
@@ -224,7 +222,10 @@ function marked(
   };
 }
 
-function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
+function markFreshCalls(
+  model: LanguageModelV4,
+  assertAccount: () => Promise<void> | undefined
+): LanguageModelV4 {
   let started = false;
   const fresh = () => {
     const first = !started;
@@ -238,6 +239,7 @@ function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
     middleware: {
       specificationVersion: "v4",
       async wrapGenerate({ doGenerate }) {
+        await assertAccount();
         const own = fresh();
         const result = await withCliStderr(doGenerate).result;
         return own
@@ -245,6 +247,7 @@ function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
           : result;
       },
       async wrapStream({ doStream }) {
+        await assertAccount();
         const own = fresh();
         const call = withCliStderr(doStream);
         const result = await call.result;

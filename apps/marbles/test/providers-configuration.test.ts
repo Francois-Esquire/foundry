@@ -279,6 +279,58 @@ describe("the effective set", () => {
     expect(models.available({ provider: "laptop" })).toBe(false);
   });
 
+  it("keeps family routing and exact accounts distinct across plugin and scope collisions", async () => {
+    const catalog = () => [
+      { id: "shared", kind: "text" as const, modelId: "shared" },
+    ];
+    const a = defineProvider(plugin("local", { catalog }));
+    const b = defineProvider(plugin("service", { catalog }));
+    const { config, models } = configuration({}, { plugins: [a, b] });
+    const workspace = configuration(
+      {},
+      {
+        declared: [b.configure({ default: true, id: "later" }).entry],
+        plugins: [a, b],
+      }
+    );
+    await loaded(workspace.config);
+    await config.configureMachine(
+      a.configure({ default: true, id: "first" }).entry
+    );
+    await config.configureMachine(a.configure({ id: "later" }).entry);
+    await config.configureMachine(b.configure({ id: "local" }).entry);
+    expect(models.resolve("text", "local/shared").provider).toBe("first");
+    await config.update("later", { default: true });
+    expect(models.resolve("text", "local/shared").provider).toBe("later");
+    expect(models.resolve("text", "service:local/shared").provider).toBe(
+      "local"
+    );
+    expect(
+      (await store.read()).machine?.providers
+        .filter((entry) => entry.default)
+        .map((entry) => entry.id)
+    ).toEqual(["later"]);
+    await loaded(workspace.config);
+    expect(workspace.models.available("local:later/shared")).toBe(false);
+    expect(
+      workspace.models.resolve("text", "service:later/shared").provider
+    ).toBe("later");
+    expect(workspace.models.resolve("text", "local/shared").provider).toBe(
+      "first"
+    );
+    await expect(
+      workspace.config.add(b.configure({ default: true, id: "third" }).entry, {
+        scope: "workspace",
+      })
+    ).rejects.toThrow("declared in workspace source");
+    await workspace.config.setOrder(["local"]);
+    expect(workspace.models.available("local/shared")).toBe(false);
+    expect(
+      workspace.models.resolve("text", "service:local/shared").provider
+    ).toBe("local");
+    await Promise.all([config.dispose(), workspace.config.dispose()]);
+  });
+
   it("puts workspace entries before machine entries, in file order", async () => {
     store.put(MACHINE_SCOPE, {
       providers: [
@@ -1695,6 +1747,10 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
       [reference]: "selected-key",
       ANTHROPIC_API_KEY: "other-key",
     },
+    liveEnv: () => ({
+      [reference]: process.env[reference],
+      ANTHROPIC_API_KEY: "other-key",
+    }),
     models,
     plugins: [piPlugin],
   });
@@ -1716,6 +1772,7 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     },
   });
   try {
+    vi.stubEnv(reference, "conflicting-process-key");
     await providers.refresh();
     const sandbox = await engine.sandboxes.start({});
     const start = (provider: string) =>

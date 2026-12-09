@@ -69,6 +69,7 @@ export interface ProviderPlugin<S = unknown> {
   }): Promise<readonly ProviderModelDefinition[]>;
   readonly secrets?: readonly string[];
   readonly settings: z.ZodType<S>;
+  usesProcessEnvironment?(settings: S): boolean;
 }
 
 export interface ConfiguredProvider {

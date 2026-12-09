@@ -200,7 +200,7 @@ export const settingsCommand = defineCommand({
     },
     {
       command: "settings provider <plugin> <id> [settings-json]",
-      summary: "configure a workspace-defined plugin for this machine",
+      summary: "save a machine-compatible provider for every workspace",
     },
     { command: "settings themes", summary: "list available terminal themes" },
   ],

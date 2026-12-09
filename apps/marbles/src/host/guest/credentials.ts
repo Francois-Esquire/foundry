@@ -173,6 +173,25 @@ function isEnabled(value?: string): boolean {
   return normalized === "1" || normalized === "true";
 }
 
+function endpoint(name: string, value?: string): URL | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+  const url = URL.parse(value.trim());
+  if (!(url && ["http:", "https:"].includes(url.protocol))) {
+    throw new Error(
+      `Invalid ${name} for sandbox sessions. Use an absolute HTTP or HTTPS URL.`
+    );
+  }
+  return url;
+}
+
+function claudeApiKey(apiKey: string, env?: Readonly<Record<string, string>>) {
+  const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
+  endpoint("ANTHROPIC_BASE_URL", baseURL);
+  return { apiKey, kind: "apiKey" as const, ...(baseURL ? { baseURL } : {}) };
+}
+
 const SUBSCRIPTIONS: SubscriptionLogins = {
   "claude-code": async (override, _modelId, env) => {
     if (override) {
@@ -189,9 +208,13 @@ const SUBSCRIPTIONS: SubscriptionLogins = {
     const apiKey = env?.ANTHROPIC_API_KEY?.trim();
     const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
     if (apiKey) {
-      return { apiKey, kind: "apiKey", ...(baseURL ? { baseURL } : {}) };
+      return claudeApiKey(apiKey, env);
     }
-    if (baseURL && new URL(baseURL).origin !== "https://api.anthropic.com") {
+    if (
+      baseURL &&
+      endpoint("ANTHROPIC_BASE_URL", baseURL)?.origin !==
+        "https://api.anthropic.com"
+    ) {
       throw new Error(
         "A custom Claude Code endpoint requires its API key for sandbox sessions."
       );
@@ -207,7 +230,8 @@ const SUBSCRIPTIONS: SubscriptionLogins = {
   codex: async (_oauthToken, _modelId, env) => {
     if (
       (env?.OPENAI_BASE_URL?.trim() &&
-        new URL(env.OPENAI_BASE_URL).origin !== "https://api.openai.com") ||
+        endpoint("OPENAI_BASE_URL", env.OPENAI_BASE_URL)?.origin !==
+          "https://api.openai.com") ||
       env?.AZURE_OPENAI_ENDPOINT?.trim() ||
       env?.AZURE_OPENAI_API_KEY?.trim()
     ) {
@@ -270,14 +294,20 @@ export async function guestAuth<H extends CliHarness>(
   },
   logins: SubscriptionLogins = SUBSCRIPTIONS
 ): Promise<GuestAuth<H>> {
-  const auth: GuestAuth<H> = options.apiKey
-    ? { apiKey: options.apiKey, kind: "apiKey" }
-    : await logins[harness](
-        options.oauthToken,
-        options.modelId,
-        options.env,
-        options.bin
-      );
+  let auth: GuestAuth<H>;
+  if (options.apiKey) {
+    auth =
+      harness === "claude-code"
+        ? claudeApiKey(options.apiKey, options.env)
+        : { apiKey: options.apiKey, kind: "apiKey" };
+  } else {
+    auth = await logins[harness](
+      options.oauthToken,
+      options.modelId,
+      options.env,
+      options.bin
+    );
+  }
   if (isBlank(auth)) {
     throw new Error(`${harness} requires explicit per-session authentication.`);
   }

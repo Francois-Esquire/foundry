@@ -11,6 +11,11 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const home = process.env.CLAUDE_CONFIG_DIR;
+if (process.argv.slice(2).join(" ") === "auth status --json") {
+  const saved = home && existsSync(join(home, ".credentials.json"));
+  console.log(JSON.stringify({ loggedIn: true, authMethod: saved ? "claude.ai" : "api_key", apiProvider: "firstParty" }));
+  process.exit(0);
+}
 const catalog = home?.startsWith(${JSON.stringify(dir + sep)})
   ? join(home, "models.json")
   : undefined;

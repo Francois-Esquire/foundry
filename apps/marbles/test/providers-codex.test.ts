@@ -30,6 +30,19 @@ it("loads the configured Codex accounts independently and honors model defaults"
   const workspaceHome = join(root, "workspace");
   mkdirSync(machineHome);
   mkdirSync(workspaceHome);
+  writeFileSync(
+    join(machineHome, "config.toml"),
+    [
+      'model_provider = "local"',
+      'approval_policy = "on-request"',
+      "[model_providers.local]",
+      'name = "Local"',
+      'base_url = "http://localhost:8080/v1"',
+      "[model_providers.other]",
+      'experimental_bearer_token = "private-value"',
+    ].join("\n")
+  );
+  writeFileSync(join(machineHome, "auth.json"), '{"fixture":"saved-login"}');
   const listing = (home: string, rows: unknown) =>
     writeFileSync(join(home, "models.json"), JSON.stringify(rows));
   listing(machineHome, null);
@@ -100,6 +113,14 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(readFileSync(join(workspaceHome, "listing-login"), "utf8")).toBe(
       "team-key"
     );
+    const active = readFileSync(join(machineHome, "active-config"), "utf8");
+    expect(active).toContain('model_provider = "local"');
+    expect(active).toContain('base_url = "http://localhost:8080/v1"');
+    expect(active).toContain('approval_policy = "on-request"');
+    expect(active).not.toContain("private-value");
+    expect(
+      readFileSync(join(workspaceHome, "active-config"), "utf8")
+    ).not.toContain("localhost");
     using keyed = models.resolve("text", "codex:work/workspace-default");
     await expect(
       keyed.open().doGenerate({

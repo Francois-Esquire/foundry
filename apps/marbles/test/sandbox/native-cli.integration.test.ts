@@ -182,14 +182,16 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
     }
   });
 
-  it("sends the configured Claude API key to the Messages endpoint from inside the VM", async () => {
-    const abort = new AbortController();
-    const endpoint = prepareSandboxProcess(() =>
-      requireSpawn(container)(
-        [
-          "bun",
-          "-e",
-          `const server = Bun.serve({
+  it.each(["configured", "override"] as const)(
+    "sends the %s Claude API key to the selected Messages endpoint from inside the VM",
+    async (source) => {
+      const abort = new AbortController();
+      const endpoint = prepareSandboxProcess(() =>
+        requireSpawn(container)(
+          [
+            "bun",
+            "-e",
+            `const server = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
           fetch(request) {
@@ -201,70 +203,81 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
           },
         });
         console.log(JSON.stringify({ port: server.port }));`,
-        ],
-        { signal: abort.signal }
-      )
-    );
-    endpoint.stderr.on("data", () => undefined);
-    try {
-      const { port } = await nextJson(
-        endpoint.stdout,
-        (m) => typeof m.port === "number"
-      );
-      const apiKey = crypto.randomUUID();
-      const keyVariable = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
-      const { execution } = claudeCode.create({
-        env: {
-          ANTHROPIC_API_KEY: "other-account",
-          [keyVariable]: apiKey,
-        },
-        id: "team",
-        models: [],
-        scope: "workspace",
-        settings: { apiKey: keyVariable, baseURL: `http://127.0.0.1:${port}` },
-      });
-      expect.assert(execution);
-      const guest = await prepareGuest(container, {
-        auth: await guestAuth("claude-code", { env: execution.env }),
-        harness: "claude-code",
-        sessionId: "guest-api-key",
-        signal: abort.signal,
-      });
-      const observed = nextJson(
-        endpoint.stdout,
-        (m) => typeof m.digest === "string"
-      );
-      const child = prepareSandboxProcess(() =>
-        requireSpawn(container)(
-          [
-            guest.executable,
-            "-p",
-            "--model",
-            "sonnet",
-            "--setting-sources",
-            "",
-            "Say hello.",
           ],
-          {
-            cwd: "/workspace",
-            environment: guest.environment,
-            signal: abort.signal,
-          }
+          { signal: abort.signal }
         )
       );
-      child.stdin.end();
+      endpoint.stderr.on("data", () => undefined);
       try {
-        expect((await observed).digest).toBe(
-          createHash("sha256").update(apiKey).digest("hex")
+        const { port } = await nextJson(
+          endpoint.stdout,
+          (m) => typeof m.port === "number"
         );
+        const apiKey = crypto.randomUUID();
+        const override =
+          source === "override" ? crypto.randomUUID() : undefined;
+        const keyVariable = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+        const { execution } = claudeCode.create({
+          env: {
+            ANTHROPIC_API_KEY: "other-account",
+            [keyVariable]: apiKey,
+          },
+          id: "team",
+          models: [],
+          scope: "workspace",
+          settings: {
+            apiKey: keyVariable,
+            baseURL: `http://127.0.0.1:${port}`,
+          },
+        });
+        expect.assert(execution);
+        const guest = await prepareGuest(container, {
+          auth: await guestAuth("claude-code", {
+            apiKey: override,
+            env: execution.env,
+          }),
+          harness: "claude-code",
+          sessionId: `guest-api-key-${source}`,
+          signal: abort.signal,
+        });
+        const observed = nextJson(
+          endpoint.stdout,
+          (m) => typeof m.digest === "string"
+        );
+        const child = prepareSandboxProcess(() =>
+          requireSpawn(container)(
+            [
+              guest.executable,
+              "-p",
+              "--model",
+              "sonnet",
+              "--setting-sources",
+              "",
+              "Say hello.",
+            ],
+            {
+              cwd: "/workspace",
+              environment: guest.environment,
+              signal: abort.signal,
+            }
+          )
+        );
+        child.stdin.end();
+        try {
+          expect((await observed).digest).toBe(
+            createHash("sha256")
+              .update(override ?? apiKey)
+              .digest("hex")
+          );
+        } finally {
+          child.kill("SIGTERM");
+        }
       } finally {
-        child.kill("SIGTERM");
+        endpoint.kill("SIGTERM");
+        abort.abort();
       }
-    } finally {
-      endpoint.kill("SIGTERM");
-      abort.abort();
     }
-  });
+  );
 
   it("installs pinned Codex and initializes a native thread without sending inference input", async () => {
     const abort = new AbortController();

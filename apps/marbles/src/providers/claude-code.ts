@@ -1,3 +1,4 @@
+import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import {
   claudeCodeModels,
   claudeCodeProvider,
@@ -5,7 +6,6 @@ import {
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
-import { claudeSubscriptionToken } from "~/host/guest/credentials";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -63,13 +63,35 @@ function accountEnvironment(
     : env;
 }
 
-async function subscriptionEnvironment(env: Readonly<Record<string, string>>) {
-  return {
-    ...env,
-    CLAUDE_CODE_OAUTH_TOKEN: await claudeSubscriptionToken({
+function subscriptionCheck(
+  settings: ClaudeSettings,
+  env: Readonly<Record<string, string>>,
+  path: string | null
+) {
+  if (!settings.auth || env.CLAUDE_CODE_OAUTH_TOKEN || !path) {
+    return;
+  }
+  return async (cwd?: string, signal?: AbortSignal) => {
+    const status = await execFileRecorded(path, ["auth", "status", "--json"], {
+      cwd,
       env,
-      oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN,
-    }),
+      signal,
+      timeout: 5000,
+    })
+      .then(({ stdout }) => JSON.parse(stdout))
+      .catch(() => undefined);
+    signal?.throwIfAborted();
+    if (
+      !(
+        status?.loggedIn &&
+        status.authMethod === "claude.ai" &&
+        status.apiProvider === "firstParty"
+      )
+    ) {
+      throw new Error(
+        "The selected Claude Code configuration requires a signed-in Claude subscription."
+      );
+    }
   };
 }
 
@@ -102,6 +124,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
         dialect: claudeCodeDialect,
         execution: guestOf("claude-code", env, path),
         provider: claudeCodeProvider({
+          assertAccount: subscriptionCheck(settings, env, path),
           config: {
             available:
               path !== null &&
@@ -116,9 +139,6 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
               : {}),
           },
           env,
-          ...(settings.auth || settings.oauthToken
-            ? { resolveEnv: () => subscriptionEnvironment(env) }
-            : {}),
           id,
           models: [...models],
           ...(defaults ? { defaults } : {}),
@@ -141,17 +161,14 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
     list: async ({ env: host, settings, signal }) => {
       const env = accountEnvironment(host, settings);
       const binPath = cli("claude", settings, env);
-      return binPath === null ||
+      if (
+        binPath === null ||
         !providerInstalled("ai-sdk-provider-claude-code")
-        ? []
-        : await claudeCodeModels({
-            binPath,
-            env:
-              settings.auth || settings.oauthToken
-                ? await subscriptionEnvironment(env)
-                : env,
-            signal,
-          });
+      ) {
+        return [];
+      }
+      await subscriptionCheck(settings, env, binPath)?.(undefined, signal);
+      return await claudeCodeModels({ binPath, env, signal });
     },
     secrets: ["apiKey", "oauthToken"],
     settings: SETTINGS,

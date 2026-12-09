@@ -162,6 +162,58 @@ it("records the owned Claude Code listing process and stops it when aborted", as
   }
 });
 
+it("leaves a saved Claude subscription refreshable on the host and refuses an API login", async () => {
+  const root = mkdtempSync(join(tmpdir(), "claude-refresh-"));
+  const home = join(root, "config");
+  mkdirSync(home);
+  const file = join(home, ".credentials.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "expired",
+        expiresAt: 1,
+        refreshToken: "refreshable",
+      },
+    })
+  );
+  const binPath = fakeClaude(root);
+  const models = new Models();
+  const config = new ProviderConfiguration({
+    declared: [
+      claudeCodePlugin.configure({ auth: "subscription", binPath, id: "saved" })
+        .entry,
+    ],
+    environment: {
+      ANTHROPIC_API_KEY: "ambient-test-key",
+      CLAUDE_CONFIG_DIR: home,
+      HOME: root,
+    },
+    models,
+    plugins: [claudeCodePlugin],
+  });
+  try {
+    expect(await config.refresh()).toEqual([]);
+    using route = models.resolve("text", "claude-code:saved/sonnet");
+    const model = route.open();
+    const ask = () =>
+      model.doGenerate({
+        prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
+      });
+    await expect(ask()).rejects.toThrow();
+    expect(readFileSync(join(root, "local-accounts"), "utf8").trim()).toBe(
+      "undefined"
+    );
+    rmSync(file);
+    await expect(ask()).rejects.toThrow(
+      "requires a signed-in Claude subscription"
+    );
+  } finally {
+    await config.dispose();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
 it("opens sandbox sessions with the selected Claude account and keeps a resumed session on that account", async () => {
   const root = mkdtempSync(join(tmpdir(), "claude-accounts-"));
   const models = new Models();

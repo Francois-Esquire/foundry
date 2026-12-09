@@ -1207,15 +1207,15 @@ describe("the Pi native driver", () => {
 });
 
 describe("the Pi provider", () => {
-  it("uses the selected Pi credential for a host request and refuses a missing key on the next turn", async () => {
+  it("uses the supplied Pi credential literally across host requests", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-account-test-"));
-    const reference = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+    const key = "!selected-test-credential";
     const provider = piProvider({
-      config: { apiKeyVariable: reference, available: true },
+      config: { apiKey: key, available: true },
     });
     const seen: string[] = [];
     vi.stubEnv("HOME", home);
-    vi.stubEnv(reference, "sk-ant-api03-selected");
+    vi.stubEnv(key, "other-credential");
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-api03-other");
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(
@@ -1241,10 +1241,9 @@ describe("the Pi provider", () => {
         });
       await ask();
       expect(seen).toHaveLength(1);
-      expect(seen[0]).toContain("sk-ant-api03-selected");
-      vi.stubEnv(reference, "");
-      await expect(ask()).rejects.toThrow(reference);
-      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain(key);
+      await ask();
+      expect(seen).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
     } finally {
       await provider.dispose?.();
       vi.unstubAllGlobals();

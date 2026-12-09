@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
+import { privateConfig } from "./config";
 
 export function appServer(
   create: typeof createCodexAppServer,
   binPath: string | undefined,
   env: Record<string, string>,
-  apiKey: string | undefined
+  apiKey: string | undefined,
+  sourceHome?: string
 ) {
   const home = apiKey
     ? mkdtempSync(join(tmpdir(), "codex-account-"))
@@ -20,10 +22,9 @@ export function appServer(
   };
   try {
     if (home) {
-      writeFileSync(
-        join(home, "config.toml"),
-        'cli_auth_credentials_store = "ephemeral"\n'
-      );
+      writeFileSync(join(home, "config.toml"), privateConfig(sourceHome), {
+        mode: 0o600,
+      });
     }
     const client = create({
       defaultSettings: {

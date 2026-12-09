@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { recordChild } from "@foundry/lib/node/spawn-record";
 import type { createCodexAppServer } from "ai-sdk-provider-codex-cli";
@@ -19,6 +20,7 @@ export { createCodexDriver } from "./codex/driver";
 export interface CodexProviderConfig {
   available?: boolean;
   binPath?: string;
+  isolated?: boolean;
   subscription?: boolean;
 }
 
@@ -45,12 +47,14 @@ export async function codexModels({
   binPath,
   env,
   signal,
+  isolated,
   subscription,
 }: {
   readonly binPath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly subscription?: boolean;
+  readonly isolated?: boolean;
 }): Promise<readonly ProviderModelDefinition[]> {
   signal?.throwIfAborted();
   if (!(env.CODEX_HOME || env.HOME)) {
@@ -66,7 +70,8 @@ export async function codexModels({
     create,
     binPath,
     environmentOverlay(env, ""),
-    env.OPENAI_API_KEY
+    env.OPENAI_API_KEY,
+    isolated ? undefined : codexHome(env)
   );
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal?.reason);
@@ -207,7 +212,13 @@ export function codexProvider(options: CodexProviderOptions): Provider {
     }
     const server: AppServer = {
       calls: 0,
-      ...appServer(create, config.binPath, env, options.env.OPENAI_API_KEY),
+      ...appServer(
+        create,
+        config.binPath,
+        env,
+        options.env.OPENAI_API_KEY,
+        config.isolated ? undefined : codexHome(options.env)
+      ),
       connections: new Set(),
       key,
       retired: false,
@@ -403,4 +414,8 @@ function releasing<T>(
       }
     },
   });
+}
+
+function codexHome(env: Readonly<Record<string, string>>) {
+  return env.CODEX_HOME || (env.HOME ? join(env.HOME, ".codex") : undefined);
 }

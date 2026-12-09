@@ -342,6 +342,10 @@ describe("refusals", () => {
     const rows = (names: string[]) =>
       names.map((id) => ({ id, kind: "text" as const, modelId: id }));
     const models = new Models();
+    models.setProviders([
+      fakeProvider("gateway", { models: rows(["hf:org/model"]) }),
+    ]);
+    expect(models.resolve("text", "hf:org/model").provider).toBe("gateway");
     models.setProviders(
       [
         fakeProvider("primary", { models: rows(["org/chat", ...ids]) }),

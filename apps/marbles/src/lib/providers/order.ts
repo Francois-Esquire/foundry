@@ -6,7 +6,8 @@ export type OrderedProviders = Pick<ProvidersFile, "providers" | "order">;
 export function providerAliases(
   machine: OrderedProviders | undefined,
   workspace: OrderedProviders | undefined,
-  fixed: readonly Provider[]
+  fixed: readonly Provider[],
+  plugins: Iterable<string>
 ): ReadonlyMap<string, string> {
   const order = effectiveOrder(machine, workspace);
   const configured = [workspace, machine].flatMap(
@@ -25,11 +26,11 @@ export function providerAliases(
       aliases.set(`${plugin}:${id}`, id);
     }
   }
-  for (const family of new Set(entries.map((entry) => entry.plugin))) {
-    if (
-      fixedIds.has(family) ||
-      entries.some((entry) => entry.id === family && entry.plugin !== family)
-    ) {
+  for (const family of new Set([
+    ...plugins,
+    ...configured.map((entry) => entry.plugin),
+  ])) {
+    if (fixedIds.has(family)) {
       continue;
     }
     const instances = entries.filter((entry) => entry.plugin === family);
@@ -37,8 +38,12 @@ export function providerAliases(
       instances.find((entry) => entry.default)?.id ??
       instances.find((entry) => entry.id === family)?.id ??
       order.find((id) => instances.some((entry) => entry.id === id));
-    if (preferred && preferred !== family) {
+    if (preferred) {
       aliases.set(family, preferred);
+    } else if (
+      configured.some((entry) => entry.id === family && entry.plugin !== family)
+    ) {
+      aliases.set(family, `${family}:${family}`);
     }
   }
   return aliases;

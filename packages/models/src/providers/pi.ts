@@ -35,7 +35,7 @@ interface PiSettings {
 }
 
 export interface PiProviderConfig {
-  apiKeyVariable?: string;
+  apiKey?: string;
   assertAccount?: (modelId: string) => void;
   available?: boolean;
   defaultSettings?: PiSettings;
@@ -84,12 +84,6 @@ export function piProvider(options: PiProviderOptions = {}): Provider {
             specificationVersion: "v4",
             transformParams: ({ params }) => {
               options.config?.assertAccount?.(modelId);
-              const name = options.config?.apiKeyVariable;
-              if (name && !process.env[name]?.trim()) {
-                throw new Error(
-                  `Missing configured environment variable ${name}.`
-                );
-              }
               return Promise.resolve(params);
             },
           },
@@ -106,18 +100,12 @@ export function piProvider(options: PiProviderOptions = {}): Provider {
   };
 }
 
-const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-
 async function build(
   config: PiProviderConfig,
   models: readonly ProviderModelDefinition[]
 ) {
   const { createPi: create } = await import("ai-sdk-provider-pi");
-  const reference = config.apiKeyVariable;
-  if (reference !== undefined && !ENV_NAME.test(reference)) {
-    throw new Error("Pi requires an API key environment variable name.");
-  }
-  const agentDir = reference
+  const agentDir = config.apiKey
     ? mkdtempSync(join(tmpdir(), "pi-account-"))
     : undefined;
   const cleanup = () => {
@@ -126,13 +114,16 @@ async function build(
     }
   };
   try {
-    if (agentDir) {
+    if (agentDir && config.apiKey) {
+      const path = join(agentDir, "key");
+      writeFileSync(path, config.apiKey, { mode: 0o600 });
+      const key = fileCredential(path);
       const accounts = Object.fromEntries(
         models.map((row) => [
           row.modelId.includes("/")
             ? row.modelId.split("/")[0]
             : (config.defaultSettings?.defaultProvider ?? ""),
-          { key: reference, type: "api_key" },
+          { key, type: "api_key" },
         ])
       );
       writeFileSync(join(agentDir, "auth.json"), JSON.stringify(accounts), {
@@ -161,4 +152,18 @@ async function build(
     cleanup();
     throw error;
   }
+}
+
+const WINDOWS_SHELL_EXPANSION = /[%!"]/;
+
+function fileCredential(path: string): string {
+  if (process.platform === "win32") {
+    if (WINDOWS_SHELL_EXPANSION.test(path)) {
+      throw new Error(
+        "Pi requires a temporary directory without shell expansion characters."
+      );
+    }
+    return `!type "${path}"`;
+  }
+  return `!/bin/cat '${path.replaceAll("'", "'\\''")}'`;
 }

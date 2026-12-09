@@ -169,7 +169,7 @@ export class Models {
     const start = selection.startsWith("@") ? selection.indexOf("/") + 1 : 0;
     const slash = selection.indexOf("/", start);
     const name = selection.slice(0, slash);
-    if (slash > 0 && name.includes(":")) {
+    if (this.aliases.size && slash > 0 && name.includes(":")) {
       return this.findRoute(
         kind,
         this.aliases.get(name) ?? name,

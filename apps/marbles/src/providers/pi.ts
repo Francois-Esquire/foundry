@@ -71,7 +71,6 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       "XAI_API_KEY",
       "ZAI_API_KEY",
     ],
-    ambient: true,
     catalog: () => PI_DEFAULT_MODELS,
     create: ({ defaults, env, id, models, settings }) => {
       const path = cli("pi", settings, env);
@@ -94,7 +93,7 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
         provider: piProvider({
           config: {
             ...(assertAccount ? { assertAccount } : {}),
-            ...(apiKey ? { apiKeyVariable: apiKey } : {}),
+            ...(key ? { apiKey: key } : {}),
             ...(agentDir ? { defaultSettings: { agentDir } } : {}),
             available: path !== null && providerInstalled("ai-sdk-provider-pi"),
           },
@@ -112,6 +111,7 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
     label: "Pi",
     secrets: ["apiKey"],
     settings: SETTINGS,
+    usesProcessEnvironment: (settings) => !settings.apiKey,
   },
   { [DEFAULT_PROVIDER]: { value: true } }
 );

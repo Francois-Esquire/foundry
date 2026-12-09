@@ -47,6 +47,8 @@ separately. The same syntax works for other providers, including
 A missing instance or model fails the selection. Resuming a session keeps the
 instance that opened it.
 
+A source declaration owns its instance ID within that workspace. A machine instance with the same ID remains available in other workspaces.
+
 A workspace default takes precedence over a machine default for the same
 plugin. With neither marked, Marbles uses the instance whose ID matches the
 plugin, then the first included instance in provider order. An agent that
@@ -85,13 +87,20 @@ environment variables. A missing named credential makes that account unavailable
 
 With automatic settings, Claude Code and Codex pick up `ANTHROPIC_API_KEY` and
 `OPENAI_API_KEY` respectively. Codex also accepts `CODEX_API_KEY`. With no key,
-they use their native login. Pi uses its native model-specific credentials.
+they use their native login. On the host, an automatic Codex API account keeps
+its selected model provider, endpoint, approval policy, and sandbox settings
+from `config.toml`. The ephemeral home excludes the saved login. Provider routes
+that require inline credentials or unsupported options fail at startup. An
+explicitly bound Codex key uses an isolated configuration.
+
+Pi uses its native model-specific credentials by default. For an explicit key,
+the host adapter creates a private temporary Pi directory, writes the selected
+key in a file readable only by its owner, and removes the directory on disposal.
 
 A saved workspace provider order includes only the IDs it lists. Add a new ID
 to that order to enable it. To change a machine instance, pass a JSON object to
 replace its settings (`{}` clears them), or use `--no-default` to clear its
-default flag. For a workspace-defined plugin, use
-`marbles settings provider <plugin> <id> [settings-json]`.
+default flag. The command `marbles settings provider <plugin> <id> [settings-json]` saves machine-compatible plugins for every workspace. Declare plugins with `binding: "workspace"` using `plugin.configure({ id, ...settings })` in the workspace’s `.foundry/marbles/index.ts`.
 
 ## Enable opt-in providers
 
