@@ -265,9 +265,10 @@ Source responsibilities and dependency boundaries:
   `@foundry/<pkg>/store/tables`, one `export *` line per package. Marbles' own
   stores sit beside the tables. `stores.ts` provides portable
   `assembleSqliteWorkspaceStores`; `local-artifacts.ts` provides
-  `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts`
-  and `ResourceView` accept an optional `acceptWorkspace` predicate;
-  local hosts pass `insideState` to exclude linked workspace directories.
+  `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts` accepts an optional
+  `acceptWorkspace` predicate; local hosts pass `insideState` to exclude linked
+  workspace directories (and operational callers such as `status` and
+  `resolveWorkspaceTarget` apply `insideState` directly).
   Other stores include `changes.ts`, a workspace's transactional delivery store:
   persisted observers (`marbles_observers`) and JSON-shaped event delivery
   records (`marbles_deliveries`), one per event holding `event`, `receivers`,
@@ -285,8 +286,9 @@ Source responsibilities and dependency boundaries:
   the listing usage recovery, `marbles sessions` and `status` read. A row
   exists only for a session record put; a commit that puts messages first
   reads, through a view of its own transaction, the session each leaves,
-  and puts that record again so it is raised too. Nothing reads the
-  package's tables directly. `stores.ts` is a workspace's artifacts,
+  and puts that record again so it is raised too. Session reads go through
+  `DatabaseSessionStore` (cross-scope attribution and counts live in
+  `resource-records.ts`). `stores.ts` is a workspace's artifacts,
   sandbox containers and workspace catalogue: each package's SQLite store
   scoped by the workspace id, handed over as the package makes it, with
   the recorder's hook alone; each
@@ -332,9 +334,11 @@ Source responsibilities and dependency boundaries:
   `resources.ts`
   (`ResourceView`) is what a workspace shows of the resources every
   package store keeps, its own or every
-  workspace's, each read through its owner's package store, leaving out
-  what another workspace whose `<state>/<id>` is a link owns, as the
-  registry does. `status`, the
+  workspace's, reading SQLite attribution directly via `resource-records.ts`
+  (which reads package tables for cross-scope attribution, workspace discovery,
+  and counts) and loading records through each owner's package store;
+  operational callers such as `status` and `resolveWorkspaceTarget` apply
+  `insideState` to exclude linked workspace directories. `status`, the
   resource listings and the dashboard's Feed read through it, and the
   dashboard's lists of other workspaces' runs and triggers
   (`workspace/others.ts`, with `storedSchedules` in `triggers.ts`). Every writer handle goes through `guard.ts`, which

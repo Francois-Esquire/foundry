@@ -27,6 +27,7 @@ import {
 import {
   artifactRecords,
   recordAttributions,
+  recordCount,
   recordWorkspaces,
   sandboxRecords,
   sessionRecords,
@@ -236,6 +237,14 @@ export class ResourceView {
 
   latestChangeSequence(): Promise<number> {
     return asBusy(() => latestChangeSequence(this.#database));
+  }
+
+  count(kind: "artifact" | "session"): Promise<number> {
+    return recordCount(
+      this.#database,
+      kind,
+      this.scope === ALL_WORKSPACES ? undefined : this.scope.workspace
+    );
   }
 
   async runs(limit?: number): Promise<readonly StoredResource<"run">[]> {

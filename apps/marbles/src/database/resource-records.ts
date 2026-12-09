@@ -15,7 +15,7 @@ import { storableText } from "@foundry/lib/sqlite";
 import { queueRuns } from "@foundry/queue/store/tables";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import { sandboxContainers } from "@foundry/sandbox/store/tables";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { inList } from "~/database/lists";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -35,6 +35,26 @@ function visibleRows(kind: AttributedKind) {
   return kind === "sandbox"
     ? sql`instr(${sandboxContainers.scope}, char(31)) = 0`
     : undefined;
+}
+
+export async function recordCount(
+  database: StoreDatabase,
+  kind: "artifact" | "session",
+  scope?: string
+): Promise<number> {
+  const table = recordTables[kind];
+  const [row] = await asBusy(() =>
+    database
+      .select({ count: sql<number>`count(*)` })
+      .from(table)
+      .where(
+        and(
+          kind === "artifact" ? ne(artifactRows.status, "archived") : undefined,
+          scope === undefined ? undefined : eq(table.scope, scope)
+        )
+      )
+  );
+  return Number(row?.count ?? 0);
 }
 
 export async function recordWorkspaces(
