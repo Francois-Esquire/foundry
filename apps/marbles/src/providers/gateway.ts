@@ -6,21 +6,15 @@ import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import { configurableProvider } from "~/lib/providers/plugins";
-import { credential } from "~/providers/credential";
+import { credential, optionalCredential } from "~/providers/credential";
 
 const GATEWAY = z.strictObject({
   apiKey: z.string().optional(),
   baseURL: z.string(),
 });
 
-function gatewayConfig(
-  settings: z.infer<typeof GATEWAY>,
-  env: Readonly<Record<string, string>>
-) {
-  return {
-    baseURL: settings.baseURL,
-    ...(settings.apiKey ? { apiKey: credential(env, settings.apiKey) } : {}),
-  };
+function gatewayConfig(baseURL: string, apiKey?: string) {
+  return { baseURL, ...(apiKey ? { apiKey } : {}) };
 }
 
 export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
@@ -28,7 +22,10 @@ export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   create: ({ defaults, env, id, models, settings }) => ({
     dialect: direct,
     provider: gatewayProvider({
-      config: gatewayConfig(settings, env),
+      config: gatewayConfig(
+        settings.baseURL,
+        settings.apiKey && optionalCredential(env, settings.apiKey)
+      ),
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
@@ -38,7 +35,13 @@ export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   id: "gateway",
   label: "OpenAI-compatible gateway",
   list: ({ env, settings, signal }) =>
-    gatewayModels(gatewayConfig(settings, env), { signal }),
+    gatewayModels(
+      gatewayConfig(
+        settings.baseURL,
+        settings.apiKey && credential(env, settings.apiKey)
+      ),
+      { signal }
+    ),
   secrets: ["apiKey"],
   settings: GATEWAY,
 });

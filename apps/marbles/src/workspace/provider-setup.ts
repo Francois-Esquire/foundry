@@ -12,8 +12,6 @@ import {
   type ProviderEntryRecord,
 } from "~/lib/providers/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
-import { gateway } from "~/providers/gateway";
-import { vercel } from "~/providers/vercel";
 import { type HostOptions, openWorkspace } from "~/workspace/open";
 
 interface DiscoveryOptions {
@@ -39,15 +37,23 @@ function configurationFor(options: DiscoveryOptions) {
   });
 }
 
+async function builtinProvider(id: string) {
+  if (id === "gateway") {
+    return (await import("~/providers/gateway")).gateway;
+  }
+  if (id === "vercel") {
+    return (await import("~/providers/vercel")).vercel;
+  }
+  return DEFAULT_PROVIDERS.find((plugin) => plugin.id === id);
+}
+
 export async function configureMachineProvider(
   flags: HostOptions,
   record: ProviderEntryRecord,
   print: (line: string) => void,
   options: { readonly replaceSettings: boolean }
 ): Promise<void> {
-  const builtin = [...DEFAULT_PROVIDERS, gateway, vercel].find(
-    (plugin) => plugin.id === record.plugin
-  );
+  const builtin = await builtinProvider(record.plugin);
   let configuration: ProviderConfiguration;
   if (builtin) {
     configuration = configurationFor({
