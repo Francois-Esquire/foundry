@@ -1,0 +1,9 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "test:integration": {
+      "cache": false,
+      "env": ["FOUNDRY_RUN_GENERATED_WORKSPACE"]
+    }
+  }
+}
