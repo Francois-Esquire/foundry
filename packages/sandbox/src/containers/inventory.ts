@@ -39,11 +39,21 @@ interface Clearance {
 type RecordedByAnother = (name: string, except?: string) => Promise<boolean>;
 
 export function createInventory(options: {
+  readonly clock: () => number;
   readonly driver: Driver;
   readonly holder: string;
+  readonly markStopped: (row: ContainerRow) => Promise<void>;
   readonly report: CreateContainersOptions["report"];
   readonly selection: Readonly<Record<string, string>>;
+  readonly serialized: <T>(
+    work: (view: ContainerStore) => Promise<T>
+  ) => Promise<T>;
   readonly store: ContainerStore;
+  readonly whenIdle: (
+    id: string,
+    work: () => Promise<void>,
+    nativeId?: string
+  ) => Promise<void>;
 }) {
   const { driver, selection, store } = options;
   const abandoned = new Map<string, string>();
@@ -160,6 +170,86 @@ export function createInventory(options: {
     }
   };
 
+  const claimForReclaim = async (
+    view: ContainerStore,
+    rowId: string,
+    name: string
+  ): Promise<
+    | { readonly kind: "claimed"; readonly row: ContainerRow }
+    | { readonly kind: "foreign" }
+    | { readonly kind: "unreferenced" }
+  > => {
+    const rows = await view.list();
+    if (rows.some((row) => row.nativeId === name && row.id !== rowId)) {
+      return { kind: "foreign" };
+    }
+    const current = rows.find((row) => row.id === rowId);
+    if (current === undefined || current.nativeId !== name) {
+      return { kind: "unreferenced" };
+    }
+    if (current.holder !== options.holder) {
+      return { kind: "foreign" };
+    }
+    if (RECLAIMABLE_STATUSES.has(current.status)) {
+      const claimed: ContainerRow = Object.freeze({
+        ...current,
+        holder: options.holder,
+        status: "removing",
+        updatedAt: options.clock(),
+      });
+      await view.commit({ putContainers: [claimed] });
+      return { kind: "claimed", row: claimed };
+    }
+    return current.status === "removing"
+      ? { kind: "claimed", row: current }
+      : { kind: "unreferenced" };
+  };
+
+  const reclaimCandidate = async (
+    rowId: string,
+    name: string,
+    disposeResource: () => Promise<void>
+  ): Promise<"passedOver" | "removed" | "skipped"> => {
+    let outcome: "passedOver" | "removed" | "skipped" = "skipped";
+    await options.whenIdle(
+      rowId,
+      async () => {
+        if (abandoned.get(name) !== rowId) {
+          return;
+        }
+        const claim = await options.serialized((view) =>
+          claimForReclaim(view, rowId, name)
+        );
+        if (claim.kind === "foreign") {
+          outcome = "passedOver";
+          return;
+        }
+        await disposeResource();
+        if (claim.kind === "claimed") {
+          await options.markStopped(claim.row);
+        }
+        outcome = "removed";
+      },
+      name
+    );
+    return outcome;
+  };
+
+  const applyReclaimOutcome = (
+    name: string,
+    outcome: "passedOver" | "removed" | "skipped",
+    removed: string[],
+    passedOver: string[]
+  ): void => {
+    if (outcome === "removed") {
+      removed.push(name);
+      abandoned.delete(name);
+    } else if (outcome === "passedOver") {
+      passedOver.push(name);
+      abandoned.delete(name);
+    }
+  };
+
   const reclaimDirect = async (
     candidates: readonly [string, string][],
     signal: AbortSignal | undefined
@@ -177,15 +267,13 @@ export function createInventory(options: {
         continue;
       }
       try {
-        if (await isForeignReference(rowId, name, claimedByAnother)) {
-          passedOver.push(name);
-          abandoned.delete(name);
-          continue;
-        }
-        await driver.stopResource(name).catch(() => undefined);
-        await driver.removeResource(name);
-        removed.push(name);
-        abandoned.delete(name);
+        const outcome = isForeignNativeName(rowId, name)
+          ? "passedOver"
+          : await reclaimCandidate(rowId, name, async () => {
+              await driver.stopResource(name).catch(() => undefined);
+              await driver.removeResource(name);
+            });
+        applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
         failure ??= { error };
       }
@@ -228,18 +316,14 @@ export function createInventory(options: {
       }
       const resource = listed.get(name);
       try {
-        if (resource !== undefined) {
-          if (
-            isRowsResource(resource, rowId, own) &&
-            !(await claimedByAnother(name, rowId))
-          ) {
-            await dispose(driver, resource);
-            removed.push(name);
-          } else {
-            passedOver.push(name);
-          }
+        if (resource === undefined) {
+          abandoned.delete(name);
+          continue;
         }
-        abandoned.delete(name);
+        const outcome = isRowsResource(resource, rowId, own)
+          ? await reclaimCandidate(rowId, name, () => dispose(driver, resource))
+          : "passedOver";
+        applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
         failure ??= { error };
       }
@@ -380,13 +464,6 @@ export function createInventory(options: {
       (row) => row.nativeId === name && row.id !== except
     );
 
-  const claimedByAnother: RecordedByAnother = async (name, id) =>
-    (await store.list()).some(
-      (row) =>
-        row.nativeId === name &&
-        (row.id !== id || row.holder !== options.holder)
-    );
-
   const isForeignReference = async (
     rowId: string,
     name: string,
@@ -510,6 +587,24 @@ function ownsNativeName(rowId: string, name: string): boolean {
 export function isForeignNativeName(rowId: string, name: string): boolean {
   return NATIVE_NAME_PATTERN.test(name) && !ownsNativeName(rowId, name);
 }
+
+export function nextNativeName(
+  row: Pick<ContainerRow, "id" | "nativeId">
+): string {
+  const prefix = `${row.id}-`;
+  const previous =
+    row.nativeId?.startsWith(prefix) === true
+      ? Number.parseInt(row.nativeId.slice(prefix.length), 10)
+      : 0;
+  const generation = (Number.isNaN(previous) ? 0 : previous) + 1;
+  return `${row.id}-${String(generation)}`;
+}
+
+const RECLAIMABLE_STATUSES: ReadonlySet<ContainerRow["status"]> = new Set([
+  "paused",
+  "restarting",
+  "running",
+]);
 
 const GENERATION = /^\d+$/;
 const NATIVE_NAME_PATTERN =

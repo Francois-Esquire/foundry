@@ -9,7 +9,7 @@ import {
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import { MemoryContainerStore } from "../store/memory";
-import type { ContainerRow, SandboxEvent } from "../store/schema";
+import type { ContainerRow } from "../store/schema";
 import type {
   Container,
   ContainerQuery,
@@ -24,8 +24,13 @@ import {
   CONTAINER_STORE_LABEL,
 } from "./defaults";
 import type { ContainerSpec } from "./driver";
+import { enteredEvent, sandboxEvent } from "./events";
 import { type AttachedContainer, attachContainer } from "./facets";
-import { createInventory, isForeignNativeName } from "./inventory";
+import {
+  createInventory,
+  isForeignNativeName,
+  nextNativeName,
+} from "./inventory";
 import { ContainerReleases, canRetryRelease } from "./releases";
 import {
   assertDriverSupports,
@@ -64,12 +69,47 @@ export function createContainers(options: CreateContainersOptions): Containers {
     [CONTAINER_MANAGED_BY_LABEL]: CONTAINER_MANAGED_BY_VALUE,
     [CONTAINER_INSTANCE_LABEL]: options.instanceLabel,
   });
+  const serialized = <T>(
+    work: (view: ContainerStore) => Promise<T>
+  ): Promise<T> => {
+    const exclusive = (): Promise<T> =>
+      store.transaction === undefined ? work(store) : store.transaction(work);
+    const run = tail.then(exclusive, exclusive);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
+
+  const whenIdle = (
+    id: string,
+    work: () => Promise<void>,
+    nativeId?: string
+  ): Promise<void> => {
+    const opening = pending.get(id);
+    return releases.turn(id, async () => {
+      await opening?.catch(() => undefined);
+      const active = live.get(id);
+      if (
+        active === undefined ||
+        (nativeId !== undefined && active.nativeId !== nativeId)
+      ) {
+        await work();
+      }
+    });
+  };
+
   const inventory = createInventory({
+    clock,
     driver,
     holder,
+    markStopped: (row) => markStopped(row, "removing"),
     report: options.report,
     selection,
+    serialized,
     store,
+    whenIdle,
   });
 
   const releases = new ContainerReleases(inventory.report, () => stopped);
@@ -85,19 +125,6 @@ export function createContainers(options: CreateContainersOptions): Containers {
       });
     }
     return row;
-  };
-
-  const serialized = <T>(
-    work: (view: ContainerStore) => Promise<T>
-  ): Promise<T> => {
-    const exclusive = (): Promise<T> =>
-      store.transaction === undefined ? work(store) : store.transaction(work);
-    const run = tail.then(exclusive, exclusive);
-    tail = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
   };
 
   const update = async (
@@ -374,16 +401,31 @@ export function createContainers(options: CreateContainersOptions): Containers {
     return entry.release();
   };
 
+  const stopClaimed = async (
+    entry: Live,
+    claimed: ContainerRow
+  ): Promise<void> => {
+    try {
+      await stopRow(claimed, "removing");
+    } catch (error) {
+      if (stopped || !isProviderFailure(error)) {
+        inventory.claimed(entry.nativeId, entry.row.id);
+      }
+      throw error;
+    }
+  };
+
   const retryRelease = (entry: Live): Promise<void> => {
     const { id } = entry.row;
-    const opening = pending.get(id);
-    return releases.turn(id, async () => {
-      await opening?.catch(() => undefined);
-      if (live.has(id)) {
+    return whenIdle(id, async () => {
+      const row = await store.get(id);
+      if (row === null) {
         return;
       }
-      const row = await store.get(id);
       if (!canRetryRelease(row, holder, entry.nativeId)) {
+        if (row.nativeId === entry.nativeId && row.holder !== holder) {
+          inventory.claimed(entry.nativeId, id);
+        }
         return;
       }
       if (entry.spec.lifetime?.whenReleased === "keep") {
@@ -391,16 +433,8 @@ export function createContainers(options: CreateContainersOptions): Containers {
         return;
       }
       const claimed = await claimForRemoval(id, row);
-      if (claimed === undefined) {
-        return;
-      }
-      try {
-        await stopRow(claimed, "removing");
-      } catch (error) {
-        if (stopped || !isProviderFailure(error)) {
-          inventory.claimed(entry.nativeId, id);
-        }
-        throw error;
+      if (claimed !== undefined) {
+        await stopClaimed(entry, claimed);
       }
     });
   };
@@ -529,6 +563,18 @@ export function createContainers(options: CreateContainersOptions): Containers {
     return { conflicts, removed };
   };
 
+  const markStopped = (
+    row: ContainerRow,
+    expected?: ContainerRow["status"]
+  ): Promise<void> =>
+    update({ row }, (current) => {
+      assertNotClaimedElsewhere(current);
+      return current.nativeId === row.nativeId &&
+        (ACTIVE_STATUSES.has(current.status) || current.status === expected)
+        ? { status: "stopped" }
+        : {};
+    });
+
   const stopRow = async (
     row: ContainerRow,
     expected?: ContainerRow["status"]
@@ -562,13 +608,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         { cause }
       );
     }
-    await update({ row }, (current) => {
-      assertNotClaimedElsewhere(current);
-      return current.nativeId === row.nativeId &&
-        (ACTIVE_STATUSES.has(current.status) || current.status === expected)
-        ? { status: "stopped" }
-        : {};
-    });
+    await markStopped(row, expected);
   };
 
   const containers: Containers = {
@@ -951,48 +991,9 @@ export function createContainers(options: CreateContainersOptions): Containers {
   return Object.freeze(containers);
 }
 
-function enteredEvent(
-  current: ContainerRow,
-  next: ContainerRow
-): SandboxEvent["type"] | undefined {
-  if (next.status === current.status) {
-    return;
-  }
-  if (current.status === "paused" && next.status === "running") {
-    return "sandbox.resumed";
-  }
-  return ENTERED[next.status];
-}
-
-const ENTERED: Partial<Record<ContainerRow["status"], SandboxEvent["type"]>> = {
-  failed: "sandbox.failed",
-  paused: "sandbox.paused",
-  running: "sandbox.started",
-  stopped: "sandbox.stopped",
-};
-
-function sandboxEvent(
-  type: SandboxEvent["type"],
-  id: string,
-  containerId: string,
-  at: number
-): SandboxEvent {
-  return { at: new Date(at).toISOString(), containerId, id, type };
-}
-
 const ACTIVE_STATUSES: ReadonlySet<ContainerRow["status"]> = new Set([
   "paused",
   "restarting",
   "running",
   "starting",
 ]);
-
-function nextNativeName(row: Pick<ContainerRow, "id" | "nativeId">): string {
-  const prefix = `${row.id}-`;
-  const previous =
-    row.nativeId?.startsWith(prefix) === true
-      ? Number.parseInt(row.nativeId.slice(prefix.length), 10)
-      : 0;
-  const generation = (Number.isNaN(previous) ? 0 : previous) + 1;
-  return `${row.id}-${String(generation)}`;
-}

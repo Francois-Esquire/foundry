@@ -634,6 +634,83 @@ describe("a handle whose close failed", () => {
     }
   });
 
+  it.each([false, true])(
+    "blocks another holder from reattaching while sweep removes an abandoned VM (inventory disabled: %s)",
+    async (disabled) => {
+      const { containers, handle, instance, runtime, store } = await stuckClose(
+        {
+          connect: true,
+          inventory: { disabled },
+        }
+      );
+      const successor = engine(store, runtime);
+      const stopResource = runtime.stopResource.bind(runtime);
+      const stopping = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.spyOn(runtime, "stopResource").mockImplementation(async (name) => {
+        stopping.resolve();
+        await release.promise;
+        return stopResource(name);
+      });
+      try {
+        const sweeping = containers.sweep();
+        await stopping.promise;
+        await expect(
+          successor.open(handle.id),
+          "reattach refused while sweep is removing"
+        ).rejects.toMatchObject({ code: "invalid_transition" });
+        release.resolve();
+        expect(await sweeping, "abandoned VM swept").toContain(instance.id);
+        expect(instance.removed, "VM removed").toBe(true);
+        expect((await containers.get(handle.id))?.status, "row stopped").toBe(
+          "stopped"
+        );
+      } finally {
+        release.resolve();
+        await successor.shutdown();
+        await containers.shutdown();
+      }
+    }
+  );
+
+  it("passes over an abandoned VM that another holder reattaches while sweep is listing", async () => {
+    const { containers, handle, instance, runtime, store } = await stuckClose({
+      connect: true,
+    });
+    const successor = engine(store, runtime);
+    const listResources = runtime.listResources?.bind(runtime);
+    if (listResources === undefined) {
+      throw new Error("expected inventory listing");
+    }
+    const listed = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    vi.spyOn(runtime, "listResources").mockImplementation(async (query) => {
+      const page = await listResources(query);
+      listed.resolve();
+      await proceed.promise;
+      return page;
+    });
+    let active: Awaited<ReturnType<typeof successor.open>> | undefined;
+    try {
+      const sweeping = containers.sweep();
+      await listed.promise;
+      active = await successor.open(handle.id);
+      proceed.resolve();
+      const swept = await sweeping;
+      expect(swept, "reattached VM not swept").not.toContain(instance.id);
+      expect(swept.passedOver, "reattached VM passed over").toContain(
+        instance.id
+      );
+      expect(instance.removed, "VM still live").toBe(false);
+      expect((await active.commands.exec(["true"])).exitCode).toBe(0);
+    } finally {
+      proceed.resolve();
+      await active?.close();
+      await successor.shutdown();
+      await containers.shutdown();
+    }
+  });
+
   it("retries the removal on a second close, then keeps rejecting while the VM will not go", async () => {
     const { containers, handle, instance } = await stuckClose();
     await expect(

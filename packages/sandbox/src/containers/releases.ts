@@ -5,12 +5,12 @@ const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 
 export function canRetryRelease(
-  row: ContainerRow | null,
+  row: ContainerRow,
   holder: string,
   nativeId: string
-): row is ContainerRow {
+): boolean {
   return (
-    row?.holder === holder &&
+    row.holder === holder &&
     row.nativeId === nativeId &&
     (row.status === "running" ||
       row.status === "removing" ||
