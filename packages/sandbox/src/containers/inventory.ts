@@ -208,12 +208,14 @@ export function createInventory(options: {
   const reclaimCandidate = async (
     rowId: string,
     name: string,
-    disposeResource: () => Promise<void>
+    disposeResource: () => Promise<void>,
+    signal: AbortSignal | undefined
   ): Promise<"passedOver" | "removed" | "skipped"> => {
     let outcome: "passedOver" | "removed" | "skipped" = "skipped";
     await options.whenIdle(
       rowId,
       async () => {
+        assertNotAborted(signal, "container sweep was cancelled");
         if (abandoned.get(name) !== rowId) {
           return;
         }
@@ -234,6 +236,31 @@ export function createInventory(options: {
     );
     return outcome;
   };
+
+  const settleAbsent = (
+    rowId: string,
+    name: string,
+    signal: AbortSignal | undefined
+  ): Promise<void> =>
+    options.whenIdle(
+      rowId,
+      async () => {
+        assertNotAborted(signal, "container sweep was cancelled");
+        if (abandoned.get(name) !== rowId) {
+          return;
+        }
+        const current = await store.get(rowId);
+        if (
+          current !== null &&
+          current.nativeId === name &&
+          current.holder === options.holder &&
+          current.status === "removing"
+        ) {
+          await options.markStopped(current);
+        }
+      },
+      name
+    );
 
   const applyReclaimOutcome = (
     name: string,
@@ -269,12 +296,18 @@ export function createInventory(options: {
       try {
         const outcome = isForeignNativeName(rowId, name)
           ? "passedOver"
-          : await reclaimCandidate(rowId, name, async () => {
-              await driver.stopResource(name).catch(() => undefined);
-              await driver.removeResource(name);
-            });
+          : await reclaimCandidate(
+              rowId,
+              name,
+              async () => {
+                await driver.stopResource(name).catch(() => undefined);
+                await driver.removeResource(name);
+              },
+              signal
+            );
         applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
+        rethrowIfCancelled(error);
         failure ??= { error };
       }
     }
@@ -311,20 +344,28 @@ export function createInventory(options: {
     const removed: string[] = [];
     let failure: { readonly error: unknown } | undefined;
     for (const [name, rowId] of candidates) {
+      assertNotAborted(signal, "container sweep was cancelled");
       if (abandoned.get(name) !== rowId) {
         continue;
       }
       const resource = listed.get(name);
       try {
         if (resource === undefined) {
+          await settleAbsent(rowId, name, signal);
           abandoned.delete(name);
           continue;
         }
         const outcome = isRowsResource(resource, rowId, own)
-          ? await reclaimCandidate(rowId, name, () => dispose(driver, resource))
+          ? await reclaimCandidate(
+              rowId,
+              name,
+              () => dispose(driver, resource),
+              signal
+            )
           : "passedOver";
         applyReclaimOutcome(name, outcome, removed, passedOver);
       } catch (error: unknown) {
+        rethrowIfCancelled(error);
         failure ??= { error };
       }
     }
@@ -565,6 +606,12 @@ export function createInventory(options: {
     retryStuck,
     sweep,
   };
+}
+
+function rethrowIfCancelled(error: unknown): void {
+  if (error instanceof SandboxError && error.code === "cancelled") {
+    throw error;
+  }
 }
 
 function throwIfProviderRefused(error: unknown): void {

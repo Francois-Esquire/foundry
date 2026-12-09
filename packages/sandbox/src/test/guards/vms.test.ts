@@ -711,6 +711,116 @@ describe("a handle whose close failed", () => {
     }
   });
 
+  it("propagates cancellation without removing a VM when aborted while sweep waits for a turn", async () => {
+    const { containers, handle, instance, runtime } = await stuckClose();
+    const blocking = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const removeSpy = vi
+      .spyOn(runtime, "removeResource")
+      .mockImplementationOnce(async () => {
+        blocking.resolve();
+        await release.promise;
+        throw new Error("still busy");
+      });
+    const controller = new AbortController();
+    try {
+      const retrying = expect(handle.close()).rejects.toMatchObject({
+        code: "provider_failed",
+      });
+      await blocking.promise;
+      const sweeping = containers.sweep(controller.signal);
+      await Promise.resolve();
+      controller.abort();
+      release.resolve();
+      await retrying;
+      await expect(sweeping, "sweep cancelled").rejects.toMatchObject({
+        code: "cancelled",
+      });
+      expect(removeSpy, "sweep did not retry removal").toHaveBeenCalledTimes(1);
+      expect(instance.removed, "VM still present").toBe(false);
+    } finally {
+      release.resolve();
+      await containers.shutdown();
+    }
+  });
+
+  it("settles a removing claim on the next sweep when the VM is already gone", async () => {
+    const { containers, handle, instance, store } = await stuckClose();
+    const transaction = store.transaction.bind(store);
+    let failStoppedCommit = true;
+    const txSpy = vi.spyOn(store, "transaction").mockImplementation((work) =>
+      transaction((view) =>
+        work({
+          commit(write) {
+            if (
+              failStoppedCommit &&
+              write.putContainers?.some((row) => row.status === "stopped")
+            ) {
+              failStoppedCommit = false;
+              return Promise.reject(new Error("store write failed"));
+            }
+            return view.commit(write);
+          },
+          get: (id) => view.get(id),
+          identity: () => view.identity(),
+          list: () => view.list(),
+        })
+      )
+    );
+    try {
+      await expect(
+        containers.sweep(),
+        "first sweep fails on stopped commit"
+      ).rejects.toMatchObject({ code: "provider_failed" });
+      expect(instance.removed, "VM already removed").toBe(true);
+      expect(
+        (await containers.get(handle.id))?.status,
+        "row still removing"
+      ).toBe("removing");
+      await containers.sweep();
+      expect(
+        (await containers.get(handle.id))?.status,
+        "next sweep settles row"
+      ).toBe("stopped");
+    } finally {
+      txSpy.mockRestore();
+      await containers.shutdown();
+    }
+  });
+
+  it("settles a same-holder removing claim when explicit stop succeeds after a failed sweep", async () => {
+    const { containers, handle, instance, runtime, store } = await stuckClose({
+      connect: true,
+    });
+    const successor = engine(store, runtime);
+    vi.spyOn(runtime, "removeResource").mockRejectedValueOnce(
+      new Error("transient removal failure")
+    );
+    let reopened: Awaited<ReturnType<typeof successor.open>> | undefined;
+    try {
+      await expect(
+        containers.sweep(),
+        "sweep fails after claiming"
+      ).rejects.toMatchObject({ code: "provider_failed" });
+      expect(
+        (await containers.get(handle.id))?.status,
+        "row left removing"
+      ).toBe("removing");
+      await containers.stop(handle.id);
+      expect(instance.removed, "VM removed by stop").toBe(true);
+      expect(
+        (await containers.get(handle.id))?.status,
+        "row settled to stopped"
+      ).toBe("stopped");
+      reopened = await successor.open(handle.id);
+      expect((await reopened.commands.exec(["true"])).exitCode).toBe(0);
+    } finally {
+      await reopened?.close();
+      await successor.shutdown();
+      await containers.shutdown();
+    }
+  });
+
   it("retries the removal on a second close, then keeps rejecting while the VM will not go", async () => {
     const { containers, handle, instance } = await stuckClose();
     await expect(

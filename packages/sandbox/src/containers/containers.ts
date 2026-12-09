@@ -104,7 +104,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     clock,
     driver,
     holder,
-    markStopped: (row) => markStopped(row, "removing"),
+    markStopped: (row) => markStopped(row),
     report: options.report,
     selection,
     serialized,
@@ -406,7 +406,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     claimed: ContainerRow
   ): Promise<void> => {
     try {
-      await stopRow(claimed, "removing");
+      await stopRow(claimed);
     } catch (error) {
       if (stopped || !isProviderFailure(error)) {
         inventory.claimed(entry.nativeId, entry.row.id);
@@ -563,22 +563,16 @@ export function createContainers(options: CreateContainersOptions): Containers {
     return { conflicts, removed };
   };
 
-  const markStopped = (
-    row: ContainerRow,
-    expected?: ContainerRow["status"]
-  ): Promise<void> =>
+  const markStopped = (row: ContainerRow): Promise<void> =>
     update({ row }, (current) => {
       assertNotClaimedElsewhere(current);
       return current.nativeId === row.nativeId &&
-        (ACTIVE_STATUSES.has(current.status) || current.status === expected)
+        (ACTIVE_STATUSES.has(current.status) || current.status === "removing")
         ? { status: "stopped" }
         : {};
     });
 
-  const stopRow = async (
-    row: ContainerRow,
-    expected?: ContainerRow["status"]
-  ): Promise<void> => {
+  const stopRow = async (row: ContainerRow): Promise<void> => {
     const { id } = row;
     assertNotClaimedElsewhere(row);
     const { cause, conflicts, stuck, unjudged } = await inventory.clearRow(row);
@@ -608,7 +602,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         { cause }
       );
     }
-    await markStopped(row, expected);
+    await markStopped(row);
   };
 
   const containers: Containers = {
