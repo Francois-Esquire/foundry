@@ -121,10 +121,10 @@ describe("the Module SDK a Program ships", () => {
     expect((await buildModuleSdkPack()).digest, "stable digest").toBe(
       pack.digest
     );
-    expect(
-      JSON.parse(packFile(pack, "package.json")),
-      "package manifest"
-    ).toMatchObject({
+    const manifest = JSON.parse(packFile(pack, "package.json")) as {
+      scripts: Record<string, string>;
+    };
+    expect(manifest, "package manifest").toMatchObject({
       exports: {
         ".": { import: "./dist/index.js", types: "./dist/index.d.ts" },
         "./generate": {
@@ -133,17 +133,12 @@ describe("the Module SDK a Program ships", () => {
         },
       },
       name: MODULE_SDK_PACKAGE_NAME,
-      scripts: {
-        check: "biome check --no-errors-on-unmatched .",
-        format: "biome format --no-errors-on-unmatched .",
-        "format:fix": "biome format --write --no-errors-on-unmatched .",
-        generate: "bun scripts/generate.ts",
-        lint: "biome lint --no-errors-on-unmatched src scripts",
-        "lint:fix": "biome lint --write --no-errors-on-unmatched src scripts",
-        typecheck: "tsc --noEmit -p tsconfig.json",
-      },
       type: "module",
       version: MODULE_SDK_VERSION,
+    });
+    expect(manifest.scripts, "package scripts").toEqual({
+      generate: "bun scripts/generate.ts",
+      typecheck: "tsc --noEmit -p tsconfig.json",
     });
     await expect(assertModuleSdkPack(pack), "verified").resolves.toBe(
       undefined

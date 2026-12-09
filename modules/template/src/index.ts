@@ -10,11 +10,22 @@ import { MODULE_TEMPLATE_FILES } from "./files.generated";
 export const MODULE_STARTER_ID = "react-starter" as const;
 export const MODULE_TEMPLATE_FORMAT = "foundry.module-template/14" as const;
 
-const DISPLAY_NAME_PLACEHOLDER = "__MODULE_DISPLAY_NAME__";
+const PLACEHOLDER_PREFIX = "__MODULE_";
+const DISPLAY_NAME_PLACEHOLDER = `${PLACEHOLDER_PREFIX}DISPLAY_NAME__`;
 const QUOTED_DISPLAY_NAME_PLACEHOLDER = `"${DISPLAY_NAME_PLACEHOLDER}"`;
 
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/;
+
+let cachedTemplateDigest: Promise<string> | undefined;
+
+function getTemplateDigest(): Promise<string> {
+  cachedTemplateDigest ??= digestJson({
+    files: MODULE_TEMPLATE_FILES,
+    id: MODULE_STARTER_ID,
+  });
+  return cachedTemplateDigest;
+}
 
 export interface ComposeModuleStarterInput {
   readonly id: string;
@@ -43,10 +54,7 @@ export async function composeModuleStarter(
     );
   }
 
-  const templateDigest = await digestJson({
-    files: MODULE_TEMPLATE_FILES,
-    id: MODULE_STARTER_ID,
-  });
+  const templateDigest = await getTemplateDigest();
 
   const files: Record<string, string> = { ...MODULE_TEMPLATE_FILES };
 
@@ -85,14 +93,13 @@ export async function composeModuleStarter(
 
   files["README.md"] = requireFile(files, "README.md").replaceAll(
     DISPLAY_NAME_PLACEHOLDER,
-    identity.displayName
+    () => identity.displayName
   );
 
   files["packages/app/src/App.tsx"] = requireFile(
     files,
     "packages/app/src/App.tsx"
-  ).replaceAll(
-    QUOTED_DISPLAY_NAME_PLACEHOLDER,
+  ).replaceAll(QUOTED_DISPLAY_NAME_PLACEHOLDER, () =>
     JSON.stringify(identity.displayName)
   );
 
@@ -109,6 +116,7 @@ export async function composeModuleStarter(
   });
 
   injectFiles(files, "packages/module-sdk", input.sdk.files);
+  assertNoRemainingPlaceholders(files);
 
   return Object.freeze(files);
 }
@@ -183,6 +191,18 @@ function injectFiles(
       );
     }
     target[destination] = content;
+  }
+}
+
+function assertNoRemainingPlaceholders(
+  files: Readonly<Record<string, string>>
+): void {
+  for (const [filePath, content] of Object.entries(files)) {
+    if (content.includes(PLACEHOLDER_PREFIX)) {
+      throw new ModuleStarterError(
+        `Unreplaced template placeholder remains in ${JSON.stringify(filePath)}`
+      );
+    }
   }
 }
 

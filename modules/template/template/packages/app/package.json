@@ -4,13 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "check": "biome check .",
     "dev": "vite --host 0.0.0.0",
-    "format": "biome format .",
-    "format:fix": "biome format --write .",
     "generate": "graphql-codegen --config codegen.ts",
-    "lint": "biome lint .",
-    "lint:fix": "biome lint --write .",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

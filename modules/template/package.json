@@ -15,7 +15,8 @@
   "scripts": {
     "clean": "rm -rf dist .cache .turbo coverage",
     "emit-template": "bun scripts/emit-template.ts",
-    "test": "vitest run",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

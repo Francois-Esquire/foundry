@@ -11,12 +11,18 @@ const OUTPUT_PATH = path.join(PACKAGE_ROOT, "src/files.generated.ts");
 
 const IGNORED_ENTRIES = new Set([
   ".DS_Store",
+  ".data",
   ".tmp",
   ".turbo",
+  "bun.lock",
   "dist",
   "generated",
   "node_modules",
 ]);
+
+function isIgnoredEntry(name: string): boolean {
+  return IGNORED_ENTRIES.has(name) || name.includes(".sqlite");
+}
 
 export async function readTemplateFiles(
   templateDir = DEFAULT_TEMPLATE_DIR
@@ -27,7 +33,7 @@ export async function readTemplateFiles(
     const items = await readdir(directory, { withFileTypes: true });
     items.sort((a, b) => a.name.localeCompare(b.name));
     for (const item of items) {
-      if (IGNORED_ENTRIES.has(item.name)) {
+      if (isIgnoredEntry(item.name)) {
         continue;
       }
       const relativePath = prefix ? `${prefix}/${item.name}` : item.name;

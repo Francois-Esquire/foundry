@@ -4,13 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target bun && rm -rf dist/drizzle && cp -R ../database/drizzle dist/drizzle",
-    "check": "biome check .",
     "dev": "bun --watch src/index.ts",
-    "format": "biome format .",
-    "format:fix": "biome format --write .",
     "generate": "bun scripts/generate-schema.ts",
-    "lint": "biome lint .",
-    "lint:fix": "biome lint --write .",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

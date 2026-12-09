@@ -22,6 +22,7 @@ import { MODULE_TEMPLATE_FILES } from "../files.generated";
 
 const execute = promisify(execFile);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+const BIOME_CHECKED_COUNT = /Checked (\d+) files?/;
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../.."
@@ -126,13 +127,31 @@ describe("Module starter template", () => {
       scripts: Record<string, string>;
     }>(files, "packages/app/package.json");
     expect(appPackage.name, "app package name").toBe("weather-module-app");
-    expect(appPackage.scripts, "app Biome scripts").toMatchObject({
-      check: "biome check .",
-      format: "biome format .",
-      "format:fix": "biome format --write .",
-      lint: "biome lint .",
-      "lint:fix": "biome lint --write .",
+    expect(appPackage.scripts, "app scripts").toEqual({
+      build: "vite build",
+      dev: "vite --host 0.0.0.0",
+      generate: "graphql-codegen --config codegen.ts",
+      typecheck: "tsc --noEmit -p tsconfig.json",
     });
+
+    for (const pkgPath of [
+      "packages/database/package.json",
+      "packages/server/package.json",
+    ]) {
+      const pkg = jsonOf<{ scripts: Record<string, string> }>(files, pkgPath);
+      for (const scriptName of [
+        "check",
+        "format",
+        "format:fix",
+        "lint",
+        "lint:fix",
+      ]) {
+        expect(
+          pkg.scripts[scriptName],
+          `${pkgPath} omits root-owned ${scriptName}`
+        ).toBeUndefined();
+      }
+    }
 
     expect(fileOf(files, "README.md"), "README title").toContain(
       '# Weather "Pro" Module\n'
@@ -152,10 +171,10 @@ describe("Module starter template", () => {
       files,
       "packages/module-sdk/package.json"
     );
-    expect(sdkPackage.scripts.lint, "SDK lint uses Biome").toContain("biome");
-    expect(sdkPackage.scripts.format, "SDK format uses Biome").toContain(
-      "biome"
-    );
+    expect(sdkPackage.scripts, "SDK scripts omit vacuous Biome tasks").toEqual({
+      generate: "bun scripts/generate.ts",
+      typecheck: "tsc --noEmit -p tsconfig.json",
+    });
 
     const provenance = jsonOf<{
       format: string;
@@ -194,7 +213,39 @@ describe("Module starter template", () => {
     ).toBe(provenance.template.digest);
   });
 
-  it("materializes a workspace that passes Biome check cleanly", async () => {
+  it("preserves dollar replacement sequences in display names without corruption", async () => {
+    const sdk = await buildModuleSdkPack();
+    const dollarNames = [
+      "Cash $& Flow",
+      "After $' Quote",
+      "Before $` Tick",
+      "Double $$ Dollar",
+      "All $& $' $` $$ Together",
+    ];
+
+    for (const name of dollarNames) {
+      const files = await composeModuleStarter({
+        id: "dollar-module",
+        name,
+        sdk,
+      });
+
+      const manifest = parseModuleManifestSourceText(
+        fileOf(files, "foundry.module.json")
+      );
+      expect(manifest.views.home?.title, `${name} manifest title`).toBe(name);
+
+      const [readmeFirstLine] = fileOf(files, "README.md").split("\n");
+      expect(readmeFirstLine, `${name} README heading`).toBe(`# ${name}`);
+
+      expect(
+        fileOf(files, "packages/app/src/App.tsx"),
+        `${name} App.tsx constant`
+      ).toContain(`const MODULE_NAME = ${JSON.stringify(name)};`);
+    }
+  });
+
+  it("materializes a workspace that passes Biome check cleanly on a non-zero file set", async () => {
     const sdk = await buildModuleSdkPack();
     const files = await composeModuleStarter({
       id: "module-starter-check",
@@ -216,25 +267,55 @@ describe("Module starter template", () => {
       const { stdout } = await execute(BIOME_BIN, ["check", "."], {
         cwd: workspaceRoot,
       });
-      expect(stdout, "root biome check").toContain("Checked");
-
-      await expect(
-        execute(BIOME_BIN, ["check", "--no-errors-on-unmatched", "."], {
-          cwd: path.join(workspaceRoot, "packages/module-sdk"),
-        }),
-        "sdk biome check"
-      ).resolves.toBeDefined();
+      const match = stdout.match(BIOME_CHECKED_COUNT);
+      expect(
+        Number(match?.[1] ?? 0),
+        `root biome check output: ${stdout}`
+      ).toBeGreaterThan(0);
     } finally {
       await rm(workspaceRoot, { force: true, recursive: true });
     }
   });
 
-  it("keeps the bundled template map in byte-for-byte sync with template/", async () => {
+  it("keeps the bundled template map in byte-for-byte sync with template/ and ignores local artifacts", async () => {
     const onDisk = await readTemplateFiles();
     expect(MODULE_TEMPLATE_FILES).toEqual(onDisk);
+
+    const scratch = await mkdtemp(
+      path.join(tmpdir(), "foundry-module-emit-ignore-")
+    );
+    try {
+      const filesToWrite: Record<string, string> = {
+        "bun.lock": "lockfile",
+        "dist/index.js": "built",
+        "generated/schema.graphql": "type Query { ok: Boolean }",
+        "installation.sqlite": "binary",
+        "installation.sqlite-shm": "shm",
+        "installation.sqlite-wal": "wal",
+        "node_modules/pkg/index.js": "dep",
+        "packages/database/.data/data.sqlite": "db",
+        "README.md": "# Kept\n",
+      };
+      await Promise.all(
+        Object.entries(filesToWrite).map(async ([relativePath, content]) => {
+          const target = path.join(scratch, relativePath);
+          await mkdir(path.dirname(target), { recursive: true });
+          await writeFile(target, content, "utf8");
+        })
+      );
+
+      expect(
+        await readTemplateFiles(scratch),
+        "ignored local artifacts"
+      ).toEqual({
+        "README.md": "# Kept\n",
+      });
+    } finally {
+      await rm(scratch, { force: true, recursive: true });
+    }
   });
 
-  it("refuses invalid project identity and invalid or tampered SDK packs", async () => {
+  it("refuses invalid project identity, unreplaced placeholders, and invalid or tampered SDK packs", async () => {
     const sdk = await buildModuleSdkPack();
     const cases: {
       readonly input: {
@@ -265,6 +346,15 @@ describe("Module starter template", () => {
         },
         label: "invalid package name",
         message: "Invalid Module package name",
+      },
+      {
+        input: {
+          id: "valid-id",
+          name: "Leaked __MODULE_DISPLAY_NAME__",
+          sdk,
+        },
+        label: "unreplaced placeholder remaining in emitted file",
+        message: "Unreplaced template placeholder",
       },
       {
         input: {

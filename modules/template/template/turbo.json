@@ -12,31 +12,14 @@
       "dependsOn": ["generate", "^build"],
       "outputs": ["dist/**"]
     },
-    "check": {
-      "outputs": []
-    },
     "dev": {
       "cache": false,
       "dependsOn": ["generate"],
       "persistent": true
     },
-    "format": {
-      "outputs": []
-    },
-    "format:fix": {
-      "cache": false,
-      "outputs": []
-    },
     "generate": {
       "dependsOn": ["^generate"],
       "outputs": ["generated/**"]
-    },
-    "lint": {
-      "outputs": []
-    },
-    "lint:fix": {
-      "cache": false,
-      "outputs": []
     },
     "typecheck": {
       "dependsOn": ["generate"],

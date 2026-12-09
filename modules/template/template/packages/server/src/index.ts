@@ -1,4 +1,4 @@
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createProgramGateway,
@@ -14,6 +14,7 @@ import {
 } from "graphql";
 import type { Plugin } from "graphql-yoga";
 import { createYoga } from "graphql-yoga";
+import { serveApplication } from "./serve-application";
 
 const appRoot = resolve(
   process.env.FOUNDRY_MODULE_APP_PATH ??
@@ -26,54 +27,6 @@ const developmentAppOrigin =
   process.env["NODE_ENV"] === "production"
     ? undefined
     : `http://127.0.0.1:${process.env.VITE_PORT ?? "5173"}`;
-
-async function serveApplication(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  if (developmentAppOrigin !== undefined) {
-    // Assigned, not resolved: a path starting with "//" would otherwise
-    // name another host.
-    const target = new URL(developmentAppOrigin);
-    target.pathname = url.pathname;
-    target.search = url.search;
-    try {
-      return await fetch(target, {
-        method: request.method,
-        headers: request.headers,
-        body:
-          request.method === "GET" || request.method === "HEAD"
-            ? undefined
-            : await request.arrayBuffer(),
-        redirect: "manual",
-      });
-    } catch {
-      return new Response("Vite development server is not ready", {
-        status: 503,
-      });
-    }
-  }
-  let relative: string;
-  try {
-    relative =
-      decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
-  } catch {
-    return new Response("Bad request", { status: 400 });
-  }
-  const requested = resolve(appRoot, relative);
-  if (requested !== appRoot && !requested.startsWith(`${appRoot}${sep}`)) {
-    return new Response("Not found", { status: 404 });
-  }
-  const file = Bun.file(requested);
-  if (await file.exists()) {
-    return new Response(file);
-  }
-  if (relative.includes(".")) {
-    return new Response("Not found", { status: 404 });
-  }
-  const fallback = Bun.file(resolve(appRoot, "index.html"));
-  return (await fallback.exists())
-    ? new Response(fallback)
-    : new Response("Module application has not been built", { status: 503 });
-}
 
 const port = Number(process.env.PORT ?? 3000);
 const productionPlugins =
@@ -130,7 +83,7 @@ Bun.serve({
     if (url.pathname.startsWith("/_module/")) {
       return yoga.fetch(request);
     }
-    return serveApplication(request);
+    return serveApplication(request, { appRoot, developmentAppOrigin });
   },
   websocket: gateway.websocket,
 });
