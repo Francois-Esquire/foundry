@@ -21,7 +21,14 @@ const IGNORED_ENTRIES = new Set([
 ]);
 
 function isIgnoredEntry(name: string): boolean {
-  return IGNORED_ENTRIES.has(name) || name.includes(".sqlite");
+  return (
+    IGNORED_ENTRIES.has(name) ||
+    name.includes(".sqlite") ||
+    name === ".env" ||
+    (name.startsWith(".env.") &&
+      name !== ".env.example" &&
+      name !== ".env.schema")
+  );
 }
 
 export async function readTemplateFiles(

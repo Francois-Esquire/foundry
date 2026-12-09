@@ -55,6 +55,7 @@ export async function composeModuleStarter(
   }
 
   const templateDigest = await getTemplateDigest();
+  assertAuthoredTemplatePlaceholders(MODULE_TEMPLATE_FILES);
 
   const files: Record<string, string> = { ...MODULE_TEMPLATE_FILES };
 
@@ -116,7 +117,6 @@ export async function composeModuleStarter(
   });
 
   injectFiles(files, "packages/module-sdk", input.sdk.files);
-  assertNoRemainingPlaceholders(files);
 
   return Object.freeze(files);
 }
@@ -194,11 +194,22 @@ function injectFiles(
   }
 }
 
-function assertNoRemainingPlaceholders(
+const AUTHORED_PLACEHOLDER_REPLACEMENTS: Readonly<Record<string, string>> = {
+  [MODULE_MANIFEST_SOURCE_PATH]: DISPLAY_NAME_PLACEHOLDER,
+  "package.json": `${PLACEHOLDER_PREFIX}PACKAGE_NAME__`,
+  "packages/app/package.json": `${PLACEHOLDER_PREFIX}PACKAGE_NAME__`,
+  "packages/app/src/App.tsx": QUOTED_DISPLAY_NAME_PLACEHOLDER,
+  "README.md": DISPLAY_NAME_PLACEHOLDER,
+};
+
+function assertAuthoredTemplatePlaceholders(
   files: Readonly<Record<string, string>>
 ): void {
   for (const [filePath, content] of Object.entries(files)) {
-    if (content.includes(PLACEHOLDER_PREFIX)) {
+    const allowed = AUTHORED_PLACEHOLDER_REPLACEMENTS[filePath];
+    const remaining =
+      allowed === undefined ? content : content.replaceAll(allowed, "");
+    if (remaining.includes(PLACEHOLDER_PREFIX)) {
       throw new ModuleStarterError(
         `Unreplaced template placeholder remains in ${JSON.stringify(filePath)}`
       );

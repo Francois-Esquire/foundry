@@ -286,6 +286,7 @@ describe("Module starter template", () => {
     );
     try {
       const filesToWrite: Record<string, string> = {
+        ".env": "SECRET=do-not-ship\n",
         "bun.lock": "lockfile",
         "dist/index.js": "built",
         "generated/schema.graphql": "type Query { ok: Boolean }",
@@ -294,6 +295,7 @@ describe("Module starter template", () => {
         "installation.sqlite-wal": "wal",
         "node_modules/pkg/index.js": "dep",
         "packages/database/.data/data.sqlite": "db",
+        "packages/server/.env.local": "API_KEY=secret\n",
         "README.md": "# Kept\n",
       };
       await Promise.all(
@@ -315,7 +317,20 @@ describe("Module starter template", () => {
     }
   });
 
-  it("refuses invalid project identity, unreplaced placeholders, and invalid or tampered SDK packs", async () => {
+  it("allows user display names containing placeholder-like prefixes", async () => {
+    const sdk = await buildModuleSdkPack();
+    const files = await composeModuleStarter({
+      id: "literal-prefix",
+      name: "Module __MODULE_X",
+      sdk,
+    });
+    expect(files["README.md"]).toContain("# Module __MODULE_X\n");
+    expect(files["packages/app/src/App.tsx"]).toContain(
+      'const MODULE_NAME = "Module __MODULE_X";'
+    );
+  });
+
+  it("refuses invalid project identity and invalid or tampered SDK packs", async () => {
     const sdk = await buildModuleSdkPack();
     const cases: {
       readonly input: {
@@ -346,15 +361,6 @@ describe("Module starter template", () => {
         },
         label: "invalid package name",
         message: "Invalid Module package name",
-      },
-      {
-        input: {
-          id: "valid-id",
-          name: "Leaked __MODULE_DISPLAY_NAME__",
-          sdk,
-        },
-        label: "unreplaced placeholder remaining in emitted file",
-        message: "Unreplaced template placeholder",
       },
       {
         input: {
