@@ -220,6 +220,24 @@ function entry(configured: ProviderConfiguration, id: string) {
   return configured.list().find((each) => each.id === id);
 }
 
+it.each([gatewayPlugin, vercel])(
+  "$id rejects discovery before contacting the server when its named key is missing",
+  async ({ list }) => {
+    expect.assert(list);
+    for (const env of [{}, { GW_KEY: "  " }] as Record<string, string>[]) {
+      const result = list({
+        env,
+        settings: { apiKey: "GW_KEY", baseURL },
+        signal: new AbortController().signal,
+      });
+      await expect(result).rejects.toThrow(
+        "Missing configured environment variable GW_KEY."
+      );
+    }
+    expect(asked).toBe(0);
+  }
+);
+
 it("runs a model the gateway's server lists, and refuses one it does not", async () => {
   served = ["served/chat", "served/other"];
   await configure(baseURL);

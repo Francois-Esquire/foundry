@@ -38,7 +38,7 @@ export const vercel = configurableProvider<z.infer<typeof VERCEL>>({
       : { apiKey: "AI_GATEWAY_API_KEY" },
   id: "vercel",
   label: "Vercel AI Gateway",
-  list: ({ env, settings, signal }) =>
+  list: async ({ env, settings, signal }) =>
     vercelModels(vercelConfig(settings, env), { signal }),
   secrets: ["apiKey"],
   settings: VERCEL,

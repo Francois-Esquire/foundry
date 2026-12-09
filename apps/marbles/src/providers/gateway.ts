@@ -34,7 +34,7 @@ export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   }),
   id: "gateway",
   label: "OpenAI-compatible gateway",
-  list: ({ env, settings, signal }) =>
+  list: async ({ env, settings, signal }) =>
     gatewayModels(
       gatewayConfig(
         settings.baseURL,
