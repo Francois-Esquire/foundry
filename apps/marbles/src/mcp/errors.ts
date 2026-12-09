@@ -29,7 +29,6 @@ interface ToolError {
   readonly message: string;
 }
 
-const NOT_READY_NAMES = new Set(["NotReadyError", "RecordsHeldError"]);
 const INVALID_INPUT_NAMES = new Set([
   "LaunchInputError",
   "SchemaError",
@@ -44,7 +43,7 @@ export function isHostingUnavailable(error: unknown): boolean {
     (error instanceof NotHostedError ||
       error.name === "NotHostedError" ||
       error instanceof NotReadyError ||
-      NOT_READY_NAMES.has(error.name))
+      error.name === "NotReadyError")
   );
 }
 
@@ -52,7 +51,7 @@ function codeOf(error: Error): string {
   if (error instanceof ToolRefusal) {
     return error.code;
   }
-  if (error instanceof NotReadyError || NOT_READY_NAMES.has(error.name)) {
+  if (error instanceof NotReadyError || error.name === "NotReadyError") {
     return "not_ready";
   }
   if (error instanceof NotHostedError || error.name === "NotHostedError") {

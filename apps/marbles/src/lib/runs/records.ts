@@ -161,7 +161,7 @@ const traceOf = (
   return { workflow: { ...workflow, steps } };
 };
 
-const runRecordOf = (job: Job, run: Run): RunRecord => {
+export const runRecordOf = (job: Job, run: Run): RunRecord => {
   const checkpoint = WorkflowCheckpointSchema.safeParse(run.checkpoint);
   const workflow = checkpoint.success ? checkpoint.data : undefined;
   const { tags = {}, triggerId } = job.links;

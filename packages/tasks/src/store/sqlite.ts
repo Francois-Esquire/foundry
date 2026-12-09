@@ -1,3 +1,4 @@
+import type { Page } from "@foundry/core/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import {
@@ -27,6 +28,15 @@ import {
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { TaskConflictError, TaskRevisionConflictError } from "../errors";
+import { loadTaskPage, normalizeTask } from "../load";
+import {
+  childrenOf,
+  type DepthOptions,
+  expand,
+  requireDepth,
+  type TaskNode,
+  type TaskQuery,
+} from "../queries";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { depthOfPath, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
@@ -65,6 +75,71 @@ const replaceTask = replacing(taskColumns);
 
 const REENTRY =
   "SqliteTaskStore was called from inside its own transaction or onCommit hook; use the view passed to the transaction's work, or the transaction passed to onCommit, instead";
+
+export async function getTask(
+  database: TaskDatabase,
+  id: TaskId,
+  options: DepthOptions = {}
+): Promise<TaskNode | null> {
+  const depth = requireDepth(options.depth);
+  if (!storableText(id)) {
+    return null;
+  }
+  const [row] = await database
+    .select(taskColumns)
+    .from(tasks)
+    .where(eq(tasks.id, id));
+  if (row === undefined) {
+    return null;
+  }
+  const normalized = normalizeTask(hydrateTask(row));
+  if (depth === 0) {
+    return normalized;
+  }
+  const descendants = (
+    await listScopedRows(database, undefined, {
+      pathPrefix: normalized.path,
+    })
+  ).map(normalizeTask);
+  const subtree = descendants.some((item) => item.id === normalized.id)
+    ? descendants
+    : [normalized, ...descendants];
+  return expand(normalized, depth, childrenOf(subtree));
+}
+
+export function listTaskPage(
+  database: TaskDatabase,
+  query: TaskQuery,
+  scope?: string
+): Promise<Page<TaskNode, number>> {
+  const condition = scope === undefined ? undefined : eq(tasks.scope, scope);
+  return loadTaskPage(query, (filter) =>
+    listScopedRows(database, condition, filter)
+  );
+}
+
+async function listScopedRows(
+  database: Pick<TaskDatabase, "select">,
+  scope: SQL | undefined,
+  query: TaskStoreListQuery
+): Promise<readonly Task[]> {
+  if (!isStorableListQuery(query)) {
+    return [];
+  }
+  const rows = await database
+    .select(taskColumns)
+    .from(tasks)
+    .where(
+      and(
+        scope,
+        query.status === undefined ? undefined : eq(tasks.status, query.status),
+        parentConditionOf(query.parentId),
+        pathPrefixConditionOf(query.pathPrefix).condition
+      )
+    )
+    .orderBy(tasks.scope, tasks.position);
+  return rows.map(hydrateTask);
+}
 
 export class SqliteTaskStore implements TaskStore {
   readonly scope: string;
@@ -127,29 +202,27 @@ export class SqliteTaskStore implements TaskStore {
   }
 
   get(id: TaskId): Promise<Task | null> {
-    return this.#turns.run(async () => {
-      if (!storableText(id)) {
-        return null;
-      }
-      const [row] = await this.#database
-        .select(taskColumns)
-        .from(tasks)
-        .where(eq(tasks.id, id));
-      return row === undefined ? null : hydrateTask(row);
-    });
+    return this.#turns.run(() => getTask(this.#database, id));
   }
 
   list(query: TaskStoreListQuery = {}): Promise<readonly Task[]> {
     return this.#turns.run(() =>
       this.#database.transaction((transaction) =>
-        this.#listInTransaction(transaction, query)
+        query.ids === undefined
+          ? listScopedRows(
+              transaction,
+              eq(tasks.scope, query.scope ?? this.scope),
+              query
+            )
+          : this.#listByIds(transaction, query, query.ids)
       )
     );
   }
 
-  async #listInTransaction(
-    transaction: TaskTransaction,
-    query: TaskStoreListQuery
+  async #listByIds(
+    database: TaskTransaction,
+    query: TaskStoreListQuery,
+    ids: readonly TaskId[]
   ): Promise<readonly Task[]> {
     if (!isStorableListQuery(query)) {
       return [];
@@ -158,23 +231,7 @@ export class SqliteTaskStore implements TaskStore {
       query.status === undefined ? undefined : eq(tasks.status, query.status);
     const parentCondition = parentConditionOf(query.parentId);
     const pathFilter = pathPrefixConditionOf(query.pathPrefix);
-    if (query.ids === undefined) {
-      const targetScope = query.scope ?? this.scope;
-      const rows = await transaction
-        .select(taskColumns)
-        .from(tasks)
-        .where(
-          and(
-            eq(tasks.scope, targetScope),
-            statusCondition,
-            parentCondition,
-            pathFilter.condition
-          )
-        )
-        .orderBy(tasks.position);
-      return rows.map(hydrateTask);
-    }
-    const validIds = [...new Set(query.ids)].filter(storableText);
+    const validIds = [...new Set(ids)].filter(storableText);
     if (validIds.length === 0) {
       return [];
     }
@@ -196,7 +253,7 @@ export class SqliteTaskStore implements TaskStore {
       if (only === undefined) {
         return [];
       }
-      const rows = await transaction
+      const rows = await database
         .select(taskColumns)
         .from(tasks)
         .where(
@@ -213,7 +270,7 @@ export class SqliteTaskStore implements TaskStore {
     }
     const found: { readonly position: number; readonly task: Task }[] = [];
     for (const batch of chunks) {
-      const rows = await transaction
+      const rows = await database
         .select({ ...taskColumns, position: tasks.position })
         .from(tasks)
         .where(

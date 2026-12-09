@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { sha256HexSync } from "~/lib/shared/hash";
 
 export interface Workspace {
@@ -41,12 +41,42 @@ export function realPathOf(path: string): string {
 }
 
 export function insideState(state: string, id: string): boolean {
-  const dir = join(state, id);
-  const stat = lstatSync(dir, { throwIfNoEntry: false });
-  if (stat === undefined) {
-    return true;
+  if (
+    !id ||
+    id === "." ||
+    id === ".." ||
+    id.includes("\u0000") ||
+    basename(id) !== id
+  ) {
+    return false;
   }
-  return (
-    stat.isDirectory() && realpathSync(dir) === join(realpathSync(state), id)
-  );
+  const dir = join(state, id);
+  try {
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    return (
+      stat === undefined ||
+      (stat.isDirectory() &&
+        realpathSync(dir) === join(realpathSync(state), id))
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export function defaultStateRoot(
+  state: string,
+  root: string,
+  workspaceId: string
+): string {
+  const dir = resolve(state);
+  const parent = dirname(dir);
+  try {
+    const placed = workspaceState(parent, root);
+    return placed.id === workspaceId && placed.dir === dir ? parent : dir;
+  } catch {
+    return dir;
+  }
 }

@@ -1,18 +1,20 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import type { ResourceItem } from "~/cli/format/resources";
+import type {
+  FormattedResourceKind,
+  ResourceItem,
+} from "~/cli/format/resources";
 import {
   resourceDetail,
   resourceDetailLines,
   resourceItemLines,
   resourceItems,
 } from "~/cli/format/resources";
-import { readResourceView, recordedWorkspaces } from "~/database/open";
+import { readResourceView } from "~/database/open";
 import { ALL_WORKSPACES, type ViewScope } from "~/database/resources";
-import type { ResourceKind } from "~/lib/definitions/resources";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import type { Workspace } from "~/state/workspace";
-import { workspaceState } from "~/state/workspace";
+import { insideState, workspaceState } from "~/state/workspace";
 
 export interface ResourceCommandContext {
   readonly directory: string;
@@ -54,10 +56,14 @@ export async function resolveWorkspaceTarget(
   target: string
 ): Promise<{ readonly id: string; readonly root: string }> {
   const resolvedPath = resolve(directory, target);
-  const recorded = await recordedWorkspaces(state);
-  const matched = recorded.find(
-    (entry) => entry.id === target || resolve(entry.root) === resolvedPath
-  );
+  const page = await readResourceView(state, (view) => view.list("workspace"));
+  const matched = page?.items
+    .map(({ value }) => value)
+    .find(
+      (entry) =>
+        insideState(state, entry.id) &&
+        (entry.id === target || resolve(entry.root) === resolvedPath)
+    );
   if (matched !== undefined) {
     return { id: matched.id, root: matched.root };
   }
@@ -69,14 +75,16 @@ export async function resolveWorkspaceTarget(
 }
 
 export async function listResources(
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
   const { here, scope } = await resolveScope(scopeInput, context);
   const items: readonly ResourceItem[] =
-    (await readResourceView(context.state, scope, (view) =>
-      resourceItems(kind, view)
+    (await readResourceView(
+      context.state,
+      (view) => resourceItems(kind, view),
+      scope
     )) ?? [];
   if (context.json) {
     context.print(
@@ -99,16 +107,24 @@ export async function listResources(
 }
 
 export async function getResource(
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   id: string,
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
-  const { scope } = await resolveScope(scopeInput, context);
-  const found = await readResourceView(context.state, scope, (view) =>
-    resourceDetail(kind, view, id)
+  const scope =
+    scopeInput.workspace === undefined
+      ? ALL_WORKSPACES
+      : (await resolveScope(scopeInput, context)).scope;
+  const found = await readResourceView(
+    context.state,
+    (view) => resourceDetail(kind, view, id),
+    scope
   );
-  if (found === undefined) {
+  if (
+    found === undefined ||
+    (scope !== ALL_WORKSPACES && found.owner !== scope.workspace)
+  ) {
     throw new ResourceNotFoundError(`no ${kind} "${id}"`);
   }
   if (context.json) {

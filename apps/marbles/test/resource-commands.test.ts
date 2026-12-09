@@ -100,6 +100,18 @@ describe("the resource commands", () => {
     expect(byPath.lines).toContain(`id: ${notes.id}`);
     expect(byPath.lines).toContain("name: notes");
 
+    const byId = context(two);
+    await getResource("artifact", notes.id, { all: false }, byId.context);
+    expect(byId.lines).toContain(`workspace: ${one.id}`);
+    await expect(
+      getResource(
+        "artifact",
+        notes.id,
+        { all: false, workspace: two.id },
+        byId.context
+      )
+    ).rejects.toThrow(ResourceNotFoundError);
+
     const allView = context(two);
     await listResources("artifact", { all: true }, allView.context);
     expect(allView.lines).toEqual([

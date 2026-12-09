@@ -98,7 +98,7 @@ describe("other workspaces on the dashboard", () => {
         },
         source: { definition: "guides", path: ["guides"], runId: "rn-newer" },
       });
-      const read = otherWorkspaces({ database, state, workspace: "ws1" });
+      const read = otherWorkspaces({ database, workspace: "ws1" });
       const { runs, triggers } = await read(Date.now());
       expect(runs.map((run) => run.id)).toEqual(["rn-newer", "rn-two"]);
       expect(runs[0]).toMatchObject({
@@ -147,7 +147,6 @@ describe("other workspaces on the dashboard", () => {
       ]);
       const fromTwo = await otherWorkspaces({
         database,
-        state,
         workspace: "ws2",
       })(Date.now());
       expect(fromTwo.runs.map((run) => run.id)).toEqual(["rn-own"]);
@@ -173,7 +172,6 @@ describe("other workspaces on the dashboard", () => {
     try {
       const { runs } = await otherWorkspaces({
         database: opened.database,
-        state,
         workspace: "ws1",
       })(Date.now());
       expect(runs).toHaveLength(100);
@@ -196,7 +194,6 @@ describe("other workspaces on the dashboard", () => {
       });
       const { triggers } = await otherWorkspaces({
         database,
-        state,
         workspace: "ws1",
       })(Date.now());
       expect(triggers.find((trigger) => trigger.id === "first")).toMatchObject({

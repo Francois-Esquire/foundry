@@ -1,32 +1,50 @@
 import type { SessionRecord } from "@foundry/agents/session";
 import type { MessageTally } from "@foundry/agents/store/sqlite";
-import type { Artifact, ArtifactCursor, ArtifactId } from "@foundry/artifacts";
+import type { Artifact } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
-import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
+import type { Page, PageInput } from "@foundry/core/pagination";
+import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import type { ContainerRow } from "@foundry/sandbox";
-import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
+import {
+  type DepthOptions,
+  type TaskNode,
+  type TaskQuery,
+  taskId,
+} from "@foundry/tasks";
+import { getTask, listTaskPage } from "@foundry/tasks/store/sqlite";
 import { asBusy } from "~/database/busy";
+import {
+  latestChangeSequence,
+  type ResourceChangesPage,
+  type ResourceChangesQuery,
+  readResourceChanges,
+} from "~/database/resource-changes";
+import {
+  artifactRecords,
+  recordAttributions,
+  recordWorkspaces,
+  sandboxRecords,
+  sessionRecords,
+} from "~/database/resource-records";
+import { type RunResource, runRecords } from "~/database/resource-runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { ResourceKind, ResourceRef } from "~/lib/definitions/resources";
-import { ownerOfRun } from "~/lib/executions/record";
-import type { RunReads, RunRecord } from "~/lib/runs/records";
-import { readRuns, runStoreEffect } from "~/lib/runs/records";
+import type { RunFilter } from "~/lib/runs/resource";
+import type { WorkspaceRecord } from "~/state/workspace";
 
+export type { RunResource } from "~/database/resource-runs";
+export const ALL_WORKSPACES = "all";
 export type ViewScope = { readonly workspace: string } | typeof ALL_WORKSPACES;
 
-export const ALL_WORKSPACES = "all";
+type AttributedKind = Exclude<ResourceKind, "workspace">;
+type Attribution = Record<AttributedKind, string> & { workspace: null };
 
-export interface Shown<T> {
-  readonly ref: ResourceRef;
+export interface Shown<T, K extends ResourceKind = ResourceKind> {
+  readonly ref: ResourceRef<K>;
   readonly value: T;
-}
-
-export interface RunResource {
-  readonly owner: ProcessIdentity | null;
-  readonly record: RunRecord;
+  readonly workspaceId: Attribution[K];
 }
 
 export interface ArtifactFile {
@@ -35,77 +53,232 @@ export interface ArtifactFile {
 }
 
 export interface ResourceViewOptions {
-  readonly acceptWorkspace?: (id: string) => boolean;
   readonly database: StoreDatabase;
-  readonly scope: ViewScope;
+  readonly scope?: ViewScope;
 }
 
-const PAGE = 200;
+interface Values {
+  artifact: Artifact;
+  run: RunResource;
+  sandbox: ContainerRow;
+  session: SessionRecord;
+  task: TaskNode;
+  workspace: Omit<WorkspaceRecord, "hosted">;
+}
 
-interface KindReader<T> {
-  id(value: T): string;
-  list(owner: string): Promise<readonly T[]>;
+interface Queries {
+  artifact: PageInput<number>;
+  run: PageInput<number> & RunFilter;
+  sandbox: PageInput<number>;
+  session: PageInput<number>;
+  task: TaskQuery;
+  workspace: PageInput<number>;
+}
+
+interface GetOptions {
+  artifact: undefined;
+  run: undefined;
+  sandbox: undefined;
+  session: undefined;
+  task: DepthOptions | undefined;
+  workspace: undefined;
+}
+
+export type StoredResource<K extends ResourceKind> = Shown<Values[K], K>;
+interface Reader<K extends ResourceKind> {
+  get(
+    id: string,
+    options?: GetOptions[K]
+  ): Promise<StoredResource<K> | undefined>;
+  list(
+    query: Queries[K],
+    limit?: number
+  ): Promise<Page<StoredResource<K>, number>>;
+}
+
+function shown<K extends ResourceKind>(
+  kind: K,
+  workspaceId: Attribution[K],
+  value: Values[K]
+): StoredResource<K> {
+  return { ref: { id: value.id, kind }, value, workspaceId };
+}
+
+function workspaceItem({
+  hosted: _hosted,
+  ...record
+}: WorkspaceRecord): StoredResource<"workspace"> {
+  return shown("workspace", null, record);
 }
 
 export class ResourceView {
   readonly scope: ViewScope;
   readonly #database: StoreDatabase;
-  readonly #registry: WorkspaceRegistry;
+  readonly #readers: { [K in ResourceKind]: Reader<K> };
 
   constructor(options: ResourceViewOptions) {
-    this.scope = options.scope;
-    this.#database = options.database;
-    const { acceptWorkspace, database } = options;
-    this.#registry = new WorkspaceRegistry({
-      database,
-      ...(acceptWorkspace === undefined ? {} : { acceptWorkspace }),
-    });
+    const { database, scope = ALL_WORKSPACES } = options;
+    this.scope = scope;
+    this.#database = database;
+    const registry = new WorkspaceRegistry({ database });
+    const workspace = async (id: string) => {
+      const value = await registry.read(id);
+      return value ? workspaceItem(value) : undefined;
+    };
+    this.#readers = {
+      artifact: this.#stored(
+        "artifact",
+        artifactRecords,
+        (artifact) => artifact.createdAt
+      ),
+      run: this.#stored(
+        "run",
+        runRecords,
+        (run) => run.record.timestamps.createdAt
+      ),
+      sandbox: this.#stored(
+        "sandbox",
+        sandboxRecords,
+        (sandbox) => sandbox.createdAt
+      ),
+      session: this.#stored(
+        "session",
+        sessionRecords,
+        (session) => session.updatedAt
+      ),
+      task: {
+        get: async (id, depthOptions) => {
+          const task = await asBusy(() =>
+            getTask(database, taskId(id), depthOptions)
+          );
+          return task === null ? undefined : shown("task", task.scope, task);
+        },
+        list: async (query) => {
+          const page = await asBusy(() =>
+            listTaskPage(
+              database,
+              query,
+              scope === ALL_WORKSPACES ? undefined : scope.workspace
+            )
+          );
+          return {
+            ...page,
+            items: page.items.map((task) => shown("task", task.scope, task)),
+          };
+        },
+      },
+      workspace: {
+        get: workspace,
+        list: async (query, limit) => {
+          const records =
+            scope === ALL_WORKSPACES
+              ? await registry.list()
+              : [await registry.read(scope.workspace)];
+          const found = records.flatMap((record) =>
+            record === undefined ? [] : [workspaceItem(record)]
+          );
+          return sliceRanked(found, limit ?? found.length, query.cursor ?? 0);
+        },
+      },
+    };
   }
 
-  async runs(limit?: number): Promise<readonly Shown<RunResource>[]> {
-    return newestOfEach(
-      await this.#show("run", this.#runs()),
-      (run) => run.record.timestamps.createdAt,
-      limit
+  async list<K extends ResourceKind>(
+    kind: K,
+    query: Queries[K] = {}
+  ): Promise<Page<StoredResource<K>, number>> {
+    const cursor = query.cursor ?? 0;
+    if (!Number.isSafeInteger(cursor) || cursor < 0) {
+      throw new RangeError("Page cursor must be a non-negative safe integer");
+    }
+    const limit = pageLimit(query.limit);
+    return this.#readers[kind].list(query, limit);
+  }
+
+  get<K extends ResourceKind>(
+    kind: K,
+    id: string,
+    options?: GetOptions[K]
+  ): Promise<StoredResource<K> | undefined> {
+    return this.#readers[kind].get(id, options);
+  }
+
+  changesSince(query: ResourceChangesQuery = {}): Promise<ResourceChangesPage> {
+    return asBusy(() =>
+      readResourceChanges(
+        this.#database,
+        query,
+        this.scope === ALL_WORKSPACES ? undefined : this.scope.workspace
+      )
     );
   }
 
-  async sessions(): Promise<readonly Shown<SessionRecord>[]> {
-    const shown = await this.#show("session", this.#sessions());
-    return shown.sort((a, b) => b.value.updatedAt - a.value.updatedAt);
+  latestChangeSequence(): Promise<number> {
+    return asBusy(() => latestChangeSequence(this.#database));
+  }
+
+  async runs(limit?: number): Promise<readonly StoredResource<"run">[]> {
+    const { items: runs } = await this.#readers.run.list({});
+    if (limit === undefined) {
+      return runs;
+    }
+    const taken = new Map<string, number>();
+    return runs.filter(({ workspaceId }) => {
+      const count = taken.get(workspaceId) ?? 0;
+      taken.set(workspaceId, count + 1);
+      return count < limit;
+    });
+  }
+
+  async sessions(): Promise<readonly StoredResource<"session">[]> {
+    return (await this.#readers.session.list({})).items;
+  }
+
+  async artifacts(): Promise<readonly StoredResource<"artifact">[]> {
+    return (await this.#readers.artifact.list({})).items;
+  }
+
+  async sandboxes(): Promise<readonly StoredResource<"sandbox">[]> {
+    return (await this.#readers.sandbox.list({})).items;
   }
 
   async messageTallies(
-    refs: readonly ResourceRef[]
-  ): Promise<ReadonlyMap<ResourceRef, MessageTally>> {
-    const tallies = new Map<ResourceRef, MessageTally>();
-    for (const [owner, group] of byOwner(refs)) {
-      const counted = await this.#sessionStore(owner).messageTallies(
-        group.map((ref) => ref.id)
-      );
-      for (const ref of group) {
-        const tally = counted.get(ref.id);
-        if (tally !== undefined) {
-          tallies.set(ref, tally);
-        }
+    ids: readonly string[]
+  ): Promise<ReadonlyMap<string, MessageTally>> {
+    const tallies = new Map<string, MessageTally>();
+    const attributions = await recordAttributions(
+      this.#database,
+      "session",
+      ids
+    );
+    for (const [scope, sessions] of Map.groupBy(
+      attributions,
+      ([, workspace]) => workspace
+    )) {
+      const store = new DatabaseSessionStore({
+        database: this.#database,
+        scope,
+      });
+      for (const [id, tally] of await store.messageTallies(
+        sessions.map(([sessionId]) => sessionId)
+      )) {
+        tallies.set(id, tally);
       }
     }
     return tallies;
   }
 
-  async artifacts(): Promise<readonly Shown<Artifact>[]> {
-    const shown = await this.#show("artifact", this.#artifacts());
-    return shown.sort((a, b) => b.value.createdAt - a.value.createdAt);
-  }
-
-  artifactFiles(ref: ResourceRef): Promise<readonly ArtifactFile[]> {
+  async artifactFiles(id: string): Promise<readonly ArtifactFile[]> {
+    const item = await this.get("artifact", id);
+    if (item === undefined) {
+      return [];
+    }
     const store = new SqliteArtifactStore({
       database: this.#database,
-      scope: ref.owner,
+      scope: item.workspaceId,
     });
     return asBusy(async () => {
-      const artifact = await store.getArtifact(ref.id as ArtifactId);
-      const contentId = artifact?.contentId ?? null;
+      const { contentId } = item.value;
       const content =
         contentId === null ? null : await store.getContent(contentId);
       const files: ArtifactFile[] = [];
@@ -119,153 +292,57 @@ export class ResourceView {
     });
   }
 
-  async sandboxes(): Promise<readonly Shown<ContainerRow>[]> {
-    const shown = await this.#show("sandbox", this.#sandboxes());
-    return shown.sort((a, b) => b.value.createdAt - a.value.createdAt);
+  async #workspaces(
+    kind: Exclude<AttributedKind, "task">
+  ): Promise<readonly string[]> {
+    return this.scope === ALL_WORKSPACES
+      ? recordWorkspaces(this.#database, kind)
+      : [this.scope.workspace];
   }
 
-  async find(kind: ResourceKind, id: string): Promise<readonly ResourceRef[]> {
-    const shown = await this.#show(kind, this.#reader(kind));
-    return shown.map(({ ref }) => ref).filter((ref) => ref.id === id);
-  }
-
-  async #show<T>(
-    kind: ResourceKind,
-    reader: KindReader<T>
-  ): Promise<Shown<T>[]> {
-    const owners =
-      this.scope === ALL_WORKSPACES
-        ? (await this.#registry.list()).map((record) => record.id)
-        : [this.scope.workspace];
-    const shown: Shown<T>[] = [];
-    for (const owner of owners) {
-      for (const value of await reader.list(owner)) {
-        shown.push({ ref: { id: reader.id(value), kind, owner }, value });
-      }
+  async #get<K extends Exclude<AttributedKind, "task">>(
+    kind: K,
+    id: string,
+    read: (scope: string) => Promise<readonly Values[K][]>
+  ): Promise<StoredResource<K> | undefined> {
+    const workspaceId = (
+      await recordAttributions(this.#database, kind, [id])
+    ).get(id);
+    if (workspaceId === undefined) {
+      return;
     }
-    return shown;
+    const [value] = await asBusy(() => read(workspaceId));
+    return value === undefined ? undefined : shown(kind, workspaceId, value);
   }
 
-  #reader(kind: ResourceKind): KindReader<unknown> {
-    switch (kind) {
-      case "artifact":
-        return this.#artifacts() as KindReader<unknown>;
-      case "run":
-        return this.#runs() as KindReader<unknown>;
-      case "sandbox":
-        return this.#sandboxes() as KindReader<unknown>;
-      case "session":
-        return this.#sessions() as KindReader<unknown>;
-      default:
-        throw new Error(`no resource kind ${String(kind satisfies never)}`);
-    }
-  }
-
-  #runs(): KindReader<RunResource> {
-    const database = this.#database;
-    const store = (owner: string) =>
-      makeSqliteQueueStore({ database, scope: owner });
+  #stored<K extends Exclude<ResourceKind, "task" | "workspace">>(
+    kind: K,
+    read: (
+      database: StoreDatabase,
+      owner: string,
+      id: string | undefined,
+      query: Queries[K]
+    ) => Promise<readonly Values[K][]>,
+    timestamp: (value: Values[K]) => number
+  ): Reader<K> {
     return {
-      id: (run) => run.record.id,
-      list: (owner) =>
-        asBusy(async () => {
-          const runs = store(owner);
-          const held = await holdersIn(runs);
-          return (await readRuns(runs)).map((record) => ({
-            owner: held.get(record.id) ?? null,
-            record,
-          }));
-        }),
-    };
-  }
-
-  #sessions(): KindReader<SessionRecord> {
-    return {
-      id: (session) => session.id,
-      list: async (owner) => {
-        const store = this.#sessionStore(owner);
-        return store.getSessions((await store.stamps()).map(({ id }) => id));
+      get: (id) =>
+        this.#get(kind, id, (owner) => read(this.#database, owner, id, {})),
+      list: async (query, limit) => {
+        const items: StoredResource<K>[] = [];
+        for (const workspaceId of await this.#workspaces(kind)) {
+          const rows = await asBusy(() =>
+            read(this.#database, workspaceId, undefined, query)
+          );
+          for (const value of rows) {
+            items.push(shown(kind, workspaceId, value));
+          }
+        }
+        items.sort((a, b) => timestamp(b.value) - timestamp(a.value));
+        return limit === undefined
+          ? { items, total: items.length }
+          : sliceRanked(items, limit, query.cursor ?? 0);
       },
     };
   }
-
-  #sessionStore(owner: string): DatabaseSessionStore {
-    return new DatabaseSessionStore({ database: this.#database, scope: owner });
-  }
-
-  #artifacts(): KindReader<Artifact> {
-    const store = (owner: string) =>
-      new SqliteArtifactStore({ database: this.#database, scope: owner });
-    return {
-      id: (artifact) => artifact.id,
-      list: (owner) =>
-        asBusy(async () => {
-          const artifacts: Artifact[] = [];
-          let after: ArtifactCursor | undefined;
-          for (;;) {
-            const page = await store(owner).listArtifacts({
-              limit: PAGE,
-              ...(after === undefined ? {} : { after }),
-            });
-            artifacts.push(...page.artifacts);
-            const last = page.artifacts.at(-1);
-            if (last === undefined || page.artifacts.length < PAGE) {
-              return artifacts;
-            }
-            after = { createdAt: last.createdAt, id: last.id };
-          }
-        }),
-    };
-  }
-
-  #sandboxes(): KindReader<ContainerRow> {
-    const store = (owner: string) =>
-      new SqliteContainerStore({ database: this.#database, scope: owner });
-    return {
-      id: (row) => row.id,
-      list: (owner) => asBusy(() => store(owner).list()),
-    };
-  }
-}
-
-function byOwner(
-  refs: readonly ResourceRef[]
-): Map<string, readonly ResourceRef[]> {
-  const grouped = new Map<string, ResourceRef[]>();
-  for (const ref of refs) {
-    const group = grouped.get(ref.owner) ?? [];
-    group.push(ref);
-    grouped.set(ref.owner, group);
-  }
-  return grouped;
-}
-
-function newestOfEach<T>(
-  shown: readonly Shown<T>[],
-  at: (value: T) => number,
-  limit: number | undefined
-): Shown<T>[] {
-  const newest = [...shown].sort((a, b) => at(b.value) - at(a.value));
-  if (limit === undefined) {
-    return newest;
-  }
-  const taken = new Map<string, number>();
-  return newest.filter(({ ref }) => {
-    const count = taken.get(ref.owner) ?? 0;
-    taken.set(ref.owner, count + 1);
-    return count < limit;
-  });
-}
-
-async function holdersIn(
-  runs: Pick<RunReads, "listRuns">
-): Promise<ReadonlyMap<string, ProcessIdentity>> {
-  const held = new Map<string, ProcessIdentity>();
-  for (const run of await runStoreEffect(runs.listRuns())) {
-    const owner = ownerOfRun(run);
-    if (owner !== undefined) {
-      held.set(run.id, owner);
-    }
-  }
-  return held;
 }

@@ -10,15 +10,15 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
 import { Tasks } from "@foundry/tasks";
+import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { _createClient } from "@libsql/client/sqlite3";
 import { desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
-import { asBusy, busyError } from "~/database/busy";
+import { asBusy } from "~/database/busy";
 import {
-  ChangeRecorder,
   readObserverStatus,
   registerDatabaseWakeKey,
 } from "~/database/changes";
@@ -378,17 +378,11 @@ export async function readLastRecovery(
 
 export function readResourceView<T>(
   state: string,
-  scope: ViewScope,
-  work: (view: ResourceView) => Promise<T>
+  work: (view: ResourceView) => Promise<T>,
+  scope: ViewScope = "all"
 ): Promise<T | undefined> {
   return readDatabase(stateDatabase(state), (database) =>
-    work(
-      new ResourceView({
-        acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
-        database,
-        scope,
-      })
-    )
+    work(new ResourceView({ database, scope }))
   );
 }
 
@@ -397,9 +391,11 @@ export async function readTasks<T>(
   scope: string,
   work: (tasks: Tasks) => Promise<T>
 ): Promise<T> {
-  const read = await busyAsMarbles(
+  const read = await asBusy(() =>
     readDatabase(stateDatabase(state), async (database) => ({
-      value: await work(tasksOver(database, scope)),
+      value: await work(
+        new Tasks({ store: new SqliteTaskStore({ database, scope }) })
+      ),
     }))
   );
   return read === undefined ? work(new Tasks()) : read.value;
@@ -411,12 +407,11 @@ export function changeTasks<T>(
   work: (tasks: Tasks) => Promise<T>,
   options: HostDatabaseOptions = {}
 ): Promise<T> {
-  return busyAsMarbles(
+  return asBusy(() =>
     writeAsHost(
       state,
       async (database) => {
         const records = new DatabaseWorkspaceRecords({
-          changes: new ChangeRecorder(scope),
           database,
           liveness: NODE_OWNER_LIVENESS,
           scope,
@@ -511,25 +506,6 @@ export async function writeAsHost<T>(
   } finally {
     opened.close();
   }
-}
-
-async function busyAsMarbles<T>(opening: Promise<T>): Promise<T> {
-  try {
-    return await opening;
-  } catch (error) {
-    throw busyError(error) ?? error;
-  }
-}
-
-function tasksOver(database: StoreDatabase, scope: string): Tasks {
-  return new Tasks({
-    store: new DatabaseWorkspaceRecords({
-      changes: new ChangeRecorder(scope),
-      database,
-      liveness: NODE_OWNER_LIVENESS,
-      scope,
-    }).taskStore,
-  });
 }
 
 export function providerStoreForState(state: string): ProviderStore {

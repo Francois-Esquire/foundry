@@ -5,7 +5,3 @@ export class NotHostedError extends Error {
 export class NotReadyError extends NotHostedError {
   override readonly name = "NotReadyError";
 }
-
-export class RecordsHeldError extends Error {
-  override readonly name = "RecordsHeldError";
-}

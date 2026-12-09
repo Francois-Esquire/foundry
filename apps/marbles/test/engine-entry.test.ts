@@ -83,6 +83,26 @@ describe("the published Engine", () => {
     expect(existsSync(stateDatabase(workspace.dir))).toBe(false);
   });
 
+  it("saves an embedded workspace run's transcript beside the shared database", async () => {
+    const stateRoot = scratch();
+    const workspace = workspaceState(stateRoot, scratch());
+    const engine = published(workspace.dir, workspace.id, {
+      root: workspace.root,
+    });
+    try {
+      engine.define({ fn: () => "hello", kind: "step", name: "greet" });
+      await engine.start();
+      const run = await engine.launch("greet", {});
+      expect(await run.result).toBe("hello");
+      expect(existsSync(join(stateRoot, "output", `${run.id}.jsonl`))).toBe(
+        true
+      );
+      expect(existsSync(join(workspace.dir, "output"))).toBe(false);
+    } finally {
+      await engine.dispose();
+    }
+  });
+
   it("extends the portable lib Engine", async () => {
     expect(LibEntryEngine).toBe(PortableEngine);
     const state = join(scratch(), "lib-state");

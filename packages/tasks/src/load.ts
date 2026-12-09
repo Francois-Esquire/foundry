@@ -1,5 +1,16 @@
+import type { Page } from "@foundry/core/pagination";
+import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import type { CreateTaskInput, TaskUpdateEntry } from "./operations";
-import { ordered, type TaskRelations } from "./queries";
+import {
+  childrenOf,
+  expandAll,
+  hasTags,
+  ordered,
+  requireDepth,
+  type TaskNode,
+  type TaskQuery,
+  type TaskRelations,
+} from "./queries";
 import type { Task, TaskDependency, TaskId, TaskSnapshot } from "./schema";
 import { depthOfPath, edgeKey, taskId } from "./schema";
 import type { TaskStore } from "./store/index";
@@ -15,6 +26,33 @@ interface UpdateLoadPlan {
   readonly readyCheckIds: ReadonlySet<TaskId>;
   readonly removeDepTaskIds: ReadonlySet<TaskId>;
   readonly targetedIds: ReadonlySet<TaskId>;
+}
+
+export async function loadTaskPage(
+  query: TaskQuery,
+  list: (
+    filter: Pick<TaskQuery, "parentId" | "status">
+  ) => Promise<readonly Task[]>
+): Promise<Page<TaskNode, number>> {
+  const depth = requireDepth(query.depth);
+  const filter =
+    depth === 0
+      ? {
+          ...(query.parentId === undefined ? {} : { parentId: query.parentId }),
+          ...(query.status === undefined ? {} : { status: query.status }),
+        }
+      : {};
+  const tasks = (await list(filter)).map(normalizeTask);
+  const matching = ordered(tasks).filter(
+    (task) =>
+      (query.status === undefined || task.status === query.status) &&
+      (query.parentId === undefined || task.parentId === query.parentId) &&
+      hasTags(task, query.tags)
+  );
+  const page = sliceRanked(matching, pageLimit(query.limit), query.cursor ?? 0);
+  return depth === 0
+    ? page
+    : { ...page, items: expandAll(page.items, depth, childrenOf(tasks)) };
 }
 
 export async function loadSubtree(

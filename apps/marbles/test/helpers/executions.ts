@@ -7,12 +7,12 @@ import {
   thisProcess,
 } from "@foundry/lib/node/process-identity";
 import type { Job, JobId, Run, RunId } from "@foundry/queue";
-import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { Effect } from "effect";
 import { afterEach, beforeEach } from "vitest";
 import { readExecution } from "~/database/executions";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase, readDatabase } from "~/database/open";
+import { DatabaseRunStore } from "~/database/runs";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
@@ -117,7 +117,7 @@ export async function storedExecution(
   scope = "test"
 ): Promise<ExecutionRun | undefined> {
   const stored = await readDatabase(stateDatabase(state), (database) =>
-    readExecution(database, scope, id)
+    readExecution(database, id, scope)
   );
   return stored ?? undefined;
 }
@@ -127,11 +127,13 @@ export async function seedExecution(
   seeded: SeededRun
 ): Promise<void> {
   const { job, run } = seededJob(seeded);
-  const store = makeSqliteQueueStore(seeds);
-  await Effect.runPromise(
-    store.commit({ deleteJobs: [job.id], deleteRuns: [run.id] })
-  );
-  await Effect.runPromise(store.commit({ jobs: [job], runs: [run] }));
+  const runStore = new DatabaseRunStore(seeds);
+  try {
+    const store = await runStore.open(() => undefined);
+    await Effect.runPromise(store.commit({ jobs: [job], runs: [run] }));
+  } finally {
+    await runStore.close();
+  }
 }
 
 function seededJob(seeded: SeededRun): {

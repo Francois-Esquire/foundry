@@ -341,10 +341,13 @@ It never imports configuration or starts an engine. Multiple watchers can
 follow the same run independently.
 
 Persisted engines append output to
-`<state>/<workspace-id>/output/<runId>.jsonl`. This includes agent text,
+`<state>/output/<runId>.jsonl`. This includes agent text,
 workflow `stream.write`/`exec` output, and step lifecycle messages. Raw
 `console.log` and process stdout still belong to the owning process's
 stderr. Completed output remains watchable after that process exits.
+To move legacy per-workspace transcripts from `<state>/<workspace-id>/output/`
+into `<state>/output/`, stop Marbles writers and run
+`bun apps/marbles/one-time/move-run-output.ts <marbles-state-directory>`.
 Output from runs started before this feature has no saved journal to watch.
 Output files have no retention policy yet.
 
@@ -423,8 +426,8 @@ Everything Marbles keeps is under one Foundry home, `$FOUNDRY_ROOT`, else
     process.json              who holds that claim, for `marbles workspaces`
     daemon.log                what a Marbles process started in the background prints
     settings.json             preferences, the one file meant to be edited by hand
+    output/<runId>.jsonl      each run's output, for `marbles watch`
     <workspace-id>/
-      output/<runId>.jsonl    each run's output, for `marbles watch`
       worktrees/              git worktrees cut for its steps
   processes/<pid>.json        what Foundry processes started and is still running, with
                               the process that started it, so a start after a crash
@@ -453,12 +456,15 @@ on stdout (bypassing interactive TUI views such as `marbles workspaces`).
 
 ### Resources and workspaces
 
-Workspaces, tasks, runs, sessions, artifacts and sandbox containers are kept in
-the Marbles database, each belonging to the workspace it was created in.
-Each kind of resource has its own command: `marbles workspaces`, `tasks`, `runs`,
-`sessions`, `artifacts` and `sandboxes` support `list` (the default) and `get <id>`,
-with `--workspace <id|dir>` to target another workspace or `--all` to list across
-every workspace (`tasks` also supports `create` and `update`). The dashboard's
+Marbles stores workspaces, tasks, runs, sessions, artifacts and sandbox containers
+in SQLite. Each ID is unique within its resource kind. You can look up a resource
+from any workspace, for example with `marbles runs get <id>`. A task and a
+session can use the same ID.
+
+Tasks, runs, sessions, artifacts and sandboxes record the workspace where they
+were created. For runs, sessions, artifacts and sandboxes, `list` defaults to the
+current workspace. Use `--workspace <id|dir>` to select another or `--all` to
+list them together. The dashboard's
 run and trigger lists show this workspace's own (live),
 and `g` shows every workspace's; another workspace's runs and triggers are read
 only there, as are its Feed questions.

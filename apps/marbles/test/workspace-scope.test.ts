@@ -42,17 +42,17 @@ describe("the dashboard's workspace scope", () => {
     expect(showsOthers(dashboardSnapshot)).toBe(false);
   });
 
-  it("tells two workspaces' runs and triggers of one id apart, whatever the id holds", () => {
+  it("selects runs by ID and distinguishes same-named triggers by workspace", () => {
     const id = "recent:99";
     const mine = { ...first, id, status: "complete" as const, triggerId: id };
     const theirs = {
       ...first,
-      id,
+      id: `ws-docs:${id}`,
       status: "failed" as const,
       triggerId: id,
       workspace: docs,
     };
-    const colliding: DashboardSnapshot = {
+    const sharedTrigger: DashboardSnapshot = {
       ...dashboardSnapshot,
       runs: [mine, theirs],
       triggers: [
@@ -60,28 +60,35 @@ describe("the dashboard's workspace scope", () => {
         { ...trigger, id, workspace: docs },
       ],
     };
-    const resolvedMine = resolveSelection(colliding, runSelection(mine));
-    const resolvedTheirs = resolveSelection(colliding, runSelection(theirs));
+    const resolvedMine = resolveSelection(sharedTrigger, runSelection(mine));
+    const resolvedTheirs = resolveSelection(
+      sharedTrigger,
+      runSelection(theirs)
+    );
     expect(resolvedMine).toMatchObject({ run: { status: "complete" } });
     expect(resolvedTheirs).toMatchObject({ run: { status: "failed" } });
     expect(selectionKey(runSelection(mine))).not.toBe(
       selectionKey(runSelection(theirs))
     );
-    expect(selectionKey({ id: `ws-docs:${id}`, kind: "run" })).not.toBe(
+    expect(selectionKey({ id: theirs.id, kind: "run" })).toBe(
       selectionKey(runSelection(theirs))
     );
-    const [own, other] = colliding.triggers;
+    const [own, other] = sharedTrigger.triggers;
     if (own === undefined || other === undefined) {
       throw new Error("two triggers");
     }
-    expect(resolveSelection(colliding, triggerSelection(other))).toMatchObject({
+    expect(
+      resolveSelection(sharedTrigger, triggerSelection(other))
+    ).toMatchObject({
       trigger: { workspace: docs },
     });
     expect(
-      scopedRuns(colliding, triggerSelection(own)).map((run) => run.status)
+      scopedRuns(sharedTrigger, triggerSelection(own)).map((run) => run.status)
     ).toEqual(["complete"]);
     expect(
-      scopedRuns(colliding, triggerSelection(other)).map((run) => run.status)
+      scopedRuns(sharedTrigger, triggerSelection(other)).map(
+        (run) => run.status
+      )
     ).toEqual(["failed"]);
   });
 });

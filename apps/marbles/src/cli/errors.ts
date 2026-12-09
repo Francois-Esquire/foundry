@@ -7,7 +7,7 @@ import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { ConfigurationError } from "~/lib/providers/store";
 import { RunEndedError } from "~/lib/runs/followed";
 import { RunOutputError } from "~/lib/runs/output";
-import { NotHostedError, RecordsHeldError } from "~/model/errors";
+import { NotHostedError } from "~/model/errors";
 import {
   NoProcessError,
   ProcessMismatchError,
@@ -33,7 +33,6 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof ProcessMismatchError ||
     error instanceof ProcessTimeoutError ||
     error instanceof ProcessHeldError ||
-    error instanceof RecordsHeldError ||
     error instanceof ReentrantCallError ||
     error instanceof RemoteError ||
     error instanceof ResourceNotFoundError ||

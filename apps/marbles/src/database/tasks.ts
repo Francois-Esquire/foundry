@@ -1,6 +1,7 @@
 import { sameProcess } from "@foundry/lib/process-identity";
-import type { TaskStore } from "@foundry/tasks";
+import type { TaskId, TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
+import { tasks as taskRows } from "@foundry/tasks/store/tables";
 import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
 import {
@@ -9,6 +10,7 @@ import {
   scheduleWakeScope,
   watchScope,
 } from "~/database/changes";
+import { inList } from "~/database/lists";
 import {
   CHANGED,
   claimJudged,
@@ -17,6 +19,7 @@ import {
   ownedHere,
   sameOwnerColumns,
 } from "~/database/owner";
+import { recordResourceChanges } from "~/database/resource-changes";
 import { marblesDeliveryClaims } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 
@@ -70,6 +73,48 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
     const store = new SqliteTaskStore({
       database,
       onCommit: async (transaction, write, targetScope) => {
+        const deleted = new Set<TaskId>(write.deleteTasks ?? []);
+        const touched = new Set<string>();
+        for (const task of write.putTasks ?? []) {
+          touched.add(task.id);
+        }
+        const edgeTaskIds = new Set<TaskId>();
+        for (const edge of [
+          ...(write.putDependencies ?? []),
+          ...(write.deleteDependencies ?? []),
+        ]) {
+          if (!(deleted.has(edge.taskId) || touched.has(edge.taskId))) {
+            edgeTaskIds.add(edge.taskId);
+          }
+        }
+        if (edgeTaskIds.size > 0) {
+          const owned = await transaction
+            .select({ id: taskRows.id })
+            .from(taskRows)
+            .where(
+              and(
+                eq(taskRows.scope, targetScope),
+                inList(taskRows.id, [...edgeTaskIds])
+              )
+            );
+          for (const row of owned) {
+            touched.add(row.id);
+          }
+        }
+        await recordResourceChanges(transaction, [
+          ...[...touched].map((id) => ({
+            id,
+            kind: "task" as const,
+            removed: false,
+            workspaceId: targetScope,
+          })),
+          ...[...deleted].map((id) => ({
+            id,
+            kind: "task" as const,
+            removed: true,
+            workspaceId: targetScope,
+          })),
+        ]);
         await changes.record(transaction, TASKS_KEY, write.events, targetScope);
         if (
           targetScope !== scope &&

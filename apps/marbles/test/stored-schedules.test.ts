@@ -88,7 +88,6 @@ describe("a stored schedule", () => {
       try {
         const { triggers } = await otherWorkspaces({
           database: opened.database,
-          state,
           workspace: "ws1",
         })(Date.now());
         shown = triggers.find(({ id }) => id === key);

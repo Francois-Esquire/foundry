@@ -283,20 +283,18 @@ export const tasksCommand = defineCommand({
     };
   },
   async run(ctx, args) {
-    await ctx.openTasks(async (tasks) => {
-      let result: TaskCommandResult;
-      try {
-        result = await tasks(args.task);
-      } catch (error) {
-        if (!(error instanceof TaskError)) {
-          throw error;
-        }
-        ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
-        process.exitCode = 1;
-        return;
+    let result: TaskCommandResult;
+    try {
+      result = await ctx.runTask(args.task, args.workspace);
+    } catch (error) {
+      if (!(error instanceof TaskError)) {
+        throw error;
       }
-      ctx.output(result, (value) => taskCommandText(args.task, value));
-    }, args.workspace);
+      ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
+      process.exitCode = 1;
+      return;
+    }
+    ctx.output(result, (value) => taskCommandText(args.task, value));
   },
   summary: "workspace tasks: list, get, create, or update",
   usage: "tasks [list | get | create | update] [--workspace <ws>]",

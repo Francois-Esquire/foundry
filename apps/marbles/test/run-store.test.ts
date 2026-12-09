@@ -207,6 +207,36 @@ describeRunStore(
   { shared: true }
 );
 
+it("refuses a run ID already used by another workspace in the same database", async () => {
+  const machine = await testMachine();
+  try {
+    const queues = await Promise.all(
+      ["a", "b"].map((scope) =>
+        new DatabaseRunStore({
+          database: machine.database.database,
+          scope,
+        }).open(() => undefined)
+      )
+    );
+    const outcomes = await Promise.allSettled(
+      queues.map((queue) => putRun(queue, "rn-shared"))
+    );
+    expect(
+      outcomes.filter(({ status }) => status === "fulfilled")
+    ).toHaveLength(1);
+    expect(outcomes).toContainEqual({
+      reason: expect.any(Error),
+      status: "rejected",
+    });
+    const stored = await Promise.all(
+      queues.map((queue) => readRun(queue, "rn-shared"))
+    );
+    expect(stored.filter(Boolean)).toHaveLength(1);
+  } finally {
+    machine.close();
+  }
+});
+
 it("records RUNS events for a workflow's runs and none for a host task's", async () => {
   const machine = await testMachine();
   try {

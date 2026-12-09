@@ -10,10 +10,10 @@ import {
   readLiveGenerations,
   readStoredObservers,
   readStoredSchedules,
-  recordedWorkspaces,
 } from "~/database/open";
-import type { RunResource, Shown } from "~/database/resources";
+import type { RunResource, Shown, StoredResource } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
+import { marblesWorkspaces } from "~/database/tables";
 import type { ScheduleSnapshot } from "~/database/triggers";
 import { stateDatabase } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
@@ -23,7 +23,6 @@ import { runSteps } from "~/lib/runs/trace";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { ProcessStatus } from "~/process/instance";
 import { readProcess } from "~/process/instance";
-import type { WorkspaceRecord } from "~/state/workspace";
 import { insideState } from "~/state/workspace";
 
 export interface StatusReport {
@@ -94,27 +93,36 @@ const NOTHING_SHOWN: Shows = { artifacts: 0, runs: [], sessions: 0 };
 const RECENT = 5;
 
 export async function readStatus(stateRoot: string): Promise<StatusReport> {
-  const records = await recordedWorkspaces(stateRoot);
-  const shows =
-    records.length === 0
-      ? undefined
-      : await readDatabase(stateDatabase(stateRoot), async (database) => {
-          const read = new Map<string, Shows>();
-          for (const record of records) {
-            const view = new ResourceView({
-              acceptWorkspace: (workspaceId) =>
-                insideState(stateRoot, workspaceId),
-              database,
-              scope: { workspace: record.id },
-            });
-            read.set(record.id, {
-              artifacts: (await view.artifacts()).length,
-              runs: await view.runs(),
-              sessions: (await view.sessions()).length,
-            });
-          }
-          return read;
+  const durable = await readDatabase(
+    stateDatabase(stateRoot),
+    async (database) => {
+      const rootView = new ResourceView({ database });
+      const listed = (await rootView.list("workspace")).items.filter(
+        ({ ref }) => insideState(stateRoot, ref.id)
+      );
+      const hostedRows = await database
+        .select({
+          hosted: marblesWorkspaces.hosted,
+          id: marblesWorkspaces.id,
+        })
+        .from(marblesWorkspaces);
+      const hostedById = new Map(hostedRows.map((row) => [row.id, row.hosted]));
+      const shows = new Map<string, Shows>();
+      for (const { ref } of listed) {
+        const view = new ResourceView({
+          database,
+          scope: { workspace: ref.id },
         });
+        shows.set(ref.id, {
+          artifacts: (await view.artifacts()).length,
+          runs: await view.runs(),
+          sessions: (await view.sessions()).length,
+        });
+      }
+      return { hostedById, listed, shows };
+    }
+  );
+  const records = durable?.listed ?? [];
   const live = await readLiveGenerations(stateRoot);
   const generations = live.map(generationStatus);
   const index = generations.findIndex(
@@ -136,10 +144,11 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
         readWorkspaceStatus(
           current,
           record,
-          shows?.get(record.id) ?? NOTHING_SHOWN,
-          await readStoredSchedules(stateRoot, record.id),
-          await readLastRecovery(stateRoot, record.id),
-          await readStoredObservers(stateRoot, record.id)
+          durable?.hostedById.get(record.ref.id) ?? false,
+          durable?.shows.get(record.ref.id) ?? NOTHING_SHOWN,
+          await readStoredSchedules(stateRoot, record.ref.id),
+          await readLastRecovery(stateRoot, record.ref.id),
+          await readStoredObservers(stateRoot, record.ref.id)
         )
       )
     ),
@@ -173,14 +182,15 @@ interface CurrentHost {
 
 function readWorkspaceStatus(
   current: CurrentHost | undefined,
-  record: WorkspaceRecord,
+  { value: record }: StoredResource<"workspace">,
+  hosted: boolean,
   shows: Shows,
   schedules: readonly ScheduleSnapshot[],
   recovery: RecoveryReport | null,
   delivery: Awaited<ReturnType<typeof readStoredObservers>>
 ): WorkspaceStatus {
   const host =
-    record.hosted && current?.workspaces.includes(record.id) === true
+    hosted && current?.workspaces.includes(record.id) === true
       ? current
       : undefined;
   return {
@@ -189,7 +199,7 @@ function readWorkspaceStatus(
     config: record.config,
     failedDeliveries: delivery.failedDeliveries,
     host: host === undefined ? null : "generation",
-    hosted: record.hosted,
+    hosted,
     id: record.id,
     lastSeen: record.lastSeen,
     observers: delivery.observers,

@@ -17,6 +17,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { busyError } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { batches } from "~/database/lists";
+import { recordResourceChanges } from "~/database/resource-changes";
 import { marblesSessionRevisions } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { SESSIONS, sourceKey } from "~/lib/events/source";
@@ -43,6 +44,19 @@ export class DatabaseSessionStore implements ListedSessionStore {
     this.#store = new SqliteSessionStore({
       database,
       onCommit: async (transaction, write) => {
+        const sessionIds = new Set<string>([
+          ...(write.putSessions ?? []).map((session) => session.id),
+          ...(write.putMessages ?? []).map((message) => message.sessionId),
+        ]);
+        await recordResourceChanges(
+          transaction,
+          [...sessionIds].map((id) => ({
+            id,
+            kind: "session" as const,
+            removed: false,
+            workspaceId: scope,
+          }))
+        );
         await raiseRevisions(transaction, scope, write);
         await changes.record(transaction, SESSIONS_KEY, write.events);
       },

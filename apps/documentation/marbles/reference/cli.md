@@ -13,8 +13,8 @@ Everything lives under `$FOUNDRY_ROOT` (default `~/.foundry`):
 
 - `marbles/marbles.db` stores workspace records, tasks, runs, sessions,
   triggers, and provider settings.
-- `marbles/<workspace-id>/` stores per-workspace run output and temporary Git
-  worktrees.
+- `marbles/output/<runId>.jsonl` holds each run transcript.
+- `marbles/<workspace-id>/worktrees/` holds temporary Git worktrees.
 - `artifacts/` stores versioned artifact files.
 
 ## Flags
@@ -48,8 +48,10 @@ the run.
 
 ## Resource commands
 
-Every resource command defaults to `list`, accepts `--workspace <id|dir>` or
-`--all`, and supports `--json`. None of them import authoring modules.
+Run, session, artifact and sandbox commands list the current workspace by default.
+Use `--workspace <id|dir>` to filter by origin or `--all` to list across
+workspaces. Use `get <id>` from any workspace to inspect one resource. Each
+kind has its own ID namespace. These commands read SQLite and support `--json`.
 
 | Command | Action |
 | --- | --- |

@@ -93,6 +93,7 @@ import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
+import { defaultStateRoot } from "~/state/workspace";
 
 installNodeContextRuntime();
 
@@ -556,7 +557,11 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const artifacts = artifactsFor(dbStores, injected?.artifacts, options);
   const outputSink =
     options.outputSink ??
-    (state === undefined ? undefined : new FileRunOutputSink(state));
+    (state === undefined
+      ? undefined
+      : new FileRunOutputSink(
+          options.stateRoot ?? defaultStateRoot(state, root, workspaceId)
+        ));
   const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
     pools: {

@@ -1,11 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import { readResourceView } from "~/database/open";
+import { acquireLock, PROCESS_LOCK } from "~/state/locks";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import {
@@ -42,26 +44,6 @@ function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
       );
     }),
   ]).finally(() => clearTimeout(timer));
-}
-
-const resultSchema = z.object({
-  result: z.object({
-    content: z
-      .array(z.object({ text: z.string().optional(), type: z.string() }))
-      .optional(),
-    isError: z.boolean().optional(),
-  }),
-});
-
-async function call(
-  session: RawMcpSession,
-  name: string,
-  args: Record<string, unknown>
-) {
-  const answered = resultSchema.parse(
-    await session.request("tools/call", { arguments: args, name })
-  );
-  return answered.result;
 }
 
 interface Started {
@@ -245,7 +227,27 @@ it("shuts down in order when the protocol output fails", async () => {
   }
 }, 30_000);
 
-it("exits when a shutdown outlives its deadline", async () => {
+const resultSchema = z.object({
+  result: z.object({
+    content: z
+      .array(z.object({ text: z.string().optional(), type: z.string() }))
+      .optional(),
+    isError: z.boolean().optional(),
+  }),
+});
+
+async function call(
+  session: RawMcpSession,
+  name: string,
+  args: Record<string, unknown>
+) {
+  const answered = resultSchema.parse(
+    await session.request("tools/call", { arguments: args, name })
+  );
+  return answered.result;
+}
+
+it("exits when a runtime shutdown outlives its deadline", async () => {
   const root = await mkdtemp(join(tmpdir(), "mm-"));
   const home = testHome();
   const source = join(root, "marbles.ts");
@@ -284,6 +286,42 @@ export const spinWorkflow = workflow("spin").do(() => spin({}));`
     });
     session
       .request("tools/call", {
+        arguments: { name: "spin" },
+        name: "enqueue_workflow",
+      })
+      .catch(() => undefined);
+    await session.request("tools/list");
+    const begun = Date.now();
+    process.kill(relay, "SIGTERM");
+    const ended = await within(session.ended(), 10_000, "the exit");
+    expect(ended.code).toBe(1);
+    expect(ended.stderr).toContain(
+      "marbles mcp: shutdown did not finish within 3000ms; exiting"
+    );
+    expect(Date.now() - begun).toBeLessThan(5000);
+    expect(alive(server)).toBe(false);
+  } finally {
+    kill(started?.relay);
+    kill(started?.server);
+    await rm(root, { force: true, recursive: true });
+  }
+}, 90_000);
+
+it("enforces the shutdown deadline while a task waits for database initialization", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-mcp-deadline-"));
+  const home = testHome({ providers: false });
+  const source = join(root, "marbles.ts");
+  const lock = acquireLock(home.layout.state, PROCESS_LOCK);
+  if (!("release" in lock)) {
+    throw new Error(lock.holder);
+  }
+  let started: Started | undefined;
+  try {
+    await writeFile(source, "export {};");
+    started = await start(root, "", { args: ["--source", source], home });
+    const { relay, server, session } = started;
+    session
+      .request("tools/call", {
         arguments: {
           tasks: [{ title: "Held" }],
         },
@@ -301,6 +339,7 @@ export const spinWorkflow = workflow("spin").do(() => spin({}));`
     expect(Date.now() - begun).toBeLessThan(5000);
     expect(alive(server)).toBe(false);
   } finally {
+    lock.release();
     kill(started?.relay);
     kill(started?.server);
     await rm(root, { force: true, recursive: true });
@@ -364,34 +403,40 @@ process.on("SIGUSR2", () => {
   }
 }, 60_000);
 
-it("lets a stored-task call finish before it exits", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-mcp-turn-"));
-  const home = testHome();
-  const { state } = home.layout;
+it("commits accepted task writes before exiting on closed stdin", async () => {
+  const home = testHome({ providers: false });
+  const source = join(home.path, "marbles.ts");
+  await writeFile(source, "export {};");
+  const { session } = await start(home.path, "", {
+    args: ["--source", source],
+    home,
+  });
+  const lock = acquireLock(home.layout.state, PROCESS_LOCK);
+  if (!("release" in lock)) {
+    throw new Error(lock.holder);
+  }
   try {
-    const session = await rawMcpSession(
-      "bun",
-      ["--no-env-file", resolve("src/cli.ts"), "mcp"],
-      { cwd: root, env: home.env }
-    );
-    session.notify("notifications/initialized");
-    for (const key of ["a", "b", "c"]) {
+    for (const title of ["a", "b", "c"]) {
       session
         .request("tools/call", {
-          arguments: {
-            tasks: [{ title: key }],
-          },
+          arguments: { tasks: [{ title }] },
           name: "create_tasks",
         })
         .catch(() => undefined);
     }
-    const ended = await within(session.close(), 10_000, "the exit");
-    expect(ended.code).toBe(0);
-    expect(ended.stderr).not.toContain("killing it");
-    for (const id of await readdir(state)) {
-      expect(existsSync(join(state, id, "locks", "tasks")), id).toBe(false);
-    }
+    await session.request("tools/list");
+    session.close().catch(() => undefined);
   } finally {
-    await rm(root, { force: true, recursive: true });
+    lock.release();
   }
+  const ended = await within(session.ended(), 10_000, "the exit");
+  expect(ended.code, ended.stderr).toBe(0);
+  const page = await readResourceView(home.layout.state, (view) =>
+    view.list("task")
+  );
+  expect(page?.items.map(({ value }) => value.title).sort()).toEqual([
+    "a",
+    "b",
+    "c",
+  ]);
 }, 30_000);

@@ -4,7 +4,7 @@ import {
   sameProcess,
 } from "@foundry/lib/process-identity";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
-import type { Job, Run } from "@foundry/queue";
+import type { Run } from "@foundry/queue";
 import { queueJobs, queueRuns } from "@foundry/queue/store/tables";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
@@ -233,17 +233,6 @@ export async function removeAnnexes(
     );
 }
 
-export async function executionScopes(
-  database: Queries,
-  id: string
-): Promise<readonly string[]> {
-  const rows = await database
-    .select({ scope: queueRuns.scope })
-    .from(queueRuns)
-    .where(eq(queueRuns.id, id as Run["id"]));
-  return rows.map((row) => row.scope);
-}
-
 async function annexesIn(
   database: Queries,
   scope: string,
@@ -312,30 +301,37 @@ function fromJsonText(text: string): unknown {
   }
 }
 
+export const matchingRunJob = and(
+  eq(queueJobs.scope, queueRuns.scope),
+  eq(queueJobs.id, queueRuns.jobId)
+);
+
 export async function readExecution(
   database: Queries,
-  scope: string,
-  id: string
+  id: string,
+  workspaceId?: string
 ): Promise<ExecutionRun | null> {
-  const [runRow] = await database
-    .select({ body: queueRuns.body })
+  const [row] = await database
+    .select({
+      job: queueJobs.body,
+      run: queueRuns.body,
+      scope: queueRuns.scope,
+    })
     .from(queueRuns)
-    .where(and(eq(queueRuns.scope, scope), eq(queueRuns.id, id as Run["id"])));
-  if (runRow === undefined) {
+    .innerJoin(queueJobs, matchingRunJob)
+    .where(
+      and(
+        eq(queueRuns.id, id as Run["id"]),
+        workspaceId === undefined ? undefined : eq(queueRuns.scope, workspaceId)
+      )
+    );
+  if (row === undefined) {
     return null;
   }
-  const run = runRow.body;
-  const [jobRow] = await database
-    .select({ body: queueJobs.body })
-    .from(queueJobs)
-    .where(and(eq(queueJobs.scope, scope), eq(queueJobs.id, run.jobId)));
-  if (jobRow === undefined) {
-    return null;
-  }
-  const [annex] = await annexesIn(database, scope, [id]);
+  const [annex] = await annexesIn(database, row.scope, [id]);
   return executionOf(
-    jobRow.body as Job,
-    run,
+    row.job,
+    row.run,
     annex === undefined ? undefined : annexOf(annex)
   );
 }
