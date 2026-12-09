@@ -89,6 +89,10 @@
     },
     "modules/sheets": {
       "entry": ["src/program.ts", "src/view.tsx"]
+    },
+    "modules/template": {
+      "entry": ["scripts/emit-template.ts"],
+      "ignore": ["template/**"]
     }
   }
 }

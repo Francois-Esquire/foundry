@@ -173,6 +173,7 @@
         "@foundry/authorization": "workspace:*",
         "@foundry/core": "workspace:*",
         "@foundry/lib": "workspace:*",
+        "@foundry/module-template": "workspace:*",
         "@foundry/modules": "workspace:*",
         "@foundry/queue": "workspace:*",
         "@foundry/sandbox": "workspace:*",
@@ -300,6 +301,20 @@
         "@types/react": "19.3.3",
         "@types/react-dom": "19.3.0",
         "happy-dom": "^21.0.4",
+        "typescript": "^6.0.3",
+        "vitest": "^5.1.2",
+      },
+    },
+    "modules/template": {
+      "name": "@foundry/module-template",
+      "version": "0.1.0",
+      "dependencies": {
+        "@foundry/lib": "workspace:*",
+        "@foundry/modules": "workspace:*",
+      },
+      "devDependencies": {
+        "@foundry/tsconfig": "workspace:*",
+        "@types/node": "^26.6.11",
         "typescript": "^6.0.3",
         "vitest": "^5.1.2",
       },
@@ -1150,6 +1165,8 @@
     "@foundry/linting": ["@foundry/linting@workspace:tooling/linting"],
 
     "@foundry/models": ["@foundry/models@workspace:packages/models"],
+
+    "@foundry/module-template": ["@foundry/module-template@workspace:modules/template"],
 
     "@foundry/modules": ["@foundry/modules@workspace:packages/modules"],
 

@@ -133,6 +133,15 @@ describe("the Module SDK a Program ships", () => {
         },
       },
       name: MODULE_SDK_PACKAGE_NAME,
+      scripts: {
+        check: "biome check --no-errors-on-unmatched .",
+        format: "biome format --no-errors-on-unmatched .",
+        "format:fix": "biome format --write --no-errors-on-unmatched .",
+        generate: "bun scripts/generate.ts",
+        lint: "biome lint --no-errors-on-unmatched src scripts",
+        "lint:fix": "biome lint --write --no-errors-on-unmatched src scripts",
+        typecheck: "tsc --noEmit -p tsconfig.json",
+      },
       type: "module",
       version: MODULE_SDK_VERSION,
     });
