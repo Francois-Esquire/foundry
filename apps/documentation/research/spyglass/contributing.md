@@ -39,7 +39,7 @@ or run Turbo with `SPYGLASS_WASM_PROFILE=wasm-dev`
 rebuild with `wasm-dev` and skip fat LTO; `prepack` always builds the release `wasm` profile. `build` ensures `dist/wasm/spyglass_wasm.wasm`
 is up to date, bundles the CLI (`dist/lib/spyglass.js`), library entry
 (`dist/lib/index.js`), and shared chunks into `dist/lib` with Bun, writes the
-library's TypeScript declarations to `dist/lib/index.d.ts` with tsup, and
+library's TypeScript declarations to `dist/lib/index.d.ts` with tsdown, and
 builds the static viewer into `dist/web` with Vite. The Foundry website hosts the browser scanner at [/spyglass/scan/](https://foundry.sh/spyglass/scan/).
 
 `test` runs the Vitest suite on Bun across the WASI runtime, host CLI and

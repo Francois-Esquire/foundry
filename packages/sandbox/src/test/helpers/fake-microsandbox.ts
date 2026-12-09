@@ -19,6 +19,7 @@ type Recorded = Partial<Record<string, unknown[]>>;
 export interface FakeVm {
   readonly config: Recorded;
   readonly execs: FakeExec[];
+  gracefulStopFails?: boolean;
   readonly labels: Record<string, string>;
   readonly mounts: { readonly flags: string[]; readonly target: string }[];
   readonly name: string;
@@ -321,6 +322,14 @@ function stdinMode(options: Recorded): FakeExec["stdin"] {
 
 function native(runtime: FakeRuntime, vm: FakeVm) {
   return {
+    async destroy(options: { force: boolean }) {
+      if (!options.force || runtime.failRemove.has(vm.name)) {
+        throw new Error("still running");
+      }
+      if (!runtime.vms.delete(vm.name)) {
+        throw new SandboxNotFoundError(vm.name);
+      }
+    },
     async execStreamWith(
       cmd: string,
       configure: (builder: object) => object
@@ -346,11 +355,18 @@ function native(runtime: FakeRuntime, vm: FakeVm) {
       return execHandle(runtime, record);
     },
     fs: () => guestFilesOf(runtime),
+    killWithTimeout() {
+      vm.status = "stopped";
+      return Promise.resolve();
+    },
     stop() {
       vm.status = "stopped";
       return Promise.resolve();
     },
     stopWithTimeout() {
+      if (vm.gracefulStopFails) {
+        return Promise.reject(new Error("graceful stop timed out"));
+      }
       vm.status = "stopped";
       return Promise.resolve();
     },
@@ -427,12 +443,7 @@ export function createFakeMicrosandbox() {
         if (vm === undefined) {
           return Promise.reject(new SandboxNotFoundError(name));
         }
-        return Promise.resolve({
-          stop() {
-            vm.status = "stopped";
-            return Promise.resolve();
-          },
-        });
+        return Promise.resolve(native(runtime, vm));
       },
       listWith(configure: (list: object) => object) {
         const query: Recorded = {};
@@ -482,7 +493,10 @@ export function createFakeMicrosandbox() {
         });
       },
       remove(name: string) {
-        if (runtime.failRemove.has(name)) {
+        if (
+          runtime.failRemove.has(name) ||
+          runtime.vms.get(name)?.status === "running"
+        ) {
           return Promise.reject(new Error("still running"));
         }
         if (!runtime.vms.delete(name)) {

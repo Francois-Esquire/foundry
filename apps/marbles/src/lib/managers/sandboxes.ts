@@ -913,36 +913,40 @@ export class SandboxesManager implements Sandboxes {
   scoped(fallback: ManagerArgs): Sandboxes {
     const attach = (
       container: Container,
-      { frame, write }: ManagerArgs
-    ): SandboxHandle => {
+      { frame, scope, write }: ManagerArgs,
+      signal: AbortSignal
+    ): Promise<SandboxHandle> => {
       const handle = this.#handle(container, {
         signal: () => frame.signal,
         write,
       });
-      frame.opened.add(handle);
-      return handle;
+      return scope.retain(frame, handle, signal);
     };
     return {
       open: async (id) => {
         const args = executionArgs(fallback);
-        return attach(await this.#open(id, args.frame.signal), args);
+        const { signal } = args.frame;
+        return attach(await this.#open(id, signal), args, signal);
       },
       start: async (sandbox) => {
         const args = executionArgs(fallback);
         const { frame, scope } = args;
+        const { signal } = frame;
         const { key } = scope.claim(frame, KIND);
         await this.containers();
         const recorded = scope.ledger.get<string>(key);
         if (recorded !== undefined && this.#started.has(recorded)) {
-          try {
-            return attach(await this.#open(recorded, frame.signal), args);
-          } catch {
+          const reopened = await this.#open(recorded, signal).catch(() => {
             scope.ledger.set(key, undefined);
+          });
+          if (reopened !== undefined) {
+            return attach(reopened, args, signal);
           }
         }
-        const container = await this.#start(sandbox, frame.signal);
+        const container = await this.#start(sandbox, signal);
+        const handle = await attach(container, args, signal);
         scope.ledger.set(key, container.id);
-        return attach(container, args);
+        return handle;
       },
     };
   }

@@ -1,0 +1,32 @@
+{
+  "name": "@foundry/module-template",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Starter Foundry Module workspace template using Biome.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "clean": "rm -rf dist .cache .turbo coverage",
+    "emit-template": "bun scripts/emit-template.ts",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@foundry/lib": "workspace:*",
+    "@foundry/modules": "workspace:*"
+  },
+  "devDependencies": {
+    "@foundry/tsconfig": "workspace:*",
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

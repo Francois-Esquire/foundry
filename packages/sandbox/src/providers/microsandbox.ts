@@ -177,7 +177,9 @@ export function createMicrosandboxDriver(
     async stopResource(name) {
       const { Sandbox } = await sdk();
       const handle = await Sandbox.get(name);
-      await handle.stop();
+      await handle
+        .stopWithTimeout(REMOVE_STOP_TIMEOUT_MS)
+        .catch(() => handle.killWithTimeout(REMOVE_STOP_TIMEOUT_MS));
     },
     async validateMounts(mounts) {
       await resolveHostMountSpecs(mounts, allowedMountRoots);
@@ -186,13 +188,14 @@ export function createMicrosandboxDriver(
 }
 
 async function removeIfPresent(name: string): Promise<void> {
-  const { Sandbox, SandboxNotFoundError } = await sdk();
-  try {
-    await Sandbox.remove(name);
-  } catch (error: unknown) {
-    if (!(error instanceof SandboxNotFoundError)) {
-      throw error;
-    }
+  const { Sandbox } = await sdk();
+  await Sandbox.remove(name).catch(ignoreMissingSandbox);
+}
+
+async function ignoreMissingSandbox(error: unknown): Promise<void> {
+  const { SandboxNotFoundError } = await sdk();
+  if (!(error instanceof SandboxNotFoundError)) {
+    throw error;
   }
 }
 
@@ -562,9 +565,17 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
   }
 
   async remove(): Promise<void> {
-    await this.native
-      .stopWithTimeout(REMOVE_STOP_TIMEOUT_MS)
-      .catch(() => undefined);
+    try {
+      await this.native.stopWithTimeout(REMOVE_STOP_TIMEOUT_MS);
+    } catch {
+      await this.native
+        .destroy({
+          force: true,
+          timeoutMs: REMOVE_STOP_TIMEOUT_MS,
+        })
+        .catch(ignoreMissingSandbox);
+      return;
+    }
     await removeIfPresent(this.spec.name);
   }
 }
