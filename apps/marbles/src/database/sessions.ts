@@ -12,11 +12,12 @@ import {
   capturedSessionWrite,
   SqliteSessionStore,
 } from "@foundry/agents/store/sqlite";
+import { agentSessions } from "@foundry/agents/store/tables";
 import type { Page } from "@foundry/core/pagination";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { busyError } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
-import { batches } from "~/database/lists";
+import { batches, inList } from "~/database/lists";
 import { recordResourceChanges } from "~/database/resource-changes";
 import { marblesSessionRevisions } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
@@ -44,10 +45,28 @@ export class DatabaseSessionStore implements ListedSessionStore {
     this.#store = new SqliteSessionStore({
       database,
       onCommit: async (transaction, write) => {
-        const sessionIds = new Set<string>([
-          ...(write.putSessions ?? []).map((session) => session.id),
-          ...(write.putMessages ?? []).map((message) => message.sessionId),
-        ]);
+        const sessionIds = new Set<string>(
+          (write.putSessions ?? []).map((session) => session.id)
+        );
+        const messageOnly = new Set<string>(
+          (write.putMessages ?? [])
+            .map((message) => message.sessionId)
+            .filter((id) => !sessionIds.has(id))
+        );
+        if (messageOnly.size > 0) {
+          const existing = await transaction
+            .select({ id: agentSessions.id })
+            .from(agentSessions)
+            .where(
+              and(
+                eq(agentSessions.scope, scope),
+                inList(agentSessions.id, [...messageOnly])
+              )
+            );
+          for (const row of existing) {
+            sessionIds.add(row.id);
+          }
+        }
         await recordResourceChanges(
           transaction,
           [...sessionIds].map((id) => ({

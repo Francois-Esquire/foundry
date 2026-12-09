@@ -559,6 +559,30 @@ describe("the resource views", () => {
         "failed session write produces no marker"
       ).toBe(beforeSessionRollback);
 
+      // Message written before any session row exists neither emits a marker nor reserves the ID.
+      const beforeOrphanMsg = await view.latestChangeSequence();
+      await sessionStore.commit({
+        putMessages: [
+          {
+            createdAt: 1,
+            id: "msg-orphan",
+            parts: [{ text: "hello", type: "text" }],
+            role: "user",
+            sessionId: "orphan-session",
+            status: "complete",
+            updatedAt: 1,
+          },
+        ],
+      });
+      expect(
+        await view.latestChangeSequence(),
+        "message for nonexistent session does not advance sequence"
+      ).toBe(beforeOrphanMsg);
+      const ws2Session = await new Sessions({
+        store: new DatabaseSessionStore({ database, scope: ws2.id }),
+      }).createSession({ id: "orphan-session", title: "Real session" });
+      expect(ws2Session.id).toBe("orphan-session");
+
       // 4. Artifact: create and delete.
       const stores = workspaceStores(database, ws1.id);
       const artifacts = new Artifacts({ store: stores.artifacts });
@@ -593,6 +617,7 @@ describe("the resource views", () => {
         "workspace",
         "task",
         "session",
+        "session",
         "artifact",
         "sandbox",
         "run",
@@ -624,6 +649,23 @@ describe("the resource views", () => {
       });
       expect(page2.hasMore).toBe(false);
       expect(page2.cursor).toBe(page1.through);
+      expect(page2.items).toEqual([
+        {
+          ref: { id: session.id, kind: "session" },
+          removed: false,
+          sequence: allChanges.items.find((item) => item.ref.id === session.id)
+            ?.sequence,
+          workspaceId: ws1.id,
+        },
+        {
+          ref: { id: "orphan-session", kind: "session" },
+          removed: false,
+          sequence: allChanges.items.find(
+            (item) => item.ref.id === "orphan-session"
+          )?.sequence,
+          workspaceId: ws2.id,
+        },
+      ]);
 
       // Next catch-up interval sees the writes that happened between page 1 and page 2.
       const nextInterval = await view.changesSince({ after: page2.cursor });

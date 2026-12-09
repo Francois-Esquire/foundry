@@ -217,7 +217,7 @@ export async function resourceDetail(
   }
   return {
     ...(found as ArtifactResourceItem),
-    files: await view.artifactFiles(id),
+    files: await view.artifactFiles(id, found.owner),
   };
 }
 

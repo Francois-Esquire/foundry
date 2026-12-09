@@ -346,7 +346,7 @@ workflow `stream.write`/`exec` output, and step lifecycle messages. Raw
 `console.log` and process stdout still belong to the owning process's
 stderr. Completed output remains watchable after that process exits.
 To move legacy per-workspace transcripts from `<state>/<workspace-id>/output/`
-into `<state>/output/`, stop Marbles writers and run
+into `<state>/output/`, stop Marbles writers and run (from a source checkout)
 `bun apps/marbles/one-time/move-run-output.ts <marbles-state-directory>`.
 Output from runs started before this feature has no saved journal to watch.
 Output files have no retention policy yet.
