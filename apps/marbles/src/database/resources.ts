@@ -3,7 +3,12 @@ import type { MessageTally } from "@foundry/agents/store/sqlite";
 import type { Artifact } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import type { Page, PageInput } from "@foundry/core/pagination";
-import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
+import {
+  collectPages,
+  MAX_PAGE_LIMIT,
+  pageLimit,
+  sliceRanked,
+} from "@foundry/lib/pagination";
 import type { ContainerRow } from "@foundry/sandbox";
 import {
   type DepthOptions,
@@ -193,6 +198,22 @@ export class ResourceView {
     }
     const limit = pageLimit(query.limit);
     return this.#readers[kind].list(query, limit);
+  }
+
+  all<K extends ResourceKind>(
+    kind: K,
+    query: Omit<Queries[K], "cursor" | "limit"> = {} as Omit<
+      Queries[K],
+      "cursor" | "limit"
+    >
+  ): Promise<readonly StoredResource<K>[]> {
+    return collectPages((cursor) =>
+      this.list(kind, {
+        ...query,
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: MAX_PAGE_LIMIT,
+      } as Queries[K])
+    );
   }
 
   get<K extends ResourceKind>(

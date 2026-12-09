@@ -82,7 +82,7 @@ export async function recordResourceChanges(
         )
       );
     if (existing !== undefined) {
-      if (!existing.removed && existing.workspaceId !== change.workspaceId) {
+      if (existing.workspaceId !== change.workspaceId) {
         throw new DuplicateResourceIdError(
           change.kind,
           change.id,
@@ -138,24 +138,27 @@ export async function latestChangeSequence(
   return row?.max ?? 0;
 }
 
+function requireNonNegativeInt(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${label} must be a non-negative safe integer`);
+  }
+  return value;
+}
+
 export async function readResourceChanges(
   database: Pick<StoreDatabase, "select">,
   query: ResourceChangesQuery,
   workspace?: string
 ): Promise<ResourceChangesPage> {
-  const after = query.after ?? 0;
-  if (!Number.isSafeInteger(after) || after < 0) {
-    throw new RangeError(
-      "Change checkpoint must be a non-negative safe integer"
-    );
-  }
+  const after = requireNonNegativeInt(query.after ?? 0, "Change checkpoint");
+  const latest = await latestChangeSequence(database);
   const through =
     query.through === undefined
-      ? await latestChangeSequence(database)
-      : query.through;
-  if (!Number.isSafeInteger(through) || through < 0) {
-    throw new RangeError("Upper sequence must be a non-negative safe integer");
-  }
+      ? latest
+      : Math.min(
+          requireNonNegativeInt(query.through, "Upper sequence"),
+          latest
+        );
   if (through <= after) {
     return { cursor: after, hasMore: false, items: [], through: after };
   }

@@ -102,16 +102,16 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
           }
         }
         await recordResourceChanges(transaction, [
-          ...[...touched].map((id) => ({
-            id,
-            kind: "task" as const,
-            removed: false,
-            workspaceId: targetScope,
-          })),
           ...[...deleted].map((id) => ({
             id,
             kind: "task" as const,
             removed: true,
+            workspaceId: targetScope,
+          })),
+          ...[...touched].map((id) => ({
+            id,
+            kind: "task" as const,
+            removed: false,
             workspaceId: targetScope,
           })),
         ]);

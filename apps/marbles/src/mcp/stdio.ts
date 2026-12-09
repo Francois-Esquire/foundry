@@ -120,10 +120,10 @@ async function serveGlobal(
       const client = await joinProcess();
       let listed: readonly WorkspaceSummary[];
       if (client === undefined) {
-        const page = await readResourceView(flags.state, (view) =>
-          view.list("workspace")
+        const workspaces = await readResourceView(flags.state, (view) =>
+          view.all("workspace")
         );
-        listed = (page?.items ?? [])
+        listed = (workspaces ?? [])
           .filter(({ ref }) => insideState(flags.state, ref.id))
           .map(({ value: { config, id, root } }) => ({
             config,

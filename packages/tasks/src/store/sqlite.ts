@@ -85,26 +85,29 @@ export async function getTask(
   if (!storableText(id)) {
     return null;
   }
-  const [row] = await database
-    .select(taskColumns)
-    .from(tasks)
-    .where(eq(tasks.id, id));
-  if (row === undefined) {
-    return null;
-  }
-  const normalized = normalizeTask(hydrateTask(row));
-  if (depth === 0) {
-    return normalized;
-  }
-  const descendants = (
-    await listScopedRows(database, undefined, {
-      pathPrefix: normalized.path,
-    })
-  ).map(normalizeTask);
-  const subtree = descendants.some((item) => item.id === normalized.id)
-    ? descendants
-    : [normalized, ...descendants];
-  return expand(normalized, depth, childrenOf(subtree));
+  const read = async (source: Pick<TaskDatabase, "select">) => {
+    const [row] = await source
+      .select(taskColumns)
+      .from(tasks)
+      .where(eq(tasks.id, id));
+    if (row === undefined) {
+      return null;
+    }
+    const normalized = normalizeTask(hydrateTask(row));
+    if (depth === 0) {
+      return normalized;
+    }
+    const descendants = (
+      await listScopedRows(source, eq(tasks.scope, normalized.scope), {
+        pathPrefix: normalized.path,
+      })
+    ).map(normalizeTask);
+    const subtree = descendants.some((item) => item.id === normalized.id)
+      ? descendants
+      : [normalized, ...descendants];
+    return expand(normalized, depth, childrenOf(subtree));
+  };
+  return depth === 0 ? read(database) : database.transaction(read);
 }
 
 export function listTaskPage(

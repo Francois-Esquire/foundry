@@ -56,14 +56,18 @@ export async function resolveWorkspaceTarget(
   target: string
 ): Promise<{ readonly id: string; readonly root: string }> {
   const resolvedPath = resolve(directory, target);
-  const page = await readResourceView(state, (view) => view.list("workspace"));
-  const matched = page?.items
-    .map(({ value }) => value)
-    .find(
-      (entry) =>
-        insideState(state, entry.id) &&
-        (entry.id === target || resolve(entry.root) === resolvedPath)
-    );
+  const matched = await readResourceView(state, async (view) => {
+    const byId = await view.get("workspace", target);
+    if (byId !== undefined && insideState(state, byId.ref.id)) {
+      return byId.value;
+    }
+    return (await view.all("workspace"))
+      .map(({ value }) => value)
+      .find(
+        (entry) =>
+          insideState(state, entry.id) && resolve(entry.root) === resolvedPath
+      );
+  });
   if (matched !== undefined) {
     return { id: matched.id, root: matched.root };
   }

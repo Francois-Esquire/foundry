@@ -1,4 +1,4 @@
-import type { Job, QueueEvent } from "@foundry/queue";
+import type { Job, QueueEvent, RunId } from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
 import type { QueueTransaction } from "@foundry/queue/store/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
@@ -67,14 +67,22 @@ export class DatabaseRunStore implements RunStore {
           (write.jobs ?? []).map((job) => [job.id, job])
         );
         const runIds: string[] = [];
-        const allRunIds = (write.runs ?? []).map((run) => run.id);
-        if (allRunIds.length > 0) {
+        const taskRunIds: RunId[] = [];
+        for (const run of write.runs ?? []) {
+          const job = await this.#jobOf(transaction, jobs, run.jobId);
+          if (job === undefined || !isTask(job)) {
+            runIds.push(run.id);
+          } else {
+            taskRunIds.push(run.id);
+          }
+        }
+        if (taskRunIds.length > 0) {
           const [collision] = await transaction
             .select({ id: queueRuns.id, scope: queueRuns.scope })
             .from(queueRuns)
             .where(
               and(
-                inList(queueRuns.id, allRunIds),
+                inList(queueRuns.id, taskRunIds),
                 ne(queueRuns.scope, this.#scope)
               )
             )
@@ -85,12 +93,6 @@ export class DatabaseRunStore implements RunStore {
               collision.id,
               collision.scope
             );
-          }
-        }
-        for (const run of write.runs ?? []) {
-          const job = await this.#jobOf(transaction, jobs, run.jobId);
-          if (job === undefined || !isTask(job)) {
-            runIds.push(run.id);
           }
         }
         const trackedDeleted = await trackedResourceIds(

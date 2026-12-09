@@ -67,17 +67,26 @@ export function workspaceStores(
               touched.add(content.artifactId);
             }
           }
+          for (const event of write.events ?? []) {
+            if (
+              "artifactId" in event &&
+              typeof event.artifactId === "string" &&
+              !deleted.has(event.artifactId)
+            ) {
+              touched.add(event.artifactId);
+            }
+          }
           await recordResourceChanges(transaction, [
-            ...[...touched].map((id) => ({
-              id,
-              kind: "artifact" as const,
-              removed: false,
-              workspaceId: scope,
-            })),
             ...[...deleted].map((id) => ({
               id,
               kind: "artifact" as const,
               removed: true,
+              workspaceId: scope,
+            })),
+            ...[...touched].map((id) => ({
+              id,
+              kind: "artifact" as const,
+              removed: false,
               workspaceId: scope,
             })),
           ]);
@@ -91,16 +100,16 @@ export function workspaceStores(
         database,
         onCommit: async (transaction, write) => {
           await recordResourceChanges(transaction, [
-            ...(write.putContainers ?? []).map((container) => ({
-              id: container.id,
-              kind: "sandbox" as const,
-              removed: false,
-              workspaceId: scope,
-            })),
             ...(write.deleteContainers ?? []).map((id) => ({
               id,
               kind: "sandbox" as const,
               removed: true,
+              workspaceId: scope,
+            })),
+            ...(write.putContainers ?? []).map((container) => ({
+              id: container.id,
+              kind: "sandbox" as const,
+              removed: false,
               workspaceId: scope,
             })),
           ]);

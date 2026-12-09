@@ -97,8 +97,8 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
     stateDatabase(stateRoot),
     async (database) => {
       const rootView = new ResourceView({ database });
-      const listed = (await rootView.list("workspace")).items.filter(
-        ({ ref }) => insideState(stateRoot, ref.id)
+      const listed = (await rootView.all("workspace")).filter(({ ref }) =>
+        insideState(stateRoot, ref.id)
       );
       const hostedRows = await database
         .select({

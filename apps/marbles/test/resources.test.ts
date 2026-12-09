@@ -17,6 +17,7 @@ import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { resourceLines } from "~/cli/format/resources";
+import { resolveWorkspaceTarget } from "~/cli/resource-runner";
 import { createEngine } from "~/create";
 import {
   changeTasks,
@@ -528,6 +529,13 @@ describe("the resource views", () => {
         await view.latestChangeSequence(),
         "failed task write produces no marker"
       ).toBe(beforeTaskRollback);
+      expect(
+        await view.get("task", task.id),
+        "failed task write leaves stored task unchanged"
+      ).toMatchObject({
+        value: { revision: task.revision + 1, title: "Shipped from ws2" },
+        workspaceId: ws1.id,
+      });
 
       // 3. Session: create and failed revision rollback.
       const sessionStore = new DatabaseSessionStore({
@@ -664,10 +672,108 @@ describe("the resource views", () => {
       expect(status.workspaces).toMatchObject([
         { hosted: false, id: ws1.id, root: ws1.root },
       ]);
+
+      // Same-commit delete + put emits a live marker (removed: false), not a tombstone.
+      const beforeReplace = await view.latestChangeSequence();
+      await stores.containers.commit({
+        deleteContainers: ["sb-replace"],
+        putContainers: [
+          {
+            createdAt: 2,
+            id: "sb-replace",
+            nativeId: undefined,
+            spec: "{}",
+            status: "running",
+            updatedAt: 2,
+          },
+        ],
+      });
+      const replaced = await view.changesSince({ after: beforeReplace });
+      expect(replaced.items).toEqual([
+        {
+          ref: { id: "sb-replace", kind: "sandbox" },
+          removed: false,
+          sequence: expect.any(Number),
+          workspaceId: ws1.id,
+        },
+      ]);
+
+      // Future `through` is clamped to the committed head so later writes are not skipped.
+      const head = await view.latestChangeSequence();
+      const clamped = await view.changesSince({
+        after: head,
+        through: head + 100,
+      });
+      expect(clamped).toEqual({
+        cursor: head,
+        hasMore: false,
+        items: [],
+        through: head,
+      });
+      const afterClamped = await changeTasks(state, ws1.id, (tasks) =>
+        tasks.create({ id: "tombstone-id", title: "Will delete" })
+      );
+      expect(
+        (await view.changesSince({ after: clamped.cursor })).items
+      ).toMatchObject([
+        { ref: { id: afterClamped.id, kind: "task" }, removed: false },
+      ]);
+
+      // Deleting in ws1 preserves ws1's tombstone and rejects recreating the same ID in ws2.
+      await changeTasks(state, ws1.id, (tasks) =>
+        tasks.delete(afterClamped.id, {
+          expectedRevision: afterClamped.revision,
+        })
+      );
+      await expect(
+        changeTasks(state, ws2.id, (tasks) =>
+          tasks.create({ id: "tombstone-id", title: "Reuse in ws2" })
+        )
+      ).rejects.toThrow(DuplicateResourceIdError);
+      const ws1View = new ResourceView({
+        database,
+        scope: { workspace: ws1.id },
+      });
+      expect(
+        (await ws1View.changesSince({ after: clamped.cursor })).items
+      ).toMatchObject([
+        {
+          ref: { id: "tombstone-id", kind: "task" },
+          removed: true,
+          workspaceId: ws1.id,
+        },
+      ]);
+
       await runStore.close();
     } finally {
       opened.close();
     }
+  });
+
+  it("paginates all workspaces past the 50-item default page limit in status and target resolution", async () => {
+    const state = temporaryDirectory("marbles-many-workspaces-");
+    const roots: { readonly id: string; readonly root: string }[] = [];
+    for (let index = 0; index < 55; index += 1) {
+      const id = `ws-${String(index).padStart(3, "0")}`;
+      const root = `/repo/${id}`;
+      roots.push({ id, root });
+      await seedWorkspace(state, {
+        config: null,
+        firstSeen: SEEN,
+        hosted: false,
+        id,
+        lastSeen: SEEN,
+        root,
+      });
+    }
+    const status = await readStatus(state);
+    expect(status.workspaces).toHaveLength(55);
+    const last = roots.at(-1);
+    if (!last) {
+      throw new Error("missing last workspace");
+    }
+    expect(await resolveWorkspaceTarget(state, "/", last.id)).toEqual(last);
+    expect(await resolveWorkspaceTarget(state, "/", last.root)).toEqual(last);
   });
 
   it("moves legacy per-workspace run transcripts safely, preserves both originals on collision, and can be rerun", () => {
