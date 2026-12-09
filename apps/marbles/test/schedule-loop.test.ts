@@ -22,7 +22,7 @@ import { ScheduleDispatcher } from "~/lib/schedule/dispatch";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { startEngine } from "./helpers/engine";
-import { every, occurrencesOf, startScheduler } from "./helpers/schedules";
+import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const engines: Engine[] = [];
@@ -32,6 +32,17 @@ afterEach(async () => {
     await engine.dispose();
   }
 });
+
+function every(key: string, ms: number, workflow = key): Schedule {
+  return {
+    input: null,
+    key,
+    kind: "schedule",
+    label: key,
+    trigger: { kind: "interval", ms },
+    workflow,
+  };
+}
 
 async function engineWith(
   collect: CollectInput,

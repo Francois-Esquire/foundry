@@ -4,7 +4,6 @@ import { thisProcess } from "@foundry/lib/node/process-identity";
 import { layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { QueuedAdoption } from "~/lib/runs";
-import { throwFailures } from "~/lib/shared/failures";
 import { Channel, socketTransport } from "~/process/channel";
 import type {
   LoadResult,
@@ -194,8 +193,6 @@ function loadResult(load: WorkspaceLoad): WorkspaceLoadResult {
     : { error: load.error.message, root: load.root };
 }
 
-const CANCEL_STOP_GRACE_MS = 5000;
-
 interface Ticking {
   readonly cancel: AbortController;
   readonly done: Promise<void>;
@@ -208,7 +205,6 @@ async function main(): Promise<void> {
   let staged: StagedWorkspaces | undefined;
   const ticking = new Map<string, Ticking>();
   const loops = new Set<Ticking>();
-  const loopFailures = new Map<string, unknown>();
   let retiring: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let orphaning = false;
@@ -227,13 +223,6 @@ async function main(): Promise<void> {
     }
   };
 
-  const cancelStop = (host: WorkspaceHost): Promise<void> =>
-    host.engine.stop({ cancel: true, graceMs: CANCEL_STOP_GRACE_MS });
-
-  const escalateStop = (host: WorkspaceHost): void => {
-    cancelStop(host).catch(() => undefined);
-  };
-
   const tick = (host: WorkspaceHost): void => {
     const stop = new AbortController();
     const cancel = new AbortController();
@@ -244,18 +233,12 @@ async function main(): Promise<void> {
           : "Watching triggers"
       );
       await host.run(stop.signal, cancel.signal);
-    })().catch((error: unknown) => {
-      if (cancel.signal.aborted) {
-        loopFailures.set(host.id, error);
-      }
+    })().catch((error: unknown) =>
       notify(GENERATION_NOTIFICATIONS.line, {
         line: `[schedule] ${String(error)}`,
         root: host.root,
-      });
-      if (orphaning && cancel.signal.aborted) {
-        escalateStop(host);
-      }
-    });
+      })
+    );
     const loop = { cancel, done, stop };
     ticking.set(host.id, loop);
     loops.add(loop);
@@ -382,23 +365,12 @@ async function main(): Promise<void> {
 
   const leave = async (cancel: boolean): Promise<void> => {
     await Promise.all([...ticking.keys()].map((id) => untick(id, cancel)));
-    const affected = new Map(loopFailures);
-    loopFailures.clear();
-    const failures = [...affected.values()];
-    const record = (error: unknown) => {
-      failures.push(error);
-    };
-    await Promise.all(
-      (hosted?.list() ?? []).map((each) =>
-        affected.has(each.id)
-          ? cancelStop(each).catch(record)
-          : each.engine.stop().catch(() => undefined)
-      )
+    await Promise.allSettled(
+      (hosted?.list() ?? []).map((each) => each.engine.stop())
     );
     await Promise.allSettled(unhosting.values());
     await staged?.abandon().catch(() => undefined);
-    await hosted?.close().catch(record);
-    throwFailures(failures);
+    await hosted?.close();
   };
 
   const retire = async (raw: unknown): Promise<void> => {

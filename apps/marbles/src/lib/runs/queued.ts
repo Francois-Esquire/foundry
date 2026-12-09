@@ -25,7 +25,6 @@ import type { RunRecord } from "~/lib/runs/records";
 import { readRun, readRuns } from "~/lib/runs/records";
 import type { RunScopes } from "~/lib/runs/scope";
 import { PAUSE_KIND } from "~/lib/runs/scope";
-import { rejectionsOf, throwFailures } from "~/lib/shared/failures";
 
 export interface QueuedWorkflowsOptions {
   readonly askable: boolean;
@@ -219,15 +218,14 @@ export class QueuedWorkflows {
         ? ["queued", "running"]
         : ["queued", "running", "suspended"]
     );
-    const settled = await Promise.allSettled(
+    await Promise.all(
       this.#followed.ids().map(async (runId) => {
-        const state = await this.queue.stateOf(runId);
+        const state = await this.queue.stateOf(runId).catch(() => undefined);
         if (state !== undefined && doomed.has(state)) {
           await this.queue.cancelRun(runId);
         }
       })
     );
-    throwFailures(rejectionsOf(settled), "Failed to cancel followed runs");
   }
 
   async cancelQuestions(): Promise<void> {
@@ -236,8 +234,8 @@ export class QueuedWorkflows {
     }
   }
 
-  async drain(graceMs?: number): Promise<void> {
-    await this.queue.drain(graceMs);
+  async drain(): Promise<void> {
+    await this.queue.drain();
   }
 
   settle(): Promise<void> {

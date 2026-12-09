@@ -65,7 +65,6 @@ import {
   MAX_LINE_BYTES,
   PROTOCOL,
   queuedTakeSchema,
-  RemoteError,
   readParamsSchema,
   registerParamsSchema,
   type SetupDraftParams,
@@ -926,23 +925,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     try {
       if (generation.channel?.open) {
-        try {
-          await timeout(
-            Promise.race([
-              generation.channel.request(GENERATION_METHODS.stop),
-              exited,
-            ]),
-            STOP_TIMEOUT_MS,
-            `stopping engine generation ${String(generation.number)}`
-          );
-        } catch (error) {
-          if (!(error instanceof RemoteError)) {
-            throw error;
-          }
-          print(
-            `[marbles] engine generation ${String(generation.number)} reported a stop failure: ${message(error)}`
-          );
-        }
+        await timeout(
+          Promise.race([
+            generation.channel.request(GENERATION_METHODS.stop),
+            exited,
+          ]),
+          STOP_TIMEOUT_MS,
+          `stopping engine generation ${String(generation.number)}`
+        );
       } else if (!signalProven(generation, "SIGTERM")) {
         return;
       }

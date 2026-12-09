@@ -3,7 +3,6 @@ import type { SessionStore } from "@foundry/agents/store";
 import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
 import type { AuthorizationStore } from "@foundry/authorization/store";
-import { withAbort } from "@foundry/lib/abort";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
 import type { Containers } from "@foundry/sandbox";
@@ -100,7 +99,6 @@ import { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
 import type { TriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
-import { throwFailures } from "~/lib/shared/failures";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageRecords } from "~/lib/usage";
 import { UsageLedger, withRecovered } from "~/lib/usage";
@@ -242,7 +240,7 @@ export class Engine {
   #phase: "new" | "starting" | "started" | "failed" | "stopping" = "new";
   #starting: Promise<this> | undefined;
   #stopping: Promise<void> | undefined;
-  #cancelStopping: ((graceMs?: number) => void) | undefined;
+  #cancelStopping: (() => Promise<void>) | undefined;
   #retiring = false;
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
@@ -896,10 +894,7 @@ export class Engine {
     return (await this.#launcher.takeHanded(runId)) ?? false;
   }
 
-  stop(options?: {
-    readonly cancel?: boolean;
-    readonly graceMs?: number;
-  }): Promise<void> {
+  stop(options?: { readonly cancel?: boolean }): Promise<void> {
     if (this.#phase === "starting") {
       return (
         this.#starting?.then(
@@ -919,107 +914,47 @@ export class Engine {
     );
     const stopping = this.#stopping;
     if (stopping === undefined) {
-      this.#stopping = this.#stop(this.#running, cancel, options?.graceMs);
+      this.#stopping = this.#stop(this.#running, cancel);
       return this.#stopping;
     }
-    if (cancel) {
-      this.#cancelStopping?.(options?.graceMs);
+    if (!cancel || this.#cancelStopping === undefined) {
+      return stopping;
     }
-    return stopping;
+    return this.#cancelStopping().then(() => stopping);
   }
 
-  async #stop(
-    running: QueuedWorkflows,
-    cancel: boolean,
-    graceMs?: number
-  ): Promise<void> {
+  async #stop(running: QueuedWorkflows, cancel: boolean): Promise<void> {
     let cancelling = cancel;
-    let cancellation: Promise<void> | undefined;
     let ended = false;
-    let deadline: number | undefined;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const failure = new AbortController();
-    const orFail = <T>(work: Promise<T>): Promise<T> =>
-      withAbort(work, failure.signal);
-
-    const setGrace = (ms: number | undefined): void => {
-      if (ended || ms === undefined) {
-        return;
-      }
-      const next = Date.now() + Math.max(0, ms);
-      if (deadline !== undefined && deadline <= next) {
-        return;
-      }
-      deadline = next;
-      clearTimeout(deadlineTimer);
-      deadlineTimer = setTimeout(
-        () => {
-          failure.abort(new Error("engine stop timed out"));
-        },
-        Math.max(0, ms)
-      );
-    };
-
-    const remainingGrace = (): number | undefined =>
-      deadline === undefined ? undefined : Math.max(0, deadline - Date.now());
-
     const cancelAll = async () => {
       this.#launcher.close(new Error("engine is stopping"));
-      const failures: unknown[] = [];
-      const record = (error: unknown) => {
-        failures.push(error);
-      };
-      await this.#launcher.cancelPending().catch(record);
-      await running.cancelFollowed().catch(record);
-      throwFailures(failures, "Failed to cancel runs during stop");
+      await this.#launcher.cancelPending();
+      await running.cancelFollowed();
     };
-
-    this.#cancelStopping = (nextGraceMs) => {
-      if (ended) {
+    this.#cancelStopping = async () => {
+      if (cancelling || ended) {
         return;
       }
-      setGrace(nextGraceMs);
-      if (!cancelling) {
-        cancelling = true;
-        cancellation = cancelAll();
-        cancellation.catch((error: unknown) => {
-          failure.abort(error);
-        });
-      }
+      cancelling = true;
+      await cancelAll();
     };
-
-    setGrace(graceMs);
-
     try {
       if (cancel) {
-        await orFail(cancelAll());
+        await cancelAll();
       }
-      const deliveryGrace = remainingGrace();
-      await orFail(
-        this.#delivery.stop(
-          deliveryGrace === undefined ? {} : { grace: deliveryGrace }
-        )
-      );
-      await orFail(this.interactions.close());
-      await orFail(running.cancelQuestions());
+      await this.#delivery.stop();
+      await this.interactions.close();
+      await running.cancelQuestions();
       if (cancelling) {
-        await orFail(cancelAll());
+        await cancelAll();
       }
-      await orFail(this.#launcher.idle(failure.signal));
-      await orFail(running.drain(remainingGrace()));
-      await orFail(running.settle());
-      if (cancellation !== undefined) {
-        await orFail(cancellation);
-      }
+      await this.#launcher.idle();
+      await running.drain();
+      await running.settle();
     } finally {
-      clearTimeout(deadlineTimer);
       ended = true;
-      failure.abort();
       this.#launcher.close(new Error("engine is stopping"));
       this.#executions.detach();
-      await this.#delivery.stop({ grace: 0 }).catch((error: unknown) => {
-        this.#print(`[engine] delivery cleanup failed: ${String(error)}`);
-      });
       await running.stop();
       await this.#executions.flush();
     }

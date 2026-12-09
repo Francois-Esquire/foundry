@@ -60,7 +60,6 @@ function moduleText(
   {
     asking = false,
     broken = false,
-    cancelling = false,
     holding = false,
     suspending = false,
     strict = false,
@@ -121,23 +120,6 @@ export const scheduledAskSchedule = schedule(scheduledAsk).every("1s");`
   return process.pid;
 });
 export const scheduledHoldSchedule = schedule(scheduledHold).every("1s");`
-      : "",
-    cancelling
-      ? `export const scheduledCancel = step("scheduled-cancel").do(async () => {
-  note("scheduled-cancel-started");
-  const { signal } = run;
-  if (!signal) {
-    throw new Error("expected active run signal");
-  }
-  await new Promise((resolve) =>
-    signal.addEventListener("abort", () => {
-      note("scheduled-cancel-aborted");
-      resolve();
-    }, { once: true })
-  );
-  signal.throwIfAborted();
-});
-export const scheduledCancelSchedule = schedule(scheduledCancel).every("1s");`
       : "",
     suspending
       ? `export const scheduledLate = step("scheduled-late").do(async () => {
@@ -1869,85 +1851,6 @@ describe("engine generations", () => {
       ownerPid: null,
     });
   }, 180_000);
-
-  it("aborts and reports a generation whose scheduled run cancellation persistently fails without waiting for the 30-second kill deadline, preserving unaffected workspaces", async () => {
-    const marker = join(testHome({ providers: false }).path, "fail-cancel");
-    const lines: string[] = [];
-    process.env.MARBLES_TEST_FAIL_CANCEL = marker;
-    try {
-      const fixture = generationFiles(testHome({ providers: false }));
-      const { client, summary } = await startSwitchingWorkspace(
-        fixture,
-        moduleText(fixture, 0, { cancelling: true }),
-        {
-          generationEntry: join(
-            import.meta.dirname,
-            "fixtures",
-            "generation-failing-cancel.ts"
-          ),
-          print: (line) => lines.push(line),
-        },
-        (started) => daemons.push(started)
-      );
-      const first = summary.pid ?? 0;
-
-      const otherRoot = join(fixture.gates, "..", "other");
-      mkdirSync(otherRoot);
-      const otherSource = join(otherRoot, "marbles.config.ts");
-      writeFileSync(otherSource, moduleText(fixture, 0));
-      const other = await client.attach(otherSource);
-      expect(other.state).toBe("ready");
-      const otherWorkspace = client.workspace(other);
-      await otherWorkspace.actions.launch("asking", {});
-      const unaffectedSuspended = await suspendedRun(
-        fixture,
-        other.id,
-        "asking"
-      );
-
-      await whenLogged(fixture, `scheduled-cancel-started ${String(first)}`);
-      writeFileSync(marker, "");
-      client.close();
-
-      const closingAt = Date.now();
-      await daemons.pop()?.close();
-      const elapsedMs = Date.now() - closingAt;
-
-      expect(
-        elapsedMs,
-        `cleanup should finish well before the 30s kill timeout (${lines.join("\n")})`
-      ).toBeLessThan(15_000);
-      expect(processAlive(first)).toBe(false);
-      expect(logged(fixture)).toContain(
-        `scheduled-cancel-aborted ${String(first)}`
-      );
-
-      const output = lines.join("\n");
-      expect(output).not.toContain("stopping engine generation 1 timed out");
-      expect(output).not.toContain("killing it");
-      expect(output).toContain(
-        "Unable to cancel scheduled runs during shutdown"
-      );
-
-      const generationRows = await readDatabase(
-        stateDatabase(fixture.machine.state),
-        (database) => database.select().from(marblesGenerations)
-      );
-      expect(generationRows?.[0]?.state).toBe("exited");
-      expect(generationRows?.[0]?.error).toContain(
-        "Unable to cancel scheduled runs during shutdown"
-      );
-
-      expect(
-        (await executions(fixture, other.id))
-          .filter((row) => row.id === unaffectedSuspended)
-          .map((row) => row.status),
-        "unaffected workspace preserved its suspended run"
-      ).toEqual(["suspended"]);
-    } finally {
-      delete process.env.MARBLES_TEST_FAIL_CANCEL;
-    }
-  }, 60_000);
 
   it("when the daemon crashes between a detach's steps, the next leaves the workspace detached and the generation finishing its run", async () => {
     const { child, fixture, lines } = await crashableDaemon();

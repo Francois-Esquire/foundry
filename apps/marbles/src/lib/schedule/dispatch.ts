@@ -16,11 +16,9 @@ import {
   startScheduled,
 } from "~/lib/schedule";
 import type { Schedule } from "~/lib/schedule/triggers";
-import { sleep } from "~/lib/shared/sleep";
 
 const REFUSED = /^refused-(\d+)-/;
 const SUSPENDED_POLL_MS = 250;
-const MAX_CANCELLATION_ATTEMPTS = 3;
 
 const refusedJob = (key: string) => `refused-${String(Date.now())}-${key}`;
 
@@ -53,22 +51,15 @@ export class ScheduleDispatcher {
   readonly #options: DispatcherOptions;
   readonly #followed = new Map<string, Followed>();
   readonly #open = new Map<string, Promise<unknown>>();
-  readonly #handoffs = new Set<Promise<void>>();
-  readonly #cancellations = new Map<string, Promise<void>>();
-  readonly #cancelled = new Set<string>();
   readonly #jobs = new Map<string, string>();
   readonly #stopping = new AbortController();
 
   constructor(engine: ScheduledEngine, options: DispatcherOptions) {
     this.#engine = engine;
     this.#options = options;
-    options.cancel.addEventListener(
-      "abort",
-      () => {
-        this.#startOpenCancellations();
-      },
-      { once: true }
-    );
+    options.cancel.addEventListener("abort", () => this.#cancelOpen(), {
+      once: true,
+    });
   }
 
   get layer(): Layer.Layer<ScheduleDispatch> {
@@ -79,7 +70,10 @@ export class ScheduleDispatcher {
         ScheduleDispatch.of({
           cancel: (jobId) => dispatchEffect(() => this.#cancel(jobId)),
           status: (jobId) => dispatchEffect(() => this.#status(jobId)),
-          submit: (request) => this.#submit(request),
+          submit: (request) =>
+            Effect.uninterruptible(
+              dispatchEffect(() => this.#dispatch(request))
+            ),
         })
       ),
       Logger.layer([
@@ -94,116 +88,34 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
-    const attempts = new Map<string, number>();
-    const exhausted = new Map<string, unknown>();
+    if (this.#options.cancel.aborted) {
+      await this.#cancelOpen();
+    }
     for (;;) {
-      if (this.#options.cancel.aborted) {
-        this.#startOpenCancellations(exhausted);
-      }
-      if (this.#cancellations.size > 0) {
-        await this.#drainCancellations(attempts, exhausted);
-        continue;
-      }
-      if (this.#handoffs.size > 0) {
-        await Promise.allSettled([...this.#handoffs]);
-        continue;
-      }
-      const running = this.#runningOpen(exhausted);
+      const running = [...this.#open]
+        .filter(
+          ([id]) => this.#engine.executions.get(id)?.status !== "suspended"
+        )
+        .map(([, ending]) => ending);
       if (running.length === 0) {
-        if (exhausted.size > 0) {
-          throw new AggregateError(
-            [...exhausted.values()],
-            "Unable to cancel scheduled runs during shutdown"
-          );
-        }
         return;
       }
       await Promise.race([
         Promise.allSettled(running),
-        sleep(SUSPENDED_POLL_MS),
+        new Promise((resolve) => setTimeout(resolve, SUSPENDED_POLL_MS)),
       ]);
     }
   }
 
-  async #drainCancellations(
-    attempts: Map<string, number>,
-    exhausted: Map<string, unknown>
-  ): Promise<void> {
-    const cancelling = [...this.#cancellations.entries()];
-    if (cancelling.length === 0) {
-      return;
-    }
-    const outcomes = await Promise.allSettled(
-      cancelling.map(([, pending]) => pending)
-    );
-    let retryable = false;
-    for (const [index, outcome] of outcomes.entries()) {
-      const entry = cancelling[index];
-      if (entry === undefined) {
-        continue;
-      }
-      const [id] = entry;
-      if (outcome.status === "fulfilled") {
-        attempts.delete(id);
-        continue;
-      }
-      if (!this.#options.cancel.aborted) {
-        continue;
-      }
-      const count = (attempts.get(id) ?? 0) + 1;
-      attempts.set(id, count);
-      if (count >= MAX_CANCELLATION_ATTEMPTS) {
-        exhausted.set(id, outcome.reason);
-      } else {
-        retryable = true;
-      }
-    }
-    if (retryable) {
-      await sleep(SUSPENDED_POLL_MS);
-    }
-  }
-
-  #runningOpen(exhausted: ReadonlyMap<string, unknown>): Promise<unknown>[] {
-    return [...this.#open]
-      .filter(
-        ([id]) =>
-          !exhausted.has(id) &&
-          this.#engine.executions.get(id)?.status !== "suspended"
-      )
-      .map(([, ending]) => ending);
-  }
-
-  #submit({
+  async #dispatch({
     idempotencyKey,
     scheduleId,
-  }: DispatchRequest): Effect.Effect<
-    { readonly jobId: string },
-    DispatchError
-  > {
-    return Effect.suspend(() => {
-      const known = this.#jobs.get(idempotencyKey);
-      if (known !== undefined) {
-        return Effect.succeed({ jobId: known });
-      }
-      return dispatchEffect(() => this.#live(scheduleId)).pipe(
-        Effect.flatMap((schedule) =>
-          dispatchEffect(() => this.#launch(schedule, idempotencyKey)).pipe(
-            Effect.uninterruptible
-          )
-        )
-      );
-    });
-  }
-
-  async #launch(
-    schedule: Schedule,
-    idempotencyKey: string
-  ): Promise<{ readonly jobId: string }> {
+  }: DispatchRequest): Promise<{ readonly jobId: string }> {
     const known = this.#jobs.get(idempotencyKey);
     if (known !== undefined) {
       return { jobId: known };
     }
-    this.#refuseWhenStopped();
+    const schedule = await this.#live(scheduleId);
     const { print } = this.#options;
     print(`[schedule] ${schedule.key} → ${schedule.workflow}`);
     let started: Launched<unknown>;
@@ -267,7 +179,8 @@ export class ScheduleDispatcher {
           }
         }
         if (launch !== undefined && !this.#stopping.signal.aborted) {
-          await this.#handoff(schedule.key, launch);
+          const target = await startPending(this.#engine, schedule.key, launch);
+          this.#track(target.id, target.result);
         }
       } catch (error) {
         followed.failed = true;
@@ -281,55 +194,24 @@ export class ScheduleDispatcher {
     this.#track(started.id, done);
   }
 
-  #handoff(key: string, launch: Launch): Promise<void> {
-    const handoff = (async () => {
-      const target = await startPending(this.#engine, key, launch);
-      this.#track(target.id, target.result);
-    })();
-    const tracked = handoff.then(
-      () => {
-        this.#handoffs.delete(tracked);
-      },
-      () => {
-        this.#handoffs.delete(tracked);
-      }
-    );
-    this.#handoffs.add(tracked);
-    return handoff;
-  }
-
   #track(id: string, ending: Promise<unknown>): void {
     const settled = ending.then(
       () => undefined,
       () => undefined
     );
     this.#open.set(id, settled);
-    settled
-      .finally(() => {
-        this.#open.delete(id);
-        if (!this.#cancellations.has(id)) {
-          this.#cancelled.delete(id);
-        }
-      })
-      .catch(() => undefined);
+    settled.finally(() => this.#open.delete(id)).catch(() => undefined);
     if (this.#options.cancel.aborted) {
-      this.#cancelTracked(id);
+      this.#cancelOpen();
     }
   }
 
-  #cancelTracked(id: string): void {
-    if (this.#cancellations.has(id) || this.#cancelled.has(id)) {
-      return;
-    }
-    this.#cancel(id).catch(() => undefined);
-  }
-
-  #startOpenCancellations(skip?: ReadonlyMap<string, unknown>): void {
-    for (const id of this.#open.keys()) {
-      if (!skip?.has(id)) {
-        this.#cancelTracked(id);
-      }
-    }
+  #cancelOpen(): Promise<PromiseSettledResult<unknown>[]> {
+    return Promise.allSettled(
+      [...this.#open.keys()].map((id) =>
+        this.#engine.cancel(id).catch(() => undefined)
+      )
+    );
   }
 
   async #status(jobId: string): Promise<DispatchStatus> {
@@ -362,27 +244,8 @@ export class ScheduleDispatcher {
   }
 
   async #cancel(jobId: string): Promise<void> {
-    if (refusedAt(jobId) !== undefined) {
-      return;
+    if (refusedAt(jobId) === undefined) {
+      await this.#engine.cancel(jobId);
     }
-    const pending = this.#cancellations.get(jobId);
-    if (pending !== undefined) {
-      return await pending;
-    }
-    const cancelling = Promise.resolve()
-      .then(() => this.#engine.cancel(jobId))
-      .then(() => {
-        this.#cancelled.add(jobId);
-      })
-      .finally(() => {
-        if (this.#cancellations.get(jobId) === cancelling) {
-          this.#cancellations.delete(jobId);
-        }
-        if (!this.#open.has(jobId)) {
-          this.#cancelled.delete(jobId);
-        }
-      });
-    this.#cancellations.set(jobId, cancelling);
-    await cancelling;
   }
 }
