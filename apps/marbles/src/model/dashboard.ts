@@ -7,7 +7,10 @@ import type { MonitorFailure } from "~/lib/schedule/store";
 import type { JsonValue } from "~/model/json";
 import type { LogEntry, SetupLogEntry } from "~/model/log";
 import type { InputAttention, RunStatus } from "~/model/run-status";
-import type { SettingsSnapshot } from "~/model/settings";
+import type {
+  SettingsSnapshot,
+  WorkspaceConfigSnapshot,
+} from "~/model/settings";
 import type { StepUsage, UsageTotal, WorkspaceUsage } from "~/model/usage";
 
 export type ItemKind = "schedule" | "monitor" | "workflow" | "step";
@@ -125,5 +128,6 @@ export interface DashboardSnapshot {
   readonly triggers: readonly TriggerSnapshot[];
   readonly usage?: WorkspaceUsage;
   readonly workspace: string;
+  readonly workspaceConfig?: WorkspaceConfigSnapshot;
   readonly workspaceId?: string;
 }

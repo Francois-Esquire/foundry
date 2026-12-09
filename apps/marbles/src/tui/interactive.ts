@@ -1,30 +1,16 @@
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
-import {
-  loadSettings,
-  type SettingsPatch,
-  saveSettings,
-  settingsPath,
-} from "~/cli/settings";
+import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
 import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { LogEntry } from "~/model/log";
-import type {
-  GlobalDefaultsPatch,
-  ProviderSettingSnapshot,
-  SettingsChange,
-  WorkspaceConfigSnapshot,
-} from "~/model/settings";
+import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import type { MarblesClient } from "~/process/client";
 import { connect } from "~/process/client";
 import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
-import {
-  inspectWorkspaceConfig,
-  updateWorkspaceConfig,
-} from "~/workspace/config-file";
 import { createStarter } from "~/workspace/create";
 import { Diagnostics } from "~/workspace/diagnostics";
 import { findWorkspace, recordedWorkspace } from "~/workspace/open";
@@ -33,7 +19,6 @@ import {
   discoverProviderSetup,
   loadProviderSettings,
 } from "~/workspace/provider-setup";
-import { DEFAULT_SOURCE } from "~/workspace/source";
 import type { SetupDraft } from "~/workspace/templates";
 
 const REFRESH_MS = 200;
@@ -64,45 +49,11 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   }
 }
 
-interface ActiveWorkspaceContext {
-  readonly configPath: string;
-  readonly workspaceName: string;
-}
-
 interface LocalState {
-  readonly decorate: (
-    snapshot: DashboardSnapshot,
-    workspace?: ActiveWorkspaceContext
-  ) => DashboardSnapshot;
+  readonly decorate: (snapshot: DashboardSnapshot) => DashboardSnapshot;
   readonly refreshProviders: () => Promise<void>;
   readonly report: (line: string, level?: LogEntry["level"]) => void;
-  readonly save: (
-    changes: SettingsChange,
-    activeWorkspaceConfigPath?: string
-  ) => Promise<void>;
-}
-
-function formatDefaultsPatch(patch: GlobalDefaultsPatch): string {
-  const parts: string[] = [];
-  if (Object.hasOwn(patch, "sandbox")) {
-    parts.push(`sandbox=${patch.sandbox ?? "unset"}`);
-  }
-  if (Object.hasOwn(patch, "worktree")) {
-    parts.push(`worktree=${patch.worktree ?? "unset"}`);
-  }
-  return parts.join(", ");
-}
-
-function workspaceConfigSnapshot(
-  workspace: ActiveWorkspaceContext,
-  globalDefaults: ReturnType<typeof loadSettings>["settings"]["defaults"]
-): WorkspaceConfigSnapshot {
-  const { overrides: _, ...snapshot } = inspectWorkspaceConfig({
-    configPath: workspace.configPath,
-    globalDefaults,
-    workspaceName: workspace.workspaceName,
-  });
-  return snapshot;
+  readonly save: (changes: SettingsChange) => Promise<void>;
 }
 
 function localState(args: GlobalFlags): LocalState {
@@ -123,46 +74,8 @@ function localState(args: GlobalFlags): LocalState {
       );
     }
   };
-  const saveSettingsFile = (changes: SettingsChange): void => {
-    if (changes.theme === undefined && changes.defaults === undefined) {
-      return;
-    }
-    const patch: SettingsPatch = {
-      ...(changes.theme === undefined ? {} : { theme: changes.theme }),
-      ...(changes.defaults === undefined ? {} : { defaults: changes.defaults }),
-    };
-    const saved = saveSettings(loaded.path, patch);
-    loaded = { path: loaded.path, settings: saved };
-    if (changes.theme !== undefined) {
-      applyTheme(saved.theme);
-      diagnostics.add(`[settings] theme ${saved.theme}`);
-    }
-    if (changes.defaults !== undefined) {
-      diagnostics.add(
-        `[settings] global defaults ${formatDefaultsPatch(changes.defaults)}`
-      );
-    }
-  };
-  const saveWorkspaceOverride = async (
-    changes: SettingsChange,
-    activeWorkspaceConfigPath?: string
-  ): Promise<void> => {
-    if (changes.workspaceConfig === undefined) {
-      return;
-    }
-    if (!activeWorkspaceConfigPath) {
-      throw new Error("No active workspace to configure.");
-    }
-    const result = await updateWorkspaceConfig(
-      activeWorkspaceConfigPath,
-      changes.workspaceConfig
-    );
-    diagnostics.add(
-      `[settings] ${result.created ? "created" : "updated"} ${result.path}`
-    );
-  };
   return {
-    decorate: (snapshot, workspace) => ({
+    decorate: (snapshot) => ({
       ...snapshot,
       diagnostics: [
         ...(snapshot.diagnostics ?? []),
@@ -172,27 +85,24 @@ function localState(args: GlobalFlags): LocalState {
         })),
       ],
       settings: {
-        ...(loaded.settings.defaults
-          ? { defaults: loaded.settings.defaults }
-          : {}),
         path: loaded.path,
         ...(loaded.problem ? { problem: loaded.problem } : {}),
         ...(providers === undefined ? {} : { providers }),
         theme: loaded.settings.theme,
-        ...(workspace === undefined
+        ...(snapshot.workspaceConfig === undefined
           ? {}
-          : {
-              workspaceConfig: workspaceConfigSnapshot(
-                workspace,
-                loaded.settings.defaults
-              ),
-            }),
+          : { workspaceConfig: snapshot.workspaceConfig }),
       },
     }),
     refreshProviders,
     report: (line, level) => diagnostics.add(line, level),
-    async save(changes: SettingsChange, activeWorkspaceConfigPath?: string) {
-      saveSettingsFile(changes);
+    async save(changes: SettingsChange) {
+      if (changes.theme !== undefined) {
+        const saved = saveSettings(loaded.path, { theme: changes.theme });
+        loaded = { path: loaded.path, settings: saved };
+        applyTheme(saved.theme);
+        diagnostics.add(`[settings] theme ${saved.theme}`);
+      }
       if (changes.providerAction !== undefined) {
         const message = await applyProviderSettingAction({
           action: changes.providerAction,
@@ -201,7 +111,6 @@ function localState(args: GlobalFlags): LocalState {
         await refreshProviders();
         diagnostics.add(`[settings] ${message}`);
       }
-      await saveWorkspaceOverride(changes, activeWorkspaceConfigPath);
     },
   };
 }
@@ -417,21 +326,10 @@ function remoteSession(
     };
   };
 
-  const activeWorkspace = (): ActiveWorkspaceContext | undefined => {
-    if (gone !== undefined) {
-      return undefined;
-    }
-    const summary = current();
-    return {
-      configPath: summary.config ?? join(summary.root, DEFAULT_SOURCE),
-      workspaceName: basename(summary.root),
-    };
-  };
-
   const publish = (snapshot: DashboardSnapshot): void => {
     lastSnapshot = snapshot;
     terminal.update(
-      local.decorate(snapshot, activeWorkspace()),
+      local.decorate(snapshot),
       current().config !== null,
       hosted()
     );
@@ -467,7 +365,7 @@ function remoteSession(
   follow(attached);
 
   const settings = async (changes: SettingsChange): Promise<void> => {
-    await local.save(changes, activeWorkspace()?.configPath);
+    await local.save(changes);
     republish();
   };
   const connectActions = (): void => {

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { basename } from "node:path";
 
 import { expectHost, releaseEngine } from "~/authoring/runtime";
 import type { MarblesDatabase } from "~/database/open";
@@ -23,6 +24,10 @@ import type {
   WorkspaceConnection,
 } from "~/model/connection";
 import type { DashboardSnapshot, LiveRun } from "~/model/dashboard";
+import type {
+  WorkspaceConfigSnapshot,
+  WorkspacePolicyState,
+} from "~/model/settings";
 import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
@@ -45,6 +50,7 @@ import { otherWorkspaces } from "~/workspace/others";
 import { createProviderUsageCache } from "~/workspace/provider-usage";
 import type { OtherWorkspaces } from "~/workspace/snapshot";
 import { dashboardSnapshot } from "~/workspace/snapshot";
+import { sourceIndexFile } from "~/workspace/source";
 import { runTaskCommand } from "~/workspace/tasks";
 
 export interface HostWorkspaceOptions {
@@ -363,6 +369,30 @@ async function monitorFailures(
   }
 }
 
+function policyState(value: unknown): WorkspacePolicyState {
+  if (value === undefined || value === false) {
+    return "off";
+  }
+  return value === true ? "on" : "custom";
+}
+
+function workspaceConfigSnapshot(
+  catalog: OpenedWorkspace["catalog"],
+  configPath: string,
+  root: string
+): WorkspaceConfigSnapshot {
+  const defaults = catalog.executionDefaults();
+  return {
+    configPath,
+    indexPath: sourceIndexFile(configPath) ?? null,
+    pools: [...catalog.pools.keys()].sort(),
+    profile: defaults.profile === undefined ? "default" : "custom",
+    sandbox: policyState(defaults.sandbox),
+    workspaceName: basename(root),
+    worktree: policyState(defaults.worktree),
+  };
+}
+
 function hosted(
   engine: Engine,
   opened: OpenedWorkspace,
@@ -657,6 +687,11 @@ function hosted(
         startedAt,
         status: status(),
         usage,
+        workspaceConfig: workspaceConfigSnapshot(
+          catalog,
+          configPath,
+          workspace.root
+        ),
         workspaceId: workspace.id,
       });
     },

@@ -2,7 +2,10 @@ import { isActivityActiveStatus } from "@foundry/core/agents";
 import { canRunSchedule } from "~/model/dashboard";
 import { isPaused, isTerminal } from "~/model/run-status";
 import {
+  type ProviderSettingAction,
+  type ProviderSettingSnapshot,
   type SettingsChange,
+  type SettingsScope,
   type SettingsSnapshot,
   THEME_NAMES,
 } from "~/model/settings";
@@ -200,9 +203,53 @@ function onSettings(context: CommandContext): boolean {
   return context.state.drawer === "settings" && !capturesKeys(context);
 }
 
+export function activeSettingsScope(context: CommandContext): SettingsScope {
+  return context.state.settingsScope === "workspace" &&
+    context.settings?.current.workspaceConfig !== undefined
+    ? "workspace"
+    : "global";
+}
+
+function settingsProviders(
+  context: CommandContext
+): readonly ProviderSettingSnapshot[] {
+  return context.settings?.current.providers ?? [];
+}
+
+function selectedSettingsProvider(
+  context: CommandContext
+): ProviderSettingSnapshot | undefined {
+  const providers = settingsProviders(context);
+  if (providers.length === 0) {
+    return undefined;
+  }
+  const index =
+    ((context.state.settingsProvider % providers.length) + providers.length) %
+    providers.length;
+  return providers[index];
+}
+
+function providerActionFor(
+  provider: ProviderSettingSnapshot
+): ProviderSettingAction {
+  if (provider.status === "detected") {
+    return { kind: "setup-detected" };
+  }
+  return {
+    id: provider.id,
+    kind: provider.enabled ? "disable" : "enable",
+  };
+}
+
 function nextTheme(context: CommandContext, by: number) {
   const { settings } = context;
-  if (!(settings?.change && onSettings(context))) {
+  if (
+    !(
+      settings?.change &&
+      onSettings(context) &&
+      activeSettingsScope(context) === "global"
+    )
+  ) {
     return;
   }
   const count = THEME_NAMES.length;
@@ -684,6 +731,17 @@ const COMMANDS: readonly Command[] = [
   },
 
   {
+    help: "Switch scope, select a provider, and toggle or set it up",
+    key: "Tab / [ ] / p in Settings",
+    keys: ["tab"],
+    label: "Tab scope",
+    run: (dashboard) => dashboard.send({ type: "settings-scope" }),
+    section: "Settings",
+    when: (context) =>
+      onSettings(context) &&
+      context.settings?.current.workspaceConfig !== undefined,
+  },
+  {
     help: "Choose the theme; it is saved for every workspace",
     key: "↑ / ↓ or ← / → in Settings",
     keys: ["down", "left", "right", "up"],
@@ -698,6 +756,46 @@ const COMMANDS: readonly Command[] = [
     },
     section: "Settings",
     when: (context) => nextTheme(context, 1) !== undefined,
+  },
+  {
+    key: "[ / ] in Settings",
+    keys: ["[", "]"],
+    label: "[ ] provider",
+    run: (dashboard, key) => {
+      const count = settingsProviders(dashboard).length;
+      if (count > 1) {
+        dashboard.send({
+          by: key.name === "[" || key.sequence === "[" ? -1 : 1,
+          count,
+          type: "settings-provider",
+        });
+      }
+    },
+    section: "Settings",
+    when: (context) =>
+      onSettings(context) &&
+      activeSettingsScope(context) === "global" &&
+      settingsProviders(context).length > 1,
+  },
+  {
+    key: "p in Settings",
+    keys: ["p"],
+    label: "p toggle provider",
+    run: (dashboard) => {
+      const change = dashboard.settings?.change;
+      const provider = selectedSettingsProvider(dashboard);
+      if (change && provider) {
+        dashboard.act(() =>
+          change({ providerAction: providerActionFor(provider) })
+        );
+      }
+    },
+    section: "Settings",
+    when: (context) =>
+      onSettings(context) &&
+      activeSettingsScope(context) === "global" &&
+      context.settings?.change !== undefined &&
+      settingsProviders(context).length > 0,
   },
 
   {

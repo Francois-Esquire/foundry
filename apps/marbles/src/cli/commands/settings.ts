@@ -1,20 +1,10 @@
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
-import {
-  loadSettings,
-  type Settings,
-  saveSettings,
-  settingsPath,
-} from "~/cli/settings";
+import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
 import { isTheme, THEME_NAMES, type ThemeName } from "~/model/settings";
 
-const SETTING_KEYS = [
-  "theme",
-  "defaults.sandbox",
-  "defaults.worktree",
-] as const;
+const SETTING_KEYS = ["theme"] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
-type DefaultKey = "defaults.sandbox" | "defaults.worktree";
 
 type SettingsArgs =
   | { readonly action: "show" | "themes" }
@@ -23,11 +13,6 @@ type SettingsArgs =
       readonly action: "set";
       readonly key: "theme";
       readonly value: ThemeName;
-    }
-  | {
-      readonly action: "set";
-      readonly key: DefaultKey;
-      readonly value: boolean | null;
     };
 
 function isSettingKey(value: string): value is SettingKey {
@@ -46,40 +31,6 @@ function checkedKey(action: string, key: string | undefined): SettingKey {
     );
   }
   return key;
-}
-
-function parseDefaultValue(key: DefaultKey, value: string): boolean | null {
-  if (value === "true") {
-    return true;
-  }
-  if (value === "false") {
-    return false;
-  }
-  if (value === "unset") {
-    return null;
-  }
-  throw new UsageError(
-    `invalid value "${value}" for ${key}; expected true, false, or unset`
-  );
-}
-
-function defaultField(key: DefaultKey): "sandbox" | "worktree" {
-  return key === "defaults.sandbox" ? "sandbox" : "worktree";
-}
-
-function formatDefaultValue(value: boolean | null): string {
-  return value === null ? "unset" : String(value);
-}
-
-function formatSettings(settings: Settings): string {
-  const lines = [`theme: ${settings.theme}`];
-  if (settings.defaults?.sandbox !== undefined) {
-    lines.push(`defaults.sandbox: ${settings.defaults.sandbox}`);
-  }
-  if (settings.defaults?.worktree !== undefined) {
-    lines.push(`defaults.worktree: ${settings.defaults.worktree}`);
-  }
-  return lines.join("\n");
 }
 
 export const settingsCommand = defineCommand({
@@ -113,15 +64,12 @@ export const settingsCommand = defineCommand({
       if (value === undefined || extra.length > 0) {
         throw new UsageError(`settings set ${key} takes one value`);
       }
-      if (key === "theme") {
-        if (!isTheme(value)) {
-          throw new UsageError(
-            `unknown theme "${value}"; marbles settings themes lists them`
-          );
-        }
-        return { action: "set", key, value };
+      if (!isTheme(value)) {
+        throw new UsageError(
+          `unknown theme "${value}"; marbles settings themes lists them`
+        );
       }
-      return { action: "set", key, value: parseDefaultValue(key, value) };
+      return { action: "set", key, value };
     }
     throw new UsageError(
       "settings takes get <key>, set <key> <value>, or themes"
@@ -135,19 +83,8 @@ export const settingsCommand = defineCommand({
     const path = settingsPath(ctx.flags.state);
     if (args.action === "set") {
       try {
-        if (args.key === "theme") {
-          const saved = saveSettings(path, { theme: args.value }).theme;
-          ctx.output({ key: args.key, value: saved }, ({ value }) => value);
-        } else {
-          const field = defaultField(args.key);
-          const saved = saveSettings(path, {
-            defaults: { [field]: args.value },
-          });
-          const value = saved.defaults?.[field] ?? null;
-          ctx.output({ key: args.key, value }, (entry) =>
-            formatDefaultValue(entry.value)
-          );
-        }
+        const saved = saveSettings(path, { theme: args.value }).theme;
+        ctx.output({ key: args.key, value: saved }, ({ value }) => value);
       } catch (error) {
         throw new UsageError(
           error instanceof Error ? error.message : String(error),
@@ -161,31 +98,19 @@ export const settingsCommand = defineCommand({
       ctx.io.diagnose(`${loaded.problem} (${loaded.path})`);
     }
     if (args.action === "get") {
-      if (args.key === "theme") {
-        const value = loaded.settings.theme;
-        ctx.output({ key: args.key, value }, (entry) => entry.value);
-      } else {
-        const field = defaultField(args.key);
-        const value = loaded.settings.defaults?.[field] ?? null;
-        ctx.output({ key: args.key, value }, (entry) =>
-          formatDefaultValue(entry.value)
-        );
-      }
+      const value = loaded.settings[args.key];
+      ctx.output({ key: args.key, value }, (entry) => entry.value);
       return;
     }
-    ctx.output(loaded.settings, formatSettings);
+    ctx.output(loaded.settings, (settings) => `theme: ${settings.theme}`);
   },
   summary: "read or save Marbles settings",
   usage: [
     { command: "settings", summary: "print saved settings" },
-    {
-      command: "settings get <key>",
-      summary: "print one setting (theme, defaults.sandbox, defaults.worktree)",
-    },
+    { command: "settings get <key>", summary: "print one setting (theme)" },
     {
       command: "settings set <key> <value>",
-      summary:
-        "save a setting for every workspace (e.g. theme, defaults.sandbox, defaults.worktree)",
+      summary: "save a setting for every workspace (e.g. theme)",
     },
     { command: "settings themes", summary: "list available terminal themes" },
   ],

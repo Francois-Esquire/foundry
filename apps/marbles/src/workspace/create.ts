@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isModulePath, sourceIndexFile } from "~/workspace/source";
 import {
@@ -11,6 +11,10 @@ function isAlreadyExistsError(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "EEXIST";
 }
 
+function starterFileName(name: string): string {
+  return name.toLowerCase() === "index" ? "index-step.ts" : `${name}.ts`;
+}
+
 async function scaffoldIndexConfig(directory: string): Promise<void> {
   if (sourceIndexFile(directory) !== undefined) {
     return;
@@ -20,7 +24,9 @@ async function scaffoldIndexConfig(directory: string): Promise<void> {
       flag: "wx",
     });
   } catch (error) {
-    if (!isAlreadyExistsError(error)) {
+    if (
+      !(isAlreadyExistsError(error) && sourceIndexFile(directory) !== undefined)
+    ) {
       throw error;
     }
   }
@@ -32,7 +38,7 @@ export async function createStarter(
 ): Promise<string> {
   const source = renderModule(draft);
   const directorySource = !isModulePath(path);
-  const file = directorySource ? join(path, `${draft.name}.ts`) : path;
+  const file = directorySource ? join(path, starterFileName(draft.name)) : path;
   await mkdir(dirname(file), { recursive: true });
   try {
     await writeFile(file, source, { flag: "wx" });
@@ -46,7 +52,12 @@ export async function createStarter(
     throw error;
   }
   if (directorySource) {
-    await scaffoldIndexConfig(path);
+    try {
+      await scaffoldIndexConfig(path);
+    } catch (error) {
+      await unlink(file).catch(() => undefined);
+      throw error;
+    }
   }
   return file;
 }

@@ -1,16 +1,52 @@
 import { afterEach, expect, test } from "vitest";
 import { SettingsBlock } from "~/components/blocks/settings-panel";
+import type { DashboardSnapshot } from "~/model/dashboard";
 import type {
+  ProviderSettingAction,
   SettingsChange,
+  SettingsScope,
   SettingsSnapshot,
   ThemeName,
+  WorkspaceConfigSnapshot,
 } from "~/model/settings";
 import { settingsView } from "~/tui/theme";
-import { click, mount, unmount } from "./helpers/render";
+import { DashboardView } from "~/tui/views/dashboard";
+import { click, mount, press, unmount } from "./helpers/render";
 
 afterEach(unmount);
 
 const ignore = () => undefined;
+
+const SAMPLE_WORKSPACE_CONFIG: WorkspaceConfigSnapshot = {
+  configPath: "/repo/.foundry/marbles",
+  indexPath: "/repo/.foundry/marbles/index.ts",
+  pools: ["default", "review"],
+  profile: "custom",
+  sandbox: "custom",
+  workspaceName: "demo-app",
+  worktree: "on",
+};
+
+const SAMPLE_PROVIDERS = [
+  {
+    enabled: true,
+    id: "codex",
+    label: "Codex",
+    status: "configured" as const,
+  },
+  {
+    enabled: false,
+    id: "pi",
+    label: "Pi",
+    status: "configured" as const,
+  },
+  {
+    enabled: false,
+    id: "claude-code",
+    label: "Claude Code",
+    status: "detected" as const,
+  },
+];
 
 function makeView(overrides: Partial<SettingsSnapshot> = {}) {
   return settingsView({
@@ -20,160 +56,219 @@ function makeView(overrides: Partial<SettingsSnapshot> = {}) {
   });
 }
 
-test("switches between Workspace and Global scopes and dispatches workspace, default, and provider actions", async () => {
-  const changes: SettingsChange[] = [];
+function makeSnapshot(settings: SettingsSnapshot): DashboardSnapshot {
+  return {
+    definitions: [],
+    feed: [],
+    mode: "live",
+    runs: [],
+    settings,
+    status: "ready",
+    triggers: [],
+    workspace: "demo-app",
+    workspaceConfig: settings.workspaceConfig,
+    workspaceId: "ws-demo",
+  };
+}
+
+test("renders presentational Global and Workspace scopes, problem banner, and dispatches callbacks", async () => {
+  const actions: ProviderSettingAction[] = [];
+  const scopes: SettingsScope[] = [];
+  const themes: ThemeName[] = [];
   const view = makeView({
-    defaults: { sandbox: true },
-    providers: [
-      {
-        enabled: true,
-        id: "codex",
-        label: "Codex",
-        status: "configured",
-      },
-      {
-        enabled: false,
-        id: "pi",
-        label: "Pi",
-        status: "configured",
-      },
-      {
-        enabled: false,
-        id: "claude-code",
-        label: "Claude Code",
-        status: "detected",
-      },
-    ],
-    workspaceConfig: {
-      configPath: "/repo/.foundry/marbles",
-      editable: true,
-      exists: true,
-      indexPath: "/repo/.foundry/marbles/index.ts",
-      sandbox: { source: "global", value: true },
-      workspaceName: "demo-app",
-      worktree: { source: "workspace", value: true },
-    },
+    problem: "Settings file is not valid JSON; using defaults",
+    providers: SAMPLE_PROVIDERS,
+    workspaceConfig: SAMPLE_WORKSPACE_CONFIG,
   });
 
-  const recordChange = (change: SettingsChange) => {
-    changes.push(change);
+  const recordAction = (action: ProviderSettingAction) => {
+    actions.push(action);
+  };
+  const recordScope = (scope: SettingsScope) => {
+    scopes.push(scope);
   };
   const recordTheme = (theme: ThemeName) => {
-    changes.push({ theme });
+    themes.push(theme);
   };
-  const ui = await mount(
+
+  const globalUi = await mount(
     <SettingsBlock
-      onSettingsChange={recordChange}
+      onProviderAction={recordAction}
+      onScope={recordScope}
       onTheme={recordTheme}
+      scope="global"
+      selectedProvider={1}
       settings={view}
     />,
-    { height: 34, width: 72 }
+    { height: 34, width: 76 }
   );
 
-  const workspaceFrame = ui.captureCharFrame();
-  expect(
-    workspaceFrame,
-    "defaults to Workspace scope when workspaceConfig exists"
-  ).toContain("Workspace (demo-app)");
-  expect(workspaceFrame, "shows index.ts path").toContain(
-    "/repo/.foundry/marbles/index.ts"
+  const globalFrame = globalUi.captureCharFrame();
+  expect(globalFrame, "shows Global and Workspace scope tabs").toContain(
+    "Workspace (demo-app)"
   );
-  expect(workspaceFrame, "shows global provenance for sandbox").toContain(
-    "Sandbox: On (inherited from Global)"
-  );
-  expect(workspaceFrame, "shows workspace provenance for worktree").toContain(
-    "Worktree: On (override in index.ts)"
-  );
-  expect(workspaceFrame, "notes global home for providers and theme").toContain(
-    "Providers and theme live in Global settings."
-  );
-
-  await click(ui, "workspace-config:sandbox:off");
-  await click(ui, "workspace-config:worktree:inherit");
-  expect(changes, "workspace config actions").toEqual([
-    { workspaceConfig: { sandbox: false } },
-    { workspaceConfig: { worktree: "inherit" } },
-  ]);
-
-  changes.length = 0;
-  await click(ui, "settings:scope:global");
-  const globalFrame = ui.captureCharFrame();
   expect(globalFrame, "shows configured providers").toContain("Codex (codex)");
+  expect(globalFrame, "highlights selected provider").toContain("› Pi (pi)");
   expect(globalFrame, "shows detected providers").toContain(
     "Detected: Claude Code"
   );
-  expect(globalFrame, "shows inherited workspace defaults").toContain(
-    "Inherited workspace defaults"
-  );
-  expect(globalFrame, "keeps theme header in Global scope").toContain(
+  expect(globalFrame, "shows theme header in Global scope").toContain(
     "Theme: Dark"
   );
+  expect(globalFrame, "shows problem banner in Global scope").toContain(
+    "Settings file is not valid JSON; using defaults"
+  );
 
-  await click(ui, "provider:toggle:codex");
-  await click(ui, "provider:toggle:pi");
-  await click(ui, "provider:setup-detected");
-  await click(ui, "global-default:sandbox:default");
-  await click(ui, "global-default:worktree:on");
-  expect(changes, "global provider and default actions").toEqual([
+  await click(globalUi, "provider:toggle:codex");
+  await click(globalUi, "provider:toggle:pi");
+  await click(globalUi, "provider:setup-detected");
+  await click(globalUi, "settings:scope:workspace");
+  expect(actions, "provider actions dispatched from Global scope").toEqual([
+    { id: "codex", kind: "disable" },
+    { id: "pi", kind: "enable" },
+    { kind: "setup-detected" },
+  ]);
+  expect(scopes, "scope callback dispatched on tab click").toEqual([
+    "workspace",
+  ]);
+  expect(themes, "theme unchanged until clicked").toEqual([]);
+
+  await unmount();
+
+  const workspaceUi = await mount(
+    <SettingsBlock onScope={recordScope} scope="workspace" settings={view} />,
+    { height: 28, width: 76 }
+  );
+
+  const workspaceFrame = workspaceUi.captureCharFrame();
+  expect(workspaceFrame, "shows index.ts path").toContain(
+    "/repo/.foundry/marbles/index.ts"
+  );
+  expect(workspaceFrame, "shows sandbox policy").toContain("Sandbox: custom");
+  expect(workspaceFrame, "shows worktree policy").toContain("Worktree: on");
+  expect(workspaceFrame, "shows profile").toContain("Profile: custom");
+  expect(workspaceFrame, "shows pools").toContain("Pools: default, review");
+  expect(workspaceFrame, "shows read-only hint").toContain(
+    "Edit index.ts to change workspace config. Press Tab for Global settings"
+  );
+  expect(workspaceFrame, "shows problem banner in Workspace scope").toContain(
+    "Settings file is not valid JSON; using defaults"
+  );
+});
+
+test("shows missing index.ts note and empty-provider fallback", async () => {
+  const missingIndex = makeView({
+    providers: [],
+    workspaceConfig: {
+      configPath: "/repo/.foundry/marbles",
+      indexPath: null,
+      pools: [],
+      profile: "default",
+      sandbox: "off",
+      workspaceName: "fresh-app",
+      worktree: "off",
+    },
+  });
+
+  const workspaceUi = await mount(
+    <SettingsBlock scope="workspace" settings={missingIndex} />,
+    { height: 26, width: 76 }
+  );
+  const workspaceFrame = workspaceUi.captureCharFrame();
+  expect(
+    workspaceFrame,
+    "falls back to configPath when indexPath is null"
+  ).toContain("/repo/.foundry/marbles");
+  expect(workspaceFrame, "notes index.ts is not created yet").toContain(
+    "index.ts is not created yet"
+  );
+  expect(workspaceFrame, "shows off policies and default pools").toContain(
+    "Pools: default"
+  );
+
+  await unmount();
+
+  const globalUi = await mount(
+    <SettingsBlock scope="global" settings={missingIndex} />,
+    { height: 26, width: 76 }
+  );
+  expect(
+    globalUi.captureCharFrame(),
+    "shows empty provider fallback"
+  ).toContain("No providers configured or detected.");
+});
+
+test("routes Settings keyboard commands through the pure reducer and single command table", async () => {
+  const changes: SettingsChange[] = [];
+  const snapshot = makeSnapshot({
+    path: "~/.foundry/marbles/settings.json",
+    providers: SAMPLE_PROVIDERS,
+    theme: "dark",
+    workspaceConfig: SAMPLE_WORKSPACE_CONFIG,
+  });
+
+  const recordSettings = (change: SettingsChange) => {
+    changes.push(change);
+    return Promise.resolve();
+  };
+
+  const ui = await mount(
+    <DashboardView
+      onClose={ignore}
+      onSettings={recordSettings}
+      snapshot={snapshot}
+    />,
+    { height: 34, width: 100 }
+  );
+
+  await press(ui, "S");
+  expect(ui.captureCharFrame(), "opens Settings in Global scope").toContain(
+    "› Codex (codex)"
+  );
+
+  await press(ui, "ARROW_DOWN");
+  expect(changes, "down arrow changes theme in Global scope").toEqual([
+    { theme: "light" },
+  ]);
+
+  changes.length = 0;
+  await press(ui, "p");
+  await press(ui, "]");
+  expect(ui.captureCharFrame(), "] advances selected provider").toContain(
+    "› Pi (pi)"
+  );
+  await press(ui, "p");
+  await press(ui, "]");
+  await press(ui, "p");
+  await press(ui, "[");
+  expect(ui.captureCharFrame(), "[ moves selected provider back").toContain(
+    "› Pi (pi)"
+  );
+  expect(changes, "p dispatches enable, disable, and setup-detected").toEqual([
     { providerAction: { id: "codex", kind: "disable" } },
     { providerAction: { id: "pi", kind: "enable" } },
     { providerAction: { kind: "setup-detected" } },
-    { defaults: { sandbox: null } },
-    { defaults: { worktree: true } },
   ]);
-});
 
-test("shows non-editable workspace reasons, creation hints, and empty-provider fallback", async () => {
-  const nonEditable = makeView({
-    workspaceConfig: {
-      configPath: "/repo/workflow.ts",
-      editable: false,
-      editableReason:
-        "Single-file sources do not have a workspace index.ts config file.",
-      exists: false,
-      indexPath: null,
-      sandbox: { source: "default", value: false },
-      workspaceName: "single-file",
-      worktree: { source: "default", value: false },
-    },
-  });
-
-  const ui = await mount(
-    <SettingsBlock onSettingsChange={ignore} settings={nonEditable} />,
-    { height: 28, width: 72 }
-  );
-  const frame = ui.captureCharFrame();
-  expect(frame, "shows editableReason").toContain(
-    "Single-file sources do not have a workspace index.ts config file."
-  );
-  expect(frame, "shows default provenance").toContain("Sandbox: Off (default)");
-  expect(frame, "hides edit actions when not editable").not.toContain(
-    "Inherit (Global)"
+  changes.length = 0;
+  await press(ui, "TAB");
+  const workspaceFrame = ui.captureCharFrame();
+  expect(workspaceFrame, "Tab switches to Workspace scope").toContain(
+    "Sandbox: custom"
   );
 
-  await click(ui, "settings:scope:global");
-  expect(ui.captureCharFrame(), "shows empty provider fallback").toContain(
-    "No providers configured or detected."
-  );
-
-  const missingIndex = makeView({
-    workspaceConfig: {
-      configPath: "/repo/.foundry/marbles",
-      editable: true,
-      exists: false,
-      indexPath: "/repo/.foundry/marbles/index.ts",
-      sandbox: { source: "default", value: false },
-      workspaceName: "fresh-app",
-      worktree: { source: "default", value: false },
-    },
-  });
-
-  const freshUi = await mount(
-    <SettingsBlock onSettingsChange={ignore} settings={missingIndex} />,
-    { height: 28, width: 72 }
-  );
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_UP");
+  await press(ui, "p");
   expect(
-    freshUi.captureCharFrame(),
-    "notes index.ts will be created on edit"
-  ).toContain("will be created on edit");
+    changes,
+    "arrows and p do nothing in read-only Workspace scope"
+  ).toEqual([]);
+
+  await press(ui, "TAB");
+  await press(ui, "ARROW_DOWN");
+  expect(
+    changes,
+    "Tab returns to Global scope where arrows change theme again"
+  ).toEqual([{ theme: "light" }]);
 });

@@ -116,6 +116,15 @@ vi.mock("~/process/client", async (importOriginal) => ({
                   status: "ready",
                   triggers: [],
                   workspace: "ws",
+                  workspaceConfig: {
+                    configPath: join(target.root, ".foundry", "marbles"),
+                    indexPath: null,
+                    pools: ["default"],
+                    profile: "default",
+                    sandbox: "off",
+                    workspaceName: "ws",
+                    worktree: "off",
+                  },
                   workspaceId: target.id,
                 }),
         }) as unknown as WorkspaceConnection,
@@ -310,37 +319,17 @@ it("shows the workspace stopped and follows nothing once the last one is detache
   });
 });
 
-it("updates global defaults, workspace index.ts overrides, and machine providers through settings", async () => {
+it("forwards read-only workspaceConfig and updates machine providers through settings", async () => {
   const settings = await open();
   const initial = shown()?.settings;
   expect(initial?.providers?.map((entry) => entry.id)).toContain("codex");
-  expect(initial?.workspaceConfig?.sandbox).toEqual({
-    source: "default",
-    value: false,
-  });
-
-  await change(settings, { defaults: { sandbox: true } });
-  expect(shown()?.settings?.defaults).toEqual({ sandbox: true });
-  expect(shown()?.settings?.workspaceConfig?.sandbox).toEqual({
-    source: "global",
-    value: true,
-  });
-
-  await change(settings, { workspaceConfig: { sandbox: false } });
-  const workspaceConfig = shown()?.settings?.workspaceConfig;
-  expect(workspaceConfig?.exists).toBe(true);
-  expect(workspaceConfig?.sandbox).toEqual({
-    source: "workspace",
-    value: false,
-  });
-  expect(await readFile(workspaceConfig?.indexPath ?? "", "utf8")).toContain(
-    "sandbox: false"
-  );
-
-  await change(settings, { workspaceConfig: { sandbox: "inherit" } });
-  expect(shown()?.settings?.workspaceConfig?.sandbox).toEqual({
-    source: "global",
-    value: true,
+  expect(initial?.workspaceConfig).toMatchObject({
+    indexPath: null,
+    pools: ["default"],
+    profile: "default",
+    sandbox: "off",
+    workspaceName: "ws",
+    worktree: "off",
   });
 
   await change(settings, {

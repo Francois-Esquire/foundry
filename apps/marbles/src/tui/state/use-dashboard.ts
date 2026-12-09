@@ -1,7 +1,12 @@
 import { useKeyboard } from "@opentui/react";
 import { useMemo, useState } from "react";
 import type { WorkspaceState, WorkspaceSummary } from "~/model/connection";
-import type { SettingsChange, ThemeName } from "~/model/settings";
+import type {
+  ProviderSettingAction,
+  SettingsChange,
+  SettingsScope,
+  ThemeName,
+} from "~/model/settings";
 import { useAsyncAction } from "~/tui/hooks/use-async-action";
 import {
   type ProviderUsageLoader,
@@ -10,6 +15,7 @@ import {
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import { settingsView } from "../theme";
 import {
+  activeSettingsScope,
   type CommandContext,
   capturesKeys,
   commandFor,
@@ -302,9 +308,9 @@ export function useDashboard({
     }
   }
 
-  function changeSettings(changes: SettingsChange) {
+  function changeProvider(providerAction: ProviderSettingAction) {
     if (onSettings && !quit.quitting) {
-      control.run(() => onSettings(changes));
+      control.run(() => onSettings({ providerAction }));
     }
   }
 
@@ -325,10 +331,14 @@ export function useDashboard({
       return {
         kind: "settings",
         settings: {
+          onProviderAction: onSettings ? changeProvider : undefined,
           onRail: workspaces.length ? onWorkspaceRail : undefined,
-          onSettingsChange: onSettings ? changeSettings : undefined,
+          onScope: (scope: SettingsScope) =>
+            send({ scope, type: "settings-scope" }),
           onTheme: onSettings ? changeTheme : undefined,
           rail: workspaceRail ?? false,
+          scope: activeSettingsScope(context),
+          selectedProvider: state.settingsProvider,
           settings: snapshot.settings && settingsView(snapshot.settings),
         },
       };

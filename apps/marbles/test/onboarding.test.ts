@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -152,6 +153,77 @@ it("never overwrites a starter module, including concurrent creation", async () 
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
+});
+
+describe("directory starter scaffolding", () => {
+  it("scaffolds starter module and index.ts without overwriting an existing index.ts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "marbles-dir-starter-"));
+    try {
+      const sourceDir = join(dir, ".foundry", "marbles");
+      const firstFile = await createStarter(sourceDir, draft);
+      expect(firstFile).toBe(join(sourceDir, "summary.ts"));
+      expect(await readFile(firstFile, "utf8")).toContain('step("summary")');
+      const indexFile = join(sourceDir, "index.ts");
+      expect(await readFile(indexFile, "utf8")).toBe(
+        'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({});\n'
+      );
+
+      const customIndex =
+        'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({ sandbox: true });\n';
+      await writeFile(indexFile, customIndex);
+
+      const secondFile = await createStarter(sourceDir, {
+        ...draft,
+        name: "triage",
+      });
+      expect(secondFile).toBe(join(sourceDir, "triage.ts"));
+      expect(await readFile(indexFile, "utf8")).toBe(customIndex);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  it('writes name "index" to index-step.ts so it does not collide with index.ts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), "marbles-index-step-"));
+    try {
+      const sourceDir = join(dir, ".foundry", "marbles");
+      const file = await createStarter(sourceDir, {
+        ...draft,
+        name: "index",
+      });
+      expect(file).toBe(join(sourceDir, "index-step.ts"));
+      const moduleSource = await readFile(file, "utf8");
+      expect(moduleSource).toContain('name: "index",');
+      expect(moduleSource).toContain('step("index")');
+      expect(await readFile(join(sourceDir, "index.ts"), "utf8")).toContain(
+        "export default defineConfig({});"
+      );
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  it("rolls back the newly written starter file if index.ts scaffolding fails so retry succeeds", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "marbles-index-rollback-"));
+    try {
+      const sourceDir = join(dir, ".foundry", "marbles");
+      const blockingIndexDir = join(sourceDir, "index.ts");
+      await mkdir(blockingIndexDir, { recursive: true });
+
+      const starterPath = join(sourceDir, "summary.ts");
+      await expect(createStarter(sourceDir, draft)).rejects.toThrow();
+      expect(existsSync(starterPath)).toBe(false);
+
+      await rm(blockingIndexDir, { recursive: true });
+      await expect(createStarter(sourceDir, draft)).resolves.toBe(starterPath);
+      expect(existsSync(starterPath)).toBe(true);
+      expect(await readFile(join(sourceDir, "index.ts"), "utf8")).toContain(
+        "export default defineConfig({});"
+      );
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
 });
 
 describe("launch input parsing", () => {

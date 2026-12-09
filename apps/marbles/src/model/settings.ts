@@ -25,34 +25,18 @@ export function themeLabel(name: ThemeName): string {
   return termcnThemes[name].label;
 }
 
-export interface GlobalDefaults {
-  readonly sandbox?: boolean;
-  readonly worktree?: boolean;
-}
-
-export interface GlobalDefaultsPatch {
-  readonly sandbox?: boolean | null;
-  readonly worktree?: boolean | null;
-}
-
 export type SettingsScope = "global" | "workspace";
 
-export type ConfigProvenance = "workspace" | "global" | "default";
-
-export interface ResolvedBooleanSetting {
-  readonly source: ConfigProvenance;
-  readonly value: boolean;
-}
+export type WorkspacePolicyState = "off" | "on" | "custom";
 
 export interface WorkspaceConfigSnapshot {
   readonly configPath: string;
-  readonly editable: boolean;
-  readonly editableReason?: string;
-  readonly exists: boolean;
   readonly indexPath: string | null;
-  readonly sandbox: ResolvedBooleanSetting;
+  readonly pools: readonly string[];
+  readonly profile: "default" | "custom";
+  readonly sandbox: WorkspacePolicyState;
   readonly workspaceName: string;
-  readonly worktree: ResolvedBooleanSetting;
+  readonly worktree: WorkspacePolicyState;
 }
 
 export interface ProviderSettingSnapshot {
@@ -66,13 +50,7 @@ export type ProviderSettingAction =
   | { readonly id: string; readonly kind: "enable" | "disable" }
   | { readonly kind: "setup-detected" };
 
-interface WorkspaceConfigChange {
-  readonly sandbox?: boolean | "inherit";
-  readonly worktree?: boolean | "inherit";
-}
-
 export interface SettingsSnapshot {
-  readonly defaults?: GlobalDefaults;
   readonly path: string;
   readonly problem?: string;
   readonly providers?: readonly ProviderSettingSnapshot[];
@@ -81,8 +59,6 @@ export interface SettingsSnapshot {
 }
 
 export interface SettingsChange {
-  readonly defaults?: GlobalDefaultsPatch;
   readonly providerAction?: ProviderSettingAction;
   readonly theme?: ThemeName;
-  readonly workspaceConfig?: WorkspaceConfigChange;
 }

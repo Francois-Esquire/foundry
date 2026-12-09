@@ -1,15 +1,11 @@
-import { useCallback, useState } from "react";
 import { Action } from "~/components/ui/action";
 import { Panel } from "~/components/ui/panel";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import type {
-  ConfigProvenance,
-  GlobalDefaults,
+  ProviderSettingAction,
   ProviderSettingSnapshot,
-  ResolvedBooleanSetting,
-  SettingsChange,
   SettingsScope,
   SettingsSnapshot,
   ThemeName,
@@ -31,23 +27,19 @@ export interface SettingsView extends SettingsSnapshot {
   readonly themes: readonly ThemeChoice[];
 }
 
-type DefaultKey = "sandbox" | "worktree";
-
-const PROVENANCE_LABEL: Readonly<Record<ConfigProvenance, string>> = {
-  default: "default",
-  global: "inherited from Global",
-  workspace: "override in index.ts",
+const SETUP_DETECTED_ACTION: ProviderSettingAction = {
+  kind: "setup-detected",
 };
 
-const SETUP_DETECTED_CHANGE: SettingsChange = {
-  providerAction: { kind: "setup-detected" },
-};
-
-function formatDefaultValue(value: boolean | undefined): string {
-  if (value === undefined) {
-    return "Default (off)";
+function normalizedIndex(
+  index: number | undefined,
+  length: number
+): number | undefined {
+  if (length <= 0) {
+    return undefined;
   }
-  return value ? "On" : "Off";
+  const value = Math.trunc(index ?? 0);
+  return ((value % length) + length) % length;
 }
 
 function ThemeChoices({
@@ -81,103 +73,87 @@ function ThemeChoices({
 
 function ScopeTabs({
   activeScope,
-  onSelect,
+  onScope,
   workspaceName,
 }: {
   readonly activeScope: SettingsScope;
-  readonly onSelect: (scope: SettingsScope) => void;
-  readonly workspaceName?: string;
+  readonly onScope?: (scope: SettingsScope) => void;
+  readonly workspaceName: string;
 }) {
+  const workspaceLabel = `Workspace (${workspaceName})`;
+  if (!onScope) {
+    return (
+      <box columnGap={2} flexDirection="row" flexWrap="wrap">
+        <Text>
+          {activeScope === "global" ? <strong>Global</strong> : "Global"}
+        </Text>
+        <Text>
+          {activeScope === "workspace" ? (
+            <strong>{workspaceLabel}</strong>
+          ) : (
+            workspaceLabel
+          )}
+        </Text>
+      </box>
+    );
+  }
   return (
     <box columnGap={2} flexDirection="row" flexWrap="wrap">
       <Action
         active={activeScope === "global"}
         id="settings:scope:global"
         label="Global"
-        onAction={onSelect}
+        onAction={onScope}
         value="global"
       />
-      {workspaceName !== undefined && (
-        <Action
-          active={activeScope === "workspace"}
-          id="settings:scope:workspace"
-          label={`Workspace (${workspaceName})`}
-          onAction={onSelect}
-          value="workspace"
-        />
-      )}
+      <Action
+        active={activeScope === "workspace"}
+        id="settings:scope:workspace"
+        label={workspaceLabel}
+        onAction={onScope}
+        value="workspace"
+      />
     </box>
   );
 }
 
-function ProvidersSection({
-  onSettingsChange,
-  providers,
+function ConfiguredProviderRow({
+  entry,
+  onProviderAction,
+  selected,
 }: {
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
-  readonly providers: readonly ProviderSettingSnapshot[];
+  readonly entry: ProviderSettingSnapshot;
+  readonly onProviderAction?: (action: ProviderSettingAction) => void;
+  readonly selected: boolean;
 }) {
-  const configured = providers.filter((entry) => entry.status === "configured");
-  const detected = providers.filter((entry) => entry.status === "detected");
-
+  const displayName =
+    entry.label === entry.id ? entry.label : `${entry.label} (${entry.id})`;
+  const toggleAction: ProviderSettingAction = {
+    id: entry.id,
+    kind: entry.enabled ? "disable" : "enable",
+  };
   return (
-    <box flexDirection="column">
+    <box columnGap={2} flexDirection="row" flexWrap="wrap">
       <Text>
-        <strong>Providers</strong>
+        <span
+          fg={selected ? theme.colors.primary : theme.colors.mutedForeground}
+        >
+          {selected ? "› " : "  "}
+        </span>
+        {selected ? <strong>{displayName}</strong> : displayName}
       </Text>
-      {configured.map((entry) => {
-        const displayName =
-          entry.label === entry.id
-            ? entry.label
-            : `${entry.label} (${entry.id})`;
-        const toggleChange: SettingsChange = {
-          providerAction: {
-            id: entry.id,
-            kind: entry.enabled ? "disable" : "enable",
-          },
-        };
-        return (
-          <box columnGap={2} flexDirection="row" flexWrap="wrap" key={entry.id}>
-            <Text>{displayName}</Text>
-            {onSettingsChange ? (
-              <Action
-                active={entry.enabled}
-                id={`provider:toggle:${entry.id}`}
-                label={entry.enabled ? "Enabled" : "Disabled"}
-                onAction={onSettingsChange}
-                value={toggleChange}
-              />
-            ) : (
-              <Text>
-                <span fg={theme.colors.mutedForeground}>
-                  {entry.enabled ? "Enabled" : "Disabled"}
-                </span>
-              </Text>
-            )}
-          </box>
-        );
-      })}
-      {detected.length > 0 && (
-        <box flexDirection="column">
-          <Text>
-            <span fg={theme.colors.mutedForeground}>
-              Detected: {detected.map((entry) => entry.label).join(", ")}
-            </span>
-          </Text>
-          {onSettingsChange && (
-            <Action
-              id="provider:setup-detected"
-              label="Use detected providers"
-              onAction={onSettingsChange}
-              value={SETUP_DETECTED_CHANGE}
-            />
-          )}
-        </box>
-      )}
-      {configured.length === 0 && detected.length === 0 && (
+      {onProviderAction ? (
+        <Action
+          active={entry.enabled}
+          id={`provider:toggle:${entry.id}`}
+          label={entry.enabled ? "Enabled" : "Disabled"}
+          onAction={onProviderAction}
+          value={toggleAction}
+        />
+      ) : (
         <Text>
           <span fg={theme.colors.mutedForeground}>
-            No providers configured or detected.
+            {entry.enabled ? "Enabled" : "Disabled"}
           </span>
         </Text>
       )}
@@ -185,134 +161,78 @@ function ProvidersSection({
   );
 }
 
-function GlobalDefaultRow({
-  label,
-  onSettingsChange,
-  settingKey,
-  value,
+function ProvidersSection({
+  onProviderAction,
+  providers,
+  selectedProvider,
 }: {
-  readonly label: string;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
-  readonly settingKey: DefaultKey;
-  readonly value: boolean | undefined;
+  readonly onProviderAction?: (action: ProviderSettingAction) => void;
+  readonly providers: readonly ProviderSettingSnapshot[];
+  readonly selectedProvider?: number;
 }) {
-  const defaultChange: SettingsChange = { defaults: { [settingKey]: null } };
-  const onChange: SettingsChange = { defaults: { [settingKey]: true } };
-  const offChange: SettingsChange = { defaults: { [settingKey]: false } };
-  return (
-    <box columnGap={2} flexDirection="row" flexWrap="wrap">
-      <Text>{label}:</Text>
-      {onSettingsChange ? (
-        <>
-          <Action
-            active={value === undefined}
-            id={`global-default:${settingKey}:default`}
-            label="Default (off)"
-            onAction={onSettingsChange}
-            value={defaultChange}
-          />
-          <Action
-            active={value === true}
-            id={`global-default:${settingKey}:on`}
-            label="On"
-            onAction={onSettingsChange}
-            value={onChange}
-          />
-          <Action
-            active={value === false}
-            id={`global-default:${settingKey}:off`}
-            label="Off"
-            onAction={onSettingsChange}
-            value={offChange}
-          />
-        </>
-      ) : (
-        <Text>{formatDefaultValue(value)}</Text>
-      )}
-    </box>
+  const activeIndex = normalizedIndex(selectedProvider, providers.length);
+  const indexed = providers.map((entry, index) => ({ entry, index }));
+  const configured = indexed.filter(
+    ({ entry }) => entry.status === "configured"
   );
-}
+  const detected = indexed.filter(({ entry }) => entry.status === "detected");
+  const detectedSelected = detected.some(({ index }) => index === activeIndex);
 
-function GlobalDefaultsSection({
-  defaults,
-  onSettingsChange,
-}: {
-  readonly defaults?: GlobalDefaults;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
-}) {
   return (
     <box flexDirection="column">
       <Text>
-        <strong>Inherited workspace defaults</strong>
+        <strong>Providers</strong>
       </Text>
-      <GlobalDefaultRow
-        label="Sandbox"
-        onSettingsChange={onSettingsChange}
-        settingKey="sandbox"
-        value={defaults?.sandbox}
-      />
-      <GlobalDefaultRow
-        label="Worktree"
-        onSettingsChange={onSettingsChange}
-        settingKey="worktree"
-        value={defaults?.worktree}
-      />
-    </box>
-  );
-}
-
-function WorkspaceDefaultRow({
-  editable,
-  label,
-  onSettingsChange,
-  resolved,
-  settingKey,
-}: {
-  readonly editable: boolean;
-  readonly label: string;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
-  readonly resolved: ResolvedBooleanSetting;
-  readonly settingKey: DefaultKey;
-}) {
-  const inheritChange: SettingsChange = {
-    workspaceConfig: { [settingKey]: "inherit" },
-  };
-  const onChange: SettingsChange = { workspaceConfig: { [settingKey]: true } };
-  const offChange: SettingsChange = {
-    workspaceConfig: { [settingKey]: false },
-  };
-  return (
-    <box flexDirection="column">
-      <Text>
-        {label}: <strong>{resolved.value ? "On" : "Off"}</strong>{" "}
-        <span fg={theme.colors.mutedForeground}>
-          ({PROVENANCE_LABEL[resolved.source]})
-        </span>
-      </Text>
-      {editable && onSettingsChange && (
-        <box columnGap={2} flexDirection="row" flexWrap="wrap">
-          <Action
-            active={resolved.source !== "workspace"}
-            id={`workspace-config:${settingKey}:inherit`}
-            label="Inherit (Global)"
-            onAction={onSettingsChange}
-            value={inheritChange}
-          />
-          <Action
-            active={resolved.source === "workspace" && resolved.value}
-            id={`workspace-config:${settingKey}:on`}
-            label="On"
-            onAction={onSettingsChange}
-            value={onChange}
-          />
-          <Action
-            active={resolved.source === "workspace" && !resolved.value}
-            id={`workspace-config:${settingKey}:off`}
-            label="Off"
-            onAction={onSettingsChange}
-            value={offChange}
-          />
+      {configured.map(({ entry, index }) => (
+        <ConfiguredProviderRow
+          entry={entry}
+          key={entry.id}
+          onProviderAction={onProviderAction}
+          selected={index === activeIndex}
+        />
+      ))}
+      {detected.length > 0 && (
+        <box flexDirection="column">
+          <Text>
+            <span
+              fg={
+                detectedSelected
+                  ? theme.colors.primary
+                  : theme.colors.mutedForeground
+              }
+            >
+              {detectedSelected ? "› " : "  "}
+            </span>
+            <span fg={theme.colors.mutedForeground}>
+              Detected: {detected.map(({ entry }) => entry.label).join(", ")}
+            </span>
+          </Text>
+          {onProviderAction && (
+            <Action
+              id="provider:setup-detected"
+              label="Use detected providers"
+              onAction={onProviderAction}
+              value={SETUP_DETECTED_ACTION}
+            />
+          )}
         </box>
+      )}
+      {providers.length === 0 ? (
+        <Text>
+          <span fg={theme.colors.mutedForeground}>
+            No providers configured or detected.
+          </span>
+        </Text>
+      ) : (
+        onProviderAction && (
+          <Text>
+            <span fg={theme.colors.mutedForeground}>
+              {providers.length > 1
+                ? "[ ] select provider · p toggle provider"
+                : "p toggle provider"}
+            </span>
+          </Text>
+        )
       )}
     </box>
   );
@@ -320,51 +240,43 @@ function WorkspaceDefaultRow({
 
 function WorkspaceConfigSection({
   config,
-  onSettingsChange,
 }: {
   readonly config: WorkspaceConfigSnapshot;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
 }) {
+  const poolsLabel =
+    config.pools.length > 0 ? config.pools.join(", ") : "default";
   return (
     <box flexDirection="column" gap={1}>
       <box flexDirection="column">
         <Text>
           <strong>Workspace config</strong> · {config.workspaceName}
         </Text>
-        {config.indexPath !== null && (
+        <text fg={theme.colors.mutedForeground} wrapMode="word">
+          {config.indexPath ?? config.configPath}
+        </text>
+        {config.indexPath === null && (
           <text fg={theme.colors.mutedForeground} wrapMode="word">
-            {config.indexPath}
-          </text>
-        )}
-        {config.editable ? (
-          <text fg={theme.colors.mutedForeground} wrapMode="word">
-            {config.exists
-              ? "Overrides are saved to index.ts."
-              : "index.ts does not exist yet; it will be created on edit."}
-          </text>
-        ) : (
-          <text fg={theme.colors.warning} wrapMode="word">
-            {config.editableReason ??
-              "This workspace config cannot be edited here."}
+            index.ts is not created yet (using default workspace config).
           </text>
         )}
       </box>
-      <WorkspaceDefaultRow
-        editable={config.editable}
-        label="Sandbox"
-        onSettingsChange={onSettingsChange}
-        resolved={config.sandbox}
-        settingKey="sandbox"
-      />
-      <WorkspaceDefaultRow
-        editable={config.editable}
-        label="Worktree"
-        onSettingsChange={onSettingsChange}
-        resolved={config.worktree}
-        settingKey="worktree"
-      />
+      <box flexDirection="column">
+        <Text>
+          Sandbox: <strong>{config.sandbox}</strong>
+        </Text>
+        <Text>
+          Worktree: <strong>{config.worktree}</strong>
+        </Text>
+        <Text>
+          Profile: <strong>{config.profile}</strong>
+        </Text>
+        <Text>
+          Pools: <strong>{poolsLabel}</strong>
+        </Text>
+      </box>
       <text fg={theme.colors.mutedForeground} wrapMode="word">
-        Providers and theme live in Global settings.
+        Edit index.ts to change workspace config. Press Tab for Global settings
+        (Theme &amp; Providers).
       </text>
     </box>
   );
@@ -391,12 +303,10 @@ function SettingsProblemBanner({
 
 function WorkspaceSettingsPanel({
   onScope,
-  onSettingsChange,
   settings,
   workspaceConfig,
 }: {
-  readonly onScope: (scope: SettingsScope) => void;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
+  readonly onScope?: (scope: SettingsScope) => void;
   readonly settings?: SettingsView;
   readonly workspaceConfig: WorkspaceConfigSnapshot;
 }) {
@@ -404,7 +314,7 @@ function WorkspaceSettingsPanel({
     <box flexDirection="column" gap={1} paddingBottom={1}>
       <ScopeTabs
         activeScope="workspace"
-        onSelect={onScope}
+        onScope={onScope}
         workspaceName={workspaceConfig.workspaceName}
       />
       {settings?.problem && (
@@ -417,105 +327,50 @@ function WorkspaceSettingsPanel({
   );
   return (
     <Panel active header={header} id="panel:settings" title="Settings">
-      <WorkspaceConfigSection
-        config={workspaceConfig}
-        onSettingsChange={onSettingsChange}
-      />
+      <WorkspaceConfigSection config={workspaceConfig} />
     </Panel>
   );
 }
 
-export function SettingsBlock({
-  settings,
-  onTheme,
-  onSettingsChange,
+function GlobalSettingsHeader({
+  onProviderAction,
   onRail,
-  rail,
-  scope,
   onScope,
+  onTheme,
+  rail,
+  selectedProvider,
+  settings,
 }: {
-  readonly settings?: SettingsView;
-  readonly onTheme?: (name: ThemeName) => void;
-  readonly onSettingsChange?: (changes: SettingsChange) => void;
+  readonly onProviderAction?: (action: ProviderSettingAction) => void;
   readonly onRail?: (show: boolean) => void;
-  readonly rail?: boolean;
-  readonly scope?: SettingsScope;
   readonly onScope?: (scope: SettingsScope) => void;
+  readonly onTheme?: (name: ThemeName) => void;
+  readonly rail?: boolean;
+  readonly selectedProvider?: number;
+  readonly settings?: SettingsView;
 }) {
   const workspaceConfig = settings?.workspaceConfig;
-  const hasWorkspace = workspaceConfig !== undefined;
-  const [localScope, setLocalScope] = useState<SettingsScope>(
-    hasWorkspace ? "workspace" : "global"
-  );
-  const requestedScope = scope ?? localScope;
-  const activeScope: SettingsScope =
-    requestedScope === "workspace" && !hasWorkspace ? "global" : requestedScope;
-  const selectScope = useCallback(
-    (next: SettingsScope) => {
-      if (onScope) {
-        onScope(next);
-      } else {
-        setLocalScope(next);
-      }
-    },
-    [onScope]
-  );
-  const changeThemeViaSettings = useCallback(
-    (name: ThemeName) => {
-      onSettingsChange?.({ theme: name });
-    },
-    [onSettingsChange]
-  );
-
-  const hasGlobalControls =
-    onSettingsChange !== undefined ||
-    settings?.providers !== undefined ||
-    settings?.defaults !== undefined;
-  const showScopeTabs =
-    hasWorkspace ||
-    hasGlobalControls ||
-    scope !== undefined ||
-    onScope !== undefined;
-  const handleTheme =
-    onTheme ?? (onSettingsChange ? changeThemeViaSettings : undefined);
-
-  if (activeScope === "workspace" && workspaceConfig !== undefined) {
-    return (
-      <WorkspaceSettingsPanel
-        onScope={selectScope}
-        onSettingsChange={onSettingsChange}
-        settings={settings}
-        workspaceConfig={workspaceConfig}
-      />
-    );
-  }
-
-  const header = (
+  return (
     <box flexDirection="column" gap={1} paddingBottom={1}>
-      {showScopeTabs && (
+      {workspaceConfig !== undefined && (
         <ScopeTabs
-          activeScope={activeScope}
-          onSelect={selectScope}
-          workspaceName={workspaceConfig?.workspaceName}
+          activeScope="global"
+          onScope={onScope}
+          workspaceName={workspaceConfig.workspaceName}
         />
       )}
       {settings ? (
         <>
-          {hasGlobalControls && (
-            <>
-              <ProvidersSection
-                onSettingsChange={onSettingsChange}
-                providers={settings.providers ?? []}
-              />
-              <GlobalDefaultsSection
-                defaults={settings.defaults}
-                onSettingsChange={onSettingsChange}
-              />
-            </>
+          {settings.providers !== undefined && (
+            <ProvidersSection
+              onProviderAction={onProviderAction}
+              providers={settings.providers}
+              selectedProvider={selectedProvider}
+            />
           )}
           <Text>
             Theme: <strong>{settings.label}</strong>
-            {!handleTheme && (
+            {!onTheme && (
               <span fg={theme.colors.mutedForeground}> read-only here</span>
             )}
           </Text>
@@ -555,21 +410,65 @@ export function SettingsBlock({
       )}
     </box>
   );
+}
+
+export function SettingsBlock({
+  settings,
+  onTheme,
+  onProviderAction,
+  onRail,
+  rail,
+  scope,
+  onScope,
+  selectedProvider,
+}: {
+  readonly settings?: SettingsView;
+  readonly onTheme?: (name: ThemeName) => void;
+  readonly onProviderAction?: (action: ProviderSettingAction) => void;
+  readonly onRail?: (show: boolean) => void;
+  readonly rail?: boolean;
+  readonly scope?: SettingsScope;
+  readonly onScope?: (scope: SettingsScope) => void;
+  readonly selectedProvider?: number;
+}) {
+  const workspaceConfig = settings?.workspaceConfig;
+  const activeScope: SettingsScope =
+    scope === "workspace" && workspaceConfig !== undefined
+      ? "workspace"
+      : "global";
+
+  if (activeScope === "workspace" && workspaceConfig !== undefined) {
+    return (
+      <WorkspaceSettingsPanel
+        onScope={onScope}
+        settings={settings}
+        workspaceConfig={workspaceConfig}
+      />
+    );
+  }
 
   return (
     <Panel
       active
-      header={header}
-      id="panel:settings"
-      selectedId={
-        settings && handleTheme ? `theme:${settings.theme}` : undefined
+      header={
+        <GlobalSettingsHeader
+          onProviderAction={onProviderAction}
+          onRail={onRail}
+          onScope={onScope}
+          onTheme={onTheme}
+          rail={rail}
+          selectedProvider={selectedProvider}
+          settings={settings}
+        />
       }
+      id="panel:settings"
+      selectedId={settings && onTheme ? `theme:${settings.theme}` : undefined}
       title="Settings"
     >
-      {settings && handleTheme && (
+      {settings && onTheme && (
         <ThemeChoices
           current={settings.theme}
-          onTheme={handleTheme}
+          onTheme={onTheme}
           themes={settings.themes}
         />
       )}
