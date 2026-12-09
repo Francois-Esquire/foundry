@@ -24,3 +24,20 @@ export class SandboxConflictError extends SandboxError {
     super("conflict", message, options);
   }
 }
+
+export function isProviderFailure(error: unknown): error is SandboxError {
+  return error instanceof SandboxError && error.code === "provider_failed";
+}
+
+export class ProviderReleaseError extends SandboxError {
+  static rethrow(error: unknown): never {
+    if (error instanceof SandboxError) {
+      throw error;
+    }
+    throw new ProviderReleaseError(
+      "provider_failed",
+      error instanceof Error ? error.message : String(error),
+      { cause: error }
+    );
+  }
+}

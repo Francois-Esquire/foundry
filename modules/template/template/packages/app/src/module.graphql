@@ -1,0 +1,17 @@
+query ModuleHealth {
+  __typename
+}
+
+mutation CreateModuleNote($values: NotesInsertInput!) {
+  insertIntoNotesSingle(values: $values) {
+    id
+    body
+  }
+}
+
+query ModuleNotes {
+  notes {
+    id
+    body
+  }
+}

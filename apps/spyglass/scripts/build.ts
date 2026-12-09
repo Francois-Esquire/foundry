@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build as bunBuild } from "bun";
-import { build as buildTypes } from "tsup";
+import { build as buildTypes } from "tsdown";
 import { build } from "vite";
 import { dependencies } from "../package.json" with { type: "json" };
 
@@ -44,20 +44,21 @@ async function bundle(): Promise<void> {
 
 async function declare(): Promise<void> {
   await buildTypes({
+    clean: false,
     config: false,
+    cwd: root,
+    deps: {
+      alwaysBundle: [WORKSPACE_PACKAGES],
+      onlyBundle: false,
+    },
     dts: {
-      compilerOptions: {
-        ignoreDeprecations: "6.0",
-        incremental: false,
-        paths: { "@foundry/lib/*": ["../../packages/lib/src/*"] },
-      },
-      only: true,
-      resolve: [WORKSPACE_PACKAGES],
+      dtsOnly: true,
     },
     entry: { index: resolve(root, LIBRARY_ENTRY) },
+    fixedExtension: false,
     format: "esm",
+    logLevel: "silent",
     outDir: outdir,
-    silent: true,
     tsconfig: resolve(root, "tsconfig.json"),
   });
 }

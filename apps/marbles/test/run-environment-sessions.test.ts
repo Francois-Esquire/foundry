@@ -16,7 +16,7 @@ import {
   workspace,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { releaseEngine, setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
@@ -904,6 +904,87 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       run.invoke(nonGitErrorWf),
       "non-git error throws cleanly"
     ).rejects.toThrow("worktree isolation requires a git repository");
+  });
+
+  it("releases a sandbox that finishes starting after its run was cancelled", async () => {
+    const driver = createFakeDriver();
+    const provisioning = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const create = driver.create.bind(driver);
+    driver.create = async (...args) => {
+      const vm = await create(...args);
+      provisioning.resolve();
+      await proceed.promise;
+      return vm;
+    };
+    const containers = createContainers({
+      driver,
+      instanceLabel: "late-start",
+    });
+    const owner = step("owner").do(
+      async () => (await sandbox.start({ mount: "none" })).id
+    );
+    const engine = await startEngine({
+      collect: { declarations: [owner] },
+      containers,
+    });
+    engines.push(engine);
+    const launched = await engine.launch("owner", undefined);
+    const cancelled = expect(launched.result).rejects.toThrow();
+    try {
+      await provisioning.promise;
+      await engine.cancel(launched.id);
+      await cancelled;
+    } finally {
+      proceed.resolve();
+    }
+    await vi.waitFor(() => expect(driver.handles[0]?.removed).toBe(true));
+    expect((await containers.list())[0]?.status).toBe("stopped");
+  });
+
+  it("releases a late open after successful completion and leaves the other owner in control", async () => {
+    const driver = createFakeDriver();
+    const containers = createContainers({ driver, instanceLabel: "late-open" });
+    const existing = await containers.start({});
+    const opened = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<boolean>();
+    const visitor = step("visitor").do(async () => {
+      sandbox.open(existing.id).then(
+        () => result.resolve(true),
+        () => result.resolve(false)
+      );
+      await opened.promise;
+      return "done";
+    });
+    const engine = await startEngine({
+      collect: { declarations: [visitor] },
+      containers: {
+        ...containers,
+        async open(...args) {
+          const acquired = await containers.open(...args);
+          opened.resolve();
+          await proceed.promise;
+          return acquired;
+        },
+      },
+    });
+    engines.push(engine);
+    try {
+      expect(await engine.run("visitor", undefined)).toBe("done");
+      proceed.resolve();
+      expect(await result.promise, "the ended run cannot use the handle").toBe(
+        false
+      );
+      expect(
+        driver.handles[0]?.removed,
+        "the first owner is still using it"
+      ).toBe(false);
+    } finally {
+      proceed.resolve();
+      await existing.close();
+    }
+    expect(driver.handles[0]?.removed, "last owner released it").toBe(true);
   });
 
   it("hardens persistent sandbox stop/failure/abort races, restart reattachment, and RunEnvironment retry/dispose/invariant edges", async () => {
