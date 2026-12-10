@@ -129,6 +129,7 @@ export class RunScope {
   readonly sessions: SessionTracker;
   readonly #answers: ReadonlyMap<string, readonly unknown[]>;
   #ended: Promise<void> | undefined;
+  #outcome?: EnvironmentOutcome;
   #root: Step | undefined;
 
   constructor(
@@ -383,6 +384,20 @@ export class RunScope {
     }
   }
 
+  async retain<T extends Closable>(
+    frame: Frame,
+    handle: T,
+    signal: AbortSignal
+  ): Promise<T> {
+    if (this.#outcome !== undefined || signal.aborted) {
+      await handle.close();
+      signal.throwIfAborted();
+      throw new Error(`run ${this.id}'s attempt ended (${this.#outcome})`);
+    }
+    frame.opened.add(handle);
+    return handle;
+  }
+
   end(): Promise<void> {
     this.#ended ??= (async () => {
       this.abort(new Error(`run ${this.id}'s attempt ended`));
@@ -395,6 +410,7 @@ export class RunScope {
   }
 
   async settle(outcome: EnvironmentOutcome = "complete"): Promise<void> {
+    this.#outcome = outcome;
     for (const frame of [...this.frames.values()].reverse()) {
       for (const handle of [...frame.opened].reverse()) {
         await Promise.resolve()

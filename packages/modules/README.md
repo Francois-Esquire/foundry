@@ -130,7 +130,6 @@ The package publishes explicit canonical subpaths with no wildcards. The `.` roo
 | `@foundry/modules/platform`       | `createModulePlatform`, container acquisition, Program supervision, cleanup, recovery, on-demand activation, and portable filesystem contracts                        |
 | `@foundry/modules/node`           | `createNodeModulePlatform`, disk source capture, digest-named and selected checkouts, Installation files and backup, and recovery observation                         |
 | `@foundry/modules/sdk`            | Emitted `@foundry/module-sdk` pack builder                                                                                                                            |
-| `@foundry/modules/template`       | Compose a Module workspace from a `ModuleBase` and upgrade composed workspaces                                                                                        |
 | `@foundry/modules/testing`        | Test helpers, including the shared `ModuleStore` conformance suite to run against a store                                                                             |
 
 The package has no sandbox backend or network provider; the host supplies the runtime
@@ -411,19 +410,7 @@ selecting a capability the given catalog lacks, and requirements no host can mee
 workspace before its outputs are read: saved files unchanged, everything else
 derived. `moduleSourceChanges` and `validateModuleSourceProposal` from `@foundry/modules` diff proposed source against its snapshot
 and validate a proposal like saved source; the owner of that source decides
-whether to apply it. Workspace upgrades remain explicit through
-`upgradeModuleWorkspaceSource` in `@foundry/modules/template`.
-
-## Compose a Module workspace
-
-`composeModuleTemplate` in `@foundry/modules/template` builds a Module
-workspace from a `ModuleBase`: an `id`, a `name`, a file tree, and optional agent
-`instructions`. The base becomes `packages/app`; the composer adds the server,
-database, SDK, and workspace files and records the base digest and SDK version in
-`.foundry/provenance.json`. `moduleTemplateBaseIssue` applies the same rule up front:
-the base needs a valid `package.json` with a non-empty `scripts.build`, no
-`workspaces`, and no files under composer-owned paths. Choosing which bases to offer
-is the caller's concern.
+whether to apply it.
 
 ## Package and move a Module
 
@@ -480,10 +467,6 @@ bun run --cwd=packages/modules typecheck
 bun run --cwd=packages/modules build
 ./node_modules/.bin/biome check packages/modules
 ```
-
-`test` runs the unit project. The generated-workspace integration test installs,
-builds, and serves a composed workspace with real processes; run it on purpose with
-`FOUNDRY_RUN_GENERATED_MODULE_WORKSPACE=1 bun run --cwd=packages/modules test:integration`.
 
 `bun run --cwd=packages/modules emit-sdk` rewrites checked-in generated SDK output in
 `src/sdk/emitted.generated.ts` and `src/sdk/generator-entrypoint.generated.ts`.

@@ -26,7 +26,7 @@ bun run --cwd=apps/marbles test:package
 | `src/process/` | The Marbles process: the daemon, its client, and the engine generation that hosts every attached workspace, with the switch from one generation to the next. |
 | `src/cli.ts`, `src/create.ts` | Starts the CLI or dashboard, builds the engine, and copies the catalog into it. |
 
-These paths are under `apps/marbles/`. One tsup build emits the entry points
+These paths are under `apps/marbles/`. One tsdown build emits the entry points
 with shared chunks, so modules and the CLI use the same catalog.
 `bun run marbles` runs the built `dist/cli.js`; rebuild before checking it.
 

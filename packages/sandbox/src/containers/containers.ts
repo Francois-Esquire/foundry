@@ -1,5 +1,7 @@
 import { systemClock } from "@foundry/lib/time";
 import {
+  isProviderFailure,
+  ProviderReleaseError,
   SandboxConflictError,
   SandboxError,
   SandboxNotFoundError,
@@ -7,7 +9,7 @@ import {
 import { assertNotAborted } from "../sandbox-adapter";
 import type { ContainerStore } from "../store/index";
 import { MemoryContainerStore } from "../store/memory";
-import type { ContainerRow, SandboxEvent } from "../store/schema";
+import type { ContainerRow } from "../store/schema";
 import type {
   Container,
   ContainerQuery,
@@ -22,8 +24,14 @@ import {
   CONTAINER_STORE_LABEL,
 } from "./defaults";
 import type { ContainerSpec } from "./driver";
+import { enteredEvent, sandboxEvent } from "./events";
 import { type AttachedContainer, attachContainer } from "./facets";
-import { createInventory, isForeignNativeName } from "./inventory";
+import {
+  createInventory,
+  isForeignNativeName,
+  nextNativeName,
+} from "./inventory";
+import { ContainerReleases, canRetryRelease } from "./releases";
 import {
   assertDriverSupports,
   type ContainerSpecInput,
@@ -37,6 +45,7 @@ interface Live {
   handles: number;
   labels: Readonly<Record<string, string>>;
   nativeId: string;
+  release?: () => Promise<void>;
   row: ContainerRow;
   spec: ContainerSpec;
   turn: Promise<void>;
@@ -51,21 +60,59 @@ export function createContainers(options: CreateContainersOptions): Containers {
   const capabilities = Object.freeze({ ...driver.capabilities });
   const live = new Map<string, Live>();
   const pending = new Map<string, Promise<Live>>();
-  const releasing = new Map<string, Promise<void>>();
   const removing = new Set<string>();
   let stopped = false;
+  let shutdown: Promise<void> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
 
   const selection = Object.freeze({
     [CONTAINER_MANAGED_BY_LABEL]: CONTAINER_MANAGED_BY_VALUE,
     [CONTAINER_INSTANCE_LABEL]: options.instanceLabel,
   });
+  const serialized = <T>(
+    work: (view: ContainerStore) => Promise<T>
+  ): Promise<T> => {
+    const exclusive = (): Promise<T> =>
+      store.transaction === undefined ? work(store) : store.transaction(work);
+    const run = tail.then(exclusive, exclusive);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
+
+  const whenIdle = (
+    id: string,
+    work: () => Promise<void>,
+    nativeId?: string
+  ): Promise<void> => {
+    const opening = pending.get(id);
+    return releases.turn(id, async () => {
+      await opening?.catch(() => undefined);
+      const active = live.get(id);
+      if (
+        active === undefined ||
+        (nativeId !== undefined && active.nativeId !== nativeId)
+      ) {
+        await work();
+      }
+    });
+  };
+
   const inventory = createInventory({
+    clock,
     driver,
+    holder,
+    markStopped: (row) => markStopped(row),
     report: options.report,
     selection,
+    serialized,
     store,
+    whenIdle,
   });
+
+  const releases = new ContainerReleases(inventory.report, () => stopped);
 
   const rowOrThrow = async (
     id: string,
@@ -78,19 +125,6 @@ export function createContainers(options: CreateContainersOptions): Containers {
       });
     }
     return row;
-  };
-
-  const serialized = <T>(
-    work: (view: ContainerStore) => Promise<T>
-  ): Promise<T> => {
-    const exclusive = (): Promise<T> =>
-      store.transaction === undefined ? work(store) : store.transaction(work);
-    const run = tail.then(exclusive, exclusive);
-    tail = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
   };
 
   const update = async (
@@ -321,6 +355,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       vm,
     };
     live.set(row.id, attached);
+    inventory.claimed(handle.id, row.id);
     return attached;
   };
 
@@ -346,77 +381,77 @@ export function createContainers(options: CreateContainersOptions): Containers {
     return inflight;
   };
 
-  const released = (id: string): Promise<void> | undefined =>
-    releasing.get(id)?.catch(() => undefined);
-
-  const inReleaseTurn = (
-    id: string,
-    work: () => Promise<void>
-  ): Promise<void> => {
-    const prior = released(id);
-    const done: Promise<void> = (async () => {
-      await prior;
-      await work();
-    })().finally(() => {
-      if (releasing.get(id) === done) {
-        releasing.delete(id);
-      }
-    });
-    releasing.set(id, done);
-    return done;
+  const release = (entry: Live): Promise<void> => {
+    if (entry.release === undefined) {
+      live.delete(entry.row.id);
+      entry.release = releases.track(
+        entry.row.id,
+        async () => {
+          await entry.turn;
+          if (entry.spec.lifetime?.whenReleased === "keep") {
+            await entry.vm.disconnect().catch(ProviderReleaseError.rethrow);
+            return;
+          }
+          await inventory.removeAttached(entry.row.id, entry, "close");
+          await update(entry, { status: "stopped" });
+        },
+        () => retryRelease(entry)
+      );
+    }
+    return entry.release();
   };
 
-  const release = (entry: Live): Promise<void> => {
-    live.delete(entry.row.id);
-    const keepOnRelease = entry.spec.lifetime?.whenReleased === "keep";
-    return inReleaseTurn(entry.row.id, async () => {
-      await entry.turn;
-      if (keepOnRelease) {
-        await entry.vm.disconnect();
+  const stopClaimed = async (
+    entry: Live,
+    claimed: ContainerRow
+  ): Promise<void> => {
+    try {
+      await stopRow(claimed);
+    } catch (error) {
+      if (stopped || !isProviderFailure(error)) {
+        inventory.claimed(entry.nativeId, entry.row.id);
+      }
+      throw error;
+    }
+  };
+
+  const retryRelease = (entry: Live): Promise<void> => {
+    const { id } = entry.row;
+    return whenIdle(id, async () => {
+      const row = await store.get(id);
+      if (row === null) {
         return;
       }
-      await inventory.removeAttached(entry.row.id, entry, "close");
-      await update(entry, { status: "stopped" });
-    });
-  };
-
-  const retryRelease = async (id: string): Promise<void> => {
-    if (live.has(id) || pending.has(id) || removing.has(id)) {
-      return;
-    }
-    await inReleaseTurn(id, async () => {
-      if ((await store.get(id)) !== null) {
-        await stopRow(id);
+      if (!canRetryRelease(row, holder, entry.nativeId)) {
+        if (row.nativeId === entry.nativeId && row.holder !== holder) {
+          inventory.claimed(entry.nativeId, id);
+        }
+        return;
+      }
+      if (entry.spec.lifetime?.whenReleased === "keep") {
+        await entry.vm.disconnect().catch(ProviderReleaseError.rethrow);
+        return;
+      }
+      const claimed = await claimForRemoval(id, row);
+      if (claimed !== undefined) {
+        await stopClaimed(entry, claimed);
       }
     });
   };
 
   const handleFor = (entry: Live): Container => {
     entry.handles += 1;
-    let closing: Promise<void> | undefined;
-    let failed = false;
-    const letGo = async (): Promise<void> => {
-      if (failed) {
-        if (entry.spec.lifetime?.whenReleased === "keep") {
-          await inReleaseTurn(entry.row.id, () => entry.vm.disconnect());
-          return;
-        }
-        await retryRelease(entry.row.id);
-        return;
-      }
-      entry.handles -= 1;
-      if (entry.handles === 0 && live.get(entry.row.id) === entry) {
-        await release(entry);
-      }
-    };
+    let close: (() => Promise<void>) | undefined;
     return Object.freeze({
       close() {
-        closing ??= letGo().catch((error: unknown) => {
-          failed = true;
-          closing = undefined;
-          throw error;
-        });
-        return closing;
+        if (close === undefined) {
+          entry.handles -= 1;
+          close =
+            entry.handles === 0 && live.get(entry.row.id) === entry
+              ? () => release(entry)
+              : () => Promise.resolve();
+        }
+        return close();
       },
       get commands() {
         return entry.vm.facets.commands;
@@ -486,6 +521,8 @@ export function createContainers(options: CreateContainersOptions): Containers {
         current === null ||
         (judged !== undefined &&
           (current.holder !== judged.holder ||
+            current.nativeId !== judged.nativeId ||
+            current.status !== judged.status ||
             current.updatedAt !== judged.updatedAt))
       ) {
         return;
@@ -526,17 +563,27 @@ export function createContainers(options: CreateContainersOptions): Containers {
     return { conflicts, removed };
   };
 
-  const stopRow = async (id: string): Promise<void> => {
-    const row = await rowOrThrow(id);
+  const markStopped = (row: ContainerRow): Promise<void> =>
+    update({ row }, (current) => {
+      assertNotClaimedElsewhere(current);
+      return current.nativeId === row.nativeId &&
+        (ACTIVE_STATUSES.has(current.status) || current.status === "removing")
+        ? { status: "stopped" }
+        : {};
+    });
+
+  const stopRow = async (row: ContainerRow): Promise<void> => {
+    const { id } = row;
     assertNotClaimedElsewhere(row);
-    const { conflicts, stuck, unjudged } = await inventory.clearRow(row);
+    const { cause, conflicts, stuck, unjudged } = await inventory.clearRow(row);
     if (unjudged) {
       if (row.nativeId !== undefined) {
         inventory.retryByName(row.nativeId, id);
       }
       throw new SandboxError(
         "provider_failed",
-        `container ${id}: its resources could not be checked; stop it again to retry`
+        `container ${id}: its resources could not be checked; stop it again to retry`,
+        { cause }
       );
     }
     if (stuck.length > 0) {
@@ -551,16 +598,11 @@ export function createContainers(options: CreateContainersOptions): Containers {
     if (stuck.length > 0) {
       throw new SandboxError(
         "provider_failed",
-        `container ${id}: resources ${stuck.map((each) => each.name).join(", ")} could not be removed; stop it again to retry`
+        `container ${id}: resources ${stuck.map((each) => each.name).join(", ")} could not be removed; stop it again to retry`,
+        { cause }
       );
     }
-    await update({ row }, (current) => {
-      assertNotClaimedElsewhere(current);
-      return current.nativeId === row.nativeId &&
-        ACTIVE_STATUSES.has(current.status)
-        ? { status: "stopped" }
-        : {};
-    });
+    await markStopped(row);
   };
 
   const containers: Containers = {
@@ -577,26 +619,27 @@ export function createContainers(options: CreateContainersOptions): Containers {
       assertNotRemoving(id);
       removing.add(id);
       try {
-        await released(id);
-        const claimed = await claimForRemoval(id);
-        if (claimed === undefined) {
-          throw new SandboxNotFoundError(`container ${id} does not exist`, {
-            details: { containerId: id },
-          });
-        }
-        const taken = await removeClaimed(claimed);
-        if (taken.conflicts.length > 0) {
-          throw new SandboxError(
-            "invalid_contract",
-            `container ${id}: resources ${taken.conflicts.join(", ")} are owned by another record; left alone`
-          );
-        }
-        if (!taken.removed) {
-          throw new SandboxError(
-            "provider_failed",
-            `container ${id}: resource ${String(claimed.nativeId)} could not be removed; kept to retry`
-          );
-        }
+        await releases.turn(id, async () => {
+          const claimed = await claimForRemoval(id);
+          if (claimed === undefined) {
+            throw new SandboxNotFoundError(`container ${id} does not exist`, {
+              details: { containerId: id },
+            });
+          }
+          const taken = await removeClaimed(claimed);
+          if (taken.conflicts.length > 0) {
+            throw new SandboxError(
+              "invalid_contract",
+              `container ${id}: resources ${taken.conflicts.join(", ")} are owned by another record; left alone`
+            );
+          }
+          if (!taken.removed) {
+            throw new SandboxError(
+              "provider_failed",
+              `container ${id}: resource ${String(claimed.nativeId)} could not be removed; kept to retry`
+            );
+          }
+        });
       } finally {
         removing.delete(id);
       }
@@ -638,7 +681,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       if (inflight === undefined) {
         assertNotRemoving(id);
         inflight = bringingUp(id, async () => {
-          await released(id);
+          await releases.settled(id);
           const existing = await rowOrThrow(id);
           assertNotClaimedElsewhere(existing);
           const parsed = parseContainerSpecInput(JSON.parse(existing.spec));
@@ -749,12 +792,14 @@ export function createContainers(options: CreateContainersOptions): Containers {
         }
         removing.add(id);
         try {
-          const claimed = await claimForRemoval(id, row);
-          if (claimed !== undefined) {
-            const taken = await removeClaimed(claimed);
-            (taken.removed ? removed : kept).push(id);
-            conflicts.push(...taken.conflicts);
-          }
+          await releases.turn(id, async () => {
+            const claimed = await claimForRemoval(id, row);
+            if (claimed !== undefined) {
+              const taken = await removeClaimed(claimed);
+              (taken.removed ? removed : kept).push(id);
+              conflicts.push(...taken.conflicts);
+            }
+          });
         } finally {
           removing.delete(id);
         }
@@ -857,7 +902,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
       if (inflight === undefined) {
         assertNotRemoving(id);
         inflight = bringingUp(id, async () => {
-          await released(id);
+          await releases.settled(id);
           const existing = await rowOrThrow(id);
           if (existing.status !== "paused") {
             throw new SandboxError(
@@ -880,18 +925,25 @@ export function createContainers(options: CreateContainersOptions): Containers {
       return handleFor(await inflight);
     },
 
-    async shutdown() {
-      let releases: PromiseSettledResult<void>[] = [];
-      if (!stopped) {
-        stopped = true;
-        await Promise.allSettled([...pending.values(), ...releasing.values()]);
-        releases = await Promise.allSettled([...live.values()].map(release));
-      }
-      await inventory.retryAtShutdown();
-      const failed = releases.find((result) => result.status === "rejected");
-      if (failed !== undefined) {
-        throw failed.reason;
-      }
+    shutdown() {
+      stopped = true;
+      shutdown ??= (async () => {
+        await Promise.allSettled([...pending.values(), ...releases.turns]);
+        const closed = await Promise.allSettled(
+          [...live.values()].map(release)
+        );
+        const cleanup = await releases.drain();
+        await inventory.retryAtShutdown();
+        const failed = [...cleanup, ...closed].find(
+          (result) => result.status === "rejected"
+        );
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
+      })().finally(() => {
+        shutdown = undefined;
+      });
+      return shutdown;
     },
 
     async start(spec, signal) {
@@ -914,7 +966,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
         );
       }
       assertNotRemoving(id);
-      await inReleaseTurn(id, () => stopRow(id));
+      await releases.turn(id, async () => stopRow(await rowOrThrow(id)));
     },
 
     async sweep(signal) {
@@ -933,48 +985,9 @@ export function createContainers(options: CreateContainersOptions): Containers {
   return Object.freeze(containers);
 }
 
-function enteredEvent(
-  current: ContainerRow,
-  next: ContainerRow
-): SandboxEvent["type"] | undefined {
-  if (next.status === current.status) {
-    return;
-  }
-  if (current.status === "paused" && next.status === "running") {
-    return "sandbox.resumed";
-  }
-  return ENTERED[next.status];
-}
-
-const ENTERED: Partial<Record<ContainerRow["status"], SandboxEvent["type"]>> = {
-  failed: "sandbox.failed",
-  paused: "sandbox.paused",
-  running: "sandbox.started",
-  stopped: "sandbox.stopped",
-};
-
-function sandboxEvent(
-  type: SandboxEvent["type"],
-  id: string,
-  containerId: string,
-  at: number
-): SandboxEvent {
-  return { at: new Date(at).toISOString(), containerId, id, type };
-}
-
 const ACTIVE_STATUSES: ReadonlySet<ContainerRow["status"]> = new Set([
   "paused",
   "restarting",
   "running",
   "starting",
 ]);
-
-function nextNativeName(row: Pick<ContainerRow, "id" | "nativeId">): string {
-  const prefix = `${row.id}-`;
-  const previous =
-    row.nativeId?.startsWith(prefix) === true
-      ? Number.parseInt(row.nativeId.slice(prefix.length), 10)
-      : 0;
-  const generation = (Number.isNaN(previous) ? 0 : previous) + 1;
-  return `${row.id}-${String(generation)}`;
-}

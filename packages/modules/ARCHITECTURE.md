@@ -1,8 +1,7 @@
 # Modules architecture
 
 `@foundry/modules` owns Module-domain values and host contracts. It depends on
-`@foundry/artifacts` for versioned files. Its Template role composes workspaces from a
-structural `ModuleBase` it defines itself. Its platform role owns runtime
+`@foundry/artifacts` for versioned files. Its platform role owns runtime
 orchestration. It keeps Module records through `Modules` over a `ModuleStore`,
 with an in-memory and a SQLite store; database connections, migrations and sandbox
 backends remain outside the package.
@@ -62,8 +61,6 @@ The package owns:
   SQLite table definitions;
 - Module Package encoding, validation, and import;
 - Gateway protocol, sessions, admission, provider contracts, and client generation;
-- Module workspace composition from a `ModuleBase` and composer-owned workspace
-  upgrades;
 - Artifact-backed project creation, source capture, admission and fenced saves,
   fenced build publication, build workspace audit, source proposal validation,
   Installation management, and declared View discovery;
@@ -78,9 +75,9 @@ The package owns:
 The package publishes explicit canonical subpaths with no wildcard exports: `.` is the
 100% Web-standard domain root (`src/index.ts`), `./store`, `./store/memory`,
 `./store/sqlite`, `./store/tables`, `./testing`, and `./node` follow ADR-0001, and
-`./gateway`, `./platform`, `./sdk`, and `./template` expose the package roles.
+`./gateway`, `./platform`, and `./sdk` expose the package roles.
 Only `node/` may import `node:fs/promises`, `node:path`, `node:crypto`, and
-`node:events`. SDK source is internal; Template composition injects its emitted form
+`node:events`. SDK source is internal; starter workspace templates inject its emitted form
 into generated workspaces as local `@foundry/module-sdk`. `scripts/emit-sdk.ts` compiles
 that source with `typescript` for the `emit-sdk` script and is never imported by a
 runtime module.
@@ -92,14 +89,6 @@ Repo-wide boundary tests in root `tests/` enforce package tiers, export layout, 
 Artifacts owns Artifact and Content identity, Trees, blobs, freezing, tags, selection,
 and file persistence contracts. Modules interprets eligible frozen Content as a version
 and creates no version entity of its own.
-
-### Template role
-
-A `ModuleBase` is the application a workspace starts from: an `id`, a `name`, a file
-tree, and optional agent `instructions`. The Template role clones the base into
-`packages/app`, adds the fixed workspace structure and SDK pack, records provenance,
-and repairs composer-owned files in recognized older workspaces. Which bases a host
-offers, and how it describes them, is outside this package.
 
 ### Registry and stores
 
@@ -147,7 +136,6 @@ Source capture uses Core filesystem types; `node/source` supplies disk reads.
 | Gateway  | Frame sessions, publish catalogs, admit runtime calls, dispatch providers, and normalize failures                     |
 | Platform | Compose injected infrastructure, acquire containers, serialize lifecycles, confirm cleanup, and recover installations |
 | Node     | Fill digest-named read-only program checkouts; own Installation files, legacy move, and backup                        |
-| Template | Compose a Module workspace from a `ModuleBase`, or upgrade one, without owning the base                               |
 | Testing  | Verify a store's behavior against the `ModuleStore` contract                                                          |
 
 Boundary tests hold production imports to the allowlist and prohibit retired runtime
@@ -445,8 +433,7 @@ import concrete host or sandbox adapters into the package.
 ## Proof
 
 Package tests in `src/test/` exercise the domain, Manifest, registry, stores, preflight, package
-transport, Gateway, generated clients, Template composition, and boundary rules. One
-generated-workspace integration test runs separately through `test:integration`.
+transport, Gateway, generated clients, and boundary rules.
 The store suite and the registry rules run over the memory store and over SQLite on
 `:memory:` and on a file.
 
