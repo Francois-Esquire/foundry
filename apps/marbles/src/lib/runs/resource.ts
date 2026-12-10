@@ -2,7 +2,7 @@ import type { SessionRef } from "~/lib/definitions/types";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
 
-export const AGENT_DISPATCH = "agent-dispatch";
+const AGENT_DISPATCH = "agent-dispatch";
 
 interface RunIdentity {
   readonly kind: "agent" | "workflow";
@@ -75,7 +75,7 @@ export function completedRunOutput(
   };
 }
 
-export function resourceRunStatus(status: ExecutionStatus) {
+function resourceRunStatus(status: ExecutionStatus) {
   if (status === "complete") {
     return "completed";
   }
