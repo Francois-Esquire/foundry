@@ -163,10 +163,10 @@ const isState = (p: string, o: WalkOpts): boolean => {
 function detectSourceAt(dir: string, o: WalkOpts): string | undefined {
   const def = join(dir, ".foundry", "marbles");
   if (existsSync(def) && !isState(def, o)) {
-    return canon(def);
+    return def;
   }
   const legacy = join(dir, "marbles.config.ts");
-  return stat(legacy)?.isFile() ? canon(legacy) : undefined;
+  return stat(legacy)?.isFile() ? legacy : undefined;
 }
 
 function readUtf8(p: string): string | undefined {

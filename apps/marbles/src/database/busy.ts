@@ -3,7 +3,12 @@ export class DatabaseBusyError extends Error {
 }
 
 export function busyError(error: unknown): DatabaseBusyError | undefined {
+  const seen = new Set<Error>();
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (seen.has(cause)) {
+      return undefined;
+    }
+    seen.add(cause);
     if (cause instanceof DatabaseBusyError) {
       return cause;
     }
