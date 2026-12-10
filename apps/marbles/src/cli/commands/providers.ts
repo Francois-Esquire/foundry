@@ -164,6 +164,16 @@ function formatSetupOutput(result: SetupOutput): string {
   return lines.join("\n");
 }
 
+function emptySetupMessage(configured: boolean, reservedCount: number): string {
+  if (configured) {
+    return "All detected machine providers are already configured.";
+  }
+  if (reservedCount > 0) {
+    return "Nothing else to offer for the whole machine.";
+  }
+  return "No model providers were found on this machine. Install a provider adapter alongside Marbles and its CLI, then run marbles providers setup again.";
+}
+
 async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
   if (!yes && (!ctx.interactive || ctx.flags.json)) {
     throw new UsageError(
@@ -179,20 +189,11 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
     taken: entry.taken,
   }));
   if (setup.offered.length === 0) {
-    let message: string;
-    if (setup.configured) {
-      message = "All detected machine providers are already configured.";
-    } else if (reserved.length > 0) {
-      message = "Nothing else to offer for the whole machine.";
-    } else {
-      message =
-        "No model providers were found on this machine. Install a provider adapter alongside Marbles and its CLI, then run marbles providers setup again.";
-    }
     ctx.output<SetupOutput>(
       {
         configured: setup.configured,
         conflict: false,
-        message,
+        message: emptySetupMessage(setup.configured, reserved.length),
         offered: [],
         reserved,
         saved: [],
@@ -205,7 +206,7 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
     const saved = await setup.save();
     ctx.output<SetupOutput>(
       {
-        configured: setup.configured || saved.saved.length > 0,
+        configured: saved.configured,
         conflict: saved.conflict,
         message: saved.message,
         offered: setup.offered,
@@ -214,6 +215,9 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
       },
       formatSetupOutput
     );
+    if (saved.conflict) {
+      process.exitCode = 1;
+    }
     return;
   }
   for (const entry of reserved) {
@@ -228,7 +232,11 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
     ctx.io.print(`  ${index + 1}. ${id}${label ? ` (${label})` : ""}`);
   }
   if (await askYes("Use these for every workspace? [Y/n] ")) {
-    ctx.io.print((await setup.save()).message);
+    const saved = await setup.save();
+    ctx.io.print(saved.message);
+    if (saved.conflict) {
+      process.exitCode = 1;
+    }
     return;
   }
   ctx.io.print(

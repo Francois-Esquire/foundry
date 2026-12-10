@@ -526,34 +526,12 @@ export class ProviderConfiguration {
   }
 
   propose(): readonly Proposal[] {
-    const env = this.#options.environment;
-    return [...this.#plugins.values()].flatMap((plugin) => {
-      if (
-        this.#machine.read()?.providers.some((entry) => entry.id === plugin.id)
-      ) {
-        return [];
-      }
-      const settings = plugin.detect?.({ env });
-      if (settings === undefined || settings === null) {
-        return [];
-      }
-      const scope: ProviderScope =
-        plugin.binding === "workspace" ? "workspace" : "machine";
-      const usedBy =
-        scope === "machine" ? this.#takenAt(plugin.id, {}) : undefined;
-      return [
-        {
-          enabled: true,
-          id: plugin.id,
-          plugin: plugin.id,
-          scope,
-          ...(usedBy === undefined ? {} : { taken: usedBy }),
-          ...(Object.keys(settings as object).length > 0
-            ? { settings: settings as Record<string, unknown> }
-            : {}),
-        },
-      ];
-    });
+    return proposeProviders(
+      this.#view(),
+      this.#plugins.values(),
+      this.#options.environment,
+      { checkTaken: this.#options.fixed === undefined }
+    );
   }
 
   async add(
@@ -853,16 +831,8 @@ export class ProviderConfiguration {
     if (this.#options.fixed !== undefined) {
       return undefined;
     }
-    const view = this.#view();
     const own = options.replacing ? this.#options.workspace?.id : undefined;
-    return view.workspaces.find(
-      (workspace) =>
-        workspace !== own &&
-        (view
-          .workspace(workspace)
-          ?.providers.some((entry) => entry.id === id && entry.enabled) ??
-          false)
-    );
+    return takenInWorkspaces(this.#view(), id, own);
   }
 
   #check(entry: ProviderEntryRecord, scope: ProviderScope): void {
@@ -1344,4 +1314,55 @@ function take(drafts: Drafts, key: string): ProviderInstance | undefined {
   const draft = drafts.get(key);
   drafts.delete(key);
   return draft;
+}
+
+function takenInWorkspaces(
+  view: ProviderConfigurations,
+  id: string,
+  excludeWorkspace?: string
+): string | undefined {
+  return view.workspaces.find(
+    (workspace) =>
+      workspace !== excludeWorkspace &&
+      (view
+        .workspace(workspace)
+        ?.providers.some((entry) => entry.id === id && entry.enabled) ??
+        false)
+  );
+}
+
+export function proposeProviders(
+  kept: ProviderConfigurations,
+  plugins: Iterable<ProviderPlugin>,
+  env: Readonly<Record<string, string>>,
+  options: { readonly checkTaken?: boolean } = {}
+): readonly Proposal[] {
+  const checkTaken = options.checkTaken ?? true;
+  return [...plugins].flatMap((plugin) => {
+    if (kept.machine?.providers.some((entry) => entry.id === plugin.id)) {
+      return [];
+    }
+    const settings = plugin.detect?.({ env });
+    if (settings === undefined || settings === null) {
+      return [];
+    }
+    const scope: ProviderScope =
+      plugin.binding === "workspace" ? "workspace" : "machine";
+    const usedBy =
+      scope === "machine" && checkTaken
+        ? takenInWorkspaces(kept, plugin.id)
+        : undefined;
+    return [
+      {
+        enabled: true,
+        id: plugin.id,
+        plugin: plugin.id,
+        scope,
+        ...(usedBy === undefined ? {} : { taken: usedBy }),
+        ...(Object.keys(settings as object).length > 0
+          ? { settings: settings as Record<string, unknown> }
+          : {}),
+      },
+    ];
+  });
 }

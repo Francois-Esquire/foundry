@@ -2,7 +2,7 @@ import { Models } from "@foundry/models";
 import { providerStoreForState } from "~/database/open";
 import { environmentSnapshot } from "~/host/environment";
 import type { Proposal } from "~/lib/providers";
-import { ProviderConfiguration } from "~/lib/providers";
+import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
 import type {
   ProviderPlugin,
   ProviderScope,
@@ -81,70 +81,57 @@ export async function inspectProviders(options: {
 }): Promise<ProvidersReport> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = environmentSnapshot();
-  const store = providerStoreForState(options.state);
-  const configuration = new ProviderConfiguration({
-    environment,
-    liveEnv: () => process.env,
-    models: new Models(),
-    plugins,
-    store,
-  });
-  try {
-    await configuration.read();
-    const kept = await store.read();
-    const labelOf = (pluginId: string) =>
-      plugins.find((candidate) => candidate.id === pluginId)?.label;
-    const machineProviders = kept.machine?.providers ?? [];
-    const configured: ConfiguredProviderSummary[] = [
-      ...machineProviders.map((entry) => {
+  const kept = await providerStoreForState(options.state).read();
+  const labelOf = (pluginId: string) =>
+    plugins.find((candidate) => candidate.id === pluginId)?.label;
+  const machineProviders = kept.machine?.providers ?? [];
+  const configured: ConfiguredProviderSummary[] = [
+    ...machineProviders.map((entry) => {
+      const label = labelOf(entry.plugin);
+      return {
+        enabled: entry.enabled,
+        id: entry.id,
+        ...(label === undefined ? {} : { label }),
+        plugin: entry.plugin,
+        scope: "machine" as const,
+      };
+    }),
+    ...kept.workspaces.flatMap((workspaceId) =>
+      (kept.workspace(workspaceId)?.providers ?? []).map((entry) => {
         const label = labelOf(entry.plugin);
         return {
           enabled: entry.enabled,
           id: entry.id,
           ...(label === undefined ? {} : { label }),
           plugin: entry.plugin,
-          scope: "machine" as const,
+          scope: "workspace" as const,
+          workspace: workspaceId,
         };
-      }),
-      ...kept.workspaces.flatMap((workspaceId) =>
-        (kept.workspace(workspaceId)?.providers ?? []).map((entry) => {
-          const label = labelOf(entry.plugin);
-          return {
-            enabled: entry.enabled,
-            id: entry.id,
-            ...(label === undefined ? {} : { label }),
-            plugin: entry.plugin,
-            scope: "workspace" as const,
-            workspace: workspaceId,
-          };
-        })
-      ),
-    ];
-    const detected: DetectedProviderSummary[] = configuration
-      .propose()
-      .filter((entry) => entry.scope === "machine")
-      .map((entry) => ({
-        id: entry.id,
-        label: labelOf(entry.plugin) ?? entry.plugin,
-        plugin: entry.plugin,
-        scope: entry.scope,
-        ...(entry.taken === undefined ? {} : { taken: entry.taken }),
-      }));
-    const machineIds = new Set(machineProviders.map((entry) => entry.id));
-    const detectedIds = new Set(detected.map((entry) => entry.id));
-    const unavailable: UnavailableProviderSummary[] = plugins
-      .filter(
-        (plugin) => !(machineIds.has(plugin.id) || detectedIds.has(plugin.id))
-      )
-      .map((plugin) => ({
-        id: plugin.id,
-        label: plugin.label,
-        reason: unavailableReason(plugin, environment),
-      }));
-    return { configured, detected, unavailable };
-  } finally {
-    await configuration.dispose();
-  }
+      })
+    ),
+  ];
+  const proposals = proposeProviders(kept, plugins, environment);
+  const detected: DetectedProviderSummary[] = proposals
+    .filter((entry) => entry.scope === "machine")
+    .map((entry) => ({
+      id: entry.id,
+      label: labelOf(entry.plugin) ?? entry.plugin,
+      plugin: entry.plugin,
+      scope: entry.scope,
+      ...(entry.taken === undefined ? {} : { taken: entry.taken }),
+    }));
+  const accountedPlugins = new Set([
+    ...configured.map((entry) => entry.plugin),
+    ...proposals.map((entry) => entry.plugin),
+  ]);
+  const unavailable: UnavailableProviderSummary[] = plugins
+    .filter((plugin) => !accountedPlugins.has(plugin.id))
+    .map((plugin) => ({
+      id: plugin.id,
+      label: plugin.label,
+      reason: unavailableReason(plugin, environment),
+    }));
+  return { configured, detected, unavailable };
 }
 
 export async function setProviderEnabled(options: {
@@ -291,6 +278,7 @@ async function save(
         added.push(entry.id);
       }
       return {
+        configured: configuration.configured,
         conflict: false,
         message: "Saved for every workspace on this machine.",
         saved: added,
@@ -300,6 +288,7 @@ async function save(
       proposed.map(({ scope: _, taken: __, ...entry }) => entry)
     );
     return {
+      configured: configuration.configured,
       conflict: false,
       message: saved
         ? "Saved for every workspace on this machine."
@@ -312,6 +301,7 @@ async function save(
       error.code === "PROVIDER_ID_TAKEN"
     ) {
       return {
+        configured: configuration.configured,
         conflict: true,
         message: `${added.length > 0 ? `Saved ${added.join(", ")} for every workspace on this machine. Could not save the remaining providers` : "Nothing saved"}: ${error.message}. Run marbles again to choose from what is left.`,
         saved: added,

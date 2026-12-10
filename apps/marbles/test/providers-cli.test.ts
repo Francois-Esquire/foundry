@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliIo } from "~/cli/context";
 import { parseArgs, runCli } from "~/cli/index";
 import { providerStoreForState } from "~/database/open";
+import {
+  discoverProviderSetup,
+  inspectProviders,
+} from "~/workspace/provider-setup";
 import { fakeClaude } from "./helpers/claude";
 import { fakeCodex } from "./helpers/codex";
 
@@ -287,6 +291,100 @@ describe("marbles providers CLI", () => {
       reserved: [{ id: "claude-code", taken: "ws-1" }],
       saved: ["codex"],
     });
+  }, 15_000);
+
+  it("handles concurrent setup races and custom/workspace-configured plugins accurately", async () => {
+    const state = join(root, "marbles");
+    const store = providerStoreForState(state);
+
+    // 1. Custom machine entry id and workspace-configured plugin are excluded from unavailable
+    await store.update("ws-only", () => ({
+      machine: {
+        providers: [
+          { enabled: true, id: "claude-work", plugin: "claude-code" },
+        ],
+        version: 1,
+      },
+      workspace: {
+        providers: [{ enabled: true, id: "codex", plugin: "codex" }],
+        version: 1,
+      },
+    }));
+    vi.stubEnv("PATH", bin);
+    const report = await inspectProviders({ state });
+    expect(
+      report.unavailable.map((entry) => entry.id),
+      "configured plugins (custom id + workspace scope) excluded from unavailable"
+    ).toEqual(["pi"]);
+
+    // 2. Concurrent initialize between discovery and save reports configured: true
+    const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));
+    try {
+      const raceState = join(raceRoot, "marbles");
+      fakeClaude(bin);
+      fakeCodex(bin);
+      const discovered = await discoverProviderSetup({
+        recheck: true,
+        state: raceState,
+      });
+      expect(discovered.configured, "before concurrent init").toBe(false);
+      await providerStoreForState(raceState).update(undefined, () => ({
+        machine: {
+          providers: [{ enabled: true, id: "codex", plugin: "codex" }],
+          version: 1,
+        },
+      }));
+      const raced = await discovered.save();
+      expect(raced, "after concurrent init").toMatchObject({
+        configured: true,
+        conflict: false,
+        saved: [],
+      });
+
+      // 3. Setup conflict on CLI exits nonzero while preserving structured JSON output
+      vi.stubEnv("FOUNDRY_ROOT", raceRoot);
+      const providerSetupModule = await import("~/workspace/provider-setup");
+      const originalDiscover = discoverProviderSetup;
+      const discoverSpy = vi
+        .spyOn(providerSetupModule, "discoverProviderSetup")
+        .mockImplementationOnce(async (options) => {
+          const setup = await originalDiscover(options);
+          return {
+            ...setup,
+            async save() {
+              await providerStoreForState(raceState).update("ws-racer", () => ({
+                workspace: {
+                  providers: [
+                    {
+                      enabled: true,
+                      id: "claude-code",
+                      plugin: "claude-code",
+                    },
+                  ],
+                  version: 1,
+                },
+              }));
+              return setup.save();
+            },
+          };
+        });
+      try {
+        const conflicted = await run(["providers", "setup", "--yes", "--json"]);
+        expect(conflicted.exitCode, "setup conflict exit code").toBe(1);
+        expect(
+          JSON.parse(conflicted.stdout),
+          "setup conflict json payload"
+        ).toMatchObject({
+          configured: true,
+          conflict: true,
+          saved: [],
+        });
+      } finally {
+        discoverSpy.mockRestore();
+      }
+    } finally {
+      rmSync(raceRoot, { force: true, recursive: true });
+    }
   }, 15_000);
 
   it("validates providers subcommand arguments and flags", () => {
