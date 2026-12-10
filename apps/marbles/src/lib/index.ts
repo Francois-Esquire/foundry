@@ -10,6 +10,8 @@ export {
   Tasks,
 } from "@foundry/tasks";
 export { MemoryTaskStore } from "@foundry/tasks/store/memory";
+export type { UsageErrorCode } from "@foundry/usage";
+export { UsageError } from "@foundry/usage";
 export type { ChannelMessage } from "@foundry/workflows/channels";
 export { Workspaces } from "@foundry/workspaces";
 export type {

@@ -563,13 +563,7 @@ function hosted(
         }
       );
       return {
-        agents: [...catalog.agents.entries()].map(
-          ([id, { model, provider }]) => ({
-            id,
-            ...(model === undefined ? {} : { model }),
-            ...(provider === undefined ? {} : { provider }),
-          })
-        ),
+        agents: catalog.agentEntries(),
         definitions: dispatches.definitions(),
         monitors,
         observers: catalog.observerEntries(),

@@ -2,13 +2,50 @@ import { Models } from "@foundry/models";
 import { providerStoreForState } from "~/database/open";
 import { environmentSnapshot } from "~/host/environment";
 import type { Proposal } from "~/lib/providers";
-import { ProviderConfiguration } from "~/lib/providers";
+import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
 import type {
   ProviderPlugin,
+  ProviderScope,
   ProviderWorkspace,
 } from "~/lib/providers/plugins";
 import { ConfigurationError } from "~/lib/providers/store";
-import { DEFAULT_PROVIDERS } from "~/providers/defaults";
+import { DEFAULT_PROVIDERS, unavailableReason } from "~/providers/defaults";
+
+interface ConfiguredProviderSummary {
+  readonly enabled: boolean;
+  readonly id: string;
+  readonly label?: string;
+  readonly plugin: string;
+  readonly scope: ProviderScope;
+  readonly workspace?: string;
+}
+
+interface DetectedProviderSummary {
+  readonly id: string;
+  readonly label: string;
+  readonly plugin: string;
+  readonly scope: ProviderScope;
+  readonly taken?: string;
+}
+
+interface UnavailableProviderSummary {
+  readonly id: string;
+  readonly label: string;
+  readonly reason: string;
+}
+
+export interface ProvidersReport {
+  readonly configured: readonly ConfiguredProviderSummary[];
+  readonly detected: readonly DetectedProviderSummary[];
+  readonly unavailable: readonly UnavailableProviderSummary[];
+}
+
+export interface ProviderToggleResult {
+  readonly enabled: boolean;
+  readonly id: string;
+  readonly plugin: string;
+  readonly scope: ProviderScope;
+}
 
 interface DiscoveryOptions {
   readonly plugins?: readonly ProviderPlugin[];
@@ -22,16 +59,143 @@ interface ProviderSetupOptions extends DiscoveryOptions {
   readonly print: (line: string) => void;
 }
 
+function createProviderConfiguration(options: {
+  readonly environment: Readonly<Record<string, string>>;
+  readonly plugins: readonly ProviderPlugin[];
+  readonly state: string;
+  readonly workspace?: ProviderWorkspace;
+}): ProviderConfiguration {
+  return new ProviderConfiguration({
+    environment: options.environment,
+    liveEnv: () => process.env,
+    models: new Models(),
+    plugins: options.plugins,
+    store: providerStoreForState(options.state),
+    ...(options.workspace ? { workspace: options.workspace } : {}),
+  });
+}
+
+export async function inspectProviders(options: {
+  readonly plugins?: readonly ProviderPlugin[];
+  readonly state: string;
+}): Promise<ProvidersReport> {
+  const plugins = options.plugins ?? DEFAULT_PROVIDERS;
+  const environment = environmentSnapshot();
+  const kept = await providerStoreForState(options.state).read();
+  const labelOf = (pluginId: string) =>
+    plugins.find((candidate) => candidate.id === pluginId)?.label;
+  const machineProviders = kept.machine?.providers ?? [];
+  const configured: ConfiguredProviderSummary[] = [
+    ...machineProviders.map((entry) => {
+      const label = labelOf(entry.plugin);
+      return {
+        enabled: entry.enabled,
+        id: entry.id,
+        ...(label === undefined ? {} : { label }),
+        plugin: entry.plugin,
+        scope: "machine" as const,
+      };
+    }),
+    ...kept.workspaces.flatMap((workspaceId) =>
+      (kept.workspace(workspaceId)?.providers ?? []).map((entry) => {
+        const label = labelOf(entry.plugin);
+        return {
+          enabled: entry.enabled,
+          id: entry.id,
+          ...(label === undefined ? {} : { label }),
+          plugin: entry.plugin,
+          scope: "workspace" as const,
+          workspace: workspaceId,
+        };
+      })
+    ),
+  ];
+  const proposals = proposeProviders(kept, plugins, environment);
+  const detected: DetectedProviderSummary[] = proposals
+    .filter((entry) => entry.scope === "machine")
+    .map((entry) => ({
+      id: entry.id,
+      label: labelOf(entry.plugin) ?? entry.plugin,
+      plugin: entry.plugin,
+      scope: entry.scope,
+      ...(entry.taken === undefined ? {} : { taken: entry.taken }),
+    }));
+  const accountedPlugins = new Set([
+    ...configured.map((entry) => entry.plugin),
+    ...proposals.map((entry) => entry.plugin),
+  ]);
+  const unavailable: UnavailableProviderSummary[] = plugins
+    .filter((plugin) => !accountedPlugins.has(plugin.id))
+    .map((plugin) => ({
+      id: plugin.id,
+      label: plugin.label,
+      reason: unavailableReason(plugin, environment),
+    }));
+  return { configured, detected, unavailable };
+}
+
+export async function setProviderEnabled(options: {
+  readonly enabled: boolean;
+  readonly id: string;
+  readonly plugins?: readonly ProviderPlugin[];
+  readonly state: string;
+}): Promise<ProviderToggleResult> {
+  const plugins = options.plugins ?? DEFAULT_PROVIDERS;
+  const store = providerStoreForState(options.state);
+  const configuration = new ProviderConfiguration({
+    environment: environmentSnapshot(),
+    liveEnv: () => process.env,
+    models: new Models(),
+    plugins,
+    store,
+  });
+  try {
+    await configuration.read();
+    const kept = await store.read();
+    const existing = kept.machine?.providers.find(
+      (entry) => entry.id === options.id
+    );
+    if (existing === undefined) {
+      const workspaceOwner = kept.workspaces.find((workspaceId) =>
+        kept
+          .workspace(workspaceId)
+          ?.providers.some((entry) => entry.id === options.id)
+      );
+      if (workspaceOwner !== undefined) {
+        throw new ConfigurationError(
+          "PROVIDER_ENTRY_INVALID",
+          `provider "${options.id}" is configured for workspace ${workspaceOwner}; only machine-wide providers can be toggled here`
+        );
+      }
+      throw new ConfigurationError(
+        "PROVIDER_ENTRY_INVALID",
+        `provider "${options.id}" is not configured; run marbles providers setup --yes (or marbles providers to inspect detected providers)`
+      );
+    }
+    if (options.enabled) {
+      await configuration.enable(options.id);
+    } else {
+      await configuration.disable(options.id);
+    }
+    return {
+      enabled: options.enabled,
+      id: existing.id,
+      plugin: existing.plugin,
+      scope: "machine",
+    };
+  } finally {
+    await configuration.dispose();
+  }
+}
+
 export async function discoverProviderSetup(options: DiscoveryOptions) {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const store = providerStoreForState(options.state);
   const configure = () =>
-    new ProviderConfiguration({
+    createProviderConfiguration({
       environment: environmentSnapshot(),
-      liveEnv: () => process.env,
-      models: new Models(),
       plugins,
-      store,
+      state: options.state,
       ...(options.workspace ? { workspace: options.workspace } : {}),
     });
   const discovery = configure();
@@ -114,18 +278,22 @@ async function save(
         added.push(entry.id);
       }
       return {
+        configured: configuration.configured,
         conflict: false,
         message: "Saved for every workspace on this machine.",
+        saved: added,
       };
     }
     const saved = await configuration.initialize(
       proposed.map(({ scope: _, taken: __, ...entry }) => entry)
     );
     return {
+      configured: configuration.configured,
       conflict: false,
       message: saved
         ? "Saved for every workspace on this machine."
         : "Providers were configured meanwhile, so those were kept and nothing was saved.",
+      saved: saved ? proposed.map((entry) => entry.id) : [],
     };
   } catch (error) {
     if (
@@ -133,8 +301,10 @@ async function save(
       error.code === "PROVIDER_ID_TAKEN"
     ) {
       return {
+        configured: configuration.configured,
         conflict: true,
         message: `${added.length > 0 ? `Saved ${added.join(", ")} for every workspace on this machine. Could not save the remaining providers` : "Nothing saved"}: ${error.message}. Run marbles again to choose from what is left.`,
+        saved: added,
       };
     }
     throw error;
