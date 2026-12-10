@@ -93,7 +93,9 @@ export function workspaceCommands<T extends HostedWorkspace>(
       return await deps.attach(source, setup, root);
     },
     async "workspaces.detach"({ id }) {
-      await requireHostedWorkspace(id, deps.hosted, deps.registry);
+      if (!deps.hosted.has(id)) {
+        await requireHostedWorkspace(id, deps.hosted, deps.registry);
+      }
       await deps.detach(id);
       return null;
     },
@@ -131,11 +133,9 @@ export function workspaceCommands<T extends HostedWorkspace>(
       };
     },
     async "workspaces.reload"({ id }) {
-      const workspace = await requireHostedWorkspace(
-        id,
-        deps.hosted,
-        deps.registry
-      );
+      const workspace =
+        deps.hosted.get(id) ??
+        (await requireHostedWorkspace(id, deps.hosted, deps.registry));
       await deps.reload(id);
       return workspace.summary;
     },
