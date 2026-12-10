@@ -51,6 +51,7 @@ export class ScheduleDispatcher {
   readonly #options: DispatcherOptions;
   readonly #followed = new Map<string, Followed>();
   readonly #open = new Map<string, Promise<unknown>>();
+  readonly #cancellations = new Map<string, Promise<unknown>>();
   readonly #jobs = new Map<string, string>();
   readonly #stopping = new AbortController();
 
@@ -98,7 +99,11 @@ export class ScheduleDispatcher {
         )
         .map(([, ending]) => ending);
       if (running.length === 0) {
-        return;
+        if (this.#cancellations.size === 0) {
+          return;
+        }
+        await Promise.allSettled(this.#cancellations.values());
+        continue;
       }
       await Promise.race([
         Promise.allSettled(running),
@@ -207,11 +212,20 @@ export class ScheduleDispatcher {
   }
 
   #cancelOpen(): Promise<PromiseSettledResult<unknown>[]> {
-    return Promise.allSettled(
-      [...this.#open.keys()].map((id) =>
-        this.#engine.cancel(id).catch(() => undefined)
-      )
-    );
+    for (const id of this.#open.keys()) {
+      if (!this.#cancellations.has(id)) {
+        const cancelling = this.#engine
+          .cancel(id)
+          .catch(() => undefined)
+          .finally(() => {
+            if (this.#cancellations.get(id) === cancelling) {
+              this.#cancellations.delete(id);
+            }
+          });
+        this.#cancellations.set(id, cancelling);
+      }
+    }
+    return Promise.allSettled(this.#cancellations.values());
   }
 
   async #status(jobId: string): Promise<DispatchStatus> {
