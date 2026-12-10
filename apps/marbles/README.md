@@ -190,64 +190,70 @@ the skills and MCP servers for its route. See
 See the [MCP reference](../documentation/marbles/reference/mcp.md) for setup, tools,
 arguments, and the launch-and-watch flow.
 
-`marbles mcp` serves MCP over stdin and stdout. Set `cwd` to the project
-whose Marbles modules you want to load:
+`marbles mcp` serves a single global MCP server over stdin and stdout—register
+it once without `--source` or a hardcoded `cwd`:
+
+```sh
+claude mcp add --scope user marbles -- marbles mcp
+```
+
+Or in an MCP JSON config:
 
 ```json
 {
   "mcpServers": {
     "marbles": {
       "command": "marbles",
-      "args": ["mcp", "--source", "/absolute/path/to/project/.foundry/marbles"],
-      "cwd": "/absolute/path/to/project"
+      "args": ["mcp"]
     }
   }
 }
 ```
 
 From this checkout, without a build, run `bun --no-env-file
-/absolute/path/to/foundry/apps/marbles/src/cli.ts mcp` with the same flags.
+/absolute/path/to/foundry/apps/marbles/src/cli.ts mcp`.
 
-`--source` accepts a file or directory and defaults to `.foundry/marbles`
-under `cwd`. The server reads and writes that workspace's stored state and
-drives the Marbles process when one runs. It never starts the process,
-never attaches the workspace, and runs none of its source. Workspaces and tasks
-work without a process, and without a source, for this workspace and any
-workspace recorded under the state root, even one whose checkout is gone:
-the Marbles process that hosts the workspace
-answers, or the server opens the stored tasks for the call. Definitions,
-runs, a workspace's configuration, `enqueue_workflow`, `dispatch_agent`, and
-`cancel_run` need the Marbles process to host the workspace, and return an
-error that names `marbles start` without one. Its engine
-generation loads the workspace's source modules, and an edit brings up the next generation.
+The server is a thin stdio client for the running Marbles daemon: it loads no
+source, opens no SQLite handle, starts no daemon, and attaches no workspace.
+When no daemon is running, calls return a structured `daemon_not_running` error
+naming `marbles start`. Once a daemon is running, it resolves your active
+workspace per call from explicit `workspace` selectors (ID, directory/worktree
+path, or unique directory name), optional `--source <path>`, MCP client `roots`
+(reacting to `notifications/roots/list_changed`), or the working directory
+(walking up subdirectories and normalizing git worktrees to their main
+checkout). Durable reads (`workspaces`, `tasks`, `runs`, `sessions`,
+`artifacts`, and `sandboxes`) work for any recorded workspace even when
+stopped; live `definitions`, workspace config fields, task mutations,
+`enqueue_workflow`, `dispatch_agent`, and `cancel_run` require a hosted `ready`
+workspace (`not_hosted` or `not_ready` otherwise).
 
 The server offers eight tools: `list`, `get`, `enqueue_workflow`,
 `dispatch_agent`, `cancel_run`, `create_tasks`, `update_tasks`, and
-`remove_task`. Each takes an optional
-`workspace` id, from `list` with `resource: "workspaces"`, to address another
-workspace the process hosts instead of the server's own; `list` of
-workspaces and `get` of a workspace refuse it.
+`remove_task`. Each takes an optional `workspace` selector to address another
+workspace instead of the resolved default; `list` of workspaces refuses it,
+and `get` of a workspace accepts it as `id`.
 
-`list` takes a `resource`, `workspaces`, `definitions`, `tasks`, or `runs`,
-and returns `{ items, total, nextCursor? }`; pass `nextCursor` back as
-`cursor` for the next page (runs cursors page the current newest-first list,
-so offsets can shift if new runs arrive between pages). Its `filter` takes
-only the keys its resource names: `kind` and `name` for definitions; `status`,
-`parentId`, `tags`, and `ready: true` (open tasks nothing holds back) for
-tasks; `status` (`queued`, `running`, `suspended`, `completed`, `failed`, or
-`cancelled`), `name`, and `kind` (`agent` or `workflow`) for runs, newest
-first. `depth` expands subtasks. `get` takes a `resource`, `workspace`,
-`definition`, `task`, or `run`, and an `id`, and returns `{ item }`. A
-workspace's summary is read without a process; its `definitions`, `agents`,
-`schedules`, `monitors`, and `observers` come once it is hosted and ready. A
-task's `dependsOn` and `dependents` are read only when `fields` asks for them.
-Both tools take `fields`, the top-level fields to return; the identity field,
-`id`, or `name` for a definition, is always kept. A task's `revision` is the
-`expectedRevision` token for `update_tasks` and `remove_task`. Tool refusals return `isError:
-true` with `{ "error": { "code", "message" } }` (such as `not_hosted`,
-`not_ready`, `not_found`, `invalid_fields`, `invalid_filter`, or
-`invalid_argument`); root-schema input validation failures are returned by the
-MCP SDK as `isError: true` plain validation text before the handler runs.
+`list` takes a `resource` (`workspaces`, `definitions`, `tasks`, `runs`,
+`sessions`, `artifacts`, or `sandboxes`) and returns `{ items, total,
+nextCursor? }`; pass `nextCursor` back as `cursor` for the next page. Its
+`filter` takes only the keys its resource names: `kind` and `name` for
+definitions; `status`, `parentId`, `tags`, and `ready: true` (open tasks
+nothing holds back) for tasks; `status` (`queued`, `running`, `suspended`,
+`completed`, `failed`, or `cancelled`), `name`, and `kind` (`agent` or
+`workflow`) for runs, newest first. `depth` expands subtasks. `get` takes a
+`resource` (`workspace`, `definition`, `task`, `run`, `session`, `artifact`, or
+`sandbox`) and an `id` (optional for `workspace`), and returns `{ item }`.
+`task`, `run`, `session`, `artifact`, and `sandbox` support ID-first lookup
+without requiring `workspace`. A workspace's summary is read for any recorded
+workspace; its `definitions`, `agents`, `schedules`, `monitors`, and
+`observers` come once it is hosted and ready. A task's `dependsOn` and
+`dependents` are read only when `fields` asks for them. Both tools take
+`fields`, the top-level fields to return; the identity field (`id`, or `name`
+for a definition) is always kept. A task's `revision` is the `expectedRevision`
+token for `update_tasks` and `remove_task`. Tool refusals return `isError:
+true` with `{ "error": { "code", "message", "hint?", "candidates?" } }`;
+root-schema input validation failures are returned by the MCP SDK as
+`isError: true` plain validation text before the handler runs.
 
 `enqueue_workflow` takes `name`, optional `input`, and an optional nonblank
 `key`, launches the step or workflow in the background, and returns its run

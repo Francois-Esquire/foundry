@@ -216,7 +216,9 @@ async function serve(
     switch (method) {
       case "workspaces.resolve": {
         const selector = (input.selector as string | undefined) ?? "own";
-        const found = SUMMARIES.find((entry) => entry.id === selector);
+        const found = SUMMARIES.find(
+          (entry) => entry.id === selector || entry.root === selector
+        );
         if (found === undefined) {
           throw new DaemonCommandError(
             "not_found",
@@ -899,6 +901,13 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
     item: { id: "idle", root: "/idle", source: null, state: "stopped" },
   });
   expect(
+    structured(
+      await connected.call("get", { id: "/idle", resource: "workspace" })
+    )
+  ).toEqual({
+    item: { id: "idle", root: "/idle", source: null, state: "stopped" },
+  });
+  expect(
     refused(
       await connected.call("get", {
         fields: ["definitions"],
@@ -1166,4 +1175,19 @@ it("tracks MCP roots generations: caches, invalidates in-flight on roots/list_ch
   await connected.client.sendRootsListChanged();
   await connected.call("list", { resource: "sessions" });
   expect(resolvedRoots).toEqual([["file:///ws-one"], ["file:///ws-two"]]);
+
+  const churnTracker = createRootsTracker({ timeoutMs: 50 });
+  let churnCalls = 0;
+  const churningServer: RootsCapableServer = {
+    getClientCapabilities: () => ({ roots: { listChanged: true } }),
+    listRoots: () => {
+      churnCalls += 1;
+      churnTracker.invalidate();
+      return Promise.resolve({ roots: [{ uri: "file:///churn" }] });
+    },
+  };
+  await expect(churnTracker.read(churningServer)).rejects.toMatchObject({
+    code: "not_ready",
+  });
+  expect(churnCalls).toBe(4);
 });

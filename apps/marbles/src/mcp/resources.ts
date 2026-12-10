@@ -229,8 +229,7 @@ async function getWorkspaceResource(
   context: WorkspaceContext,
   request: Extract<GetRequest, { resource: "workspace" }>
 ): Promise<Item> {
-  const id =
-    request.id ?? (await resolveWorkspaceId(command, context, undefined));
+  const id = await resolveWorkspaceId(command, context, request.id);
   const { item: summary } = await command("workspaces.get", { id });
   const item = summaryItem(summary);
   const wanted = request.explicit ? request.config : summary.state === "ready";

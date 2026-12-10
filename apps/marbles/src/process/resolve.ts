@@ -101,6 +101,8 @@ const depthOf = (p: string): number =>
   resolve(p).split(PATH_SEPS).filter(Boolean).length;
 const toPrimary = (wt: Worktree, p: string): string =>
   join(wt.primaryRoot, relative(wt.root, p));
+const withinPrimary = (wt: Worktree, p: string): boolean =>
+  p === wt.primaryRoot || containsPath(wt.primaryRoot, p);
 const rec = (
   entry: WorkspaceInventoryEntry,
   matchedBy: MatchKind
@@ -291,15 +293,22 @@ function resolveDir(
   if (!wt) {
     return resolvePrimary(start, matchedBy, ctx)?.workspace;
   }
-  const primary = resolvePrimary(canon(toPrimary(wt, start)), matchedBy, ctx);
+  const mappedStart = canon(toPrimary(wt, start));
+  const primary = resolvePrimary(
+    withinPrimary(wt, mappedStart) ? mappedStart : wt.primaryRoot,
+    matchedBy,
+    ctx
+  );
   for (const cur of ancestors(start)) {
     const config = detectSourceAt(cur, ctx);
     if (config !== undefined) {
-      const mapped = canon(toPrimary(wt, cur));
+      const lexical = toPrimary(wt, cur);
+      const mapped = canon(lexical);
       const inPrimary =
-        ctx.indexed.some((i) => i.root === mapped) ||
-        detectSourceAt(mapped, ctx) !== undefined;
-      if (!inPrimary && (!primary || depthOf(mapped) > primary.depth)) {
+        withinPrimary(wt, mapped) &&
+        (ctx.indexed.some((i) => i.root === mapped) ||
+          detectSourceAt(mapped, ctx) !== undefined);
+      if (!inPrimary && (!primary || depthOf(lexical) > primary.depth)) {
         const wtRoot = canon(cur);
         const existing = ctx.indexed.find((i) => i.root === wtRoot);
         return existing
