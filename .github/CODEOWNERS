@@ -8,4 +8,4 @@
 /bunfig.toml @Francois-Esquire
 /packages/*/package.json @Francois-Esquire
 /apps/*/package.json @Francois-Esquire
-/apps/*/tsup.config.ts @Francois-Esquire
+/apps/*/tsdown.config.ts @Francois-Esquire

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalEnv": [
+    "FOUNDRY_FILES_PATH",
+    "FOUNDRY_MODULE_CATALOG_PATH",
+    "FOUNDRY_MODULE_DATA_PATH",
+    "PORT",
+    "VITE_PORT"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["generate", "^build"],
+      "outputs": ["dist/**"]
+    },
+    "dev": {
+      "cache": false,
+      "dependsOn": ["generate"],
+      "persistent": true
+    },
+    "generate": {
+      "dependsOn": ["^generate"],
+      "outputs": ["generated/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["generate"],
+      "outputs": []
+    }
+  },
+  "ui": "stream"
+}

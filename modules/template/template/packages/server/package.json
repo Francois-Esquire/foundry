@@ -1,0 +1,18 @@
+{
+  "name": "@module/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist --target bun && rm -rf dist/drizzle && cp -R ../database/drizzle dist/drizzle",
+    "dev": "bun --watch src/index.ts",
+    "generate": "bun scripts/generate-schema.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@foundry/module-sdk": "workspace:*",
+    "@module/database": "workspace:*",
+    "drizzle-graphql": "0.8.5",
+    "graphql": "16.11.0",
+    "graphql-yoga": "5.21.2"
+  }
+}

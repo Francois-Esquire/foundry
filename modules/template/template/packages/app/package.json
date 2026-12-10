@@ -1,0 +1,27 @@
+{
+  "name": "__MODULE_PACKAGE_NAME__-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 0.0.0.0",
+    "generate": "graphql-codegen --config codegen.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@foundry/module-sdk": "workspace:*",
+    "@graphql-typed-document-node/core": "3.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@graphql-codegen/cli": "7.2.0",
+    "@graphql-codegen/client-preset": "6.1.2",
+    "@module/server": "workspace:*",
+    "@tailwindcss/vite": "4.3.5",
+    "@vitejs/plugin-react": "5.2.0",
+    "graphql": "16.11.0",
+    "tailwindcss": "4.3.5",
+    "vite": "8.4.0"
+  }
+}
