@@ -876,7 +876,7 @@ it("lists runs, sessions, artifacts, and sandboxes with projection and ID-first 
 });
 
 it("gets workspace summary and config, handling unhosted and unexpected describe errors", async () => {
-  const { connected } = await serve();
+  const { calls, connected } = await serve();
   expect(
     structured(await connected.call("get", { resource: "workspace" }))
   ).toEqual({
@@ -893,6 +893,7 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
       state: "ready",
     },
   });
+  calls.length = 0;
   expect(
     structured(
       await connected.call("get", { id: "idle", resource: "workspace" })
@@ -900,6 +901,9 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
   ).toEqual({
     item: { id: "idle", root: "/idle", source: null, state: "stopped" },
   });
+  expect(calls.filter(([method]) => method === "workspaces.resolve")).toEqual(
+    []
+  );
   expect(
     structured(
       await connected.call("get", { id: "/idle", resource: "workspace" })
@@ -907,6 +911,9 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
   ).toEqual({
     item: { id: "idle", root: "/idle", source: null, state: "stopped" },
   });
+  expect(
+    calls.filter(([method]) => method === "workspaces.resolve")
+  ).toHaveLength(1);
   expect(
     refused(
       await connected.call("get", {
@@ -925,6 +932,30 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
       })
     ).code
   ).toBe("not_hosted");
+
+  const unregistered = await serve({
+    "workspaces.resolve": () => ({
+      workspace: {
+        config: "/unregistered/.foundry/marbles",
+        id: "deadbeef1234",
+        kind: "discovered",
+        matchedBy: "path",
+        root: "/unregistered",
+      },
+    }),
+  });
+  expect(
+    refused(
+      await unregistered.connected.call("get", {
+        id: "/unregistered",
+        resource: "workspace",
+      })
+    )
+  ).toEqual({
+    code: "not_found",
+    hint: "Run `marbles start` in /unregistered.",
+    message: 'workspace at "/unregistered" is not registered',
+  });
 
   const broken = await serve({
     "workspaces.describe": () =>

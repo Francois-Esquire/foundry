@@ -541,6 +541,28 @@ describe("resolveWorkspace", () => {
       },
     });
 
+    symlinkSync(outsideRoot, join(sharedNestedPrimary, "linked-outside"));
+    const wtNestedLinkedDir = join(
+      externalWt,
+      "packages",
+      "docs",
+      "linked-outside"
+    );
+    mkdirSync(wtNestedLinkedDir, { recursive: true });
+    expect(
+      resolveWorkspace(inventory, { cwd: wtNestedLinkedDir }),
+      "escaping symlink below a shared nested project resolves to the nested project, not primaryRoot or the symlink target"
+    ).toEqual({
+      ok: true,
+      workspace: {
+        config: sharedNestedConfig,
+        id: idFor(sharedNestedPrimary),
+        kind: "discovered",
+        matchedBy: "cwd",
+        root: sharedNestedPrimary,
+      },
+    });
+
     const internalWtSource = join(internalWt, ".foundry", "marbles");
     expect(
       canonicalWorkspacePlacement(internalWtSource, undefined),

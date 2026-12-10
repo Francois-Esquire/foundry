@@ -103,6 +103,16 @@ const toPrimary = (wt: Worktree, p: string): string =>
   join(wt.primaryRoot, relative(wt.root, p));
 const withinPrimary = (wt: Worktree, p: string): boolean =>
   p === wt.primaryRoot || containsPath(wt.primaryRoot, p);
+
+function safePrimaryTarget(wt: Worktree, start: string): string {
+  for (const dir of ancestors(toPrimary(wt, start), wt.primaryRoot)) {
+    const mapped = canon(dir);
+    if (withinPrimary(wt, mapped)) {
+      return mapped;
+    }
+  }
+  return wt.primaryRoot;
+}
 const rec = (
   entry: WorkspaceInventoryEntry,
   matchedBy: MatchKind
@@ -293,12 +303,7 @@ function resolveDir(
   if (!wt) {
     return resolvePrimary(start, matchedBy, ctx)?.workspace;
   }
-  const mappedStart = canon(toPrimary(wt, start));
-  const primary = resolvePrimary(
-    withinPrimary(wt, mappedStart) ? mappedStart : wt.primaryRoot,
-    matchedBy,
-    ctx
-  );
+  const primary = resolvePrimary(safePrimaryTarget(wt, start), matchedBy, ctx);
   for (const cur of ancestors(start)) {
     const config = detectSourceAt(cur, ctx);
     if (config !== undefined) {

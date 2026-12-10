@@ -1,4 +1,8 @@
-import { isHostingUnavailable, ToolRefusal } from "~/mcp/errors";
+import {
+  isHostingUnavailable,
+  isNotFoundError,
+  ToolRefusal,
+} from "~/mcp/errors";
 import {
   type GetInput,
   type GetRequest,
@@ -116,7 +120,10 @@ export function resolveWorkspaceId(
   command: DaemonCommand,
   context: WorkspaceContext,
   selector: string | undefined,
-  options: { readonly requireHosted?: boolean } = {}
+  options: {
+    readonly requireHosted?: boolean;
+    readonly requireRecorded?: boolean;
+  } = {}
 ): Promise<string> {
   const base = {
     ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
@@ -129,7 +136,11 @@ export function resolveWorkspaceId(
   if (options.requireHosted) {
     return resolveClientWorkspace(command, { ...base, mode: "hosted" });
   }
-  return resolveClientWorkspace(command, { ...base, mode: "read" });
+  return resolveClientWorkspace(command, {
+    ...base,
+    mode: "read",
+    ...(options.requireRecorded ? { requireRecorded: true } : {}),
+  });
 }
 
 export interface Resources {
@@ -224,13 +235,32 @@ async function listTasksResource(
   );
 }
 
+async function fetchWorkspaceSummary(
+  command: DaemonCommand,
+  context: WorkspaceContext,
+  selector: string | undefined
+): Promise<WorkspaceSummary> {
+  if (selector !== undefined) {
+    try {
+      return (await command("workspaces.get", { id: selector })).item;
+    } catch (error) {
+      if (!isNotFoundError(error)) {
+        throw error;
+      }
+    }
+  }
+  const id = await resolveWorkspaceId(command, context, selector, {
+    requireRecorded: true,
+  });
+  return (await command("workspaces.get", { id })).item;
+}
+
 async function getWorkspaceResource(
   command: DaemonCommand,
   context: WorkspaceContext,
   request: Extract<GetRequest, { resource: "workspace" }>
 ): Promise<Item> {
-  const id = await resolveWorkspaceId(command, context, request.id);
-  const { item: summary } = await command("workspaces.get", { id });
+  const summary = await fetchWorkspaceSummary(command, context, request.id);
   const item = summaryItem(summary);
   const wanted = request.explicit ? request.config : summary.state === "ready";
   if (!wanted) {

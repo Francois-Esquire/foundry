@@ -52,6 +52,7 @@ interface ResolveReadOptions extends ResolveBaseOptions {
   readonly allowMissing?: boolean;
   readonly ignoreSoleFallback?: boolean;
   readonly mode: "read";
+  readonly requireRecorded?: boolean;
 }
 
 interface ResolveHostedOptions extends ResolveBaseOptions {
@@ -146,6 +147,13 @@ async function resolveRead(
       isSoleFallback(workspace)
     ) {
       return undefined;
+    }
+    if (options.requireRecorded && workspace.kind === "discovered") {
+      throw new DaemonCommandError(
+        "not_found",
+        `workspace at "${workspace.root}" is not registered`,
+        { hint: `Run \`marbles start\` in ${workspace.root}.` }
+      );
     }
     return resolvedWorkspaceId(workspace);
   } catch (error) {

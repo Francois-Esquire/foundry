@@ -715,12 +715,16 @@ export const alphaStep = step("alpha-step").do(() => "alpha");`
     `import { step } from "@foundry.sh/marbles";
 export const betaStep = step("beta-step").do(() => "beta");`
   );
+  const nullConfig = process.platform === "win32" ? "NUL" : "/dev/null";
   const gitEnv = {
     ...process.env,
     GIT_AUTHOR_EMAIL: "test@example.com",
     GIT_AUTHOR_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
     GIT_COMMITTER_NAME: "Test",
+    GIT_CONFIG_GLOBAL: nullConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_SYSTEM: nullConfig,
   };
   execFileSync("git", ["init", "-b", "main"], {
     cwd: alpha,

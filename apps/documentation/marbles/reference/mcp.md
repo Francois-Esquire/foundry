@@ -46,7 +46,9 @@ Optional `--source <path>` pins the default workspace to a specific module or
 directory; without it, the daemon resolves the active workspace per call from
 MCP client `roots` (reacting to `notifications/roots/list_changed`), the server's
 working directory (walking up subdirectories and normalizing git worktrees to
-their main checkout), or the sole known workspace for read queries. See
+their main checkout), or, for unmatched read queries, the sole hosted workspace
+(or the sole recorded workspace when none are hosted; pass an explicit
+`workspace` selector to avoid the fallback). See
 [project discovery](/marbles/reference/operations/project).
 
 Starting the server does not load `--source` or touch the database. Every tool
