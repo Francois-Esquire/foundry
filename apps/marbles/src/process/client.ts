@@ -524,6 +524,7 @@ async function dialUntil(
   const { layout } = options;
   const deadline = Date.now() + timeoutMs;
   let spawned: SpawnedDaemon | undefined;
+  let checkedStartupFailure = false;
   for (;;) {
     const channel = await tryOpen(
       layout,
@@ -533,10 +534,12 @@ async function dialUntil(
       return channel;
     }
     if (
+      !checkedStartupFailure &&
       spawned !== undefined &&
       spawned.child.exitCode !== null &&
       !daemonAlive(layout)
     ) {
+      checkedStartupFailure = true;
       const reason = readStartupFailure(spawned);
       if (reason !== undefined) {
         throw new DaemonCommandError("not_ready", reason);

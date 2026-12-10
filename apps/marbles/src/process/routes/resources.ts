@@ -263,6 +263,40 @@ export function resourceCommands(
     }
   }
 
+  async function collectTasksInScope<
+    T,
+    Q extends { readonly cursor?: number; readonly limit?: number },
+  >(
+    scope: string,
+    rest: Omit<Q, "cursor" | "limit">,
+    readScope: (
+      tasks: Tasks,
+      effectiveQuery: Q
+    ) => Promise<{
+      readonly items: readonly T[];
+      readonly nextCursor?: number;
+    }>
+  ): Promise<{ readonly task: T; readonly workspaceId: string }[]> {
+    const collected: { readonly task: T; readonly workspaceId: string }[] = [];
+    let pageCursor: number | undefined;
+    for (;;) {
+      const page = await runTaskRead(() =>
+        readScope(tasksFor(scope), {
+          ...rest,
+          ...(pageCursor === undefined ? {} : { cursor: pageCursor }),
+          limit: MAX_LIST_LIMIT,
+        } as Q)
+      );
+      for (const task of page.items) {
+        collected.push({ task, workspaceId: scope });
+      }
+      if (page.nextCursor === undefined) {
+        return collected;
+      }
+      pageCursor = page.nextCursor;
+    }
+  }
+
   async function listTasksAcrossWorkspaces<
     T extends { readonly createdAt: number },
     Q extends { readonly cursor?: number; readonly limit?: number },
@@ -296,12 +330,13 @@ export function resourceCommands(
     const { cursor, limit: _limit, ...rest } = query ?? {};
     const items: { readonly task: T; readonly workspaceId: string }[] = [];
     for (const scope of workspaces.keys()) {
-      const page = await runTaskRead(() =>
-        readScope(tasksFor(scope), rest as Q)
+      items.push(
+        ...(await collectTasksInScope(
+          scope,
+          rest as Omit<Q, "cursor" | "limit">,
+          readScope
+        ))
       );
-      for (const task of page.items) {
-        items.push({ task, workspaceId: scope });
-      }
     }
     items.sort((a, b) => a.task.createdAt - b.task.createdAt);
     return paginate(items, cursor ?? 0, limit);

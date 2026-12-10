@@ -188,9 +188,11 @@ function detectWorktree(dir: string): Worktree | undefined {
     }
     const m = GITDIR_LINE.exec(readUtf8(join(cur, ".git")) ?? "");
     const gitDir = m?.[1] ? canon(resolve(cur, m[1].trim())) : undefined;
-    const common = gitDir
-      ? readUtf8(join(gitDir, "commondir"))?.trim()
-      : undefined;
+    const commonPath = gitDir ? join(gitDir, "commondir") : undefined;
+    const common =
+      commonPath && stat(commonPath)?.isFile()
+        ? readUtf8(commonPath)?.trim()
+        : undefined;
     if (!(gitDir && common)) {
       return undefined;
     }

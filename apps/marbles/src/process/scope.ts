@@ -101,6 +101,26 @@ async function resolveHosted(
   params: CommandWireInput<"workspaces.resolve">
 ): Promise<string> {
   const { workspace } = await command("workspaces.resolve", params);
+  if (
+    params.selector === undefined &&
+    params.source === undefined &&
+    (params.cwd !== undefined || (params.roots?.length ?? 0) > 0) &&
+    isSoleFallback(workspace)
+  ) {
+    throw new DaemonCommandError(
+      "workspace_required",
+      "No workspace matched the current directory or client roots.",
+      {
+        candidates: [
+          {
+            id: resolvedWorkspaceId(workspace),
+            root: resolvedWorkspaceRoot(workspace),
+          },
+        ],
+        hint: "Pass an explicit workspace ID, path, or name.",
+      }
+    );
+  }
   if (workspace.kind === "discovered" || !workspace.entry.hosted) {
     const id = resolvedWorkspaceId(workspace);
     const root = resolvedWorkspaceRoot(workspace);
