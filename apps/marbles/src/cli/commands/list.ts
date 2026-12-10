@@ -2,6 +2,19 @@ import { defineCommand, noPositionals } from "~/cli/command";
 import { describeTrigger } from "~/lib/schedule";
 import { describeMonitor, type MonitorSpec } from "~/lib/schedule/monitor";
 
+function formatAgent(agent: {
+  readonly id: string;
+  readonly model?: string;
+  readonly provider?: string;
+}): string {
+  const target = [agent.provider, agent.model]
+    .filter((part): part is string => part !== undefined)
+    .join("/");
+  return target === ""
+    ? `[agent] ${agent.id}`
+    : `[agent] ${agent.id} ${target}`;
+}
+
 export const listCommand = defineCommand({
   group: "core",
   name: "list",
@@ -9,6 +22,7 @@ export const listCommand = defineCommand({
   parse: noPositionals("list"),
   async run(ctx) {
     const { automations, registry } = ctx.triggers;
+    const agents = ctx.opened.catalog.agentEntries();
     const created = new Map(
       (await automations.list()).map((record) => [record.id, record.source])
     );
@@ -52,8 +66,9 @@ export const listCommand = defineCommand({
       source: entry.source,
       ...(entry.types === undefined ? {} : { types: entry.types }),
     }));
-    ctx.output({ definitions, monitors, observers, schedules }, () =>
+    ctx.output({ agents, definitions, monitors, observers, schedules }, () =>
       [
+        ...agents.map(formatAgent),
         ...definitions.map((entry) => `[${entry.kind}] ${entry.name}`),
         ...monitors.map(
           (monitor) =>
@@ -71,6 +86,7 @@ export const listCommand = defineCommand({
       ].join("\n")
     );
   },
-  summary: "steps, workflows, schedules and monitors with cadence, observers",
+  summary:
+    "agents, steps, workflows, schedules and monitors with cadence, observers",
   usage: "list",
 });

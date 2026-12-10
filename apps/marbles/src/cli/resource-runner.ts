@@ -1,7 +1,9 @@
-import type { ResourceItem } from "~/cli/format/resources";
+import type {
+  FormattedResourceKind,
+  ResourceItem,
+} from "~/cli/format/resources";
 import { resourceDetailLines, resourceItemLines } from "~/cli/format/resources";
 import type { Layout } from "~/layout";
-import type { ResourceKind } from "~/lib/definitions/resources";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import type { RunRecord } from "~/lib/runs/records";
 import { runSteps } from "~/lib/runs/trace";
@@ -111,7 +113,7 @@ function runItemFromRecord(
 
 async function fetchResourceItems(
   client: MarblesClient,
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   workspace: string | undefined
 ): Promise<readonly ResourceItem[]> {
   const scope = workspace === undefined ? {} : { workspace };
@@ -195,7 +197,7 @@ async function fetchResourceItems(
 
 async function fetchResourceDetail(
   client: MarblesClient,
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   id: string,
   workspace: string | undefined
 ): Promise<ResourceItem> {
@@ -267,7 +269,7 @@ async function fetchResourceDetail(
 }
 
 export async function listResources(
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
@@ -303,7 +305,7 @@ export async function listResources(
 }
 
 export async function getResource(
-  kind: ResourceKind,
+  kind: FormattedResourceKind,
   id: string,
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext

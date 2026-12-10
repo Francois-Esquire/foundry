@@ -13,6 +13,7 @@ import { ChangeRecorder } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
 import { DatabaseProviderStore } from "~/database/providers";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
+import { recordResourceChanges } from "~/database/resource-changes";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
@@ -55,14 +56,65 @@ export function workspaceStores(
     artifacts: surfacingBusy(
       new SqliteArtifactStore({
         database,
-        onCommit: recorded(ARTIFACTS_KEY),
+        onCommit: async (transaction, write) => {
+          const deleted = new Set<string>(write.deleteArtifacts ?? []);
+          const touched = new Set<string>();
+          for (const artifact of write.putArtifacts ?? []) {
+            touched.add(artifact.id);
+          }
+          for (const content of write.putContents ?? []) {
+            if (!deleted.has(content.artifactId)) {
+              touched.add(content.artifactId);
+            }
+          }
+          for (const event of write.events ?? []) {
+            if (
+              "artifactId" in event &&
+              typeof event.artifactId === "string" &&
+              !deleted.has(event.artifactId)
+            ) {
+              touched.add(event.artifactId);
+            }
+          }
+          await recordResourceChanges(transaction, [
+            ...[...deleted].map((id) => ({
+              id,
+              kind: "artifact" as const,
+              removed: true,
+              workspaceId: scope,
+            })),
+            ...[...touched].map((id) => ({
+              id,
+              kind: "artifact" as const,
+              removed: false,
+              workspaceId: scope,
+            })),
+          ]);
+          await changes.record(transaction, ARTIFACTS_KEY, write.events);
+        },
         scope,
       })
     ),
     containers: surfacingBusy(
       new SqliteContainerStore({
         database,
-        onCommit: recorded(SANDBOXES_KEY),
+        onCommit: async (transaction, write) => {
+          await recordResourceChanges(transaction, [
+            ...(write.deleteContainers ?? []).map((id) => ({
+              id,
+              kind: "sandbox" as const,
+              removed: true,
+              workspaceId: scope,
+            })),
+            ...(write.putContainers ?? []).map((container) => ({
+              id: container.id,
+              kind: "sandbox" as const,
+              removed: false,
+              workspaceId: scope,
+            })),
+          ]);
+          await changes.record(transaction, SANDBOXES_KEY, write.events);
+        },
         scope,
         ...(location === undefined ? {} : { location }),
       })

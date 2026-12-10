@@ -27,6 +27,7 @@ import type {
 import type { JsonValue } from "~/model/json";
 import type { LogEntry, SetupLogEntry } from "~/model/log";
 import { type InputAttention, isActive } from "~/model/run-status";
+import type { WorkspaceConfigSnapshot } from "~/model/settings";
 import type { KnownRun, MayBelong } from "./usage";
 import { stepUsages, totalOf, workspaceUsage } from "./usage";
 
@@ -363,6 +364,7 @@ export interface SnapshotOptions {
   readonly startedAt: number;
   readonly status: string;
   readonly usage?: UsageRecords;
+  readonly workspaceConfig?: WorkspaceConfigSnapshot;
   readonly workspaceId?: string;
 }
 
@@ -534,6 +536,9 @@ export function dashboardSnapshot(
     triggers,
     ...(usage ? { usage: usage.usage } : {}),
     workspace: basename(options.root),
+    ...(options.workspaceConfig === undefined
+      ? {}
+      : { workspaceConfig: options.workspaceConfig }),
     ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
   };
 }

@@ -1,11 +1,11 @@
 import { defineCommand, isFlag, type UsageEntry } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
+import type { FormattedResourceKind } from "~/cli/format/resources";
 import {
   getResource,
   listResources,
   type ResourceCommandContext,
 } from "~/cli/resource-runner";
-import type { ResourceKind } from "~/lib/definitions/resources";
 
 type ResourceCommandName = "artifacts" | "runs" | "sandboxes" | "sessions";
 
@@ -68,7 +68,7 @@ function extractScopeFlags(
 }
 
 function defineResourceCommand<Name extends ResourceCommandName>(spec: {
-  readonly kind: ResourceKind;
+  readonly kind: FormattedResourceKind;
   readonly name: Name;
   readonly summary: string;
   readonly usage: string | readonly UsageEntry[];

@@ -98,6 +98,27 @@ it("takes a guest's Claude login from the provider instance's environment, never
   }
 });
 
+it("keeps a configured Claude API key with its endpoint and rejects unsupported cloud routes", async () => {
+  const env = {
+    ANTHROPIC_API_KEY: "instance-key",
+    ANTHROPIC_BASE_URL: "https://claude.example.test",
+    CLAUDE_CODE_OAUTH_TOKEN: "subscription",
+  };
+  await expect(guestAuth("claude-code", { env })).resolves.toEqual({
+    apiKey: "instance-key",
+    baseURL: env.ANTHROPIC_BASE_URL,
+    kind: "apiKey",
+  });
+  await expect(
+    guestAuth("claude-code", {
+      env: { ...env, CLAUDE_CODE_USE_VERTEX: "true" },
+    })
+  ).rejects.toThrow("unsupported");
+  await expect(
+    guestAuth("claude-code", { env: { ...env, ANTHROPIC_API_KEY: "" } })
+  ).rejects.toThrow("custom Claude Code endpoint");
+});
+
 it("takes a guest's Codex login from the instance's CODEX_HOME, else its HOME", async () => {
   const root = mkdtempSync(join(tmpdir(), "marbles-codex-login-"));
   const login = (dir: string, token: string) => {

@@ -4,6 +4,7 @@ import {
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
@@ -250,4 +251,24 @@ export const marblesGenerations = sqliteTable(
       .default([]),
   },
   (table) => [index("marbles_generations_state_idx").on(table.state)]
+);
+
+export const marblesResourceChanges = sqliteTable(
+  "marbles_resource_changes",
+  {
+    id: text().notNull(),
+    kind: text({
+      enum: ["artifact", "run", "sandbox", "session", "task", "workspace"],
+    }).notNull(),
+    removed: integer({ mode: "boolean" }).notNull().default(false),
+    sequence: integer().primaryKey({ autoIncrement: true }),
+    workspaceId: text("workspace_id"),
+  },
+  (table) => [
+    uniqueIndex("marbles_resource_changes_kind_id").on(table.kind, table.id),
+    index("marbles_resource_changes_workspace_sequence").on(
+      table.workspaceId,
+      table.sequence
+    ),
+  ]
 );

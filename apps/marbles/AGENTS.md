@@ -256,14 +256,18 @@ Source responsibilities and dependency boundaries:
   refuses an applied history that is not an exact prefix of the shipped one.
   The generator writes `0000_init`, which creates every table. No release has
   shipped a database, so there is no earlier migration to build on; a database
-  made before a table changed is refused, and is deleted by hand. `schema.ts` composes every table,
+  made before a table changed is refused, and is deleted by hand. `marbles_resource_changes`
+  tracks one latest-change marker per `(kind, id)` with a monotonic SQLite
+  sequence and deletion tombstone, enforcing global per-kind ID uniqueness
+  across workspaces atomically inside each writer's transaction. `schema.ts` composes every table,
   Marbles' own (`tables.ts`) and each domain package's
   `@foundry/<pkg>/store/tables`, one `export *` line per package. Marbles' own
   stores sit beside the tables. `stores.ts` provides portable
   `assembleSqliteWorkspaceStores`; `local-artifacts.ts` provides
-  `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts`
-  and `ResourceView` accept an optional `acceptWorkspace` predicate;
-  local hosts pass `insideState` to exclude linked workspace directories.
+  `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts` accepts an optional
+  `acceptWorkspace` predicate; local hosts pass `insideState` to exclude linked
+  workspace directories (and operational callers such as `status` and
+  `resolveWorkspaceTarget` apply `insideState` directly).
   Other stores include `changes.ts`, a workspace's transactional delivery store:
   persisted observers (`marbles_observers`) and JSON-shaped event delivery
   records (`marbles_deliveries`), one per event holding `event`, `receivers`,
@@ -281,8 +285,9 @@ Source responsibilities and dependency boundaries:
   the listing usage recovery, `marbles sessions` and `status` read. A row
   exists only for a session record put; a commit that puts messages first
   reads, through a view of its own transaction, the session each leaves,
-  and puts that record again so it is raised too. Nothing reads the
-  package's tables directly. `stores.ts` is a workspace's artifacts,
+  and puts that record again so it is raised too. Session reads go through
+  `DatabaseSessionStore` (cross-scope attribution and counts live in
+  `resource-records.ts`). `stores.ts` is a workspace's artifacts,
   sandbox containers and workspace catalogue: each package's SQLite store
   scoped by the workspace id, handed over as the package makes it, with
   the recorder's hook alone; each
@@ -294,7 +299,7 @@ Source responsibilities and dependency boundaries:
   files beside each workflow Run it puts Marbles' row in
   `marbles_workflow_runs`, what the run's scope recorded, so a later
   attempt in another process opens its scope from it. Each run's output stays
-  a log file on disk, `<state>/<id>/output/<run>.jsonl`. `triggers.ts`
+  a log file on disk, `<state>/output/<run>.jsonl`. `triggers.ts`
   is a workspace's trigger state: each monitor's state by the trigger's
   key (`marbles_monitor_states`), and `@foundry/scheduling`'s
   `SqliteScheduleStore` scoped by the workspace id, whose occurrence
@@ -328,9 +333,11 @@ Source responsibilities and dependency boundaries:
   `resources.ts`
   (`ResourceView`) is what a workspace shows of the resources every
   package store keeps, its own or every
-  workspace's, each read through its owner's package store, leaving out
-  what another workspace whose `<state>/<id>` is a link owns, as the
-  registry does. `status`, the
+  workspace's, reading SQLite attribution directly via `resource-records.ts`
+  (which reads package tables for cross-scope attribution, workspace discovery,
+  and counts) and loading records through each owner's package store;
+  operational callers such as `status` and `resolveWorkspaceTarget` apply
+  `insideState` to exclude linked workspace directories. `status`, the
   resource listings and the dashboard's Feed read through it, and the
   dashboard's lists of other workspaces' runs and triggers
   (`workspace/others.ts`, with `storedSchedules` in `triggers.ts`). Every writer handle goes through `guard.ts`, which
@@ -622,9 +629,9 @@ transactions.
 
 # Prompts
 
-- `@foundry.sh/marbles` (`src/authoring/index.ts`) exports only `prompt` and
-  `type Prompt` from `@foundry/prompts` (`PromptError` lives on
-  `@foundry.sh/marbles/lib`). Do **not**
+- `@foundry.sh/marbles` (`src/authoring/index.ts`) exports only `prompt`,
+  `PromptError`, and `type Prompt` from `@foundry/prompts` (`PromptError` is
+  also re-exported from `@foundry.sh/marbles/lib`). Do **not**
   re-export `ref`, `assemble`, `PromptSource`, `PromptNames`, `Dialect`, or
   other host/compiler primitives on the authoring surface—authors write bare
   ``prompt`...` `` templates (Foundry dialect, recognized inline by

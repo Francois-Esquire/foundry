@@ -16,10 +16,7 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy } from "~/database/busy";
-import {
-  readObserverStatus,
-  registerDatabaseWakeKey,
-} from "~/database/changes";
+import { registerDatabaseWakeKey } from "~/database/changes";
 import { fileIdentity, serialClient } from "~/database/client";
 import type { GenerationRecord } from "~/database/generations";
 import { guardedClient } from "~/database/guard";
@@ -42,7 +39,6 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import type { AutomationStore } from "~/lib/automation/store";
-import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -310,21 +306,6 @@ export function readAutomations(state: string, scope: string): AutomationStore {
   };
 }
 
-export async function readStoredObservers(
-  state: string,
-  scope: string
-): Promise<{
-  readonly failedDeliveries: readonly FailedDelivery[];
-  readonly observers: readonly ObserverSummary[];
-}> {
-  const read = await asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
-      readObserverStatus(database, scope)
-    )
-  );
-  return read ?? { failedDeliveries: [], observers: [] };
-}
-
 export async function readLiveGenerations(
   state: string
 ): Promise<readonly GenerationRecord[]> {
@@ -375,17 +356,11 @@ export async function readLastRecovery(
 
 export function readResourceView<T>(
   state: string,
-  scope: ViewScope,
-  work: (view: ResourceView) => Promise<T>
+  work: (view: ResourceView) => Promise<T>,
+  scope: ViewScope = "all"
 ): Promise<T | undefined> {
   return readDatabase(stateDatabase(state), (database) =>
-    work(
-      new ResourceView({
-        acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
-        database,
-        scope,
-      })
-    )
+    work(new ResourceView({ database, scope }))
   );
 }
 

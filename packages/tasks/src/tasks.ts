@@ -21,6 +21,7 @@ import {
   loadSnapshotForRemove,
   loadSnapshotForUpdate,
   loadSubtree,
+  loadTaskPage,
   normalizeTask,
 } from "./load";
 import type {
@@ -91,33 +92,8 @@ export class Tasks {
     });
   }
 
-  async list(query: TaskQuery = {}): Promise<Page<TaskNode, number>> {
-    const depth = requireDepth(query.depth);
-    if (depth === 0) {
-      const listed = (
-        await this.#store.list({
-          ...(query.parentId === undefined ? {} : { parentId: query.parentId }),
-          ...(query.status === undefined ? {} : { status: query.status }),
-        })
-      ).map(normalizeTask);
-      const matching = ordered(listed).filter((task) =>
-        hasTags(task, query.tags)
-      );
-      return sliceRanked(matching, pageLimit(query.limit), query.cursor ?? 0);
-    }
-    const tasks = (await this.#store.list()).map(normalizeTask);
-    const matching = ordered(tasks).filter(
-      (task) =>
-        (query.status === undefined || task.status === query.status) &&
-        (query.parentId === undefined || task.parentId === query.parentId) &&
-        hasTags(task, query.tags)
-    );
-    const page = sliceRanked(
-      matching,
-      pageLimit(query.limit),
-      query.cursor ?? 0
-    );
-    return { ...page, items: expandAll(page.items, depth, childrenOf(tasks)) };
+  list(query: TaskQuery = {}): Promise<Page<TaskNode, number>> {
+    return loadTaskPage(query, (filter) => this.#store.list(filter));
   }
 
   async ready(query: ReadyQuery = {}): Promise<Page<Task, number>> {

@@ -16,6 +16,7 @@ import {
   type LiveEnvironment,
   refusingWhenChanged,
 } from "~/lib/providers/account";
+import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import type { Drafts } from "~/lib/providers/instances";
 import { ProviderInstances } from "~/lib/providers/instances";
 import type {
@@ -35,6 +36,7 @@ import type {
 import {
   ConfigurationError,
   describeIssues,
+  ENV_NAME,
   empty,
   InvalidStoredConfiguration,
   keptConfigurations,
@@ -51,6 +53,11 @@ import {
   RECOVERED,
   retriedOn,
 } from "~/lib/providers/store-reads";
+import {
+  effectiveOrder,
+  type OrderedProviders,
+  providerAliases,
+} from "./order";
 
 type Edit = (current: ProvidersFile | undefined) => ProvidersFile | undefined;
 
@@ -74,6 +81,7 @@ export type ScopedRecord = ProviderEntryRecord & {
 export type Proposal = ScopedRecord & { readonly taken?: string };
 
 export interface ProviderConfigurationOptions {
+  readonly declared?: readonly ProviderEntryRecord[];
   readonly environment: Readonly<Record<string, string>>;
   readonly fixed?: readonly Provider[];
   readonly liveEnv?: LiveEnvironment;
@@ -85,7 +93,6 @@ export interface ProviderConfigurationOptions {
 }
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
-const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const POLL_MS = 500;
 const LIST_TIMEOUT_MS = 5000;
 
@@ -298,11 +305,43 @@ export class ProviderConfiguration {
     );
   }
 
-  #configuredIn(kept: ProviderConfigurations): boolean {
+  #machineProviders(
+    kept: ProviderConfigurations
+  ): OrderedProviders | undefined {
+    const { machine } = kept;
+    const { declared } = this.#options;
+    if (!(machine && declared?.length) || this.#options.fixed !== undefined) {
+      return machine;
+    }
+    const reserved = new Set(declared.map((entry) => entry.id));
+    return {
+      ...machine,
+      providers: machine.providers.filter((entry) => !reserved.has(entry.id)),
+    };
+  }
+
+  #workspaceProviders(
+    kept: ProviderConfigurations
+  ): OrderedProviders | undefined {
     const id = this.#options.workspace?.id;
+    const stored = id === undefined ? undefined : kept.workspace(id);
+    const { declared } = this.#options;
+    if (!declared?.length || this.#options.fixed !== undefined) {
+      return stored;
+    }
+    const reserved = new Set(declared.map((entry) => entry.id));
+    return {
+      ...stored,
+      providers: [
+        ...declared,
+        ...(stored?.providers ?? []).filter((entry) => !reserved.has(entry.id)),
+      ],
+    };
+  }
+
+  #configuredIn(kept: ProviderConfigurations): boolean {
     return (
-      kept.machine !== undefined ||
-      (id !== undefined && kept.workspace(id) !== undefined)
+      kept.machine !== undefined || this.#workspaceProviders(kept) !== undefined
     );
   }
 
@@ -312,7 +351,7 @@ export class ProviderConfiguration {
     }
     throw new ConfigurationError(
       "PROVIDERS_NOT_CONFIGURED",
-      "No model providers are configured. Run marbles in a terminal to set them up."
+      "No model providers are configured. Run marbles providers setup --yes (or marbles providers to inspect detected providers)."
     );
   }
 
@@ -321,9 +360,8 @@ export class ProviderConfiguration {
   }
 
   #load(drafts: Drafts, kept: ProviderConfigurations = this.#view()): void {
-    const id = this.#options.workspace?.id;
-    const { machine } = kept;
-    const workspace = id === undefined ? undefined : kept.workspace(id);
+    const machine = this.#machineProviders(kept);
+    const workspace = this.#workspaceProviders(kept);
     const { built, cache } = this.#effective(machine, workspace, drafts);
     const fixed = this.#options.fixed ?? [];
     const used = built
@@ -346,10 +384,10 @@ export class ProviderConfiguration {
       ),
     ]);
     try {
-      this.#options.models.setProviders([
-        ...fixed,
-        ...used.map((each) => each.instance.provider),
-      ]);
+      this.#options.models.setProviders(
+        [...fixed, ...used.map((each) => each.instance.provider)],
+        providerAliases(machine, workspace, fixed, this.#plugins.keys())
+      );
     } catch (error) {
       this.#owned.discard(cache.values());
       throw error;
@@ -406,22 +444,29 @@ export class ProviderConfiguration {
   }
 
   undefinedProvider(id: string): string | undefined {
+    const view = this.#view();
+    const aliases = providerAliases(
+      this.#machineProviders(view),
+      this.#workspaceProviders(view),
+      this.#options.fixed ?? [],
+      this.#plugins.keys()
+    );
+    const target = aliases.get(id) ?? id;
     const entry = this.#built.find(
-      (built) =>
-        built.entry.id === id &&
-        built.entry.enabled &&
-        !this.#plugins.has(built.entry.plugin)
+      (built) => built.entry.id === target && built.entry.enabled
     )?.entry;
-    return entry === undefined ? undefined : undefinedProvider(entry.plugin);
+    if (!entry || entry.position !== undefined) {
+      return undefined;
+    }
+    if (!this.#plugins.has(entry.plugin)) {
+      return undefinedProvider(entry.plugin);
+    }
+    return entry.problem && `"${entry.id}" is unavailable: ${entry.problem}`;
   }
 
   #undefinedProviders(): readonly string[] {
-    const id = this.#options.workspace?.id;
     const view = this.#view();
-    const order = effectiveOrder(
-      view.machine,
-      id === undefined ? undefined : view.workspace(id)
-    );
+    const order = effectiveOrder(view.machine, this.#workspaceProviders(view));
     const named = new Set(
       this.#built.flatMap(({ entry }) =>
         entry.enabled &&
@@ -526,34 +571,12 @@ export class ProviderConfiguration {
   }
 
   propose(): readonly Proposal[] {
-    const env = this.#options.environment;
-    return [...this.#plugins.values()].flatMap((plugin) => {
-      if (
-        this.#machine.read()?.providers.some((entry) => entry.id === plugin.id)
-      ) {
-        return [];
-      }
-      const settings = plugin.detect?.({ env });
-      if (settings === undefined || settings === null) {
-        return [];
-      }
-      const scope: ProviderScope =
-        plugin.binding === "workspace" ? "workspace" : "machine";
-      const usedBy =
-        scope === "machine" ? this.#takenAt(plugin.id, {}) : undefined;
-      return [
-        {
-          enabled: true,
-          id: plugin.id,
-          plugin: plugin.id,
-          scope,
-          ...(usedBy === undefined ? {} : { taken: usedBy }),
-          ...(Object.keys(settings as object).length > 0
-            ? { settings: settings as Record<string, unknown> }
-            : {}),
-        },
-      ];
-    });
+    return proposeProviders(
+      this.#view(),
+      this.#plugins.values(),
+      this.#options.environment,
+      { checkTaken: this.#options.fixed === undefined }
+    );
   }
 
   async add(
@@ -576,7 +599,10 @@ export class ProviderConfiguration {
           this.#refuseTaken(entry.id, at.scope);
         }
         this.#ready(entry, at.scope, drafts);
-        const providers = insert(file.providers, entry, at.index);
+        const providers = preferInstance(
+          insert(file.providers, entry, at.index),
+          entry
+        );
         const order =
           at.scope === "workspace" && file.order
             ? insert(file.order, entry.id, at.index)
@@ -586,9 +612,44 @@ export class ProviderConfiguration {
     );
   }
 
+  async configureMachine(
+    record: ProviderEntryRecord,
+    options: { readonly replaceSettings?: boolean } = {}
+  ): Promise<void> {
+    await this.#commit((drafts) =>
+      this.#machine.update((current) => {
+        const file = current ?? empty();
+        const previous = file.providers.find((entry) => entry.id === record.id);
+        if (previous && previous.plugin !== record.plugin) {
+          throw taken(
+            `"${record.id}" is already configured for ${previous.plugin}`
+          );
+        }
+        this.#refuseTaken(record.id, "machine");
+        const configured = {
+          ...previous,
+          ...record,
+          settings: {
+            ...(options.replaceSettings ? {} : previous?.settings),
+            ...record.settings,
+          },
+        };
+        this.#ready(configured, "machine", drafts);
+        const providers = previous
+          ? file.providers.map((entry) =>
+              entry.id === configured.id ? configured : entry
+            )
+          : [...file.providers, configured];
+        return { ...file, providers: preferInstance(providers, configured) };
+      })
+    );
+  }
+
   async update(
     id: string,
-    patch: Partial<Pick<ProviderEntryRecord, "defaults" | "settings">>
+    patch: Partial<
+      Pick<ProviderEntryRecord, "default" | "defaults" | "settings">
+    >
   ): Promise<void> {
     await this.#edit(id, (entry) => ({ ...entry, ...patch }));
   }
@@ -655,6 +716,8 @@ export class ProviderConfiguration {
   }
 
   async replace(entries: readonly ScopedRecord[]): Promise<void> {
+    uniqueDefaults(entries.filter((entry) => entry.scope === "workspace"));
+    uniqueDefaults(entries.filter((entry) => entry.scope === "machine"));
     const ids = entries.map((entry) => entry.id);
     const repeated = ids.find((id, index) => ids.indexOf(id) !== index);
     if (repeated !== undefined) {
@@ -693,6 +756,7 @@ export class ProviderConfiguration {
   }
 
   async initialize(entries: readonly ProviderEntryRecord[]): Promise<boolean> {
+    uniqueDefaults(entries);
     let written = false;
     await this.#commit(async (drafts) => {
       for (const entry of entries) {
@@ -779,6 +843,11 @@ export class ProviderConfiguration {
   }
 
   #scopeOf(id: string): ProviderScope {
+    if (this.#options.declared?.some((entry) => entry.id === id)) {
+      throw invalid(
+        `"${id}" is declared in workspace source; edit its declaration`
+      );
+    }
     if (this.#workspace?.read()?.providers.some((entry) => entry.id === id)) {
       return "workspace";
     }
@@ -800,23 +869,22 @@ export class ProviderConfiguration {
       this.#write(() => {
         const scope = this.#scopeOf(id);
         const file = this.#scope(scope).read() ?? empty();
+        const previous = file.providers.find((entry) => entry.id === id);
+        if (!previous) {
+          throw invalid(`"${id}" is not configured`);
+        }
+        const next = change(previous, scope);
+        if (validate) {
+          this.#ready(next, scope, drafts);
+          if (next.enabled) {
+            this.#refuseTaken(next.id, scope);
+          }
+        }
+        const providers = file.providers.map((entry) =>
+          entry.id === id ? next : entry
+        );
         return {
-          [scope]: {
-            ...file,
-            providers: file.providers.map((entry) => {
-              if (entry.id !== id) {
-                return entry;
-              }
-              const next = change(entry, scope);
-              if (validate) {
-                this.#ready(next, scope, drafts);
-                if (next.enabled) {
-                  this.#refuseTaken(next.id, scope);
-                }
-              }
-              return next;
-            }),
-          },
+          [scope]: { ...file, providers: preferInstance(providers, next) },
         };
       })
     );
@@ -827,6 +895,9 @@ export class ProviderConfiguration {
     scope: ProviderScope,
     options: { readonly replacing?: boolean } = {}
   ): void {
+    if (this.#options.declared?.some((entry) => entry.id === id)) {
+      throw taken(`"${id}" is declared in workspace source`);
+    }
     if (this.#options.fixed?.some((provider) => provider.id === id)) {
       throw taken(`"${id}" is the id of a provider the host supplied`);
     }
@@ -853,16 +924,8 @@ export class ProviderConfiguration {
     if (this.#options.fixed !== undefined) {
       return undefined;
     }
-    const view = this.#view();
     const own = options.replacing ? this.#options.workspace?.id : undefined;
-    return view.workspaces.find(
-      (workspace) =>
-        workspace !== own &&
-        (view
-          .workspace(workspace)
-          ?.providers.some((entry) => entry.id === id && entry.enabled) ??
-          false)
-    );
+    return takenInWorkspaces(this.#view(), id, own);
   }
 
   #check(entry: ProviderEntryRecord, scope: ProviderScope): void {
@@ -876,6 +939,21 @@ export class ProviderConfiguration {
     this.#check(entry, scope);
     if (!entry.enabled) {
       return;
+    }
+    if (
+      scope === "workspace" &&
+      entry.default &&
+      this.#options.declared?.some(
+        (other) =>
+          other.enabled &&
+          other.default &&
+          other.plugin === entry.plugin &&
+          other.id !== entry.id
+      )
+    ) {
+      throw invalid(
+        `The default for "${entry.plugin}" is declared in workspace source; edit its declaration.`
+      );
     }
     const built = this.#build(
       entry,
@@ -904,6 +982,9 @@ export class ProviderConfiguration {
     if (!plugin) {
       return undefinedProvider(entry.plugin);
     }
+    if (this.#isReservedId(entry)) {
+      return `"${entry.id}" is reserved for the "${entry.id}" provider plugin`;
+    }
     if (plugin.binding === "workspace" && scope === "machine") {
       return `"${entry.plugin}" must be configured for a workspace`;
     }
@@ -911,14 +992,9 @@ export class ProviderConfiguration {
     if (!parsed.success) {
       return `settings do not fit "${entry.plugin}": ${describeIssues(parsed.error)}`;
     }
-    for (const key of plugin.secrets ?? []) {
-      const value = entry.settings?.[key];
-      if (
-        value !== undefined &&
-        !(typeof value === "string" && ENV_NAME.test(value))
-      ) {
-        return `"${key}" must name an environment variable, not hold a value`;
-      }
+    const secretProblem = invalidSecretReference(plugin, entry.settings);
+    if (secretProblem) {
+      return secretProblem;
     }
     let catalog: ReturnType<ProviderPlugin["catalog"]>;
     try {
@@ -939,8 +1015,8 @@ export class ProviderConfiguration {
   }
 
   #effective(
-    machine: ProvidersFile | undefined,
-    workspace: ProvidersFile | undefined,
+    machine: OrderedProviders | undefined,
+    workspace: OrderedProviders | undefined,
     drafts: Drafts
   ): {
     readonly built: readonly Built[];
@@ -1024,7 +1100,7 @@ export class ProviderConfiguration {
     const settings = plugin.settings.parse(entry.settings ?? {});
     const env = this.#options.environment;
     const patterns = accountPatterns(plugin, settings);
-    const ambient = plugin.ambient
+    const ambient = usesAmbient(plugin, settings)
       ? ambientProblem(patterns, env, this.#options.liveEnv)
       : undefined;
     if (ambient) {
@@ -1097,7 +1173,7 @@ export class ProviderConfiguration {
       this.#owned.discard([created]);
       return `"${entry.plugin}" built an instance named "${created.provider.id}"`;
     }
-    const served = plugin.ambient
+    const served = usesAmbient(plugin, built.settings)
       ? refusingWhenChanged(
           created.provider,
           patterns,
@@ -1157,6 +1233,10 @@ export class ProviderConfiguration {
     ).slice(0, 32);
   }
 
+  #isReservedId(entry: ProviderEntryRecord): boolean {
+    return entry.id !== entry.plugin && this.#plugins.has(entry.id);
+  }
+
   #listingOf(plugin: ProviderPlugin, settings: unknown): Listing | undefined {
     return plugin.list
       ? this.#listings.get(
@@ -1169,9 +1249,12 @@ export class ProviderConfiguration {
     if (this.#lists.signal.aborted || this.#options.fixed !== undefined) {
       return [];
     }
-    let files: (ProvidersFile | undefined)[];
+    let files: (OrderedProviders | undefined)[];
     try {
-      files = [this.#workspace?.read(), this.#machine.read()];
+      files = [
+        this.#workspaceProviders(this.#view()),
+        this.#machineProviders(this.#view()),
+      ];
     } catch {
       return [];
     }
@@ -1193,7 +1276,8 @@ export class ProviderConfiguration {
             entry.enabled &&
             plugin?.list &&
             parsed?.success &&
-            eligible(entry.id)
+            eligible(entry.id) &&
+            !this.#isReservedId(entry)
           )
         ) {
           return [];
@@ -1290,32 +1374,15 @@ function reason(error: unknown): string {
   return messageOf(error);
 }
 
-const OPT_IN: Readonly<Record<string, string>> = {
-  "claude-code": "claudeCode",
-  codex: "codex",
-  gateway: "gateway",
-  pi: "pi",
-  vercel: "vercel",
-};
-
 function undefinedProvider(plugin: string): string {
-  const name = OPT_IN[plugin];
+  const name = Object.hasOwn(BUILTIN_PROVIDER_EXPORTS, plugin)
+    ? BUILTIN_PROVIDER_EXPORTS[plugin]
+    : undefined;
   const fix =
     name === undefined
       ? 'pass its provider object to defineProvider, imported from "@foundry.sh/marbles/providers", and export it from the workspace\'s source'
       : `add to the workspace's source: import { defineProvider } from "@foundry.sh/marbles/providers"; import { ${name} } from "@foundry.sh/marbles/providers/${plugin}"; export const ${name}Provider = defineProvider(${name});`;
   return `provider "${plugin}" is unavailable: this workspace does not define it; to use it, ${fix}`;
-}
-
-function effectiveOrder(
-  machine: ProvidersFile | undefined,
-  workspace: ProvidersFile | undefined
-): readonly string[] {
-  const ids = [
-    ...(workspace?.providers ?? []),
-    ...(machine?.providers ?? []),
-  ].map((entry) => entry.id);
-  return [...new Set(workspace?.order ?? ids)];
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -1344,4 +1411,105 @@ function take(drafts: Drafts, key: string): ProviderInstance | undefined {
   const draft = drafts.get(key);
   drafts.delete(key);
   return draft;
+}
+
+function invalidSecretReference(
+  plugin: ProviderPlugin,
+  settings: Readonly<Record<string, unknown>> | undefined
+): string | undefined {
+  for (const key of plugin.secrets ?? []) {
+    const value = settings?.[key];
+    if (
+      value !== undefined &&
+      !(typeof value === "string" && ENV_NAME.test(value))
+    ) {
+      return `"${key}" must name an environment variable, not hold a value`;
+    }
+  }
+  return undefined;
+}
+
+function usesAmbient(plugin: ProviderPlugin, settings: unknown) {
+  return plugin.usesProcessEnvironment?.(settings) ?? plugin.ambient;
+}
+
+function uniqueDefaults(entries: readonly ProviderEntryRecord[]) {
+  const seen = new Set<string>();
+  for (const entry of entries.filter((item) => item.default)) {
+    if (seen.has(entry.plugin)) {
+      throw invalid(`Choose one default for "${entry.plugin}" in each scope.`);
+    }
+    seen.add(entry.plugin);
+  }
+}
+
+function preferInstance(
+  entries: ProviderEntryRecord[],
+  preferred: ProviderEntryRecord
+) {
+  if (!preferred.default) {
+    return entries;
+  }
+  return entries.map((entry) => {
+    if (
+      entry.plugin === preferred.plugin &&
+      entry.id !== preferred.id &&
+      entry.default
+    ) {
+      const { default: _, ...rest } = entry;
+      return rest;
+    }
+    return entry;
+  });
+}
+
+function takenInWorkspaces(
+  view: ProviderConfigurations,
+  id: string,
+  excludeWorkspace?: string
+): string | undefined {
+  return view.workspaces.find(
+    (workspace) =>
+      workspace !== excludeWorkspace &&
+      (view
+        .workspace(workspace)
+        ?.providers.some((entry) => entry.id === id && entry.enabled) ??
+        false)
+  );
+}
+
+export function proposeProviders(
+  kept: ProviderConfigurations,
+  plugins: Iterable<ProviderPlugin>,
+  env: Readonly<Record<string, string>>,
+  options: { readonly checkTaken?: boolean } = {}
+): readonly Proposal[] {
+  const checkTaken = options.checkTaken ?? true;
+  return [...plugins].flatMap((plugin) => {
+    if (kept.machine?.providers.some((entry) => entry.id === plugin.id)) {
+      return [];
+    }
+    const settings = plugin.detect?.({ env });
+    if (settings === undefined || settings === null) {
+      return [];
+    }
+    const scope: ProviderScope =
+      plugin.binding === "workspace" ? "workspace" : "machine";
+    const usedBy =
+      scope === "machine" && checkTaken
+        ? takenInWorkspaces(kept, plugin.id)
+        : undefined;
+    return [
+      {
+        enabled: true,
+        id: plugin.id,
+        plugin: plugin.id,
+        scope,
+        ...(usedBy === undefined ? {} : { taken: usedBy }),
+        ...(Object.keys(settings as object).length > 0
+          ? { settings: settings as Record<string, unknown> }
+          : {}),
+      },
+    ];
+  });
 }

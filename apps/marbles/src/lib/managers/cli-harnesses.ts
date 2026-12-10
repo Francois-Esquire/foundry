@@ -1,3 +1,5 @@
+import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
+
 export const CLI_HARNESS_IDS = ["claude-code", "codex", "pi"] as const;
 export type CliHarness = (typeof CLI_HARNESS_IDS)[number];
 
@@ -41,7 +43,9 @@ interface ChatgptAuth {
 }
 
 interface GuestAuthentication {
-  readonly "claude-code": ApiKeyAuth | ClaudeOauthAuth;
+  readonly "claude-code":
+    | (ApiKeyAuth & { readonly baseURL?: string })
+    | ClaudeOauthAuth;
   readonly codex: ApiKeyAuth | ChatgptAuth;
   readonly pi: ApiKeyAuth;
 }
@@ -54,13 +58,17 @@ export interface CliHarnessDescriptor<H extends CliHarness> {
   env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
   readonly executor: TurnExecutorRef & { readonly harness: H };
   readonly expectedVersion: string;
+  readonly pathEntries?: readonly string[];
+  readonly releaseBaseURL?: string;
   readonly stateDir: string;
+  readonly usesHostCodingTools?: true;
 }
 
 const CLAUDE_SDK_VERSION = "0.3.330";
-const CLAUDE_CLI_VERSION = "2.1.205";
+const CLAUDE_CLI_VERSION = "2.1.330";
 const CODEX_VERSION = "0.144.6";
 const PI_VERSION = "1.3.0";
+const PI_RELEASE = `https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/`;
 const PI_CHECKSUMS: Record<GuestArchitecture, string> = {
   aarch64: "7fd2ea14fca390ebf9f47438baaef07c4b3d13db7cc8e459831118391b7ea65b",
   x86_64: "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded",
@@ -98,7 +106,10 @@ export const CLI_HARNESSES: {
       CLAUDE_CONFIG_DIR: `${state}/${CLAUDE_STATE_DIR}`,
       ...(auth.kind === "oauth"
         ? { CLAUDE_CODE_OAUTH_TOKEN: auth.token }
-        : { ANTHROPIC_API_KEY: auth.apiKey }),
+        : {
+            ANTHROPIC_API_KEY: auth.apiKey,
+            ...(auth.baseURL ? { ANTHROPIC_BASE_URL: auth.baseURL } : {}),
+          }),
     }),
     executor: {
       harness: "claude-code",
@@ -125,13 +136,14 @@ export const CLI_HARNESSES: {
     }),
     executor: { harness: "codex", model: "gpt-5.5", provider: "codex" },
     expectedVersion: CODEX_VERSION,
+    pathEntries: ["/opt/foundry/codex-path"],
     stateDir: CODEX_STATE_DIR,
   },
   pi: {
     artifact: (architecture) => ({
       archive: {
         sha256: PI_CHECKSUMS[architecture],
-        url: `https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/pi-linux-${NPM_ARCHITECTURE[architecture]}.tar.gz`,
+        url: `${PI_RELEASE}pi-linux-${NPM_ARCHITECTURE[architecture]}.tar.gz`,
       },
       executable: "/opt/foundry/pi/pi",
       files: [
@@ -158,11 +170,13 @@ export const CLI_HARNESSES: {
     }),
     executor: {
       harness: "pi",
-      model: "anthropic/claude-sonnet-4-5",
+      model: PI_DEFAULT_MODEL,
       provider: "pi",
     },
     expectedVersion: PI_VERSION,
+    releaseBaseURL: PI_RELEASE,
     stateDir: "pi",
+    usesHostCodingTools: true,
   },
 };
 
@@ -176,10 +190,16 @@ export interface TurnExecutorRef {
   readonly provider: string;
 }
 
-export const DIRECT_HARNESS = "direct";
+const DIRECT_HARNESS = "direct";
 
-export function harnessOf(provider: string): string {
-  return isCliHarness(provider) ? provider : DIRECT_HARNESS;
+export function harnessOf(
+  provider: string,
+  execution?: { readonly harness: string } | null
+): string {
+  if (execution === undefined && isCliHarness(provider)) {
+    return provider;
+  }
+  return execution?.harness ?? DIRECT_HARNESS;
 }
 
 export function isGuestArchitecture(name: string): name is GuestArchitecture {

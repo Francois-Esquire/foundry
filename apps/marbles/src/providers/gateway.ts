@@ -5,31 +5,28 @@ import {
 import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { configurableProvider } from "~/lib/providers/plugins";
+import { ENV_NAME } from "~/lib/providers/store";
+import { credential, optionalCredential } from "~/providers/credential";
 
 const GATEWAY = z.strictObject({
-  apiKey: z.string().optional(),
+  apiKey: z.string().regex(ENV_NAME).optional(),
   baseURL: z.string(),
 });
 
-function gatewayConfig(
-  settings: z.infer<typeof GATEWAY>,
-  env: Readonly<Record<string, string>>
-) {
-  return {
-    baseURL: settings.baseURL,
-    ...(settings.apiKey && env[settings.apiKey] !== undefined
-      ? { apiKey: env[settings.apiKey] }
-      : {}),
-  };
+function gatewayConfig(baseURL: string, apiKey?: string) {
+  return { baseURL, ...(apiKey ? { apiKey } : {}) };
 }
 
-export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
+export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
     dialect: direct,
     provider: gatewayProvider({
-      config: gatewayConfig(settings, env),
+      config: gatewayConfig(
+        settings.baseURL,
+        settings.apiKey && optionalCredential(env, settings.apiKey)
+      ),
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
@@ -38,11 +35,17 @@ export const gateway: ProviderPlugin<z.infer<typeof GATEWAY>> = {
   }),
   id: "gateway",
   label: "OpenAI-compatible gateway",
-  list: ({ env, settings, signal }) =>
-    gatewayModels(gatewayConfig(settings, env), { signal }),
+  list: async ({ env, settings, signal }) =>
+    gatewayModels(
+      gatewayConfig(
+        settings.baseURL,
+        settings.apiKey && credential(env, settings.apiKey)
+      ),
+      { signal }
+    ),
   secrets: ["apiKey"],
   settings: GATEWAY,
-};
+});
 
 // biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factories.
 export {

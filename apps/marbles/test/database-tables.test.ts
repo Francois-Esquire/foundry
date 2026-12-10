@@ -54,11 +54,11 @@ async function shape(database: StoreDatabase, table: string) {
   const columns = await database.all(
     sql.raw(`PRAGMA table_xinfo(${JSON.stringify(table)})`)
   );
-  const indexes = await database.all<{ name: string }>(
+  const indexes = await database.all<{ name: string; seq: number }>(
     sql.raw(`PRAGMA index_list(${JSON.stringify(table)})`)
   );
   const indexed = await Promise.all(
-    indexes.map(async (index) => ({
+    indexes.map(async ({ seq: _order, ...index }) => ({
       columns: await database.all(
         sql.raw(`PRAGMA index_xinfo(${JSON.stringify(index.name)})`)
       ),
@@ -78,7 +78,7 @@ describe("the package tables in the Marbles database", () => {
     ).toEqual(COMPOSED);
   });
 
-  it("are created by the migrations exactly as the package's tests create them", async () => {
+  it("preserve package columns and indexes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "marbles-tables-"));
     const migrated = await initializeDatabase(join(dir, "marbles.db"));
     const client = createClient({ url: `file:${join(dir, "defined.db")}` });

@@ -10,6 +10,7 @@ import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
+import { readResourceView } from "~/database/open";
 import type { SessionRef } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import { RunQueue } from "~/lib/runs/queue";
@@ -645,8 +646,35 @@ it("preserves queued agent name and session after cancellation and rehosting", a
     await vi.waitFor(async () =>
       expect((await firstRuns.get(blocker.runId)).status).toBe("completed")
     );
+    const completed = await firstRuns.start({ prompt: "Durable reply" });
+    await vi.waitFor(async () =>
+      expect((await firstRuns.get(completed.runId)).status).toBe("completed")
+    );
+    const { runId: completedId, ...liveDetail } = await firstRuns.get(
+      completed.runId
+    );
+    const { items: liveSummaries } = await firstRuns.list();
     await firstRuns.close();
     await first.dispose();
+
+    const offline = await readResourceView(
+      state,
+      async (view) => ({
+        completed: (await view.get("run", completedId))?.value,
+        runs: (await view.runs()).map(({ value }) => value),
+      }),
+      { workspace: "test" }
+    );
+    expect(offline?.runs).toEqual(
+      expect.arrayContaining(
+        liveSummaries.map((summary) => expect.objectContaining(summary))
+      )
+    );
+    expect(liveDetail.text).toContain("Durable reply");
+    expect(offline?.completed).toMatchObject({
+      ...liveDetail,
+      id: completedId,
+    });
 
     const second = testEngine({ state });
     engines.push(second);

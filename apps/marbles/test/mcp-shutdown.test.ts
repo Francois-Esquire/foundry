@@ -75,7 +75,6 @@ async function stopDaemon(home: TestHome): Promise<void> {
     timeout: 30_000,
   });
 }
-
 interface Started {
   readonly relay: number;
   readonly server: number;

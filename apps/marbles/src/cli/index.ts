@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline/promises";
 import { dispose as disposeDefaultRuntime } from "~/authoring/runtime";
 import {
   type CommandDefinition,
@@ -11,6 +10,7 @@ import {
 import { dashboardCommand } from "~/cli/commands/dashboard";
 import { listCommand } from "~/cli/commands/list";
 import { mcpCommand } from "~/cli/commands/mcp";
+import { askYes, providersCommand } from "~/cli/commands/providers";
 import {
   artifactsCommand,
   runsCommand,
@@ -67,6 +67,7 @@ export const COMMAND_LIST = [
   startCommand,
   stopCommand,
   mcpCommand,
+  providersCommand,
   settingsCommand,
 ] as const;
 
@@ -76,6 +77,7 @@ export const COMMANDS = {
   help: helpCommand,
   list: listCommand,
   mcp: mcpCommand,
+  providers: providersCommand,
   runs: runsCommand,
   sandboxes: sandboxesCommand,
   sessions: sessionsCommand,
@@ -127,9 +129,8 @@ const RUNTIME_NOTES = `One Marbles process per machine hosts every attached work
 process it replaces on a source edit, and keeps their triggers running after the dashboard
 closes; marbles, start, and trigger start it when none runs. Everything lives under the
 Foundry root ($FOUNDRY_ROOT, else ~/.foundry): every workspace's record, tasks, agent
-sessions, runs, providers and the rest in marbles/marbles.db; each workspace (the project
-above .foundry/marbles) gets marbles/<id>/ for its run output and worktrees; artifact files
-are under artifacts/.`;
+sessions, runs and providers are in marbles/marbles.db. Run transcripts are in marbles/output/,
+workspace worktrees are in marbles/<id>/worktrees/, and artifact files are under artifacts/.`;
 
 function usageEntriesOf(command: AnyCommand): readonly UsageEntry[] {
   return typeof command.usage === "string"
@@ -321,19 +322,6 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   const parsed = definition.parse(positional, flags);
   return { ...flags, ...parsed, command: name } as ParsedArgs;
-}
-
-async function askYes(question: string): Promise<boolean> {
-  const prompt = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  try {
-    const answer = (await prompt.question(question)).trim().toLowerCase();
-    return answer === "" || answer === "y" || answer === "yes";
-  } finally {
-    prompt.close();
-  }
 }
 
 async function dispatch(

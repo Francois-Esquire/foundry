@@ -89,7 +89,6 @@ it("serves the workspace's tasks: historical CLI task before observer cutoff, ta
   const { state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
-
   // Seed a historical task before installing the observers
   await writeFile(
     source,

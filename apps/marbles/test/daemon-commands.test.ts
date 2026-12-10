@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
+import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
@@ -32,7 +33,10 @@ async function waitForFile(path: string, timeoutMs = 15_000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(path)) {
-      return readFileSync(path, "utf8");
+      const content = readFileSync(path, "utf8");
+      if (content.length > 0) {
+        return content;
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -91,7 +95,7 @@ describe("daemon validated command interface", () => {
       const now = Date.now();
       await writeAsHost(home.layout.state, async (database) => {
         for (const workspaceId of [first.id, second.id]) {
-          const sessions = new DatabaseSessionStore({
+          const sessions = new SqliteSessionStore({
             database,
             scope: workspaceId,
           });

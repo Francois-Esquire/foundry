@@ -1,5 +1,17 @@
 # Marbles
 
+## Providers
+
+**Provider plugin**:
+A kind of provider Marbles knows how to configure, such as Claude Code.
+
+**Provider instance**:
+A named configuration of a provider plugin that agents can select. A machine
+instance is available across workspaces. A workspace instance belongs to one
+workspace. Two instances of the same plugin can use different accounts. Each
+plugin can have a default instance per scope. Agents can select the plugin
+by name or choose an instance by ID.
+
 ## Durable values
 
 **Durable context**:
@@ -119,7 +131,7 @@ A generation that has lost its daemon control channel while still alive. It
 stops admitting new work and drains running work without cancelling suspended
 runs, escalating to a cancelling stop only if explicitly signalled.
 
-## Daemon and resources
+## Daemon and durable resources
 
 **Daemon**:
 The single local process per state root that owns the control socket, durable
@@ -130,14 +142,25 @@ without loading or executing user workspace source.
 A project root known to the daemon's durable registry. Its history remains
 queryable even when it is not currently loaded.
 
+**Workspace attachment**:
+The instruction for the daemon to host a recorded workspace using a particular
+source and working directory. It lasts until the workspace is detached.
+
 **Hosted workspace**:
-A recorded workspace currently loaded in a live generation. Detaching unhosts
-it without deleting its durable history.
+A recorded workspace currently loaded in a live generation (starting, ready,
+reloading, or in an error state). Detaching unhosts it without deleting its
+durable history.
 
 **Resource**:
 A durable entity (`task`, `run`, `session`, `artifact`, or `sandbox`) with its
-own independent identity.
+own independent identity; a resource reference identifies it by kind and ID.
 
 **Workspace attribution**:
-The optional relationship associating a resource with a workspace for filtering
-or execution context, rather than treating a workspace as a mandatory container.
+The optional relationship associating a resource with its originating workspace
+for filtering or execution context, rather than treating a workspace as a
+mandatory container.
+
+**Observer delivery**:
+One named observer's opportunity to handle a matching event. Propagation gives
+observers in the nearest enclosing workspace an opportunity to handle the same
+event with its original workspace identity.

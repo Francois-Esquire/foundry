@@ -273,7 +273,7 @@ async function latestOutcomeOf(
       running: null,
     };
   }
-  const run = await readExecution(database, scope, state.jobId);
+  const run = await readExecution(database, state.jobId, scope);
   if (run === null) {
     return { lastStatus: "cancelled", running: null };
   }

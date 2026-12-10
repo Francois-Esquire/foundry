@@ -21,6 +21,7 @@ import type {
 import { sourceKey } from "~/lib/events/source";
 import { CLI_HARNESS_IDS } from "~/lib/managers/cli-harnesses";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
+import type { ProviderEntryRecord } from "~/lib/providers/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
 import type { PendingBatch } from "./collect";
@@ -63,6 +64,7 @@ export class Catalog {
   readonly definitions = new Map<string, AnyDefinition>();
   readonly monitors = new Map<string, MonitorRecord>();
   readonly observers: DeclaredObserver[] = [];
+  readonly providerEntries: ProviderEntryRecord[] = [];
   readonly providers = new Map<string, ProviderPlugin>();
   readonly sandboxes = new Map<string, SandboxDefinition>();
   readonly schedules = new Map<string, Schedule>();
@@ -83,6 +85,7 @@ export class Catalog {
   readonly #seenConfigs = new Set<object>();
   readonly #seenMonitors = new Set<object>();
   readonly #seenObservers = new Set<object>();
+  readonly #implicitProviders = new Set<ProviderPlugin>();
   readonly #seenProviders = new Set<object>();
   readonly #seenSchedules = new Set<object>();
   readonly #scheduleTargets = new Set<AnyDefinition>();
@@ -128,11 +131,40 @@ export class Catalog {
     if (!this.#seenConfigs.has(source)) {
       this.#seenConfigs.add(source);
       for (const item of config.providers ?? []) {
+        if ("implementation" in item) {
+          const plugin =
+            taggedProvider(item.implementation) ?? item.implementation;
+          this.#seenProviders.add(item.implementation);
+          this.provide(plugin, file, true);
+          this.#declareProvider(item.entry);
+          continue;
+        }
         const plugin = taggedProvider(item) ?? item;
         this.#seenProviders.add(item);
         this.provide(plugin, file);
       }
     }
+  }
+
+  #declareProvider(item: ProviderEntryRecord): void {
+    if (this.providerEntries.some((entry) => entry.id === item.id)) {
+      throw new Error(
+        `provider instance "${item.id}" declared more than once in workspace source`
+      );
+    }
+    if (
+      item.enabled &&
+      item.default &&
+      this.providerEntries.some(
+        (entry) =>
+          entry.enabled && entry.default && entry.plugin === item.plugin
+      )
+    ) {
+      throw new Error(
+        `multiple default instances of "${item.plugin}" in workspace source`
+      );
+    }
+    this.providerEntries.push(item);
   }
 
   #applyExecutionDefaults(
@@ -198,6 +230,10 @@ export class Catalog {
 
   executionDefaults(): Omit<ExecutionConfig, "workspace"> {
     return { ...this.#defaults };
+  }
+
+  defaultsFile(): string | undefined {
+    return this.#defaultsFile;
   }
 
   poolFor(origin: string | undefined): string | undefined {
@@ -612,7 +648,11 @@ export class Catalog {
     }
   }
 
-  provide(provider: ProviderPlugin, origin: string | undefined): void {
+  provide(
+    provider: ProviderPlugin,
+    origin: string | undefined,
+    implicit = false
+  ): void {
     const { id } = provider;
     if (DEFAULT_PROVIDER_IDS.has(id)) {
       if (DEFAULT_PROVIDER in provider) {
@@ -622,10 +662,19 @@ export class Catalog {
         `provider "${id}" is one Marbles provides by default; define your own under another id${quoteOrigin(origin)}`
       );
     }
+    if (
+      this.providers.get(id) === provider &&
+      (implicit || this.#implicitProviders.delete(provider))
+    ) {
+      return;
+    }
     if (this.providers.has(id)) {
       throw new Error(
         `provider "${id}" already defined${quoteOrigin(this.#providerOrigins.get(id))}; second definition${quoteOrigin(origin)}`
       );
+    }
+    if (implicit) {
+      this.#implicitProviders.add(provider);
     }
     this.providers.set(id, provider);
     this.#providerOrigins.set(id, origin);
@@ -659,6 +708,18 @@ export class Catalog {
       );
     }
     this.observers.push(observer);
+  }
+
+  agentEntries(): readonly {
+    readonly id: string;
+    readonly model?: string;
+    readonly provider?: string;
+  }[] {
+    return [...this.agents.entries()].map(([id, { model, provider }]) => ({
+      id,
+      ...(model === undefined ? {} : { model }),
+      ...(provider === undefined ? {} : { provider }),
+    }));
   }
 
   observerEntries(): readonly {
@@ -725,6 +786,7 @@ export class Catalog {
     this.monitors.clear();
     this.observers.length = 0;
     this.providers.clear();
+    this.providerEntries.length = 0;
     this.sandboxes.clear();
     this.#defaults = {};
     this.#defaultsFile = undefined;
@@ -742,6 +804,7 @@ export class Catalog {
     this.#seenMonitors.clear();
     this.#seenObservers.clear();
     this.#seenProviders.clear();
+    this.#implicitProviders.clear();
     this.#seenSchedules.clear();
     this.#scheduleTargets.clear();
     this.#agents.clear();

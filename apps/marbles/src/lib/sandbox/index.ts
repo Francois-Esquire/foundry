@@ -19,6 +19,7 @@ import type { Tool, ToolSet } from "ai";
 import type { SandboxAgentOptions } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
+  CLI_HARNESSES,
   type CliHarness,
   type GuestAuth,
   isCliHarness,
@@ -229,6 +230,29 @@ function builtinSession(
   );
 }
 
+async function resolveGuestSessionAuth<H extends CliHarness>(
+  harness: H,
+  modelId: string,
+  options: SandboxSessionOptions,
+  execution: Execution | undefined,
+  resolveAuth: SandboxGuestAuth
+): Promise<GuestAuth<H>> {
+  const overridesAccount = Boolean(
+    options.apiKey || (harness === "claude-code" && options.oauthToken)
+  );
+  if (!overridesAccount) {
+    execution?.assertAccount?.(modelId);
+  }
+  const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
+  return await resolveAuth(harness, {
+    ...options,
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(execution ? { env: execution.env } : {}),
+    ...(execution?.bin ? { bin: execution.bin } : {}),
+    modelId,
+  });
+}
+
 async function cliSession(
   settings: SandboxSessionSettings,
   harness: CliHarness,
@@ -270,12 +294,13 @@ async function cliSession(
       `CLI harness "${harness}" requires a guest driver to be configured.`
     );
   }
-  const auth = await resolveAuth(harness, {
-    ...options,
-    ...(execution ? { env: execution.env } : {}),
-    ...(execution?.bin ? { bin: execution.bin } : {}),
+  const auth = await resolveGuestSessionAuth(
+    harness,
     modelId,
-  });
+    options,
+    execution,
+    resolveAuth
+  );
   const guest = await prepare(container, {
     auth,
     harness,
@@ -317,7 +342,9 @@ async function cliSession(
       question: options.question,
       tools: {
         ...hostTools,
-        ...(harness === "pi" ? createCodingTools(container) : {}),
+        ...((execution?.guest ?? CLI_HARNESSES[harness]).usesHostCodingTools
+          ? createCodingTools(container)
+          : {}),
         ask_user: askUser,
       },
     },

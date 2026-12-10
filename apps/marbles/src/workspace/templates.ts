@@ -111,3 +111,12 @@ export function renderModule(draft: SetupDraft): string {
     "",
   ].join("\n");
 }
+
+export function renderIndexConfig(): string {
+  return [
+    'import { defineConfig } from "@foundry.sh/marbles";',
+    "",
+    "export default defineConfig({});",
+    "",
+  ].join("\n");
+}

@@ -302,9 +302,14 @@ it("records no Claude Code cost when the settings resume a session", async () =>
 });
 
 it("a meter gives a turn the marked figure only when the turn made exactly one call", async () => {
-  const marked = {
-    "claude-code": { costUsd: 0.12 },
-    foundry: { claudeCodeFresh: true },
+  const report: NonNullable<Provider["reportedCallCost"]> = (metadata) => {
+    if (!metadata) {
+      throw new Error("The provider omitted its charge");
+    }
+    const amount = metadata.example?.charge;
+    return typeof amount === "number"
+      ? { amount, reference: "example charge" }
+      : undefined;
   };
   let call = 0;
   const vendor = new MockLanguageModelV4({
@@ -314,7 +319,7 @@ it("a meter gives a turn the marked figure only when the turn made exactly one c
         content: [],
         finishReason: { raw: undefined, unified: "stop" },
         providerMetadata:
-          call === 1 ? marked : { "claude-code": { costUsd: 0.3 } },
+          call === 1 ? { example: { charge: 0.12 } } : undefined,
         usage: {
           inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
           outputTokens: { reasoning: 0, text: 1, total: 1 },
@@ -325,20 +330,32 @@ it("a meter gives a turn the marked figure only when the turn made exactly one c
   });
   const options = { prompt: [] };
 
-  const meter = costMeter();
-  const model = meter.wrap(vendor);
+  const provider: Provider = {
+    available: true,
+    id: "example",
+    languageModel: () => vendor,
+    models: [ROW],
+    reportedCallCost: report,
+  };
+  const models = new Models({ providers: [provider] });
+  using route = models.resolve("text");
+  const reader = route.reportedCallCost;
+  if (!reader) {
+    throw new Error("Expected the selected provider's cost reader");
+  }
+  const meter = costMeter(reader);
+  const model = meter.wrap(route.open());
   await model.doGenerate(options);
   await model.doGenerate(options);
   expect(meter.take()).toBeUndefined();
 
   call = 0;
-  const single = costMeter();
-  const alone = single.wrap(vendor);
+  const single = costMeter(reader);
+  const alone = single.wrap(route.open());
   await alone.doGenerate(options);
   expect(single.take()).toEqual({
     amount: 0.12,
-    estimate: true,
-    reference: "claude-code total_cost_usd",
+    reference: "example charge",
   });
   await alone.doGenerate(options);
   expect(single.take()).toBeUndefined();

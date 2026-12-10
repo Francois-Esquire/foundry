@@ -46,12 +46,7 @@ it("ends at once, with nothing, for a run that has no saved output", async () =>
 });
 
 it("follows a step's text with the path it came from, leaves out lines no step wrote, and stops following when cancelled", async () => {
-  const output = new RunOutput(
-    join(root, "workspace"),
-    "rn-live",
-    "flow",
-    () => undefined
-  );
+  const output = new RunOutput(root, "rn-live", "flow", () => undefined);
   output.text("[step] flow.greet started\n");
   output.text("name? ", { ...ORIGIN, path: ["flow", "greet"] });
   const reader = runOutputStream(root, "rn-live").getReader();
@@ -78,12 +73,7 @@ it.each([
 ] as const)(
   "closes the saved-output reader on $method while $phase",
   async ({ method, phase }) => {
-    const output = new RunOutput(
-      join(root, "workspace"),
-      "rn-buffered",
-      "flow",
-      () => undefined
-    );
+    const output = new RunOutput(root, "rn-buffered", "flow", () => undefined);
     if (phase === "buffered") {
       output.text("name? ", { ...ORIGIN, path: ["flow", "greet"] });
     }

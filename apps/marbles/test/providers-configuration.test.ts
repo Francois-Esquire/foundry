@@ -1,8 +1,16 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Provider } from "@foundry/models";
 import { Models } from "@foundry/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { Catalog } from "~/authoring/catalog";
+import { defineConfig } from "~/authoring/config";
+import { defineProvider } from "~/authoring/providers";
 import { environmentSnapshot } from "~/host/environment";
+import { guestAuth } from "~/host/guest/credentials";
+import { prepareGuest } from "~/host/guest/prepare";
 import type {
   ProviderConfigurationOptions,
   ScopedRecord,
@@ -26,6 +34,7 @@ import {
 import { claudeCode as claudeCodePlugin } from "~/providers/claude-code";
 import { codex as codexPlugin } from "~/providers/codex";
 import { pi as piPlugin } from "~/providers/pi";
+import { testEngine } from "./helpers/engine";
 import { pluginOf } from "./helpers/plugins";
 
 class TestStore implements ProviderStore {
@@ -228,6 +237,103 @@ function matchProcessEnv(
 }
 
 describe("the effective set", () => {
+  it("configures custom plugin instances and resolves each plugin's own default", async () => {
+    const local = defineProvider(plugin("local"));
+    const service = defineProvider(
+      plugin("@team/service", {
+        catalog: () => [{ id: "v1", kind: "text", modelId: "v1" }],
+      })
+    );
+    const catalog = Catalog.collect({
+      config: defineConfig({
+        providers: [
+          local.configure({ id: "laptop" }),
+          local.configure({ default: true, id: "server" }),
+          service.configure({ default: true, id: "team" }),
+        ],
+      }),
+    });
+    const { config, models } = configuration(
+      {},
+      {
+        declared: catalog.providerEntries,
+        plugins: [...catalog.providers.values()],
+      }
+    );
+    await config.configureMachine(
+      local.configure({ default: true, id: "office" }).entry
+    );
+    await loaded(config);
+    expect(models.resolve("text", "local/local-model").provider).toBe("server");
+    expect(models.resolve("text", { provider: "@team/service" }).provider).toBe(
+      "team"
+    );
+    expect(models.resolve("text", "@team/service/v1").provider).toBe("team");
+    expect(models.resolve("text", { provider: "laptop" }).provider).toBe(
+      "laptop"
+    );
+    await config.setOrder(["office", "team"]);
+    expect(models.resolve("text", { provider: "local" }).provider).toBe(
+      "office"
+    );
+    expect(models.available({ provider: "laptop" })).toBe(false);
+  });
+
+  it("keeps family routing and exact accounts distinct across plugin and scope collisions", async () => {
+    const catalog = () => [
+      { id: "shared", kind: "text" as const, modelId: "shared" },
+    ];
+    const a = defineProvider(plugin("local", { catalog }));
+    const b = defineProvider(plugin("service", { catalog }));
+    const { config, models } = configuration({}, { plugins: [a, b] });
+    const workspace = configuration(
+      {},
+      {
+        declared: [b.configure({ default: true, id: "later" }).entry],
+        plugins: [a, b],
+      }
+    );
+    await loaded(workspace.config);
+    await config.configureMachine(
+      a.configure({ default: true, id: "first" }).entry
+    );
+    await config.configureMachine(a.configure({ id: "later" }).entry);
+    await expect(
+      config.configureMachine(b.configure({ id: "local" }).entry)
+    ).rejects.toThrow('"local" is reserved for the "local" provider plugin');
+    await config.configureMachine(b.configure({ id: "remote" }).entry);
+    expect(models.resolve("text", "local/shared").provider).toBe("first");
+    await config.update("later", { default: true });
+    expect(models.resolve("text", "local/shared").provider).toBe("later");
+    expect(models.resolve("text", "service:remote/shared").provider).toBe(
+      "remote"
+    );
+    expect(
+      (await store.read()).machine?.providers
+        .filter((entry) => entry.default)
+        .map((entry) => entry.id)
+    ).toEqual(["later"]);
+    await loaded(workspace.config);
+    expect(workspace.models.available("local:later/shared")).toBe(false);
+    expect(
+      workspace.models.resolve("text", "service:later/shared").provider
+    ).toBe("later");
+    expect(workspace.models.resolve("text", "local/shared").provider).toBe(
+      "first"
+    );
+    await expect(
+      workspace.config.add(b.configure({ default: true, id: "third" }).entry, {
+        scope: "workspace",
+      })
+    ).rejects.toThrow("declared in workspace source");
+    await workspace.config.setOrder(["remote"]);
+    expect(workspace.models.available("local/shared")).toBe(false);
+    expect(
+      workspace.models.resolve("text", "service:remote/shared").provider
+    ).toBe("remote");
+    await Promise.all([config.dispose(), workspace.config.dispose()]);
+  });
+
   it("puts workspace entries before machine entries, in file order", async () => {
     store.put(MACHINE_SCOPE, {
       providers: [
@@ -1259,6 +1365,30 @@ describe("instance identity", () => {
     expect(again.identityOf("codex")).toBe(first);
   });
 
+  it("parses a source-declared plugin setting once for the running instance", async () => {
+    const original = plugin("custom", { detect: () => null });
+    const create = vi.fn(original.create);
+    const { configure } = defineProvider({
+      ...original,
+      create,
+      settings: z.object({
+        key: z.string().transform((value) => `${value}_KEY`),
+      }),
+    });
+    const declared = configure({ id: "account", key: "API" });
+    const config = new ProviderConfiguration({
+      declared: [declared.entry],
+      environment: {},
+      models: new Models(),
+      plugins: [declared.implementation],
+      store,
+    });
+    await loaded(config);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ settings: { key: "API_KEY" } })
+    );
+  });
+
   it("digests settings as the plugin parses them", async () => {
     const defaulted = pluginOf({
       ...plugin("defaulted", { detect: () => null }),
@@ -1316,18 +1446,45 @@ it("refuses an entry with a host-supplied provider's id, and keeps its state whe
 
 it("tells a configured instance with no execution from a host-supplied one", async () => {
   store.put(MACHINE_SCOPE, {
-    providers: [{ enabled: true, id: "codex", plugin: "vercel" }],
+    providers: [{ enabled: true, id: "my-vercel", plugin: "vercel" }],
   });
   const { config } = configuration();
   await loaded(config);
-  expect(config.executionOf("codex")).toBeNull();
+  expect(config.executionOf("my-vercel")).toBeNull();
   const fixed = new ProviderConfiguration({
     environment: {},
     fixed: [],
     models: new Models(),
     plugins: PLUGINS,
   });
-  expect(fixed.executionOf("codex")).toBeUndefined();
+  expect(fixed.executionOf("my-vercel")).toBeUndefined();
+});
+
+it("reserves each plugin id for its own plugin and lets source declarations override stored workspace ids", async () => {
+  const listed = vi.fn(() => Promise.resolve([]));
+  const colliding = pluginOf(plugin("vercel", { list: listed }));
+  store.put("ws1", {
+    providers: [
+      { enabled: true, id: "codex", plugin: "vercel" },
+      { enabled: true, id: "review", plugin: "vercel" },
+    ],
+  });
+  const { config, models } = configuration(undefined, {
+    declared: [{ enabled: true, id: "review", plugin: "codex" }],
+    plugins: [...PLUGINS.filter((entry) => entry.id !== "vercel"), colliding],
+  });
+  await config.refresh();
+  expect(listed).not.toHaveBeenCalled();
+  expect(config.list().find((entry) => entry.id === "codex")).toMatchObject({
+    problem: '"codex" is reserved for the "codex" provider plugin',
+    state: "unloadable",
+  });
+  expect(config.list().filter((entry) => entry.id === "review")).toMatchObject([
+    { id: "review", plugin: "codex", state: "ready" },
+  ]);
+  expect(models.resolve("text", { provider: "codex:review" }).provider).toBe(
+    "review"
+  );
 });
 
 it("proposes what each plugin detects, at the scope it would use", () => {
@@ -1592,5 +1749,90 @@ it("keeps Pi's configured default with a supplied catalog", async () => {
     expect(models.resolve("text", { provider: piPlugin.id }).model).toBe(text);
   } finally {
     await provider.dispose?.();
+  }
+});
+
+it("opens Pi guest sessions with the selected key or saved Pi account", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-guest-accounts-"));
+  const binPath = join(root, "pi");
+  writeFileSync(
+    binPath,
+    `#!${process.execPath}
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+if (args.slice(0,3).join(" ") !== "auth print-api-key --model") process.exit(1);
+const [vendor] = args[3].split("/");
+console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.json"), "utf8"))[vendor].access);`,
+    { mode: 0o700 }
+  );
+  const reference = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+  const models = new Models();
+  const providers = new ProviderConfiguration({
+    declared: [
+      piPlugin.configure({ apiKey: reference, binPath, id: "usage" }).entry,
+      piPlugin.configure({ agentDir: root, binPath, id: "saved" }).entry,
+    ],
+    environment: {
+      [reference]: "selected-key",
+      ANTHROPIC_API_KEY: "other-key",
+    },
+    liveEnv: () => ({
+      [reference]: process.env[reference],
+      ANTHROPIC_API_KEY: "other-key",
+    }),
+    models,
+    plugins: [piPlugin],
+  });
+  const keys: (string | undefined)[] = [];
+  const engine = testEngine({
+    models,
+    providers,
+    root,
+    sandboxGuest: {
+      guestAuth,
+      prepareGuest: async (box, options) => {
+        const guest = await prepareGuest(box, {
+          ...options,
+          preinstalledExecutable: "/opt/foundry/pi/pi",
+        });
+        keys.push(guest.environment.FOUNDRY_PI_API_KEY);
+        return guest;
+      },
+    },
+  });
+  try {
+    vi.stubEnv(reference, "conflicting-process-key");
+    await providers.refresh();
+    const sandbox = await engine.sandboxes.start({});
+    const start = (
+      provider: string,
+      extra: { apiKey?: string; oauthToken?: string } = {}
+    ) =>
+      engine.agents.session(
+        { id: "coder", kind: "agent", prompt: "Hello", provider },
+        { ...extra, sandbox }
+      );
+    await start("pi:usage");
+    await start("pi:usage", { apiKey: "" });
+    await expect(
+      start("pi:saved", { oauthToken: "ignored-token" })
+    ).rejects.toThrow("No Pi credential");
+    await expect(start("pi:saved")).rejects.toThrow("No Pi credential");
+    writeFileSync(
+      join(root, "auth.json"),
+      JSON.stringify({
+        anthropic: { access: "selected-subscription", type: "oauth" },
+      })
+    );
+    await start("pi:saved");
+    expect(keys).toEqual([
+      "selected-key",
+      "selected-key",
+      "selected-subscription",
+    ]);
+  } finally {
+    await engine.dispose();
+    rmSync(root, { force: true, recursive: true });
   }
 });

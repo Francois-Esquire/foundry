@@ -69,23 +69,28 @@ export async function seedRuns(
   }
   try {
     const { database } = opened;
-    const store = makeSqliteQueueStore({ database, scope });
-    for (const run of runs) {
-      await putRun(store, run.id, "running", {
-        at: run.createdAt,
-        ...(run.owner === null
-          ? {}
-          : {
-              owner: {
-                pid: run.owner,
-                started: nodeStartedAt(run.owner) ?? null,
-              },
-            }),
-        step: "guides",
-      });
-      if (run.status !== "running") {
-        await putRun(store, run.id, run.status, { at: run.createdAt });
+    const runStore = new DatabaseRunStore({ database, scope });
+    try {
+      const store = await runStore.open(() => undefined);
+      for (const run of runs) {
+        await putRun(store, run.id, "running", {
+          at: run.createdAt,
+          ...(run.owner === null
+            ? {}
+            : {
+                owner: {
+                  pid: run.owner,
+                  started: nodeStartedAt(run.owner) ?? null,
+                },
+              }),
+          step: "guides",
+        });
+        if (run.status !== "running") {
+          await putRun(store, run.id, run.status, { at: run.createdAt });
+        }
       }
+    } finally {
+      await runStore.close();
     }
   } finally {
     opened.close();
@@ -198,9 +203,9 @@ export async function readStoredRuns(
   state: string,
   scope: string
 ): Promise<readonly ListedRun[]> {
-  const runs = await readResourceView(state, { workspace: scope }, (view) =>
-    view.runs()
-  );
+  const runs = await readResourceView(state, (view) => view.runs(), {
+    workspace: scope,
+  });
   return (runs ?? []).map(({ value }) => ({
     createdAt: value.record.timestamps.createdAt,
     id: value.record.id,

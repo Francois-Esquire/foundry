@@ -34,9 +34,11 @@
         "@noble/hashes",
         "croner",
         "evlog",
-        "ignore"
+        "ignore",
+        "smol-toml"
       ],
       "entry": [
+        "one-time/move-run-output.ts",
         "src/providers/*.ts",
         "stories/**/*.stories.tsx",
         "test/fixtures/*.ts"

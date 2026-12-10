@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readSync,
   rmSync,
 } from "node:fs";
@@ -34,18 +33,18 @@ export type RunHolding =
   | { readonly kind: "lost" }
   | { readonly kind: "settled"; readonly end: EndRecord };
 
-export type RunHolder = (workspace: string) => Promise<RunHolding>;
+export type RunHolder = () => Promise<RunHolding>;
 
 const POLL_MS = 100;
 const HANDOVER_POLL_MS = 1000;
 const START_RECORD_WAIT_MS = 2000;
 const RUN_ID = /^[a-zA-Z0-9_-]+$/;
 
-function outputPath(workspaceState: string, runId: string): string {
+function outputPath(state: string, runId: string): string {
   if (!RUN_ID.test(runId)) {
     throw new RunOutputError("invalid run ID");
   }
-  return join(workspaceState, "output", `${runId}.jsonl`);
+  return join(state, "output", `${runId}.jsonl`);
 }
 
 function removeRunOutput(state: string, runId: string): void {
@@ -96,40 +95,21 @@ export class RunOutput extends PortableRunOutput {
 }
 
 export function hasRunOutput(state: string, runId: string): boolean {
-  outputPath(state, runId);
-  return (
-    existsSync(state) &&
-    readdirSync(state, { withFileTypes: true }).some(
-      (entry) =>
-        entry.isDirectory() &&
-        existsSync(outputPath(join(state, entry.name), runId))
-    )
-  );
+  return existsSync(outputPath(state, runId));
 }
 
-function findOutput(
-  state: string,
-  runId: string
-): { readonly path: string; readonly workspace: string } {
-  outputPath(state, runId);
-  const paths = existsSync(state)
-    ? readdirSync(state, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => ({
-          path: outputPath(join(state, entry.name), runId),
-          workspace: entry.name,
-        }))
-        .filter(({ path }) => existsSync(path))
-    : [];
-  const [found] = paths;
-  if (paths.length !== 1 || found === undefined) {
-    throw new RunOutputError(
-      paths.length === 0
-        ? `no saved output for run "${runId}" under ${state}`
-        : `run "${runId}" has output in more than one workspace`
-    );
+function openOutput(state: string, runId: string): number {
+  try {
+    return openSync(outputPath(state, runId), "r");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new RunOutputError(
+        `no saved output for run "${runId}" under ${state}`,
+        { cause: error }
+      );
+    }
+    throw error;
   }
-  return found;
 }
 
 class OutputReader {
@@ -173,7 +153,6 @@ interface Following {
   readonly reader: OutputReader;
   readonly runId: string;
   stored: EndRecord | undefined;
-  readonly workspace: string;
 }
 
 type Idle = { readonly end: EndRecord } | { readonly wait: number };
@@ -193,7 +172,7 @@ async function idle(following: Following): Promise<Idle> {
     return { wait: POLL_MS };
   }
   if (following.exited === owner) {
-    const holding = (await following.holder?.(following.workspace)) ?? {
+    const holding = (await following.holder?.()) ?? {
       kind: "lost",
     };
     if (holding.kind === "settled") {
@@ -224,8 +203,7 @@ export async function* readRunOutput(
 ): AsyncGenerator<OutputRecord> {
   let fd: number | undefined;
   try {
-    const { path, workspace } = findOutput(state, runId);
-    fd = openSync(path, "r");
+    fd = openOutput(state, runId);
     const decoder = new StringDecoder("utf8");
     const buffer = Buffer.alloc(65_536);
     let position = 0;
@@ -238,7 +216,6 @@ export async function* readRunOutput(
       reader,
       runId,
       stored: undefined,
-      workspace,
     };
     for (;;) {
       signal?.throwIfAborted();

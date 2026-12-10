@@ -154,8 +154,7 @@ async function storedSession(): Promise<TestMachine> {
 }
 
 it("keeps tool content out of the run output and shows it from the session", async () => {
-  const dir = join(root, "ws");
-  const output = new RunOutput(dir, "rn-thread", "flow", () => undefined);
+  const output = new RunOutput(root, "rn-thread", "flow", () => undefined);
   output.text("Thinking it over\n", ORIGIN);
   for (const value of WRITTEN) {
     const part = threadPart(value);
@@ -169,7 +168,7 @@ it("keeps tool content out of the run output and shows it from the session", asy
     }
   }
   output.text("Done.", ORIGIN);
-  const log = readFileSync(join(dir, "output", "rn-thread.jsonl"), "utf8");
+  const log = readFileSync(join(root, "output", "rn-thread.jsonl"), "utf8");
   for (const content of ["secret fox", "Made three things", SONG, "xxxx"]) {
     expect(log, "the run output holds no tool content").not.toContain(content);
   }
@@ -346,14 +345,13 @@ it("folds a run of tools to its latest, and reads the content of settled tools o
 }, 10_000);
 
 it("keeps the plain tail for output that is not a thread, and survives a part it cannot read", async () => {
-  const dir = join(root, "workspace");
-  const output = new RunOutput(dir, "rn-plain", "flow", () => undefined);
+  const output = new RunOutput(root, "rn-plain", "flow", () => undefined);
   output.text("building\n", ORIGIN);
   expect(threadPart({ total: 3 }), "plain data is no thread part").toBe(
     undefined
   );
   appendFileSync(
-    join(dir, "output", "rn-plain.jsonl"),
+    join(root, "output", "rn-plain.jsonl"),
     `${JSON.stringify({
       chunk: ORIGIN,
       part: { type: "thread-tool" },

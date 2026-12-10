@@ -27,6 +27,7 @@ import type { CatalogIdentity, EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
 import { inTurn } from "~/lib/shared/in-turn";
 import { FileRunOutputSink } from "~/state/output";
+import { defaultStateRoot } from "~/state/workspace";
 
 installNodeContextRuntime();
 
@@ -42,7 +43,11 @@ function withNodeDefaults(
     : undefined;
   const outputSink =
     options.outputSink ??
-    (state === undefined ? undefined : new FileRunOutputSink(state));
+    (state === undefined
+      ? undefined
+      : new FileRunOutputSink(
+          defaultStateRoot(state, options.root, options.workspaceId)
+        ));
   const worktrees = options.worktrees ?? Engine.worktreesFor(state);
   return {
     commandRunner,

@@ -1,7 +1,12 @@
 import type { SessionRecord } from "@foundry/agents/session";
+import { agentSessions } from "@foundry/agents/store/tables";
 import type { Artifact } from "@foundry/artifacts";
+import { artifacts as artifactRows } from "@foundry/artifacts/store/tables";
+import { storableText } from "@foundry/lib/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
+import { queueRuns } from "@foundry/queue/store/tables";
 import type { ContainerRow } from "@foundry/sandbox";
+import { sandboxContainers } from "@foundry/sandbox/store/tables";
 import {
   type Task,
   TaskError,
@@ -12,10 +17,16 @@ import {
 } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { tasks as taskTable } from "@foundry/tasks/store/tables";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
-import { executionScopes, readExecution } from "~/database/executions";
-import { ALL_WORKSPACES, ResourceView, type Shown } from "~/database/resources";
+import { readExecution } from "~/database/executions";
+import {
+  artifactRecords,
+  sandboxRecords,
+  sessionRecords,
+} from "~/database/resource-records";
+import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
+import { DatabaseSessionStore } from "~/database/sessions";
 import { readToolOutputsFromDatabase } from "~/database/tool-outputs";
 import type { StoreDatabase } from "~/database/types";
 import type { WorkspaceRegistry } from "~/database/workspaces";
@@ -24,7 +35,7 @@ import {
   matchesRunQuery,
   runSummaryFromRecord,
 } from "~/lib/runs/projection";
-import { type RunRecord, readRun, readRuns } from "~/lib/runs/records";
+import { isRunId, type RunRecord, readRun, readRuns } from "~/lib/runs/records";
 import type { RunInfo, RunPage, WorkspaceSummary } from "~/model/connection";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
@@ -180,9 +191,21 @@ export function resourceCommands(
     return map;
   }
 
+  async function runScopes(id: string): Promise<string[]> {
+    if (!isRunId(id)) {
+      return [];
+    }
+    const rows = await asBusy(() =>
+      database
+        .selectDistinct({ scope: queueRuns.scope })
+        .from(queueRuns)
+        .where(eq(queueRuns.id, id))
+    );
+    return rows.map((row) => row.scope);
+  }
+
   function viewFor(workspace?: string): ResourceView {
     return new ResourceView({
-      acceptWorkspace,
       database,
       scope: workspace === undefined ? ALL_WORKSPACES : { workspace },
     });
@@ -190,6 +213,32 @@ export function resourceCommands(
 
   function tasksFor(scope: string): Tasks {
     return new Tasks({ store: new SqliteTaskStore({ database, scope }) });
+  }
+
+  async function resourceScopes(
+    kind: keyof LocateKindMap,
+    id: string
+  ): Promise<string[]> {
+    if (!storableText(id)) {
+      return [];
+    }
+    const tables = {
+      artifact: artifactRows,
+      sandbox: sandboxContainers,
+      session: agentSessions,
+    } as const;
+    const table = tables[kind];
+    const visible =
+      kind === "sandbox"
+        ? sql`instr(${sandboxContainers.scope}, char(31)) = 0`
+        : undefined;
+    const rows = await asBusy(() =>
+      database
+        .selectDistinct({ scope: table.scope })
+        .from(table)
+        .where(and(visible, eq(table.id, id)))
+    );
+    return rows.map((row) => row.scope);
   }
 
   async function locate<K extends keyof LocateKindMap>(
@@ -200,25 +249,34 @@ export function resourceCommands(
     readonly value: LocateKindMap[K];
     readonly workspaceId: string;
   }> {
-    const view = viewFor(workspace);
-    const readers: {
-      readonly [P in keyof LocateKindMap]: () => Promise<
-        readonly Shown<LocateKindMap[P]>[]
-      >;
-    } = {
-      artifact: () => view.artifacts(),
-      sandbox: () => view.sandboxes(),
-      session: () => asBusy(() => view.sessions()),
-    };
-    const shown = await readers[kind]();
-    const matches = shown
-      .filter((entry) => entry.ref.id === id)
-      .map((entry) => ({
-        value: entry.value,
-        workspaceId: entry.ref.owner,
-      }));
     const label = `${kind.slice(0, 1).toUpperCase()}${kind.slice(1)}`;
-    return uniqueMatch(label, id, matches, await knownWorkspaces());
+    let scope = workspace;
+    if (scope === undefined) {
+      const scopes = (await resourceScopes(kind, id)).filter((entry) =>
+        acceptWorkspace(entry)
+      );
+      const match = uniqueMatch(
+        label,
+        id,
+        scopes.map((entry) => ({ value: entry, workspaceId: entry })),
+        await knownWorkspaces()
+      );
+      scope = match.workspaceId;
+    }
+    const readers: {
+      readonly [P in keyof LocateKindMap]: (
+        owner: string
+      ) => Promise<readonly LocateKindMap[P][]>;
+    } = {
+      artifact: (owner) => artifactRecords(database, owner, id),
+      sandbox: (owner) => sandboxRecords(database, owner, id),
+      session: (owner) => sessionRecords(database, owner, id),
+    };
+    const [found] = await asBusy(() => readers[kind](scope));
+    if (found === undefined || !acceptWorkspace(scope)) {
+      throw new DaemonCommandError("not_found", `${label} "${id}" not found`);
+    }
+    return { value: found, workspaceId: scope };
   }
 
   async function getRunInWorkspace(id: string, workspace: string) {
@@ -346,11 +404,10 @@ export function resourceCommands(
     async "artifacts.get"({ id, workspace }) {
       assertAcceptedWorkspace(workspace);
       const match = await locate("artifact", id, workspace);
-      const files = await viewFor(match.workspaceId).artifactFiles({
+      const files = await viewFor(match.workspaceId).artifactFiles(
         id,
-        kind: "artifact",
-        owner: match.workspaceId,
-      });
+        match.workspaceId
+      );
       return {
         files: [...files],
         item: { artifact: match.value, workspaceId: match.workspaceId },
@@ -358,11 +415,13 @@ export function resourceCommands(
     },
     async "artifacts.list"({ cursor, limit, workspace }) {
       assertAcceptedWorkspace(workspace);
-      const shown = await viewFor(workspace).artifacts();
+      const shown = (await viewFor(workspace).artifacts()).filter((entry) =>
+        acceptWorkspace(entry.workspaceId)
+      );
       return paginate(
         shown.map((entry) => ({
           artifact: entry.value,
-          workspaceId: entry.ref.owner,
+          workspaceId: entry.workspaceId,
         })),
         cursor,
         limit
@@ -374,9 +433,9 @@ export function resourceCommands(
         return await getRunInWorkspace(id, workspace);
       }
       const workspaces = await knownWorkspaces();
-      const scopes = [
-        ...new Set(await asBusy(() => executionScopes(database, id))),
-      ].filter((scope) => acceptWorkspace(scope));
+      const scopes = (await runScopes(id)).filter((scope) =>
+        acceptWorkspace(scope)
+      );
       const match = uniqueMatch(
         "Run",
         id,
@@ -441,11 +500,13 @@ export function resourceCommands(
     },
     async "sandboxes.list"({ cursor, limit, workspace }) {
       assertAcceptedWorkspace(workspace);
-      const shown = await viewFor(workspace).sandboxes();
+      const shown = (await viewFor(workspace).sandboxes()).filter((entry) =>
+        acceptWorkspace(entry.workspaceId)
+      );
       return paginate(
         shown.map((entry) => ({
           sandbox: entry.value,
-          workspaceId: entry.ref.owner,
+          workspaceId: entry.workspaceId,
         })),
         cursor,
         limit
@@ -454,10 +515,14 @@ export function resourceCommands(
     async "sessions.get"({ id, workspace }) {
       assertAcceptedWorkspace(workspace);
       const match = await locate("session", id, workspace);
-      const ref = { id, kind: "session" as const, owner: match.workspaceId };
       const tally = (
-        await asBusy(() => viewFor(match.workspaceId).messageTallies([ref]))
-      ).get(ref);
+        await asBusy(() =>
+          new DatabaseSessionStore({
+            database,
+            scope: match.workspaceId,
+          }).messageTallies([id])
+        )
+      ).get(id);
       return {
         item: {
           messages: tally?.messages ?? 0,
@@ -470,19 +535,21 @@ export function resourceCommands(
     async "sessions.list"({ cursor, limit, workspace }) {
       assertAcceptedWorkspace(workspace);
       const view = viewFor(workspace);
-      const sessions = await asBusy(() => view.sessions());
+      const sessions = (await asBusy(() => view.sessions())).filter((entry) =>
+        acceptWorkspace(entry.workspaceId)
+      );
       const page = paginate(sessions, cursor, limit);
       const tallies = await asBusy(() =>
-        view.messageTallies(page.items.map(({ ref }) => ref))
+        view.messageTallies(page.items.map(({ ref }) => ref.id))
       );
       return {
         items: page.items.map((entry) => {
-          const tally = tallies.get(entry.ref);
+          const tally = tallies.get(entry.ref.id);
           return {
             messages: tally?.messages ?? 0,
             session: entry.value,
             summarized: Boolean(tally?.summarized),
-            workspaceId: entry.ref.owner,
+            workspaceId: entry.workspaceId,
           };
         }),
         ...(page.nextCursor === undefined

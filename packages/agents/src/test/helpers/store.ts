@@ -26,6 +26,7 @@ export type SessionStoreMode =
 
 export interface SessionStoreCapabilities {
   readonly blockingTransactions?: boolean;
+  readonly globalSessionIds?: boolean;
   readonly reentrancyGuard?: boolean;
   readonly transactions?: boolean;
 }
@@ -664,7 +665,18 @@ export function describeSessionStore(
       await expect(b.getSession("s")).resolves.toBeNull();
       await expect(b.getMessage("m1")).resolves.toBeNull();
       await expect(b.listMessages("s")).resolves.toEqual([]);
-      await b.commit({ putSessions: [session("s", { title: "b" })] });
+      const duplicate = b.commit({
+        putSessions: [session("s", { title: "b" })],
+      });
+      if (capabilities.globalSessionIds) {
+        await expect(duplicate).rejects.toThrow();
+        await expect(b.getSession("s")).resolves.toBeNull();
+      } else {
+        await duplicate;
+        await expect(b.getSession("s")).resolves.toStrictEqual(
+          session("s", { title: "b" })
+        );
+      }
       await expect(a.getSession("s")).resolves.toStrictEqual(session("s"));
       await expect(storage("a").getSession("s")).resolves.toStrictEqual(
         session("s")

@@ -3,6 +3,7 @@ import type {
   ImageModelV4,
   LanguageModelV4,
   ProviderV4,
+  SharedV4ProviderMetadata,
 } from "@ai-sdk/provider";
 import { modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
@@ -12,6 +13,12 @@ export type TurnLimit = "native" | "steps" | "unsupported";
 export interface LanguageModelOptions {
   nativeMaxTurns?: number;
   workingDirectory?: string;
+}
+
+export interface ReportedCost {
+  readonly amount: number;
+  readonly estimate?: true;
+  readonly reference: string;
 }
 
 export interface Provider {
@@ -28,6 +35,9 @@ export interface Provider {
     options?: LanguageModelOptions
   ): LanguageModelV4;
   readonly models: readonly ProviderModelDefinition[];
+  reportedCallCost?(
+    metadata: SharedV4ProviderMetadata | undefined
+  ): ReportedCost | undefined;
   readonly turnLimit?: TurnLimit;
 }
 

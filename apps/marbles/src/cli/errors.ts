@@ -1,7 +1,10 @@
 import { ReentrantCallError } from "@foundry/lib/turns";
+import { TaskError } from "@foundry/tasks";
+import { UsageError as UsageDomainError } from "@foundry/usage";
 import { DatabaseBusyError } from "~/database/busy";
 import { IncompatibleDatabaseError } from "~/database/migrate";
 import { UnreadableDatabaseError } from "~/database/open";
+import { DuplicateResourceIdError } from "~/database/resource-changes";
 import { TaskStorageError } from "~/database/tasks";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { ConfigurationError } from "~/lib/providers/store";
@@ -27,6 +30,7 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof ConfigurationError ||
     error instanceof DaemonCommandError ||
     error instanceof DatabaseBusyError ||
+    error instanceof DuplicateResourceIdError ||
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
     error instanceof NoProcessError ||
@@ -38,7 +42,9 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof ResourceNotFoundError ||
     error instanceof RunEndedError ||
     error instanceof RunOutputError ||
+    error instanceof TaskError ||
     error instanceof TaskStorageError ||
-    error instanceof UnreadableDatabaseError
+    error instanceof UnreadableDatabaseError ||
+    error instanceof UsageDomainError
   );
 }

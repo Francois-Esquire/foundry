@@ -3,27 +3,29 @@ import {
   type ProcessState,
   processState,
 } from "@foundry/lib/node/process-identity";
+import { desc, inArray } from "drizzle-orm";
+import { asBusy } from "~/database/busy";
+import { readObserverStatus } from "~/database/changes";
 import type { GenerationRecord, GenerationState } from "~/database/generations";
-import {
-  readDatabase,
-  readLastRecovery,
-  readLiveGenerations,
-  readStoredObservers,
-  readStoredSchedules,
-  recordedWorkspaces,
-} from "~/database/open";
-import type { RunResource, Shown } from "~/database/resources";
+import { readDatabase } from "~/database/open";
+import type { RunResource, Shown, StoredResource } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
-import type { ScheduleSnapshot } from "~/database/triggers";
+import {
+  marblesGenerations,
+  marblesRecoveries,
+  marblesWorkspaces,
+} from "~/database/tables";
+import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import type { RecoveryReport } from "~/lib/recovery";
+import { recoveryReportSchema } from "~/lib/recovery/report";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { ProcessStatus } from "~/process/instance";
 import { readProcess } from "~/process/instance";
-import type { WorkspaceRecord } from "~/state/workspace";
 import { insideState } from "~/state/workspace";
 
 export interface StatusReport {
@@ -85,37 +87,89 @@ interface RunSummary {
 
 interface Shows {
   readonly artifacts: number;
+  readonly delivery: Awaited<ReturnType<typeof readObserverStatus>>;
+  readonly recovery: RecoveryReport | null;
   readonly runs: readonly Shown<RunResource>[];
+  readonly schedules: readonly ScheduleSnapshot[];
   readonly sessions: number;
 }
 
-const NOTHING_SHOWN: Shows = { artifacts: 0, runs: [], sessions: 0 };
+const NOTHING_SHOWN: Shows = {
+  artifacts: 0,
+  delivery: { failedDeliveries: [], observers: [] },
+  recovery: null,
+  runs: [],
+  schedules: [],
+  sessions: 0,
+};
 
 const RECENT = 5;
 
 export async function readStatus(stateRoot: string): Promise<StatusReport> {
-  const records = await recordedWorkspaces(stateRoot);
-  const shows =
-    records.length === 0
-      ? undefined
-      : await readDatabase(stateDatabase(stateRoot), async (database) => {
-          const read = new Map<string, Shows>();
-          for (const record of records) {
-            const view = new ResourceView({
-              acceptWorkspace: (workspaceId) =>
-                insideState(stateRoot, workspaceId),
-              database,
-              scope: { workspace: record.id },
-            });
-            read.set(record.id, {
-              artifacts: (await view.artifacts()).length,
-              runs: await view.runs(),
-              sessions: (await view.sessions()).length,
-            });
-          }
-          return read;
+  const durable = await asBusy(() =>
+    readDatabase(stateDatabase(stateRoot), async (database) => {
+      const rootView = new ResourceView({ database });
+      const listed = (await rootView.all("workspace")).filter(({ ref }) =>
+        insideState(stateRoot, ref.id)
+      );
+      const hostedRows = await database
+        .select({
+          hosted: marblesWorkspaces.hosted,
+          id: marblesWorkspaces.id,
+        })
+        .from(marblesWorkspaces);
+      const hostedById = new Map(hostedRows.map((row) => [row.id, row.hosted]));
+      const generationRows = await database
+        .select()
+        .from(marblesGenerations)
+        .where(
+          inArray(marblesGenerations.state, ["loading", "current", "retiring"])
+        )
+        .orderBy(desc(marblesGenerations.number));
+      const live: GenerationRecord[] = generationRows.map((row) => ({
+        error: row.error,
+        fingerprint: row.fingerprint,
+        number: row.number,
+        pid: row.pid,
+        started: row.started,
+        state: row.state,
+        workspaces: row.workspaces,
+      }));
+      const recoveryRows = await database.select().from(marblesRecoveries);
+      const recoveryById = new Map<string, RecoveryReport>();
+      for (const row of recoveryRows) {
+        const parsed = recoveryReportSchema.safeParse({
+          at: row.at,
+          steps: row.steps,
         });
-  const live = await readLiveGenerations(stateRoot);
+        if (parsed.success) {
+          recoveryById.set(row.scope, parsed.data);
+        }
+      }
+      const shows = new Map<string, Shows>();
+      for (const { ref } of listed) {
+        const view = new ResourceView({
+          database,
+          scope: { workspace: ref.id },
+        });
+        shows.set(ref.id, {
+          artifacts: await view.count("artifact"),
+          delivery: await readObserverStatus(database, ref.id),
+          recovery: recoveryById.get(ref.id) ?? null,
+          runs: await view.runs(),
+          schedules: await storedSchedules(
+            database,
+            ref.id,
+            NODE_OWNER_LIVENESS
+          ),
+          sessions: await view.count("session"),
+        });
+      }
+      return { hostedById, listed, live, shows };
+    })
+  );
+  const records = durable?.listed ?? [];
+  const live = durable?.live ?? [];
   const generations = live.map(generationStatus);
   const index = generations.findIndex(
     (generation) => generation.state === "current" && generation.alive
@@ -131,16 +185,12 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
     generations,
     process: readProcess(stateRoot) ?? null,
     root: stateRoot,
-    workspaces: await Promise.all(
-      records.map(async (record) =>
-        readWorkspaceStatus(
-          current,
-          record,
-          shows?.get(record.id) ?? NOTHING_SHOWN,
-          await readStoredSchedules(stateRoot, record.id),
-          await readLastRecovery(stateRoot, record.id),
-          await readStoredObservers(stateRoot, record.id)
-        )
+    workspaces: records.map((record) =>
+      readWorkspaceStatus(
+        current,
+        record,
+        durable?.hostedById.get(record.ref.id) ?? false,
+        durable?.shows.get(record.ref.id) ?? NOTHING_SHOWN
       )
     ),
   };
@@ -173,31 +223,29 @@ interface CurrentHost {
 
 function readWorkspaceStatus(
   current: CurrentHost | undefined,
-  record: WorkspaceRecord,
-  shows: Shows,
-  schedules: readonly ScheduleSnapshot[],
-  recovery: RecoveryReport | null,
-  delivery: Awaited<ReturnType<typeof readStoredObservers>>
+  { value: record }: StoredResource<"workspace">,
+  hosted: boolean,
+  shows: Shows
 ): WorkspaceStatus {
   const host =
-    record.hosted && current?.workspaces.includes(record.id) === true
+    hosted && current?.workspaces.includes(record.id) === true
       ? current
       : undefined;
   return {
     alive: host !== undefined,
     artifacts: shows.artifacts,
     config: record.config,
-    failedDeliveries: delivery.failedDeliveries,
+    failedDeliveries: shows.delivery.failedDeliveries,
     host: host === undefined ? null : "generation",
-    hosted: record.hosted,
+    hosted,
     id: record.id,
     lastSeen: record.lastSeen,
-    observers: delivery.observers,
+    observers: shows.delivery.observers,
     pid: host?.pid ?? null,
-    recovery,
+    recovery: shows.recovery,
     root: record.root,
     runs: runsStatus(shows.runs),
-    schedules: schedules.map(scheduleStatus),
+    schedules: shows.schedules.map(scheduleStatus),
     sessions: shows.sessions,
   };
 }

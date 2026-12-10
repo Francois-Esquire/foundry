@@ -48,6 +48,7 @@ workspace this machine has run, and says which of them the process hosts.
   daemon.log              stdout and stderr of the background daemon
   settings.json           global dashboard preferences (the theme), shared by
                           every workspace; the one file meant to be edited by hand
+  output/<runId>.jsonl    append-only output for marbles watch
   <workspace-id>/         one directory per workspace, below
 ```
 
@@ -58,7 +59,6 @@ stops what an engine that is gone left behind.
 
 ```text
 ~/.foundry/marbles/<workspace-id>/
-  output/<runId>.jsonl    append-only output for marbles watch
   locks/process           pid of a program hosting this workspace itself, when one
                           claims it; the Marbles process's engine generations
                           claim none, since two are alive at once during a switch

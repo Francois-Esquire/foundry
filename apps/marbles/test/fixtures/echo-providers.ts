@@ -1,8 +1,9 @@
+import type { ProviderPlugin } from "~/lib/providers/plugins";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { echoInstance } from "../helpers/echo";
 
-for (const plugin of [claudeCode, codex]) {
+function echo<S>(plugin: ProviderPlugin<S>) {
   const { create } = plugin;
   plugin.create = (setup) => {
     const created = create(setup);
@@ -12,3 +13,6 @@ for (const plugin of [claudeCode, codex]) {
     };
   };
 }
+
+echo(claudeCode);
+echo(codex);

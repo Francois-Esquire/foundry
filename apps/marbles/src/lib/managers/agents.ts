@@ -61,11 +61,7 @@ import {
   runTurnObserver,
 } from "~/lib/executions/observations";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
-import {
-  DIRECT_HARNESS,
-  harnessOf,
-  isCliHarness,
-} from "~/lib/managers/cli-harnesses";
+import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
@@ -561,7 +557,9 @@ function resolveRoute(deps: AgentsDeps, route: Route): Resolution<"text"> {
   try {
     return deps.models.resolve(
       "text",
-      selectionOf({ model: route.modelId, provider: route.provider })
+      route.exact
+        ? { exact: true, model: route.modelId, provider: route.provider }
+        : selectionOf({ model: route.modelId, provider: route.provider })
     );
   } catch (error) {
     const asked = route.provider ?? route.modelId;
@@ -785,6 +783,7 @@ function freshRoute(
       ? deps.defaultExecutor()
       : undefined;
   return {
+    exact: fallback !== undefined,
     modelId: definition.model ?? fallback?.model,
     provider: definition.provider ?? fallback?.provider,
   };
@@ -818,13 +817,17 @@ async function keptRoute(
     };
   }
   const { model, provider } = kept;
-  if (!namesRoute(definition, kept)) {
+  const now = deps.implementationOf?.(provider);
+  const names =
+    now === undefined ? [provider] : [provider, now, `${now}:${provider}`];
+  if (
+    !names.some((name) => namesRoute(definition, { model, provider: name }))
+  ) {
     throw new SessionRouteError(
       "SESSION_ROUTE_CONFLICT",
       `session ${pinned.id} runs on ${provider}/${model}, but its agent now names ${describeRoute(definition)}; start a new session`
     );
   }
-  const now = deps.implementationOf?.(provider);
   if (
     pinned.implementation !== undefined &&
     now !== undefined &&
@@ -835,7 +838,7 @@ async function keptRoute(
       `session ${pinned.id} ran on ${provider} as ${pinned.implementation}, which is now ${now}; start a new session`
     );
   }
-  return { modelId: model, provider };
+  return { exact: true, modelId: model, provider };
 }
 
 function namesRoute(
@@ -870,6 +873,7 @@ function describeRoute(definition: {
 }
 
 interface Route {
+  readonly exact?: boolean;
   readonly modelId: string | undefined;
   readonly provider: string | undefined;
 }
@@ -893,7 +897,6 @@ interface Opening {
   readonly options: SessionOptions;
   readonly prompt: string;
   readonly resolution: Resolution<"text">;
-  readonly route: Route;
   readonly site: SessionSite;
   readonly skills: Skill[];
 }
@@ -1001,10 +1004,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
   }
   const execution = deps.executionOf?.(resolution.provider);
   const executor: TurnExecutorRef = {
-    harness:
-      execution === undefined
-        ? harnessOf(resolution.provider)
-        : (execution?.harness ?? DIRECT_HARNESS),
+    harness: harnessOf(resolution.provider, execution),
     model: resolution.model,
     provider: resolution.provider,
   };
@@ -1035,11 +1035,13 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ? compile(definition[AGENT_PROMPT])
       : definition.prompt,
     resolution,
-    route,
     site,
     skills: resolvedSkills,
   };
-  const meter = site.consume && !options.sandbox ? costMeter() : undefined;
+  const meter =
+    site.consume && !options.sandbox && resolution.reportedCallCost
+      ? costMeter(resolution.reportedCallCost)
+      : undefined;
   const harness = options.sandbox
     ? await openSandboxSession(
         deps,
@@ -1226,13 +1228,11 @@ async function openLocalSession(
     options,
     prompt,
     resolution,
-    route,
     site,
     skills,
   }: Opening,
   meter: CostMeter | undefined
 ): Promise<SessionHarness> {
-  const { modelId, provider } = route;
   const opened = heldText(resolution, site, {
     ...(limit?.kind === "native" ? { nativeMaxTurns: limit.turns } : {}),
     workingDirectory: options.cwd ?? workingDirectory(site.cwd),
@@ -1241,9 +1241,9 @@ async function openLocalSession(
   const spec: AgentSpec = {
     id: definition.id,
     ...(mcp.length === 0 ? {} : { mcp: mcp.map((client) => client.id) }),
-    ...(modelId === undefined ? {} : { model: modelId }),
+    model: resolution.model,
     prompt,
-    ...(provider === undefined ? {} : { provider }),
+    provider: resolution.provider,
     skills: skills.map((skill) => skill.name),
   };
   const authorization =

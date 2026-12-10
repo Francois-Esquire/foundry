@@ -1,4 +1,5 @@
 import { and, asc, eq } from "drizzle-orm";
+import { recordResourceChanges } from "~/database/resource-changes";
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { nearestEnclosingWorkspace } from "~/lib/events/paths";
@@ -35,38 +36,79 @@ export class WorkspaceRegistry {
         ? null
         : options.cwd;
     const registersCwd = options.cwd === undefined ? {} : { cwd };
-    await this.#database
-      .insert(marblesWorkspaces)
-      .values({
-        config,
-        cwd,
-        firstSeen: now,
-        hosted: hosted ?? false,
-        id: workspace.id,
-        lastSeen: now,
-        root: workspace.root,
-      })
-      .onConflictDoUpdate({
-        set: {
+    await this.#database.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(marblesWorkspaces)
+        .where(eq(marblesWorkspaces.id, workspace.id));
+      if (existing !== undefined && existing.root !== workspace.root) {
+        throw new Error(
+          `Workspace ID "${workspace.id}" is already registered to a different root`
+        );
+      }
+      const nextHosted = hosted ?? existing?.hosted ?? false;
+      const nextCwd = options.cwd === undefined ? (existing?.cwd ?? null) : cwd;
+      const [record] = await tx
+        .insert(marblesWorkspaces)
+        .values({
           config,
+          cwd,
+          firstSeen: now,
+          hosted: hosted ?? false,
+          id: workspace.id,
           lastSeen: now,
-          ...registersCwd,
           root: workspace.root,
-          ...(hosted === undefined ? {} : { hosted }),
-        },
-        target: marblesWorkspaces.id,
-      });
+        })
+        .onConflictDoUpdate({
+          set: {
+            config,
+            lastSeen: now,
+            ...registersCwd,
+            ...(hosted === undefined ? {} : { hosted }),
+          },
+          setWhere: eq(marblesWorkspaces.root, workspace.root),
+          target: marblesWorkspaces.id,
+        })
+        .returning({ id: marblesWorkspaces.id });
+      if (record === undefined) {
+        throw new Error(
+          `Workspace ID "${workspace.id}" is already registered to a different root`
+        );
+      }
+      const meaningful =
+        existing === undefined ||
+        existing.config !== config ||
+        existing.cwd !== nextCwd ||
+        existing.hosted !== nextHosted;
+      if (meaningful) {
+        await recordResourceChanges(tx, [
+          {
+            id: workspace.id,
+            kind: "workspace",
+            removed: false,
+            workspaceId: null,
+          },
+        ]);
+      }
+    });
   }
 
   async unhost(id: string): Promise<boolean> {
-    const cleared = await this.#database
-      .update(marblesWorkspaces)
-      .set({ hosted: false })
-      .where(
-        and(eq(marblesWorkspaces.id, id), eq(marblesWorkspaces.hosted, true))
-      )
-      .returning({ id: marblesWorkspaces.id });
-    return cleared.length > 0;
+    return this.#database.transaction(async (tx) => {
+      const cleared = await tx
+        .update(marblesWorkspaces)
+        .set({ hosted: false })
+        .where(
+          and(eq(marblesWorkspaces.id, id), eq(marblesWorkspaces.hosted, true))
+        )
+        .returning({ id: marblesWorkspaces.id });
+      if (cleared.length > 0) {
+        await recordResourceChanges(tx, [
+          { id, kind: "workspace", removed: false, workspaceId: null },
+        ]);
+      }
+      return cleared.length > 0;
+    });
   }
 
   async read(id: string): Promise<WorkspaceRecord | undefined> {

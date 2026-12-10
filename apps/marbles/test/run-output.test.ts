@@ -15,12 +15,7 @@ it.each(["completed", "failed", "cancelled"] as const)(
   "drains the final burst appended between EOF and owner exit (%s)",
   async (status) => {
     const root = await mkdtemp(join(tmpdir(), "marbles-output-race-"));
-    const output = new RunOutput(
-      join(root, "workspace"),
-      "rn-race",
-      "race",
-      () => undefined
-    );
+    const output = new RunOutput(root, "rn-race", "race", () => undefined);
     const finalText = `${"x".repeat(100_000)}final burst 🌿`;
     const gone = vi.mocked(isGone);
     gone.mockImplementationOnce(() => {
@@ -49,21 +44,11 @@ it.each(["completed", "failed", "cancelled"] as const)(
 
 it("checks the new owner when a start record arrives after the old owner exited", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-output-adopted-"));
-  const old = new RunOutput(
-    join(root, "workspace"),
-    "rn-adopted",
-    "adopted",
-    () => undefined
-  );
+  const old = new RunOutput(root, "rn-adopted", "adopted", () => undefined);
   const gone = vi.mocked(isGone);
   let adopter: RunOutput | undefined;
   gone.mockImplementationOnce(() => {
-    adopter = new RunOutput(
-      join(root, "workspace"),
-      "rn-adopted",
-      "adopted",
-      () => undefined
-    );
+    adopter = new RunOutput(root, "rn-adopted", "adopted", () => undefined);
     return true;
   });
   let text = "";

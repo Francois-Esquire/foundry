@@ -326,7 +326,7 @@ async function executions(
           .from(queueRuns)
           .where(eq(queueRuns.scope, scope));
         const found = await Promise.all(
-          runs.map((run) => readExecution(database, scope, run.id))
+          runs.map((run) => readExecution(database, run.id, scope))
         );
         return found.flatMap((run) =>
           run === null

@@ -1,4 +1,3 @@
-import { dirname, resolve } from "node:path";
 import type { SessionMessage, SessionRecord } from "@foundry/agents/session";
 import type {
   MessagePageQuery,
@@ -62,8 +61,7 @@ import type { RecordedUsageFact } from "~/lib/usage";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 import type { StoredUsage, UsageStore } from "~/lib/usage/store";
 import { storedUsageFact } from "~/lib/usage/store";
-import type { Workspace } from "~/state/workspace";
-import { insideState, realPathOf, workspaceState } from "~/state/workspace";
+import { defaultStateRoot, insideState, realPathOf } from "~/state/workspace";
 
 export function localParentScope(
   database: StoreDatabase,
@@ -339,29 +337,6 @@ export function withWorkspaceDatabase(
     },
     release: claim(),
   };
-}
-
-function defaultStateRoot(
-  state: string,
-  root: string,
-  workspaceId: string
-): string {
-  const dir = resolve(state);
-  return placedByMarbles(dir, root, workspaceId) ? dirname(dir) : dir;
-}
-
-function placedByMarbles(
-  dir: string,
-  root: string,
-  workspaceId: string
-): boolean {
-  let placed: Workspace;
-  try {
-    placed = workspaceState(dirname(dir), root);
-  } catch {
-    return false;
-  }
-  return placed.id === workspaceId && placed.dir === dir;
 }
 
 class LazyDatabase {

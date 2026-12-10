@@ -21,7 +21,13 @@ const BUNDLED = "bundled.ts";
 const UNRELEASED = 0;
 
 interface Journal {
-  entries: { tag: string; when: number }[];
+  entries: {
+    breakpoints: boolean;
+    idx: number;
+    tag: string;
+    version: string;
+    when: number;
+  }[];
 }
 
 export function generateMigrations(): void {
