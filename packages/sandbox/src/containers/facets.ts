@@ -227,6 +227,7 @@ function createGuestAdapter(
       const target = active("endpoint");
       return target.endpoint?.(guestPort);
     },
+    env: spec.env,
     async exec(command: SandboxCommand, options?: SandboxExecOptions) {
       return active("exec").exec(command, execOptions(options));
     },
@@ -478,6 +479,7 @@ function buildContainerFacets(
 
   return Object.freeze({
     ...base,
+    env: guest.env,
     files,
     ...(ports === undefined ? {} : { ports }),
     ...(processes === undefined ? {} : { processes }),

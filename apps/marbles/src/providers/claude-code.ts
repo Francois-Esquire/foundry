@@ -7,6 +7,7 @@ import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/clau
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
+import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
@@ -36,13 +37,7 @@ function accountEnvironment(
   const subscription = settings.auth || settings.oauthToken;
   const bound = subscription || settings.apiKey || settings.baseURL;
   const env = bound
-    ? withoutVariables(host, [
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-      ])
+    ? withoutVariables(host, CLI_HARNESSES["claude-code"].accountRouting)
     : host;
   if (subscription) {
     return {

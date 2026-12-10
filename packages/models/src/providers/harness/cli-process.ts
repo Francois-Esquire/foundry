@@ -1,4 +1,6 @@
 const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 1000;
+const DEFAULT_STDERR_TAIL_BYTES = 8 * 1024;
+const STDERR_TAIL_MARKER = " | stderr (tail):";
 const NEWLINE_BYTE = 0x0a;
 const ignore = (): void => undefined;
 
@@ -34,6 +36,7 @@ export interface CliLineChannelOptions {
   readonly exitDrainTimeoutMs?: number;
   readonly label: string;
   readonly maxLineBytes: number;
+  readonly maxStderrBytes?: number;
   readonly onClose: (error: Error, reason?: CliLineChannelCloseReason) => void;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
@@ -97,6 +100,7 @@ export class CliLineChannel {
   private readonly signal: AbortSignal;
   private readonly options: CliLineChannelOptions;
   private readonly exitDrainTimeoutMs: number;
+  private readonly maxStderrBytes: number;
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
   private readonly stderrReader:
@@ -108,7 +112,9 @@ export class CliLineChannel {
   private readonly stderrTask: Promise<void>;
   private readonly done: Promise<void>;
   private readonly pendingChunks: Uint8Array[] = [];
+  private readonly stderrChunks: Uint8Array[] = [];
   private pendingBytes = 0;
+  private stderrBytes = 0;
   private stopped: boolean;
   private processExited: boolean;
   private exitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,6 +130,7 @@ export class CliLineChannel {
     this.options = options;
     this.exitDrainTimeoutMs =
       options.exitDrainTimeoutMs ?? DEFAULT_EXIT_DRAIN_TIMEOUT_MS;
+    this.maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_TAIL_BYTES;
     this.reader = child.stdout.getReader();
     this.writer = child.stdin.getWriter();
     this.stderrReader = child.stderr?.getReader();
@@ -171,6 +178,19 @@ export class CliLineChannel {
     return this.done;
   }
 
+  get stderrTail(): string {
+    if (this.stderrBytes === 0) {
+      return "";
+    }
+    const combined = new Uint8Array(this.stderrBytes);
+    let offset = 0;
+    for (const chunk of this.stderrChunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(combined).trim();
+  }
+
   writeLine(line: string): Promise<void> {
     if (this.stopped) {
       return Promise.reject(this.errorFor("closed"));
@@ -196,7 +216,18 @@ export class CliLineChannel {
   }
 
   private errorFor(reason: CliLineChannelCloseReason | "closed"): Error {
-    return new Error(closeMessage(this.options.label, reason));
+    const message = closeMessage(this.options.label, reason);
+    const tail = this.stderrTail;
+    if (
+      tail &&
+      (reason === "exited" ||
+        reason === "stdin" ||
+        reason === "stdout" ||
+        reason === "transport")
+    ) {
+      return new Error(`${message}${STDERR_TAIL_MARKER} ${tail}`);
+    }
+    return new Error(message);
   }
 
   private closeWithReason(reason: CliLineChannelCloseReason): void {
@@ -253,14 +284,49 @@ export class CliLineChannel {
     this.options.onClose(error, reason);
   }
 
+  private appendStderr(chunk: Uint8Array): void {
+    if (chunk.byteLength === 0 || this.maxStderrBytes <= 0) {
+      return;
+    }
+    if (chunk.byteLength >= this.maxStderrBytes) {
+      this.stderrChunks.length = 0;
+      this.stderrChunks.push(
+        chunk.slice(chunk.byteLength - this.maxStderrBytes)
+      );
+      this.stderrBytes = this.maxStderrBytes;
+      return;
+    }
+    this.stderrChunks.push(chunk.slice());
+    this.stderrBytes += chunk.byteLength;
+    let excess = this.stderrBytes - this.maxStderrBytes;
+    while (excess > 0 && this.stderrChunks.length > 0) {
+      const [first] = this.stderrChunks;
+      if (!first) {
+        break;
+      }
+      if (first.byteLength <= excess) {
+        this.stderrChunks.shift();
+        this.stderrBytes -= first.byteLength;
+        excess -= first.byteLength;
+      } else {
+        this.stderrChunks[0] = first.subarray(excess);
+        this.stderrBytes -= excess;
+        excess = 0;
+      }
+    }
+  }
+
   private async drainStderr(
     reader: ReadableStreamDefaultReader<Uint8Array>
   ): Promise<void> {
     try {
       while (!this.stopped) {
-        const { done } = await reader.read();
+        const { done, value } = await reader.read();
         if (done) {
           return;
+        }
+        if (value && value.byteLength > 0) {
+          this.appendStderr(value);
         }
       }
     } catch {

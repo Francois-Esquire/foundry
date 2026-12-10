@@ -53,8 +53,22 @@ interface GuestAuthentication {
 export type GuestAuth<H extends CliHarness = CliHarness> =
   GuestAuthentication[H];
 
+export interface GuestAuthOptions {
+  readonly apiKey?: string;
+  readonly bin?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly modelId?: string;
+  readonly oauthToken?: string;
+}
+
+export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
+  options: GuestAuthOptions
+) => Promise<GuestAuth<H>>;
+
 export interface CliHarnessDescriptor<H extends CliHarness> {
+  readonly accountRouting: readonly string[];
   artifact(architecture: GuestArchitecture): GuestArtifact;
+  readonly authenticate?: GuestAuthenticator<H>;
   env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
   readonly executor: TurnExecutorRef & { readonly harness: H };
   readonly expectedVersion: string;
@@ -90,6 +104,13 @@ export const CLI_HARNESSES: {
   readonly [H in CliHarness]: CliHarnessDescriptor<H>;
 } = {
   "claude-code": {
+    accountRouting: [
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_USE_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+    ],
     artifact: (architecture) => ({
       executable: "/opt/foundry/bin/claude",
       files: [
@@ -120,6 +141,11 @@ export const CLI_HARNESSES: {
     stateDir: CLAUDE_STATE_DIR,
   },
   codex: {
+    accountRouting: [
+      "OPENAI_BASE_URL",
+      "AZURE_OPENAI_ENDPOINT",
+      "AZURE_OPENAI_API_KEY",
+    ],
     artifact: (architecture) => ({
       executable: "/opt/foundry/bin/codex",
       files: CODEX_MEMBERS.map((member) => ({
@@ -140,6 +166,13 @@ export const CLI_HARNESSES: {
     stateDir: CODEX_STATE_DIR,
   },
   pi: {
+    accountRouting: [
+      "ANTHROPIC_BASE_URL",
+      "OPENAI_BASE_URL",
+      "AZURE_OPENAI_ENDPOINT",
+      "AZURE_OPENAI_API_KEY",
+      "GOOGLE_GEMINI_BASE_URL",
+    ],
     artifact: (architecture) => ({
       archive: {
         sha256: PI_CHECKSUMS[architecture],
@@ -204,4 +237,22 @@ export function harnessOf(
 
 export function isGuestArchitecture(name: string): name is GuestArchitecture {
   return Object.hasOwn(NPM_ARCHITECTURE, name);
+}
+
+export function assertSafeContainerEnvironment(
+  harness: CliHarness,
+  containerEnv: Readonly<Record<string, string>> | undefined,
+  accountRouting: readonly string[] = CLI_HARNESSES[harness].accountRouting
+): void {
+  if (!containerEnv) {
+    return;
+  }
+  const conflicts = accountRouting.filter(
+    (key) => Object.hasOwn(containerEnv, key) && containerEnv[key] !== undefined
+  );
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot start ${harness} session: container environment defines account-routing variable(s): ${conflicts.join(", ")}.`
+    );
+  }
 }

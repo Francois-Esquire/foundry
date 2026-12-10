@@ -6,7 +6,14 @@ import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
 import { codexApiKey } from "@foundry/models/providers/codex";
 import { z } from "zod";
-import type { CliHarness, GuestAuth } from "~/lib/managers/cli-harnesses";
+import {
+  CLI_HARNESSES,
+  type CliHarness,
+  type CliHarnessDescriptor,
+  type GuestAuth,
+  type GuestAuthenticator,
+  type GuestAuthOptions,
+} from "~/lib/managers/cli-harnesses";
 
 const execute = execFileRecorded;
 const claudeLogin = z.object({
@@ -154,20 +161,18 @@ export async function claudeSubscriptionToken(
   );
 }
 
-type SubscriptionLogins = {
-  readonly [H in CliHarness]: (
-    oauthToken?: string,
-    modelId?: string,
-    env?: Readonly<Record<string, string>>,
-    bin?: string
-  ) => Promise<GuestAuth<H>>;
+export interface HostCliHarnessDescriptor<H extends CliHarness>
+  extends CliHarnessDescriptor<H> {
+  authenticate(options: GuestAuthOptions): Promise<GuestAuth<H>>;
+}
+
+type HarnessAuthenticators = {
+  readonly [H in CliHarness]: GuestAuthenticator<H>;
 };
 
-const CLOUD_ROUTES = [
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "CLAUDE_CODE_USE_FOUNDRY",
-];
+const CLOUD_ROUTES = CLI_HARNESSES["claude-code"].accountRouting.filter(
+  (name) => name.startsWith("CLAUDE_CODE_USE_")
+);
 
 function isEnabled(value?: string): boolean {
   const normalized = value?.trim().toLowerCase();
@@ -214,60 +219,114 @@ function checkCodexRoute(
   }
 }
 
-const SUBSCRIPTIONS: SubscriptionLogins = {
-  "claude-code": async (override, _modelId, env) => {
-    if (override) {
-      return { kind: "oauth", token: override };
-    }
-    if (
-      CLOUD_ROUTES.some((name) => isEnabled(env?.[name])) ||
-      env?.ANTHROPIC_AUTH_TOKEN?.trim()
-    ) {
+function verifiedAuth<H extends CliHarness>(
+  harness: H,
+  authenticate: GuestAuthenticator<H>
+): GuestAuthenticator<H> {
+  return async (options) => {
+    const auth = await authenticate(options);
+    if (isBlank(auth)) {
       throw new Error(
-        "This Claude Code provider's cloud or bearer-token authentication is unsupported in a sandbox."
+        `${harness} requires explicit per-session authentication.`
       );
     }
-    const apiKey = env?.ANTHROPIC_API_KEY?.trim();
-    const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
-    if (apiKey) {
-      return claudeApiKey(apiKey, env);
-    }
-    if (
-      baseURL &&
-      endpoint("ANTHROPIC_BASE_URL", baseURL)?.origin !==
-        "https://api.anthropic.com"
-    ) {
-      throw new Error(
-        "A custom Claude Code endpoint requires its API key for sandbox sessions."
-      );
-    }
-    return {
-      kind: "oauth",
-      token: await claudeSubscriptionToken({
-        env,
-        oauthToken: env?.CLAUDE_CODE_OAUTH_TOKEN,
-      }),
-    };
-  },
-  codex: async (_oauthToken, _modelId, env) => {
-    const apiKey = codexApiKey(env);
-    return apiKey
-      ? { apiKey, kind: "apiKey" }
-      : {
-          kind: "chatgpt",
-          tokens: await codexSubscriptionTokens(env),
-        };
-  },
-  pi: async (_oauthToken, modelId, env, bin) => ({
-    apiKey: await piCredential(modelId, (model) =>
-      execute(bin ?? "pi", ["auth", "print-api-key", "--model", model], {
-        ...(env ? { env } : {}),
-        maxBuffer: 64 * 1024,
-        timeout: 30_000,
-      }).then(({ stdout }) => stdout)
+    return auth;
+  };
+}
+
+async function authenticateClaudeCode(
+  options: GuestAuthOptions
+): Promise<GuestAuth<"claude-code">> {
+  if (options.apiKey) {
+    return claudeApiKey(options.apiKey, options.env);
+  }
+  if (options.oauthToken) {
+    return { kind: "oauth", token: options.oauthToken };
+  }
+  if (
+    CLOUD_ROUTES.some((name) => isEnabled(options.env?.[name])) ||
+    options.env?.ANTHROPIC_AUTH_TOKEN?.trim()
+  ) {
+    throw new Error(
+      "This Claude Code provider's cloud or bearer-token authentication is unsupported in a sandbox."
+    );
+  }
+  const apiKey = options.env?.ANTHROPIC_API_KEY?.trim();
+  const baseURL = options.env?.ANTHROPIC_BASE_URL?.trim();
+  if (apiKey) {
+    return claudeApiKey(apiKey, options.env);
+  }
+  if (
+    baseURL &&
+    endpoint("ANTHROPIC_BASE_URL", baseURL)?.origin !==
+      "https://api.anthropic.com"
+  ) {
+    throw new Error(
+      "A custom Claude Code endpoint requires its API key for sandbox sessions."
+    );
+  }
+  return {
+    kind: "oauth",
+    token: await claudeSubscriptionToken({
+      env: options.env,
+      oauthToken: options.env?.CLAUDE_CODE_OAUTH_TOKEN,
+    }),
+  };
+}
+
+async function authenticateCodex(
+  options: GuestAuthOptions
+): Promise<GuestAuth<"codex">> {
+  checkCodexRoute(options.env);
+  if (options.apiKey) {
+    return { apiKey: options.apiKey, kind: "apiKey" };
+  }
+  const apiKey = codexApiKey(options.env);
+  return apiKey
+    ? { apiKey, kind: "apiKey" }
+    : {
+        kind: "chatgpt",
+        tokens: await codexSubscriptionTokens(options.env),
+      };
+}
+
+async function authenticatePi(
+  options: GuestAuthOptions
+): Promise<GuestAuth<"pi">> {
+  if (options.apiKey) {
+    return { apiKey: options.apiKey, kind: "apiKey" };
+  }
+  return {
+    apiKey: await piCredential(options.modelId, (model) =>
+      execute(
+        options.bin ?? "pi",
+        ["auth", "print-api-key", "--model", model],
+        {
+          ...(options.env ? { env: options.env } : {}),
+          maxBuffer: 64 * 1024,
+          timeout: 30_000,
+        }
+      ).then(({ stdout }) => stdout)
     ),
     kind: "apiKey",
-  }),
+  };
+}
+
+export const GUEST_HARNESSES: {
+  readonly [H in CliHarness]: HostCliHarnessDescriptor<H>;
+} = {
+  "claude-code": {
+    ...CLI_HARNESSES["claude-code"],
+    authenticate: verifiedAuth("claude-code", authenticateClaudeCode),
+  },
+  codex: {
+    ...CLI_HARNESSES.codex,
+    authenticate: verifiedAuth("codex", authenticateCodex),
+  },
+  pi: {
+    ...CLI_HARNESSES.pi,
+    authenticate: verifiedAuth("pi", authenticatePi),
+  },
 };
 
 export async function piCredential(
@@ -296,36 +355,14 @@ export async function piCredential(
 
 export async function guestAuth<H extends CliHarness>(
   harness: H,
-  options: {
-    readonly apiKey?: string;
-    readonly bin?: string;
-    readonly env?: Readonly<Record<string, string>>;
-    readonly oauthToken?: string;
-    readonly modelId?: string;
-  },
-  logins: SubscriptionLogins = SUBSCRIPTIONS
+  options: GuestAuthOptions,
+  authenticators?: Partial<HarnessAuthenticators>
 ): Promise<GuestAuth<H>> {
-  if (harness === "codex") {
-    checkCodexRoute(options.env);
+  const override = authenticators?.[harness];
+  if (override) {
+    return await verifiedAuth(harness, override)(options);
   }
-  let auth: GuestAuth<H>;
-  if (options.apiKey) {
-    auth =
-      harness === "claude-code"
-        ? claudeApiKey(options.apiKey, options.env)
-        : { apiKey: options.apiKey, kind: "apiKey" };
-  } else {
-    auth = await logins[harness](
-      options.oauthToken,
-      options.modelId,
-      options.env,
-      options.bin
-    );
-  }
-  if (isBlank(auth)) {
-    throw new Error(`${harness} requires explicit per-session authentication.`);
-  }
-  return auth;
+  return await GUEST_HARNESSES[harness].authenticate(options);
 }
 
 function isBlank(auth: GuestAuth): boolean {

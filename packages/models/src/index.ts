@@ -30,7 +30,23 @@ export type {
   TurnLimit,
 } from "./provider";
 export { fromSdk, servesKind } from "./provider";
-export type { CliProcess, CliSpawn } from "./providers/harness/cli-process";
+export {
+  CliLineChannel,
+  type CliLineChannelCloseReason,
+  type CliLineChannelOptions,
+  type CliProcess,
+  type CliSpawn,
+} from "./providers/harness/cli-process";
+export {
+  JsonRpcError,
+  type JsonRpcErrorObject,
+  type JsonRpcId,
+  type JsonRpcIncoming,
+  JsonRpcPeer,
+  type JsonRpcPeerOptions,
+  type JsonRpcRequestOptions,
+  type JsonRpcWireCodec,
+} from "./providers/harness/json-rpc";
 export type { KindModels, OpenOptions, Resolution } from "./resolution";
 export type { ModelSelection, Route } from "./selection";
 export { formatSelection } from "./selection";

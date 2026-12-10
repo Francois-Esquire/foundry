@@ -19,9 +19,11 @@ import type { Tool, ToolSet } from "ai";
 import type { SandboxAgentOptions } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
+  assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
   type GuestAuth,
+  type GuestAuthOptions,
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
 import { resolveCompaction } from "~/lib/managers/session-options";
@@ -48,13 +50,7 @@ export type GuestDriver = (
 
 type SandboxGuestAuth = <H extends CliHarness>(
   harness: H,
-  options: {
-    readonly apiKey?: string;
-    readonly bin?: string;
-    readonly env?: Readonly<Record<string, string>>;
-    readonly modelId?: string;
-    readonly oauthToken?: string;
-  }
+  options: GuestAuthOptions
 ) => Promise<GuestAuth<H>>;
 
 type SandboxPrepareGuest = (
@@ -235,7 +231,7 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution | undefined,
-  resolveAuth: SandboxGuestAuth
+  resolveAuth: SandboxGuestAuth | undefined
 ): Promise<GuestAuth<H>> {
   const overridesAccount = Boolean(
     options.apiKey || (harness === "claude-code" && options.oauthToken)
@@ -244,13 +240,23 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
     execution?.assertAccount?.(modelId);
   }
   const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
-  return await resolveAuth(harness, {
+  const authOptions: GuestAuthOptions = {
     ...options,
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(execution ? { env: execution.env } : {}),
     ...(execution?.bin ? { bin: execution.bin } : {}),
     modelId,
-  });
+  };
+  if (resolveAuth !== undefined) {
+    return await resolveAuth(harness, authOptions);
+  }
+  const descriptorAuthenticate = execution?.guest.authenticate;
+  if (descriptorAuthenticate !== undefined) {
+    return (await descriptorAuthenticate(authOptions)) as GuestAuth<H>;
+  }
+  throw new Error(
+    `CLI harness "${harness}" requires guestAuth to be configured.`
+  );
 }
 
 async function cliSession(
@@ -265,6 +271,12 @@ async function cliSession(
     );
   }
   const profile = options.profile ?? SCHEDULED_PROFILE;
+  const descriptor = execution?.guest ?? CLI_HARNESSES[harness];
+  assertSafeContainerEnvironment(
+    harness,
+    container.env,
+    descriptor.accountRouting
+  );
   const { nativeId } = container.row;
   if (!nativeId) {
     throw new Error("Sandbox has no active guest instance.");
@@ -277,7 +289,10 @@ async function cliSession(
   );
   const modelId = settings.wireModelId ?? settings.modelId;
   const resolveAuth = settings.guestAuth;
-  if (resolveAuth === undefined) {
+  if (
+    resolveAuth === undefined &&
+    execution?.guest.authenticate === undefined
+  ) {
     throw new Error(
       `CLI harness "${harness}" requires guestAuth to be configured.`
     );

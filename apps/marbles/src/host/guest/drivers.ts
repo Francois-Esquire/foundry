@@ -9,7 +9,12 @@ import {
 } from "@foundry/sandbox";
 import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
-import type { CliHarness } from "~/lib/managers/cli-harnesses";
+import {
+  assertSafeContainerEnvironment,
+  CLI_HARNESSES,
+  type CliHarness,
+  isCliHarness,
+} from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
 function requireSpawn(settings: SandboxSessionSettings) {
@@ -169,24 +174,61 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   };
 }
 
-function guestSpawn(
+interface GuestSpawnRequest {
+  readonly argv: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
+function assertSafeSpawnEnvironment(settings: SandboxSessionSettings): void {
+  if (!isCliHarness(settings.harness)) {
+    return;
+  }
+  const { accountRouting } =
+    settings.execution?.guest ?? CLI_HARNESSES[settings.harness];
+  assertSafeContainerEnvironment(
+    settings.harness,
+    settings.container.env,
+    accountRouting
+  );
+}
+
+function spawnGuestProcess(
+  settings: SandboxSessionSettings,
+  baseEnvironment: Readonly<Record<string, string>>,
+  request: GuestSpawnRequest
+): Promise<SandboxPipedProcess> {
+  assertSafeSpawnEnvironment(settings);
+  const spawn = requireSpawn(settings);
+  return spawn(request.argv, {
+    cwd: request.cwd || DEFAULT_SANDBOX_WORKING_DIRECTORY,
+    environment: { ...baseEnvironment, ...request.env },
+    signal: request.signal
+      ? AbortSignal.any([settings.signal, request.signal])
+      : settings.signal,
+  });
+}
+
+export function guestSpawn(
   settings: SandboxSessionSettings,
   environment: Readonly<Record<string, string>>
 ): CliSpawn {
-  const spawn = requireSpawn(settings);
-  return async (argv, { signal }) =>
+  requireSpawn(settings);
+  return async (argv, { cwd, env, signal }) =>
     sandboxProcessToCliProcess(
-      await spawn(argv, {
-        cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-        environment,
-        signal: AbortSignal.any([settings.signal, signal]),
+      await spawnGuestProcess(settings, environment, {
+        argv,
+        cwd,
+        env,
+        signal,
       })
     );
 }
 
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   "claude-code": async ({ guest, settings }) => {
-    const spawnProcess = requireSpawn(settings);
+    requireSpawn(settings);
     const { createClaudeCodeDriver } = await import(
       "@foundry/models/providers/claude-code"
     );
@@ -201,12 +243,10 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       },
       spawnClaudeCodeProcess: (spawn) =>
         prepareSandboxProcess(() =>
-          spawnProcess([guest.executable, ...spawn.args], {
+          spawnGuestProcess(settings, guest.environment, {
+            argv: [guest.executable, ...spawn.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            environment: guest.environment,
-            signal: spawn.signal
-              ? AbortSignal.any([settings.signal, spawn.signal])
-              : settings.signal,
+            signal: spawn.signal,
           })
         ),
     });

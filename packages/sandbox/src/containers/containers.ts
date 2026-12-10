@@ -456,6 +456,9 @@ export function createContainers(options: CreateContainersOptions): Containers {
       get commands() {
         return entry.vm.facets.commands;
       },
+      get env() {
+        return entry.vm.facets.env;
+      },
       get files() {
         return entry.vm.facets.files;
       },
