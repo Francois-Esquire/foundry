@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { GitHub, Manifest } from "release-please";
 import { configureLibraryGroup } from "./library-group";
 import { discoverWorkspaces } from "./release";
+import { createRetryFetch } from "./retry-fetch";
 import { WorkspacePlugin } from "./workspace-plugin";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -12,7 +13,12 @@ const token = process.env.GH_TOKEN;
 if (!(owner && repo && token)) {
   throw new Error("GITHUB_REPOSITORY and GH_TOKEN are required");
 }
-const github = await GitHub.create({ owner, repo, token });
+const github = await GitHub.create({
+  fetch: createRetryFetch(),
+  owner,
+  repo,
+  token,
+});
 const manifest = await Manifest.fromManifest(github, "main");
 configureLibraryGroup(manifest, discoverWorkspaces(root));
 manifest.plugins.push(
