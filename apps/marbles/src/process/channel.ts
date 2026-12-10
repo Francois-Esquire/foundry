@@ -146,14 +146,24 @@ export class Channel {
     this.#next += 1;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { reject, resolve });
-      this.#transport.send(
-        params === undefined ? { id, method } : { id, method, params }
-      );
+      try {
+        this.#transport.send(
+          params === undefined ? { id, method } : { id, method, params }
+        );
+      } catch (error) {
+        this.#pending.delete(id);
+        reject(error);
+      }
     });
   }
 
   notify(method: string, params?: unknown): void {
-    this.#send(params === undefined ? { method } : { method, params });
+    try {
+      this.#send(params === undefined ? { method } : { method, params });
+    } catch {
+      // Notifications are fire-and-forget; drop oversized or unserializable
+      // messages rather than throwing out of socket/event callbacks.
+    }
   }
 
   close(): void {
