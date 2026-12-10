@@ -1,15 +1,19 @@
+import { basename } from "node:path";
+import { useRef } from "react";
 import { Action } from "~/components/ui/action";
 import { Panel } from "~/components/ui/panel";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
-import type {
-  ProviderSettingAction,
-  ProviderSettingSnapshot,
-  SettingsScope,
-  SettingsSnapshot,
-  ThemeName,
-  WorkspaceConfigSnapshot,
+import {
+  type ProviderSettingAction,
+  type ProviderSettingEntry,
+  type ProviderSettingSnapshot,
+  providerSettingEntries,
+  type SettingsScope,
+  type SettingsSnapshot,
+  type ThemeName,
+  type WorkspaceConfigSnapshot,
 } from "~/model/settings";
 
 export interface ThemeChoice {
@@ -133,7 +137,12 @@ function ConfiguredProviderRow({
     kind: entry.enabled ? "disable" : "enable",
   };
   return (
-    <box columnGap={2} flexDirection="row" flexWrap="wrap">
+    <box
+      columnGap={2}
+      flexDirection="row"
+      flexWrap="wrap"
+      id={`provider:row:${entry.id}`}
+    >
       <Text>
         <span
           fg={selected ? theme.colors.primary : theme.colors.mutedForeground}
@@ -162,62 +171,57 @@ function ConfiguredProviderRow({
 }
 
 function ProvidersSection({
+  entries,
   onProviderAction,
-  providers,
   selectedProvider,
 }: {
+  readonly entries: readonly ProviderSettingEntry[];
   readonly onProviderAction?: (action: ProviderSettingAction) => void;
-  readonly providers: readonly ProviderSettingSnapshot[];
   readonly selectedProvider?: number;
 }) {
-  const activeIndex = normalizedIndex(selectedProvider, providers.length);
-  const indexed = providers.map((entry, index) => ({ entry, index }));
-  const configured = indexed.filter(
-    ({ entry }) => entry.status === "configured"
-  );
-  const detected = indexed.filter(({ entry }) => entry.status === "detected");
-  const detectedSelected = detected.some(({ index }) => index === activeIndex);
+  const activeIndex = normalizedIndex(selectedProvider, entries.length);
 
   return (
     <box flexDirection="column">
       <Text>
         <strong>Providers</strong>
       </Text>
-      {configured.map(({ entry, index }) => (
-        <ConfiguredProviderRow
-          entry={entry}
-          key={entry.id}
-          onProviderAction={onProviderAction}
-          selected={index === activeIndex}
-        />
-      ))}
-      {detected.length > 0 && (
-        <box flexDirection="column">
-          <Text>
-            <span
-              fg={
-                detectedSelected
-                  ? theme.colors.primary
-                  : theme.colors.mutedForeground
-              }
-            >
-              {detectedSelected ? "› " : "  "}
-            </span>
-            <span fg={theme.colors.mutedForeground}>
-              Detected: {detected.map(({ entry }) => entry.label).join(", ")}
-            </span>
-          </Text>
-          {onProviderAction && (
-            <Action
-              id="provider:setup-detected"
-              label="Use detected providers"
-              onAction={onProviderAction}
-              value={SETUP_DETECTED_ACTION}
-            />
-          )}
-        </box>
+      {entries.map((entry, index) =>
+        entry.kind === "configured" ? (
+          <ConfiguredProviderRow
+            entry={entry.provider}
+            key={entry.id}
+            onProviderAction={onProviderAction}
+            selected={index === activeIndex}
+          />
+        ) : (
+          <box flexDirection="column" id="provider:row:detected" key="detected">
+            <Text>
+              <span
+                fg={
+                  index === activeIndex
+                    ? theme.colors.primary
+                    : theme.colors.mutedForeground
+                }
+              >
+                {index === activeIndex ? "› " : "  "}
+              </span>
+              <span fg={theme.colors.mutedForeground}>
+                Detected: {entry.providers.map((item) => item.label).join(", ")}
+              </span>
+            </Text>
+            {onProviderAction && (
+              <Action
+                id="provider:setup-detected"
+                label="Use detected providers"
+                onAction={onProviderAction}
+                value={SETUP_DETECTED_ACTION}
+              />
+            )}
+          </box>
+        )
       )}
-      {providers.length === 0 ? (
+      {entries.length === 0 ? (
         <Text>
           <span fg={theme.colors.mutedForeground}>
             No providers configured or detected.
@@ -227,7 +231,7 @@ function ProvidersSection({
         onProviderAction && (
           <Text>
             <span fg={theme.colors.mutedForeground}>
-              {providers.length > 1
+              {entries.length > 1
                 ? "[ ] select provider · p toggle provider"
                 : "p toggle provider"}
             </span>
@@ -245,6 +249,15 @@ function WorkspaceConfigSection({
 }) {
   const poolsLabel =
     config.pools.length > 0 ? config.pools.join(", ") : "default";
+  const primaryPath =
+    config.defaultsFile ?? config.indexPath ?? config.configPath;
+  const missingDirectoryIndex =
+    config.sourceKind === "directory" && config.indexPath === null;
+  const editTarget = basename(
+    config.defaultsFile ??
+      config.indexPath ??
+      (config.sourceKind === "file" ? config.configPath : "index.ts")
+  );
   return (
     <box flexDirection="column" gap={1}>
       <box flexDirection="column">
@@ -252,11 +265,13 @@ function WorkspaceConfigSection({
           <strong>Workspace config</strong> · {config.workspaceName}
         </Text>
         <text fg={theme.colors.mutedForeground} wrapMode="word">
-          {config.indexPath ?? config.configPath}
+          {primaryPath}
         </text>
-        {config.indexPath === null && (
+        {missingDirectoryIndex && (
           <text fg={theme.colors.mutedForeground} wrapMode="word">
-            index.ts is not created yet (using default workspace config).
+            {config.defaultsFile === undefined
+              ? "index.ts is not created yet (using default workspace config)."
+              : `Execution defaults come from ${basename(config.defaultsFile)} (no index.ts yet).`}
           </text>
         )}
       </box>
@@ -275,8 +290,8 @@ function WorkspaceConfigSection({
         </Text>
       </box>
       <text fg={theme.colors.mutedForeground} wrapMode="word">
-        Edit index.ts to change workspace config. Press Tab for Global settings
-        (Theme &amp; Providers).
+        Edit {editTarget} to change workspace config. Press Tab for Global
+        settings (Theme &amp; Providers).
       </text>
     </box>
   );
@@ -337,6 +352,7 @@ function GlobalSettingsHeader({
   onRail,
   onScope,
   onTheme,
+  providerEntries,
   rail,
   selectedProvider,
   settings,
@@ -345,6 +361,7 @@ function GlobalSettingsHeader({
   readonly onRail?: (show: boolean) => void;
   readonly onScope?: (scope: SettingsScope) => void;
   readonly onTheme?: (name: ThemeName) => void;
+  readonly providerEntries?: readonly ProviderSettingEntry[];
   readonly rail?: boolean;
   readonly selectedProvider?: number;
   readonly settings?: SettingsView;
@@ -361,10 +378,10 @@ function GlobalSettingsHeader({
       )}
       {settings ? (
         <>
-          {settings.providers !== undefined && (
+          {providerEntries !== undefined && (
             <ProvidersSection
+              entries={providerEntries}
               onProviderAction={onProviderAction}
-              providers={settings.providers}
               selectedProvider={selectedProvider}
             />
           )}
@@ -436,6 +453,39 @@ export function SettingsBlock({
     scope === "workspace" && workspaceConfig !== undefined
       ? "workspace"
       : "global";
+  const providerEntries =
+    settings?.providers === undefined
+      ? undefined
+      : providerSettingEntries(settings.providers);
+  const activeProviderIndex =
+    providerEntries === undefined
+      ? undefined
+      : normalizedIndex(selectedProvider, providerEntries.length);
+  const activeProviderEntry =
+    activeProviderIndex === undefined
+      ? undefined
+      : providerEntries?.[activeProviderIndex];
+  const scrollTarget = useRef<"provider" | "theme">("theme");
+  const lastProvider = useRef(selectedProvider);
+  const lastTheme = useRef(settings?.theme);
+  if (selectedProvider !== lastProvider.current) {
+    lastProvider.current = selectedProvider;
+    scrollTarget.current = "provider";
+  }
+  if (settings?.theme !== lastTheme.current) {
+    lastTheme.current = settings?.theme;
+    scrollTarget.current = "theme";
+  }
+  const providerScrollId =
+    activeProviderEntry === undefined
+      ? undefined
+      : `provider:row:${activeProviderEntry.id}`;
+  const themeScrollId =
+    settings && onTheme ? `theme:${settings.theme}` : undefined;
+  const selectedId =
+    scrollTarget.current === "provider" && providerScrollId !== undefined
+      ? providerScrollId
+      : themeScrollId;
 
   if (activeScope === "workspace" && workspaceConfig !== undefined) {
     return (
@@ -456,13 +506,14 @@ export function SettingsBlock({
           onRail={onRail}
           onScope={onScope}
           onTheme={onTheme}
+          providerEntries={providerEntries}
           rail={rail}
           selectedProvider={selectedProvider}
           settings={settings}
         />
       }
       id="panel:settings"
-      selectedId={settings && onTheme ? `theme:${settings.theme}` : undefined}
+      selectedId={selectedId}
       title="Settings"
     >
       {settings && onTheme && (

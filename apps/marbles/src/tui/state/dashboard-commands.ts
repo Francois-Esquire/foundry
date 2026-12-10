@@ -3,7 +3,8 @@ import { canRunSchedule } from "~/model/dashboard";
 import { isPaused, isTerminal } from "~/model/run-status";
 import {
   type ProviderSettingAction,
-  type ProviderSettingSnapshot,
+  type ProviderSettingEntry,
+  providerSettingEntries,
   type SettingsChange,
   type SettingsScope,
   type SettingsSnapshot,
@@ -210,34 +211,32 @@ export function activeSettingsScope(context: CommandContext): SettingsScope {
     : "global";
 }
 
-function settingsProviders(
+function settingsProviderEntries(
   context: CommandContext
-): readonly ProviderSettingSnapshot[] {
-  return context.settings?.current.providers ?? [];
+): readonly ProviderSettingEntry[] {
+  return providerSettingEntries(context.settings?.current.providers ?? []);
 }
 
 function selectedSettingsProvider(
   context: CommandContext
-): ProviderSettingSnapshot | undefined {
-  const providers = settingsProviders(context);
-  if (providers.length === 0) {
+): ProviderSettingEntry | undefined {
+  const entries = settingsProviderEntries(context);
+  if (entries.length === 0) {
     return undefined;
   }
   const index =
-    ((context.state.settingsProvider % providers.length) + providers.length) %
-    providers.length;
-  return providers[index];
+    ((context.state.settingsProvider % entries.length) + entries.length) %
+    entries.length;
+  return entries[index];
 }
 
-function providerActionFor(
-  provider: ProviderSettingSnapshot
-): ProviderSettingAction {
-  if (provider.status === "detected") {
+function providerActionFor(entry: ProviderSettingEntry): ProviderSettingAction {
+  if (entry.kind === "detected") {
     return { kind: "setup-detected" };
   }
   return {
-    id: provider.id,
-    kind: provider.enabled ? "disable" : "enable",
+    id: entry.provider.id,
+    kind: entry.provider.enabled ? "disable" : "enable",
   };
 }
 
@@ -762,7 +761,7 @@ const COMMANDS: readonly Command[] = [
     keys: ["[", "]"],
     label: "[ ] provider",
     run: (dashboard, key) => {
-      const count = settingsProviders(dashboard).length;
+      const count = settingsProviderEntries(dashboard).length;
       if (count > 1) {
         dashboard.send({
           by: key.name === "[" || key.sequence === "[" ? -1 : 1,
@@ -775,7 +774,7 @@ const COMMANDS: readonly Command[] = [
     when: (context) =>
       onSettings(context) &&
       activeSettingsScope(context) === "global" &&
-      settingsProviders(context).length > 1,
+      settingsProviderEntries(context).length > 1,
   },
   {
     key: "p in Settings",
@@ -795,7 +794,7 @@ const COMMANDS: readonly Command[] = [
       onSettings(context) &&
       activeSettingsScope(context) === "global" &&
       context.settings?.change !== undefined &&
-      settingsProviders(context).length > 0,
+      settingsProviderEntries(context).length > 0,
   },
 
   {

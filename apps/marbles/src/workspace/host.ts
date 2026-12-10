@@ -50,7 +50,6 @@ import { otherWorkspaces } from "~/workspace/others";
 import { createProviderUsageCache } from "~/workspace/provider-usage";
 import type { OtherWorkspaces } from "~/workspace/snapshot";
 import { dashboardSnapshot } from "~/workspace/snapshot";
-import { sourceIndexFile } from "~/workspace/source";
 import { runTaskCommand } from "~/workspace/tasks";
 
 export interface HostWorkspaceOptions {
@@ -377,18 +376,23 @@ function policyState(value: unknown): WorkspacePolicyState {
 }
 
 function workspaceConfigSnapshot(
-  catalog: OpenedWorkspace["catalog"],
-  configPath: string,
-  root: string
+  opened: Pick<
+    OpenedWorkspace,
+    "catalog" | "configPath" | "indexPath" | "sourceKind" | "workspace"
+  >
 ): WorkspaceConfigSnapshot {
+  const { catalog, configPath, indexPath, sourceKind, workspace } = opened;
   const defaults = catalog.executionDefaults();
+  const defaultsFile = catalog.defaultsFile();
   return {
     configPath,
-    indexPath: sourceIndexFile(configPath) ?? null,
+    ...(defaultsFile === undefined ? {} : { defaultsFile }),
+    indexPath,
     pools: [...catalog.pools.keys()].sort(),
     profile: defaults.profile === undefined ? "default" : "custom",
     sandbox: policyState(defaults.sandbox),
-    workspaceName: basename(root),
+    sourceKind,
+    workspaceName: basename(workspace.root),
     worktree: policyState(defaults.worktree),
   };
 }
@@ -687,11 +691,7 @@ function hosted(
         startedAt,
         status: status(),
         usage,
-        workspaceConfig: workspaceConfigSnapshot(
-          catalog,
-          configPath,
-          workspace.root
-        ),
+        workspaceConfig: workspaceConfigSnapshot(opened),
         workspaceId: workspace.id,
       });
     },

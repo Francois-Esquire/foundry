@@ -23,6 +23,7 @@ const SAMPLE_WORKSPACE_CONFIG: WorkspaceConfigSnapshot = {
   pools: ["default", "review"],
   profile: "custom",
   sandbox: "custom",
+  sourceKind: "directory",
   workspaceName: "demo-app",
   worktree: "on",
 };
@@ -44,6 +45,12 @@ const SAMPLE_PROVIDERS = [
     enabled: false,
     id: "claude-code",
     label: "Claude Code",
+    status: "detected" as const,
+  },
+  {
+    enabled: false,
+    id: "gemini",
+    label: "Gemini",
     status: "detected" as const,
   },
 ];
@@ -110,7 +117,7 @@ test("renders presentational Global and Workspace scopes, problem banner, and di
   expect(globalFrame, "shows configured providers").toContain("Codex (codex)");
   expect(globalFrame, "highlights selected provider").toContain("› Pi (pi)");
   expect(globalFrame, "shows detected providers").toContain(
-    "Detected: Claude Code"
+    "Detected: Claude Code, Gemini"
   );
   expect(globalFrame, "shows theme header in Global scope").toContain(
     "Theme: Dark"
@@ -156,7 +163,7 @@ test("renders presentational Global and Workspace scopes, problem banner, and di
   );
 });
 
-test("shows missing index.ts note and empty-provider fallback", async () => {
+test("shows accurate workspace config source for missing index, standalone file, alternate index, and non-index defaults", async () => {
   const missingIndex = makeView({
     providers: [],
     workspaceConfig: {
@@ -165,6 +172,7 @@ test("shows missing index.ts note and empty-provider fallback", async () => {
       pools: [],
       profile: "default",
       sandbox: "off",
+      sourceKind: "directory",
       workspaceName: "fresh-app",
       worktree: "off",
     },
@@ -184,6 +192,91 @@ test("shows missing index.ts note and empty-provider fallback", async () => {
   );
   expect(workspaceFrame, "shows off policies and default pools").toContain(
     "Pools: default"
+  );
+
+  await unmount();
+
+  const standalone = makeView({
+    workspaceConfig: {
+      configPath: "/repo/marbles.config.ts",
+      defaultsFile: "/repo/marbles.config.ts",
+      indexPath: null,
+      pools: [],
+      profile: "default",
+      sandbox: "on",
+      sourceKind: "file",
+      workspaceName: "single-file",
+      worktree: "off",
+    },
+  });
+  const standaloneUi = await mount(
+    <SettingsBlock scope="workspace" settings={standalone} />,
+    { height: 26, width: 76 }
+  );
+  const standaloneFrame = standaloneUi.captureCharFrame();
+  expect(standaloneFrame, "shows standalone file path").toContain(
+    "/repo/marbles.config.ts"
+  );
+  expect(
+    standaloneFrame,
+    "does not claim index.ts is missing for standalone file"
+  ).not.toContain("index.ts is not created yet");
+  expect(standaloneFrame, "points edit hint to marbles.config.ts").toContain(
+    "Edit marbles.config.ts to change workspace config."
+  );
+
+  await unmount();
+
+  const alternateIndex = makeView({
+    workspaceConfig: {
+      configPath: "/repo/.foundry/marbles",
+      indexPath: "/repo/.foundry/marbles/index.mts",
+      pools: [],
+      profile: "default",
+      sandbox: "off",
+      sourceKind: "directory",
+      workspaceName: "mts-app",
+      worktree: "on",
+    },
+  });
+  const altUi = await mount(
+    <SettingsBlock scope="workspace" settings={alternateIndex} />,
+    { height: 26, width: 76 }
+  );
+  expect(
+    altUi.captureCharFrame(),
+    "points edit hint to alternate index filename"
+  ).toContain("Edit index.mts to change workspace config.");
+
+  await unmount();
+
+  const nonIndexDefaults = makeView({
+    workspaceConfig: {
+      configPath: "/repo/.foundry/marbles",
+      defaultsFile: "/repo/.foundry/marbles/defaults.ts",
+      indexPath: null,
+      pools: [],
+      profile: "default",
+      sandbox: "off",
+      sourceKind: "directory",
+      workspaceName: "custom-defaults",
+      worktree: "on",
+    },
+  });
+  const nonIndexUi = await mount(
+    <SettingsBlock scope="workspace" settings={nonIndexDefaults} />,
+    { height: 26, width: 76 }
+  );
+  const nonIndexFrame = nonIndexUi.captureCharFrame();
+  expect(nonIndexFrame, "shows declaring module path").toContain(
+    "/repo/.foundry/marbles/defaults.ts"
+  );
+  expect(
+    nonIndexFrame,
+    "names declaring module when index is absent"
+  ).toContain("Execution defaults come from defaults.ts (no index.ts yet).");
+  expect(nonIndexFrame, "points edit hint to defaults.ts").toContain(
+    "Edit defaults.ts to change workspace config."
   );
 
   await unmount();
@@ -239,7 +332,17 @@ test("routes Settings keyboard commands through the pure reducer and single comm
   );
   await press(ui, "p");
   await press(ui, "]");
+  expect(
+    ui.captureCharFrame(),
+    "] highlights detected group as a single selectable stop"
+  ).toContain("› Detected: Claude Code, Gemini");
   await press(ui, "p");
+  await press(ui, "]");
+  expect(
+    ui.captureCharFrame(),
+    "] wraps directly back to first configured provider without extra stops"
+  ).toContain("› Codex (codex)");
+  await press(ui, "[");
   await press(ui, "[");
   expect(ui.captureCharFrame(), "[ moves selected provider back").toContain(
     "› Pi (pi)"
@@ -271,4 +374,21 @@ test("routes Settings keyboard commands through the pure reducer and single comm
     changes,
     "Tab returns to Global scope where arrows change theme again"
   ).toEqual([{ theme: "light" }]);
+
+  await unmount();
+
+  const shortUi = await mount(
+    <DashboardView
+      onClose={ignore}
+      onSettings={recordSettings}
+      snapshot={snapshot}
+    />,
+    { height: 14, width: 100 }
+  );
+  await press(shortUi, "S");
+  await press(shortUi, "]");
+  expect(
+    shortUi.captureCharFrame(),
+    "navigating providers on a short terminal brings the selected provider into view"
+  ).toContain("› Pi (pi)");
 });

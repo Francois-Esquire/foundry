@@ -1,5 +1,6 @@
-import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, rmdir, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { isModulePath, sourceIndexFile } from "~/workspace/source";
 import {
   renderIndexConfig,
@@ -19,16 +20,42 @@ async function scaffoldIndexConfig(directory: string): Promise<void> {
   if (sourceIndexFile(directory) !== undefined) {
     return;
   }
+  const target = join(directory, "index.ts");
+  const temp = join(directory, `.index.ts.${process.pid}.${randomUUID()}.tmp`);
+  await writeFile(temp, renderIndexConfig(), { flag: "wx" });
   try {
-    await writeFile(join(directory, "index.ts"), renderIndexConfig(), {
-      flag: "wx",
-    });
+    await link(temp, target);
   } catch (error) {
     if (
       !(isAlreadyExistsError(error) && sourceIndexFile(directory) !== undefined)
     ) {
       throw error;
     }
+  } finally {
+    await unlink(temp).catch(() => undefined);
+  }
+}
+
+async function removeEmptyCreatedDirs(
+  leaf: string,
+  rootCreated: string | undefined
+): Promise<void> {
+  if (rootCreated === undefined) {
+    return;
+  }
+  const stop = resolve(rootCreated);
+  let current: string | undefined = resolve(leaf);
+  while (current !== undefined) {
+    try {
+      await rmdir(current);
+    } catch {
+      return;
+    }
+    if (current === stop) {
+      return;
+    }
+    const parent = dirname(current);
+    current = parent === current ? undefined : parent;
   }
 }
 
@@ -39,10 +66,11 @@ export async function createStarter(
   const source = renderModule(draft);
   const directorySource = !isModulePath(path);
   const file = directorySource ? join(path, starterFileName(draft.name)) : path;
-  await mkdir(dirname(file), { recursive: true });
+  const createdDir = await mkdir(dirname(file), { recursive: true });
   try {
     await writeFile(file, source, { flag: "wx" });
   } catch (error) {
+    await removeEmptyCreatedDirs(dirname(file), createdDir);
     if (isAlreadyExistsError(error)) {
       throw new Error(
         `Module already exists at ${file}. It was not overwritten. Restart Marbles to load it.`,
@@ -56,6 +84,7 @@ export async function createStarter(
       await scaffoldIndexConfig(path);
     } catch (error) {
       await unlink(file).catch(() => undefined);
+      await removeEmptyCreatedDirs(path, createdDir);
       throw error;
     }
   }

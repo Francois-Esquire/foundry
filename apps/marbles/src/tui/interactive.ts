@@ -104,12 +104,15 @@ function localState(args: GlobalFlags): LocalState {
         diagnostics.add(`[settings] theme ${saved.theme}`);
       }
       if (changes.providerAction !== undefined) {
-        const message = await applyProviderSettingAction({
-          action: changes.providerAction,
-          state: args.state,
-        });
-        await refreshProviders();
-        diagnostics.add(`[settings] ${message}`);
+        try {
+          const message = await applyProviderSettingAction({
+            action: changes.providerAction,
+            state: args.state,
+          });
+          diagnostics.add(`[settings] ${message}`);
+        } finally {
+          await refreshProviders();
+        }
       }
     },
   };

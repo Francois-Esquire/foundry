@@ -122,6 +122,7 @@ vi.mock("~/process/client", async (importOriginal) => ({
                     pools: ["default"],
                     profile: "default",
                     sandbox: "off",
+                    sourceKind: "directory" as const,
                     workspaceName: "ws",
                     worktree: "off",
                   },
