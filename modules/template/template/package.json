@@ -1,0 +1,31 @@
+{
+  "name": "__MODULE_PACKAGE_NAME__",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "check": "biome check . && turbo run typecheck",
+    "dev": "turbo run dev",
+    "format": "biome format .",
+    "format:fix": "biome format --write .",
+    "generate": "turbo run generate",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
+    "start": "NODE_ENV=production bun packages/server/dist/index.js",
+    "typecheck": "turbo run typecheck",
+    "validate": "bun run format:fix && bun run check && bun run build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.12",
+    "@foundry/module-sdk": "workspace:*",
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "turbo": "^2.11.13",
+    "typescript": "^6.0.3"
+  }
+}

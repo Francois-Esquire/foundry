@@ -121,10 +121,10 @@ describe("the Module SDK a Program ships", () => {
     expect((await buildModuleSdkPack()).digest, "stable digest").toBe(
       pack.digest
     );
-    expect(
-      JSON.parse(packFile(pack, "package.json")),
-      "package manifest"
-    ).toMatchObject({
+    const manifest = JSON.parse(packFile(pack, "package.json")) as {
+      scripts: Record<string, string>;
+    };
+    expect(manifest, "package manifest").toMatchObject({
       exports: {
         ".": { import: "./dist/index.js", types: "./dist/index.d.ts" },
         "./generate": {
@@ -135,6 +135,10 @@ describe("the Module SDK a Program ships", () => {
       name: MODULE_SDK_PACKAGE_NAME,
       type: "module",
       version: MODULE_SDK_VERSION,
+    });
+    expect(manifest.scripts, "package scripts").toEqual({
+      generate: "bun scripts/generate.ts",
+      typecheck: "tsc --noEmit -p tsconfig.json",
     });
     await expect(assertModuleSdkPack(pack), "verified").resolves.toBe(
       undefined

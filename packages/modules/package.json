@@ -2,7 +2,7 @@
   "name": "@foundry/modules",
   "version": "0.1.0",
   "private": true,
-  "description": "Module domain, registry and store, package, Gateway, and workspace composition contracts",
+  "description": "Module domain, registry and store, package, and Gateway contracts",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -51,11 +51,6 @@
       "import": "./src/store/tables.ts",
       "default": "./src/store/tables.ts"
     },
-    "./template": {
-      "types": "./dist/template/index.d.ts",
-      "import": "./src/template/index.ts",
-      "default": "./src/template/index.ts"
-    },
     "./testing": {
       "types": "./dist/test/helpers/index.d.ts",
       "import": "./src/test/helpers/index.ts",
@@ -73,10 +68,9 @@
     "clean": "rm -rf dist .cache .turbo coverage",
     "emit-manifest-schema": "bun scripts/emit-manifest-schema.ts && biome format --write schema/foundry.module.schema.json",
     "emit-sdk": "bun scripts/emit-sdk.ts",
-    "test": "vitest run --project unit",
-    "test:coverage": "vitest run --project unit --coverage",
-    "test:integration": "vitest run --project integration",
-    "test:watch": "vitest --project unit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

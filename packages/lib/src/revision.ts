@@ -62,8 +62,8 @@ export function checkExpectedRevisions<Id extends string, E = Error>(
     | Readonly<Record<Id, Revision | null>>
     | readonly ExpectedRevisionEntry<Id>[]
     | undefined,
-  readActual: (id: Id) => Revision | null | undefined,
-  onConflict: (info: KeyedRevisionConflictInfo<Id>) => E
+  readActual: (id: NoInfer<Id>) => Revision | null | undefined,
+  onConflict: (info: KeyedRevisionConflictInfo<NoInfer<Id>>) => E
 ): void {
   if (expected === undefined) {
     return;
