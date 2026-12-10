@@ -362,11 +362,6 @@ async function dispatch(
         await definition.run({ ...ctx, hosted }, args);
       });
       return;
-    case "tasks":
-      await ctx.openTasks(async (tasks) => {
-        await definition.run({ ...ctx, tasks }, args);
-      });
-      return;
     default:
       throw new Error(
         `no handler for ${String(definition.needs satisfies never)}`

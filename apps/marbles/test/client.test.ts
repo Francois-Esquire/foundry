@@ -3,6 +3,7 @@ import {
   fstatSync,
   mkdirSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -67,7 +68,7 @@ function machine(): Layout {
 
 async function fakeDaemon(
   at: Layout,
-  answer?: (method: string, socket: Socket) => unknown
+  answer?: (method: string, socket: Socket, server: Server) => unknown
 ): Promise<string[]> {
   const asked: string[] = [];
   const server: Server = createServer((socket) => {
@@ -76,7 +77,7 @@ async function fakeDaemon(
         asked.push(method);
         return answer === undefined
           ? new Promise(() => undefined)
-          : Promise.resolve(answer(method, socket));
+          : Promise.resolve(answer(method, socket, server));
       },
     });
     cleanup.push(() => channel.close());
@@ -111,7 +112,7 @@ describe("connecting to the Marbles process", () => {
     expect(asked).toEqual(["hello"]);
   });
 
-  it("leaves a daemon of another version running unless asked to stop it", async () => {
+  it("refuses an outdated daemon when start is false and stops it when asked", async () => {
     const at = machine();
     const asked = await fakeDaemon(at, (method, socket) => {
       if (method === "shutdown") {
@@ -122,14 +123,10 @@ describe("connecting to the Marbles process", () => {
     });
     const refused = connect({ layout: at, start: false });
     await expect(refused).rejects.toThrow(ProcessMismatchError);
+    await expect(refused).rejects.toMatchObject({ code: "daemon_outdated" });
     await expect(refused).rejects.toThrow("runs version 0.0.0-old");
     await expect(refused).rejects.toThrow("marbles stop");
-    await expect(
-      connect({ layout: at, start: true, timeoutMs: 500 })
-    ).rejects.toMatchObject({
-      code: "daemon_outdated",
-    });
-    expect(asked).toEqual(["hello", "hello"]);
+    expect(asked).toEqual(["hello"]);
 
     const agreed: string[][] = [];
     const stopped = await stopProcess({
@@ -137,37 +134,151 @@ describe("connecting to the Marbles process", () => {
       onStopping: () => agreed.push([...asked]),
     });
     expect(stopped?.version).toBe("0.0.0-old");
-    expect(agreed).toEqual([["hello", "hello", "hello", "shutdown"]]);
+    expect(agreed).toEqual([["hello", "hello", "shutdown"]]);
   });
+
+  it("replaces an outdated daemon cleanly when start is true", async () => {
+    const at = machine();
+    const asked = await fakeDaemon(at, (method, socket, server) => {
+      if (method === "shutdown") {
+        setImmediate(() => {
+          server.close();
+          socket.destroy();
+          rmSync(at.socket, { force: true });
+        });
+        return;
+      }
+      return oldHello(at);
+    });
+    cleanup.push(async () => {
+      await stopProcess({ layout: at }).catch(() => undefined);
+    });
+    const client = await connect({
+      layout: at,
+      start: true,
+      timeoutMs: 20_000,
+    });
+    try {
+      expect(asked).toEqual(["hello", "shutdown"]);
+      expect(client.hello.version).toBe(version);
+      expect(client.hello.protocol).toBe(PROTOCOL);
+    } finally {
+      client.close();
+    }
+    await stopProcess({ layout: at });
+  }, 60_000);
 
   it("checks the wire protocol even at the same package version", async () => {
     const at = machine();
-    const asked = await fakeDaemon(at, () => ({
-      ...oldHello(at),
-      protocol: PROTOCOL - 1,
+    const asked = await fakeDaemon(at, (method, socket, server) => {
+      if (method === "shutdown") {
+        setImmediate(() => {
+          server.close();
+          socket.destroy();
+          rmSync(at.socket, { force: true });
+        });
+        return;
+      }
+      return {
+        ...oldHello(at),
+        protocol: PROTOCOL - 1,
+        version,
+      };
+    });
+    await expect(
+      connect({ layout: at, start: false, timeoutMs: 500 })
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+    });
+    expect(asked).toEqual(["hello"]);
+
+    cleanup.push(async () => {
+      await stopProcess({ layout: at }).catch(() => undefined);
+    });
+    const upgraded = await connect({
+      layout: at,
+      start: true,
+      timeoutMs: 20_000,
+    });
+    try {
+      expect(asked).toEqual(["hello", "hello", "shutdown"]);
+      expect(upgraded.hello.protocol).toBe(PROTOCOL);
+      expect(upgraded.hello.version).toBe(version);
+    } finally {
+      upgraded.close();
+    }
+    await stopProcess({ layout: at });
+  }, 60_000);
+
+  it("refuses a newer daemon even when start is true instead of shutting it down", async () => {
+    const newerVersionAt = machine();
+    const newerVersionAsked = await fakeDaemon(newerVersionAt, () => ({
+      ...oldHello(newerVersionAt),
+      version: "99.0.0",
+    }));
+    await expect(
+      connect({ layout: newerVersionAt, start: true, timeoutMs: 2000 })
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+    expect(newerVersionAsked).toEqual(["hello"]);
+
+    const newerProtocolAt = machine();
+    const newerProtocolAsked = await fakeDaemon(newerProtocolAt, () => ({
+      ...oldHello(newerProtocolAt),
+      protocol: PROTOCOL + 1,
       version,
     }));
-    for (const start of [false, true]) {
-      await expect(
-        connect({ layout: at, start, timeoutMs: 500 })
-      ).rejects.toMatchObject({
-        code: "daemon_outdated",
-      });
-    }
-    expect(asked).toEqual(["hello", "hello"]);
+    await expect(
+      connect({ layout: newerProtocolAt, start: true, timeoutMs: 2000 })
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+    expect(newerProtocolAsked).toEqual(["hello"]);
   });
 
-  it("rejects a malformed command result from the daemon", async () => {
+  it("accepts extra fields on command results while rejecting malformed ones", async () => {
     const at = machine();
-    await fakeDaemon(at, (method) =>
-      method === "hello"
-        ? { ...oldHello(at), version }
-        : { items: [], total: "none" }
-    );
+    let mode: "extra" | "malformed" = "extra";
+    await fakeDaemon(at, (method) => {
+      if (method === "hello") {
+        return { ...oldHello(at), version };
+      }
+      if (mode === "extra") {
+        return {
+          extraTopLevelField: "ignored-for-forward-compat",
+          items: [
+            {
+              config: null,
+              extraItemField: 42,
+              id: "ws-1",
+              root: "/tmp/ws-1",
+              state: "ready",
+            },
+          ],
+          total: 1,
+        };
+      }
+      return { items: "not-an-array" };
+    });
     const client = await connect({ layout: at, start: false });
     try {
+      expect(await client.command("workspaces.list", {})).toEqual({
+        items: [
+          {
+            config: null,
+            id: "ws-1",
+            root: "/tmp/ws-1",
+            state: "ready",
+          },
+        ],
+        total: 1,
+      });
+      mode = "malformed";
       await expect(client.command("workspaces.list", {})).rejects.toMatchObject(
-        { code: "invalid_result" }
+        { code: "invalid_result", name: "DaemonCommandError" }
       );
     } finally {
       client.close();
@@ -336,25 +447,26 @@ it("starts, unhosts with --workspace, and stops the Marbles process under marble
   const wire = new Channel(socketTransport(socket));
   try {
     await expect(
-      wire.request("command", {
-        input: { extra: true, root, source },
-        name: "workspaces.attach",
-      })
-    ).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(
-      wire.request("command", {
-        input: {},
-        name: "toString",
-      })
-    ).rejects.toMatchObject({ code: "unknown_command" });
-    await expect(
-      wire.request("command", {
-        input: { id: "absent" },
-        name: "workspaces.detach",
-      })
+      wire.request("workspaces.attach", { extra: true, root, source })
     ).rejects.toMatchObject({
-      code: "not_hosted",
-      hint: expect.stringContaining("marbles start"),
+      code: "invalid_argument",
+      name: "DaemonCommandError",
+    });
+    await expect(wire.request("toString", {})).rejects.toMatchObject({
+      code: "unknown_command",
+      name: "DaemonCommandError",
+    });
+    await expect(
+      wire.request("workspaces.detach", { id: "absent" })
+    ).rejects.toMatchObject({
+      code: "not_found",
+      name: "DaemonCommandError",
+    });
+    await expect(
+      wire.request("workspaces.get", { id: "absent" })
+    ).rejects.toMatchObject({
+      code: "not_found",
+      name: "DaemonCommandError",
     });
   } finally {
     wire.close();
@@ -368,10 +480,25 @@ it("starts, unhosts with --workspace, and stops the Marbles process under marble
   const joined = await connect({ layout: home.layout, start: false });
   try {
     expect(await joined.workspaces()).toEqual([]);
-    expect(await joined.command("workspaces.list", {})).toMatchObject({
+    const listed = await joined.command("workspaces.list", {});
+    expect(listed).toMatchObject({
       items: [{ root, state: "stopped" }],
-      total: 1,
     });
+    expect(listed.items).toHaveLength(1);
+    const [workspace] = listed.items;
+    expect(workspace).toBeDefined();
+    if (workspace !== undefined) {
+      expect(
+        await joined.command("workspaces.get", { id: workspace.id })
+      ).toEqual({ item: workspace });
+      await expect(
+        joined.command("workspaces.detach", { id: workspace.id })
+      ).rejects.toMatchObject({
+        code: "not_hosted",
+        hint: `Run \`marbles start\` in ${root}.`,
+        name: "DaemonCommandError",
+      });
+    }
   } finally {
     joined.close();
   }

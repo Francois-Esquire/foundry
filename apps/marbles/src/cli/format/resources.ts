@@ -132,7 +132,7 @@ export function resourceDetailLines(
   }
 }
 
-export async function resourceItems(
+async function resourceItems(
   kind: ResourceKind,
   view: ResourceView
 ): Promise<readonly ResourceItem[]> {
@@ -182,23 +182,6 @@ export async function resourceItems(
     default:
       return kind satisfies never;
   }
-}
-
-export async function resourceDetail(
-  kind: ResourceKind,
-  view: ResourceView,
-  id: string
-): Promise<ResourceItem | undefined> {
-  const found = (await resourceItems(kind, view)).find(
-    (item) => item.id === id
-  );
-  if (found === undefined || kind !== "artifact") {
-    return found;
-  }
-  return {
-    ...(found as ArtifactResourceItem),
-    files: await view.artifactFiles({ id, kind, owner: found.owner }),
-  };
 }
 
 function stepLines(steps: readonly RunStep[], indent: string): string[] {

@@ -336,8 +336,10 @@ Source responsibilities and dependency boundaries:
   dashboard's lists of other workspaces' runs and triggers
   (`workspace/others.ts`, with `storedSchedules` in `triggers.ts`). Every writer handle goes through `guard.ts`, which
   refuses a transaction once another Marbles has migrated the file past
-  this one. A task command with no generation hosting its workspace opens the database per
-  command: `readTasks` read-only, `changeTasks` as a writer (`writeAsHost`).
+  this one. Tasks and durable resources (runs, sessions, artifacts, sandboxes)
+  are served through the daemon's validated command interface
+  (`process/contract.ts`, `process/routes/`); clients do not open SQLite
+  directly for task or resource reads and writes.
   A store takes `{ database }` (`StoreDatabase`, the type a package store
   declares too), the database or one of its transactions; a package store
   also takes `scope`, which is the workspace id. `transaction.ts` runs
@@ -489,15 +491,18 @@ Source responsibilities and dependency boundaries:
   rest to the current one. Snapshots gather the live runs and step work of retiring generations
   before the current host builds the view (the tables beside `RUN_METHODS`
   in `daemon.ts`); every signal to a generation first proves its pid and start. The rest is the wire protocol (`protocol.ts`,
-  `channel.ts`); the client (`client.ts`), which joins the running daemon
-  or starts one; and the claim (`instance.ts`). Apart from the generation and
+  `channel.ts`); the validated daemon command contract (`contract.ts`,
+  `contract-schemas.ts`) and route handlers (`routes/`); workspace resolution
+  (`resolve.ts`) and portable client-side scope resolution (`scope.ts`); the
+  client (`client.ts`), which joins the running daemon or starts one; and the
+  claim (`instance.ts`). Apart from the generation and
   client-side `access.ts` (never imported by `daemon.ts`), `src/process/`
   imports only `lib/`, `database/`, `layout.ts`, `model/` and the pure
   discovery and digests in `workspace/source.ts`,
   so the daemon never loads an authoring module and survives any of them.
-- `src/process/access.ts` is how CLI and MCP commands reach stored or
-  hosted workspaces. It can read stored state, join the running process,
-  or attach a workspace for CLI commands. `src/process/status.ts` builds
+- `src/process/access.ts` is how CLI commands attach a workspace or reach the
+  hosted process. `src/process/scope.ts` is the portable client-side workspace
+  scope resolver shared by CLI and MCP. `src/process/status.ts` builds
   the status report. These replace the former `src/access/` and
   `src/status/` one-file folders.
 - The app sits on top and may import anything: `src/cli.ts` (the thin entry
@@ -535,9 +540,12 @@ Source responsibilities and dependency boundaries:
   the server's. Descriptor 4 is a pipe the relay holds; it ends when the
   relay exits, and the server shuts down. The server exits when its
   shutdown deadline passes. The relay kills a server that outlives a later
-  one, counted from a signal it passes on or the end of stdin. The server reaches the
-  workspace through `process/access.ts` and never starts the process or attaches a
-  workspace.
+  one, counted from a signal it passes on or the end of stdin. `src/mcp/stdio.ts`
+  connects to the daemon with `start: false` via `process/client.ts` (never
+  starts the daemon, never attaches workspaces, and never opens SQLite
+  directly), while `src/mcp/server.ts`, `src/mcp/resources.ts`, and
+  `src/mcp/resource-specs.ts` remain browser-portable with zero `node:*`
+  imports.
 
 `src/layout.ts` decides where things live, all of it under the Foundry
 home (`$FOUNDRY_ROOT`, else `~/.foundry`): the Marbles state root, the
@@ -545,9 +553,9 @@ Marbles database and the process socket in that root, the shared
 artifact store, and the process recovery records. Nothing moves on its own; the daemon hands its generations the
 home in `FOUNDRY_ROOT`. The README lists the final layout on disk. `src/model/` holds the plain data
 types the tiers share (snapshots, the `WorkspaceConnection`, run status,
-task commands). `model/errors.ts` defines `NotHostedError`, `NotReadyError`,
-and `RecordsHeldError`;
-it imports types from `lib/` and nothing else.
+task commands). `model/errors.ts` defines `RunNotFoundError` (former
+`NotHostedError`, `NotReadyError`, and `RecordsHeldError` were replaced by
+typed `DaemonCommandError` codes in `process/contract.ts`).
 
 The `@foundry.sh/marbles` surface is what authoring modules depend on; new
 portable engine API goes on `@foundry.sh/marbles/lib`, not there, and Node-only

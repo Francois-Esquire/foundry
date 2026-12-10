@@ -5,8 +5,10 @@ import {
   type ActivityRecord,
   activityRecordSchema,
 } from "~/lib/sandbox/activities";
-import type { RunListQuery, WorkspaceState } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
+import { RunNotFoundError } from "~/model/errors";
+import { DaemonCommandError, type ErrorCandidate } from "~/process/contract";
+import { setupDraftSchema } from "~/process/contract-schemas";
 
 export const PROTOCOL = 2;
 
@@ -17,7 +19,13 @@ const requestSchema = z.object({
 });
 export type Request = z.infer<typeof requestSchema>;
 
+const errorCandidateSchema = z.object({
+  id: z.string(),
+  root: z.string(),
+});
+
 const errorSchema = z.object({
+  candidates: z.array(errorCandidateSchema).optional(),
   code: z.string().optional(),
   hint: z.string().optional(),
   message: z.string(),
@@ -111,10 +119,20 @@ export function lineSplitter(
 }
 
 export function wireError(error: unknown): WireError {
-  if (error instanceof CommandError || error instanceof RemoteError) {
+  if (error instanceof DaemonCommandError || error instanceof RemoteError) {
     return {
+      ...(error.candidates === undefined
+        ? {}
+        : { candidates: [...error.candidates] }),
       code: error.code ?? "failed",
-      hint: error.hint,
+      ...(error.hint === undefined ? {} : { hint: error.hint }),
+      message: error.message,
+      name: error.name,
+    };
+  }
+  if (error instanceof RunNotFoundError) {
+    return {
+      code: error.code,
       message: error.message,
       name: error.name,
     };
@@ -127,18 +145,8 @@ export function wireError(error: unknown): WireError {
   return { code: "failed", message: String(error) };
 }
 
-export class CommandError extends Error {
-  readonly code: string;
-  readonly hint?: string;
-
-  constructor(code: string, message: string, hint?: string) {
-    super(message);
-    this.code = code;
-    this.hint = hint;
-  }
-}
-
 export class RemoteError extends Error {
+  readonly candidates?: readonly ErrorCandidate[];
   readonly code?: string;
   readonly hint?: string;
 
@@ -147,11 +155,11 @@ export class RemoteError extends Error {
     this.name = wire.name ?? "RemoteError";
     this.code = wire.code;
     this.hint = wire.hint;
+    this.candidates = wire.candidates;
   }
 }
 
 export const DAEMON_METHODS = {
-  command: "command",
   hello: "hello",
   register: "register",
   shutdown: "shutdown",
@@ -169,56 +177,10 @@ export const helloResultSchema = z.object({
 });
 export type HelloResult = z.infer<typeof helloResultSchema>;
 
-const setupDraftSchema = z.strictObject({
-  instructions: z.string(),
-  name: z.string(),
-});
-export type SetupDraftParams = z.infer<typeof setupDraftSchema>;
-
-export const attachParamsSchema = z.strictObject({
-  root: z.string().min(1).optional(),
-  setup: setupDraftSchema.optional(),
-  source: z.string().min(1),
-});
-
-export const workspaceIdSchema = z.object({ id: z.string().min(1) });
-
 export const registerParamsSchema = z.object({ token: z.string().min(1) });
 
-const WORKSPACE_STATES: readonly WorkspaceState[] = [
-  "starting",
-  "ready",
-  "reloading",
-  "failed",
-  "stopped",
-];
-
-export const workspaceSummarySchema = z.object({
-  config: z.string().nullable(),
-  error: z.string().optional(),
-  id: z.string(),
-  pid: z.number().optional(),
-  root: z.string(),
-  state: z.enum(WORKSPACE_STATES as [WorkspaceState, ...WorkspaceState[]]),
-});
-
-export const runListQuerySchema: z.ZodType<RunListQuery> = z.strictObject({
-  cursor: z.int().min(0).optional(),
-  kind: z.enum(["agent", "workflow"]).optional(),
-  limit: z.int().min(1).optional(),
-  name: z.string().optional(),
-  status: z
-    .array(
-      z.enum([
-        "queued",
-        "running",
-        "suspended",
-        "completed",
-        "failed",
-        "cancelled",
-      ])
-    )
-    .optional(),
+export const workspaceIdPassthroughSchema = z.looseObject({
+  id: z.string().min(1),
 });
 
 export const WORKSPACE_PREFIX = "workspace.";

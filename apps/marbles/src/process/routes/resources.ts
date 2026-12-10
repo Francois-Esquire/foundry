@@ -1,0 +1,528 @@
+import type { SessionRecord } from "@foundry/agents/session";
+import type { Artifact } from "@foundry/artifacts";
+import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
+import type { ContainerRow } from "@foundry/sandbox";
+import {
+  type Task,
+  TaskError,
+  type TaskId,
+  type TaskNode,
+  type TaskRelations,
+  Tasks,
+} from "@foundry/tasks";
+import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
+import { tasks as taskTable } from "@foundry/tasks/store/tables";
+import { eq } from "drizzle-orm";
+import { asBusy } from "~/database/busy";
+import { executionScopes, readExecution } from "~/database/executions";
+import { ALL_WORKSPACES, ResourceView, type Shown } from "~/database/resources";
+import { readToolOutputsFromDatabase } from "~/database/tool-outputs";
+import type { StoreDatabase } from "~/database/types";
+import type { WorkspaceRegistry } from "~/database/workspaces";
+import {
+  durableRunInfo,
+  matchesRunQuery,
+  runSummaryFromRecord,
+} from "~/lib/runs/projection";
+import { type RunRecord, readRun, readRuns } from "~/lib/runs/records";
+import type { RunInfo, RunPage, WorkspaceSummary } from "~/model/connection";
+import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
+import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
+import {
+  RemoteError,
+  WORKSPACE_METHODS,
+  type WorkspaceMethod,
+} from "~/process/protocol";
+
+interface ResourceCommandDeps {
+  readonly acceptWorkspace: (id: string) => boolean;
+  readonly database: StoreDatabase;
+  readonly hosted: ReadonlyMap<string, { readonly summary: WorkspaceSummary }>;
+  readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
+  workspaceCall(
+    id: string,
+    name: WorkspaceMethod,
+    rest: Record<string, unknown>
+  ): Promise<unknown>;
+}
+
+type ResourceCommandHandlers = Pick<
+  CommandHandlers,
+  | "artifacts.get"
+  | "artifacts.list"
+  | "runs.get"
+  | "runs.list"
+  | "sandboxes.get"
+  | "sandboxes.list"
+  | "sessions.get"
+  | "sessions.list"
+  | "sessions.toolOutputs"
+  | "tasks.dependencies"
+  | "tasks.get"
+  | "tasks.list"
+  | "tasks.ready"
+>;
+
+interface WorkspaceRef {
+  readonly id: string;
+  readonly root: string;
+}
+
+interface LocateKindMap {
+  readonly artifact: Artifact;
+  readonly sandbox: ContainerRow;
+  readonly session: SessionRecord;
+}
+
+const FALLBACK_ERROR_CODES = new Set(["not_found", "not_hosted", "not_ready"]);
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (error instanceof DaemonCommandError || error instanceof RemoteError) {
+    return error.code;
+  }
+  return undefined;
+}
+
+function uniqueMatch<T>(
+  kind: string,
+  id: string,
+  matches: readonly { readonly value: T; readonly workspaceId: string }[],
+  workspaces: ReadonlyMap<string, WorkspaceRef>
+): { readonly value: T; readonly workspaceId: string } {
+  const [sole] = matches;
+  if (matches.length === 1 && sole !== undefined) {
+    return sole;
+  }
+  if (matches.length === 0) {
+    throw new DaemonCommandError("not_found", `${kind} "${id}" not found`);
+  }
+  throw new DaemonCommandError(
+    "ambiguous_resource",
+    `${kind} "${id}" exists in ${String(matches.length)} workspaces`,
+    {
+      candidates: matches.map(({ workspaceId }) => ({
+        id: workspaceId,
+        root: workspaces.get(workspaceId)?.root ?? workspaceId,
+      })),
+      hint: "Pass an explicit workspace ID to disambiguate.",
+    }
+  );
+}
+
+function pageSizeOf(limit: number | undefined): number {
+  return Math.min(limit ?? DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
+}
+
+function paginate<T>(
+  items: readonly T[],
+  cursor = 0,
+  limit?: number
+): {
+  readonly items: T[];
+  readonly nextCursor?: number;
+  readonly total: number;
+} {
+  const end = cursor + pageSizeOf(limit);
+  return {
+    items: items.slice(cursor, end),
+    ...(end < items.length ? { nextCursor: end } : {}),
+    total: items.length,
+  };
+}
+
+function commandError(
+  code: ConstructorParameters<typeof DaemonCommandError>[0],
+  message: string,
+  cause: unknown
+): DaemonCommandError {
+  return new DaemonCommandError(code, message, { cause });
+}
+
+async function runTaskRead<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await asBusy(work);
+  } catch (error) {
+    if (error instanceof TaskError) {
+      throw commandError(error.code, error.message, error);
+    }
+    throw error;
+  }
+}
+
+export function resourceCommands(
+  deps: ResourceCommandDeps
+): ResourceCommandHandlers {
+  const { acceptWorkspace, database, hosted, registry, workspaceCall } = deps;
+
+  async function taskScope(id: string): Promise<string | undefined> {
+    const rows = await asBusy(() =>
+      database
+        .select({ scope: taskTable.scope })
+        .from(taskTable)
+        .where(eq(taskTable.id, id as TaskId))
+        .limit(1)
+    );
+    return rows[0]?.scope;
+  }
+
+  async function knownWorkspaces(): Promise<Map<string, WorkspaceRef>> {
+    const map = new Map<string, WorkspaceRef>();
+    for (const record of await registry.list()) {
+      if (acceptWorkspace(record.id)) {
+        map.set(record.id, { id: record.id, root: record.root });
+      }
+    }
+    for (const { summary } of hosted.values()) {
+      if (acceptWorkspace(summary.id)) {
+        map.set(summary.id, { id: summary.id, root: summary.root });
+      }
+    }
+    return map;
+  }
+
+  function viewFor(workspace?: string): ResourceView {
+    return new ResourceView({
+      acceptWorkspace,
+      database,
+      scope: workspace === undefined ? ALL_WORKSPACES : { workspace },
+    });
+  }
+
+  function tasksFor(scope: string): Tasks {
+    return new Tasks({ store: new SqliteTaskStore({ database, scope }) });
+  }
+
+  async function locate<K extends keyof LocateKindMap>(
+    kind: K,
+    id: string,
+    workspace?: string
+  ): Promise<{
+    readonly value: LocateKindMap[K];
+    readonly workspaceId: string;
+  }> {
+    const view = viewFor(workspace);
+    const readers: {
+      readonly [P in keyof LocateKindMap]: () => Promise<
+        readonly Shown<LocateKindMap[P]>[]
+      >;
+    } = {
+      artifact: () => view.artifacts(),
+      sandbox: () => view.sandboxes(),
+      session: () => asBusy(() => view.sessions()),
+    };
+    const shown = await readers[kind]();
+    const matches = shown
+      .filter((entry) => entry.ref.id === id)
+      .map((entry) => ({
+        value: entry.value,
+        workspaceId: entry.ref.owner,
+      }));
+    const label = `${kind.slice(0, 1).toUpperCase()}${kind.slice(1)}`;
+    return uniqueMatch(label, id, matches, await knownWorkspaces());
+  }
+
+  async function getRunInWorkspace(id: string, workspace: string) {
+    const queue = makeSqliteQueueStore({ database, scope: workspace });
+    if (hosted.get(workspace)?.summary.state === "ready") {
+      try {
+        const info = (await workspaceCall(workspace, WORKSPACE_METHODS.getRun, {
+          runId: id,
+        })) as RunInfo;
+        const record = await asBusy(() => readRun(queue, id));
+        return {
+          item: { ...info, workspaceId: workspace },
+          ...(record === null ? {} : { record }),
+        };
+      } catch (error) {
+        const code = errorCodeOf(error);
+        if (code === undefined || !FALLBACK_ERROR_CODES.has(code)) {
+          throw error;
+        }
+      }
+    }
+    const [record, execution] = await asBusy(async () => [
+      await readRun(queue, id),
+      await readExecution(database, workspace, id),
+    ]);
+    const info = durableRunInfo(id, record, execution);
+    if (info === undefined) {
+      throw new DaemonCommandError("not_found", `Run "${id}" not found`);
+    }
+    return {
+      item: { ...info, workspaceId: workspace },
+      ...(record === null ? {} : { record }),
+    };
+  }
+
+  function assertAcceptedWorkspace(workspace: string | undefined): void {
+    if (workspace !== undefined && !acceptWorkspace(workspace)) {
+      throw new DaemonCommandError(
+        "not_found",
+        `Workspace "${workspace}" not found`
+      );
+    }
+  }
+
+  async function listTasksAcrossWorkspaces<
+    T extends { readonly createdAt: number },
+    Q extends { readonly cursor?: number; readonly limit?: number },
+  >(
+    workspace: string | undefined,
+    query: Q | undefined,
+    readScope: (
+      tasks: Tasks,
+      effectiveQuery: Q
+    ) => Promise<{
+      readonly items: readonly T[];
+      readonly nextCursor?: number;
+      readonly total?: number;
+    }>
+  ) {
+    assertAcceptedWorkspace(workspace);
+    const limit = pageSizeOf(query?.limit);
+    if (workspace !== undefined) {
+      const page = await runTaskRead(() =>
+        readScope(tasksFor(workspace), { ...query, limit } as Q)
+      );
+      return {
+        items: page.items.map((task) => ({ task, workspaceId: workspace })),
+        ...(page.nextCursor === undefined
+          ? {}
+          : { nextCursor: page.nextCursor }),
+        total: page.total ?? page.items.length,
+      };
+    }
+    const workspaces = await knownWorkspaces();
+    const { cursor, limit: _limit, ...rest } = query ?? {};
+    const items: { readonly task: T; readonly workspaceId: string }[] = [];
+    for (const scope of workspaces.keys()) {
+      const page = await runTaskRead(() =>
+        readScope(tasksFor(scope), rest as Q)
+      );
+      for (const task of page.items) {
+        items.push({ task, workspaceId: scope });
+      }
+    }
+    items.sort((a, b) => a.task.createdAt - b.task.createdAt);
+    return paginate(items, cursor ?? 0, limit);
+  }
+
+  return {
+    async "artifacts.get"({ id, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const match = await locate("artifact", id, workspace);
+      const files = await viewFor(match.workspaceId).artifactFiles({
+        id,
+        kind: "artifact",
+        owner: match.workspaceId,
+      });
+      return {
+        files: [...files],
+        item: { artifact: match.value, workspaceId: match.workspaceId },
+      };
+    },
+    async "artifacts.list"({ cursor, limit, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const shown = await viewFor(workspace).artifacts();
+      return paginate(
+        shown.map((entry) => ({
+          artifact: entry.value,
+          workspaceId: entry.ref.owner,
+        })),
+        cursor,
+        limit
+      );
+    },
+    async "runs.get"({ id, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      if (workspace !== undefined) {
+        return await getRunInWorkspace(id, workspace);
+      }
+      const workspaces = await knownWorkspaces();
+      const scopes = [
+        ...new Set(await asBusy(() => executionScopes(database, id))),
+      ].filter((scope) => acceptWorkspace(scope));
+      const match = uniqueMatch(
+        "Run",
+        id,
+        scopes.map((scope) => ({ value: scope, workspaceId: scope })),
+        workspaces
+      );
+      return await getRunInWorkspace(id, match.workspaceId);
+    },
+    async "runs.list"({ includeTrace = false, query, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const limit = pageSizeOf(query?.limit);
+      if (
+        workspace !== undefined &&
+        !includeTrace &&
+        hosted.get(workspace)?.summary.state === "ready"
+      ) {
+        const page = (await workspaceCall(
+          workspace,
+          WORKSPACE_METHODS.listRuns,
+          { query: { ...query, limit } }
+        )) as RunPage;
+        return {
+          items: page.items.map((item) => ({
+            ...item,
+            workspaceId: workspace,
+          })),
+          ...(page.nextCursor === undefined
+            ? {}
+            : { nextCursor: page.nextCursor }),
+          total: page.total,
+        };
+      }
+      const workspaces = await knownWorkspaces();
+      const scopes =
+        workspace === undefined ? [...workspaces.keys()] : [workspace];
+      const records: {
+        readonly record: RunRecord;
+        readonly workspaceId: string;
+      }[] = [];
+      for (const scope of scopes) {
+        const queue = makeSqliteQueueStore({ database, scope });
+        for (const record of await asBusy(() => readRuns(queue))) {
+          records.push({ record, workspaceId: scope });
+        }
+      }
+      records.sort(
+        (a, b) => b.record.timestamps.createdAt - a.record.timestamps.createdAt
+      );
+      const filtered = records
+        .map(({ record, workspaceId }) =>
+          runSummaryFromRecord(record, workspaceId, includeTrace)
+        )
+        .filter((item) => matchesRunQuery(item, query));
+      return paginate(filtered, query?.cursor ?? 0, limit);
+    },
+    async "sandboxes.get"({ id, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const match = await locate("sandbox", id, workspace);
+      return {
+        item: { sandbox: match.value, workspaceId: match.workspaceId },
+      };
+    },
+    async "sandboxes.list"({ cursor, limit, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const shown = await viewFor(workspace).sandboxes();
+      return paginate(
+        shown.map((entry) => ({
+          sandbox: entry.value,
+          workspaceId: entry.ref.owner,
+        })),
+        cursor,
+        limit
+      );
+    },
+    async "sessions.get"({ id, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const match = await locate("session", id, workspace);
+      const ref = { id, kind: "session" as const, owner: match.workspaceId };
+      const tally = (
+        await asBusy(() => viewFor(match.workspaceId).messageTallies([ref]))
+      ).get(ref);
+      return {
+        item: {
+          messages: tally?.messages ?? 0,
+          session: match.value,
+          summarized: Boolean(tally?.summarized),
+          workspaceId: match.workspaceId,
+        },
+      };
+    },
+    async "sessions.list"({ cursor, limit, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const view = viewFor(workspace);
+      const sessions = await asBusy(() => view.sessions());
+      const page = paginate(sessions, cursor, limit);
+      const tallies = await asBusy(() =>
+        view.messageTallies(page.items.map(({ ref }) => ref))
+      );
+      return {
+        items: page.items.map((entry) => {
+          const tally = tallies.get(entry.ref);
+          return {
+            messages: tally?.messages ?? 0,
+            session: entry.value,
+            summarized: Boolean(tally?.summarized),
+            workspaceId: entry.ref.owner,
+          };
+        }),
+        ...(page.nextCursor === undefined
+          ? {}
+          : { nextCursor: page.nextCursor }),
+        total: page.total,
+      };
+    },
+    async "sessions.toolOutputs"({ sessionId, toolCallIds, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const outputs = await readToolOutputsFromDatabase(
+        database,
+        workspace,
+        sessionId,
+        toolCallIds
+      );
+      return { outputs: { ...outputs } };
+    },
+    async "tasks.dependencies"({ id, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const actualScope = await taskScope(id);
+      const scope = workspace ?? actualScope;
+      if (scope === undefined || !acceptWorkspace(scope)) {
+        throw new DaemonCommandError("not_found", `Task "${id}" not found`);
+      }
+      const relations = await runTaskRead(() =>
+        tasksFor(scope).dependencies(id)
+      );
+      return {
+        dependents: [...relations.dependents],
+        dependsOn: [...relations.dependsOn],
+        workspaceId: actualScope ?? scope,
+      };
+    },
+    async "tasks.get"({ depth, id, relations, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const depthOpts = depth === undefined ? {} : { depth };
+      const actualScope = await taskScope(id);
+      const scope = workspace ?? actualScope;
+      if (scope === undefined || !acceptWorkspace(scope)) {
+        throw new DaemonCommandError("not_found", `Task "${id}" not found`);
+      }
+      const found = await runTaskRead(() => {
+        const tasks = tasksFor(scope);
+        return relations
+          ? tasks.getWithRelations(id, depthOpts)
+          : tasks.get(id, depthOpts);
+      });
+      if (found === null) {
+        throw new DaemonCommandError("not_found", `Task "${id}" not found`);
+      }
+      const { dependents, dependsOn, ...task } = found as TaskNode &
+        Partial<TaskRelations>;
+      return {
+        item: {
+          ...(dependents === undefined ? {} : { dependents: [...dependents] }),
+          ...(dependsOn === undefined ? {} : { dependsOn: [...dependsOn] }),
+          task,
+          workspaceId: actualScope ?? scope,
+        },
+      };
+    },
+    "tasks.list"({ query, workspace }) {
+      return listTasksAcrossWorkspaces<TaskNode, NonNullable<typeof query>>(
+        workspace,
+        query,
+        (tasks, effectiveQuery) => tasks.list(effectiveQuery)
+      );
+    },
+    "tasks.ready"({ query, workspace }) {
+      return listTasksAcrossWorkspaces<Task, NonNullable<typeof query>>(
+        workspace,
+        query,
+        (tasks, effectiveQuery) => tasks.ready(effectiveQuery)
+      );
+    },
+  };
+}

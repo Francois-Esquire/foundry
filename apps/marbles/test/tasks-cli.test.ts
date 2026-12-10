@@ -4,9 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
-  readFile,
   rm,
-  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -14,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { readProcess } from "~/process/instance";
 import { workspaceState } from "~/state/workspace";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
@@ -106,7 +105,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     expect(stored.filter((file) => file.includes("tasks"))).toEqual([]);
   });
 
-  it("reads without executing source or writing a file", async () => {
+  it("reads without executing source or attaching the workspace", async () => {
     const source = join(root, ".foundry", "marbles");
     await mkdir(source, { recursive: true });
     await writeFile(
@@ -122,31 +121,18 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const ready = marbles("tasks", "list", "--ready", "--json");
     expect(JSON.parse(ready.stdout)).toEqual({ items: [], total: 0 });
     expect(await readdir(root)).toEqual([".foundry"]);
-    expect(existsSync(state)).toBe(false);
+    expect(readProcess(state)?.alive).toBe(true);
   });
 
-  it("reads a database with tasks in it and creates or changes nothing", async () => {
+  it("reads tasks through the daemon without mutating them and reuses one daemon", () => {
     const [parent] = JSON.parse(
       marbles("tasks", "create", "Parent", "--json").stdout
     );
     const child = marbles("tasks", "create", "Child", "--parent", parent.id);
     expect(child.status, child.stderr).toBe(0);
-    const look = async () =>
-      await Promise.all(
-        (await files(state)).map(async (file) => {
-          const path = join(state, file);
-          const { ino, mtimeMs, size } = await stat(path);
-          if (file.endsWith("-shm")) {
-            return { file, ino, size };
-          }
-          const bytes = await readFile(path, "base64");
-          return { bytes, file, ino, mtimeMs, size };
-        })
-      );
-    const before = await look();
-    const entries = async () =>
-      (await readdir(state, { recursive: true })).sort();
-    const directories = await entries();
+    const pid = readProcess(state)?.pid;
+    expect(pid).toBeTypeOf("number");
+    const before = JSON.parse(marbles("tasks", "list", "--json").stdout);
 
     for (const argv of [
       ["tasks", "--json"],
@@ -157,14 +143,13 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
       const read = marbles(...argv);
       expect(read.status, `${argv.join(" ")}: ${read.stderr}`).toBe(0);
     }
-    expect(
-      JSON.parse(marbles("tasks", "list", "--json").stdout).items.map(
-        (task: { title: string }) => task.title
-      )
-    ).toEqual(["Parent", "Child"]);
-
-    expect(await look()).toEqual(before);
-    expect(await entries()).toEqual(directories);
+    const after = JSON.parse(marbles("tasks", "list", "--json").stdout);
+    expect(after.items.map((task: { title: string }) => task.title)).toEqual([
+      "Parent",
+      "Child",
+    ]);
+    expect(after).toEqual(before);
+    expect(readProcess(state)?.pid).toBe(pid);
   });
 
   it("sets, filters, replaces, and clears tags", () => {
@@ -217,7 +202,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const missing = marbles("tasks", "get", "nope");
     expect(missing).toEqual({
       status: 1,
-      stderr: "marbles: [tasks] Task nope not found (not_found)\n",
+      stderr: 'marbles: Task "nope" not found (not_found)\n',
       stdout: "",
     });
     const rejected = marbles("tasks", "create", "Orphan", "--parent", "nope");
@@ -239,7 +224,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     await symlink(outside, workspaceState(state, root).dir);
     const refused = marbles("tasks", "create", "Outside");
     expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain("is not a directory inside");
+    expect(refused.stderr).toContain("links out of the state root");
     expect(await readdir(outside)).toEqual([]);
   });
 
@@ -297,11 +282,15 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     ).toEqual([...titles].sort());
   });
 
-  it("makes the database with no Marbles process running, and leaves the state root free", () => {
+  it("cold-starts one Marbles daemon and reuses it across commands", () => {
     const created = marbles("tasks", "create", "First");
     expect(created.status, created.stderr).toBe(0);
     expect(existsSync(join(state, "marbles.db"))).toBe(true);
-    expect(existsSync(join(state, "locks", "process"))).toBe(false);
+    const processStatus = readProcess(state);
+    expect(processStatus?.alive).toBe(true);
+    const listed = marbles("tasks", "list", "--json");
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(readProcess(state)?.pid).toBe(processStatus?.pid);
   });
 
   it("lets a separate process read and change the tasks while another has them open", async () => {
@@ -310,10 +299,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const { Tasks } = await import("@foundry/tasks");
     const source = join(root, ".foundry", "marbles");
     await mkdir(source, { recursive: true });
-    await writeFile(
-      join(source, "index.ts"),
-      'throw new Error("source must not run");\n'
-    );
+    await writeFile(join(source, "index.ts"), "export {};\n");
     const { id } = workspaceState(state, root);
     const database = await openHostDatabase(state);
     const records = new DatabaseWorkspaceRecords({

@@ -8,7 +8,6 @@ export const dispatchSchema = z.object({
   cwd: z.string().min(1).optional(),
   instructions: z.string().trim().min(1).optional(),
   maxTurns: z
-    .number()
     .int()
     .positive()
     .max(Number.MAX_SAFE_INTEGER)
@@ -36,5 +35,5 @@ export const dispatchSchema = z.object({
     .describe(
       "Continue this session: pass back the session a dispatch returned, unchanged."
     ),
-  timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
+  timeoutMs: z.int().positive().max(2_147_483_647).optional(),
 }) satisfies z.ZodType<DispatchOptions>;

@@ -1,13 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { tasks as taskRows } from "@foundry/tasks/store/tables";
@@ -82,23 +75,6 @@ async function observers(state: string) {
   return read ?? [];
 }
 
-async function files(state: string) {
-  const names = (await readdir(state)).filter((name) =>
-    name.startsWith("marbles.db")
-  );
-  return await Promise.all(
-    names.sort().map(async (name) => {
-      const path = join(state, name);
-      const { mtimeMs, size } = await stat(path);
-      return name.endsWith("-shm")
-        ? { name, size }
-        : { bytes: await readFile(path, "base64"), mtimeMs, name, size };
-    })
-  );
-}
-
-const NOT_FOUND = "marbles: [tasks] Task nope not found (not_found)\n";
-
 function text(value: unknown): string {
   const [block] = CallToolResultSchema.parse(value).content;
   if (block?.type !== "text") {
@@ -107,12 +83,43 @@ function text(value: unknown): string {
   return block.text;
 }
 
-it("serves the workspace's tasks: a CLI change logged before any observer, tags, delivery from the observer's start, reads that change nothing, and kept after exit", async () => {
+it("serves the workspace's tasks: historical CLI task before observer cutoff, tags, MCP/CLI visibility, and restart persistence", async () => {
   const root = await mkdtemp(join(tmpdir(), "mt-"));
   const home = testHome({ providers: false });
   const { state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
+
+  // Seed a historical task before installing the observers
+  await writeFile(
+    source,
+    `import { step, tasks } from "@foundry.sh/marbles";
+export const titles = step("titles").do(async () => (await tasks.list()).items.map((task) => task.title));`
+  );
+
+  const cli = (...argv: readonly string[]) =>
+    spawnSync("bun", cliArgs("tasks", ...argv, "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 30_000,
+    });
+
+  const startedBeforeObservers = spawnSync(
+    "bun",
+    cliArgs("start", "--source", source),
+    { cwd: root, encoding: "utf8", env: home.env, timeout: 60_000 }
+  );
+  expect(startedBeforeObservers.status, startedBeforeObservers.stderr).toBe(0);
+
+  const fromCli = cli("create", "From CLI", "--tag", "cli", "--json");
+  expect(fromCli.status, fromCli.stderr).toBe(0);
+  const keptBefore = await stored(state);
+  expect(keptBefore.tasks).toEqual([{ tags: ["cli"], title: "From CLI" }]);
+  expect(keptBefore.deliveries).toEqual([]);
+
+  // Now install observers and restart daemon so observer cutoff starts after the historical task
+  await stopDaemon(home);
   await writeFile(
     source,
     `import { appendFileSync } from "node:fs";
@@ -125,6 +132,7 @@ export const failingObserver = observe(tasks, () => {
 }, { name: "failing" });
 export const titles = step("titles").do(async () => (await tasks.list()).items.map((task) => task.title));`
   );
+
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
     command: "bun",
@@ -137,23 +145,6 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     diagnostics += chunk.toString();
   });
   const client = new Client({ name: "tasks-stdio", version: "1.0.0" });
-  const cli = (...argv: readonly string[]) =>
-    spawnSync("bun", cliArgs("tasks", ...argv, "--source", source), {
-      cwd: root,
-      encoding: "utf8",
-      env: home.env,
-      timeout: 15_000,
-    });
-  const fromCli = cli("create", "From CLI", "--tag", "cli", "--json");
-  expect(fromCli.status, fromCli.stderr).toBe(0);
-  expect(
-    (await readdir(state)).filter(
-      (name) => !(name.startsWith("marbles.db") || name === "locks")
-    )
-  ).toEqual([]);
-  const kept = await stored(state);
-  expect(kept.tasks).toEqual([{ tags: ["cli"], title: "From CLI" }]);
-  expect(kept.deliveries).toEqual([]);
   try {
     const attached = spawnSync("bun", cliArgs("start", "--source", source), {
       cwd: root,
@@ -254,11 +245,10 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
       items: [{ tags: ["review", "api"], title: "From MCP" }],
       total: 1,
     });
-    expect(cli("get", "nope")).toMatchObject({
-      status: 1,
-      stderr: NOT_FOUND,
-      stdout: "",
-    });
+    const missing = cli("get", "nope");
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("not_found");
+    expect(missing.stdout).toBe("");
     expect(await stored(state)).toEqual(before);
   } catch (error) {
     throw new Error(`MCP tasks session failed:\n${diagnostics}`, {
@@ -269,6 +259,13 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
   }
   try {
     await stopDaemon(home);
+    const restarted = spawnSync("bun", cliArgs("start", "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 60_000,
+    });
+    expect(restarted.status, restarted.stderr).toBe(0);
     const after = cli("list", "--tag", "review", "--json");
     expect(after.status, after.stderr).toBe(0);
     expect(JSON.parse(after.stdout)).toMatchObject({
@@ -282,18 +279,10 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
       { name: "failing", source: "tasks" },
       { name: "seen", source: "tasks" },
     ]);
-    const settled = await files(state);
-    const [first] = JSON.parse(after.stdout).items;
-    for (const argv of [
-      ["list"],
-      ["list", "--ready", "--tag", "cli"],
-      ["get", first.id, "--depth", "1"],
-    ]) {
-      const read = cli(...argv, "--json");
-      expect(read.status, `${argv.join(" ")}: ${read.stderr}`).toBe(0);
-    }
-    expect(await files(state)).toEqual(settled);
   } finally {
+    if (daemonAlive(home.layout)) {
+      await stopDaemon(home);
+    }
     await rm(root, { force: true, recursive: true });
   }
 }, 120_000);

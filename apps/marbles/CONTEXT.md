@@ -94,3 +94,31 @@ One piece of a tool's content shown in a thread: text, media (image, video,
 audio or file) or named data a renderer can be registered for. Blocks are
 built in the dashboard from the tool result the session stores, which a
 turn saves as each of its steps ends; the run output holds none.
+
+## Daemon and resources
+
+**Daemon**:
+The single local process per state root that owns the control socket, durable
+state, workspace registry, and generation supervision ("changing of the guard"),
+without loading or executing user workspace source.
+
+**Generation**:
+A disposable engine subprocess spawned by the daemon that loads hosted
+workspace source, runs workflows, agents, triggers, and observers, holds live
+run state, and drains cleanly across handovers.
+
+**Recorded workspace**:
+A project root known to the daemon's durable registry. Its history remains
+queryable even when it is not currently loaded.
+
+**Hosted workspace**:
+A recorded workspace currently loaded in a live generation. Detaching unhosts
+it without deleting its durable history.
+
+**Resource**:
+A durable entity (`task`, `run`, `session`, `artifact`, or `sandbox`) with its
+own independent identity.
+
+**Workspace attribution**:
+The optional relationship associating a resource with a workspace for filtering
+or execution context, rather than treating a workspace as a mandatory container.

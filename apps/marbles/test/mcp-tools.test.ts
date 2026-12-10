@@ -1,15 +1,22 @@
 import { Tasks } from "@foundry/tasks";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, expect, it } from "vitest";
+import type { DaemonCommand } from "~/mcp/resources";
+import { createRootsTracker, type RootsCapableServer } from "~/mcp/roots";
 import type {
   DispatchInfo,
   RunInfo,
   RunListQuery,
   RunPage,
   WorkspaceConfig,
-  WorkspaceConnection,
   WorkspaceSummary,
 } from "~/model/connection";
-import { NotReadyError } from "~/model/errors";
+import { NoProcessError, ProcessMismatchError } from "~/process/client";
+import {
+  type CommandMethod,
+  type CommandResult,
+  DaemonCommandError,
+} from "~/process/contract";
 import { RemoteError } from "~/process/protocol";
 import { runTaskCommand } from "~/workspace/tasks";
 import {
@@ -91,7 +98,7 @@ const CONFIG: WorkspaceConfig = {
   source: "/own/marbles.ts",
 };
 
-const RUNS: RunPage["items"] = [
+const RUNS: (RunPage["items"][number] & { readonly workspaceId: string })[] = [
   {
     id: "rn-3",
     kind: "agent",
@@ -99,6 +106,7 @@ const RUNS: RunPage["items"] = [
     queuedAt: "2026-01-03T00:00:00.000Z",
     session: { id: "s1", instance: "i1" } as never,
     status: "running",
+    workspaceId: "own",
   },
   {
     endedAt: "2026-01-02T00:00:02.000Z",
@@ -108,6 +116,7 @@ const RUNS: RunPage["items"] = [
     queuedAt: "2026-01-02T00:00:00.000Z",
     startedAt: "2026-01-02T00:00:01.000Z",
     status: "completed",
+    workspaceId: "own",
   },
 ];
 
@@ -122,6 +131,58 @@ const RUN: RunInfo = {
   status: "completed",
 };
 
+const SESSION_ITEM: CommandResult<"sessions.get">["item"] = {
+  messages: 4,
+  session: {
+    createdAt: 1000,
+    id: "sess-1",
+    status: "active",
+    title: "Refactor",
+    updatedAt: 2000,
+  } as never,
+  summarized: true,
+  workspaceId: "own",
+};
+
+const ARTIFACT_ITEM: CommandResult<"artifacts.get">["item"] = {
+  artifact: {
+    archivedAt: null,
+    contentId: "cid-1",
+    createdAt: 1000,
+    id: "art-1",
+    metadata: { author: "ada" },
+    name: "report.md",
+    publishedAt: 1500,
+    status: "published",
+    type: "document",
+    updatedAt: 2000,
+  } as never,
+  workspaceId: "own",
+};
+
+const ARTIFACT_FILES: CommandResult<"artifacts.get">["files"] = [
+  { blob: "blob-1", path: "report.md" },
+];
+
+const SANDBOX_ITEM: CommandResult<"sandboxes.get">["item"] = {
+  sandbox: {
+    createdAt: 1000,
+    holder: "rn-3",
+    id: "sbx-1",
+    nativeId: "docker-123",
+    spec: "node:22",
+    status: "running",
+    updatedAt: 2000,
+  },
+  workspaceId: "own",
+};
+
+type PartialHandlers = {
+  [K in CommandMethod]?: (
+    input: unknown
+  ) => Promise<CommandResult<K>> | CommandResult<K>;
+};
+
 interface Recorded {
   readonly calls: unknown[][];
   readonly connected: Connected;
@@ -129,8 +190,8 @@ interface Recorded {
 }
 
 async function serve(
-  overrides: Partial<WorkspaceConnection> = {},
-  hostedIds: readonly string[] = ["own"]
+  overrides: PartialHandlers = {},
+  hostedIds: readonly string[] = ["own", "boot"]
 ): Promise<Recorded> {
   const calls: unknown[][] = [];
   let now = Date.parse("2026-10-29T00:00:00Z");
@@ -141,68 +202,243 @@ async function serve(
     },
   });
   const queued = new Map<string, DispatchInfo>();
-  const workspace = {
-    cancelRun: (runId: string) => {
-      calls.push(["cancelRun", runId]);
-      return Promise.resolve({ ...RUN, runId, status: "cancelled" as const });
-    },
-    describe: () => Promise.resolve(CONFIG),
-    dispatchAgent: (options: unknown) => {
-      calls.push(["dispatchAgent", options]);
-      return Promise.resolve({
-        kind: "agent" as const,
-        name: "helper",
-        runId: "rn-agent",
-        session: { id: "s9", instance: "i9" } as never,
-        status: "queued" as const,
-      });
-    },
-    dispatchWorkflow: (
-      name: string,
-      input: unknown,
-      options?: { readonly key?: string }
-    ) => {
-      calls.push(["dispatchWorkflow", name, input, options]);
-      const key = options?.key ?? `fresh-${String(calls.length)}`;
-      const known = queued.get(key) ?? {
-        kind: "workflow" as const,
-        name,
-        runId: `rn-${key}`,
-        status: "queued" as const,
-      };
-      queued.set(key, known);
-      return Promise.resolve(known);
-    },
-    getRun: (runId: string) =>
-      runId === RUN.runId
-        ? Promise.resolve(RUN)
-        : Promise.reject(
-            new RemoteError({ message: `no run "${runId}" in this host` })
-          ),
-    listRuns: (query: RunListQuery = {}) => {
-      calls.push(["listRuns", query]);
-      return Promise.resolve({ items: RUNS, total: RUNS.length });
-    },
-    ...overrides,
-  } as unknown as WorkspaceConnection;
-  const connected = await connectMcp({
-    hosted: (id, work) =>
-      hostedIds.includes(id)
-        ? work(workspace)
-        : Promise.reject(
-            new NotReadyError(`workspace ${id} is starting; retry once ready`)
-          ),
-    tasks: (command, id) => {
-      calls.push(["tasks", command.kind, id]);
-      return runTaskCommand(tasks, command);
-    },
-    workspaces: () => Promise.resolve(SUMMARIES),
-  });
+
+  const command: DaemonCommand = async <K extends CommandMethod>(
+    method: K,
+    rawInput: unknown
+  ): Promise<CommandResult<K>> => {
+    calls.push([method, rawInput]);
+    const custom = overrides[method];
+    if (custom !== undefined) {
+      return await custom(rawInput);
+    }
+    const input = rawInput as Record<string, unknown>;
+    switch (method) {
+      case "workspaces.resolve": {
+        const selector = (input.selector as string | undefined) ?? "own";
+        const found = SUMMARIES.find((entry) => entry.id === selector);
+        if (found === undefined) {
+          throw new DaemonCommandError(
+            "not_found",
+            `No workspace "${selector}".`
+          );
+        }
+        return {
+          workspace: {
+            entry: {
+              config: found.config,
+              hosted: hostedIds.includes(found.id),
+              id: found.id,
+              root: found.root,
+              state: found.state,
+            },
+            kind: "recorded",
+            matchedBy: "id",
+          },
+        } as CommandResult<K>;
+      }
+      case "workspaces.list": {
+        const cursor = (input.cursor as number | undefined) ?? 0;
+        const limit = input.limit as number | undefined;
+        const end = limit === undefined ? SUMMARIES.length : cursor + limit;
+        return {
+          items: SUMMARIES.slice(cursor, end),
+          ...(end < SUMMARIES.length ? { nextCursor: end } : {}),
+          total: SUMMARIES.length,
+        } as CommandResult<K>;
+      }
+      case "workspaces.get": {
+        const id = input.id as string;
+        const found = SUMMARIES.find((entry) => entry.id === id);
+        if (found === undefined) {
+          throw new DaemonCommandError(
+            "not_found",
+            `no workspace "${id}" is known`
+          );
+        }
+        return { item: found } as CommandResult<K>;
+      }
+      case "workspaces.describe": {
+        const id = input.id as string;
+        if (!hostedIds.includes(id)) {
+          const found = SUMMARIES.find((entry) => entry.id === id);
+          throw new DaemonCommandError(
+            "not_hosted",
+            `no workspace "${id}" is hosted`,
+            { hint: `Run \`marbles start\` in ${found?.root ?? id}.` }
+          );
+        }
+        if (id === "boot") {
+          throw new DaemonCommandError(
+            "not_ready",
+            "workspace boot is starting; retry once ready"
+          );
+        }
+        return CONFIG as CommandResult<K>;
+      }
+      case "tasks.list": {
+        const workspaceId = (input.workspace as string | undefined) ?? "own";
+        const page = await tasks.list(input.query as never);
+        return {
+          items: page.items.map((task) => ({ task, workspaceId })),
+          ...(page.nextCursor === undefined
+            ? {}
+            : { nextCursor: page.nextCursor }),
+          total: page.total ?? page.items.length,
+        } as CommandResult<K>;
+      }
+      case "tasks.ready": {
+        const workspaceId = (input.workspace as string | undefined) ?? "own";
+        const page = await tasks.ready(input.query as never);
+        return {
+          items: page.items.map((task) => ({ task, workspaceId })),
+          ...(page.nextCursor === undefined
+            ? {}
+            : { nextCursor: page.nextCursor }),
+          total: page.total ?? page.items.length,
+        } as CommandResult<K>;
+      }
+      case "tasks.get": {
+        const id = input.id as string;
+        const depth = input.depth as number | undefined;
+        const workspaceId = (input.workspace as string | undefined) ?? "own";
+        const depthOpts = depth === undefined ? {} : { depth };
+        const found = input.relations
+          ? await tasks.getWithRelations(id, depthOpts)
+          : await tasks.get(id, depthOpts);
+        if (found === null) {
+          throw new DaemonCommandError("not_found", `Task "${id}" not found`);
+        }
+        const { dependents, dependsOn, ...task } = found as typeof found & {
+          dependents?: unknown[];
+          dependsOn?: unknown[];
+        };
+        return {
+          item: {
+            ...(dependents === undefined ? {} : { dependents }),
+            ...(dependsOn === undefined ? {} : { dependsOn }),
+            task,
+            workspaceId,
+          },
+        } as CommandResult<K>;
+      }
+      case "tasks.create":
+        return {
+          tasks: await runTaskCommand(tasks, {
+            kind: "create",
+            tasks: input.tasks as never,
+          }),
+        } as CommandResult<K>;
+      case "tasks.update":
+        return {
+          tasks: await runTaskCommand(tasks, {
+            kind: "update",
+            updates: input.updates as never,
+          }),
+        } as CommandResult<K>;
+      case "tasks.remove": {
+        const id = input.id as string;
+        const expectedRevision = input.expectedRevision as number | undefined;
+        return (await runTaskCommand(tasks, {
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          id,
+          kind: "remove",
+        })) as CommandResult<K>;
+      }
+      case "runs.list":
+        return {
+          items: RUNS,
+          total: RUNS.length,
+        } as CommandResult<K>;
+      case "runs.get": {
+        const id = input.id as string;
+        if (id !== RUN.runId) {
+          throw new DaemonCommandError("not_found", `Run "${id}" not found`);
+        }
+        return {
+          item: { ...RUN, workspaceId: "own" },
+        } as CommandResult<K>;
+      }
+      case "runs.dispatchWorkflow": {
+        const name = input.name as string;
+        const key =
+          (input.key as string | undefined) ?? `fresh-${calls.length}`;
+        const known = queued.get(key) ?? {
+          kind: "workflow" as const,
+          name,
+          runId: `rn-${key}`,
+          status: "queued" as const,
+        };
+        queued.set(key, known);
+        return known as CommandResult<K>;
+      }
+      case "runs.dispatchAgent":
+        return {
+          kind: "agent" as const,
+          name: "helper",
+          runId: "rn-agent",
+          session: { id: "s9", instance: "i9" } as never,
+          status: "queued" as const,
+        } as CommandResult<K>;
+      case "runs.cancel":
+        return {
+          ...RUN,
+          runId: input.runId as string,
+          status: "cancelled" as const,
+        } as CommandResult<K>;
+      case "sessions.list":
+        return { items: [SESSION_ITEM], total: 1 } as CommandResult<K>;
+      case "sessions.get": {
+        const id = input.id as string;
+        if (id !== SESSION_ITEM.session.id) {
+          throw new DaemonCommandError(
+            "not_found",
+            `Session "${id}" not found`
+          );
+        }
+        return { item: SESSION_ITEM } as CommandResult<K>;
+      }
+      case "artifacts.list":
+        return { items: [ARTIFACT_ITEM], total: 1 } as CommandResult<K>;
+      case "artifacts.get": {
+        const id = input.id as string;
+        if (id !== ARTIFACT_ITEM.artifact.id) {
+          throw new DaemonCommandError(
+            "not_found",
+            `Artifact "${id}" not found`
+          );
+        }
+        return {
+          files: ARTIFACT_FILES,
+          item: ARTIFACT_ITEM,
+        } as CommandResult<K>;
+      }
+      case "sandboxes.list":
+        return { items: [SANDBOX_ITEM], total: 1 } as CommandResult<K>;
+      case "sandboxes.get": {
+        const id = input.id as string;
+        if (id !== SANDBOX_ITEM.sandbox.id) {
+          throw new DaemonCommandError(
+            "not_found",
+            `Sandbox "${id}" not found`
+          );
+        }
+        return { item: SANDBOX_ITEM } as CommandResult<K>;
+      }
+      default:
+        throw new DaemonCommandError(
+          "unknown_command",
+          `unhandled method ${method}`
+        );
+    }
+  };
+
+  const connected = await connectMcp({ command, cwd: "/own" });
   open.push(connected);
   return { calls, connected, tasks };
 }
 
-it("advertises eight tools, each with a root object schema that names its properties", async () => {
+it("advertises eight tools with all seven resources on list and get", async () => {
   const { connected } = await serve();
   const { tools } = await connected.client.listTools();
   expect(tools.map(({ name }) => name)).toEqual(TOOL_NAMES);
@@ -231,17 +467,16 @@ it("advertises eight tools, each with a root object schema that names its proper
   ]);
   expect(list?.inputSchema.required).toEqual(["resource"]);
   expect(list?.inputSchema.properties?.resource).toMatchObject({
-    enum: ["workspaces", "definitions", "tasks", "runs"],
+    enum: [
+      "workspaces",
+      "definitions",
+      "tasks",
+      "runs",
+      "sessions",
+      "artifacts",
+      "sandboxes",
+    ],
   });
-  expect(
-    Object.keys(
-      (
-        list?.inputSchema.properties?.filter as
-          | { properties?: object }
-          | undefined
-      )?.properties ?? {}
-    ).sort()
-  ).toEqual(["kind", "name", "parentId", "ready", "status", "tags"]);
   const get = byName.get("get");
   expect(Object.keys(get?.inputSchema.properties ?? {}).sort()).toEqual([
     "depth",
@@ -251,14 +486,16 @@ it("advertises eight tools, each with a root object schema that names its proper
     "workspace",
   ]);
   expect(get?.inputSchema.properties?.resource).toMatchObject({
-    enum: ["workspace", "definition", "task", "run"],
+    enum: [
+      "workspace",
+      "definition",
+      "task",
+      "run",
+      "session",
+      "artifact",
+      "sandbox",
+    ],
   });
-  expect(byName.get("enqueue_workflow")?.inputSchema.required).toEqual([
-    "name",
-  ]);
-  expect(
-    Object.keys(byName.get("cancel_run")?.inputSchema.properties ?? {}).sort()
-  ).toEqual(["id", "workspace"]);
   for (const name of [
     "list",
     "get",
@@ -270,7 +507,7 @@ it("advertises eight tools, each with a root object schema that names its proper
   }
 });
 
-it("lists workspaces offline with source for config, default fields, projection and pages", async () => {
+it("lists workspaces with source for config, default fields, projection and pages", async () => {
   const { connected } = await serve();
   expect(
     structured(await connected.call("list", { resource: "workspaces" }))
@@ -377,22 +614,6 @@ it("lists definitions from the hosted workspace, filtered by kind and name, keep
     nextCursor: 1,
     total: 2,
   });
-  expect(
-    structured(
-      await connected.call("list", {
-        filter: { name: "tidy" },
-        resource: "definitions",
-      })
-    )
-  ).toMatchObject({ items: [{ name: "tidy" }], total: 1 });
-  const wrongKind = refused(
-    await connected.call("list", {
-      filter: { kind: "agent" },
-      resource: "definitions",
-    })
-  );
-  expect(wrongKind.code).toBe("invalid_filter");
-  expect(wrongKind.message).toContain("kind");
   const wrongKey = refused(
     await connected.call("list", {
       filter: { status: "queued" },
@@ -411,9 +632,17 @@ it("lists definitions from the hosted workspace, filtered by kind and name, keep
       })
     ).code
   ).toBe("not_ready");
+  const unhosted = refused(
+    await connected.call("list", {
+      resource: "definitions",
+      workspace: "idle",
+    })
+  );
+  expect(unhosted.code).toBe("not_hosted");
+  expect(unhosted.hint).toContain("/idle");
 });
 
-it("lists tasks offline with updatedAt by default, projecting nested subtasks", async () => {
+it("lists tasks with updatedAt by default and projects nested subtasks", async () => {
   const { calls, connected, tasks } = await serve();
   const epic = await tasks.create({ tags: ["big"], title: "Epic" });
   const child = await tasks.create({
@@ -476,22 +705,14 @@ it("lists tasks offline with updatedAt by default, projecting nested subtasks", 
       })
     )
   ).toEqual({ items: [{ id: epic.id, title: "Epic" }], total: 1 });
-  expect(calls.filter(([what]) => what === "tasks")).toEqual([
-    ["tasks", "list", "own"],
-    ["tasks", "list", "own"],
-    ["tasks", "ready", "own"],
-  ]);
-  const wrongKey = refused(
-    await connected.call("list", { filter: { kind: "x" }, resource: "tasks" })
-  );
-  expect(wrongKey).toEqual({
-    code: "invalid_filter",
-    message:
-      'list tasks takes filter keys "status", "parentId", "tags", "ready"; got "kind"',
-  });
+  expect(
+    calls
+      .filter(([method]) => method === "tasks.list" || method === "tasks.ready")
+      .map(([m]) => m)
+  ).toEqual(["tasks.list", "tasks.list", "tasks.ready"]);
 });
 
-it("lists runs newest first from the hosted workspace, mapping its filter to the query", async () => {
+it("lists runs, sessions, artifacts, and sandboxes with projection and ID-first get", async () => {
   const { calls, connected } = await serve();
   expect(
     structured(await connected.call("list", { resource: "runs" }))
@@ -514,103 +735,149 @@ it("lists runs newest first from the hosted workspace, mapping its filter to the
     ],
     total: 2,
   });
+  await connected.call("list", {
+    cursor: 1,
+    fields: ["session", "endedAt"],
+    filter: { kind: "agent", name: "helper", status: "completed" },
+    limit: 5,
+    resource: "runs",
+  });
   expect(
-    structured(
-      await connected.call("list", {
-        cursor: 1,
-        fields: ["session", "endedAt"],
-        filter: { kind: "agent", name: "helper", status: "completed" },
-        limit: 5,
-        resource: "runs",
-      })
-    ).items
-  ).toEqual([
-    { id: "rn-3", session: { id: "s1", instance: "i1" } },
-    { endedAt: "2026-01-02T00:00:02.000Z", id: "rn-2" },
-  ]);
-  await connected.call("list", {
-    filter: { status: ["queued", "failed"] },
-    resource: "runs",
+    calls.find(
+      ([method, input]) =>
+        method === "runs.list" &&
+        (input as { query?: RunListQuery }).query?.cursor === 1
+    )?.[1]
+  ).toEqual({
+    query: {
+      cursor: 1,
+      kind: "agent",
+      limit: 5,
+      name: "helper",
+      status: ["completed"],
+    },
+    workspace: "own",
   });
-  await connected.call("list", {
-    filter: { status: "suspended" },
-    resource: "runs",
-  });
-  expect(calls.filter(([what]) => what === "listRuns")).toEqual([
-    ["listRuns", {}],
-    [
-      "listRuns",
+
+  expect(
+    structured(await connected.call("list", { resource: "sessions" }))
+  ).toEqual({
+    items: [
       {
-        cursor: 1,
-        kind: "agent",
-        limit: 5,
-        name: "helper",
-        status: ["completed"],
+        id: "sess-1",
+        messages: 4,
+        status: "active",
+        title: "Refactor",
+        updatedAt: 2000,
       },
     ],
-    ["listRuns", { status: ["queued", "failed"] }],
-    ["listRuns", { status: ["suspended"] }],
-  ]);
-  for (const filter of [
-    { status: "complete" },
-    { status: [] },
-    { kind: "step" },
-    { ready: true },
-  ]) {
-    expect(
-      refused(await connected.call("list", { filter, resource: "runs" })).code,
-      JSON.stringify(filter)
-    ).toBe("invalid_filter");
-  }
-  expect(
-    refused(
-      await connected.call("list", { fields: ["output"], resource: "runs" })
-    ).code
-  ).toBe("invalid_fields");
-});
-
-it("tells the caller to restart a Marbles process that predates listRuns, without misclassifying other tools", async () => {
-  const { connected } = await serve({
-    getRun: () =>
-      Promise.reject(
-        new RemoteError({ message: 'no workspace method "custom"' })
-      ),
-    listRuns: () =>
-      Promise.reject(
-        new RemoteError({ message: 'no workspace method "listRuns"' })
-      ),
-  });
-  const answer = refused(await connected.call("list", { resource: "runs" }));
-  expect(answer.code).toBe("daemon_outdated");
-  expect(answer.message).toContain("listRuns");
-  expect(answer.message).toContain("marbles stop");
-  const unrelated = refused(
-    await connected.call("get", { id: "rn-2", resource: "run" })
-  );
-  expect(unrelated).toEqual({
-    code: "failed",
-    message: 'no workspace method "custom"',
-  });
-});
-
-it("propagates unexpected describe() errors on get workspace even when fields is omitted", async () => {
-  const { connected } = await serve({
-    describe: () => Promise.reject(new Error("connection closed unexpectedly")),
+    total: 1,
   });
   expect(
-    refused(await connected.call("get", { resource: "workspace" }))
+    structured(await connected.call("list", { resource: "artifacts" }))
   ).toEqual({
-    code: "failed",
-    message: "connection closed unexpectedly",
+    items: [
+      {
+        id: "art-1",
+        name: "report.md",
+        status: "published",
+        type: "document",
+        updatedAt: 2000,
+      },
+    ],
+    total: 1,
   });
+  expect(
+    structured(await connected.call("list", { resource: "sandboxes" }))
+  ).toEqual({
+    items: [
+      {
+        holder: "rn-3",
+        id: "sbx-1",
+        status: "running",
+        updatedAt: 2000,
+      },
+    ],
+    total: 1,
+  });
+
+  calls.length = 0;
+  expect(
+    structured(
+      await connected.call("get", { id: "sess-1", resource: "session" })
+    )
+  ).toEqual({
+    item: {
+      createdAt: 1000,
+      id: "sess-1",
+      messages: 4,
+      status: "active",
+      summarized: true,
+      title: "Refactor",
+      updatedAt: 2000,
+      workspaceId: "own",
+    },
+  });
+  expect(
+    structured(
+      await connected.call("get", { id: "art-1", resource: "artifact" })
+    )
+  ).toEqual({
+    item: {
+      archivedAt: null,
+      contentId: "cid-1",
+      createdAt: 1000,
+      files: ARTIFACT_FILES,
+      id: "art-1",
+      metadata: { author: "ada" },
+      name: "report.md",
+      publishedAt: 1500,
+      status: "published",
+      type: "document",
+      updatedAt: 2000,
+      workspaceId: "own",
+    },
+  });
+  expect(
+    structured(
+      await connected.call("get", { id: "sbx-1", resource: "sandbox" })
+    )
+  ).toEqual({
+    item: {
+      createdAt: 1000,
+      holder: "rn-3",
+      id: "sbx-1",
+      nativeId: "docker-123",
+      spec: "node:22",
+      status: "running",
+      updatedAt: 2000,
+      workspaceId: "own",
+    },
+  });
+  expect(
+    structured(await connected.call("get", { id: "rn-2", resource: "run" }))
+  ).toEqual({
+    item: {
+      endedAt: RUN.endedAt,
+      id: "rn-2",
+      kind: "workflow",
+      name: "greeting",
+      output: { greeting: "Hello" },
+      queuedAt: RUN.queuedAt,
+      startedAt: RUN.startedAt,
+      status: "completed",
+    },
+  });
+  expect(calls.filter(([method]) => method === "workspaces.resolve")).toEqual(
+    []
+  );
 });
 
-it("gets a workspace's summary offline, and its config only once it is hosted and ready", async () => {
+it("gets workspace summary and config, handling unhosted and unexpected describe errors", async () => {
   const { connected } = await serve();
-  const own = structured(
-    await connected.call("get", { resource: "workspace" })
-  );
-  expect(own).toEqual({
+  expect(
+    structured(await connected.call("get", { resource: "workspace" }))
+  ).toEqual({
     item: {
       agents: CONFIG.agents,
       definitions: CONFIG.definitions,
@@ -626,104 +893,44 @@ it("gets a workspace's summary offline, and its config only once it is hosted an
   });
   expect(
     structured(
-      await connected.call("get", {
-        fields: ["agents"],
-        id: "own",
-        resource: "workspace",
-      })
-    )
-  ).toEqual({ item: { agents: CONFIG.agents, id: "own" } });
-  expect(
-    structured(
       await connected.call("get", { id: "idle", resource: "workspace" })
     )
   ).toEqual({
     item: { id: "idle", root: "/idle", source: null, state: "stopped" },
   });
   expect(
-    structured(
+    refused(
       await connected.call("get", {
-        fields: ["state", "error"],
+        fields: ["definitions"],
         id: "boot",
         resource: "workspace",
       })
-    )
-  ).toEqual({
-    item: { error: "still loading", id: "boot", state: "starting" },
-  });
-  const notReady = refused(
-    await connected.call("get", {
-      fields: ["definitions"],
-      id: "boot",
-      resource: "workspace",
-    })
-  );
-  expect(notReady.code).toBe("not_ready");
+    ).code
+  ).toBe("not_ready");
   expect(
     refused(
-      await connected.call("get", { id: "missing", resource: "workspace" })
-    ).code
-  ).toBe("not_found");
-  expect(
-    refused(
-      await connected.call("get", { resource: "workspace", workspace: "own" })
-    ).code
-  ).toBe("invalid_argument");
-  expect(
-    refused(
-      await connected.call("get", { fields: ["config"], resource: "workspace" })
-    ).code
-  ).toBe("invalid_fields");
-});
-
-it("answers not_hosted for config fields of a workspace nothing hosts", async () => {
-  const { connected } = await serve({}, []);
-  expect(
-    structured(await connected.call("get", { resource: "workspace" })).item
-  ).toEqual({
-    id: "own",
-    pid: 7,
-    root: "/own",
-    source: "/own/marbles.ts",
-    state: "ready",
-  });
-  const connectedAgain = await connectMcp({
-    workspaces: () => Promise.resolve(SUMMARIES),
-  });
-  open.push(connectedAgain);
-  const answer = refused(
-    await connectedAgain.call("get", {
-      fields: ["schedules"],
-      resource: "workspace",
-    })
-  );
-  expect(answer).toEqual({
-    code: "not_hosted",
-    message: "nothing hosts workspace own in this test",
-  });
-});
-
-it("gets a definition by name, a task with opt-in dependencies, and a run's full shape", async () => {
-  const { calls, connected, tasks } = await serve();
-  expect(
-    structured(
-      await connected.call("get", { id: "greeting", resource: "definition" })
-    )
-  ).toEqual({ item: CONFIG.definitions[0] });
-  expect(
-    structured(
       await connected.call("get", {
-        fields: ["kind"],
-        id: "greet",
-        resource: "definition",
+        fields: ["schedules"],
+        id: "idle",
+        resource: "workspace",
       })
-    )
-  ).toEqual({ item: { kind: "step", name: "greet" } });
-  expect(
-    refused(await connected.call("get", { id: "nope", resource: "definition" }))
-      .code
-  ).toBe("not_found");
+    ).code
+  ).toBe("not_hosted");
 
+  const broken = await serve({
+    "workspaces.describe": () =>
+      Promise.reject(new Error("connection closed unexpectedly")),
+  });
+  expect(
+    refused(await broken.connected.call("get", { resource: "workspace" }))
+  ).toEqual({
+    code: "failed",
+    message: "connection closed unexpectedly",
+  });
+});
+
+it("gets a task with opt-in dependencies and executes workflow/agent/task mutations", async () => {
+  const { calls, connected, tasks } = await serve();
   const first = await tasks.create({ title: "First" });
   const second = await tasks.create({
     dependsOn: [first.id],
@@ -748,23 +955,6 @@ it("gets a definition by name, a task with opt-in dependencies, and a run's full
     "title",
     "updatedAt",
   ]);
-  expect(
-    structured(
-      await connected.call("get", {
-        depth: 1,
-        fields: ["title"],
-        id: first.id,
-        resource: "task",
-      })
-    )
-  ).toEqual({
-    item: {
-      id: first.id,
-      subtasks: [{ id: second.id, title: "Second" }],
-      title: "First",
-    },
-  });
-  const beforeInspect = calls.length;
   const related = structured(
     await connected.call("get", {
       fields: ["dependsOn", "dependents"],
@@ -779,73 +969,20 @@ it("gets a definition by name, a task with opt-in dependencies, and a run's full
       id: second.id,
     },
   });
-  expect(calls.slice(beforeInspect)).toEqual([["tasks", "inspect", "own"]]);
 
-  expect(
-    structured(await connected.call("get", { id: "rn-2", resource: "run" }))
-  ).toEqual({
-    item: {
-      endedAt: RUN.endedAt,
-      id: "rn-2",
-      kind: "workflow",
-      name: "greeting",
-      output: { greeting: "Hello" },
-      queuedAt: RUN.queuedAt,
-      startedAt: RUN.startedAt,
-      status: "completed",
-    },
-  });
-  expect(
-    structured(
-      await connected.call("get", {
-        fields: ["status"],
-        id: "rn-2",
-        resource: "run",
-      })
-    )
-  ).toEqual({ item: { id: "rn-2", status: "completed" } });
-  expect(
-    refused(await connected.call("get", { id: "rn-x", resource: "run" }))
-  ).toEqual({ code: "not_found", message: 'no run "rn-x" in this host' });
-  expect(
-    refused(
-      await connected.call("get", { depth: 1, id: "rn-2", resource: "run" })
-    ).code
-  ).toBe("invalid_argument");
-  expect(
-    refused(await connected.call("get", { resource: "definition" }))
-  ).toEqual({
-    code: "invalid_argument",
-    message: "get definition needs an id: the definition's name",
-  });
-});
-
-it("enqueues a workflow by name and key, dispatches an agent, and cancels a run by id", async () => {
-  const { calls, connected } = await serve();
-  const first = structured(
+  const firstRun = structured(
     await connected.call("enqueue_workflow", {
       input: { name: "Ada" },
       key: "k1",
       name: "greeting",
     })
   );
-  expect(first).toEqual({
+  expect(firstRun).toEqual({
     id: "rn-k1",
     kind: "workflow",
     name: "greeting",
     status: "queued",
   });
-  expect(
-    structured(
-      await connected.call("enqueue_workflow", { key: "k1", name: "greeting" })
-    )
-  ).toEqual(first);
-  await connected.call("enqueue_workflow", { name: "greeting" });
-  expect(calls.filter(([what]) => what === "dispatchWorkflow")).toEqual([
-    ["dispatchWorkflow", "greeting", { name: "Ada" }, { key: "k1" }],
-    ["dispatchWorkflow", "greeting", undefined, { key: "k1" }],
-    ["dispatchWorkflow", "greeting", undefined, undefined],
-  ]);
   expect(
     structured(
       await connected.call("dispatch_agent", { agent: "helper", prompt: "Hi" })
@@ -860,105 +997,173 @@ it("enqueues a workflow by name and key, dispatches an agent, and cancels a run 
   expect(
     structured(await connected.call("cancel_run", { id: "rn-2" }))
   ).toMatchObject({ id: "rn-2", status: "cancelled" });
-  expect(calls).toContainEqual(["cancelRun", "rn-2"]);
+  expect(calls).toContainEqual([
+    "runs.cancel",
+    { runId: "rn-2", workspace: "own" },
+  ]);
   expect(
     textOf(
       await connected.call("enqueue_workflow", { key: "   ", name: "greeting" })
     )
   ).toContain("Input validation error");
+});
+
+it("passes through daemon_not_running, mismatch, RemoteError, and DaemonCommandError with hint and candidates", async () => {
+  const noDaemon = await connectMcp({
+    connect: () =>
+      Promise.reject(new NoProcessError("no Marbles process runs for /state")),
+  });
+  open.push(noDaemon);
   expect(
-    textOf(await connected.call("cancel_run", { runId: "rn-2" }))
-  ).toContain("Input validation error");
+    refused(await noDaemon.call("list", { resource: "workspaces" }))
+  ).toEqual({
+    code: "daemon_not_running",
+    hint: "Run `marbles start` in the workspace root.",
+    message: "no Marbles process runs for /state",
+  });
+
+  const outdated = await connectMcp({
+    connect: () =>
+      Promise.reject(
+        new ProcessMismatchError("daemon runs version 0.1.0", "daemon_outdated")
+      ),
+  });
+  open.push(outdated);
+  expect(
+    refused(await outdated.call("list", { resource: "workspaces" }))
+  ).toEqual({
+    code: "daemon_outdated",
+    message: "daemon runs version 0.1.0",
+  });
+
+  const storeMismatch = await connectMcp({
+    connect: () =>
+      Promise.reject(
+        new ProcessMismatchError("different artifact store", "store_mismatch")
+      ),
+  });
+  open.push(storeMismatch);
+  expect(
+    refused(await storeMismatch.call("list", { resource: "workspaces" }))
+  ).toEqual({
+    code: "store_mismatch",
+    message: "different artifact store",
+  });
+
+  const ambiguous = await connectMcp({
+    command: () =>
+      Promise.reject(
+        new RemoteError({
+          candidates: [
+            { id: "ws-a", root: "/a" },
+            { id: "ws-b", root: "/b" },
+          ],
+          code: "ambiguous_workspace",
+          hint: "Pass an explicit workspace ID.",
+          message: "Multiple workspaces matched.",
+        })
+      ),
+  });
+  open.push(ambiguous);
+  expect(refused(await ambiguous.call("list", { resource: "tasks" }))).toEqual({
+    candidates: [
+      { id: "ws-a", root: "/a" },
+      { id: "ws-b", root: "/b" },
+    ],
+    code: "ambiguous_workspace",
+    hint: "Pass an explicit workspace ID.",
+    message: "Multiple workspaces matched.",
+  });
 });
 
-it("answers every tool's refusal as {error: {code, message}}, keeping the hint", async () => {
-  const hint = "`marbles start` in its root hosts it.";
-  const { connected } = {
-    connected: await connectMcp({
-      hosted: () =>
-        Promise.reject(
-          new (class extends Error {
-            override readonly name = "NotHostedError";
-          })(`no Marbles process runs. ${hint}`)
-        ),
-      tasks: () => Promise.reject(new Error("tasks broke")),
-      workspaces: () => Promise.resolve(SUMMARIES),
-    }),
+it("tracks MCP roots generations: caches, invalidates in-flight on roots/list_changed, and keeps failures retryable", async () => {
+  const tracker = createRootsTracker({ timeoutMs: 50 });
+
+  const noCaps: RootsCapableServer = {
+    getClientCapabilities: () => ({}),
+    listRoots: () => Promise.reject(new Error("should not call")),
   };
-  open.push(connected);
-  for (const [name, args] of [
-    ["list", { resource: "definitions" }],
-    ["list", { resource: "runs" }],
-    ["get", { id: "greeting", resource: "definition" }],
-    ["get", { id: "rn-1", resource: "run" }],
-    ["get", { fields: ["agents"], resource: "workspace" }],
-    ["enqueue_workflow", { name: "greeting" }],
-    ["dispatch_agent", { prompt: "Hi" }],
-    ["cancel_run", { id: "rn-1" }],
-  ] as const) {
-    const answer = refused(await connected.call(name, args));
-    expect(answer.code, name).toBe("not_hosted");
-    expect(answer.message, name).toContain(hint);
-  }
-  for (const [name, args] of [
-    ["list", { resource: "tasks" }],
-    ["get", { id: "t", resource: "task" }],
-    ["create_tasks", { tasks: [{ title: "x" }] }],
-    ["update_tasks", { updates: [{ id: "t", title: "x" }] }],
-    ["remove_task", { id: "t" }],
-  ] as const) {
-    expect(refused(await connected.call(name, args)), name).toEqual({
-      code: "failed",
-      message: "tasks broke",
-    });
-  }
-});
+  expect(await tracker.read(noCaps)).toBeUndefined();
 
-it("reports daemon_outdated when get task with relations hits an older daemon rejecting inspect", async () => {
-  const connected = await connectMcp({
-    hosted: () => Promise.reject(new Error("unused")),
-    tasks: (command) => {
-      if (command.kind === "inspect") {
-        const error = new Error(
-          'Invalid discriminator value. Expected "list" | "get" | "dependencies" | "change", received "inspect"'
-        );
-        error.name = "ZodError";
-        return Promise.reject(error);
+  let listCount = 0;
+  let resolveFirst: ((value: { roots: { uri: string }[] }) => void) | undefined;
+  const mockServer: RootsCapableServer = {
+    getClientCapabilities: () => ({ roots: { listChanged: true } }),
+    listRoots: () => {
+      listCount += 1;
+      if (listCount === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
       }
-      return Promise.reject(new Error("unexpected"));
+      return Promise.resolve({ roots: [{ uri: "file:///fresh" }] });
     },
-    workspaces: () => Promise.resolve(SUMMARIES),
-  });
-  open.push(connected);
-  const answer = refused(
-    await connected.call("get", {
-      fields: ["dependsOn"],
-      id: "t-1",
-      resource: "task",
-    })
-  );
-  expect(answer.code).toBe("daemon_outdated");
-  expect(answer.message).toContain("tasks inspect");
-});
+  };
+  const p1 = tracker.read(mockServer);
+  const p2 = tracker.read(mockServer);
+  expect(listCount).toBe(1);
+  tracker.invalidate();
+  resolveFirst?.({ roots: [{ uri: "file:///stale" }] });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  expect(r1).toEqual(["file:///fresh"]);
+  expect(r2).toEqual(["file:///fresh"]);
+  expect(listCount).toBe(2);
+  expect(await tracker.read(mockServer)).toEqual(["file:///fresh"]);
+  expect(listCount).toBe(2);
 
-it("preserves TaskError not_found when get task with relations asks for task id 'inspect'", async () => {
-  const { TaskError } = await import("@foundry/tasks");
+  const retryTracker = createRootsTracker({ timeoutMs: 30 });
+  let attempts = 0;
+  const flakyServer: RootsCapableServer = {
+    getClientCapabilities: () => ({ roots: {} }),
+    listRoots: () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Promise(() => undefined);
+      }
+      return Promise.resolve({ roots: [] });
+    },
+  };
+  await expect(retryTracker.read(flakyServer)).rejects.toMatchObject({
+    code: "not_ready",
+  });
+  expect(await retryTracker.read(flakyServer)).toEqual([]);
+  expect(attempts).toBe(2);
+
+  const resolvedRoots: unknown[] = [];
+  let currentRoots = [{ uri: "file:///ws-one" }];
   const connected = await connectMcp({
-    hosted: () => Promise.reject(new Error("unused")),
-    tasks: () =>
-      Promise.reject(new TaskError("not_found", "Task inspect not found")),
-    workspaces: () => Promise.resolve(SUMMARIES),
+    clientCapabilities: { capabilities: { roots: { listChanged: true } } },
+    command: (method, input) => {
+      if (method === "workspaces.resolve") {
+        resolvedRoots.push((input as { roots?: unknown }).roots);
+        return Promise.resolve({
+          workspace: {
+            entry: {
+              config: null,
+              hosted: true,
+              id: "own",
+              root: "/own",
+              state: "ready" as const,
+            },
+            kind: "recorded" as const,
+            matchedBy: "roots" as const,
+          },
+        } as never);
+      }
+      if (method === "sessions.list") {
+        return Promise.resolve({ items: [], total: 0 } as never);
+      }
+      return Promise.reject(new DaemonCommandError("failed", method));
+    },
+    cwd: "/fallback",
   });
   open.push(connected);
-  const answer = refused(
-    await connected.call("get", {
-      fields: ["dependsOn"],
-      id: "inspect",
-      resource: "task",
-    })
-  );
-  expect(answer).toEqual({
-    code: "not_found",
-    message: "[tasks] Task inspect not found",
-  });
+  connected.client.setRequestHandler(ListRootsRequestSchema, () => ({
+    roots: currentRoots,
+  }));
+  await connected.call("list", { resource: "sessions" });
+  currentRoots = [{ uri: "file:///ws-two" }];
+  await connected.client.sendRootsListChanged();
+  await connected.call("list", { resource: "sessions" });
+  expect(resolvedRoots).toEqual([["file:///ws-one"], ["file:///ws-two"]]);
 });

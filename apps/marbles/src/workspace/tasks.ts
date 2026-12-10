@@ -66,7 +66,7 @@ export function runTaskCommand<K extends TaskCommandKind>(
   return run(tasks, command);
 }
 
-export function taskRefusal(error: TaskError): TaskRefusal {
+function taskRefusal(error: TaskError): TaskRefusal {
   return { code: error.code, message: error.message };
 }
 

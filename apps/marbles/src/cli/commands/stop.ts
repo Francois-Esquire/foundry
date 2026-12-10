@@ -4,23 +4,46 @@ import { UsageError } from "~/cli/errors";
 import { writeDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
-import { joinProcess } from "~/process/access";
-import { stopProcess } from "~/process/client";
-import { insideState } from "~/state/workspace";
+import {
+  connect,
+  type MarblesClient,
+  NoProcessError,
+  stopProcess,
+} from "~/process/client";
+import { canonicalWorkspacePlacement } from "~/process/resolve";
+import { insideState, workspaceState } from "~/state/workspace";
+
+async function tryConnectDaemon(
+  ctx: CliContext
+): Promise<MarblesClient | undefined> {
+  try {
+    return await connect({ layout: ctx.layout, start: false });
+  } catch (error) {
+    if (error instanceof NoProcessError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
 
 async function detachWorkspace(ctx: CliContext): Promise<void> {
-  const { workspace } = ctx.findWorkspace();
+  const placed = canonicalWorkspacePlacement(
+    ctx.flags.config,
+    ctx.flags.directory,
+    { stateRoot: ctx.layout.state }
+  );
+  const workspace = workspaceState(ctx.layout.state, placed.root);
   const where = `${workspace.root} (${workspace.id})`;
   const forget = async (): Promise<void> => {
-    await writeDatabase(stateDatabase(ctx.flags.state), (database) =>
+    await writeDatabase(stateDatabase(ctx.layout.state), (database) =>
       new WorkspaceRegistry({
         acceptWorkspace: (workspaceId) =>
-          insideState(ctx.flags.state, workspaceId),
+          insideState(ctx.layout.state, workspaceId),
         database,
       }).unhost(workspace.id)
     );
   };
-  const client = await joinProcess();
+  const client = await tryConnectDaemon(ctx);
   if (client === undefined) {
     await forget();
     ctx.output(

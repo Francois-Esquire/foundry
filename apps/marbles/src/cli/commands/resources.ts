@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { defineCommand, isFlag, type UsageEntry } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import {
@@ -79,7 +78,7 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
     flags: RESOURCE_FLAGS,
     group: "resources",
     name,
-    needs: "workspace",
+    needs: "none",
     parse(positionals: readonly string[]): ResourceAction {
       const { all, rest, workspace } = extractScopeFlags(name, positionals);
       const scope = {
@@ -108,9 +107,9 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
       const context: ResourceCommandContext = {
         directory: ctx.flags.directory,
         json: ctx.flags.json,
+        layout: ctx.layout,
         print: ctx.io.print,
-        state: resolve(ctx.flags.state),
-        workspace: ctx.workspace.workspace,
+        ...(ctx.flags.sourceExplicit ? { source: ctx.flags.config } : {}),
       };
       const scope = {
         all: args.all,

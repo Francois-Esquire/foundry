@@ -195,15 +195,35 @@ it("loses no update when two OS processes change one workspace's tasks at once",
   const root = await scratch();
   const state = join(root, "state");
   const rounds = 15;
+  const mutate = `import { Tasks } from ${JSON.stringify(import.meta.resolve("@foundry/tasks"))};
+import { ChangeRecorder } from ${JSON.stringify(join(SRC, "database/changes.ts"))};
+import { writeAsHost } from ${JSON.stringify(join(SRC, "database/open.ts"))};
+import { DatabaseWorkspaceRecords } from ${JSON.stringify(join(SRC, "database/tasks.ts"))};
+import { NODE_OWNER_LIVENESS } from ${JSON.stringify(join(SRC, "host/liveness.ts"))};
+function changeTasks(state, scope, work) {
+  return writeAsHost(state, async (database) => {
+    const records = new DatabaseWorkspaceRecords({
+      changes: new ChangeRecorder(scope),
+      database,
+      liveness: NODE_OWNER_LIVENESS,
+      scope,
+    });
+    try {
+      return await work(new Tasks({ store: records.taskStore }));
+    } finally {
+      await records.close();
+    }
+  });
+}`;
   const seeded = await inHost(
     root,
-    `import { changeTasks } from ${JSON.stringify(join(SRC, "database/open.ts"))};
+    `${mutate}
 report.id = (await changeTasks(${JSON.stringify(state)}, "shared", (tasks) => tasks.create({ metadata: { count: 0 }, title: "counter" }))).id;`
   );
   const counter = join(root, "counter.ts");
   await writeFile(
     counter,
-    `import { changeTasks } from ${JSON.stringify(join(SRC, "database/open.ts"))};
+    `${mutate}
 const [name] = process.argv.slice(2);
 let refused = 0;
 for (let round = 0; round < ${String(rounds)}; round += 1) {

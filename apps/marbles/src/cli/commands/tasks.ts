@@ -12,6 +12,7 @@ import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { taskCommandText } from "~/cli/format/tasks";
 import type { TaskCommand, TaskCommandResult } from "~/model/tasks";
+import { RemoteError } from "~/process/protocol";
 
 const TASK_SWITCHES = new Set(["--clear-tags", "--ready", "--root"]);
 const TASK_OPTIONS = new Set([
@@ -283,20 +284,23 @@ export const tasksCommand = defineCommand({
     };
   },
   async run(ctx, args) {
-    await ctx.openTasks(async (tasks) => {
-      let result: TaskCommandResult;
-      try {
-        result = await tasks(args.task);
-      } catch (error) {
-        if (!(error instanceof TaskError)) {
-          throw error;
-        }
+    let result: TaskCommandResult;
+    try {
+      result = await ctx.runTask(args.task, args.workspace);
+    } catch (error) {
+      if (error instanceof TaskError) {
         ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
         process.exitCode = 1;
         return;
       }
-      ctx.output(result, (value) => taskCommandText(args.task, value));
-    }, args.workspace);
+      if (error instanceof RemoteError && error.code !== undefined) {
+        ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
+        process.exitCode = 1;
+        return;
+      }
+      throw error;
+    }
+    ctx.output(result, (value) => taskCommandText(args.task, value));
   },
   summary: "workspace tasks: list, get, create, or update",
   usage: "tasks [list | get | create | update] [--workspace <ws>]",

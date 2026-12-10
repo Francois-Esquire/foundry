@@ -4,10 +4,15 @@ import { thisProcess } from "@foundry/lib/node/process-identity";
 import { layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { QueuedAdoption } from "~/lib/runs";
+import { dispatchSchema } from "~/model/dispatch";
 import { Channel, socketTransport } from "~/process/channel";
+import {
+  runListQuerySchema,
+  type SetupDraftParams,
+  workspaceIdSchema,
+} from "~/process/contract-schemas";
 import type {
   LoadResult,
-  SetupDraftParams,
   WorkspaceLoadResult,
   WorkspaceMethod,
 } from "~/process/protocol";
@@ -23,12 +28,10 @@ import {
   MAX_LINE_BYTES,
   queuedParamsSchema,
   retireParamsSchema,
-  runListQuerySchema,
   startParamsSchema,
-  workspaceIdSchema,
+  workspaceIdPassthroughSchema,
 } from "~/process/protocol";
 import { envFilesLoaded } from "~/process/runtime";
-import { dispatchSchema } from "~/workspace/dispatch";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import type { StagedWorkspaces, WorkspaceLoad } from "~/workspace/hosted";
 import { HostedWorkspaces } from "~/workspace/hosted";
@@ -502,7 +505,7 @@ async function main(): Promise<void> {
       if (!isWorkspaceMethod(name)) {
         return Promise.reject(new Error(`no workspace method "${name}"`));
       }
-      const { id, ...rest } = workspaceIdSchema.passthrough().parse(raw);
+      const { id, ...rest } = workspaceIdPassthroughSchema.parse(raw);
       let target: GenerationHost;
       try {
         target = workspaces().get(id);

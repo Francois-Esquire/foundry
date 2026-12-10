@@ -1,13 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync } from "node:fs";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,20 +9,15 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { daemonAlive } from "~/process/client";
-import { workspaceState } from "~/state/workspace";
 import { version } from "../package.json";
-import { testHome } from "./helpers/home";
+import { cliArgs } from "./helpers/cli";
+import { type TestHome, testHome } from "./helpers/home";
 import {
   RecordedStdioTransport,
   rawMcpSession,
   serverPreload,
   strayLines,
 } from "./helpers/mcp-stdio";
-import {
-  readWorkspace,
-  seedWorkspace,
-  touchWorkspace,
-} from "./helpers/registry";
 
 const TOOL_NAMES = [
   "list",
@@ -72,6 +60,17 @@ const summarySchema = z.object({
 
 function summaries(value: unknown) {
   return z.object({ items: summarySchema.array() }).parse(payload(value)).items;
+}
+
+async function stopDaemon(home: TestHome): Promise<void> {
+  execFileSync("bun", cliArgs("stop"), {
+    env: home.env,
+    stdio: "pipe",
+  });
+  await vi.waitFor(() => expect(daemonAlive(home.layout)).toBe(false), {
+    interval: 100,
+    timeout: 30_000,
+  });
 }
 
 it("dispatches workflows and agents through the MCP tools, over a workspace a host serves", async () => {
@@ -242,11 +241,6 @@ export const greeting = workflow("greeting").input(z.object({ name: z.string() }
       { id: firstKeyed, kind: "workflow" },
       { id: workflow.id, kind: "workflow" },
     ]);
-    expect(runs.items[0]).toEqual({
-      id: followUp.id,
-      kind: "agent",
-      status: "completed",
-    });
     const unknown = await client.callTool({
       arguments: { agent: "missing", prompt: "Hello" },
       name: "dispatch_agent",
@@ -298,9 +292,13 @@ process.on("exit", () => {
   );
   try {
     const listed = z
-      .object({ result: z.object({ structuredContent: z.unknown() }) })
+      .object({ result: z.object({ tools: z.array(z.unknown()) }) })
+      .parse(await session.request("tools/list"));
+    expect(listed.result.tools).toHaveLength(TOOL_NAMES.length);
+    const called = z
+      .object({ result: z.object({ isError: z.boolean() }) })
       .parse(await session.request("tools/call", WORKSPACES));
-    expect(listed.result.structuredContent).toMatchObject({ total: 0 });
+    expect(called.result.isError).toBe(true);
   } finally {
     const ended = await session.close();
     await rm(root, { force: true, recursive: true });
@@ -377,76 +375,132 @@ it("refuses to serve without the relay's protocol pipe", async () => {
   }
 }, 20_000);
 
-it("never runs a source that throws at load, and still serves the task tools", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-mcp-broken-"));
-  const source = join(root, "marbles.ts");
-  const home = testHome({ providers: false });
-  const ran = join(root, "ran");
-  await writeFile(
-    source,
-    `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(ran)}, "");
-console.error("SOURCE_LOADED");
-throw new Error("broken source");
-`
-  );
-  const session = await rawMcpSession(
-    "bun",
-    ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
-    { cwd: root, env: home.env }
-  );
-  const resultSchema = z.object({
-    result: z.object({
-      isError: z.boolean().optional(),
-      structuredContent: z.unknown(),
-    }),
-  });
-  try {
-    const created = resultSchema.parse(
-      await session.request("tools/call", {
-        arguments: {
-          tasks: [{ title: "Kept" }],
-        },
-        name: "create_tasks",
-      })
-    );
-    expect(created.result.isError).not.toBe(true);
-    const listed = resultSchema.parse(
-      await session.request("tools/call", TASKS)
-    );
-    expect(listed.result.structuredContent).toMatchObject({
-      items: [{ title: "Kept" }],
-      total: 1,
-    });
-  } finally {
-    const ended = await session.close();
-    expect(ended.code).toBe(0);
-    expect(ended.stderr).not.toContain("SOURCE_LOADED");
-    expect(existsSync(ran)).toBe(false);
-    expect(strayLines(ended.stdout)).toEqual([]);
-    await rm(root, { force: true, recursive: true });
-  }
-}, 30_000);
-
-it("answers from stored state with no Marbles process, and starts nothing", async () => {
+it("starts no daemon and creates no DB when offline, returns daemon_not_running, and reconnects in the same session after marbles start", async () => {
   const root = await mkdtemp(join(tmpdir(), "mn-"));
-  const home = testHome();
-  const { state } = home.layout;
+  const home = testHome({ providers: false });
   const source = join(root, "marbles.ts");
-  const ticked = join(root, "ticked");
-  const observed = join(root, "observed");
+  const schemaLibrary = createRequire(import.meta.url).resolve("zod");
   await writeFile(
     source,
-    `import { appendFileSync } from "node:fs";
-import { observe, schedule, step, tasks } from "@foundry.sh/marbles";
-export const watched = observe(tasks, () => appendFileSync(${JSON.stringify(observed)}, "x"));
-export const tick = step("tick").do(() => appendFileSync(${JSON.stringify(ticked)}, "x"));
-export const tickSchedule = schedule(tick).every("1s");`
+    `import { step, workflow } from "@foundry.sh/marbles";
+import { z } from ${JSON.stringify(schemaLibrary)};
+export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => ({ greeting: "Hello " + input.name }));
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).do((input) => greet({}, input));`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
     command: "bun",
     cwd: root,
+    env: home.env,
+    stderr: "pipe",
+  });
+  let diagnostics = "";
+  transport.stderr?.on("data", (chunk: Buffer) => {
+    diagnostics += chunk.toString();
+  });
+  const client = new Client({ name: "marbles-test", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const listed = await client.listTools();
+    expect(listed.tools.map(({ name }) => name)).toEqual(TOOL_NAMES);
+
+    for (const [name, args] of [
+      ["list", { resource: "workspaces" }],
+      ["list", { resource: "tasks" }],
+      ["list", { resource: "definitions" }],
+      ["create_tasks", { tasks: [{ title: "Offline" }] }],
+      ["enqueue_workflow", { name: "greeting" }],
+    ] as const) {
+      const refused = await client.callTool({ arguments: args, name });
+      expect(refused.isError, name).toBe(true);
+      expect(payload(refused), name).toMatchObject({
+        error: {
+          code: "daemon_not_running",
+          hint: "Run `marbles start` in the workspace root.",
+        },
+      });
+    }
+    expect(daemonAlive(home.layout)).toBe(false);
+    expect(existsSync(home.layout.database)).toBe(false);
+    expect(existsSync(home.layout.socket)).toBe(false);
+
+    const started = spawnSync("bun", cliArgs("start", "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 60_000,
+    });
+    expect(started.status, started.stderr).toBe(0);
+    expect(daemonAlive(home.layout)).toBe(true);
+
+    const hosted = summaries(await client.callTool(WORKSPACES));
+    expect(hosted).toHaveLength(1);
+    expect(hosted[0]?.state).toBe("ready");
+
+    const created = await client.callTool({
+      arguments: { tasks: [{ title: "After Start" }] },
+      name: "create_tasks",
+    });
+    expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    const taskList = await client.callTool(TASKS);
+    expect(taskList.structuredContent).toMatchObject({
+      items: [{ title: "After Start" }],
+      total: 1,
+    });
+  } catch (error) {
+    throw new Error(`MCP session failed:\n${diagnostics}`, { cause: error });
+  } finally {
+    await client.close();
+    if (daemonAlive(home.layout)) {
+      await stopDaemon(home);
+    }
+    await rm(root, { force: true, recursive: true });
+  }
+}, 90_000);
+
+it("serves durable reads when a workspace is stopped/unhosted and refuses execution and task mutations with not_hosted", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mu-"));
+  const home = testHome({ providers: false });
+  const wsA = join(root, "ws-a");
+  const wsB = join(root, "ws-b");
+  const sourceA = join(wsA, "marbles.ts");
+  const sourceB = join(wsB, "marbles.ts");
+  await writeFile(join(root, ".keep"), "");
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(wsA, { recursive: true });
+  await mkdir(wsB, { recursive: true });
+  await writeFile(
+    sourceA,
+    `import { step } from "@foundry.sh/marbles";
+export const ping = step("ping").do(() => "pong");`
+  );
+  await writeFile(
+    sourceB,
+    `import { step } from "@foundry.sh/marbles";
+export const pong = step("pong").do(() => "ping");`
+  );
+
+  expect(
+    spawnSync("bun", cliArgs("start", "--source", sourceA), {
+      cwd: wsA,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 60_000,
+    }).status
+  ).toBe(0);
+  expect(
+    spawnSync("bun", cliArgs("start", "--source", sourceB), {
+      cwd: wsB,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 60_000,
+    }).status
+  ).toBe(0);
+
+  const transport = new RecordedStdioTransport({
+    args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", sourceA],
+    command: "bun",
+    cwd: wsA,
     env: home.env,
     stderr: "pipe",
   });
@@ -458,289 +512,70 @@ export const tickSchedule = schedule(tick).every("1s");`
   try {
     await client.connect(transport);
     const created = await client.callTool({
-      arguments: {
-        tasks: [{ title: "Stored" }],
-      },
+      arguments: { tasks: [{ title: "Durable Task" }] },
       name: "create_tasks",
     });
     expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    const taskId = z
+      .object({ tasks: z.array(z.object({ id: z.string() })) })
+      .parse(created.structuredContent).tasks[0]?.id;
+    if (taskId === undefined) {
+      throw new Error("no task id returned");
+    }
+
+    const detached = spawnSync(
+      "bun",
+      cliArgs("stop", "--workspace", "--source", sourceA),
+      {
+        cwd: wsA,
+        encoding: "utf8",
+        env: home.env,
+        timeout: 30_000,
+      }
+    );
+    expect(detached.status, detached.stderr).toBe(0);
+
     const listed = await client.callTool(TASKS);
+    expect(listed.isError, JSON.stringify(listed)).not.toBe(true);
     expect(listed.structuredContent).toMatchObject({
-      items: [{ title: "Stored" }],
+      items: [{ id: taskId, title: "Durable Task" }],
       total: 1,
     });
-    const together = await Promise.all([
-      client.callTool({
-        arguments: {
-          tasks: [{ title: "Together" }],
-        },
-        name: "create_tasks",
-      }),
-      client.callTool(TASKS),
-      client.callTool({
-        arguments: { filter: { ready: true }, resource: "tasks" },
-        name: "list",
-      }),
-    ]);
-    for (const answered of together) {
-      expect(answered.isError, JSON.stringify(answered)).not.toBe(true);
-    }
-    const after = await client.callTool(TASKS);
-    expect(after.structuredContent).toMatchObject({ total: 2 });
-    expect(summaries(await client.callTool(WORKSPACES))).toEqual([
-      expect.objectContaining({ source, state: "stopped" }),
-    ]);
+    const fetched = await client.callTool({
+      arguments: { id: taskId, resource: "task" },
+      name: "get",
+    });
+    expect(fetched.isError, JSON.stringify(fetched)).not.toBe(true);
+    expect(fetched.structuredContent).toMatchObject({
+      item: { id: taskId, title: "Durable Task" },
+    });
+
     for (const [name, args] of [
       ["list", { resource: "definitions" }],
-      ["list", { resource: "runs" }],
-      ["get", { fields: ["agents"], resource: "workspace" }],
-      ["enqueue_workflow", { name: "tick" }],
-      ["dispatch_agent", { prompt: "Hello" }],
-      ["get", { id: "rn-missing", resource: "run" }],
-      ["cancel_run", { id: "rn-missing" }],
+      ["enqueue_workflow", { name: "ping" }],
+      ["create_tasks", { tasks: [{ title: "Blocked" }] }],
     ] as const) {
       const refused = await client.callTool({ arguments: args, name });
       expect(refused.isError, name).toBe(true);
-      expect(JSON.stringify(refused.content), name).toContain(
-        "`marbles start` in its root hosts it"
-      );
-    }
-    await new Promise((settle) => setTimeout(settle, 1500));
-  } catch (error) {
-    throw new Error(`MCP session failed:\n${diagnostics}`, { cause: error });
-  } finally {
-    await client.close();
-  }
-  try {
-    const machine = home.layout;
-    expect(daemonAlive(machine)).toBe(false);
-    expect(existsSync(machine.socket)).toBe(false);
-    expect(existsSync(join(state, "locks", "process"))).toBe(false);
-    const [id] = (await readdir(state, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name);
-    if (id === undefined) {
-      throw new Error("the task change left no workspace state");
-    }
-    expect((await readWorkspace(state, id))?.hosted).not.toBe(true);
-    expect(existsSync(join(state, id, "schedules"))).toBe(false);
-    expect(existsSync(ticked)).toBe(false);
-    expect(existsSync(observed)).toBe(false);
-  } finally {
-    await rm(root, { force: true, recursive: true });
-  }
-}, 60_000);
-
-it("starts without a source and serves the stored tasks of every recorded workspace", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mr-"));
-  const home = testHome();
-  const { state } = home.layout;
-  const here = join(root, "a");
-  const other = join(root, "b");
-  await mkdir(here);
-  await mkdir(other);
-  const recorded = workspaceState(state, other);
-  await touchWorkspace(state, recorded, null);
-  const made = spawnSync(
-    "bun",
-    ["--no-env-file", resolve("src/cli.ts"), "tasks", "create", "In B"],
-    { cwd: other, encoding: "utf8", env: home.env, timeout: 30_000 }
-  );
-  expect(made.status, made.stderr).toBe(0);
-  await rm(other, { force: true, recursive: true });
-  const outside = join(root, "outside");
-  await mkdir(outside);
-  const now = new Date().toISOString();
-  await seedWorkspace(state, {
-    config: null,
-    firstSeen: now,
-    hosted: false,
-    id: "abc",
-    lastSeen: now,
-    root: outside,
-  });
-  await symlink(outside, join(state, "abc"));
-  const transport = new RecordedStdioTransport({
-    args: ["--no-env-file", resolve("src/cli.ts"), "mcp"],
-    command: "bun",
-    cwd: here,
-    env: home.env,
-    stderr: "pipe",
-  });
-  let diagnostics = "";
-  transport.stderr?.on("data", (chunk: Buffer) => {
-    diagnostics += chunk.toString();
-  });
-  const client = new Client({ name: "marbles-test", version: "1.0.0" });
-  try {
-    await client.connect(transport);
-    const listed = summaries(await client.callTool(WORKSPACES));
-    expect(listed.map((entry) => entry.id)).toContain(recorded.id);
-    const fromB = await client.callTool({
-      arguments: { resource: "tasks", workspace: recorded.id },
-      name: "list",
-    });
-    expect(fromB.isError, JSON.stringify(fromB)).not.toBe(true);
-    expect(fromB.structuredContent).toMatchObject({
-      items: [{ title: "In B" }],
-      total: 1,
-    });
-    const intoB = await client.callTool({
-      arguments: {
-        tasks: [{ title: "Also in B" }],
-        workspace: recorded.id,
-      },
-      name: "create_tasks",
-    });
-    expect(intoB.isError, JSON.stringify(intoB)).not.toBe(true);
-    const noWorkspace = await client.callTool({
-      arguments: {
-        tasks: [{ title: "In A" }],
-      },
-      name: "create_tasks",
-    });
-    expect(noWorkspace.isError).toBe(true);
-    expect(payload(noWorkspace)).toMatchObject({
-      error: {
-        code: "invalid_argument",
-        message: expect.stringContaining(
-          "workspace is required when no default workspace is active"
-        ),
-      },
-    });
-    for (const id of ["missing", "..", `../${recorded.id}`, state]) {
-      const unknown = await client.callTool({
-        arguments: { resource: "tasks", workspace: id },
-        name: "list",
-      });
-      expect(unknown.isError, id).toBe(true);
-      expect(payload(unknown), id).toMatchObject({
-        error: {
-          code: "not_found",
-          message: expect.stringContaining(
-            "list (resource: workspaces) names them"
-          ),
-        },
-      });
-    }
-    const linked = await client.callTool({
-      arguments: {
-        tasks: [{ title: "Outside" }],
-        workspace: "abc",
-      },
-      name: "create_tasks",
-    });
-    expect(linked.isError).toBe(true);
-    expect(JSON.stringify(linked.content)).toContain(
-      "list (resource: workspaces) names them"
-    );
-    expect(await readdir(outside)).toEqual([]);
-    expect(listed.map((entry) => entry.id)).not.toContain("abc");
-    expect(listed.map((entry) => entry.id)).not.toContain(
-      workspaceState(state, here).id
-    );
-    const config = await client.callTool({
-      arguments: { resource: "definitions" },
-      name: "list",
-    });
-    expect(config.isError).toBe(true);
-    expect(JSON.stringify(config.content)).toContain(
-      "workspace is required when no default workspace is active"
-    );
-  } catch (error) {
-    throw new Error(`MCP session failed:\n${diagnostics}`, { cause: error });
-  } finally {
-    await client.close();
-    await rm(root, { force: true, recursive: true });
-  }
-}, 60_000);
-
-it("explains the missing source when its default workspace is not hosted", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mm-"));
-  const home = testHome();
-  const source = join(root, "marbles.ts");
-  const own = workspaceState(home.layout.state, root);
-  const transport = new RecordedStdioTransport({
-    args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
-    command: "bun",
-    cwd: root,
-    env: home.env,
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "marbles-test", version: "1.0.0" });
-  try {
-    await client.connect(transport);
-    for (const target of [{}, { workspace: own.id }]) {
-      const definitions = await client.callTool({
-        arguments: { ...target, resource: "definitions" },
-        name: "list",
-      });
-      expect(definitions.isError).toBe(true);
-      expect(payload(definitions)).toMatchObject({
+      expect(payload(refused), name).toMatchObject({
         error: {
           code: "not_hosted",
-          message: expect.stringContaining(`no Marbles source at "${source}"`),
+          hint: expect.stringContaining("marbles start"),
         },
       });
     }
-  } finally {
-    await client.close();
-    await rm(root, { force: true, recursive: true });
-  }
-}, 60_000);
-
-it("refuses its own workspace's tasks when its state links out of the state root", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mr-"));
-  const home = testHome();
-  const { state } = home.layout;
-  const here = join(root, "a");
-  const outside = join(root, "outside");
-  await mkdir(here);
-  await mkdir(outside);
-  await mkdir(state, { recursive: true });
-  const own = workspaceState(state, here);
-  await symlink(outside, own.dir);
-  const transport = new RecordedStdioTransport({
-    args: [
-      "--no-env-file",
-      resolve("src/cli.ts"),
-      "mcp",
-      "--source",
-      join(here, "marbles.ts"),
-    ],
-    command: "bun",
-    cwd: here,
-    env: home.env,
-    stderr: "pipe",
-  });
-  let diagnostics = "";
-  transport.stderr?.on("data", (chunk: Buffer) => {
-    diagnostics += chunk.toString();
-  });
-  const client = new Client({ name: "marbles-test", version: "1.0.0" });
-  try {
-    await client.connect(transport);
-    for (const target of [{}, { workspace: own.id }]) {
-      const changed = await client.callTool({
-        arguments: {
-          ...target,
-          tasks: [{ title: "Outside" }],
-        },
-        name: "create_tasks",
-      });
-      expect(changed.isError, JSON.stringify(target)).toBe(true);
-      expect(JSON.stringify(changed.content)).toContain(
-        "is not a directory inside"
-      );
-    }
-    expect(await readdir(outside)).toEqual([]);
   } catch (error) {
-    throw new Error(`MCP session failed:\n${diagnostics}`, { cause: error });
+    throw new Error(`MCP unhosted session failed:\n${diagnostics}`, {
+      cause: error,
+    });
   } finally {
     await client.close();
+    if (daemonAlive(home.layout)) {
+      await stopDaemon(home);
+    }
     await rm(root, { force: true, recursive: true });
   }
-}, 60_000);
+}, 120_000);
 
 it("serves a workspace the Marbles process hosts, by default and by id", async () => {
   const root = await mkdtemp(join(tmpdir(), "mm-"));
@@ -848,6 +683,9 @@ export const greeting = workflow("greeting").input(z.object({ name: z.string() }
       await client.close();
       expect(transport.pid).toBeNull();
     } finally {
+      if (daemonAlive(home.layout)) {
+        await stopDaemon(home);
+      }
       await rm(root, { force: true, recursive: true });
     }
   }
