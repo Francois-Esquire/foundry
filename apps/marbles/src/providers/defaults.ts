@@ -8,3 +8,15 @@ export const DEFAULT_PROVIDERS: readonly ProviderPlugin[] = [
   codex,
   pi,
 ];
+
+export function unavailableReason(
+  plugin: ProviderPlugin,
+  env: Readonly<Record<string, string>>
+): string {
+  return (
+    plugin.diagnose?.({ env }) ??
+    (plugin.detect === undefined
+      ? "requires manual configuration"
+      : "not detected")
+  );
+}

@@ -7,7 +7,7 @@ import { anthropic } from "@foundry/usage/providers/anthropic";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Bin } from "~/providers/cli";
-import { BIN, guestOf, scopedCli } from "~/providers/cli";
+import { BIN, cliUnavailableReason, guestOf, scopedCli } from "~/providers/cli";
 import { providerInstalled } from "~/providers/installed";
 
 export const claudeCode: ProviderPlugin<Bin> = Object.defineProperty(
@@ -69,6 +69,8 @@ export const claudeCode: ProviderPlugin<Bin> = Object.defineProperty(
       scopedCli("claude", {}, env) !== null
         ? {}
         : null,
+    diagnose: ({ env }) =>
+      cliUnavailableReason("claude", "ai-sdk-provider-claude-code", env),
     id: "claude-code",
     label: "Claude Code",
     list: async ({ env, settings, signal }) => {

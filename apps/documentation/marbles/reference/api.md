@@ -12,27 +12,31 @@ pillars.
 
 ### Top-level authoring entry (`@foundry.sh/marbles`)
 
-Portable, Web-standard entry point exporting **19 runtime values** across eight
-pillars (plus companion TypeScript types):
+Portable, Web-standard entry point exporting **23 runtime values** across eight
+pillars plus error classes (and companion TypeScript types):
 
 ```ts
 import {
   agent,
   artifact,
   bail,
+  CommandError,
   defineConfig,
   durable,
   feed,
   models,
   monitor,
   observe,
+  PromptError,
   prompt,
   run,
   sandbox,
   schedule,
   skills,
   step,
+  TaskError,
   tasks,
+  UsageError,
   usage,
   workflow,
   workspace,
@@ -49,6 +53,7 @@ import {
 | [Tasks](#tasks) | `tasks` | [Core / Tasks](/marbles/core/tasks) |
 | [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](/marbles/core/artifacts) |
 | [Configuration](#configuration) | `defineConfig` | [Core / Configuration](/marbles/core/configuration) |
+| Errors | `CommandError`, `PromptError`, `TaskError`, `UsageError` | — |
 
 ### Other package subpaths
 

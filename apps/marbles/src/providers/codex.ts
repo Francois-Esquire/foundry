@@ -4,7 +4,7 @@ import { openai } from "@foundry/usage/providers/openai";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Bin } from "~/providers/cli";
-import { BIN, guestOf, scopedCli } from "~/providers/cli";
+import { BIN, cliUnavailableReason, guestOf, scopedCli } from "~/providers/cli";
 import { providerInstalled } from "~/providers/installed";
 
 export const codex: ProviderPlugin<Bin> = Object.defineProperty(
@@ -43,6 +43,8 @@ export const codex: ProviderPlugin<Bin> = Object.defineProperty(
         ? null
         : { binPath: path };
     },
+    diagnose: ({ env }) =>
+      cliUnavailableReason("codex", "ai-sdk-provider-codex-cli", env),
     id: "codex",
     label: "Codex",
     list: async ({ env, settings, signal }) => {

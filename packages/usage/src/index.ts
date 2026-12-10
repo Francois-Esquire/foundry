@@ -47,6 +47,8 @@ export type {
   QueryAllOptions,
   QueryOptions,
   Usage,
+  UsageAccountNotFoundErrorOptions,
+  UsageErrorCode,
   UsageOptions,
 } from "./usage";
-export { createUsage } from "./usage";
+export { createUsage, UsageAccountNotFoundError, UsageError } from "./usage";

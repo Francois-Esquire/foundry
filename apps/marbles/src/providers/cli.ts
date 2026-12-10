@@ -4,6 +4,7 @@ import { which } from "~/host/which";
 import type { CliHarness } from "~/lib/managers/cli-harnesses";
 import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
+import { providerInstalled } from "~/providers/installed";
 
 export const BIN = z.object({ binPath: z.string().optional() });
 export type Bin = z.infer<typeof BIN>;
@@ -36,4 +37,19 @@ export function scopedCli(
   env: Readonly<Record<string, string>>
 ): string | null {
   return settings.binPath || which(name, env.PATH || "");
+}
+
+export function cliUnavailableReason(
+  bin: string,
+  packageName: string,
+  env: Readonly<Record<string, string>>
+): string | undefined {
+  const missing: string[] = [];
+  if (!providerInstalled(packageName)) {
+    missing.push(`${packageName} not installed`);
+  }
+  if (which(bin, env.PATH || "") === null) {
+    missing.push(`${bin} not on PATH`);
+  }
+  return missing.length > 0 ? missing.join("; ") : undefined;
 }

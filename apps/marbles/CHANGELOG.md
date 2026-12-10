@@ -15,6 +15,7 @@
 * **marbles:** add static pool config, keyed dispatch, and nested workflows ([#137](https://github.com/Francois-Esquire/foundry/issues/137))
 * **marbles:** `observe(artifact, …)` handlers are typed `ArtifactEvent | ArtifactShareEvent`; `Runnable` requires `launch`; a monitor key collision now reports itself as a monitor.
 * **marbles:** load providers explicitly with defineProvider ([#131](https://github.com/Francois-Esquire/foundry/issues/131))
+* **marbles:** usage accounts are now registered by enabled provider id rather than billing provider (for example, `claude-code` instead of `anthropic`, and `codex` instead of `openai`).
 * **marbles:** a workspace's .env.schema is no longer read; its variables must be in the environment of the Marbles process.
 
 ### Features

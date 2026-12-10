@@ -665,6 +665,18 @@ export class Catalog {
     this.observers.push(observer);
   }
 
+  agentEntries(): readonly {
+    readonly id: string;
+    readonly model?: string;
+    readonly provider?: string;
+  }[] {
+    return [...this.agents.entries()].map(([id, { model, provider }]) => ({
+      id,
+      ...(model === undefined ? {} : { model }),
+      ...(provider === undefined ? {} : { provider }),
+    }));
+  }
+
   observerEntries(): readonly {
     readonly name: string;
     readonly source: string;
