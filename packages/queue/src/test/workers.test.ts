@@ -17,7 +17,8 @@ import {
 } from "@foundry/queue";
 import type { QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import { Clock, Deferred, Effect, Exit, FiberId, TestClock } from "effect";
+import { Clock, Deferred, Effect, Exit } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   memoryStore,
@@ -55,7 +56,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
     const store = await open();
     const worker = { instanceId: "worker-1", pid: 1, started: "w" } as const;
     const other = { instanceId: "worker-2", pid: 2, started: "x" } as const;
-    const interrupted = Exit.interrupt(FiberId.none);
+    const interrupted = Exit.interrupt();
     await run(
       Effect.gen(function* () {
         yield* store.commit({
@@ -128,7 +129,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           owner: worker,
         });
         if (first === undefined) {
-          return yield* Effect.dieMessage("nothing claimed");
+          return yield* Effect.die(new Error("nothing claimed"));
         }
         expect(first.job.id, "claims its own work, not another's").toBe(
           agent.id
@@ -203,7 +204,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           owner: worker,
         });
         if (second === undefined) {
-          return yield* Effect.dieMessage("yielded run not reclaimed");
+          return yield* Effect.die(new Error("yielded run not reclaimed"));
         }
         expect(
           [
@@ -244,7 +245,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           runId: second.run.id,
         });
         if (question === undefined) {
-          return yield* Effect.dieMessage("no suspension");
+          return yield* Effect.die(new Error("no suspension"));
         }
         yield* resolveSuspension(store, question.id, { approved: true });
         const blind = yield* claimRun(store, {
@@ -254,7 +255,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
         });
         expect(blind?.resolutions.size, "resolutions left out").toBe(0);
         if (blind === undefined) {
-          return yield* Effect.dieMessage("resumed run not claimed");
+          return yield* Effect.die(new Error("resumed run not claimed"));
         }
         yield* yieldRun(store, blind.run.id, blind.lease, { owner: worker });
         const third = yield* claimRun(store, {
@@ -262,7 +263,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           owner: worker,
         });
         if (third === undefined) {
-          return yield* Effect.dieMessage("owned run not reclaimed");
+          return yield* Effect.die(new Error("owned run not reclaimed"));
         }
         expect(third.resolutions.get("approval"), "resolution read").toEqual({
           approved: true,
@@ -286,7 +287,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           pool: "serial",
         });
         if (serial === undefined) {
-          return yield* Effect.dieMessage("serial run not claimed");
+          return yield* Effect.die(new Error("serial run not claimed"));
         }
         const serialJobs = [serialA.id, serialB.id, delayed.id];
         expect(serialJobs, "serial claims a due run").toContain(serial.job.id);
@@ -312,7 +313,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           owner: worker,
         });
         if (retry === undefined) {
-          return yield* Effect.dieMessage("retry not claimed");
+          return yield* Effect.die(new Error("retry not claimed"));
         }
         expect(
           [retry.run.attempt, retry.run.checkpoint],
@@ -357,7 +358,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
 
         const next = yield* claimRun(store, { owner: worker, pool: "serial" });
         if (next === undefined) {
-          return yield* Effect.dieMessage("next serial not claimed");
+          return yield* Effect.die(new Error("next serial not claimed"));
         }
         expect(serialJobs, "next serial run").toContain(next.job.id);
         expect(
@@ -372,7 +373,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
           (id) => id !== serial.job.id && id !== next.job.id
         );
         if (last === undefined) {
-          return yield* Effect.dieMessage("no serial job left");
+          return yield* Effect.die(new Error("no serial job left"));
         }
         yield* cancelJob(store, yield* openRunOf(store, last), "skip");
         yield* cancelJob(store, last, "already");
@@ -395,7 +396,7 @@ describe.each(stores)("stateless workers on the %s store", (_, open) => {
         const asking = yield* enqueueJob(store, { handler: handler("agent") });
         const asked = yield* claimRun(store, { handlerNames: ["agent"] });
         if (asked === undefined) {
-          return yield* Effect.dieMessage("asking run not claimed");
+          return yield* Effect.die(new Error("asking run not claimed"));
         }
         yield* settleRun(
           store,
@@ -435,7 +436,7 @@ describe.each(stores)("two queues sharing the %s store", (_, open) => {
   it("hand over work when one retires, cancel across queues, and recover what a closed queue left running", async () => {
     const store = await open();
     const ticking = <E>(check: Effect.Effect<boolean, E>, stage: string) =>
-      until(Effect.zipRight(TestClock.adjust(500), check), stage);
+      until(Effect.andThen(TestClock.adjust(500), check), stage);
     await run(
       withQueue(store, {}, (successor) =>
         Effect.gen(function* () {
@@ -450,12 +451,12 @@ describe.each(stores)("two queues sharing the %s store", (_, open) => {
                 const aborted = yield* Deferred.make<void>();
                 const running = new Set<string>();
                 yield* retiring.register("work", ({ job, signal }) =>
-                  Effect.zipRight(
+                  Effect.andThen(
                     Effect.sync(() => {
                       running.add(String(job.input));
                       signal.addEventListener("abort", () => {
                         if (job.input === "doomed") {
-                          Deferred.unsafeDone(aborted, Exit.void);
+                          Deferred.doneUnsafe(aborted, Exit.void);
                         }
                       });
                     }),
@@ -547,9 +548,9 @@ describe("two queues racing", () => {
           }
           reads += 1;
           if (reads >= 2) {
-            Deferred.unsafeDone(bothRead, Exit.void);
+            Deferred.doneUnsafe(bothRead, Exit.void);
           }
-          return Effect.zipRight(Deferred.await(bothRead), store.getJob(id));
+          return Effect.andThen(Deferred.await(bothRead), store.getJob(id));
         }),
     };
     await run(
@@ -567,7 +568,7 @@ describe("two queues racing", () => {
             armed = true;
             const job = yield* enqueueJob(store, { handler: handler("work") });
             yield* until(
-              Effect.zipRight(
+              Effect.andThen(
                 TestClock.adjust(500),
                 Effect.map(
                   store.getJob(job.id),
@@ -610,9 +611,9 @@ describe("leases", () => {
           Effect.gen(function* () {
             const reason = yield* Deferred.make<unknown>();
             yield* queue.register("long", ({ signal }) =>
-              Effect.async<RunOutcome>((resume) => {
+              Effect.callback<RunOutcome>((resume) => {
                 signal.addEventListener("abort", () => {
-                  Deferred.unsafeDone(reason, Exit.succeed(signal.reason));
+                  Deferred.doneUnsafe(reason, Exit.succeed(signal.reason));
                   resume(Effect.succeed(complete("aborted")));
                 });
               })
@@ -638,7 +639,7 @@ describe("leases", () => {
             );
             const [held] = yield* runsOf(queue, job.id);
             if (held === undefined) {
-              return yield* Effect.dieMessage("no run");
+              return yield* Effect.die(new Error("no run"));
             }
             yield* store.commit({
               runs: [

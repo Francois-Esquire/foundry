@@ -1017,19 +1017,20 @@ describe("checkpointing, clocks, and bounded concurrency", () => {
     const context = makeRunContext({
       saveCheckpoint: () =>
         Deferred.succeed(saveStarted, undefined).pipe(
-          Effect.zipRight(Deferred.await(releaseSave))
+          Effect.andThen(Deferred.await(releaseSave))
         ),
     });
 
     const exit = await Effect.runPromise(
       Effect.gen(function* () {
-        const fiber = yield* Effect.fork(handler(context));
+        const fiber = yield* Effect.forkChild(handler(context));
         yield* Deferred.await(saveStarted);
-        return yield* Fiber.interrupt(fiber);
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
       })
     );
     expect(
-      Exit.isInterrupted(exit),
+      Exit.hasInterrupts(exit),
       "stalled saveCheckpoint is interruptible"
     ).toBe(true);
 

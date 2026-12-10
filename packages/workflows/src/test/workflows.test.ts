@@ -16,7 +16,8 @@ import {
 import { Step, type StepContext } from "@foundry/workflows/step";
 import { withStepHooks } from "@foundry/workflows/step-hooks";
 import { Workflow } from "@foundry/workflows/workflow";
-import { Effect, TestClock } from "effect";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { chunksOf, collect, eventsOf, read, tick } from "./helpers/messages";
 import {

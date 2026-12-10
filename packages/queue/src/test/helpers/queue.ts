@@ -10,7 +10,8 @@ import {
 } from "@foundry/queue";
 import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
-import { Effect, Layer, type Scope, TestContext } from "effect";
+import { Effect, Layer, type Scope } from "effect";
+import { TestClock } from "effect/testing";
 
 const ROUNDS = 2000;
 
@@ -22,7 +23,7 @@ const turn = Effect.promise(
 );
 
 export const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(TestContext.TestContext)));
+  Effect.runPromise(effect.pipe(Effect.provide(TestClock.layer())));
 
 export const memoryStore = (): Promise<QueueStoreService> =>
   Effect.runPromise(makeMemoryQueueStore);
@@ -49,7 +50,7 @@ export const until = <E>(
       }
       yield* turn;
     }
-    return yield* Effect.dieMessage(`never reached: ${stage}`);
+    return yield* Effect.die(new Error(`never reached: ${stage}`));
   });
 
 export const jobIn = (
@@ -63,7 +64,7 @@ export const jobIn = (
       `${id} ${kind}`
     );
     const job = yield* queue.getJob(id);
-    return job ?? (yield* Effect.dieMessage(`${id} vanished`));
+    return job ?? (yield* Effect.die(new Error(`${id} vanished`)));
   });
 
 export const runsOf = (
@@ -83,6 +84,6 @@ export const openRunOf = (
       ["queued", "running", "suspended"].includes(each.state.kind)
     );
     return open === undefined
-      ? Effect.dieMessage(`${jobId} has no open run`)
+      ? Effect.die(new Error(`${jobId} has no open run`))
       : Effect.succeed(open.id);
   });

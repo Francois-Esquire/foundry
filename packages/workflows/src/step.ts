@@ -98,7 +98,7 @@ export abstract class Step<
     readonly channels: Channels;
     readonly composer: Composer;
     readonly executable: Executable<I, X>;
-    readonly scope: Scope.CloseableScope;
+    readonly scope: Scope.Closeable;
   };
 
   #requireRuntime(): StepRuntime<I, X> {
@@ -310,7 +310,7 @@ export abstract class Step<
                 });
                 const composer = Composer.root({ channels }, executable);
                 return { channels, composer, executable, snapshot };
-              }).pipe(Scope.extend(scope));
+              }).pipe(Scope.provide(scope));
               return { ...slices, scope };
             })
           )

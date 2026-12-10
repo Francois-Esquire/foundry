@@ -10,6 +10,7 @@ import { PullRequestTitle } from "release-please/build/src/util/pull-request-tit
 import { TagName } from "release-please/build/src/util/tag-name";
 import { Version } from "release-please/build/src/version";
 import { expect, test, vi } from "vitest";
+import { createRetryFetch } from "../retry-fetch";
 import { WorkspacePlugin } from "../workspace-plugin";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -232,4 +233,100 @@ test("release preparation rejects a private workspace or library group", async (
       plugin.preconfigure({ [path]: strategy }, {}, {})
     ).rejects.toThrow("must be a public app or library workspace");
   }
+});
+
+test("retry fetch recovers from transient GitHub 5xx and network errors on read requests only", async () => {
+  const delays: number[] = [];
+  const sleep = async (ms: number): Promise<void> => {
+    delays.push(ms);
+  };
+
+  let attempts = 0;
+  const retrying = createRetryFetch({
+    baseDelayMs: 100,
+    baseFetch: (async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response("Server Error", { status: 502 });
+      }
+      if (attempts === 2) {
+        throw new TypeError("socket hang up");
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch,
+    maxRetries: 3,
+    sleep,
+  });
+
+  const ok = await retrying("https://api.github.com/repos/o/r/commits/abc");
+  expect(ok.status).toBe(200);
+  expect(attempts).toBe(3);
+  expect(delays).toEqual([100, 200]);
+
+  let graphqlAttempts = 0;
+  const graphqlFetch = createRetryFetch({
+    baseDelayMs: 50,
+    baseFetch: (async () => {
+      graphqlAttempts += 1;
+      return graphqlAttempts === 1
+        ? new Response("Bad Gateway", { status: 502 })
+        : new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch,
+    maxRetries: 2,
+    sleep,
+  });
+  const graphqlOk = await graphqlFetch("https://api.github.com/graphql", {
+    body: JSON.stringify({ query: "query { viewer { login } }" }),
+    method: "POST",
+  });
+  expect(graphqlOk.status).toBe(200);
+  expect(graphqlAttempts).toBe(2);
+
+  let nonRetryableCalls = 0;
+  const passthrough = createRetryFetch({
+    baseDelayMs: 50,
+    baseFetch: (async (_input: unknown, init?: RequestInit) => {
+      nonRetryableCalls += 1;
+      return init?.method === "POST"
+        ? new Response("Bad Gateway", { status: 502 })
+        : new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch,
+    maxRetries: 3,
+    sleep,
+  });
+  expect(
+    (
+      await passthrough("https://api.github.com/repos/o/r/releases", {
+        body: "{}",
+        method: "POST",
+      })
+    ).status
+  ).toBe(502);
+  expect(
+    (
+      await passthrough("https://api.github.com/graphql", {
+        body: JSON.stringify({ query: "mutation { createIssue { id } }" }),
+        method: "POST",
+      })
+    ).status
+  ).toBe(502);
+  expect(
+    (await passthrough("https://api.github.com/repos/o/r/missing")).status
+  ).toBe(404);
+  expect(nonRetryableCalls).toBe(3);
+
+  let exhaustedCalls = 0;
+  const exhausted = createRetryFetch({
+    baseDelayMs: 10,
+    baseFetch: (async () => {
+      exhaustedCalls += 1;
+      return new Response("Gateway Timeout", { status: 504 });
+    }) as unknown as typeof fetch,
+    maxRetries: 2,
+    sleep,
+  });
+  expect(
+    (await exhausted("https://api.github.com/repos/o/r/commits/abc")).status
+  ).toBe(504);
+  expect(exhaustedCalls).toBe(3);
 });

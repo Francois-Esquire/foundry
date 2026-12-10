@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Option } from "effect";
+import { Cause, Effect, Exit, Option, Result } from "effect";
 
 export function resolveInput<T>(input: T | undefined, bound: T): T {
   if (input === undefined) {
@@ -14,22 +14,22 @@ export function runEffectPromise<A>(
     if (Exit.isSuccess(exit)) {
       return exit.value;
     }
-    const failure = Cause.failureOption(exit.cause);
+    const failure = Cause.findErrorOption(exit.cause);
     if (Option.isSome(failure)) {
       throw failure.value;
     }
-    const defect = Cause.dieOption(exit.cause);
-    if (Option.isSome(defect)) {
-      const d: unknown = defect.value;
+    const defect = Cause.findDefect(exit.cause);
+    if (Result.isSuccess(defect)) {
+      const d: unknown = defect.success;
       if (
         typeof d === "object" &&
         d !== null &&
         "_tag" in d &&
-        d._tag === "UnknownException" &&
-        "error" in d &&
-        d.error instanceof Error
+        d._tag === "UnknownError" &&
+        "cause" in d &&
+        d.cause instanceof Error
       ) {
-        throw d.error;
+        throw d.cause;
       }
       throw d instanceof Error ? d : new Error(String(d));
     }

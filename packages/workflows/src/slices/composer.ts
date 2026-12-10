@@ -1,4 +1,4 @@
-import { Deferred, Effect, Either } from "effect";
+import { Deferred, Effect, Result } from "effect";
 import {
   isControlSignal,
   isTurnYieldSignal,
@@ -197,16 +197,16 @@ export class Composer<S extends BaseScope = BaseScope> {
       }
       nextIndex += 1;
       return Effect.flatMap(
-        Effect.either(child.executable.drive(child.#witness(), spec.step)),
+        Effect.result(child.executable.drive(child.#witness(), spec.step)),
         (res) => {
-          if (Either.isLeft(res)) {
-            if (isTurnYieldSignal(res.left)) {
-              yieldSignal ??= res.left;
+          if (Result.isFailure(res)) {
+            if (isTurnYieldSignal(res.failure)) {
+              yieldSignal ??= res.failure;
               return Effect.succeed(false);
             }
-            return Effect.fail(res.left);
+            return Effect.fail(res.failure);
           }
-          outputs[index] = [key, res.right];
+          outputs[index] = [key, res.success];
           return Effect.succeed(true);
         }
       );
@@ -383,7 +383,7 @@ export class Composer<S extends BaseScope = BaseScope> {
         Effect.tap((value) =>
           Effect.sync(() => {
             wrapper.complete(value);
-          }).pipe(Effect.zipRight(wrapper.executable.notifyStepSettled()))
+          }).pipe(Effect.andThen(wrapper.executable.notifyStepSettled()))
         ),
         Effect.tapError((err) =>
           Effect.sync(() => {
