@@ -367,11 +367,8 @@ async function main(): Promise<void> {
 
   const leave = async (cancel: boolean): Promise<void> => {
     await Promise.all([...ticking.keys()].map((id) => untick(id, cancel)));
-    const stopOptions = cancel
-      ? { cancel: true, graceMs: CANCEL_STOP_GRACE_MS }
-      : undefined;
     await Promise.allSettled(
-      (hosted?.list() ?? []).map((each) => each.engine.stop(stopOptions))
+      (hosted?.list() ?? []).map((each) => each.engine.stop())
     );
     await Promise.allSettled(unhosting.values());
     await staged?.abandon().catch(() => undefined);

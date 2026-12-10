@@ -126,7 +126,10 @@ export class ScheduleDispatcher {
   #pendingOpen(): Promise<unknown>[] {
     const pending: Promise<unknown>[] = [];
     for (const [id, ending] of this.#open) {
-      if (this.#cancelOutcome.get(id) === "failed") {
+      if (
+        this.#options.cancel.aborted &&
+        this.#cancelOutcome.get(id) === "failed"
+      ) {
         continue;
       }
       if (
@@ -299,7 +302,7 @@ export class ScheduleDispatcher {
       if (this.#cancelOutcome.has(id) || this.#cancellations.has(id)) {
         continue;
       }
-      this.#cancel(id).catch((error: unknown) => {
+      this.#cancel(id, true).catch((error: unknown) => {
         this.#options.print(
           `[schedule] cancelling ${id} failed: ${String(error)}`
         );
@@ -336,24 +339,38 @@ export class ScheduleDispatcher {
     };
   }
 
-  async #cancel(jobId: string): Promise<void> {
+  async #cancel(jobId: string, shutdown = false): Promise<void> {
     if (refusedAt(jobId) !== undefined) {
       return;
     }
     const pending = this.#cancellations.get(jobId);
     if (pending !== undefined) {
-      return await pending;
+      if (!shutdown) {
+        return await pending;
+      }
+      try {
+        await pending;
+        if (this.#open.has(jobId)) {
+          this.#cancelOutcome.set(jobId, "ok");
+        }
+      } catch (error) {
+        if (this.#open.has(jobId)) {
+          this.#cancelOutcome.set(jobId, "failed");
+        }
+        throw error;
+      }
+      return;
     }
     const cancelling = Promise.resolve()
       .then(() => this.#engine.cancel(jobId))
       .then(
         () => {
-          if (this.#open.has(jobId)) {
+          if (shutdown && this.#open.has(jobId)) {
             this.#cancelOutcome.set(jobId, "ok");
           }
         },
         (error: unknown) => {
-          if (this.#open.has(jobId)) {
+          if (shutdown && this.#open.has(jobId)) {
             this.#cancelOutcome.set(jobId, "failed");
           }
           throw error;

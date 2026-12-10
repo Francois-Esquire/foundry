@@ -924,15 +924,20 @@ export class Engine {
     return this.#stopping;
   }
 
-  async #cancelRuns(running: QueuedWorkflows): Promise<void> {
+  async #cancelRuns(
+    running: QueuedWorkflows,
+    isDisposed: () => boolean
+  ): Promise<void> {
     this.#launcher.close(new Error("engine is stopping"));
     const errors: unknown[] = [];
     await this.#launcher.cancelPending().catch((error: unknown) => {
       errors.push(error);
     });
-    await running.cancelFollowed().catch((error: unknown) => {
-      errors.push(error);
-    });
+    if (!isDisposed()) {
+      await running.cancelFollowed().catch((error: unknown) => {
+        errors.push(error);
+      });
+    }
     if (errors.length === 1) {
       throw errors[0];
     }
@@ -941,7 +946,10 @@ export class Engine {
     }
   }
 
-  async #teardown(running: QueuedWorkflows): Promise<void> {
+  async #teardown(
+    running: QueuedWorkflows,
+    deliveryStopped: boolean
+  ): Promise<void> {
     const errors: unknown[] = [];
     const run = async (step: () => unknown) => {
       try {
@@ -950,7 +958,9 @@ export class Engine {
         errors.push(error);
       }
     };
-    await run(() => this.#delivery.stop({ grace: 0 }));
+    if (!deliveryStopped) {
+      await run(() => this.#delivery.stop({ grace: 0 }));
+    }
     this.#launcher.close(new Error("engine is stopping"));
     this.#executions.detach();
     await run(() => running.stop());
@@ -972,9 +982,11 @@ export class Engine {
     deadline.tighten(graceMs);
     let cancelling: Promise<void> | undefined;
     let ended = false;
+    let disposed = false;
+    let deliveryStopped = false;
 
     const startCancel = (): Promise<void> => {
-      cancelling ??= this.#cancelRuns(running);
+      cancelling ??= this.#cancelRuns(running, () => disposed);
       cancelling.catch(() => undefined);
       return cancelling;
     };
@@ -1001,6 +1013,7 @@ export class Engine {
           deliveryGrace === undefined ? {} : { grace: deliveryGrace }
         )
       );
+      deliveryStopped = true;
       await deadline.run(this.interactions.close());
       await deadline.run(running.cancelQuestions());
       if (cancelling !== undefined) {
@@ -1027,8 +1040,9 @@ export class Engine {
         });
       }
       deadline.clear();
+      disposed = true;
       try {
-        await this.#teardown(running);
+        await this.#teardown(running, deliveryStopped);
       } catch (error) {
         if (!hasStopError) {
           stopError = error;
