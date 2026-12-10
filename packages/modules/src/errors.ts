@@ -13,7 +13,6 @@ export const MODULE_ERROR_CODES = [
   "revision_conflict",
   "settings_invalid",
   "source_admission",
-  "template_composition",
   "validation",
 ] as const;
 

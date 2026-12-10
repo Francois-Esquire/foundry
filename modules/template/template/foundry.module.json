@@ -1,0 +1,20 @@
+{
+  "capabilities": [],
+  "compatibility": {
+    "gateway": "1",
+    "runtime": "bun@1"
+  },
+  "data": {
+    "protocol": "drizzle-sqlite@1"
+  },
+  "format": "foundry.module/1",
+  "program": {
+    "entry": "outputs/packages/server/dist/index.js"
+  },
+  "views": {
+    "home": {
+      "path": "/",
+      "title": "__MODULE_DISPLAY_NAME__"
+    }
+  }
+}
