@@ -1,5 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +27,7 @@ import {
   type CommandMethod,
   type CommandResult,
   type CommandWireInput,
+  DaemonCommandError,
   parseCommandResult,
 } from "~/process/contract";
 import {
@@ -163,7 +171,7 @@ export async function explainDisconnect(
 }
 
 const START_TIMEOUT_MS = 15_000;
-const ANSWER_TIMEOUT_MS = 5000;
+const ANSWER_TIMEOUT_MS = 8000;
 const STOP_PROCESS_TIMEOUT_MS =
   2 * GENERATION_STOP_TIMEOUT_MS + START_TIMEOUT_MS;
 const RETRY_MS = 100;
@@ -217,11 +225,19 @@ export function daemonAlive(layout: Layout): boolean {
   return status?.alive === true && status.host === "daemon";
 }
 
-function startDetachedDaemon(options: ConnectOptions): void {
+interface SpawnedDaemon {
+  readonly child: ChildProcess;
+  readonly logOffset: number;
+  readonly logPath: string;
+}
+
+function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
   const { layout } = options;
   mkdirSync(dirname(layout.state), { recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
-  const log = openSync(join(layout.state, LOG_FILE), "a");
+  const logPath = join(layout.state, LOG_FILE);
+  const logOffset = existsSync(logPath) ? statSync(logPath).size : 0;
+  const log = openSync(logPath, "a");
   let child: ChildProcess;
   try {
     child = spawn(
@@ -238,6 +254,21 @@ function startDetachedDaemon(options: ConnectOptions): void {
   }
   child.unref();
   recordSpawned(child.pid, true, { recovery: false });
+  return { child, logOffset, logPath };
+}
+
+function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
+  try {
+    const content = readFileSync(spawned.logPath);
+    const added = content.subarray(spawned.logOffset).toString("utf8");
+    const line = added
+      .split("\n")
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith("marbles: "));
+    return line === undefined ? undefined : line.slice("marbles: ".length);
+  } catch {
+    return undefined;
+  }
 }
 interface Opened {
   readonly channel: Channel;
@@ -492,7 +523,7 @@ async function dialUntil(
 ): Promise<Opened> {
   const { layout } = options;
   const deadline = Date.now() + timeoutMs;
-  let started = false;
+  let spawned: SpawnedDaemon | undefined;
   for (;;) {
     const channel = await tryOpen(
       layout,
@@ -501,9 +532,18 @@ async function dialUntil(
     if (channel) {
       return channel;
     }
-    if (!(started || daemonAlive(layout))) {
-      startDetachedDaemon(options);
-      started = true;
+    if (
+      spawned !== undefined &&
+      spawned.child.exitCode !== null &&
+      !daemonAlive(layout)
+    ) {
+      const reason = readStartupFailure(spawned);
+      if (reason !== undefined) {
+        throw new DaemonCommandError("not_ready", reason);
+      }
+    }
+    if (spawned === undefined && !daemonAlive(layout)) {
+      spawned = startDetachedDaemon(options);
     }
     if (Date.now() > deadline) {
       throw new ProcessTimeoutError(

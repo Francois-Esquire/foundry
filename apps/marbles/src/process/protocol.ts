@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { busyError } from "~/database/busy";
 import { RunRecordSchema } from "~/lib/runs/records";
 import type { LiveWork } from "~/lib/runs/step-work";
 import {
@@ -135,6 +136,14 @@ export function wireError(error: unknown): WireError {
       code: error.code,
       message: error.message,
       name: error.name,
+    };
+  }
+  const busy = busyError(error);
+  if (busy !== undefined) {
+    return {
+      code: "not_ready",
+      message: busy.message,
+      name: busy.name,
     };
   }
   if (error instanceof Error) {
