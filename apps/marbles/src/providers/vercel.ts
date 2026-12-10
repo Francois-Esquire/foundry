@@ -2,10 +2,12 @@ import { vercelModels, vercelProvider } from "@foundry/models/providers/vercel";
 import { direct } from "@foundry/prompts";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { configurableProvider } from "~/lib/providers/plugins";
+import { ENV_NAME } from "~/lib/providers/store";
+import { credential } from "~/providers/credential";
 
 const VERCEL = z.object({
-  apiKey: z.string(),
+  apiKey: z.string().regex(ENV_NAME),
   baseURL: z.string().optional(),
 });
 
@@ -13,14 +15,13 @@ function vercelConfig(
   settings: z.infer<typeof VERCEL>,
   env: Readonly<Record<string, string>>
 ) {
-  const apiKey = env[settings.apiKey];
   return {
-    ...(apiKey === undefined ? {} : { apiKey }),
+    apiKey: credential(env, settings.apiKey),
     ...(settings.baseURL ? { baseURL: settings.baseURL } : {}),
   };
 }
 
-export const vercel: ProviderPlugin<z.infer<typeof VERCEL>> = {
+export const vercel = configurableProvider<z.infer<typeof VERCEL>>({
   catalog: () => [],
   create: ({ defaults, env, id, models, settings }) => ({
     dialect: direct,
@@ -42,11 +43,11 @@ export const vercel: ProviderPlugin<z.infer<typeof VERCEL>> = {
       : undefined,
   id: "vercel",
   label: "Vercel AI Gateway",
-  list: ({ env, settings, signal }) =>
+  list: async ({ env, settings, signal }) =>
     vercelModels(vercelConfig(settings, env), { signal }),
   secrets: ["apiKey"],
   settings: VERCEL,
-};
+});
 
 // biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factories.
 export {

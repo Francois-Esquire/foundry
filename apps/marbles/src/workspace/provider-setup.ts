@@ -8,12 +8,16 @@ import type {
   ProviderScope,
   ProviderWorkspace,
 } from "~/lib/providers/plugins";
-import { ConfigurationError } from "~/lib/providers/store";
+import {
+  ConfigurationError,
+  type ProviderEntryRecord,
+} from "~/lib/providers/store";
 import type {
   ProviderSettingAction,
   ProviderSettingSnapshot,
 } from "~/model/settings";
 import { DEFAULT_PROVIDERS, unavailableReason } from "~/providers/defaults";
+import { type HostOptions, openWorkspace } from "~/workspace/open";
 
 interface ConfiguredProviderSummary {
   readonly enabled: boolean;
@@ -78,20 +82,57 @@ function pluginLabel(
   );
 }
 
-function createProviderConfiguration(options: {
-  readonly environment: Readonly<Record<string, string>>;
-  readonly plugins: readonly ProviderPlugin[];
-  readonly state: string;
-  readonly workspace?: ProviderWorkspace;
-}): ProviderConfiguration {
+function configurationFor(options: DiscoveryOptions) {
   return new ProviderConfiguration({
-    environment: options.environment,
+    environment: environmentSnapshot(),
     liveEnv: () => process.env,
     models: new Models(),
-    plugins: options.plugins,
+    plugins: options.plugins ?? DEFAULT_PROVIDERS,
     store: providerStoreForState(options.state),
     ...(options.workspace ? { workspace: options.workspace } : {}),
   });
+}
+
+async function builtinProvider(id: string) {
+  if (id === "gateway") {
+    return (await import("~/providers/gateway")).gateway;
+  }
+  if (id === "vercel") {
+    return (await import("~/providers/vercel")).vercel;
+  }
+  return DEFAULT_PROVIDERS.find((plugin) => plugin.id === id);
+}
+
+export async function configureMachineProvider(
+  flags: HostOptions,
+  record: ProviderEntryRecord,
+  print: (line: string) => void,
+  options: { readonly replaceSettings: boolean }
+): Promise<void> {
+  const builtin = await builtinProvider(record.plugin);
+  let configuration: ProviderConfiguration;
+  if (builtin) {
+    configuration = configurationFor({
+      plugins: [builtin],
+      state: flags.state,
+    });
+  } else {
+    const opened = await openWorkspace(flags, { print });
+    configuration = new ProviderConfiguration({
+      declared: opened.catalog.providerEntries,
+      environment: opened.environment,
+      liveEnv: () => process.env,
+      models: new Models(),
+      plugins: [...opened.catalog.providers.values()],
+      store: providerStoreForState(flags.state),
+      workspace: opened.workspace,
+    });
+  }
+  try {
+    await configuration.configureMachine(record, options);
+  } finally {
+    await configuration.dispose();
+  }
 }
 
 export async function inspectProviders(options: {
@@ -296,14 +337,7 @@ export async function applyProviderSettingAction(
 export async function discoverProviderSetup(options: DiscoveryOptions) {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const store = providerStoreForState(options.state);
-  const configure = () =>
-    createProviderConfiguration({
-      environment: environmentSnapshot(),
-      plugins,
-      state: options.state,
-      ...(options.workspace ? { workspace: options.workspace } : {}),
-    });
-  const discovery = configure();
+  const discovery = configurationFor(options);
   try {
     await discovery.read();
     const { configured } = discovery;
@@ -323,7 +357,7 @@ export async function discoverProviderSetup(options: DiscoveryOptions) {
       })),
       reserved: detected.filter((entry) => entry.taken !== undefined),
       async save() {
-        const configuration = configure();
+        const configuration = configurationFor(options);
         try {
           await configuration.read();
           return await save(configuration, proposed, configured);

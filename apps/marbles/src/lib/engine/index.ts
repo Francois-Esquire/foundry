@@ -502,7 +502,9 @@ export class Engine {
       ...new Set(
         this.models.providers
           .filter((provider) => provider.available)
-          .map((provider) => harnessOf(provider.id))
+          .map((provider) =>
+            harnessOf(provider.id, this.providers?.executionOf(provider.id))
+          )
       ),
     ];
   }

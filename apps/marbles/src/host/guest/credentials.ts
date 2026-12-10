@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
+import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
+import { codexApiKey } from "@foundry/models/providers/codex";
 import { z } from "zod";
 import type { CliHarness, GuestAuth } from "~/lib/managers/cli-harnesses";
 
@@ -15,6 +17,8 @@ const claudeLogin = z.object({
 });
 
 const codexLogin = z.object({
+  auth_mode: z.enum(["chatgpt", "chatgptAuthTokens"]).optional(),
+  OPENAI_API_KEY: z.null().optional(),
   tokens: z.object({
     access_token: z.string().min(1),
     account_id: z.string().min(1),
@@ -159,20 +163,101 @@ type SubscriptionLogins = {
   ) => Promise<GuestAuth<H>>;
 };
 
+const CLOUD_ROUTES = [
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+function isEnabled(value?: string): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
+function endpoint(name: string, value?: string): URL | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+  const url = URL.parse(value.trim());
+  if (!(url && ["http:", "https:"].includes(url.protocol))) {
+    throw new Error(
+      `Invalid ${name} for sandbox sessions. Use an absolute HTTP or HTTPS URL.`
+    );
+  }
+  return url;
+}
+
+function claudeApiKey(apiKey: string, env?: Readonly<Record<string, string>>) {
+  const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
+  endpoint("ANTHROPIC_BASE_URL", baseURL);
+  return { apiKey, kind: "apiKey" as const, ...(baseURL ? { baseURL } : {}) };
+}
+
+function checkCodexRoute(
+  env: Readonly<Record<string, string | undefined>> = {}
+) {
+  const baseURL = env.OPENAI_BASE_URL?.trim();
+  const url = baseURL ? endpoint("OPENAI_BASE_URL", baseURL) : undefined;
+  if (
+    (url &&
+      ![
+        "https://api.openai.com/",
+        "https://api.openai.com/v1",
+        "https://api.openai.com/v1/",
+      ].includes(url.href)) ||
+    env.AZURE_OPENAI_ENDPOINT?.trim() ||
+    env.AZURE_OPENAI_API_KEY?.trim()
+  ) {
+    throw new Error(
+      "This Codex provider's custom endpoint is unsupported in a sandbox."
+    );
+  }
+}
+
 const SUBSCRIPTIONS: SubscriptionLogins = {
-  "claude-code": async (oauthToken, _modelId, env) => ({
-    kind: "oauth",
-    token: await claudeSubscriptionToken({
-      ...(env ? { env } : {}),
-      ...((oauthToken ?? env?.CLAUDE_CODE_OAUTH_TOKEN)
-        ? { oauthToken: oauthToken ?? env?.CLAUDE_CODE_OAUTH_TOKEN }
-        : {}),
-    }),
-  }),
-  codex: async (_oauthToken, _modelId, env) => ({
-    kind: "chatgpt",
-    tokens: await codexSubscriptionTokens(env),
-  }),
+  "claude-code": async (override, _modelId, env) => {
+    if (override) {
+      return { kind: "oauth", token: override };
+    }
+    if (
+      CLOUD_ROUTES.some((name) => isEnabled(env?.[name])) ||
+      env?.ANTHROPIC_AUTH_TOKEN?.trim()
+    ) {
+      throw new Error(
+        "This Claude Code provider's cloud or bearer-token authentication is unsupported in a sandbox."
+      );
+    }
+    const apiKey = env?.ANTHROPIC_API_KEY?.trim();
+    const baseURL = env?.ANTHROPIC_BASE_URL?.trim();
+    if (apiKey) {
+      return claudeApiKey(apiKey, env);
+    }
+    if (
+      baseURL &&
+      endpoint("ANTHROPIC_BASE_URL", baseURL)?.origin !==
+        "https://api.anthropic.com"
+    ) {
+      throw new Error(
+        "A custom Claude Code endpoint requires its API key for sandbox sessions."
+      );
+    }
+    return {
+      kind: "oauth",
+      token: await claudeSubscriptionToken({
+        env,
+        oauthToken: env?.CLAUDE_CODE_OAUTH_TOKEN,
+      }),
+    };
+  },
+  codex: async (_oauthToken, _modelId, env) => {
+    const apiKey = codexApiKey(env);
+    return apiKey
+      ? { apiKey, kind: "apiKey" }
+      : {
+          kind: "chatgpt",
+          tokens: await codexSubscriptionTokens(env),
+        };
+  },
   pi: async (_oauthToken, modelId, env, bin) => ({
     apiKey: await piCredential(modelId, (model) =>
       execute(bin ?? "pi", ["auth", "print-api-key", "--model", model], {
@@ -186,7 +271,7 @@ const SUBSCRIPTIONS: SubscriptionLogins = {
 };
 
 export async function piCredential(
-  modelId = "anthropic/claude-sonnet-4-5",
+  modelId = PI_DEFAULT_MODEL,
   readKey: (model: string) => Promise<string> = async (model) =>
     (
       await execute("pi", ["auth", "print-api-key", "--model", model], {
@@ -220,14 +305,23 @@ export async function guestAuth<H extends CliHarness>(
   },
   logins: SubscriptionLogins = SUBSCRIPTIONS
 ): Promise<GuestAuth<H>> {
-  const auth: GuestAuth<H> = options.apiKey
-    ? { apiKey: options.apiKey, kind: "apiKey" }
-    : await logins[harness](
-        options.oauthToken,
-        options.modelId,
-        options.env,
-        options.bin
-      );
+  if (harness === "codex") {
+    checkCodexRoute(options.env);
+  }
+  let auth: GuestAuth<H>;
+  if (options.apiKey) {
+    auth =
+      harness === "claude-code"
+        ? claudeApiKey(options.apiKey, options.env)
+        : { apiKey: options.apiKey, kind: "apiKey" };
+  } else {
+    auth = await logins[harness](
+      options.oauthToken,
+      options.modelId,
+      options.env,
+      options.bin
+    );
+  }
   if (isBlank(auth)) {
     throw new Error(`${harness} requires explicit per-session authentication.`);
   }

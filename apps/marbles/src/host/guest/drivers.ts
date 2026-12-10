@@ -1,5 +1,5 @@
 import { Readable, Writable } from "node:stream";
-import type { CliProcess } from "@foundry/models/drivers/codex";
+import type { CliProcess, CliSpawn } from "@foundry/models";
 import {
   DEFAULT_SANDBOX_WORKING_DIRECTORY,
   SandboxError,
@@ -169,6 +169,21 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   };
 }
 
+function guestSpawn(
+  settings: SandboxSessionSettings,
+  environment: Readonly<Record<string, string>>
+): CliSpawn {
+  const spawn = requireSpawn(settings);
+  return async (argv, { signal }) =>
+    sandboxProcessToCliProcess(
+      await spawn(argv, {
+        cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+        environment,
+        signal: AbortSignal.any([settings.signal, signal]),
+      })
+    );
+}
+
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   "claude-code": async ({ guest, settings }) => {
     const spawnProcess = requireSpawn(settings);
@@ -197,7 +212,6 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
     });
   },
   codex: async ({ auth, guest, settings }) => {
-    const spawnProcess = requireSpawn(settings);
     const { createCodexDriver } = await import("@foundry/models/drivers/codex");
     return createCodexDriver({
       agentId: settings.agentId,
@@ -213,18 +227,10 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
               codexSubscriptionTokens(settings.execution?.env),
           }
         : {}),
-      spawn: async (argv, spawn) =>
-        sandboxProcessToCliProcess(
-          await spawnProcess(argv, {
-            cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            environment: guest.environment,
-            signal: AbortSignal.any([settings.signal, spawn.signal]),
-          })
-        ),
+      spawn: guestSpawn(settings, guest.environment),
     });
   },
   pi: async ({ guest, settings }) => {
-    const spawnProcess = requireSpawn(settings);
     const { createPiDriver } = await import("@foundry/models/drivers/pi");
     return createPiDriver({
       agentId: settings.agentId,
@@ -234,14 +240,7 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       instructions: settings.instructions,
       modelId: settings.modelId,
       sessionDirectory: `${guest.environment.PI_CODING_AGENT_DIR}/sessions`,
-      spawn: async (argv, spawn) =>
-        sandboxProcessToCliProcess(
-          await spawnProcess(argv, {
-            cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            environment: guest.environment,
-            signal: AbortSignal.any([settings.signal, spawn.signal]),
-          })
-        ),
+      spawn: guestSpawn(settings, guest.environment),
       async writeExtension(source) {
         const path = `${guest.environment.PI_CODING_AGENT_DIR}/foundry-tools.mjs`;
         await settings.container.files.copyIn({

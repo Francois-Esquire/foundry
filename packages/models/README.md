@@ -31,6 +31,11 @@ to the first provider in order that lists it; a provider alone uses its default
 for the kind; nothing picks the first available provider serving the kind. An
 id no catalog lists is refused rather than passed through.
 
+When the host registers named instances, `family/model` selects the family
+default and `family:id/model` selects the specified instance. An explicit
+instance selection fails if that instance cannot serve the model, even when
+another provider lists the complete selector as a model ID.
+
 `open()` leases the instance until `release()` (or `using`), so a session keeps
 it after it leaves the set. The kinds are `"text"`, `"embedding"` and
 `"image"`. For `"text"` it returns an `AgentModel`: the `LanguageModelV4` to
@@ -155,6 +160,12 @@ models.events; // providers-changed, provider-retired, dispose-failed
 Order is preference.
 
 ## `claudeCodeCallCost`
+
+A provider can implement `reportedCallCost(metadata)` to report the USD cost
+of a single model call. Return an amount and its source in `reference`, plus
+`estimate: true` when the figure is approximate. Return `undefined` when a
+charge cannot be attributed to that call. The resolved route carries the
+selected instance's reader for streaming and generated responses.
 
 `claudeCodeCallCost(providerMetadata)` returns what Claude Code reported a
 call cost (its `total_cost_usd`), only for a call that resumed no session.

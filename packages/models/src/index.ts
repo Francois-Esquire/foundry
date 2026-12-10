@@ -23,8 +23,14 @@ export {
   isModelObservabilityEnabled,
   observeAgentTurn,
 } from "./observability";
-export type { LanguageModelOptions, Provider, TurnLimit } from "./provider";
+export type {
+  LanguageModelOptions,
+  Provider,
+  ReportedCost,
+  TurnLimit,
+} from "./provider";
 export { fromSdk, servesKind } from "./provider";
+export type { CliProcess, CliSpawn } from "./providers/harness/cli-process";
 export type { KindModels, OpenOptions, Resolution } from "./resolution";
 export type { ModelSelection, Route } from "./selection";
 export { formatSelection } from "./selection";

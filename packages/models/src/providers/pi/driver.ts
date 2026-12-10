@@ -1,13 +1,15 @@
 import type { HarnessTurnDriver, StreamPart } from "@foundry/core/agents";
 import { validateHarnessProfile } from "@foundry/core/agents";
 import { sha256Hex } from "@foundry/lib/digest";
-import type { CliProcess } from "../harness/cli-process";
+import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import { toolReporter } from "../harness/tool-report";
 import { createPiEvents } from "./events";
 import { PiRpc } from "./rpc";
 import { type PiToolDefinition, piExtension, piTools } from "./tools";
+
+export const PI_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5";
 
 export interface PiDriverOptions {
   agentId: string;
@@ -19,14 +21,7 @@ export interface PiDriverOptions {
   nativeTools?: readonly string[];
   persist?: boolean;
   sessionDirectory?: string;
-  spawn(
-    argv: readonly string[],
-    options: {
-      cwd: string;
-      env: Readonly<Record<string, string>>;
-      signal: AbortSignal;
-    }
-  ): Promise<CliProcess>;
+  spawn: CliSpawn;
   writeExtension(source: string): Promise<string>;
 }
 

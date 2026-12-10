@@ -1,6 +1,10 @@
 export type ModelSelection =
   | string
-  | { readonly provider?: string; readonly model?: string };
+  | {
+      readonly exact?: boolean;
+      readonly provider?: string;
+      readonly model?: string;
+    };
 
 export interface Route {
   readonly model: string;

@@ -34,9 +34,10 @@ export function guestArtifact(
 
 async function downloadGuestCli(
   artifact: GuestArtifact,
-  signal: AbortSignal
+  signal: AbortSignal,
+  releaseBaseURL?: string
 ): Promise<Readonly<Record<string, Uint8Array>>> {
-  const archive = await fetchGuestArchive(artifact, signal);
+  const archive = await fetchGuestArchive(artifact, signal, releaseBaseURL);
   const temporary = await mkdtemp(join(tmpdir(), "marbles-cli-"));
   try {
     const path = join(temporary, "cli.tgz");
@@ -64,18 +65,24 @@ async function downloadGuestCli(
 
 async function fetchGuestArchive(
   artifact: GuestArtifact,
-  signal: AbortSignal
+  signal: AbortSignal,
+  releaseBaseURL?: string
 ): Promise<Uint8Array> {
   let url: string;
   let expected: string;
   let algorithm: "sha256" | "sha512";
   if (artifact.archive) {
-    ({ url } = artifact.archive);
+    const source = new URL(artifact.archive.url);
     if (
-      !url.startsWith("https://github.com/earendil-works/pi/releases/download/")
+      source.protocol !== "https:" ||
+      !releaseBaseURL ||
+      !source.href.startsWith(releaseBaseURL)
     ) {
-      throw new Error("Pi archive must come from its pinned official release.");
+      throw new Error(
+        "CLI archive must come from its pinned official release."
+      );
     }
+    url = source.href;
     expected = artifact.archive.sha256;
     algorithm = "sha256";
   } else {
@@ -150,33 +157,27 @@ export async function prepareGuest<H extends CliHarness>(
   const state = `/var/lib/foundry/sessions/${createHash("sha256").update(options.sessionId).digest("hex")}`;
   const provisioning = options.provisioning ?? "auto";
 
-  if (options.preinstalledExecutable !== undefined) {
+  const prepared = (executable: string): PreparedGuest => ({
+    environment: {
+      HOME: state,
+      LANG: "C.UTF-8",
+      PATH: [
+        "/opt/foundry/bin",
+        ...(descriptor.pathEntries ?? []),
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+      ].join(":"),
+      ...descriptor.env(state, options.auth),
+    },
+    executable,
+  });
+  const existing =
+    options.preinstalledExecutable ??
+    preparedHarnesses.get(container)?.get(options.harness);
+  if (existing !== undefined) {
     await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
-    return {
-      environment: {
-        HOME: state,
-        LANG: "C.UTF-8",
-        PATH: "/opt/foundry/bin:/opt/foundry/codex-path:/usr/local/bin:/usr/bin:/bin",
-        ...descriptor.env(state, options.auth),
-      },
-      executable: options.preinstalledExecutable,
-    };
-  }
-
-  const cachedExecutable = preparedHarnesses
-    .get(container)
-    ?.get(options.harness);
-  if (cachedExecutable !== undefined) {
-    await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
-    return {
-      environment: {
-        HOME: state,
-        LANG: "C.UTF-8",
-        PATH: "/opt/foundry/bin:/opt/foundry/codex-path:/usr/local/bin:/usr/bin:/bin",
-        ...descriptor.env(state, options.auth),
-      },
-      executable: cachedExecutable,
-    };
+    return prepared(existing);
   }
 
   const artifact = guestArtifact(options.harness, await exec(["uname", "-m"]));
@@ -218,7 +219,8 @@ export async function prepareGuest<H extends CliHarness>(
     }
     const files = await (options.download ?? downloadGuestCli)(
       artifact,
-      options.signal
+      options.signal,
+      descriptor.releaseBaseURL
     );
     await container.files.copyIn(files);
     for (const file of artifact.files) {
@@ -237,13 +239,5 @@ export async function prepareGuest<H extends CliHarness>(
   const cached = preparedHarnesses.get(container) ?? new Map();
   cached.set(options.harness, artifact.executable);
   preparedHarnesses.set(container, cached);
-  return {
-    environment: {
-      HOME: state,
-      LANG: "C.UTF-8",
-      PATH: "/opt/foundry/bin:/opt/foundry/codex-path:/usr/local/bin:/usr/bin:/bin",
-      ...descriptor.env(state, options.auth),
-    },
-    executable: artifact.executable,
-  };
+  return prepared(artifact.executable);
 }

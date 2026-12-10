@@ -73,7 +73,7 @@ describe("guest CLI preparation", () => {
           return {
             exitCode: installed ? 0 : 127,
             stderr: "",
-            stdout: installed ? "2.1.205" : "",
+            stdout: installed ? "2.1.330" : "",
           };
         }
         return { exitCode: 0, stderr: "", stdout: "" };
@@ -99,18 +99,37 @@ describe("guest CLI preparation", () => {
         signal: new AbortController().signal,
       });
       const second = await prepareGuest(container, {
-        auth: { apiKey: "key-second", kind: "apiKey" },
+        auth: await guestAuth("claude-code", {
+          apiKey: "key-second",
+          env: {
+            ANTHROPIC_API_KEY: "instance-key",
+            ANTHROPIC_BASE_URL: "https://selected.example/v1",
+          },
+        }),
         download,
         harness: "claude-code",
         sessionId: "second",
         signal: new AbortController().signal,
       });
       expect(download).toHaveBeenCalledTimes(1);
+      const codex = await prepareGuest(container, {
+        auth: { apiKey: "codex-key", kind: "apiKey" },
+        harness: "codex",
+        preinstalledExecutable: "/opt/foundry/bin/codex",
+        sessionId: "codex",
+        signal: new AbortController().signal,
+      });
+      expect(codex.environment.PATH).toContain("/opt/foundry/codex-path");
+      expect(first.environment.PATH).toBe(second.environment.PATH);
+      expect(first.environment.PATH).not.toContain("/opt/foundry/codex-path");
       expect(first.environment.CLAUDE_CONFIG_DIR).not.toBe(
         second.environment.CLAUDE_CONFIG_DIR
       );
       expect(first.environment.ANTHROPIC_API_KEY).toBe("key-first");
       expect(second.environment.ANTHROPIC_API_KEY).toBe("key-second");
+      expect(second.environment.ANTHROPIC_BASE_URL).toBe(
+        "https://selected.example/v1"
+      );
       expect(JSON.stringify(container.row)).not.toContain("key-first");
       expect(
         JSON.stringify([...(runtime.handles[0]?.files ?? [])])
@@ -155,6 +174,14 @@ describe("guest environments", () => {
 
 describe("guest authentication", () => {
   it("prefers the session's key and refuses a blank credential", async () => {
+    for (const [harness, variable] of [
+      ["claude-code", "ANTHROPIC_BASE_URL"],
+      ["codex", "OPENAI_BASE_URL"],
+    ] as const) {
+      await expect(
+        guestAuth(harness, { env: { [variable]: "relative-endpoint" } })
+      ).rejects.toThrow(`Invalid ${variable} for sandbox sessions`);
+    }
     await expect(
       guestAuth("codex", { apiKey: "key", oauthToken: "ignored" })
     ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });

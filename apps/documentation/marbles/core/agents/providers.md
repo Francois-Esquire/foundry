@@ -21,6 +21,87 @@ Claude Code, Codex, and Pi are detected automatically whenever their CLI and
 adapter package are installed. Authentication stays with each CLI (`claude`,
 `codex`, or `pi auth`).
 
+## Named provider instances
+
+Every built-in provider and every plugin created with `defineProvider` supports
+`.configure()`. Give each instance a unique ID. Use `default: true` to choose
+the instance an agent gets when it names that plugin. In the workspace's
+`.foundry/marbles/index.ts`:
+
+```ts
+import { defineConfig } from "@foundry.sh/marbles";
+import { codex } from "@foundry.sh/marbles/providers/codex";
+
+export default defineConfig({
+  providers: [
+    codex.configure({ id: "review", default: true }),
+  ],
+});
+```
+
+In this example, `codex/sol` uses the default Codex instance.
+`codex:review/sol` selects the instance with ID `review` even if the default
+changes. An agent can also set `provider: "codex:review"` and `model: "sol"`
+separately. The same syntax works for other providers, including
+`claude-code:review/sonnet` for a Claude Code instance named `review`.
+A missing instance or model fails the selection. Resuming a session keeps the
+instance that opened it.
+
+A source declaration owns its instance ID within that workspace. A machine instance with the same ID remains available in other workspaces.
+
+A workspace default takes precedence over a machine default for the same
+plugin. With neither marked, Marbles uses the instance whose ID matches the
+plugin, then the first included instance in provider order. An agent that
+leaves the provider unspecified follows the ordinary provider order.
+
+To configure a machine default from a workspace that has the plugin installed:
+
+```sh
+marbles settings codex review --default
+```
+
+### Choosing an account
+
+Give each account an instance ID. For example, this workspace uses a Claude
+subscription by default and can select a separately billed API account:
+
+```ts
+export default defineConfig({
+  providers: [
+    claudeCode.configure({ id: "personal", auth: "subscription", default: true }),
+    claudeCode.configure({ id: "usage", apiKey: "ANTHROPIC_API_KEY" }),
+  ],
+});
+```
+
+`claude-code/sonnet` uses the subscription even when the API key is exported.
+`claude-code:usage/sonnet` uses the API key. Credential settings name host
+environment variables. A missing named credential makes that account unavailable.
+
+| Provider | Select a subscription or saved login | Select an API account |
+| --- | --- | --- |
+| Claude Code | `auth: "subscription"` uses the host Claude login or its setup token. Set `oauthToken` to the variable holding a particular account’s setup token. | Set `apiKey` to the key variable. For a custom Messages endpoint, set `baseURL` on that same instance. |
+| Codex | `auth: "subscription"` uses the current Codex login. For multiple logins, set `codexHome` to each account’s absolute Codex home. Sandbox sessions need a file-backed login in that home. | Set `apiKey` to the key variable. The local app-server signs in to a private, ephemeral credential store. |
+| Pi | Set `agentDir` to the absolute Pi directory containing that model vendor’s saved credential. | Set `apiKey` to the key variable. |
+| Gateway and Vercel | These providers use HTTP API credentials. | Set `apiKey` to the key variable for each instance. |
+
+With automatic settings, Claude Code and Codex pick up `ANTHROPIC_API_KEY` and
+`OPENAI_API_KEY` respectively. Codex also accepts `CODEX_API_KEY`. With no key,
+they use their native login. When Codex uses an API key on the host, Marbles
+launches its app-server against a private ephemeral `CODEX_HOME` so it never
+reads or overwrites the saved ChatGPT login. Sandbox sessions refuse custom
+Codex endpoint environment variables because sandboxes support only the
+built-in OpenAI route.
+
+Pi uses its native model-specific credentials by default. For an explicit key,
+the host adapter creates a private temporary Pi directory, writes the selected
+key in a file readable only by its owner, and removes the directory on disposal.
+
+A saved workspace provider order includes only the IDs it lists. Add a new ID
+to that order to enable it. To change a machine instance, pass a JSON object to
+replace its settings (`{}` clears them), or use `--no-default` to clear its
+default flag. The command `marbles settings provider <plugin> <id> [settings-json]` saves machine-compatible plugins for every workspace. Declare plugins with `binding: "workspace"` using `plugin.configure({ id, ...settings })` in the workspace’s `.foundry/marbles/index.ts`.
+
 ## Enable opt-in providers
 
 Import built-in plugins from `@foundry.sh/marbles/providers/<name>` and pass
@@ -39,7 +120,7 @@ export default defineConfig({
 
 When `AI_GATEWAY_API_KEY` is present in the environment, `vercel` detects its
 default configuration automatically. For `gateway` (or custom credentials),
-configure instances in the Marbles dashboard settings.
+use `.configure()` or the Marbles dashboard settings.
 
 ## Model resolution
 

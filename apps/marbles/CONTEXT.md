@@ -1,5 +1,17 @@
 # Marbles
 
+## Providers
+
+**Provider plugin**:
+A kind of provider Marbles knows how to configure, such as Claude Code.
+
+**Provider instance**:
+A named configuration of a provider plugin that agents can select. A machine
+instance is available across workspaces. A workspace instance belongs to one
+workspace. Two instances of the same plugin can use different accounts. Each
+plugin can have a default instance per scope. Agents can select the plugin
+by name or choose an instance by ID.
+
 ## Durable values
 
 **Durable context**:
