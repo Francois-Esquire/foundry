@@ -130,3 +130,27 @@ optional grace period before teardown.
 A generation that has lost its daemon control channel while still alive. It
 stops admitting new work and drains running work without cancelling suspended
 runs, escalating to a cancelling stop only if explicitly signalled.
+
+## Durable resources
+
+**Known workspace**
+
+A project Marbles has recorded under a workspace ID. Tasks, runs, sessions,
+artifacts and sandboxes record their originating workspace as attribution.
+A resource reference identifies the resource by kind and ID.
+
+**Workspace attachment**
+
+The instruction for the daemon to host a known workspace using a particular
+source and working directory. It lasts until the workspace is detached.
+
+**Hosted workspace**
+
+A workspace the running daemon has taken responsibility for. Its generation
+can be starting, ready, reloading or in an error state.
+
+**Observer delivery**
+
+One named observer's opportunity to handle a matching event. Propagation
+gives observers in the nearest enclosing workspace an opportunity to handle
+the same event with its original workspace identity.

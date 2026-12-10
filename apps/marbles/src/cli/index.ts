@@ -129,9 +129,8 @@ const RUNTIME_NOTES = `One Marbles process per machine hosts every attached work
 process it replaces on a source edit, and keeps their triggers running after the dashboard
 closes; marbles, start, and trigger start it when none runs. Everything lives under the
 Foundry root ($FOUNDRY_ROOT, else ~/.foundry): every workspace's record, tasks, agent
-sessions, runs, providers and the rest in marbles/marbles.db; each workspace (the project
-above .foundry/marbles) gets marbles/<id>/ for its run output and worktrees; artifact files
-are under artifacts/.`;
+sessions, runs and providers are in marbles/marbles.db. Run transcripts are in marbles/output/,
+workspace worktrees are in marbles/<id>/worktrees/, and artifact files are under artifacts/.`;
 
 function usageEntriesOf(command: AnyCommand): readonly UsageEntry[] {
   return typeof command.usage === "string"
@@ -349,11 +348,6 @@ async function dispatch(
     case "daemon":
       await ctx.attachWorkspace(async (hosted) => {
         await definition.run({ ...ctx, hosted }, args);
-      });
-      return;
-    case "tasks":
-      await ctx.openTasks(async (tasks) => {
-        await definition.run({ ...ctx, tasks }, args);
       });
       return;
     default:

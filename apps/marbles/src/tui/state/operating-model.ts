@@ -21,7 +21,6 @@ export const LOG_SOURCES: readonly LogSource[] = ["all", "run", "host"];
 export interface OperatingLogEntry extends LogEntry {
   readonly runId?: string;
   readonly runName?: string;
-  readonly runWorkspace?: string;
   readonly setup?: boolean;
   readonly source: "host" | "run";
 }
@@ -43,12 +42,7 @@ export function logRun(
   runId: string
 ): DashboardSelection {
   return runSelection(
-    {
-      id: runId,
-      ...(entry.runWorkspace === undefined
-        ? {}
-        : { workspace: { id: entry.runWorkspace } }),
-    },
+    { id: runId },
     entry.stepId === undefined ? {} : { stepId: entry.stepId }
   );
 }
@@ -76,9 +70,6 @@ export function operatingLogs(
           ...entry,
           runId: run.id,
           runName: run.name,
-          ...(run.workspace === undefined
-            ? {}
-            : { runWorkspace: run.workspace.id }),
           source: "run",
         })
       )
@@ -280,10 +271,7 @@ export function workflowRankings(snapshot: DashboardSnapshot) {
 export interface LatestItem {
   readonly at: number;
   readonly id: string;
-  readonly run?: {
-    readonly id: string;
-    readonly workspace?: { readonly id: string };
-  };
+  readonly run?: Pick<RunSnapshot, "id">;
   readonly text: string;
 }
 
@@ -299,7 +287,7 @@ export function latestActivity(
     const items: LatestItem[] = [
       {
         at: timing.startedAt ?? timing.createdAt,
-        id: JSON.stringify([run.workspace?.id ?? null, run.id, "start"]),
+        id: JSON.stringify(["run", run.id, "start"]),
         run,
         text: `${run.name} ${timing.startedAt === undefined ? "queued" : "started"}`,
       },
@@ -307,7 +295,7 @@ export function latestActivity(
     if (timing.endedAt !== undefined) {
       items.push({
         at: timing.endedAt,
-        id: JSON.stringify([run.workspace?.id ?? null, run.id, "end"]),
+        id: JSON.stringify(["run", run.id, "end"]),
         run,
         text: `${run.name} ${run.status}`,
       });

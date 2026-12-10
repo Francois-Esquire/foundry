@@ -1,16 +1,21 @@
 import { resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { GlobalFlags } from "~/cli/context";
-import { recordedWorkspaces } from "~/database/open";
+import { readResourceView } from "~/database/open";
 import { ToolRefusal } from "~/mcp/errors";
 import { onRelayGone, protocolOutput, SHUTDOWN_GRACE_MS } from "~/mcp/relay";
 import type { McpServerOptions } from "~/mcp/resources";
 import { createMcpServer } from "~/mcp/server";
 import type { WorkspaceSummary } from "~/model/connection";
 import { NotHostedError } from "~/model/errors";
-import { joinProcess, withRunningWorkspace, withTasks } from "~/process/access";
+import { joinProcess, withRunningWorkspace } from "~/process/access";
+import { insideState } from "~/state/workspace";
 import type { OpenedWorkspace } from "~/workspace/open";
-import { findWorkspace, recordedWorkspace } from "~/workspace/open";
+import {
+  findWorkspace,
+  recordedWorkspace,
+  runStoredTask,
+} from "~/workspace/open";
 
 const print = (line: string): void => {
   process.stderr.write(`${line}\n`);
@@ -36,6 +41,18 @@ async function serveGlobal(
 ): Promise<McpServerOptions> {
   const opened = await defaultWorkspace(flags);
   const own = opened?.workspace;
+  const inFlight = new Set<Promise<unknown>>();
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    const settled = promise.then(
+      () => undefined,
+      () => undefined
+    );
+    inFlight.add(settled);
+    settled.finally(() => {
+      inFlight.delete(settled);
+    });
+    return promise;
+  };
   let turn: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
     const next = turn.then(work, work);
@@ -66,23 +83,27 @@ async function serveGlobal(
         };
   const options: McpServerOptions = {
     ...(own === undefined ? {} : { id: own.id }),
-    async hosted(id, work) {
-      try {
-        return await withRunningWorkspace(flags, id, work);
-      } catch (error) {
-        if (
-          error instanceof NotHostedError &&
-          opened !== undefined &&
-          id === opened.workspace.id &&
-          opened.config === null
-        ) {
-          throw new NotHostedError(
-            `no Marbles source at "${opened.configPath}"; ${error.message}`,
-            { cause: error }
-          );
-        }
-        throw error;
-      }
+    hosted(id, work) {
+      return track(
+        (async () => {
+          try {
+            return await withRunningWorkspace(flags, id, work);
+          } catch (error) {
+            if (
+              error instanceof NotHostedError &&
+              opened !== undefined &&
+              id === opened.workspace.id &&
+              opened.config === null
+            ) {
+              throw new NotHostedError(
+                `no Marbles source at "${opened.configPath}"; ${error.message}`,
+                { cause: error }
+              );
+            }
+            throw error;
+          }
+        })()
+      );
     },
     tasks: (command, workspaceId = own?.id) =>
       inTurn(async () => {
@@ -93,15 +114,23 @@ async function serveGlobal(
           );
         }
         const target = await recorded(workspaceId);
-        return withTasks(flags, target, (run) => run(command));
+        return runStoredTask(flags.state, target.workspace, command);
       }),
     async workspaces() {
       const client = await joinProcess();
       let listed: readonly WorkspaceSummary[];
       if (client === undefined) {
-        listed = (await recordedWorkspaces(flags.state)).map(
-          ({ config, id, root }) => ({ config, id, root, state: "stopped" })
+        const workspaces = await readResourceView(flags.state, (view) =>
+          view.all("workspace")
         );
+        listed = (workspaces ?? [])
+          .filter(({ ref }) => insideState(flags.state, ref.id))
+          .map(({ value: { config, id, root } }) => ({
+            config,
+            id,
+            root,
+            state: "stopped" as const,
+          }));
       } else {
         try {
           listed = await client.workspaces();
@@ -117,7 +146,9 @@ async function serveGlobal(
         : [ownSummary, ...listed];
     },
   };
-  onRelease(() => turn.then(() => undefined));
+  onRelease(() =>
+    Promise.allSettled([turn, ...inFlight]).then(() => undefined)
+  );
   return options;
 }
 

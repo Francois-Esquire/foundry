@@ -32,9 +32,9 @@ import { testMachine } from "./helpers/records";
 import { temporaryDirectory } from "./helpers/temporary";
 
 async function sessionCount(state: string, scope: string): Promise<number> {
-  const sessions = await readResourceView(state, { workspace: scope }, (view) =>
-    view.sessions()
-  );
+  const sessions = await readResourceView(state, (view) => view.sessions(), {
+    workspace: scope,
+  });
   return sessions?.length ?? 0;
 }
 
@@ -150,10 +150,15 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
 }
 
 for (const kind of KINDS) {
-  describeSessionStore(kind.name, async () => (await kind.storage()).stores, {
-    hooked: true,
-    recording: recordingSessions,
-  });
+  describeSessionStore(
+    kind.name,
+    async () => (await kind.storage()).stores,
+    {
+      hooked: true,
+      recording: recordingSessions,
+    },
+    { globalSessionIds: true }
+  );
 }
 
 function session(id: string, title: string | null = null): SessionRecord {
@@ -524,8 +529,8 @@ describe("an engine Marbles creates over a workspace's state", () => {
     expect(existsSync(stateDatabase(workspace.dir))).toBe(false);
     const listed = await readResourceView(
       stateRoot,
-      { workspace: workspace.id },
-      (view) => view.sessions()
+      (view) => view.sessions(),
+      { workspace: workspace.id }
     );
     expect(listed?.map(({ ref }) => ref.id)).toEqual(["new"]);
   });
@@ -533,9 +538,9 @@ describe("an engine Marbles creates over a workspace's state", () => {
   it("reads no sessions, and makes no database, where none was made", async () => {
     const stateRoot = temporaryDirectory("marbles-sessions-none-");
     await expect(
-      readResourceView(stateRoot, { workspace: "ws" }, (view) =>
-        view.sessions()
-      )
+      readResourceView(stateRoot, (view) => view.sessions(), {
+        workspace: "ws",
+      })
     ).resolves.toBeUndefined();
     expect(existsSync(stateDatabase(stateRoot))).toBe(false);
   });
@@ -579,18 +584,22 @@ await host.close();
     });
     expect(hosted.status, hosted.stderr).toBe(0);
     const { dir, id } = workspaceState(state, workspace);
-    return readResourceView(state, { workspace: id }, async (view) => {
-      const sessions = await view.sessions();
-      const [kept] = sessions;
-      return {
-        messages:
-          kept === undefined
-            ? 0
-            : ((await view.messageTallies([kept.ref])).get(kept.ref)
-                ?.messages ?? 0),
-        stamps: sessions.map(({ ref }) => ref.id),
-      };
-    }).then((read) => {
+    return readResourceView(
+      state,
+      async (view) => {
+        const sessions = await view.sessions();
+        const [kept] = sessions;
+        return {
+          messages:
+            kept === undefined
+              ? 0
+              : ((await view.messageTallies([kept.ref.id])).get(kept.ref.id)
+                  ?.messages ?? 0),
+          stamps: sessions.map(({ ref }) => ref.id),
+        };
+      },
+      { workspace: id }
+    ).then((read) => {
       expect(read).toEqual({ messages: 1, stamps: ["hosted"] });
       expect(existsSync(join(dir, "sessions"))).toBe(false);
     });

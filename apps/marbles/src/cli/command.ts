@@ -1,17 +1,12 @@
 import type { CliContext, GlobalFlags } from "~/cli/context";
 import { UsageError } from "~/cli/errors";
 import type { Triggers } from "~/create";
-import type { Hosted, TaskRunner } from "~/process/access";
+import type { Hosted } from "~/process/access";
 import type { OpenedWorkspace } from "~/workspace/open";
 
 export type CommandGroup = "core" | "resources" | "system";
 
-export type CommandNeeds =
-  | "none"
-  | "workspace"
-  | "triggers"
-  | "daemon"
-  | "tasks";
+export type CommandNeeds = "none" | "workspace" | "triggers" | "daemon";
 
 interface CommandFlagsSpec {
   readonly options?: ReadonlySet<string>;
@@ -26,7 +21,6 @@ export interface UsageEntry {
 interface ContextForNeeds {
   readonly daemon: CliContext & { readonly hosted: Hosted };
   readonly none: CliContext;
-  readonly tasks: CliContext & { readonly tasks: TaskRunner };
   readonly triggers: CliContext & {
     readonly opened: OpenedWorkspace;
     readonly triggers: Triggers;

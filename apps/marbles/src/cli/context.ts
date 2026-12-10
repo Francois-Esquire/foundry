@@ -2,14 +2,16 @@ import { resolve } from "node:path";
 import { resolveWorkspaceTarget } from "~/cli/resource-runner";
 import type { Triggers } from "~/create";
 import { type Layout, layout as resolveLayout } from "~/layout";
-import type { Hosted, TaskRunner } from "~/process/access";
-import { attachToProcess, withTasks } from "~/process/access";
+import type { TaskCommand, TaskCommandResult } from "~/model/tasks";
+import type { Hosted } from "~/process/access";
+import { attachToProcess } from "~/process/access";
 import type { HostOptions, OpenedWorkspace } from "~/workspace/open";
 import {
   findWorkspace,
   hostTriggers,
   openWorkspace,
   recordedWorkspace,
+  runStoredTask,
 } from "~/workspace/open";
 
 export interface GlobalFlags extends HostOptions {
@@ -34,15 +36,12 @@ export interface CliContext {
   readonly interactive: boolean;
   readonly io: CliIo;
   readonly layout: Layout;
-  openTasks(
-    run: (tasks: TaskRunner) => Promise<void>,
-    workspace?: string
-  ): Promise<void>;
   openTriggers(): Promise<{
     readonly opened: OpenedWorkspace;
     readonly triggers: Triggers;
   }>;
   output<T>(data: T, render: (value: T) => string): void;
+  runTask(command: TaskCommand, workspace?: string): Promise<TaskCommandResult>;
 }
 
 export interface CliContextOptions {
@@ -114,8 +113,6 @@ export function createCliContext(options: CliContextOptions): CliContext {
     interactive,
     io,
     layout: resolvedLayout,
-    openTasks: async (run, workspace) =>
-      withTasks(flags, await openedForTasks(flags, workspace), run),
     async openTriggers() {
       const log = flags.json ? io.diagnose : io.print;
       const opened = await openWorkspace(flags, { print: log });
@@ -132,6 +129,10 @@ export function createCliContext(options: CliContextOptions): CliContext {
       if (text.length > 0) {
         io.print(text);
       }
+    },
+    async runTask(command, workspace) {
+      const opened = await openedForTasks(flags, workspace);
+      return runStoredTask(flags.state, opened.workspace, command);
     },
   };
 }

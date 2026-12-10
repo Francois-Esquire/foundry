@@ -1,15 +1,20 @@
-import type { Job, QueueEvent } from "@foundry/queue";
+import type { Job, QueueEvent, RunId } from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
 import type { QueueTransaction } from "@foundry/queue/store/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import { queueJobs } from "@foundry/queue/store/tables";
-import { and, eq } from "drizzle-orm";
+import { queueJobs, queueRuns } from "@foundry/queue/store/tables";
+import { and, eq, ne } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
 import { asBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { removeAnnexes } from "~/database/executions";
 import { inList } from "~/database/lists";
+import {
+  DuplicateResourceIdError,
+  recordResourceChanges,
+  trackedResourceIds,
+} from "~/database/resource-changes";
 import { marblesWorkflowRuns } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
@@ -58,11 +63,60 @@ export class DatabaseRunStore implements RunStore {
       database: this.#database,
       onCommit: async (transaction, write) => {
         const deleted = write.deleteRuns ?? [];
+        const jobs = await this.#loadJobs(transaction, write);
+        const runIds: string[] = [];
+        const taskRunIds: RunId[] = [];
+        for (const run of write.runs ?? []) {
+          const job = jobs.get(run.jobId);
+          if (job === undefined || !isTask(job)) {
+            runIds.push(run.id);
+          } else {
+            taskRunIds.push(run.id);
+          }
+        }
+        if (taskRunIds.length > 0) {
+          const [collision] = await transaction
+            .select({ id: queueRuns.id, scope: queueRuns.scope })
+            .from(queueRuns)
+            .where(
+              and(
+                inList(queueRuns.id, taskRunIds),
+                ne(queueRuns.scope, this.#scope)
+              )
+            )
+            .limit(1);
+          if (collision !== undefined) {
+            throw new DuplicateResourceIdError(
+              "run",
+              collision.id,
+              collision.scope
+            );
+          }
+        }
+        const trackedDeleted = await trackedResourceIds(
+          transaction,
+          "run",
+          deleted
+        );
+        await recordResourceChanges(transaction, [
+          ...runIds.map((id) => ({
+            id,
+            kind: "run" as const,
+            removed: false,
+            workspaceId: this.#scope,
+          })),
+          ...[...trackedDeleted].map((id) => ({
+            id,
+            kind: "run" as const,
+            removed: true,
+            workspaceId: this.#scope,
+          })),
+        ]);
         await this.#file(transaction, write, recorded);
         await this.#changes.record(
           transaction,
           RUNS_KEY,
-          runEventsOf(await this.#workflowEvents(transaction, write))
+          runEventsOf(this.#workflowEvents(write, jobs))
         );
         await removeAnnexes(transaction, this.#scope, deleted);
       },
@@ -135,30 +189,52 @@ export class DatabaseRunStore implements RunStore {
     }
   }
 
-  async #workflowEvents(
+  async #loadJobs(
     transaction: QueueTransaction,
     write: QueueWrite
-  ): Promise<readonly QueueEvent[]> {
-    const jobs = new Map<string, Job | undefined>(
+  ): Promise<ReadonlyMap<string, Job>> {
+    const jobs = new Map<string, Job>(
       (write.jobs ?? []).map((job) => [job.id, job])
     );
+    const missing = new Set<string>();
+    for (const run of write.runs ?? []) {
+      if (!jobs.has(run.jobId)) {
+        missing.add(run.jobId);
+      }
+    }
+    for (const event of write.events ?? []) {
+      if ("run" in event && !jobs.has(event.run.jobId)) {
+        missing.add(event.run.jobId);
+      }
+    }
+    if (missing.size > 0) {
+      const rows = await transaction
+        .select({ body: queueJobs.body, id: queueJobs.id })
+        .from(queueJobs)
+        .where(
+          and(
+            eq(queueJobs.scope, this.#scope),
+            inList(queueJobs.id, [...missing])
+          )
+        );
+      for (const row of rows) {
+        jobs.set(row.id, row.body);
+      }
+    }
+    return jobs;
+  }
+
+  #workflowEvents(
+    write: QueueWrite,
+    jobs: ReadonlyMap<string, Job>
+  ): readonly QueueEvent[] {
     const kept: QueueEvent[] = [];
     for (const event of write.events ?? []) {
       if (!("run" in event)) {
         kept.push(event);
         continue;
       }
-      const { jobId } = event.run;
-      if (!jobs.has(jobId)) {
-        const [row] = await transaction
-          .select({ body: queueJobs.body })
-          .from(queueJobs)
-          .where(
-            and(eq(queueJobs.scope, this.#scope), eq(queueJobs.id, jobId))
-          );
-        jobs.set(jobId, row?.body);
-      }
-      const job = jobs.get(jobId);
+      const job = jobs.get(event.run.jobId);
       if (job === undefined || !isTask(job)) {
         kept.push(event);
       }

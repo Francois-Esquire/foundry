@@ -28,7 +28,6 @@ export type DashboardSelection =
   | {
       readonly kind: "run";
       readonly id: string;
-      readonly workspace?: string;
       readonly stepId?: string;
       readonly activityId?: string;
       readonly sessionId?: string;
@@ -47,7 +46,7 @@ export function isSelected(
 }
 
 export function runSelection(
-  run: Owned,
+  run: Pick<RunSnapshot, "id">,
   within: Pick<
     Extract<DashboardSelection, { kind: "run" }>,
     "activityId" | "sessionId" | "stepId"
@@ -56,7 +55,6 @@ export function runSelection(
   return {
     id: run.id,
     kind: "run",
-    ...(run.workspace === undefined ? {} : { workspace: run.workspace.id }),
     ...within,
   };
 }
@@ -116,7 +114,6 @@ export function selectionKey(selection: DashboardSelection): string {
   }
   return JSON.stringify([
     selection.kind,
-    selection.workspace ?? null,
     selection.id,
     selection.stepId ?? null,
     selection.sessionId ?? null,
@@ -184,7 +181,7 @@ export function resolveSelection(
       ? { definition, kind: "definition" }
       : { kind: "gone", selection };
   }
-  const run = snapshot.runs.find((item) => isSelected(item, selection));
+  const run = snapshot.runs.find((item) => item.id === selection.id);
   return run ? resolveRun(run, selection) : { kind: "gone", selection };
 }
 

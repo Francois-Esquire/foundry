@@ -17,12 +17,19 @@ import type {
 } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions/record";
-import type { ExecutionStatus } from "~/lib/executions/statuses";
 import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
 import { buildDefinition } from "~/lib/managers/agents";
 import type { RunView } from "~/lib/managers/runs";
 import { idempotencyKeyOf } from "~/lib/runs";
 import type { RunRecord } from "~/lib/runs/records";
+import {
+  AGENT_DISPATCH,
+  completedRunOutput,
+  matchesRun,
+  resourceRunStatus,
+  runIdentity,
+  summarizeRun,
+} from "~/lib/runs/resource";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import type {
   DispatchInfo,
@@ -34,7 +41,6 @@ import type {
   RunSummary,
 } from "~/model/connection";
 
-const AGENT_DISPATCH = "agent-dispatch";
 const DEFAULT_RUN_PAGE = 50;
 const MAX_RUN_PAGE = 200;
 
@@ -72,21 +78,6 @@ interface AgentResult {
   readonly text: string;
 }
 
-function runStatus(status: RunStatus): RunInfo["status"] {
-  return status === "complete" ? "completed" : status;
-}
-
-function listedStatus(status: ExecutionStatus): RunInfo["status"] {
-  return runStatus(status === "interrupted" ? "failed" : status);
-}
-
-function matching(query: RunListQuery): (run: RunSummary) => boolean {
-  return (run) =>
-    (query.kind === undefined || run.kind === query.kind) &&
-    (query.name === undefined || run.name === query.name) &&
-    (query.status === undefined || query.status.includes(run.status));
-}
-
 function isoOf(at: number | null | undefined): string | undefined {
   return at === null || at === undefined
     ? undefined
@@ -122,71 +113,6 @@ interface Held {
 
 const SETTLED = Promise.resolve();
 
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)[key]
-    : undefined;
-}
-
-function named(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
-
-function sessionOf(input: unknown): SessionRef | undefined {
-  const session = field(input, "session");
-  return named(field(session, "id")) === undefined
-    ? undefined
-    : (session as SessionRef);
-}
-
-function correlationSession(
-  correlation: Readonly<Record<string, string>> | undefined
-): SessionRef | undefined {
-  const raw = correlation?.agentSession;
-  if (raw === undefined) {
-    return undefined;
-  }
-  try {
-    return sessionOf({ session: JSON.parse(raw) as unknown });
-  } catch {
-    return undefined;
-  }
-}
-
-function identity(
-  runId: string,
-  name: string,
-  input: unknown,
-  correlation?: Readonly<Record<string, string>>
-): RunDetails {
-  if (name !== AGENT_DISPATCH) {
-    return { kind: "workflow", name, runId };
-  }
-  const session = sessionOf(input) ?? correlationSession(correlation);
-  return {
-    kind: "agent",
-    name:
-      named(field(input, "agentId")) ??
-      named(field(input, "agent")) ??
-      named(correlation?.agentId) ??
-      name,
-    runId,
-    ...(session === undefined ? {} : { session }),
-  };
-}
-
-function applyOutput(record: RunDetails, output: unknown): void {
-  if (record.kind !== "agent") {
-    record.output = output;
-    return;
-  }
-  const text = field(output, "text");
-  record.output = field(output, "output");
-  if (typeof text === "string") {
-    record.text = text;
-  }
-}
-
 function storedDetails(
   runId: string,
   stored: RunRecord | undefined,
@@ -197,16 +123,17 @@ function storedDetails(
   if (known === undefined) {
     return;
   }
-  const record = identity(
+  const record: RunDetails = {
     runId,
-    stored?.step ?? execution?.name ?? "",
-    stored?.input ?? execution?.input,
-    execution?.correlation
-  );
+    ...runIdentity(
+      stored?.step ?? execution?.name ?? "",
+      stored?.input ?? execution?.input,
+      execution?.correlation
+    ),
+  };
   const status = stored?.status ?? execution?.status ?? "queued";
   if (stored?.status === "complete") {
-    applyOutput(record, stored.output);
-    return record;
+    return { ...record, ...completedRunOutput(record.kind, stored.output) };
   }
   const error = stored?.error?.message ?? execution?.error?.message;
   if (
@@ -533,7 +460,7 @@ export class BackgroundRuns {
     return {
       ...meta,
       runId: record.runId,
-      status: runStatus((await this.#lookup(record.runId)).status),
+      status: resourceRunStatus((await this.#lookup(record.runId)).status),
     };
   }
 
@@ -545,7 +472,7 @@ export class BackgroundRuns {
     return {
       ...record,
       ...times,
-      status: runStatus(status),
+      status: resourceRunStatus(status),
     };
   }
 
@@ -554,7 +481,7 @@ export class BackgroundRuns {
       .reverse()
       .filter((view) => view.kind === "workflow")
       .map((view) => this.#summary(view))
-      .filter(matching(query));
+      .filter((run) => matchesRun(run, query));
     const cursor = query.cursor ?? 0;
     const end =
       cursor + Math.min(query.limit ?? DEFAULT_RUN_PAGE, MAX_RUN_PAGE);
@@ -569,30 +496,15 @@ export class BackgroundRuns {
     const known =
       this.#held.get(view.id)?.record ??
       (view.input === undefined ? this.#identities.get(view.id) : undefined);
-    const { kind, name, session } =
+    return summarizeRun(
+      view,
       known ??
-      identity(
-        view.id,
-        view.name,
-        view.input,
-        this.#engine.executions.get(view.id)?.correlation
-      );
-    const status = listedStatus(view.status);
-    const terminal =
-      status === "completed" || status === "failed" || status === "cancelled";
-    return {
-      ...(terminal && view.endedAt !== undefined
-        ? { endedAt: view.endedAt }
-        : {}),
-      ...(terminal && view.error !== undefined ? { error: view.error } : {}),
-      id: view.id,
-      kind,
-      name,
-      queuedAt: view.queuedAt,
-      ...(session === undefined ? {} : { session }),
-      ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }),
-      status,
-    };
+        runIdentity(
+          view.name,
+          view.input,
+          this.#engine.executions.get(view.id)?.correlation
+        )
+    );
   }
 
   async #lookup(runId: string) {

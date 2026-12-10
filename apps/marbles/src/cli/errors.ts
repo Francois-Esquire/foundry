@@ -4,12 +4,13 @@ import { UsageError as UsageDomainError } from "@foundry/usage";
 import { DatabaseBusyError } from "~/database/busy";
 import { IncompatibleDatabaseError } from "~/database/migrate";
 import { UnreadableDatabaseError } from "~/database/open";
+import { DuplicateResourceIdError } from "~/database/resource-changes";
 import { TaskStorageError } from "~/database/tasks";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { ConfigurationError } from "~/lib/providers/store";
 import { RunEndedError } from "~/lib/runs/followed";
 import { RunOutputError } from "~/lib/runs/output";
-import { NotHostedError, RecordsHeldError } from "~/model/errors";
+import { NotHostedError } from "~/model/errors";
 import {
   NoProcessError,
   ProcessMismatchError,
@@ -28,6 +29,7 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof UsageError ||
     error instanceof ConfigurationError ||
     error instanceof DatabaseBusyError ||
+    error instanceof DuplicateResourceIdError ||
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
     error instanceof NoProcessError ||
@@ -35,7 +37,6 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof ProcessMismatchError ||
     error instanceof ProcessTimeoutError ||
     error instanceof ProcessHeldError ||
-    error instanceof RecordsHeldError ||
     error instanceof ReentrantCallError ||
     error instanceof RemoteError ||
     error instanceof ResourceNotFoundError ||

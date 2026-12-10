@@ -113,9 +113,11 @@ it("serves the workspace's tasks: a CLI change logged before any observer, tags,
   const { state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
+  const busy = join(home.path, "reading-titles");
+  const resume = join(home.path, "resume");
   await writeFile(
     source,
-    `import { appendFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { observe, step, tasks } from "@foundry.sh/marbles";
 export const seenObserver = observe(tasks, (event) => {
   appendFileSync(${JSON.stringify(seen)}, JSON.stringify(event) + "\\n");
@@ -123,7 +125,16 @@ export const seenObserver = observe(tasks, (event) => {
 export const failingObserver = observe(tasks, () => {
   throw new Error("not yet");
 }, { name: "failing" });
-export const titles = step("titles").do(async () => (await tasks.list()).items.map((task) => task.title));`
+export const titles = step("titles").do(async () => {
+  await Bun.sleep(200);
+  writeFileSync(${JSON.stringify(busy)}, "");
+  const deadline = Date.now() + 15_000;
+  while (!existsSync(${JSON.stringify(resume)})) {
+    if (Date.now() > deadline) throw new Error("Task creation waited for the generation");
+    Bun.sleepSync(20);
+  }
+  return (await tasks.list()).items.map((task) => task.title);
+});`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
@@ -163,17 +174,6 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     });
     expect(attached.status, attached.stderr).toBe(0);
     await client.connect(transport);
-    const created = await client.callTool({
-      arguments: {
-        tasks: [{ tags: ["review", "api"], title: "From MCP" }],
-      },
-      name: "create_tasks",
-    });
-    expect(created.isError, JSON.stringify(created)).not.toBe(true);
-    expect(created.structuredContent).toMatchObject({
-      tasks: [{ tags: ["review", "api"], title: "From MCP" }],
-    });
-
     const run = z.object({ id: z.string() }).parse(
       JSON.parse(
         text(
@@ -184,6 +184,24 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
         )
       )
     );
+    await vi.waitFor(() => expect(existsSync(busy)).toBe(true), {
+      timeout: 15_000,
+    });
+    try {
+      const created = await client.callTool({
+        arguments: {
+          tasks: [{ tags: ["review", "api"], title: "From MCP" }],
+        },
+        name: "create_tasks",
+      });
+      expect(created.isError, JSON.stringify(created)).not.toBe(true);
+      expect(created.structuredContent).toMatchObject({
+        tasks: [{ tags: ["review", "api"], title: "From MCP" }],
+      });
+      expect((await stored(state)).deliveries).toHaveLength(1);
+    } finally {
+      await writeFile(resume, "");
+    }
     await vi.waitFor(async () => {
       const status = text(
         await client.callTool({

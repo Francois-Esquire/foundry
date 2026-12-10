@@ -1867,7 +1867,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (typeof runId !== "string") {
       return;
     }
-    const run = await readExecution(database.database, id, runId).catch(
+    const run = await readExecution(database.database, runId, id).catch(
       () => null
     );
     if (run?.owner === undefined) {

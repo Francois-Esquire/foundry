@@ -7,7 +7,7 @@ import {
 import { DatabaseActivityStore } from "~/database/activities";
 import { asBusy } from "~/database/busy";
 import type { StoreDatabase } from "~/database/open";
-import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
+import { ResourceView } from "~/database/resources";
 import type { ScheduleSnapshot } from "~/database/triggers";
 import { storedSchedules } from "~/database/triggers";
 import { WorkspaceRegistry } from "~/database/workspaces";
@@ -27,7 +27,7 @@ const REFRESH_MS = 2000;
 
 export interface OtherWorkspacesOptions {
   readonly database: StoreDatabase;
-  readonly state: string;
+  readonly state?: string;
   readonly workspace: string;
 }
 
@@ -35,15 +35,13 @@ export function otherWorkspaces(
   options: OtherWorkspacesOptions
 ): (now: number) => Promise<OtherWorkspaces> {
   const { database, state, workspace } = options;
+  const accepts =
+    state === undefined ? () => true : (id: string) => insideState(state, id);
   const registry = new WorkspaceRegistry({
-    acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
+    acceptWorkspace: accepts,
     database,
   });
-  const view = new ResourceView({
-    acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
-    database,
-    scope: ALL_WORKSPACES,
-  });
+  const view = new ResourceView({ database });
   let last: { readonly at: number; readonly read: OtherWorkspaces } | undefined;
 
   async function read(now: number): Promise<OtherWorkspaces> {
@@ -59,13 +57,13 @@ export function otherWorkspaces(
       (owner) => owner.id !== workspace
     );
     const otherRuns = (await view.runs(RUNS)).filter(
-      ({ ref }) => ref.owner !== workspace
+      ({ workspaceId }) => workspaceId !== workspace && accepts(workspaceId)
     );
     const runIdsByOwner = new Map<string, string[]>();
-    for (const { ref, value } of otherRuns) {
-      const list = runIdsByOwner.get(ref.owner);
+    for (const { workspaceId, value } of otherRuns) {
+      const list = runIdsByOwner.get(workspaceId);
       if (list === undefined) {
-        runIdsByOwner.set(ref.owner, [value.record.id]);
+        runIdsByOwner.set(workspaceId, [value.record.id]);
       } else {
         list.push(value.record.id);
       }
@@ -92,14 +90,14 @@ export function otherWorkspaces(
       ),
     ]);
     const ownerActivities = new Map(ownerActivityEntries);
-    const runs = otherRuns.map(({ ref, value }) =>
+    const runs = otherRuns.map(({ workspaceId, value }) =>
       ownedElsewhere(
         storedRunSnapshot(
           value.record,
           now,
-          ownerActivities.get(ref.owner) ?? []
+          ownerActivities.get(workspaceId) ?? []
         ),
-        ownerOf(ref.owner)
+        ownerOf(workspaceId)
       )
     );
     const triggers: TriggerSnapshot[] = triggerGroups.flat();
@@ -136,14 +134,6 @@ function ownedElsewhere(run: RunSnapshot, owner: OwnerWorkspace): RunSnapshot {
   return {
     ...run,
     ...(activities === undefined ? {} : { activities }),
-    ...(run.logs === undefined
-      ? {}
-      : {
-          logs: run.logs.map((entry) => ({
-            ...entry,
-            id: JSON.stringify([owner.id, entry.id]),
-          })),
-        }),
     name: `${run.name} · ${owner.name}`,
     workspace: owner,
   };

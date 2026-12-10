@@ -57,6 +57,19 @@ describe("WorkspaceRegistry", () => {
     });
   });
 
+  it("preserves the registered root when another root claims its ID", async () => {
+    const first = workspaceState(state, scratch("marbles-ws-"));
+    const other = workspaceState(state, scratch("marbles-ws-"));
+    await registry.touch(first, null);
+    const original = await registry.read(first.id);
+    await expect(
+      registry.touch({ ...other, id: first.id }, "another-config", {
+        hosted: true,
+      })
+    ).rejects.toThrow("already registered to a different root");
+    expect(await registry.read(first.id)).toEqual(original);
+  });
+
   it("registers where a workspace's work starts, its root unless given", async () => {
     const root = scratch("marbles-ws-");
     const workspace = workspaceState(state, root);

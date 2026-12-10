@@ -1,9 +1,14 @@
-export type ResourceKind = "run" | "session" | "artifact" | "sandbox";
+export type ResourceKind =
+  | "artifact"
+  | "run"
+  | "sandbox"
+  | "session"
+  | "task"
+  | "workspace";
 
-export interface ResourceRef {
+export interface ResourceRef<K extends ResourceKind = ResourceKind> {
   readonly id: string;
-  readonly kind: ResourceKind;
-  readonly owner: string;
+  readonly kind: K;
 }
 
 export class ResourceNotFoundError extends Error {

@@ -1,45 +1,13 @@
-import { changeTasks, readTasks } from "~/database/open";
 import { layout } from "~/layout";
 import type { WorkspaceConnection } from "~/model/connection";
-import {
-  NotHostedError,
-  NotReadyError,
-  RecordsHeldError,
-} from "~/model/errors";
-import type {
-  TaskCommand,
-  TaskCommandKind,
-  TaskCommandResult,
-} from "~/model/tasks";
+import { NotHostedError, NotReadyError } from "~/model/errors";
 import type { MarblesClient } from "~/process/client";
 import { connect, NoProcessError } from "~/process/client";
-import { insideState } from "~/state/workspace";
 import type { WorkspaceHost } from "~/workspace/host";
-import type { HostOptions, OpenedWorkspace } from "~/workspace/open";
+import type { HostOptions } from "~/workspace/open";
 import { resolveSource } from "~/workspace/source";
-import { runTaskCommand } from "~/workspace/tasks";
-
-export type TaskRunner = <K extends TaskCommandKind>(
-  command: TaskCommand<K>
-) => Promise<TaskCommandResult<K>>;
 
 const ATTACH_HINT = "`marbles start` in its root hosts it";
-
-function withStoredTasks<T>(
-  args: HostOptions,
-  opened: OpenedWorkspace,
-  work: (tasks: TaskRunner) => Promise<T>
-): Promise<T> {
-  const { state } = args;
-  const { id } = opened.workspace;
-  return work((command) =>
-    (command.kind === "create" ||
-      command.kind === "update" ||
-      command.kind === "remove"
-      ? changeTasks
-      : readTasks)(state, id, (tasks) => runTaskCommand(tasks, command))
-  );
-}
 
 export async function joinProcess(): Promise<MarblesClient | undefined> {
   try {
@@ -49,59 +17,6 @@ export async function joinProcess(): Promise<MarblesClient | undefined> {
       return undefined;
     }
     throw error;
-  }
-}
-
-async function hostingGeneration(
-  id: string
-): Promise<
-  | { readonly client: MarblesClient; readonly workspace: WorkspaceConnection }
-  | undefined
-> {
-  const client = await joinProcess();
-  if (client === undefined) {
-    return undefined;
-  }
-  try {
-    const summary = (await client.workspaces()).find(
-      (entry) => entry.id === id
-    );
-    if (summary?.state === "ready") {
-      return { client, workspace: client.workspace(summary) };
-    }
-    if (summary?.state === "starting" || summary?.state === "reloading") {
-      throw new RecordsHeldError(
-        `the tasks of this workspace are about to be in use by Marbles process pid ${String(client.hello.pid)}, which has it ${summary.state}; retry once it is ready`
-      );
-    }
-  } catch (error) {
-    client.close();
-    throw error;
-  }
-  client.close();
-  return undefined;
-}
-
-export async function withTasks<T>(
-  args: HostOptions,
-  opened: OpenedWorkspace,
-  work: (tasks: TaskRunner) => Promise<T>
-): Promise<T> {
-  const { dir, id } = opened.workspace;
-  const { state } = args;
-  if (!insideState(state, id)) {
-    throw new Error(
-      `the state of workspace ${id} at ${dir} is not a directory inside ${state}`
-    );
-  }
-  const hosted = await hostingGeneration(id);
-  if (hosted === undefined) {
-    return withStoredTasks(args, opened, work);
-  }
-  try {
-    return await work((command) => hosted.workspace.tasks(command));
-  } finally {
-    hosted.client.close();
   }
 }
 
