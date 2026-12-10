@@ -9,10 +9,35 @@ Once a routine is exported as a named workflow in `.foundry/marbles/`, you do
 not have to explain it to your coding agent ever again. Connect your editor or
 CLI agent to `marbles mcp` and ask it to dispatch the workflow by name.
 
-## 1. Host the workspace
+## 1. Register the MCP server once
 
-The MCP server reads tasks on its own, but dispatching workflows requires the
-background daemon to host the workspace:
+Register `marbles mcp` globally in your MCP client—no `--source` path, `cwd`,
+or worktree configuration needed.
+
+In Claude Code:
+
+```sh
+claude mcp add --scope user marbles -- marbles mcp
+```
+
+Or in an MCP JSON config:
+
+```json
+{
+  "mcpServers": {
+    "marbles": {
+      "command": "marbles",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## 2. Host the workspace
+
+`marbles mcp` connects to the running Marbles daemon on demand and never starts
+it on its own. Start the daemon once in your project root to host its workflows
+and definitions:
 
 ```sh
 marbles start
@@ -24,22 +49,9 @@ Verify your workflows are registered:
 marbles list
 ```
 
-## 2. Register the MCP server in your client
-
-Point your MCP client at `marbles mcp` in your project directory. For example,
-in Claude Code or an MCP JSON config:
-
-```json
-{
-  "mcpServers": {
-    "marbles": {
-      "command": "marbles",
-      "args": ["mcp"],
-      "cwd": "/absolute/path/to/your/project"
-    }
-  }
-}
-```
+`marbles mcp` resolves your active workspace automatically from MCP client
+roots, your working directory (including subdirectories and git worktrees), or
+an explicit `workspace` selector.
 
 ## 3. Dispatch a workflow by name
 

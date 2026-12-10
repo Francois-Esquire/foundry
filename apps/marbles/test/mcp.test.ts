@@ -1,11 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolResultSchema,
+  ListRootsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { daemonAlive } from "~/process/client";
@@ -466,7 +470,6 @@ it("serves durable reads when a workspace is stopped/unhosted and refuses execut
   const sourceA = join(wsA, "marbles.ts");
   const sourceB = join(wsB, "marbles.ts");
   await writeFile(join(root, ".keep"), "");
-  const { mkdir } = await import("node:fs/promises");
   await mkdir(wsA, { recursive: true });
   await mkdir(wsB, { recursive: true });
   await writeFile(
@@ -678,6 +681,152 @@ export const greeting = workflow("greeting").input(z.object({ name: z.string() }
     expect(unknown.isError).toBe(true);
   } catch (error) {
     throw new Error(`MCP session failed:\n${diagnostics}`, { cause: error });
+  } finally {
+    try {
+      await client.close();
+      expect(transport.pid).toBeNull();
+    } finally {
+      if (daemonAlive(home.layout)) {
+        await stopDaemon(home);
+      }
+      await rm(root, { force: true, recursive: true });
+    }
+  }
+}, 120_000);
+
+it("serves zero-config global marbles mcp across roots, list_changed, git worktrees, and workspace selectors", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mz-"));
+  const home = testHome({ providers: false });
+  const alpha = join(root, "alpha");
+  const beta = join(root, "beta");
+  const neutral = join(root, "neutral");
+  const worktree = join(root, "alpha-wt");
+  const worktreeSub = join(worktree, "packages", "app");
+  await mkdir(join(alpha, ".foundry", "marbles"), { recursive: true });
+  await mkdir(join(beta, ".foundry", "marbles"), { recursive: true });
+  await mkdir(neutral, { recursive: true });
+  await writeFile(
+    join(alpha, ".foundry", "marbles", "index.ts"),
+    `import { step } from "@foundry.sh/marbles";
+export const alphaStep = step("alpha-step").do(() => "alpha");`
+  );
+  await writeFile(
+    join(beta, ".foundry", "marbles", "index.ts"),
+    `import { step } from "@foundry.sh/marbles";
+export const betaStep = step("beta-step").do(() => "beta");`
+  );
+  const nullConfig = process.platform === "win32" ? "NUL" : "/dev/null";
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_CONFIG_GLOBAL: nullConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_SYSTEM: nullConfig,
+  };
+  execFileSync("git", ["init", "-b", "main"], {
+    cwd: alpha,
+    env: gitEnv,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["add", "."], { cwd: alpha, env: gitEnv, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "init"], {
+    cwd: alpha,
+    env: gitEnv,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["worktree", "add", "-b", "feat-mcp", worktree], {
+    cwd: alpha,
+    env: gitEnv,
+    stdio: "pipe",
+  });
+  await mkdir(worktreeSub, { recursive: true });
+
+  const transport = new RecordedStdioTransport({
+    args: ["--no-env-file", resolve("src/cli.ts"), "mcp"],
+    command: "bun",
+    cwd: neutral,
+    env: home.env,
+    stderr: "pipe",
+  });
+  let diagnostics = "";
+  transport.stderr?.on("data", (chunk: Buffer) => {
+    diagnostics += chunk.toString();
+  });
+  const client = new Client(
+    { name: "marbles-zero-config-test", version: "1.0.0" },
+    { capabilities: { roots: { listChanged: true } } }
+  );
+  let currentRoots = [{ uri: pathToFileURL(worktreeSub).href }];
+  client.setRequestHandler(ListRootsRequestSchema, () => ({
+    roots: currentRoots,
+  }));
+  try {
+    expect(
+      spawnSync("bun", cliArgs("start"), {
+        cwd: alpha,
+        encoding: "utf8",
+        env: home.env,
+        timeout: 60_000,
+      }).status
+    ).toBe(0);
+    expect(
+      spawnSync("bun", cliArgs("start"), {
+        cwd: beta,
+        encoding: "utf8",
+        env: home.env,
+        timeout: 60_000,
+      }).status
+    ).toBe(0);
+
+    await client.connect(transport);
+
+    const alphaDefs = await client.callTool({
+      arguments: { resource: "definitions" },
+      name: "list",
+    });
+    expect(alphaDefs.isError, JSON.stringify(alphaDefs)).not.toBe(true);
+    expect(payload(alphaDefs)).toMatchObject({
+      items: [{ name: "alpha-step" }],
+      total: 1,
+    });
+
+    currentRoots = [{ uri: pathToFileURL(beta).href }];
+    await client.sendRootsListChanged();
+
+    const betaDefs = await client.callTool({
+      arguments: { resource: "definitions" },
+      name: "list",
+    });
+    expect(betaDefs.isError, JSON.stringify(betaDefs)).not.toBe(true);
+    expect(payload(betaDefs)).toMatchObject({
+      items: [{ name: "beta-step" }],
+      total: 1,
+    });
+
+    const alphaByPath = await client.callTool({
+      arguments: { id: worktreeSub, resource: "workspace" },
+      name: "get",
+    });
+    expect(alphaByPath.isError, JSON.stringify(alphaByPath)).not.toBe(true);
+    expect(payload(alphaByPath)).toMatchObject({
+      item: { definitions: [{ name: "alpha-step" }], state: "ready" },
+    });
+
+    const alphaByName = await client.callTool({
+      arguments: { id: "alpha", resource: "workspace" },
+      name: "get",
+    });
+    expect(alphaByName.isError, JSON.stringify(alphaByName)).not.toBe(true);
+    expect(payload(alphaByName)).toMatchObject({
+      item: { definitions: [{ name: "alpha-step" }], state: "ready" },
+    });
+  } catch (error) {
+    throw new Error(`Zero-config MCP session failed:\n${diagnostics}`, {
+      cause: error,
+    });
   } finally {
     try {
       await client.close();

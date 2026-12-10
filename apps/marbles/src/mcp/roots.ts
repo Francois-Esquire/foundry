@@ -1,6 +1,7 @@
 import { ToolRefusal } from "~/mcp/errors";
 
 const DEFAULT_ROOTS_TIMEOUT_MS = 5000;
+const MAX_ROOTS_ATTEMPTS = 4;
 
 export interface RootsCapableServer {
   getClientCapabilities(): { readonly roots?: unknown } | undefined;
@@ -135,7 +136,7 @@ export function createRootsTracker(
           throw rootsRefusal(error);
         }
       }
-      for (;;) {
+      for (let attempt = 0; attempt < MAX_ROOTS_ATTEMPTS; attempt += 1) {
         const target = generation;
         if (cached !== undefined && cached.generation === target) {
           return cached.roots;
@@ -145,6 +146,13 @@ export function createRootsTracker(
           return roots;
         }
       }
+      throw new ToolRefusal(
+        "not_ready",
+        "MCP client roots kept changing while resolving",
+        {
+          hint: "Retry the request or pass an explicit workspace selector.",
+        }
+      );
     },
   };
 }
