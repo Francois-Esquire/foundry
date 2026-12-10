@@ -1,3 +1,5 @@
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
@@ -203,6 +205,38 @@ describe("other workspaces on the dashboard", () => {
         status: "watching",
         targetId: "refresh",
       });
+    } finally {
+      opened.close();
+    }
+  });
+
+  it("excludes runs and triggers from workspaces whose state directory links outside the state root", async () => {
+    const state = await machine();
+    const outside = temporaryDirectory("marbles-others-outside-");
+    await seedWorkspace(state, {
+      config: null,
+      firstSeen: SEEN,
+      hosted: false,
+      id: "ws-linked",
+      lastSeen: SEEN,
+      root: "/repo/linked",
+    });
+    await seedRuns(state, "ws-linked", [
+      { createdAt: 10, id: "rn-linked", owner: null, status: "complete" },
+    ]);
+    await seedSchedules(state, "ws-linked", [
+      { key: "linked-watch", kind: "monitor", label: "linked docs" },
+    ]);
+    symlinkSync(outside, join(state, "ws-linked"));
+    const opened = await initializeDatabase(stateDatabase(state));
+    try {
+      const { runs, triggers } = await otherWorkspaces({
+        database: opened.database,
+        state,
+        workspace: "ws1",
+      })(Date.now());
+      expect(runs.map((run) => run.id)).toEqual(["rn-newer", "rn-two"]);
+      expect(triggers.map((trigger) => trigger.id)).toEqual(["watch"]);
     } finally {
       opened.close();
     }

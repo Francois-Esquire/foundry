@@ -264,6 +264,7 @@ export async function stageWorkspace(
             : {
                 others: otherWorkspaces({
                   database: database.database,
+                  state: hostOptions.state,
                   workspace: opened.workspace.id,
                 }),
               }),

@@ -559,6 +559,35 @@ describe("the resource views", () => {
         "failed session write produces no marker"
       ).toBe(beforeSessionRollback);
 
+      // Message-only write for an existing session emits a fresh, non-removed marker.
+      await sessionStore.commit({
+        putMessages: [
+          {
+            createdAt: 1,
+            id: "msg-existing",
+            parts: [{ text: "hello", type: "text" }],
+            role: "user",
+            sessionId: session.id,
+            status: "complete",
+            updatedAt: 1,
+          },
+        ],
+      });
+      const afterExistingMsg = await view.changesSince({
+        after: beforeSessionRollback,
+      });
+      expect(
+        afterExistingMsg.items,
+        "message-only write for existing session emits a fresh marker"
+      ).toEqual([
+        {
+          ref: { id: session.id, kind: "session" },
+          removed: false,
+          sequence: expect.any(Number),
+          workspaceId: ws1.id,
+        },
+      ]);
+
       // Message written before any session row exists neither emits a marker nor reserves the ID.
       const beforeOrphanMsg = await view.latestChangeSequence();
       await sessionStore.commit({

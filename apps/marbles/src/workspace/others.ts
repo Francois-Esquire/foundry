@@ -18,6 +18,7 @@ import {
   type RunSnapshot,
   type TriggerSnapshot,
 } from "~/model/dashboard";
+import { insideState } from "~/state/workspace";
 import type { OtherWorkspaces } from "./snapshot";
 import { storedRunSnapshot } from "./snapshot";
 
@@ -26,14 +27,20 @@ const REFRESH_MS = 2000;
 
 export interface OtherWorkspacesOptions {
   readonly database: StoreDatabase;
+  readonly state?: string;
   readonly workspace: string;
 }
 
 export function otherWorkspaces(
   options: OtherWorkspacesOptions
 ): (now: number) => Promise<OtherWorkspaces> {
-  const { database, workspace } = options;
-  const registry = new WorkspaceRegistry({ database });
+  const { database, state, workspace } = options;
+  const accepts =
+    state === undefined ? () => true : (id: string) => insideState(state, id);
+  const registry = new WorkspaceRegistry({
+    acceptWorkspace: accepts,
+    database,
+  });
   const view = new ResourceView({ database });
   let last: { readonly at: number; readonly read: OtherWorkspaces } | undefined;
 
@@ -50,7 +57,7 @@ export function otherWorkspaces(
       (owner) => owner.id !== workspace
     );
     const otherRuns = (await view.runs(RUNS)).filter(
-      ({ workspaceId }) => workspaceId !== workspace
+      ({ workspaceId }) => workspaceId !== workspace && accepts(workspaceId)
     );
     const runIdsByOwner = new Map<string, string[]>();
     for (const { workspaceId, value } of otherRuns) {
