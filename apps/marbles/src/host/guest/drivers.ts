@@ -181,54 +181,66 @@ interface GuestSpawnRequest {
   readonly signal?: AbortSignal;
 }
 
-function assertSafeSpawnEnvironment(settings: SandboxSessionSettings): void {
+function assertSafeSpawnEnvironment(
+  settings: SandboxSessionSettings,
+  baseEnvironment: Readonly<Record<string, string>>,
+  driverEnvironment?: Readonly<Record<string, string>>
+): void {
   if (!isCliHarness(settings.harness)) {
     return;
   }
-  const { accountRouting } =
+  const descriptor =
     settings.execution?.guest ?? CLI_HARNESSES[settings.harness];
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,
-    accountRouting
+    descriptor
   );
+  if (!driverEnvironment) {
+    return;
+  }
+  const conflicts = descriptor.reservedEnvironment.filter(
+    (key) =>
+      Object.hasOwn(driverEnvironment, key) &&
+      driverEnvironment[key] !== undefined &&
+      !Object.hasOwn(baseEnvironment, key)
+  );
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot start ${settings.harness} session: driver environment defines reserved variable(s): ${conflicts.join(", ")}.`
+    );
+  }
 }
 
-function spawnGuestProcess(
+function createGuestSpawner(
   settings: SandboxSessionSettings,
-  baseEnvironment: Readonly<Record<string, string>>,
-  request: GuestSpawnRequest
-): Promise<SandboxPipedProcess> {
-  assertSafeSpawnEnvironment(settings);
+  baseEnvironment: Readonly<Record<string, string>>
+) {
   const spawn = requireSpawn(settings);
-  return spawn(request.argv, {
-    cwd: request.cwd || DEFAULT_SANDBOX_WORKING_DIRECTORY,
-    environment: { ...baseEnvironment, ...request.env },
-    signal: request.signal
-      ? AbortSignal.any([settings.signal, request.signal])
-      : settings.signal,
-  });
+  return (request: GuestSpawnRequest): Promise<SandboxPipedProcess> => {
+    assertSafeSpawnEnvironment(settings, baseEnvironment, request.env);
+    return spawn(request.argv, {
+      cwd: request.cwd || DEFAULT_SANDBOX_WORKING_DIRECTORY,
+      environment: { ...request.env, ...baseEnvironment },
+      signal: request.signal
+        ? AbortSignal.any([settings.signal, request.signal])
+        : settings.signal,
+    });
+  };
 }
 
 export function guestSpawn(
   settings: SandboxSessionSettings,
   environment: Readonly<Record<string, string>>
 ): CliSpawn {
-  requireSpawn(settings);
+  const spawn = createGuestSpawner(settings, environment);
   return async (argv, { cwd, env, signal }) =>
-    sandboxProcessToCliProcess(
-      await spawnGuestProcess(settings, environment, {
-        argv,
-        cwd,
-        env,
-        signal,
-      })
-    );
+    sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   "claude-code": async ({ guest, settings }) => {
-    requireSpawn(settings);
+    const spawn = createGuestSpawner(settings, guest.environment);
     const { createClaudeCodeDriver } = await import(
       "@foundry/models/providers/claude-code"
     );
@@ -241,12 +253,12 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
         pathToClaudeCodeExecutable: guest.executable,
         systemPrompt: settings.instructions,
       },
-      spawnClaudeCodeProcess: (spawn) =>
+      spawnClaudeCodeProcess: (request) =>
         prepareSandboxProcess(() =>
-          spawnGuestProcess(settings, guest.environment, {
-            argv: [guest.executable, ...spawn.args],
+          spawn({
+            argv: [guest.executable, ...request.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            signal: spawn.signal,
+            signal: request.signal,
           })
         ),
     });

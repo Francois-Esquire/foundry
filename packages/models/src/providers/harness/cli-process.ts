@@ -1,6 +1,5 @@
 const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 1000;
 const DEFAULT_STDERR_TAIL_BYTES = 8 * 1024;
-const STDERR_TAIL_MARKER = " | stderr (tail):";
 const NEWLINE_BYTE = 0x0a;
 const ignore = (): void => undefined;
 
@@ -216,18 +215,7 @@ export class CliLineChannel {
   }
 
   private errorFor(reason: CliLineChannelCloseReason | "closed"): Error {
-    const message = closeMessage(this.options.label, reason);
-    const tail = this.stderrTail;
-    if (
-      tail &&
-      (reason === "exited" ||
-        reason === "stdin" ||
-        reason === "stdout" ||
-        reason === "transport")
-    ) {
-      return new Error(`${message}${STDERR_TAIL_MARKER} ${tail}`);
-    }
-    return new Error(message);
+    return new Error(closeMessage(this.options.label, reason));
   }
 
   private closeWithReason(reason: CliLineChannelCloseReason): void {

@@ -52,6 +52,7 @@ export function createCodexDriver(
   let parentThreadId: string | undefined;
   let turnId: string | undefined;
   let running = false;
+  let acceptingEvents = false;
   let removeTurnAbort: (() => void) | undefined;
   const childTurns = new Map<
     string,
@@ -66,6 +67,7 @@ export function createCodexDriver(
   } as const;
   const finishTurn = () => {
     running = false;
+    acceptingEvents = false;
     turnId = undefined;
     removeTurnAbort?.();
     removeTurnAbort = undefined;
@@ -175,7 +177,7 @@ export function createCodexDriver(
       onComplete: finishTurn,
       onTurn: updateTurn,
       push: (part) => {
-        if (running) {
+        if (acceptingEvents) {
           queue?.push(part);
         }
       },
@@ -297,6 +299,7 @@ export function createCodexDriver(
         }
         parentThreadId = threadId;
         await run.onSessionId(threadId);
+        acceptingEvents = true;
         const turn = record(
           await liveConnection.request("turn/start", {
             ...turnDefaults,

@@ -30,6 +30,16 @@ export class JsonRpcError extends Error {
   }
 }
 
+export class JsonRpcTimeoutError extends Error {
+  readonly method: string;
+
+  constructor(method: string, message: string) {
+    super(message);
+    this.name = "JsonRpcTimeoutError";
+    this.method = method;
+  }
+}
+
 export interface JsonRpcRequestOptions {
   readonly timeoutMs?: number;
 }
@@ -89,7 +99,7 @@ function decodeStandardResponse(
   id: JsonRpcId,
   message: Record<string, unknown>
 ): JsonRpcIncoming {
-  if (message.error === undefined) {
+  if (message.error === undefined || message.error === null) {
     return { id, kind: "response", result: message.result };
   }
   const error = record(message.error);
@@ -218,6 +228,14 @@ export class JsonRpcPeer {
       );
     }
     const id = this.codec.nextId();
+    let serialized: string;
+    try {
+      serialized = this.serialize(this.codec.encodeRequest(id, method, params));
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer =
         options?.timeoutMs === undefined
@@ -227,25 +245,28 @@ export class JsonRpcPeer {
                 return;
               }
               reject(
-                new Error(`${this.options.label} request ${method} timed out.`)
+                new JsonRpcTimeoutError(
+                  method,
+                  `${this.options.label} request ${method} timed out.`
+                )
               );
             }, options.timeoutMs);
       this.pending.set(id, { reject, resolve, timer });
     });
-    this.write(this.codec.encodeRequest(id, method, params));
+    this.channel.writeLine(serialized).catch(() => undefined);
     return promise;
   }
 
-  notify(method: string, params?: unknown): void {
-    this.write(this.codec.encodeNotification(method, params));
+  notify(method: string, params?: unknown): Promise<void> {
+    return this.write(() => this.codec.encodeNotification(method, params));
   }
 
-  respond(id: JsonRpcId, result: unknown): void {
-    this.write(this.codec.encodeResponse(id, result));
+  respond(id: JsonRpcId, result: unknown): Promise<void> {
+    return this.write(() => this.codec.encodeResponse(id, result));
   }
 
-  respondError(id: JsonRpcId, error: JsonRpcErrorObject): void {
-    this.write(this.codec.encodeError(id, error));
+  respondError(id: JsonRpcId, error: JsonRpcErrorObject): Promise<void> {
+    return this.write(() => this.codec.encodeError(id, error));
   }
 
   close(error = new Error(`${this.options.label} connection closed.`)): void {
@@ -253,10 +274,29 @@ export class JsonRpcPeer {
     this.notifyClose(error);
   }
 
-  private write(message: unknown): void {
-    if (!this.channel.closed) {
-      this.channel.writeLine(JSON.stringify(message)).catch(() => undefined);
+  private serialize(message: unknown): string {
+    const serialized = JSON.stringify(message);
+    if (typeof serialized !== "string") {
+      throw new Error(`${this.options.label} message could not be serialized.`);
     }
+    return serialized;
+  }
+
+  private write(encode: () => unknown): Promise<void> {
+    if (this.channel.closed) {
+      return Promise.reject(
+        new Error(`${this.options.label} connection is closed.`)
+      );
+    }
+    let serialized: string;
+    try {
+      serialized = this.serialize(encode());
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+    return this.channel.writeLine(serialized);
   }
 
   private fail(error: Error): void {

@@ -6,7 +6,6 @@ import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type { Container } from "@foundry/sandbox";
 import { z } from "zod";
 import {
-  assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
   type GuestArtifact,
@@ -155,11 +154,6 @@ export async function prepareGuest<H extends CliHarness>(
     return result.stdout;
   };
   const descriptor = CLI_HARNESSES[options.harness];
-  assertSafeContainerEnvironment(
-    options.harness,
-    container.env,
-    descriptor.accountRouting
-  );
   const state = `/var/lib/foundry/sessions/${createHash("sha256").update(options.sessionId).digest("hex")}`;
   const provisioning = options.provisioning ?? "auto";
 

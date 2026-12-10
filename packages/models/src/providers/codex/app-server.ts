@@ -38,22 +38,26 @@ export class AppServerConnection {
   }
 
   notify(method: string, params?: unknown): void {
-    this.peer.notify(method, params);
+    this.peer.notify(method, params).catch(() => undefined);
   }
 
   respond(id: string | number, result: unknown): void {
-    this.peer.respond(id, result);
+    this.peer.respond(id, result).catch(() => undefined);
   }
 
   reject(id: string | number): void {
-    this.peer.respondError(id, {
-      code: UNSUPPORTED_METHOD_CODE,
-      message: "Unsupported host request",
-    });
+    this.peer
+      .respondError(id, {
+        code: UNSUPPORTED_METHOD_CODE,
+        message: "Unsupported host request",
+      })
+      .catch(() => undefined);
   }
 
   respondError(id: string | number, message: string): void {
-    this.peer.respondError(id, { code: SERVER_ERROR_CODE, message });
+    this.peer
+      .respondError(id, { code: SERVER_ERROR_CODE, message })
+      .catch(() => undefined);
   }
 
   close(error = new Error("Codex connection closed.")): void {

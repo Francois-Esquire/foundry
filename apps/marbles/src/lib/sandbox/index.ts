@@ -231,7 +231,7 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution | undefined,
-  resolveAuth: SandboxGuestAuth | undefined
+  resolveAuth: SandboxGuestAuth
 ): Promise<GuestAuth<H>> {
   const overridesAccount = Boolean(
     options.apiKey || (harness === "claude-code" && options.oauthToken)
@@ -240,23 +240,13 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
     execution?.assertAccount?.(modelId);
   }
   const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
-  const authOptions: GuestAuthOptions = {
+  return await resolveAuth(harness, {
     ...options,
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(execution ? { env: execution.env } : {}),
     ...(execution?.bin ? { bin: execution.bin } : {}),
     modelId,
-  };
-  if (resolveAuth !== undefined) {
-    return await resolveAuth(harness, authOptions);
-  }
-  const descriptorAuthenticate = execution?.guest.authenticate;
-  if (descriptorAuthenticate !== undefined) {
-    return (await descriptorAuthenticate(authOptions)) as GuestAuth<H>;
-  }
-  throw new Error(
-    `CLI harness "${harness}" requires guestAuth to be configured.`
-  );
+  });
 }
 
 async function cliSession(
@@ -271,12 +261,7 @@ async function cliSession(
     );
   }
   const profile = options.profile ?? SCHEDULED_PROFILE;
-  const descriptor = execution?.guest ?? CLI_HARNESSES[harness];
-  assertSafeContainerEnvironment(
-    harness,
-    container.env,
-    descriptor.accountRouting
-  );
+  assertSafeContainerEnvironment(harness, container.env, execution?.guest);
   const { nativeId } = container.row;
   if (!nativeId) {
     throw new Error("Sandbox has no active guest instance.");
@@ -289,10 +274,7 @@ async function cliSession(
   );
   const modelId = settings.wireModelId ?? settings.modelId;
   const resolveAuth = settings.guestAuth;
-  if (
-    resolveAuth === undefined &&
-    execution?.guest.authenticate === undefined
-  ) {
+  if (resolveAuth === undefined) {
     throw new Error(
       `CLI harness "${harness}" requires guestAuth to be configured.`
     );

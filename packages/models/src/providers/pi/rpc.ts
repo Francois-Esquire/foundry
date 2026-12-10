@@ -3,6 +3,7 @@ import {
   JsonRpcError,
   type JsonRpcIncoming,
   JsonRpcPeer,
+  JsonRpcTimeoutError,
   type JsonRpcWireCodec,
 } from "../harness/json-rpc";
 import { record } from "../harness/payload";
@@ -85,10 +86,7 @@ export class PiRpc {
             `Pi command ${type} failed; diagnostics are withheld.`
           );
         }
-        if (
-          error instanceof Error &&
-          error.message === `Pi request ${type} timed out.`
-        ) {
+        if (error instanceof JsonRpcTimeoutError) {
           const timeoutError = new Error(`Pi command ${type} timed out.`);
           this.peer.close(timeoutError);
           throw timeoutError;
@@ -98,8 +96,7 @@ export class PiRpc {
   }
 
   send(value: Record<string, unknown>): Promise<void> {
-    this.peer.notify(String(value.type), value);
-    return Promise.resolve();
+    return this.peer.notify(String(value.type), value);
   }
 
   close(): void {

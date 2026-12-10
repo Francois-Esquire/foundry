@@ -206,11 +206,7 @@ describe("guest authentication", () => {
         kind: "oauth" as const,
         token: oauthToken ?? "keychain",
       })),
-      codex: vi.fn(async ({ apiKey }: { apiKey?: string }) =>
-        apiKey
-          ? { apiKey, kind: "apiKey" as const }
-          : { kind: "chatgpt" as const, tokens }
-      ),
+      codex: vi.fn(async () => ({ kind: "chatgpt" as const, tokens })),
       pi: vi.fn(async () => ({ apiKey: "pi-key", kind: "apiKey" as const })),
     };
     await expect(
@@ -238,6 +234,16 @@ describe("guest authentication", () => {
       apiKey: "key",
       kind: "apiKey",
     });
-    expect(authenticators.codex).toHaveBeenCalledTimes(2);
+    await expect(
+      guestAuth(
+        "codex",
+        {
+          apiKey: "key",
+          env: { OPENAI_BASE_URL: "https://custom.example/v1" },
+        },
+        authenticators
+      )
+    ).rejects.toThrow("unsupported in a sandbox");
+    expect(authenticators.codex).toHaveBeenCalledOnce();
   });
 });

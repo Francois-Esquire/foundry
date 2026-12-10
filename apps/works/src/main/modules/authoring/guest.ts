@@ -99,6 +99,7 @@ export function authoringGuest(container: Container): Container {
   return {
     close: () => container.close(),
     commands: { exec },
+    env: container.env,
     files: {
       async copyIn(files) {
         for (const [path, content] of Object.entries(files)) {

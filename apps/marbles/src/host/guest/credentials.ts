@@ -170,9 +170,11 @@ type HarnessAuthenticators = {
   readonly [H in CliHarness]: GuestAuthenticator<H>;
 };
 
-const CLOUD_ROUTES = CLI_HARNESSES["claude-code"].accountRouting.filter(
-  (name) => name.startsWith("CLAUDE_CODE_USE_")
-);
+const CLOUD_ROUTES = [
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+] as const;
 
 function isEnabled(value?: string): boolean {
   const normalized = value?.trim().toLowerCase();
@@ -224,7 +226,19 @@ function verifiedAuth<H extends CliHarness>(
   authenticate: GuestAuthenticator<H>
 ): GuestAuthenticator<H> {
   return async (options) => {
-    const auth = await authenticate(options);
+    if (harness === "codex") {
+      checkCodexRoute(options.env);
+    }
+    let auth: GuestAuth<H>;
+    if (options.apiKey) {
+      auth = (
+        harness === "claude-code"
+          ? claudeApiKey(options.apiKey, options.env)
+          : { apiKey: options.apiKey, kind: "apiKey" }
+      ) as GuestAuth<H>;
+    } else {
+      auth = await authenticate(options);
+    }
     if (isBlank(auth)) {
       throw new Error(
         `${harness} requires explicit per-session authentication.`
@@ -237,9 +251,6 @@ function verifiedAuth<H extends CliHarness>(
 async function authenticateClaudeCode(
   options: GuestAuthOptions
 ): Promise<GuestAuth<"claude-code">> {
-  if (options.apiKey) {
-    return claudeApiKey(options.apiKey, options.env);
-  }
   if (options.oauthToken) {
     return { kind: "oauth", token: options.oauthToken };
   }
@@ -277,10 +288,6 @@ async function authenticateClaudeCode(
 async function authenticateCodex(
   options: GuestAuthOptions
 ): Promise<GuestAuth<"codex">> {
-  checkCodexRoute(options.env);
-  if (options.apiKey) {
-    return { apiKey: options.apiKey, kind: "apiKey" };
-  }
   const apiKey = codexApiKey(options.env);
   return apiKey
     ? { apiKey, kind: "apiKey" }
@@ -293,9 +300,6 @@ async function authenticateCodex(
 async function authenticatePi(
   options: GuestAuthOptions
 ): Promise<GuestAuth<"pi">> {
-  if (options.apiKey) {
-    return { apiKey: options.apiKey, kind: "apiKey" };
-  }
   return {
     apiKey: await piCredential(options.modelId, (model) =>
       execute(

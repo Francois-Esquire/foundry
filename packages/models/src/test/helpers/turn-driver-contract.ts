@@ -10,8 +10,10 @@ const ACTIVE_TURN_ERROR = /already has an active turn/;
 
 export interface TurnDriverContractFixture {
   readonly driver: HarnessTurnDriver;
-  readonly emitLatePartAfterFinish: () => void;
+  readonly emitLatePartAfterFinish: (text: string) => void;
+  readonly emitStderr: (text: string) => void;
   readonly emitTextAndFinish: (text: string) => void;
+  readonly failProcess: () => void;
   readonly isChildKilled: () => boolean;
   readonly profile: HarnessPermissionProfile;
 }
@@ -87,42 +89,66 @@ export function describeTurnDriverContract(
       await fixture.driver.close?.();
     });
 
-    it("emits no parts after the stream ends", async () => {
+    it("emits no late parts after finish and does not leak prior-turn events into the next turn", async () => {
       const fixture = createFixture();
+      const lateText = "stale-prior-turn-part";
+      const first = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const firstPartsPromise = collect(first);
+
+      fixture.emitTextAndFinish("complete");
+      fixture.emitLatePartAfterFinish(lateText);
+      const firstParts = (await firstPartsPromise) as StreamPart[];
+
+      expect(
+        firstParts
+          .filter((part) => part.type === "text-delta")
+          .map((part) => part.text),
+        "first turn excludes late prior-turn part"
+      ).toEqual(["complete"]);
+
+      const second = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const secondPartsPromise = collect(second);
+      fixture.emitTextAndFinish("second-turn-only");
+      const secondParts = (await secondPartsPromise) as StreamPart[];
+
+      expect(
+        secondParts
+          .filter((part) => part.type === "text-delta")
+          .map((part) => part.text),
+        "second turn contains only its own events and zero stale parts"
+      ).toEqual(["second-turn-only"]);
+      await fixture.driver.close?.();
+    });
+
+    it("does not leak raw CLI stderr into turn stream errors on process exit", async () => {
+      const fixture = createFixture();
+      const secret = "Authorization: Bearer synthetic-review-secret";
       const stream = await fixture.driver.run(
         runOptions({ profile: fixture.profile })
       );
-      const iterator = stream[Symbol.asyncIterator]();
-      const received: StreamPart[] = [];
+      const partsPromise = collect(stream);
 
-      const drain = (async () => {
-        for (;;) {
-          const next = await iterator.next();
-          if (next.done) {
-            return;
-          }
-          received.push(next.value);
-        }
-      })();
+      fixture.emitStderr(`${secret}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      fixture.failProcess();
 
-      fixture.emitTextAndFinish("complete");
-      await drain;
-      const countAtEnd = received.length;
-
-      fixture.emitLatePartAfterFinish();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      expect(await iterator.next(), "ended iterator stays done").toEqual({
-        done: true,
-        value: undefined,
-      });
-      expect(received.length, "no late parts delivered").toBe(countAtEnd);
-      expect(
-        received
-          .filter((part) => part.type === "text-delta")
-          .map((part) => part.text),
-        "only expected turn text emitted"
-      ).toEqual(["complete"]);
+      const parts = (await partsPromise) as StreamPart[];
+      const errorPart = parts.find((part) => part.type === "error");
+      expect(errorPart, "stream yields an error part").toBeDefined();
+      const message =
+        errorPart?.type === "error" && errorPart.error instanceof Error
+          ? errorPart.error.message
+          : String(errorPart?.type === "error" ? errorPart.error : "");
+      expect(message, "redacts raw stderr token").not.toContain(
+        "synthetic-review-secret"
+      );
+      expect(message, "redacts raw stderr header").not.toContain(
+        "Authorization"
+      );
       await fixture.driver.close?.();
     });
 

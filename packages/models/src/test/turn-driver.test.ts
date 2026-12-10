@@ -5,8 +5,6 @@ import { FakeAppServer } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
-const ignoreClosed = (): void => undefined;
-
 const PROFILE: HarnessPermissionProfile = {
   allowedTools: [],
   disallowedTools: [],
@@ -31,11 +29,14 @@ describeTurnDriverContract("Codex", () => {
   const latest = () => children.at(-1) as FakeAppServer;
   return {
     driver,
-    emitLatePartAfterFinish: () => {
+    emitLatePartAfterFinish: (text) => {
       latest().send({
         method: "item/agentMessage/delta",
-        params: { delta: "late", itemId: "msg-late", threadId: "thread-1" },
+        params: { delta: text, itemId: "msg-late", threadId: "thread-1" },
       });
+    },
+    emitStderr: (text) => {
+      latest().emitStderr(text);
     },
     emitTextAndFinish: (text) => {
       latest().send({
@@ -49,6 +50,10 @@ describeTurnDriverContract("Codex", () => {
           turn: { id: "turn-1", status: "completed" },
         },
       });
+    },
+    failProcess: () => {
+      latest().emitExit(1);
+      latest().closeStdout();
     },
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,
@@ -72,19 +77,18 @@ describeTurnDriverContract("Pi", () => {
   const latest = () => children.at(-1) as FakePi;
   return {
     driver,
-    emitLatePartAfterFinish: () => {
-      try {
-        latest().send({
-          assistantMessageEvent: {
-            contentIndex: 0,
-            delta: "late",
-            type: "text_delta",
-          },
-          type: "message_update",
-        });
-      } catch {
-        ignoreClosed();
-      }
+    emitLatePartAfterFinish: (text) => {
+      latest().send({
+        assistantMessageEvent: {
+          contentIndex: 0,
+          delta: text,
+          type: "text_delta",
+        },
+        type: "message_update",
+      });
+    },
+    emitStderr: (text) => {
+      latest().emitStderr(text);
     },
     emitTextAndFinish: (text) => {
       latest().send({
@@ -100,14 +104,10 @@ describeTurnDriverContract("Pi", () => {
         type: "message_end",
       });
       latest().send({ type: "agent_settled" });
-      latest().send({
-        assistantMessageEvent: {
-          contentIndex: 0,
-          delta: "trailing-after-settled",
-          type: "text_delta",
-        },
-        type: "message_update",
-      });
+    },
+    failProcess: () => {
+      latest().emitExit(1);
+      latest().closeStdout();
     },
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,

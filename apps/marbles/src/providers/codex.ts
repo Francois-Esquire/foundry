@@ -4,7 +4,6 @@ import { codex as codexDialect } from "@foundry/prompts/providers/codex";
 import { openai } from "@foundry/usage/providers/openai";
 import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
-import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
@@ -37,7 +36,9 @@ function codexEnvironment(
   const env = withoutVariables(host, [
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
-    ...CLI_HARNESSES.codex.accountRouting,
+    "OPENAI_BASE_URL",
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_API_KEY",
   ]);
   if (settings.apiKey) {
     return { ...env, OPENAI_API_KEY: credential(host, settings.apiKey) };

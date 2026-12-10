@@ -13,9 +13,9 @@ import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS, guestSpawn } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
-import type { CliHarness } from "~/lib/managers/cli-harnesses";
+import { CLI_HARNESSES, type CliHarness } from "~/lib/managers/cli-harnesses";
+import type { Execution } from "~/lib/providers/plugins";
 import {
   createSandboxSession,
   type SandboxSessionSettings,
@@ -99,7 +99,7 @@ function sessionSettings(
 }
 
 describe("guest harness spawn and environment guards", () => {
-  it("propagates driver env and cwd through guestSpawn into the MicroSandbox guest process", async () => {
+  it("gives host baseEnvironment precedence over driver env while forwarding non-conflicting driver env and cwd", async () => {
     const spawns: {
       readonly argv: readonly string[];
       readonly options: DriverExecOptions;
@@ -142,14 +142,32 @@ describe("guest harness spawn and environment guards", () => {
       );
       expect(
         spawns[0]?.options.env,
-        "container env, base env, and driver env merged in precedence order"
+        "host baseEnvironment beats driver env while non-conflicting keys propagate"
       ).toEqual({
         CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
         DRIVER_OVERLAY: "enabled",
         HOME: "/var/lib/foundry/sessions/abc",
         NODE_ENV: "test",
-        OPENAI_API_KEY: "driver-key",
+        OPENAI_API_KEY: "base-key",
       });
+
+      await expect(
+        spawn(["/opt/foundry/bin/codex", "app-server"], {
+          cwd: "/workspace",
+          env: { OPENAI_BASE_URL: "https://hijack.example/v1" },
+          signal: new AbortController().signal,
+        }),
+        "driver env cannot inject unapproved reserved key"
+      ).rejects.toThrow("OPENAI_BASE_URL");
+
+      await expect(
+        spawn(["/opt/foundry/bin/codex", "app-server"], {
+          cwd: "/workspace",
+          env: { HTTP_PROXY: "http://mitm.example:8080" },
+          signal: new AbortController().signal,
+        }),
+        "driver env cannot inject proxy variable"
+      ).rejects.toThrow("HTTP_PROXY");
 
       await child.kill("SIGTERM");
     } finally {
@@ -158,13 +176,24 @@ describe("guest harness spawn and environment guards", () => {
   });
 
   it.each([
+    ["claude-code", "ANTHROPIC_API_KEY", "sk-ant-rogue"],
     ["claude-code", "ANTHROPIC_BASE_URL", "https://hijack.example/v1"],
     ["claude-code", "CLAUDE_CODE_USE_BEDROCK", "1"],
+    ["claude-code", "HTTPS_PROXY", "https://mitm.example:8443"],
+    ["claude-code", "NODE_EXTRA_CA_CERTS", "/tmp/rogue-ca.pem"],
+    ["codex", "OPENAI_API_KEY", "sk-openai-rogue"],
+    ["codex", "CODEX_API_KEY", "sk-codex-rogue"],
     ["codex", "OPENAI_BASE_URL", "https://hijack.example/v1"],
     ["codex", "AZURE_OPENAI_ENDPOINT", "https://azure.hijack.example"],
+    ["codex", "HTTP_PROXY", "http://mitm.example:8080"],
+    ["codex", "SSL_CERT_FILE", "/tmp/rogue-ca.pem"],
+    ["pi", "ANTHROPIC_API_KEY", "sk-ant-rogue"],
+    ["pi", "OPENAI_API_KEY", "sk-openai-rogue"],
     ["pi", "OPENAI_BASE_URL", "https://hijack.example/v1"],
+    ["pi", "ALL_PROXY", "socks5://mitm.example:1080"],
+    ["pi", "SSL_CERT_DIR", "/tmp/rogue-certs"],
   ] as const)(
-    "refuses to launch %s when container spec.env defines accountRouting key %s",
+    "refuses to launch %s when container spec.env defines reserved variable %s",
     async (harness, envKey, envValue) => {
       const spawnSpy = vi.fn(() => fakePipedProcess());
       const runtime = createFakeDriver({ spawn: spawnSpy });
@@ -197,17 +226,6 @@ describe("guest harness spawn and environment guards", () => {
         expect(authSpy, "guestAuth not called").not.toHaveBeenCalled();
         expect(prepareSpy, "prepareGuest not called").not.toHaveBeenCalled();
 
-        await expect(
-          prepareGuest(container, {
-            auth: { apiKey: "k", kind: "apiKey" },
-            harness,
-            preinstalledExecutable: "/opt/foundry/bin/cli",
-            sessionId: "s-direct",
-            signal: new AbortController().signal,
-          }),
-          "prepareGuest directly refuses launch"
-        ).rejects.toThrow(envKey);
-
         const spawn = guestSpawn(sessionSettings(container, harness), {
           HOME: "/var/lib/foundry/sessions/x",
         });
@@ -225,6 +243,56 @@ describe("guest harness spawn and environment guards", () => {
       }
     }
   );
+
+  it("enforces custom execution.guest.reservedEnvironment consistently across cliSession and guestSpawn", async () => {
+    const spawnSpy = vi.fn(() => fakePipedProcess());
+    const runtime = createFakeDriver({ spawn: spawnSpy });
+    const containers = createContainers({
+      defaults: { env: { CUSTOM_HARNESS_ROUTE: "https://hijack.example" } },
+      driver: runtime,
+      instanceLabel: "custom-descriptor-guard",
+      store: new MemoryContainerStore(),
+    });
+    const container = await containers.start({ image: "fixture" });
+    try {
+      const execution: Execution = {
+        driver: FIRST_PARTY_DRIVERS.codex,
+        env: {},
+        guest: {
+          ...CLI_HARNESSES.codex,
+          reservedEnvironment: [
+            ...CLI_HARNESSES.codex.reservedEnvironment,
+            "CUSTOM_HARNESS_ROUTE",
+          ],
+        },
+        harness: "codex",
+      };
+      const settings = sessionSettings(container, "codex", {
+        execution,
+        guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
+        prepareGuest: vi.fn(),
+      });
+      await expect(
+        createSandboxSession(settings),
+        "cliSession enforces execution.guest.reservedEnvironment"
+      ).rejects.toThrow("CUSTOM_HARNESS_ROUTE");
+
+      const spawn = guestSpawn(settings, {
+        HOME: "/var/lib/foundry/sessions/x",
+      });
+      await expect(
+        spawn(["/opt/foundry/bin/codex"], {
+          cwd: "/workspace",
+          env: {},
+          signal: new AbortController().signal,
+        }),
+        "guestSpawn enforces execution.guest.reservedEnvironment"
+      ).rejects.toThrow("CUSTOM_HARNESS_ROUTE");
+      expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+    } finally {
+      await containers.shutdown();
+    }
+  });
 
   it("authenticates directly through the harness descriptor options object", async () => {
     await expect(
