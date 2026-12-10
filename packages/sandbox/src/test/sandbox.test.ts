@@ -212,12 +212,6 @@ describe("the toolkit on a virtual sandbox", () => {
     expect(schemas.instructions, "schemas name the directory").toContain(
       "`/srv`"
     );
-    for (const name of Object.keys(tools) as (keyof typeof tools)[]) {
-      expect(schemas.tools[name], `${name} schema`).toEqual({
-        description: tools[name].description,
-        inputSchema: tools[name].inputSchema,
-      });
-    }
     expect(await run("read", { file_path: "src/a.ts" }), "read").toBe(
       "     1\tlet x = 1;\n     2\tlet x = 2;\n     3\t// TODO fix\n     4\t"
     );

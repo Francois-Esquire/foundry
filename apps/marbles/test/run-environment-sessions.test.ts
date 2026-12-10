@@ -16,7 +16,7 @@ import {
   workspace,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { releaseEngine, setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
@@ -52,7 +52,6 @@ function initGitRepo(dir: string): void {
 
 describe("workflow sessions, live activity/stats, shared sandboxes, persistent boxes, and ephemeral worktrees", () => {
   it("tracks workflow and run sessions in real time with idle/running status, nested rollup, and suspend/resume durability", async () => {
-    // Empty-context failsafes
     expect(workflow.sessions.list(), "empty workflow sessions").toEqual([]);
     expect(workflow.sessions.active(), "empty active sessions").toEqual([]);
     expect(workflow.stats.sessions.total, "empty workflow stats").toBe(0);
@@ -120,7 +119,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         duringTurnTrackedStatus,
       });
 
-      // One-shot generate also registers as kind "turn"
       await reviewer.generate("quick review");
       return { coderSessionId: s.ref.id };
     });
@@ -431,7 +429,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     );
     expect(wfOutput.sessionCount, "both session and generate tracked").toBe(2);
 
-    // Total containers booted for workflow: 1 workflow sandbox + 1 extraBox = 2
     expect(driver.handles.length, "only 2 containers booted for workflow").toBe(
       2
     );
@@ -452,7 +449,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "workflow containers closed on settle"
     ).toBe(true);
 
-    // Scheduled callback also gets its own sandbox automatically
     const tickDef = catalog.definitions.get("sandboxed-tick");
     if (tickDef === undefined) {
       throw new Error("expected sandboxed-tick");
@@ -466,7 +462,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "sandbox:echo from-schedule"
     );
 
-    // Verify defineConfig({ sandbox: false }) CI kill-switch overrides even explicit workflow sandbox
     await engine.dispose();
     releaseEngine(engine);
     const ciDriver = createFakeDriver();
@@ -579,7 +574,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     engines.push(engine);
     setHost(engine, catalog);
 
-    // Template sandbox: fresh container per run
     const t1 = (await run.invoke(templateWf, { marker: "first" })) as {
       readonly containerId: string;
       readonly existed: boolean;
@@ -596,7 +590,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(t2.existed, "template container starts fresh").toBe(false);
     expect(t2.value).toBe("second");
 
-    // Persistent sandbox: reused warm container across runs!
     const p1 = (await run.invoke(persistentWf, { marker: "persisted-v1" })) as {
       readonly containerId: string;
       readonly existed: boolean;
@@ -615,7 +608,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(p2.existed, "second run sees persisted container state").toBe(true);
     expect(p2.value, "persisted file content preserved").toBe("persisted-v1");
 
-    // Persistent + ephemeral worktree conflict fails fast
     await expect(
       run.invoke(invalidWf),
       "persistent sandbox + ephemeral worktree rejected"
@@ -640,7 +632,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       store: new MemoryContainerStore(),
     });
 
-    // 1. Ephemeral worktree + sandbox + suspend/resume reattachment + nested inheritance
     const nestedChildStep = step("nested-child-step").do(async () => ({
       childBoxId: (await workflow.sandbox())?.id,
       childWorktreeRoot: workflow.worktree?.root,
@@ -707,7 +698,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       verifyStep({ edited: editStep() })
     );
 
-    // 2. Multi-repo workflow targeting apiRepoDir
     const apiRepo = workspace({ path: "../api-repo" });
     const apiStep = step("api-step").do(async () => {
       const box = await workflow.sandbox();
@@ -721,7 +711,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       .config({ sandbox: true, workspace: apiRepo, worktree: true })
       .do(() => apiStep());
 
-    // 3. cleanup: "on-success" keeps worktree on failure
     let keptOnFailRoot: string | undefined;
     const failingStep = step("failing-step").do(() => {
       keptOnFailRoot = workflow.worktree?.root;
@@ -731,7 +720,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       .config({ sandbox: false, worktree: { cleanup: "on-success" } })
       .do(() => failingStep());
 
-    // 4. Non-git workspace: skip vs error
     const nonGitWs = workspace({ path: "../plain-dir" });
     const nonGitStep = step("non-git-step").do(() => ({
       cwd: run.cwd,
@@ -788,7 +776,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     engines.push(engine);
     setHost(engine, catalog);
 
-    // Run 1: Ephemeral worktree survives suspend/resume, mounts worktree in sandbox, cleans up after complete
     const launched = await run.enqueue(ephemeralWf, {});
     const runErrors: unknown[] = [];
     launched.result.catch((error: unknown) => {
@@ -866,7 +853,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       existsSync(join(mainRepo, "work-in-progress.txt")),
       "main repo stayed untouched"
     ).toBe(false);
-    // Verify the container mounted the worktree root, not mainRepo
     const firstMount = driver.handles[0]?.spec.mounts?.find(
       (m) => m.id === "workspace"
     );
@@ -877,7 +863,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       }
     );
 
-    // Run 2: Multi-repo workflow cuts worktree from apiRepoDir and mounts it
     const apiRes = (await run.invoke(apiWf)) as {
       readonly apiWorkspaceRoot: string;
       readonly apiWorktreeRoot: string;
@@ -900,7 +885,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "api worktree cleaned up after complete"
     ).toBe(false);
 
-    // Run 3: cleanup: "on-success" keeps worktree when workflow fails
     await expect(run.invoke(onSuccessFailWf)).rejects.toThrow(
       "deliberate failure"
     );
@@ -910,7 +894,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "on-success kept worktree on failure"
     ).toBe(true);
 
-    // Run 4: Non-git workspace skip vs error
     const skipRes = (await run.invoke(nonGitSkipWf)) as {
       readonly cwd: string;
       readonly worktree: unknown;
@@ -923,12 +906,91 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     ).rejects.toThrow("worktree isolation requires a git repository");
   });
 
+  it("releases a sandbox that finishes starting after its run was cancelled", async () => {
+    const driver = createFakeDriver();
+    const provisioning = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const create = driver.create.bind(driver);
+    driver.create = async (...args) => {
+      const vm = await create(...args);
+      provisioning.resolve();
+      await proceed.promise;
+      return vm;
+    };
+    const containers = createContainers({
+      driver,
+      instanceLabel: "late-start",
+    });
+    const owner = step("owner").do(
+      async () => (await sandbox.start({ mount: "none" })).id
+    );
+    const engine = await startEngine({
+      collect: { declarations: [owner] },
+      containers,
+    });
+    engines.push(engine);
+    const launched = await engine.launch("owner", undefined);
+    const cancelled = expect(launched.result).rejects.toThrow();
+    try {
+      await provisioning.promise;
+      await engine.cancel(launched.id);
+      await cancelled;
+    } finally {
+      proceed.resolve();
+    }
+    await vi.waitFor(() => expect(driver.handles[0]?.removed).toBe(true));
+    expect((await containers.list())[0]?.status).toBe("stopped");
+  });
+
+  it("releases a late open after successful completion and leaves the other owner in control", async () => {
+    const driver = createFakeDriver();
+    const containers = createContainers({ driver, instanceLabel: "late-open" });
+    const existing = await containers.start({});
+    const opened = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<boolean>();
+    const visitor = step("visitor").do(async () => {
+      sandbox.open(existing.id).then(
+        () => result.resolve(true),
+        () => result.resolve(false)
+      );
+      await opened.promise;
+      return "done";
+    });
+    const engine = await startEngine({
+      collect: { declarations: [visitor] },
+      containers: {
+        ...containers,
+        async open(...args) {
+          const acquired = await containers.open(...args);
+          opened.resolve();
+          await proceed.promise;
+          return acquired;
+        },
+      },
+    });
+    engines.push(engine);
+    try {
+      expect(await engine.run("visitor", undefined)).toBe("done");
+      proceed.resolve();
+      expect(await result.promise, "the ended run cannot use the handle").toBe(
+        false
+      );
+      expect(
+        driver.handles[0]?.removed,
+        "the first owner is still using it"
+      ).toBe(false);
+    } finally {
+      proceed.resolve();
+      await existing.close();
+    }
+    expect(driver.handles[0]?.removed, "last owner released it").toBe(true);
+  });
+
   it("hardens persistent sandbox stop/failure/abort races, restart reattachment, and RunEnvironment retry/dispose/invariant edges", async () => {
     const root = temporaryDirectory("marbles-sandbox-hardening-");
     initGitRepo(root);
 
-    // 1. Stopped persistent sandbox is not silently reopened without files;
-    //    failed copyIn destroys broken row even when container.close() also rejects
     const seedDriver = createFakeDriver({ connect: true });
     let failMode: "none" | "write" | "write-and-disconnect" = "write";
     const origCreate = seedDriver.create.bind(seedDriver);
@@ -989,7 +1051,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const healthyId = healthy.id;
     await healthy.close();
 
-    // Restart reattachment: fresh SandboxesManager (empty #started) reattaches live recordedId
     const restartedManager = new SandboxesManager({
       containers: () => Promise.resolve(seedContainers),
       root,
@@ -1004,7 +1065,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     ).toBe(healthyId);
     await reattached.handle.close();
 
-    // Explicitly stopping persistent container destroys native VM; next start provisions fresh with files re-copied
     await seedContainers.stop(healthyId);
     const afterStop = await restartedManager.start(seededPersistent);
     expect(
@@ -1021,7 +1081,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     await afterStop.close();
     await seedContainers.shutdown();
 
-    // 2. Concurrent persistent boot: aborting caller 1 must not reject caller 2
     const raceDriver = createFakeDriver({ connect: true });
     let releaseBoot: (() => void) | undefined;
     const bootStarted = new Promise<void>((resolve) => {
@@ -1066,7 +1125,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     await secondResult.handle.close();
     await raceContainers.shutdown();
 
-    // 3. RunEnvironment: retry after boot failure + close racing handle on dispose
     const envDriver = createFakeDriver();
     const bootControl: {
       failOnce: boolean;
@@ -1126,7 +1184,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     ).toBeTruthy();
     await env.dispose("complete");
 
-    // Dispose racing with pending boot closes the late handle without leaking
     bootControl.holdNext = true;
     const slowBootStarted = new Promise<void>((resolve) => {
       bootControl.onSlowBootStarted = resolve;
@@ -1158,8 +1215,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     ).toBe("stopped");
     await envContainers.shutdown();
 
-    // 4. Explicit persistent sandbox instance inside ephemeral worktree workflow:
-    //    reject workspace-mounted persistent box, allow files & mount: "none"
     const wtDriver = createFakeDriver({ connect: true });
     const wtContainers = createContainers({
       driver: wtDriver,
@@ -1233,7 +1288,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     const wsB = workspace({ path: "../repo-b" });
 
-    // 1. Dynamic child workflow setup sees its own workspace.current (repoB), not caller's (repoA)
     let childSetupWorkspaceRoot: string | undefined;
     const childLeaf = step("child-leaf").do(() => ({
       cwd: run.cwd,
@@ -1246,7 +1300,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         return childLeaf();
       });
 
-    // 2. Step overriding workspace to repoB passes activeEnv to dynamically invoked plain child step & workflow
     const plainDynamicStep = step("plain-dynamic-step").do(() => ({
       cwd: run.cwd,
       ws: workspace.current.root,
@@ -1291,7 +1344,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         })
       );
 
-    // 3. Initial workflow setup failure: cleanup "always" removes worktree; "on-success" keeps it
     let failedAlwaysWt: string | undefined;
     const failSetupAlwaysWf = workflow("fail-setup-always")
       .config({ sandbox: false, worktree: { cleanup: "always" } })
@@ -1307,7 +1359,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         throw new Error("boom in on-success setup");
       });
 
-    // 4. Durable step failure with default worktree: { cleanup: "on-success" } preserves worktree
     let durableFailedWt: string | undefined;
     const durableCallerStep = step("durable-caller")
       .config({ sandbox: false, worktree: false })

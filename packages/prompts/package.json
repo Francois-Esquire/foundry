@@ -40,8 +40,8 @@
   "devDependencies": {
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }

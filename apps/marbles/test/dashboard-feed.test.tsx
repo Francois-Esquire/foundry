@@ -1,9 +1,12 @@
 import { act, useState } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import type { FeedAnswer } from "../src/lib/feed/entry";
+import type { FeedEntrySnapshot } from "../src/lib/feed/read";
 import type { DashboardSnapshot } from "../src/tui/state/dashboard-model";
 import { feedKey } from "../src/tui/state/feed-model";
+import { useFeed } from "../src/tui/state/use-feed";
 import { DashboardView } from "../src/tui/views/dashboard";
+import { previewScenarios } from "../stories/fixtures/scenarios";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 import {
   click,
@@ -362,4 +365,78 @@ test("the Feed list shows the command table's hints, answer included", async () 
   expect(ui.captureCharFrame()).toContain(
     "entries · Enter read · ↑↓ select · a answer"
   );
+});
+
+describe("dashboard scenarios", () => {
+  const ignoreClose = () => undefined;
+
+  afterEach(unmount);
+
+  test("every scenario renders at narrow and wide dimensions", async () => {
+    for (const scenario of previewScenarios) {
+      for (const width of [70, 120]) {
+        const [snapshot] = scenario.frames;
+        if (!snapshot) {
+          throw new Error("Scenario is missing a frame");
+        }
+        const ui = await mount(
+          <DashboardView onClose={ignoreClose} snapshot={snapshot} />,
+          { height: 30, width }
+        );
+        expect(ui.captureCharFrame()).toContain("Ctrl+C quit");
+      }
+    }
+  });
+});
+
+describe("feed identity", () => {
+  afterEach(unmount);
+
+  const template: FeedEntrySnapshot = (() => {
+    const [first] = dashboardSnapshot.feed;
+    if (first === undefined) {
+      throw new Error("the preview snapshot has a feed entry");
+    }
+    return first;
+  })();
+
+  function entriesFrom(...workspaces: string[]): FeedEntrySnapshot[] {
+    return workspaces.map((id) => ({
+      ...template,
+      id: "same",
+      workspace: { id, name: id },
+    }));
+  }
+
+  let state: ReturnType<typeof useFeed> | undefined;
+  let reorder: ((next: FeedEntrySnapshot[]) => void) | undefined;
+
+  function Probe() {
+    const [entries, setEntries] = useState(() => entriesFrom("one", "two"));
+    reorder = setEntries;
+    state = useFeed(entries, "one", () => Promise.resolve());
+    return <text>{state.selected?.workspace.id}</text>;
+  }
+
+  test("moves between two workspaces' entries of one id, and keeps the one chosen when they reorder", async () => {
+    await mount(<Probe />);
+    expect(state?.selected?.workspace.id).toBe("one");
+    await act(async () => state?.move(1));
+    expect(state?.selected?.workspace.id).toBe("two");
+    await act(async () => reorder?.(entriesFrom("two", "one")));
+    expect(state?.selected?.workspace.id).toBe("two");
+    await act(async () => state?.move(1));
+    expect(state?.selected?.workspace.id).toBe("one");
+  });
+
+  test("keys two workspaces' entries of one id apart, whatever the id holds", () => {
+    const [one, two] = entriesFrom("one", "two");
+    if (one === undefined || two === undefined) {
+      throw new Error("two entries");
+    }
+    expect(feedKey(one)).not.toBe(feedKey(two));
+    expect(feedKey({ ...one, id: 'a","b' })).not.toBe(
+      feedKey({ ...one, id: "a", workspace: { id: 'one","a', name: "" } })
+    );
+  });
 });

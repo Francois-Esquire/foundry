@@ -1,3 +1,4 @@
+import { settlesWithin } from "@foundry/core/testing";
 import type {
   ContainerRow,
   ContainerStore,
@@ -205,28 +206,6 @@ function pause(ms: number): Promise<void> {
 }
 
 const REFUSAL = /refused: .*use the view/;
-
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("still pending"), ms);
-  });
-  try {
-    return await Promise.race([
-      promise.then(
-        () => "resolved",
-        (error: unknown) =>
-          `refused: ${error instanceof Error ? error.message : String(error)}`
-      ),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export type ContainerStoreMode =
   | { readonly hooked: false }

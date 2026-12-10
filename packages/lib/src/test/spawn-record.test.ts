@@ -4,14 +4,11 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeStartedAt, thisProcess } from "@foundry/lib/node/process-identity";
 import {
@@ -26,11 +23,11 @@ import {
   setSpawnRecovery,
   spawnRecordEnvironment,
 } from "@foundry/lib/node/spawn-record";
+import { tempDirSync } from "@foundry/lib/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { pidWritten } from "./helpers/pid-file";
 import { stopLeftover } from "./helpers/process-cleanup";
 
-const made: string[] = [];
 const leftovers: { pid: number; started: string }[] = [];
 
 afterEach(() => {
@@ -40,16 +37,9 @@ afterEach(() => {
   for (const { pid, started } of leftovers.splice(0)) {
     stopLeftover(pid, started);
   }
-  for (const dir of made.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
 });
 
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "spawn-record-"));
-  made.push(dir);
-  return dir;
-}
+const scratch = () => tempDirSync("spawn-record-");
 
 function json(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path, "utf8"));

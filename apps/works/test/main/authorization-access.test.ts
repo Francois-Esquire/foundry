@@ -666,12 +666,10 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(denyGrant.id))?.state
     ).toBe("denied");
 
-    // Already-resolved grant refuses with AuthorizationStateError
     await expect(
       approvals.resolve({ decision: "always", grantId: denyGrant.id })
     ).rejects.toThrow(AuthorizationStateError);
 
-    // Missing and non-module pending grants refuse with ModuleAccessError
     await expect(
       approvals.resolve({ decision: "deny", grantId: grantId("missing-grant") })
     ).rejects.toThrow(ModuleAccessError);
@@ -684,7 +682,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       approvals.resolve({ decision: "always", grantId: foreignPending.id })
     ).rejects.toThrow(ModuleAccessError);
 
-    // Once, session, and always decisions
     const onceGrant = await openPending("works.test.once", "One shot");
     await approvals.resolve({ decision: "once", grantId: onceGrant.id });
     expect(
@@ -718,7 +715,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(alwaysGrant.id))?.sessionId
     ).toBeUndefined();
 
-    // Pending, unused once, and session grants are revoked when the installation stops; standing always grant stays active
     const danglingPending = await openPending(
       "works.test.dangling",
       "Still waiting"
@@ -737,7 +733,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(alwaysGrant.id))?.state
     ).toBe("active");
 
-    // Unexpected revoke failures during stop cleanup surface as AggregateError
     const failingPending = await openPending(
       "works.test.revoke-fail",
       "Storage failure"
@@ -754,7 +749,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       (await host.modules.authorization.getGrant(failingPending.id))?.state
     ).toBe("revoked");
 
-    // Once the installation stops, non-deny approvals (including always) are refused even before cleanup runs
     await open.return();
     const afterStopPending = await openPending(
       "works.test.after-stop",
@@ -910,7 +904,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
         signal: new AbortController().signal,
       });
 
-    // 1. "once" approval succeeds for the workflow start and consumes the single use
     const oncePendingId = nextPendingGrant();
     const onceCall = startWorkflow("wf-once-1");
     await approvals.resolve({ decision: "once", grantId: await oncePendingId });
@@ -920,7 +913,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       expect(onceResult.output).toMatchObject({ retried: false });
     }
 
-    // 2. Next workflow start opens a fresh pending grant; "session" approval covers both this and a follow-up start
     const sessionPendingId = nextPendingGrant();
     const sessionCall1 = startWorkflow("wf-session-1");
     await approvals.resolve({
@@ -978,7 +970,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
     expect(childGrant.parentIds).toEqual([parentGrant.id]);
     expect(childGrant.canDelegate).toBe(false);
 
-    // Refuses scope widening beyond parent grant
     await expect(
       delegation.delegate({
         delegate: delegation.principal(created.id, "widened"),
@@ -991,7 +982,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       })
     ).rejects.toThrow(AuthorizationStateError);
 
-    // Refuses re-delegation from a non-delegable child grant
     await expect(
       delegation.delegate({
         delegate: delegation.principal(created.id, "grandchild"),
@@ -1001,7 +991,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       })
     ).rejects.toThrow(AuthorizationStateError);
 
-    // Authorizes a live Permit for the delegated principal within narrowed scope
     const permit = await delegation.authorize({
       invocationId: "delegate-inv-1",
       request: {
@@ -1012,7 +1001,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
     });
     expect(permit.signal.aborted).toBe(false);
 
-    // Refuses action outside the delegated scope
     await expect(
       delegation.authorize({
         invocationId: "delegate-inv-outside",
@@ -1024,7 +1012,6 @@ describe("Unified @foundry/authorization lifecycle", () => {
       })
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Revoking the parent grant cascades and aborts the active delegated permit immediately
     const aborted = new Promise<void>((resolve) => {
       permit.signal.addEventListener("abort", () => resolve(), { once: true });
     });

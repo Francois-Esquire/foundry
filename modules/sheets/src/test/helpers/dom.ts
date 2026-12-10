@@ -6,10 +6,6 @@ function matchesName(label: string, name: string | RegExp): boolean {
   return typeof name === "string" ? label === name : name.test(label);
 }
 
-/**
- * Look up a grid cell directly by `data-cell` instead of scanning all 2,600
- * grid `<button>` elements with `getByRole`, while still checking its ARIA label.
- */
 export function cell(address: string): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
     `button[data-cell="${address}"]`
@@ -24,9 +20,6 @@ export function cell(address: string): HTMLButtonElement {
   return button;
 }
 
-/**
- * Query a non-grid UI button without traversing the 2,600 grid cell buttons.
- */
 export function queryButton(name: string | RegExp): HTMLButtonElement | null {
   for (const button of document.querySelectorAll<HTMLButtonElement>(
     "button:not([data-cell])"

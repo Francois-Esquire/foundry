@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Tasks } from "@foundry/tasks";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Catalog } from "~/authoring/catalog";
+import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { Engine } from "~/entries/engine";
 import { stateDatabase } from "~/layout";
@@ -24,6 +27,10 @@ vi.mock("~/database/open", async (importOriginal) => {
 });
 
 const roots: string[] = [];
+
+beforeEach(() => {
+  opened.count = 0;
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) {
@@ -58,4 +65,26 @@ it("opens one database handle for every store it keeps there, and closes it on d
   expect(queuedFiles()).toContain(identity);
   await engine.dispose();
   expect(queuedFiles()).not.toContain(identity);
+});
+
+it("keeps its recovery report over the one handle it opens for a state dir", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "create-handle-"));
+  const lines: string[] = [];
+  const engine = createEngine({
+    catalog: new Catalog(),
+    print: (line) => lines.push(line),
+    providers: [],
+    root: process.cwd(),
+    stateDir,
+    workspaceId: "ws",
+  });
+  try {
+    await engine.start();
+    await engine.stop();
+    expect(lines.filter((line) => line.startsWith("[recovery]"))).toEqual([]);
+    expect(opened.count).toBe(1);
+  } finally {
+    await engine.dispose();
+    await rm(stateDir, { force: true, recursive: true });
+  }
 });

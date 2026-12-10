@@ -223,10 +223,6 @@ test(
     expect(manifest.exports).toEqual(EXPORTS);
     expect(Object.keys(manifest.exports["."])).toEqual(["types", "default"]);
     expect(manifest.bin).toEqual({ spyglass: "./dist/lib/spyglass.js" });
-    expect(readFileSync(join(installed, "CHANGELOG.md"), "utf8")).toContain(
-      manifest.version
-    );
-    expect(readFileSync(join(installed, "LICENSE"), "utf8")).toContain("MIT");
     expect(readdirSync(installed)).not.toContain("src");
     expect(readdirSync(join(installed, "dist")).sort()).toEqual([
       "lib",

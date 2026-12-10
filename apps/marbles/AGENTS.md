@@ -1,8 +1,7 @@
 # Marbles packaging
 
-The declaration build combines all public entries and needs an 8 GB Node heap
-budget. The package's build script sets it for tsup only; runtime processes
-keep their normal heap settings.
+The build runs through `tsdown` (`tsdown.config.ts`), combining all public
+entries and declarations within the default Node heap budget.
 
 Marbles is published as a standalone package. Its build inlines the Foundry
 workspace packages, but leaves third-party imports external. Keep their
@@ -19,7 +18,7 @@ dashboard without DevTools or TypeScript. Keep Tree-sitter available for
 Markdown rendering and highlighting.
 
 Textbook 0.2.0 still declares OpenTUI 0.5.x. The root override aligns only
-Textbook's Core dependency with our OpenTUI 0.9.7 renderer so story renderables
+Textbook's Core dependency with our OpenTUI 0.9.12 renderer so story renderables
 share one native scene and one set of types. Keep the story rendering tests
 passing when changing or removing this override.
 
@@ -34,10 +33,11 @@ with development dependencies for builds and tests. Never put them in
 `optionalDependencies`: package managers install those by default.
 Users install adapters alongside Marbles. Discovery checks adapter resolution
 and the CLI before offering Claude Code, Codex or Pi; execution loads SDKs
-on demand. Keep
-`@anthropic-ai/sdk` pinned when it is installed to satisfy the Claude Agent
-SDK peer requirement. Pi also depends on an older SDK, so relying on peer
-hoisting can select an incompatible version in a fresh standalone install.
+on demand. Local patches move the Claude adapter's Agent SDK and Pi AI's
+Anthropic SDK dependencies to optional peers. The root version-scoped
+overrides align Bun's dependency resolution with those patches, sharing the
+workspace SDKs instead of installing Pi's older Anthropic SDK. These local
+patches do not propagate to standalone consumers.
 `@modelcontextprotocol/sdk` is a runtime dependency: `marbles mcp` serves
 MCP over STDIO with it, and it also satisfies a required Claude Agent SDK
 peer.
@@ -56,7 +56,7 @@ installing root manifest. It does not propagate from this repository.
 The `@ai-sdk/provider` exception covers model types referenced by the published
 declarations; those generated imports are absent in a fresh checkout.
 The `@foundry/core` development dependency supplies transitive pagination types
-to the declaration bundler through the explicit mappings in `tsup.config.ts`.
+to the declaration bundler through the explicit mappings in `tsdown.config.ts`.
 
 # Marbles source layout
 

@@ -1,19 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storageChecks } from "@foundry/core/testing";
+import { tempDir } from "@foundry/lib/testing";
 import {
   type Container,
   type ContainerSpecInput,
@@ -23,10 +14,7 @@ import {
   prepareSandboxProcess,
   resolveHostMountSpecs,
 } from "@foundry/sandbox/node";
-import {
-  createMicrosandboxDriver,
-  microsandboxRemovalHint,
-} from "@foundry/sandbox/providers/microsandbox";
+import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { createSandboxToolkit } from "@foundry/sandbox/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,7 +25,6 @@ const { runtime, sdk } = await vi.hoisted(async () =>
 vi.mock("microsandbox", () => sdk);
 
 const MIB = 1024 * 1024;
-const roots: string[] = [];
 const servers: Server[] = [];
 
 beforeEach(() => runtime.reset());
@@ -47,16 +34,9 @@ afterEach(async () => {
       .splice(0)
       .map((server) => new Promise((resolve) => server.close(resolve)))
   );
-  await Promise.all(
-    roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))
-  );
 });
 
-async function scratch(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "microsandbox-")));
-  roots.push(root);
-  return root;
-}
+const scratch = () => tempDir("microsandbox-", { realpath: true });
 
 async function booted(
   input: ContainerSpecInput = {},
@@ -103,17 +83,27 @@ function piped(container: Container, argv: string[], signal?: AbortSignal) {
 }
 
 describe("the MicroSandbox driver", () => {
-  it("checks, and installs once, the runtime version its SDK pins", async () => {
+  it("checks its supported 0.8.x runtime range and installs once", async () => {
     const driver = createMicrosandboxDriver();
-    expect(await driver.isInstalled?.(), "the pinned runtime").toBe(true);
-    for (const version of [null, "0.6.18", "0.8.3"]) {
+    for (const version of ["0.8.4", "0.8.5"]) {
+      runtime.version = version;
+      expect(await driver.isInstalled?.(), `runtime ${version}`).toBe(true);
+    }
+    for (const version of [
+      null,
+      "0.6.18",
+      "0.7.16",
+      "0.8.3",
+      "0.9.0-rc.1",
+      "0.9.0",
+    ]) {
       runtime.version = version;
       expect(await driver.isInstalled?.(), `runtime ${String(version)}`).toBe(
         false
       );
     }
     runtime.installed = false;
-    runtime.version = "0.7.16";
+    runtime.version = "0.8.4";
     expect(await driver.isInstalled?.(), "no runtime at all").toBe(false);
     runtime.installFails = true;
     await expect(driver.install?.(), "a failed download").rejects.toThrow(
@@ -122,15 +112,13 @@ describe("the MicroSandbox driver", () => {
     runtime.installFails = false;
     await Promise.all([driver.install?.(), driver.install?.()]);
     expect(runtime.installs, "retried, then installed once").toEqual([
-      [{}, { version: "0.7.16" }],
-      [{}, { version: "0.7.16" }],
+      [{}, { force: true }],
+      [{}, { force: true }],
     ]);
-    expect(driver.manualRemovalHint?.("vm-1"), "removal hint").toBe(
-      microsandboxRemovalHint("vm-1")
-    );
-    expect(microsandboxRemovalHint("vm-1"), "names the msb command").toContain(
-      "msb rm -f vm-1"
-    );
+    expect(
+      driver.manualRemovalHint?.("vm-1"),
+      "names the msb command"
+    ).toContain("msb rm -f vm-1");
   });
 
   it("boots a VM to the spec, runs real processes in it, moves files, and removes it", async () => {
@@ -662,6 +650,18 @@ describe("the MicroSandbox driver", () => {
     runtime.failRemove.clear();
     await container.close();
     expect(runtime.vms.has(vm.name), "removed on the retry").toBe(false);
+
+    const unresponsive = await containers.open(container.id);
+    const live = runtime.vms.get(unresponsive.row.nativeId ?? "");
+    if (!live) {
+      throw new Error("expected a running VM");
+    }
+    live.gracefulStopFails = true;
+    await unresponsive.close();
+    expect(
+      runtime.vms.has(live.name),
+      "forced removal after graceful stop timed out"
+    ).toBe(false);
 
     const again = await containers.open(container.id);
     runtime.vms.clear();

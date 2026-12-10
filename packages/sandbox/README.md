@@ -10,13 +10,14 @@ Zod is the only required external runtime dependency. Install `just-bash` for
 `@foundry/sandbox/virtual` and `microsandbox` for `@foundry/sandbox/providers/microsandbox`. The package lists
 these peers as development dependencies to build and test its adapters.
 
-MicroSandbox is pinned to `0.7.16` in development and peer dependencies. Its
-native inventory includes `created`, `starting`, and `paused` states. The
-`Containers` instance stops active VMs before removing them. Install a matching
-0.7.16 native runtime; 0.6 runtimes cannot launch the 0.7 SDK's `msb machine`
-entry point. The driver checks the embedded executable version and its
-`install()` method uses `installRuntime` with the pinned version. The
-integration run installs the same runtime into an isolated `MSB_HOME`.
+MicroSandbox is pinned to `0.8.4` in development dependencies and accepts
+`^0.8.4` (`>=0.8.4 <0.9.0`) as an optional peer. Its native inventory includes
+`created`, `starting`, and `paused` states. The `Containers` instance stops
+active VMs before removing them. Install a matching `0.8.x` (`>=0.8.4`) native
+runtime; pre-`0.8.4` runtimes are rejected by the driver's embedded version
+check, and `install()` delegates to `installRuntime` with `force: true` to
+install the SDK's matching runtime release. The integration run installs the
+same runtime into an isolated `MSB_HOME`.
 Denied network requests keep the previous dropped-connection behavior; the
 adapter disables the SDK's new HTTP 403 denial responses.
 
@@ -422,7 +423,7 @@ with backpressure, retains an early kill, and forwards launch errors. Use this
 for synchronous child-process hooks. Portable contracts use structural streams
 so filesystem and command consumers need no Node ambient types.
 
-SDK 0.7.16 reports `-1` for a signaled exit without the actual signal. This
+SDK 0.8.x reports `-1` for a signaled exit without the actual signal. This
 adapter preserves that value and emits a null signal; it does not invent a
 POSIX status or claim an observed signal.
 
@@ -515,8 +516,16 @@ is already gone as removed.
 A service id is free again once `services.stop(id)` completes or the service
 fails to become ready. Stopping an id that is not held is refused.
 
-A `close` that rejects can be called again: it retries the removal unless the
-row has since been reopened or removed.
+When the provider fails to release the last handle, `close()` rejects with
+the driver's original error. `Containers` reports the failure and retries
+while the host is running, with exponential backoff from one second to one
+minute. A pending retry timer lets an otherwise idle process exit. Calling `close()`
+again or calling `shutdown()` attempts the pending release immediately. A kept
+VM is disconnected. For removal, the retry claims the same VM and row for its
+holder, records `removing`, and marks the row `stopped` once removal succeeds.
+A different holder or VM ends the retry. An ownership refusal leaves the VM
+alone and ends automatic retries. A row already claimed for removal stays
+`removing` until cleanup or recovery resolves it.
 
 `stop(id)` is for a row that is not live here but may still have a VM, left by a
 failed close or an earlier process. It removes every VM that is provably the

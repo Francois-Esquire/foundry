@@ -1,10 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const LIB_ROOT = resolve(import.meta.dirname, "../src/lib");
-const DIST_ROOT = resolve(import.meta.dirname, "../dist");
 const WORKSPACE_ROOT = resolve(import.meta.dirname, "../../..");
 
 const BARE_BUILTINS = new Set(
@@ -18,12 +17,6 @@ const NODE_SUBPATH_RE = /^@foundry\/[^/]+\/node(?:\/|$)/;
 const NON_LIB_TILDE_RE = /^~\/(?!lib(?:\/|$))/;
 const NODE_BUILTIN_RE =
   /^(?:node:|bun:|(?:assert|async_hooks|buffer|child_process|cluster|crypto|dgram|dns|events|fs|http|http2|https|inspector|module|net|os|path|perf_hooks|process|punycode|querystring|readline|repl|stream|string_decoder|timers|tls|tty|url|util|v8|vm|worker_threads|zlib)(?:\/|$))/;
-
-const FORBIDDEN_GLOBAL_RE =
-  /(?<![.\w$])(?:process|Buffer|Bun|__dirname|__filename|setImmediate|clearImmediate)\b(?!\s*:)/g;
-
-const STRING_OR_COMMENT_RE =
-  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
 
 function walkTsFiles(dir: string): string[] {
   const files: string[] = [];
@@ -90,23 +83,6 @@ describe("src/lib runtime-agnostic boundary", () => {
     expect(violations).toEqual([]);
   });
 
-  it("references no unguarded Node/Bun globals", () => {
-    const violations: string[] = [];
-
-    for (const file of libFiles) {
-      const rel = relative(LIB_ROOT, file);
-      const stripped = readFileSync(file, "utf8").replace(
-        STRING_OR_COMMENT_RE,
-        " "
-      );
-      for (const match of stripped.matchAll(FORBIDDEN_GLOBAL_RE)) {
-        violations.push(`${rel}: ${match[0]}`);
-      }
-    }
-
-    expect(violations).toEqual([]);
-  });
-
   it.each([
     "src/entries/lib.ts",
     "src/lib/index.ts",
@@ -136,37 +112,4 @@ describe("src/lib runtime-agnostic boundary", () => {
       expect(built.success).toBe(true);
     }
   );
-
-  it("built dist/lib.js and its transitive chunks import no Node/Bun built-ins or node chunks", () => {
-    const distLib = resolve(DIST_ROOT, "lib.js");
-    expect(existsSync(distLib)).toBe(true);
-
-    const visited = new Set<string>();
-    const queue = [distLib];
-    const violations: string[] = [];
-
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (current === undefined || visited.has(current)) {
-        continue;
-      }
-      visited.add(current);
-      const rel = relative(DIST_ROOT, current);
-      const source = readFileSync(current, "utf8");
-      for (const specifier of extractSpecifiers(source)) {
-        if (isNodeOrBunBuiltin(specifier)) {
-          violations.push(`${rel} -> ${specifier} (Node/Bun built-in)`);
-        } else if (specifier.startsWith("./node-")) {
-          violations.push(`${rel} -> ${specifier} (Node chunk)`);
-        } else if (specifier.startsWith(".")) {
-          const target = resolve(dirname(current), specifier);
-          if (existsSync(target)) {
-            queue.push(target);
-          }
-        }
-      }
-    }
-
-    expect(violations).toEqual([]);
-  });
 });

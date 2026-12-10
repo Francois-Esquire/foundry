@@ -56,29 +56,39 @@
     "validate": "bun run check && bun run lint:deps && bun run typecheck && bun run dead-code && bun run test:boundaries && bun run plugins:check"
   },
   "overrides": {
+    "@mariozechner/pi-ai@0.52.12": {
+      "@anthropic-ai/sdk": "1.12.0"
+    },
     "ai-sdk-provider-claude-code@4.4.1": {
       "@anthropic-ai/claude-agent-sdk": "0.3.330"
     },
     "textbook-sh@0.2.0": {
-      "@opentui/core": "0.9.7"
+      "@opentui/core": "0.9.12"
     }
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
     "@foundry/tsconfig": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "husky": "9.1.7",
-    "knip": "6.47.0",
+    "knip": "6.49.0",
     "sherif": "1.13.0",
     "turbo": "^2.11.13",
     "typescript": "^6.0.3",
     "ultracite": "7.11.0",
     "varlock": "1.25.0",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "packageManager": "bun@1.4.5",
   "packageExtensions": {
-    "@opentui/react@0.9.7": {
+    "bun-ffi-structs@0.3.1": {
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "@opentui/react@0.9.12": {
       "peerDependenciesMeta": {
         "react-devtools-core": {
           "optional": true
@@ -87,16 +97,11 @@
           "optional": true
         }
       }
-    },
-    "bun-ffi-structs@0.3.1": {
-      "peerDependenciesMeta": {
-        "typescript": {
-          "optional": true
-        }
-      }
     }
   },
   "patchedDependencies": {
-    "vitest@5.1.1": "patches/vitest@5.1.1.patch"
+    "vitest@5.1.2": "patches/vitest@5.1.2.patch",
+    "ai-sdk-provider-claude-code@4.4.1": "patches/ai-sdk-provider-claude-code@4.4.1.patch",
+    "@mariozechner/pi-ai@0.52.12": "patches/@mariozechner%2Fpi-ai@0.52.12.patch"
   }
 }

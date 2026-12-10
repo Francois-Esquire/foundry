@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +15,7 @@ export const FIXTURES = resolve(
 );
 
 const DIST = resolve(import.meta.dirname, "../../../dist/index.js");
+const LINT_TIMEOUT_MS = 30_000;
 
 export const RULE_NAMES = [
   "consumed-by-harness",
@@ -142,25 +143,29 @@ export function lintWithOxlint(
     dirname(require.resolve("oxlint/package.json")),
     "bin/oxlint"
   );
-  const config = join(
-    mkdtempSync(join(tmpdir(), "foundry-oxlint-")),
-    ".oxlintrc.json"
-  );
-  writeFileSync(
-    config,
-    JSON.stringify({
-      categories: { correctness: "off" },
-      jsPlugins: [DIST],
-      plugins: [],
-      rules: rulesConfig(),
-      settings:
-        settings === undefined ? {} : { foundry: { prompts: settings } },
-    })
-  );
-  const run = spawnSync(binary, ["-c", config, "--format", "json", ...files], {
-    cwd,
-    encoding: "utf8",
-  });
+  const configDir = mkdtempSync(join(tmpdir(), "foundry-oxlint-"));
+  const config = join(configDir, ".oxlintrc.json");
+  let run: SpawnSyncReturns<string>;
+  try {
+    writeFileSync(
+      config,
+      JSON.stringify({
+        categories: { correctness: "off" },
+        jsPlugins: [DIST],
+        plugins: [],
+        rules: rulesConfig(),
+        settings:
+          settings === undefined ? {} : { foundry: { prompts: settings } },
+      })
+    );
+    run = spawnSync(binary, ["-c", config, "--format", "json", ...files], {
+      cwd,
+      encoding: "utf8",
+      timeout: LINT_TIMEOUT_MS,
+    });
+  } finally {
+    rmSync(configDir, { force: true, recursive: true });
+  }
   if (run.error !== undefined) {
     throw run.error;
   }
@@ -243,6 +248,7 @@ export function lintWithBiome(
   const run = spawnSync(binary, ["lint", "--reporter=json", ...files], {
     cwd,
     encoding: "utf8",
+    timeout: LINT_TIMEOUT_MS,
   });
   if (run.error !== undefined) {
     throw run.error;

@@ -623,7 +623,6 @@ describe("the Module Gateway serving a Program", () => {
         signal: options.signal ?? new AbortController().signal,
       });
 
-    // 1. Deny a pending approval -> rejects with unauthorized
     const deniedCall = callNotify("live-deny");
     const deniedPending = await waitForPending();
     expect(deniedPending.sessionId, "pending omits sessionId").toBeUndefined();
@@ -640,7 +639,6 @@ describe("the Module Gateway serving a Program", () => {
     });
     expect(calls, "handler never ran on deny").toBe(0);
 
-    // 2. Allow once -> succeeds once and exhausts the grant
     const onceCall = callNotify("live-once-1");
     const oncePending = await waitForPending();
     await host.store.authorization.approve(oncePending.id, {
@@ -653,7 +651,6 @@ describe("the Module Gateway serving a Program", () => {
       output: { calls: 1, input: { id: "live-once-1" } },
     });
 
-    // Next call opens a fresh pending grant; approve for this session
     const sessionCall1 = callNotify("live-session-1");
     const sessionPending = await waitForPending();
     expect(sessionPending.id, "fresh pending after once").not.toBe(
@@ -676,7 +673,6 @@ describe("the Module Gateway serving a Program", () => {
       output: { calls: 3, input: { id: "live-session-2" } },
     });
 
-    // A different runtime instance does not match the session-scoped grant
     const otherRuntime = {
       ...host.runtime,
       runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-2"),
@@ -694,13 +690,11 @@ describe("the Module Gateway serving a Program", () => {
       "session grant does not cross runtime instances"
     ).rejects.toMatchObject({ code: "unauthorized" });
 
-    // Revoke session grant so subsequent calls require approval again
     await host.store.authorization.revoke(
       { grantId: sessionPending.id, kind: "grant" },
       "Session ended"
     );
 
-    // 3. Caller abort cancels the pending grant cleanly
     const abortController = new AbortController();
     const abortedCall = callNotify("live-abort", {
       signal: abortController.signal,
@@ -715,7 +709,6 @@ describe("the Module Gateway serving a Program", () => {
       "aborted pending grant is revoked"
     ).toBe("revoked");
 
-    // 4. Timeout cancels the pending grant and rejects unauthorized
     const timingOutDispatcher = createModuleGatewayRuntimeDispatcher({
       liveApprovals: { timeoutMs: 25 },
       providers: [
@@ -756,7 +749,6 @@ describe("the Module Gateway serving a Program", () => {
       "timed out pending grant is revoked"
     ).toBe("revoked");
 
-    // 5. Caller abort or timeout racing with approval never revokes an approved grant
     const slowLookup = Promise.withResolvers<null>();
     const getGrantSpy = vi
       .spyOn(host.store.authorization, "getGrant")
@@ -784,7 +776,6 @@ describe("the Module Gateway serving a Program", () => {
       "Reset after race test"
     );
 
-    // 5b. Failed getGrant lookup cancels the pending grant and rethrows
     const lookupFailSpy = vi
       .spyOn(host.store.authorization, "getGrant")
       .mockRejectedValueOnce(new Error("lookup failed"));
@@ -808,7 +799,6 @@ describe("the Module Gateway serving a Program", () => {
       "failed lookup cancels pending grant"
     ).toBe("revoked");
 
-    // 6. Approving one concurrent request with a reusable grant unblocks siblings and cancels duplicate pending grants
     const sibling1 = callNotify("live-sibling-1");
     const sibling2 = callNotify("live-sibling-2");
     let siblingPending: readonly (typeof deniedPending)[] = [];
@@ -848,7 +838,6 @@ describe("the Module Gateway serving a Program", () => {
       "Reset after sibling test"
     );
 
-    // 7. Revoking while authorization.request is in flight cancels the newly created pending grant
     const requestGate = Promise.withResolvers<void>();
     const requestStarted = Promise.withResolvers<void>();
     const originalRequest = host.store.authorization.request.bind(
@@ -884,7 +873,6 @@ describe("the Module Gateway serving a Program", () => {
       "in-flight pending grant cancelled after revoke"
     ).toEqual([]);
 
-    // 8. Blocking deny restriction fails immediately without opening a pending grant
     await host.store.authorization.restrict({
       holder: {
         kind: "exact",

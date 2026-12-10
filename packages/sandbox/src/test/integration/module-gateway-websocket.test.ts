@@ -1,14 +1,23 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { clearTimeout, setTimeout } from "node:timers";
+import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createContainers } from "../../containers/containers";
 import { createMicrosandboxDriver } from "../../providers/microsandbox";
 import { MemoryContainerStore } from "../../store/memory";
-import { MODULE_GATEWAY_SERVER } from "../helpers/module-gateway-server";
+
+const MODULE_GATEWAY_SERVER_FIXTURE = fileURLToPath(
+  new URL("../fixtures/module-gateway-server.mjs", import.meta.url)
+);
+const MODULE_GATEWAY_SERVER = readFileSync(
+  MODULE_GATEWAY_SERVER_FIXTURE,
+  "utf8"
+);
 
 const APPLICATION_CLOSE_TIMEOUT_MS = 1000;
 const RAW_CLOSE_TIMEOUT_MS = 5000;
@@ -31,7 +40,7 @@ interface Endpoint extends AsyncDisposable {
 }
 
 async function startHost(): Promise<Endpoint> {
-  const child = spawn("bun", ["-e", MODULE_GATEWAY_SERVER], {
+  const child = spawn("bun", [MODULE_GATEWAY_SERVER_FIXTURE], {
     env: { ...process.env, PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -747,7 +747,6 @@ describe("http monitor failures and strict mode", () => {
         pending: { input: { task: "concurrent" }, workflow: "ship" },
       });
 
-      // A concurrent handler failure written while a 304 is in flight is preserved.
       const handlerFailure = {
         count: 1,
         error: "handler boom",

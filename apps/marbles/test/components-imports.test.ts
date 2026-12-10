@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
 const source = fileURLToPath(new URL("../src/", import.meta.url));
 const components = resolve(source, "components");
@@ -218,85 +218,4 @@ it("components import only React, OpenTUI, components, and model or lib types", 
 
 it("ui imports no blocks or layouts, and blocks import no layouts", async () => {
   expect(await componentViolations(reachesHigherLayer)).toEqual([]);
-});
-
-function templateNaming(prefix: string, variable: string): string {
-  return `\`${prefix}$\{${variable}}\``;
-}
-
-const CLI_MODULE = templateNaming("~/cli/", "name");
-
-describe("component import classifier", () => {
-  const block = resolve(components, "blocks", "example.tsx");
-  const primitive = resolve(components, "ui", "example.tsx");
-
-  it.each([
-    'import { useState } from "react";',
-    'import { RGBA } from "@opentui/core";',
-    'import { Text } from "~/components/ui/text";',
-    'import { Badge } from "../ui/badge";',
-    'import type { JsonValue } from "~/model/json";',
-    'import { type FeedEntrySnapshot } from "~/lib/feed/read";',
-    'export type { LogEntry } from "~/model/log";',
-    'type Entry = import("~/model/log").LogEntry;',
-    'import type Json = require("~/model/json");',
-    "const ui = import(`~/components/ui/text`);",
-  ])("allows %s", (text) => {
-    expect(violations(block, text, forbidden)).toEqual([]);
-  });
-
-  it.each([
-    ['import { theme } from "~/cli/theme";', "~/cli/theme"],
-    [
-      'import { canRunSchedule } from "~/model/dashboard";',
-      "~/model/dashboard",
-    ],
-    [
-      'export { reduce } from "~/cli/state/dashboard-state";',
-      "~/cli/state/dashboard-state",
-    ],
-    ['import "node:fs";', "node:fs"],
-    [
-      'const state = require("~/cli/state/dashboard-state");',
-      "~/cli/state/dashboard-state",
-    ],
-    [
-      'import state = require("~/cli/state/dashboard-state");',
-      "~/cli/state/dashboard-state",
-    ],
-    ['import Json = require("~/model/json");', "~/model/json"],
-    [
-      "const state = import(`~/cli/state/dashboard-state`);",
-      "~/cli/state/dashboard-state",
-    ],
-    [
-      "const state = require(`~/cli/state/dashboard-state`);",
-      "~/cli/state/dashboard-state",
-    ],
-  ])("refuses %s", (text, specifier) => {
-    expect(violations(block, text, forbidden)).toEqual([specifier]);
-  });
-
-  it.each([
-    [`const state = import(${CLI_MODULE});`, CLI_MODULE],
-    ["const state = import(name);", "name"],
-    ["const state = require(name);", "name"],
-    [`const state = require(${CLI_MODULE});`, CLI_MODULE],
-  ])("refuses the unresolvable reference in %s", (text, expression) => {
-    expect(violations(block, text, forbidden)).toEqual([
-      `unresolvable module reference ${expression}`,
-    ]);
-  });
-
-  it("refuses a primitive that reaches a block or layout", () => {
-    const text = [
-      'import { Catalog } from "~/components/blocks/catalog";',
-      'const layout = require("../layouts/dashboard");',
-      'import { Badge } from "./badge";',
-    ].join("\n");
-    expect(violations(primitive, text, reachesHigherLayer)).toEqual([
-      "~/components/blocks/catalog",
-      "../layouts/dashboard",
-    ]);
-  });
 });

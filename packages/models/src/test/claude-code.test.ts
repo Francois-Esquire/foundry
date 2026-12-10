@@ -1111,14 +1111,8 @@ describe("the Claude Code provider", () => {
     made.push(fake);
     return fake;
   };
-  const saved = { ...process.env };
   afterEach(() => {
-    for (const name of Object.keys(process.env)) {
-      if (!(name in saved)) {
-        delete process.env[name];
-      }
-    }
-    Object.assign(process.env, saved);
+    vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
       fake.remove();
     }
@@ -1154,8 +1148,13 @@ describe("the Claude Code provider", () => {
         },
         { displayName: "Canonical Sonnet", value: "claude-sonnet-5" },
       ],
+      recordEnv: [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_LATE_TOKEN",
+        "CLAUDE_TEST_ACCOUNT",
+      ],
     });
-    process.env.ANTHROPIC_API_KEY = "workspace-key";
+    vi.stubEnv("ANTHROPIC_API_KEY", "workspace-key");
     const rows = await claudeCodeModels({
       binPath: fake.bin,
       env: machine(fake),
@@ -1193,7 +1192,7 @@ describe("the Claude Code provider", () => {
       "listing hides the workspace key"
     ).toBeUndefined();
 
-    process.env.FOUNDRY_ROOT = fake.root;
+    vi.stubEnv("FOUNDRY_ROOT", fake.root);
     const provider = claudeCodeProvider({
       config: {
         available: true,
@@ -1220,7 +1219,7 @@ describe("the Claude Code provider", () => {
     const model = models
       .resolve("text", "opus")
       .open({ nativeMaxTurns: 7, workingDirectory: fake.root });
-    process.env.ANTHROPIC_LATE_TOKEN = "late";
+    vi.stubEnv("ANTHROPIC_LATE_TOKEN", "late");
     const first = await generateText({ model, prompt: "hi" });
     const second = await generateText({ model, prompt: "again" });
     const streamed = streamText({
@@ -1293,7 +1292,7 @@ describe("the Claude Code provider", () => {
     const fake = cli();
     const go = join(fake.root, "go");
     fake.configure({ failAfter: go, stderr: "the CLI could not sign in" });
-    process.env.FOUNDRY_ROOT = fake.root;
+    vi.stubEnv("FOUNDRY_ROOT", fake.root);
     const provider = claudeCodeProvider({
       config: { defaultSettings: { pathToClaudeCodeExecutable: fake.bin } },
       env: machine(fake),

@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  color: #171717;
+  background: #fff;
+}
+
+main {
+  max-width: 44rem;
+  margin: 4rem auto;
+  padding: 0 2rem;
+}
+
+h1 {
+  font-size: 2rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+p {
+  color: #666;
+  line-height: 1.6;
+}
+
+button {
+  border: 1px solid #ccc;
+  border-radius: 0.5rem;
+  padding: 0.6rem 1rem;
+  background: #fafafa;
+  font: inherit;
+  cursor: pointer;
+}

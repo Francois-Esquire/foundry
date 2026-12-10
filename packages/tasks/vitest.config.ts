@@ -8,8 +8,6 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "html"],
     },
-    globals: true,
     include: ["src/test/**/*.test.ts"],
-    server: { deps: { inline: ["zod"] } },
   },
 });
