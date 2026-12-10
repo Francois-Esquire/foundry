@@ -4,7 +4,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  readSync,
   statSync,
 } from "node:fs";
 import { connect as connectSocket, type Socket } from "node:net";
@@ -53,6 +53,7 @@ import { version } from "../../package.json";
 export interface ConnectOptions {
   readonly daemonEntry?: string;
   readonly layout: Layout;
+  readonly replace?: boolean;
   readonly start?: boolean;
   readonly timeoutMs?: number;
 }
@@ -257,10 +258,24 @@ function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
   return { child, logOffset, logPath };
 }
 
+const STARTUP_LOG_READ_BYTES = 64 * 1024;
+
 function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
+  let fd: number | undefined;
   try {
-    const content = readFileSync(spawned.logPath);
-    const added = content.subarray(spawned.logOffset).toString("utf8");
+    fd = openSync(spawned.logPath, "r");
+    const buffer = Buffer.allocUnsafe(STARTUP_LOG_READ_BYTES);
+    const bytesRead = readSync(
+      fd,
+      buffer,
+      0,
+      STARTUP_LOG_READ_BYTES,
+      spawned.logOffset
+    );
+    if (bytesRead <= 0) {
+      return undefined;
+    }
+    const added = buffer.subarray(0, bytesRead).toString("utf8");
     const line = added
       .split("\n")
       .map((entry) => entry.trim())
@@ -268,6 +283,14 @@ function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
     return line === undefined ? undefined : line.slice("marbles: ".length);
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
   }
 }
 interface Opened {
@@ -322,7 +345,12 @@ async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
 }
 
 export async function connect(options: ConnectOptions): Promise<MarblesClient> {
-  const { layout, start = true, timeoutMs = START_TIMEOUT_MS } = options;
+  const {
+    layout,
+    start = true,
+    replace = start,
+    timeoutMs = START_TIMEOUT_MS,
+  } = options;
   const found = await tryOpen(layout, timeoutMs);
   if (!(found || start)) {
     if (daemonAlive(layout)) {
@@ -339,7 +367,7 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
     layout
   );
   if (opened.hello.version !== version || opened.hello.protocol !== PROTOCOL) {
-    if (!(start && isDaemonOlder(opened.hello))) {
+    if (!(replace && isDaemonOlder(opened.hello))) {
       opened.channel.close();
       throw incompatible(opened.hello, layout);
     }
@@ -639,10 +667,22 @@ function clientOver(
     },
     workspace: (summary) => remoteWorkspace(command, summary, layout),
     async workspaces() {
-      const { items } = await command("workspaces.list", {
-        hostedOnly: true,
-      });
-      return items;
+      const items: WorkspaceSummary[] = [];
+      let cursor: number | undefined;
+      for (;;) {
+        const page = await command("workspaces.list", {
+          ...(cursor === undefined ? {} : { cursor }),
+          hostedOnly: true,
+        });
+        items.push(...page.items);
+        if (
+          page.nextCursor === undefined ||
+          (cursor !== undefined && page.nextCursor <= cursor)
+        ) {
+          return items;
+        }
+        cursor = page.nextCursor;
+      }
     },
   };
 }

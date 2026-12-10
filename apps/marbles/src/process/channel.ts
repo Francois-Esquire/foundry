@@ -123,6 +123,7 @@ export class Channel {
     } catch (error) {
       this.#send({
         error: {
+          code: "invalid_result",
           message: `the reply could not be encoded: ${wireError(error).message}`,
         },
         id,
@@ -192,8 +193,14 @@ export function socketTransport(socket: Socket): Transport {
       socket.on("data", (chunk: string) => split(chunk));
     },
     send(message) {
+      const encoded = encode(message);
+      if (Buffer.byteLength(encoded) > MAX_LINE_BYTES) {
+        throw new Error(
+          `message exceeds ${String(MAX_LINE_BYTES)} byte frame limit`
+        );
+      }
       if (!socket.destroyed) {
-        socket.write(encode(message));
+        socket.write(encoded);
       }
     },
   };

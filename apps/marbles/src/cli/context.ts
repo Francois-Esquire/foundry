@@ -228,13 +228,25 @@ const DAEMON_TASK_HANDLERS: {
   },
 };
 
+const READ_TASK_KINDS: ReadonlySet<TaskCommandKind> = new Set([
+  "dependencies",
+  "get",
+  "inspect",
+  "list",
+  "ready",
+]);
+
 async function runDaemonTask<K extends TaskCommandKind>(
   layout: Layout,
   flags: GlobalFlags,
   command: TaskCommand<K>,
   workspace?: string
 ): Promise<TaskCommandResult<K>> {
-  const client = await connect({ layout, start: true });
+  const client = await connect({
+    layout,
+    replace: !READ_TASK_KINDS.has(command.kind),
+    start: true,
+  });
   try {
     const handler: TaskHandler<K> = DAEMON_TASK_HANDLERS[command.kind];
     return await handler(client, flags, command, workspace);

@@ -176,4 +176,28 @@ describe("the socket transport's line limit", () => {
     await vi.waitFor(() => expect(seen).toEqual([filler]));
     expect(channel.open).toBe(true);
   });
+
+  it("replies with an invalid_result error instead of disconnecting when a reply exceeds the limit", async () => {
+    const { client, server } = await socketPair();
+    const serverChannel = new Channel(socketTransport(server), {
+      request: (method) => {
+        if (method === "oversized") {
+          return Promise.resolve({ blob: "x".repeat(MAX_LINE_BYTES) });
+        }
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const clientChannel = new Channel(socketTransport(client));
+    try {
+      await expect(clientChannel.request("oversized")).rejects.toMatchObject({
+        code: "invalid_result",
+      });
+      expect(serverChannel.open).toBe(true);
+      expect(clientChannel.open).toBe(true);
+      expect(await clientChannel.request("ping")).toEqual({ ok: true });
+    } finally {
+      clientChannel.close();
+      serverChannel.close();
+    }
+  });
 });

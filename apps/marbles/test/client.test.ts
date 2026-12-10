@@ -239,6 +239,66 @@ describe("connecting to the Marbles process", () => {
     expect(newerProtocolAsked).toEqual(["hello"]);
   });
 
+  it("refuses an older daemon without shutting it down when replace is false", async () => {
+    const olderAt = machine();
+    const asked = await fakeDaemon(olderAt, () => ({
+      ...oldHello(olderAt),
+      protocol: PROTOCOL - 1,
+      version,
+    }));
+    await expect(
+      connect({ layout: olderAt, replace: false, start: true, timeoutMs: 2000 })
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+    expect(asked).toEqual(["hello"]);
+  });
+
+  it("reads every page of hosted workspaces in client.workspaces()", async () => {
+    const at = machine();
+    let calls = 0;
+    await fakeDaemon(at, (method) => {
+      if (method === "hello") {
+        return { ...oldHello(at), version };
+      }
+      calls += 1;
+      if (calls === 1) {
+        return {
+          items: [
+            {
+              config: null,
+              id: "ws-1",
+              root: "/tmp/ws-1",
+              state: "ready",
+            },
+          ],
+          nextCursor: 1,
+          total: 2,
+        };
+      }
+      return {
+        items: [
+          {
+            config: null,
+            id: "ws-2",
+            root: "/tmp/ws-2",
+            state: "ready",
+          },
+        ],
+        total: 2,
+      };
+    });
+    const client = await connect({ layout: at, start: false, timeoutMs: 2000 });
+    try {
+      const listed = await client.workspaces();
+      expect(listed.map((ws) => ws.id)).toEqual(["ws-1", "ws-2"]);
+      expect(calls).toBe(2);
+    } finally {
+      client.close();
+    }
+  });
+
   it("accepts extra fields on command results while rejecting malformed ones", async () => {
     const at = machine();
     let mode: "extra" | "malformed" = "extra";

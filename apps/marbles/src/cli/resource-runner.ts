@@ -271,7 +271,11 @@ export async function listResources(
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
-  const client = await connect({ layout: context.layout, start: true });
+  const client = await connect({
+    layout: context.layout,
+    replace: false,
+    start: true,
+  });
   try {
     const { here, workspace } = await resolveScope(client, scopeInput, context);
     const items = await fetchResourceItems(client, kind, workspace);
@@ -304,7 +308,11 @@ export async function getResource(
   scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
-  const client = await connect({ layout: context.layout, start: true });
+  const client = await connect({
+    layout: context.layout,
+    replace: false,
+    start: true,
+  });
   try {
     const { workspace } = await resolveScope(client, scopeInput, context);
     const found = await fetchResourceDetail(client, kind, id, workspace);
