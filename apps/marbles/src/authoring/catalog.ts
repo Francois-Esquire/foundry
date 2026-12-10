@@ -200,6 +200,10 @@ export class Catalog {
     return { ...this.#defaults };
   }
 
+  defaultsFile(): string | undefined {
+    return this.#defaultsFile;
+  }
+
   poolFor(origin: string | undefined): string | undefined {
     return origin === undefined
       ? undefined

@@ -5,7 +5,7 @@ import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { LogEntry } from "~/model/log";
-import type { SettingsChange } from "~/model/settings";
+import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import type { MarblesClient } from "~/process/client";
 import { connect } from "~/process/client";
 import { openDashboard } from "~/tui/app";
@@ -14,7 +14,11 @@ import { applyTheme } from "~/tui/theme";
 import { createStarter } from "~/workspace/create";
 import { Diagnostics } from "~/workspace/diagnostics";
 import { findWorkspace, recordedWorkspace } from "~/workspace/open";
-import { discoverProviderSetup } from "~/workspace/provider-setup";
+import {
+  applyProviderSettingAction,
+  discoverProviderSetup,
+  loadProviderSettings,
+} from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
 
 const REFRESH_MS = 200;
@@ -47,17 +51,29 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
 
 interface LocalState {
   readonly decorate: (snapshot: DashboardSnapshot) => DashboardSnapshot;
+  readonly refreshProviders: () => Promise<void>;
   readonly report: (line: string, level?: LogEntry["level"]) => void;
-  readonly save: (changes: SettingsChange) => void;
+  readonly save: (changes: SettingsChange) => Promise<void>;
 }
 
 function localState(args: GlobalFlags): LocalState {
   let loaded = loadSettings(settingsPath(args.state));
+  let providers: readonly ProviderSettingSnapshot[] | undefined;
   applyTheme(loaded.settings.theme);
   const diagnostics = new Diagnostics();
   if (loaded.problem) {
     diagnostics.add(`[settings] ${loaded.problem} (${loaded.path})`, "warn");
   }
+  const refreshProviders = async (): Promise<void> => {
+    try {
+      providers = await loadProviderSettings({ state: args.state });
+    } catch (error) {
+      diagnostics.add(
+        `[settings] could not load providers: ${String(error)}`,
+        "warn"
+      );
+    }
+  };
   return {
     decorate: (snapshot) => ({
       ...snapshot,
@@ -71,15 +87,33 @@ function localState(args: GlobalFlags): LocalState {
       settings: {
         path: loaded.path,
         ...(loaded.problem ? { problem: loaded.problem } : {}),
+        ...(providers === undefined ? {} : { providers }),
         theme: loaded.settings.theme,
+        ...(snapshot.workspaceConfig === undefined
+          ? {}
+          : { workspaceConfig: snapshot.workspaceConfig }),
       },
     }),
+    refreshProviders,
     report: (line, level) => diagnostics.add(line, level),
-    save(changes: SettingsChange) {
-      const saved = saveSettings(loaded.path, changes);
-      loaded = { path: loaded.path, settings: saved };
-      applyTheme(saved.theme);
-      diagnostics.add(`[settings] theme ${saved.theme}`);
+    async save(changes: SettingsChange) {
+      if (changes.theme !== undefined) {
+        const saved = saveSettings(loaded.path, { theme: changes.theme });
+        loaded = { path: loaded.path, settings: saved };
+        applyTheme(saved.theme);
+        diagnostics.add(`[settings] theme ${saved.theme}`);
+      }
+      if (changes.providerAction !== undefined) {
+        try {
+          const message = await applyProviderSettingAction({
+            action: changes.providerAction,
+            state: args.state,
+          });
+          diagnostics.add(`[settings] ${message}`);
+        } finally {
+          await refreshProviders();
+        }
+      }
     },
   };
 }
@@ -214,6 +248,7 @@ async function runRemote(
     if (controller.signal.aborted) {
       return;
     }
+    await local.refreshProviders();
     const session = remoteSession(client, attached, terminal, local);
     await session.refresh();
     if (!(await terminal.entry)) {
@@ -333,7 +368,7 @@ function remoteSession(
   follow(attached);
 
   const settings = async (changes: SettingsChange): Promise<void> => {
-    local.save(changes);
+    await local.save(changes);
     republish();
   };
   const connectActions = (): void => {

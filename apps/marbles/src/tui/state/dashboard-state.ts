@@ -1,3 +1,4 @@
+import type { SettingsScope } from "~/model/settings";
 import {
   type DashboardSelection,
   type DashboardSnapshot,
@@ -84,6 +85,8 @@ export interface DashboardState {
   >;
   readonly searching: boolean;
   readonly selected?: DashboardSelection;
+  readonly settingsProvider: number;
+  readonly settingsScope: SettingsScope;
   readonly tab: InspectorTab;
   readonly view: PrimaryView;
 }
@@ -132,7 +135,13 @@ export type DashboardEvent =
   | { readonly type: "log-source" }
   | { readonly type: "log-follow" }
   | { readonly type: "log-clear" }
-  | { readonly type: "breakdown"; readonly open: boolean };
+  | { readonly type: "breakdown"; readonly open: boolean }
+  | { readonly type: "settings-scope"; readonly scope?: SettingsScope }
+  | {
+      readonly type: "settings-provider";
+      readonly by: number;
+      readonly count: number;
+    };
 
 export function launchesDirectly(definition: DefinitionSnapshot): boolean {
   return definition.input !== undefined && definition.input.fields.length === 0;
@@ -212,6 +221,8 @@ export function initialState(snapshot: DashboardSnapshot): DashboardState {
     remembered: selected ? { [selected.kind]: selected } : {},
     searching: false,
     selected,
+    settingsProvider: 0,
+    settingsScope: "global",
     tab: "overview",
     view: viewOfPane(focused),
   };
@@ -501,6 +512,28 @@ function movePicker(
   return { ...state, picker: next ?? state.picker };
 }
 
+function setSettingsScope(
+  state: DashboardState,
+  scope: SettingsScope | undefined
+): DashboardState {
+  const nextScope: SettingsScope =
+    scope ?? (state.settingsScope === "global" ? "workspace" : "global");
+  return { ...state, settingsScope: nextScope };
+}
+
+function moveSettingsProvider(
+  state: DashboardState,
+  by: number,
+  count: number
+): DashboardState {
+  if (count <= 0) {
+    return state;
+  }
+  const current = Math.max(0, Math.min(count - 1, state.settingsProvider));
+  const next = (((current + by) % count) + count) % count;
+  return { ...state, settingsProvider: next };
+}
+
 export function reduce(
   state: DashboardState,
   event: DashboardEvent,
@@ -681,6 +714,10 @@ export function reduce(
             view: "overview",
           }
         : { ...state, breakdown: false };
+    case "settings-scope":
+      return setSettingsScope(state, event.scope);
+    case "settings-provider":
+      return moveSettingsProvider(state, event.by, event.count);
     default:
       return state;
   }
