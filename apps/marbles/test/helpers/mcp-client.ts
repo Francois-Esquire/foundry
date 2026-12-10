@@ -3,9 +3,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { expect } from "vitest";
 import { z } from "zod";
-import type { McpServerOptions } from "~/mcp/resources";
+import type { DaemonCommand, McpServerOptions } from "~/mcp/resources";
 import { createMcpServer } from "~/mcp/server";
-import { NotHostedError } from "~/model/errors";
+import { DaemonCommandError, type ErrorCandidate } from "~/process/contract";
 
 export type ToolResult = z.infer<typeof CallToolResultSchema>;
 
@@ -15,24 +15,38 @@ export interface Connected {
   close(): Promise<void>;
 }
 
-function unhosted(id: string): Promise<never> {
-  return Promise.reject(
-    new NotHostedError(`nothing hosts workspace ${id} in this test`)
-  );
+export interface ConnectMcpOptions extends Partial<McpServerOptions> {
+  readonly clientCapabilities?: ConstructorParameters<typeof Client>[1];
+  readonly command?: DaemonCommand;
 }
 
 export async function connectMcp(
-  options: Partial<McpServerOptions>
+  options: ConnectMcpOptions = {}
 ): Promise<Connected> {
+  const { clientCapabilities, command, connect, ...rest } = options;
   const server = createMcpServer({
-    hosted: (id) => unhosted(id),
-    id: "own",
-    tasks: () => Promise.reject(new Error("no tasks in this test")),
-    workspaces: () => Promise.resolve([]),
-    ...options,
+    connect:
+      connect ??
+      (() =>
+        Promise.resolve({
+          close: () => undefined,
+          command:
+            command ??
+            ((method) =>
+              Promise.reject(
+                new DaemonCommandError(
+                  "failed",
+                  `unhandled daemon command "${method}" in test`
+                )
+              )),
+        })),
+    ...rest,
   });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "marbles-test", version: "1.0.0" });
+  const client = new Client(
+    { name: "marbles-test", version: "1.0.0" },
+    clientCapabilities
+  );
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
   return {
     call: async (name, args = {}) =>
@@ -55,12 +69,24 @@ export function textOf(result: ToolResult): string {
   return block.text;
 }
 
+const candidateSchema = z.strictObject({
+  id: z.string(),
+  root: z.string(),
+});
+
 const refusal = z.strictObject({
-  error: z.strictObject({ code: z.string(), message: z.string() }),
+  error: z.strictObject({
+    candidates: z.array(candidateSchema).optional(),
+    code: z.string(),
+    hint: z.string().optional(),
+    message: z.string(),
+  }),
 });
 
 export function refused(result: ToolResult): {
+  readonly candidates?: readonly ErrorCandidate[];
   readonly code: string;
+  readonly hint?: string;
   readonly message: string;
 } {
   expect(result.isError, textOf(result)).toBe(true);

@@ -131,26 +131,36 @@ A generation that has lost its daemon control channel while still alive. It
 stops admitting new work and drains running work without cancelling suspended
 runs, escalating to a cancelling stop only if explicitly signalled.
 
-## Durable resources
+## Daemon and durable resources
 
-**Known workspace**
+**Daemon**:
+The single local process per state root that owns the control socket, durable
+state, workspace registry, and generation supervision ("changing of the guard"),
+without loading or executing user workspace source.
 
-A project Marbles has recorded under a workspace ID. Tasks, runs, sessions,
-artifacts and sandboxes record their originating workspace as attribution.
-A resource reference identifies the resource by kind and ID.
+**Recorded workspace**:
+A project root known to the daemon's durable registry. Its history remains
+queryable even when it is not currently loaded.
 
-**Workspace attachment**
-
-The instruction for the daemon to host a known workspace using a particular
+**Workspace attachment**:
+The instruction for the daemon to host a recorded workspace using a particular
 source and working directory. It lasts until the workspace is detached.
 
-**Hosted workspace**
+**Hosted workspace**:
+A recorded workspace currently loaded in a live generation (starting, ready,
+reloading, or in an error state). Detaching unhosts it without deleting its
+durable history.
 
-A workspace the running daemon has taken responsibility for. Its generation
-can be starting, ready, reloading or in an error state.
+**Resource**:
+A durable entity (`task`, `run`, `session`, `artifact`, or `sandbox`) with its
+own independent identity; a resource reference identifies it by kind and ID.
 
-**Observer delivery**
+**Workspace attribution**:
+The optional relationship associating a resource with its originating workspace
+for filtering or execution context, rather than treating a workspace as a
+mandatory container.
 
-One named observer's opportunity to handle a matching event. Propagation
-gives observers in the nearest enclosing workspace an opportunity to handle
-the same event with its original workspace identity.
+**Observer delivery**:
+One named observer's opportunity to handle a matching event. Propagation gives
+observers in the nearest enclosing workspace an opportunity to handle the same
+event with its original workspace identity.

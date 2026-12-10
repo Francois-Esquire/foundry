@@ -1,18 +1,17 @@
-import { resolve } from "node:path";
-import { resolveWorkspaceTarget } from "~/cli/resource-runner";
 import type { Triggers } from "~/create";
 import { type Layout, layout as resolveLayout } from "~/layout";
-import type { TaskCommand, TaskCommandResult } from "~/model/tasks";
+import type {
+  TaskCommand,
+  TaskCommandKind,
+  TaskCommandResult,
+} from "~/model/tasks";
 import type { Hosted } from "~/process/access";
 import { attachToProcess } from "~/process/access";
+import { connect, type MarblesClient } from "~/process/client";
+import { resolveClientWorkspace } from "~/process/scope";
 import type { HostOptions, OpenedWorkspace } from "~/workspace/open";
-import {
-  findWorkspace,
-  hostTriggers,
-  openWorkspace,
-  recordedWorkspace,
-  runStoredTask,
-} from "~/workspace/open";
+import { findWorkspace, hostTriggers, openWorkspace } from "~/workspace/open";
+import { DEFAULT_SOURCE, resolveSource } from "~/workspace/source";
 
 export interface GlobalFlags extends HostOptions {
   readonly directory: string;
@@ -41,7 +40,10 @@ export interface CliContext {
     readonly triggers: Triggers;
   }>;
   output<T>(data: T, render: (value: T) => string): void;
-  runTask(command: TaskCommand, workspace?: string): Promise<TaskCommandResult>;
+  runTask<K extends TaskCommandKind>(
+    command: TaskCommand<K>,
+    workspace?: string
+  ): Promise<TaskCommandResult<K>>;
 }
 
 export interface CliContextOptions {
@@ -79,23 +81,178 @@ async function printErrors(
   }
 }
 
-async function openedForTasks(
+function resolveBase(flags: GlobalFlags, workspace?: string) {
+  return {
+    cwd: flags.directory,
+    ...(workspace === undefined ? {} : { selector: workspace }),
+    ...(workspace === undefined && flags.sourceExplicit
+      ? { source: flags.config }
+      : {}),
+  };
+}
+
+function resolveReadWorkspace(
+  client: MarblesClient,
+  flags: GlobalFlags,
+  workspace: string | undefined,
+  allowMissing: boolean
+): Promise<string | undefined> {
+  return resolveClientWorkspace(
+    (method, input) => client.command(method, input),
+    {
+      ...resolveBase(flags, workspace),
+      allowMissing,
+      mode: "read",
+    }
+  );
+}
+
+function ensureHostedWorkspace(
+  client: MarblesClient,
   flags: GlobalFlags,
   workspace?: string
-): Promise<OpenedWorkspace> {
-  if (workspace === undefined) {
-    return findWorkspace(flags);
-  }
-  const target = await resolveWorkspaceTarget(
-    resolve(flags.state),
-    flags.directory,
-    workspace
+): Promise<string> {
+  return resolveClientWorkspace(
+    (method, input) => client.command(method, input),
+    {
+      ...resolveBase(flags, workspace),
+      attach: async ({ config, root }) => {
+        const source =
+          config ??
+          resolveSource(
+            workspace === undefined ? flags.config : DEFAULT_SOURCE,
+            root
+          );
+        const attached = await client.attach(source, { root });
+        return attached.id;
+      },
+      mode: "write",
+    }
   );
-  const recorded = await recordedWorkspace(flags, target.id);
-  if (recorded !== undefined) {
-    return recorded;
+}
+
+type TaskHandler<K extends TaskCommandKind> = (
+  client: MarblesClient,
+  flags: GlobalFlags,
+  command: TaskCommand<K>,
+  workspace: string | undefined
+) => Promise<TaskCommandResult<K>>;
+
+function taskPage<T>(page: {
+  readonly items: readonly { readonly task: T }[];
+  readonly nextCursor?: number;
+  readonly total: number;
+}) {
+  return {
+    items: page.items.map(({ task }) => task),
+    ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    total: page.total,
+  };
+}
+
+const DAEMON_TASK_HANDLERS: {
+  readonly [K in TaskCommandKind]: TaskHandler<K>;
+} = {
+  async create(client, flags, command, workspace) {
+    const ws = await ensureHostedWorkspace(client, flags, workspace);
+    const { tasks } = await client.command("tasks.create", {
+      tasks: [...command.tasks],
+      workspace: ws,
+    });
+    return tasks;
+  },
+  async dependencies(client, flags, command, workspace) {
+    const ws = await resolveReadWorkspace(client, flags, workspace, true);
+    const { dependents, dependsOn } = await client.command(
+      "tasks.dependencies",
+      { id: command.id, ...(ws === undefined ? {} : { workspace: ws }) }
+    );
+    return { dependents, dependsOn };
+  },
+  async get(client, flags, command, workspace) {
+    const ws = await resolveReadWorkspace(client, flags, workspace, true);
+    const { item } = await client.command("tasks.get", {
+      ...(command.depth === undefined ? {} : { depth: command.depth }),
+      id: command.id,
+      ...(ws === undefined ? {} : { workspace: ws }),
+    });
+    return item.task;
+  },
+  async inspect(client, flags, command, workspace) {
+    const ws = await resolveReadWorkspace(client, flags, workspace, true);
+    const { item } = await client.command("tasks.get", {
+      ...(command.depth === undefined ? {} : { depth: command.depth }),
+      id: command.id,
+      relations: true,
+      ...(ws === undefined ? {} : { workspace: ws }),
+    });
+    return {
+      ...item.task,
+      dependents: item.dependents ?? [],
+      dependsOn: item.dependsOn ?? [],
+    };
+  },
+  async list(client, flags, command, workspace) {
+    const ws = await resolveReadWorkspace(client, flags, workspace, false);
+    const page = await client.command("tasks.list", {
+      query: command.query,
+      ...(ws === undefined ? {} : { workspace: ws }),
+    });
+    return taskPage(page);
+  },
+  async ready(client, flags, command, workspace) {
+    const ws = await resolveReadWorkspace(client, flags, workspace, false);
+    const page = await client.command("tasks.ready", {
+      query: command.query,
+      ...(ws === undefined ? {} : { workspace: ws }),
+    });
+    return taskPage(page);
+  },
+  async remove(client, flags, command, workspace) {
+    const ws = await ensureHostedWorkspace(client, flags, workspace);
+    return await client.command("tasks.remove", {
+      ...(command.expectedRevision === undefined
+        ? {}
+        : { expectedRevision: command.expectedRevision }),
+      id: command.id,
+      workspace: ws,
+    });
+  },
+  async update(client, flags, command, workspace) {
+    const ws = await ensureHostedWorkspace(client, flags, workspace);
+    const { tasks } = await client.command("tasks.update", {
+      updates: [...command.updates],
+      workspace: ws,
+    });
+    return tasks;
+  },
+};
+
+const READ_TASK_KINDS: ReadonlySet<TaskCommandKind> = new Set([
+  "dependencies",
+  "get",
+  "inspect",
+  "list",
+  "ready",
+]);
+
+async function runDaemonTask<K extends TaskCommandKind>(
+  layout: Layout,
+  flags: GlobalFlags,
+  command: TaskCommand<K>,
+  workspace?: string
+): Promise<TaskCommandResult<K>> {
+  const client = await connect({
+    layout,
+    replace: !READ_TASK_KINDS.has(command.kind),
+    start: true,
+  });
+  try {
+    const handler: TaskHandler<K> = DAEMON_TASK_HANDLERS[command.kind];
+    return await handler(client, flags, command, workspace);
+  } finally {
+    client.close();
   }
-  return findWorkspace({ ...flags, directory: target.root });
 }
 
 export function createCliContext(options: CliContextOptions): CliContext {
@@ -130,9 +287,7 @@ export function createCliContext(options: CliContextOptions): CliContext {
         io.print(text);
       }
     },
-    async runTask(command, workspace) {
-      const opened = await openedForTasks(flags, workspace);
-      return runStoredTask(flags.state, opened.workspace, command);
-    },
+    runTask: (command, workspace) =>
+      runDaemonTask(resolvedLayout, flags, command, workspace),
   };
 }

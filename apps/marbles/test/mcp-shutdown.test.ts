@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,8 +6,7 @@ import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { readResourceView } from "~/database/open";
-import { acquireLock, PROCESS_LOCK } from "~/state/locks";
+import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import {
@@ -46,6 +45,36 @@ function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+const resultSchema = z.object({
+  result: z.object({
+    content: z
+      .array(z.object({ text: z.string().optional(), type: z.string() }))
+      .optional(),
+    isError: z.boolean().optional(),
+  }),
+});
+
+async function call(
+  session: RawMcpSession,
+  name: string,
+  args: Record<string, unknown>
+) {
+  const answered = resultSchema.parse(
+    await session.request("tools/call", { arguments: args, name })
+  );
+  return answered.result;
+}
+
+async function stopDaemon(home: TestHome): Promise<void> {
+  execFileSync("bun", cliArgs("stop"), {
+    env: home.env,
+    stdio: "pipe",
+  });
+  await vi.waitFor(() => expect(daemonAlive(home.layout)).toBe(false), {
+    interval: 100,
+    timeout: 30_000,
+  });
+}
 interface Started {
   readonly relay: number;
   readonly server: number;
@@ -227,125 +256,6 @@ it("shuts down in order when the protocol output fails", async () => {
   }
 }, 30_000);
 
-const resultSchema = z.object({
-  result: z.object({
-    content: z
-      .array(z.object({ text: z.string().optional(), type: z.string() }))
-      .optional(),
-    isError: z.boolean().optional(),
-  }),
-});
-
-async function call(
-  session: RawMcpSession,
-  name: string,
-  args: Record<string, unknown>
-) {
-  const answered = resultSchema.parse(
-    await session.request("tools/call", { arguments: args, name })
-  );
-  return answered.result;
-}
-
-it("exits when a runtime shutdown outlives its deadline", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mm-"));
-  const home = testHome();
-  const source = join(root, "marbles.ts");
-  const spinning = join(root, "spinning");
-  let started: Started | undefined;
-  try {
-    await writeFile(
-      source,
-      `import { writeFileSync } from "node:fs";
-import { step, workflow } from "@foundry.sh/marbles";
-const spin = step("spinner").do(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  writeFileSync(${JSON.stringify(spinning)}, "");
-  const end = Date.now() + 15_000;
-  while (Date.now() < end) {}
-});
-export const spinWorkflow = workflow("spin").do(() => spin({}));`
-    );
-    const attached = spawnSync(
-      "bun",
-      [...cliArgs("start"), "--source", source],
-      { cwd: root, encoding: "utf8", env: home.env, timeout: 60_000 }
-    );
-    expect(attached.status, attached.stderr).toBe(0);
-    started = await start(root, "", { args: ["--source", source], home });
-    const { relay, server, session } = started;
-    const dispatched = await call(session, "enqueue_workflow", {
-      name: "spin",
-    });
-    const text = (dispatched.content ?? [])
-      .map((part) => part.text ?? part.type)
-      .join("\n");
-    expect(dispatched.isError, text).not.toBe(true);
-    await vi.waitFor(() => expect(existsSync(spinning)).toBe(true), {
-      timeout: 15_000,
-    });
-    session
-      .request("tools/call", {
-        arguments: { name: "spin" },
-        name: "enqueue_workflow",
-      })
-      .catch(() => undefined);
-    await session.request("tools/list");
-    const begun = Date.now();
-    process.kill(relay, "SIGTERM");
-    const ended = await within(session.ended(), 10_000, "the exit");
-    expect(ended.code).toBe(1);
-    expect(ended.stderr).toContain(
-      "marbles mcp: shutdown did not finish within 3000ms; exiting"
-    );
-    expect(Date.now() - begun).toBeLessThan(5000);
-    expect(alive(server)).toBe(false);
-  } finally {
-    kill(started?.relay);
-    kill(started?.server);
-    await rm(root, { force: true, recursive: true });
-  }
-}, 90_000);
-
-it("enforces the shutdown deadline while a task waits for database initialization", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-mcp-deadline-"));
-  const home = testHome({ providers: false });
-  const source = join(root, "marbles.ts");
-  const lock = acquireLock(home.layout.state, PROCESS_LOCK);
-  if (!("release" in lock)) {
-    throw new Error(lock.holder);
-  }
-  let started: Started | undefined;
-  try {
-    await writeFile(source, "export {};");
-    started = await start(root, "", { args: ["--source", source], home });
-    const { relay, server, session } = started;
-    session
-      .request("tools/call", {
-        arguments: {
-          tasks: [{ title: "Held" }],
-        },
-        name: "create_tasks",
-      })
-      .catch(() => undefined);
-    await session.request("tools/list");
-    const begun = Date.now();
-    process.kill(relay, "SIGTERM");
-    const ended = await within(session.ended(), 10_000, "the exit");
-    expect(ended.code).toBe(1);
-    expect(ended.stderr).toContain(
-      "marbles mcp: shutdown did not finish within 3000ms; exiting"
-    );
-    expect(Date.now() - begun).toBeLessThan(5000);
-    expect(alive(server)).toBe(false);
-  } finally {
-    lock.release();
-    kill(started?.relay);
-    kill(started?.server);
-    await rm(root, { force: true, recursive: true });
-  }
-}, 90_000);
-
 it("kills a server that does not stop after the relay's deadline", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-mcp-blocked-"));
   let started: Started | undefined;
@@ -403,40 +313,56 @@ process.on("SIGUSR2", () => {
   }
 }, 60_000);
 
-it("commits accepted task writes before exiting on closed stdin", async () => {
+it("lets an accepted daemon mutation survive MCP disconnect and exits stdio promptly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "marbles-mcp-mutation-"));
   const home = testHome({ providers: false });
-  const source = join(home.path, "marbles.ts");
-  await writeFile(source, "export {};");
-  const { session } = await start(home.path, "", {
-    args: ["--source", source],
-    home,
-  });
-  const lock = acquireLock(home.layout.state, PROCESS_LOCK);
-  if (!("release" in lock)) {
-    throw new Error(lock.holder);
-  }
-  try {
-    for (const title of ["a", "b", "c"]) {
-      session
-        .request("tools/call", {
-          arguments: { tasks: [{ title }] },
-          name: "create_tasks",
-        })
-        .catch(() => undefined);
-    }
-    await session.request("tools/list");
-    session.close().catch(() => undefined);
-  } finally {
-    lock.release();
-  }
-  const ended = await within(session.ended(), 10_000, "the exit");
-  expect(ended.code, ended.stderr).toBe(0);
-  const page = await readResourceView(home.layout.state, (view) =>
-    view.list("task")
+  const source = join(root, "marbles.ts");
+  await writeFile(
+    source,
+    `import { step } from "@foundry.sh/marbles";
+export const ping = step("ping").do(() => "pong");`
   );
-  expect(page?.items.map(({ value }) => value.title).sort()).toEqual([
-    "a",
-    "b",
-    "c",
-  ]);
-}, 30_000);
+  try {
+    const attached = spawnSync("bun", cliArgs("start", "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      timeout: 60_000,
+    });
+    expect(attached.status, attached.stderr).toBe(0);
+
+    const session = await rawMcpSession(
+      "bun",
+      ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
+      { cwd: root, env: home.env }
+    );
+    session.notify("notifications/initialized");
+    const created = await call(session, "create_tasks", {
+      tasks: [{ title: "Survives Disconnect" }],
+    });
+    expect(created.isError).not.toBe(true);
+
+    const begun = Date.now();
+    const ended = await within(session.close(), 10_000, "the exit");
+    expect(ended.code, ended.stderr).toBe(0);
+    expect(ended.stderr).not.toContain("killing it");
+    expect(Date.now() - begun).toBeLessThan(3000);
+
+    // The accepted mutation survived MCP disconnect in the daemon
+    const listed = spawnSync(
+      "bun",
+      cliArgs("tasks", "list", "--source", source, "--json"),
+      { cwd: root, encoding: "utf8", env: home.env, timeout: 15_000 }
+    );
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(JSON.parse(listed.stdout)).toMatchObject({
+      items: [{ title: "Survives Disconnect" }],
+      total: 1,
+    });
+  } finally {
+    if (daemonAlive(home.layout)) {
+      await stopDaemon(home);
+    }
+    await rm(root, { force: true, recursive: true });
+  }
+}, 90_000);

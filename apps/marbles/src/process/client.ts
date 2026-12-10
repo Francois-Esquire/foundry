@@ -1,25 +1,39 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TaskError } from "@foundry/tasks";
-import { readToolOutputs } from "~/database/tool-outputs";
+import {
+  TASK_ERROR_CODES,
+  TaskError,
+  type TaskErrorCode,
+} from "@foundry/tasks";
 import type { Layout } from "~/layout";
+import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type {
-  DispatchInfo,
-  DispatchOptions,
-  RollResult,
-  RunInfo,
-  RunPage,
-  WorkspaceConfig,
-  WorkspaceConnection,
-  WorkspaceSummary,
-} from "~/model/connection";
-import type { DashboardSnapshot } from "~/model/dashboard";
-import type { ProviderUsageReport } from "~/model/provider-usage";
-import type { TaskOutcome } from "~/model/tasks";
+  TaskCommand,
+  TaskCommandKind,
+  TaskCommandResult,
+} from "~/model/tasks";
 import { Channel, socketTransport } from "~/process/channel";
+import {
+  type CommandMethod,
+  type CommandResult,
+  type CommandWireInput,
+  DaemonCommandError,
+  parseCommandResult,
+} from "~/process/contract";
+import {
+  type SetupDraftParams,
+  workspaceSummarySchema,
+} from "~/process/contract-schemas";
 import { readProcess, STATE_MODE } from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
@@ -28,11 +42,8 @@ import {
   type HelloResult,
   helloResultSchema,
   lineParamsSchema,
-  type SetupDraftParams,
-  WORKSPACE_METHODS,
-  WORKSPACE_PREFIX,
-  type WorkspaceMethod,
-  workspaceSummarySchema,
+  PROTOCOL,
+  RemoteError,
 } from "~/process/protocol";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
@@ -42,6 +53,7 @@ import { version } from "../../package.json";
 export interface ConnectOptions {
   readonly daemonEntry?: string;
   readonly layout: Layout;
+  readonly replace?: boolean;
   readonly start?: boolean;
   readonly timeoutMs?: number;
 }
@@ -60,6 +72,10 @@ export interface MarblesClient {
   attach(source: string, options?: AttachOptions): Promise<WorkspaceSummary>;
   close(): void;
   readonly closed: Promise<Disconnect>;
+  command<K extends CommandMethod>(
+    method: K,
+    input: CommandWireInput<K>
+  ): Promise<CommandResult<K>>;
   detach(id: string): Promise<void>;
   readonly hello: HelloResult;
   reload(id: string): Promise<WorkspaceSummary>;
@@ -73,9 +89,20 @@ export interface MarblesClient {
 
 export class NoProcessError extends Error {
   override readonly name = "NoProcessError";
+  readonly code = "daemon_not_running";
 }
 
 export class ProcessMismatchError extends Error {
+  readonly code: "daemon_outdated" | "store_mismatch";
+
+  constructor(
+    message: string,
+    code: "daemon_outdated" | "store_mismatch" = "daemon_outdated"
+  ) {
+    super(message);
+    this.code = code;
+  }
+
   override readonly name = "ProcessMismatchError";
 }
 
@@ -145,7 +172,7 @@ export async function explainDisconnect(
 }
 
 const START_TIMEOUT_MS = 15_000;
-const ANSWER_TIMEOUT_MS = 5000;
+const ANSWER_TIMEOUT_MS = 8000;
 const STOP_PROCESS_TIMEOUT_MS =
   2 * GENERATION_STOP_TIMEOUT_MS + START_TIMEOUT_MS;
 const RETRY_MS = 100;
@@ -199,11 +226,19 @@ export function daemonAlive(layout: Layout): boolean {
   return status?.alive === true && status.host === "daemon";
 }
 
-function startDetachedDaemon(options: ConnectOptions): void {
+interface SpawnedDaemon {
+  readonly child: ChildProcess;
+  readonly logOffset: number;
+  readonly logPath: string;
+}
+
+function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
   const { layout } = options;
   mkdirSync(dirname(layout.state), { recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
-  const log = openSync(join(layout.state, LOG_FILE), "a");
+  const logPath = join(layout.state, LOG_FILE);
+  const logOffset = existsSync(logPath) ? statSync(logPath).size : 0;
+  const log = openSync(logPath, "a");
   let child: ChildProcess;
   try {
     child = spawn(
@@ -220,6 +255,43 @@ function startDetachedDaemon(options: ConnectOptions): void {
   }
   child.unref();
   recordSpawned(child.pid, true, { recovery: false });
+  return { child, logOffset, logPath };
+}
+
+const STARTUP_LOG_READ_BYTES = 64 * 1024;
+
+function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(spawned.logPath, "r");
+    const buffer = Buffer.allocUnsafe(STARTUP_LOG_READ_BYTES);
+    const bytesRead = readSync(
+      fd,
+      buffer,
+      0,
+      STARTUP_LOG_READ_BYTES,
+      spawned.logOffset
+    );
+    if (bytesRead <= 0) {
+      return undefined;
+    }
+    const added = buffer.subarray(0, bytesRead).toString("utf8");
+    const line = added
+      .split("\n")
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith("marbles: "));
+    return line === undefined ? undefined : line.slice("marbles: ".length);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
 }
 interface Opened {
   readonly channel: Channel;
@@ -273,22 +345,14 @@ async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
 }
 
 export async function connect(options: ConnectOptions): Promise<MarblesClient> {
-  const { layout, start = true, timeoutMs = START_TIMEOUT_MS } = options;
-  const found = await tryOpen(layout, timeoutMs).then(
-    (opened) => opened && sameStore(opened, layout)
-  );
-  if (found?.hello.version === version) {
-    return clientOver(found, layout);
-  }
-  if (found && !start) {
-    found.channel.close();
-    throw new ProcessMismatchError(
-      `the Marbles process for ${layout.state} runs version ${found.hello.version}, not ${version}; stop it with \`marbles stop\` first`
-    );
-  }
-  if (found) {
-    await stopOpened(found, layout, timeoutMs);
-  } else if (!start) {
+  const {
+    layout,
+    start = true,
+    replace = start,
+    timeoutMs = START_TIMEOUT_MS,
+  } = options;
+  const found = await tryOpen(layout, timeoutMs);
+  if (!(found || start)) {
     if (daemonAlive(layout)) {
       throw new ProcessTimeoutError(
         `the Marbles process for ${layout.state} did not answer on ${layout.socket}`
@@ -298,9 +362,124 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
       `no Marbles process runs for ${layout.state}; start one with \`marbles start\``
     );
   }
-  return clientOver(
-    sameStore(await dialUntil(options, timeoutMs), layout),
+  let opened = sameStore(
+    found ?? (await dialUntil(options, timeoutMs)),
     layout
+  );
+  if (opened.hello.version !== version || opened.hello.protocol !== PROTOCOL) {
+    if (!(replace && isDaemonOlder(opened.hello))) {
+      opened.channel.close();
+      throw incompatible(opened.hello, layout);
+    }
+    await stopOpened(
+      opened,
+      layout,
+      options.timeoutMs ?? STOP_PROCESS_TIMEOUT_MS
+    );
+    opened = sameStore(await dialUntil(options, timeoutMs), layout);
+    if (
+      opened.hello.version !== version ||
+      opened.hello.protocol !== PROTOCOL
+    ) {
+      opened.channel.close();
+      throw incompatible(opened.hello, layout);
+    }
+  }
+  return clientOver(opened, layout);
+}
+
+const SEMVER_RE =
+  /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+.*)?$/;
+const DIGITS_RE = /^\d+$/;
+
+interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+}
+
+function parseSemver(raw: string): ParsedSemver | undefined {
+  const match = SEMVER_RE.exec(raw);
+  if (match === null) {
+    return undefined;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] === undefined ? [] : match[4].split("."),
+  };
+}
+
+function comparePrerelease(
+  left: readonly string[],
+  right: readonly string[]
+): number {
+  if (left.length === 0 && right.length === 0) {
+    return 0;
+  }
+  if (left.length === 0) {
+    return 1;
+  }
+  if (right.length === 0) {
+    return -1;
+  }
+  const count = Math.min(left.length, right.length);
+  for (let index = 0; index < count; index += 1) {
+    const a = left[index] ?? "";
+    const b = right[index] ?? "";
+    if (a === b) {
+      continue;
+    }
+    const aNum = DIGITS_RE.test(a);
+    const bNum = DIGITS_RE.test(b);
+    if (aNum && bNum) {
+      return Number(a) - Number(b);
+    }
+    if (aNum) {
+      return -1;
+    }
+    if (bNum) {
+      return 1;
+    }
+    return a < b ? -1 : 1;
+  }
+  return left.length - right.length;
+}
+
+function compareSemver(leftRaw: string, rightRaw: string): number | undefined {
+  const left = parseSemver(leftRaw);
+  const right = parseSemver(rightRaw);
+  if (left === undefined || right === undefined) {
+    return undefined;
+  }
+  if (left.major !== right.major) {
+    return left.major - right.major;
+  }
+  if (left.minor !== right.minor) {
+    return left.minor - right.minor;
+  }
+  if (left.patch !== right.patch) {
+    return left.patch - right.patch;
+  }
+  return comparePrerelease(left.prerelease, right.prerelease);
+}
+
+function isDaemonOlder(hello: HelloResult): boolean {
+  if (hello.protocol !== PROTOCOL) {
+    return hello.protocol < PROTOCOL;
+  }
+  const order = compareSemver(hello.version, version);
+  return order !== undefined && order < 0;
+}
+
+function incompatible(
+  hello: HelloResult,
+  layout: Layout
+): ProcessMismatchError {
+  return new ProcessMismatchError(
+    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client requires ${version} (protocol ${PROTOCOL}); stop it with \`marbles stop\` first`
   );
 }
 
@@ -335,7 +514,8 @@ function sameStore(opened: Opened, layout: Layout): Opened {
   }
   opened.channel.close();
   throw new ProcessMismatchError(
-    `the Marbles process for ${layout.state} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`
+    `the Marbles process for ${layout.state} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`,
+    "store_mismatch"
   );
 }
 
@@ -371,7 +551,8 @@ async function dialUntil(
 ): Promise<Opened> {
   const { layout } = options;
   const deadline = Date.now() + timeoutMs;
-  let started = false;
+  let spawned: SpawnedDaemon | undefined;
+  let checkedStartupFailure = false;
   for (;;) {
     const channel = await tryOpen(
       layout,
@@ -380,9 +561,20 @@ async function dialUntil(
     if (channel) {
       return channel;
     }
-    if (!(started || daemonAlive(layout))) {
-      startDetachedDaemon(options);
-      started = true;
+    if (
+      !checkedStartupFailure &&
+      spawned !== undefined &&
+      spawned.child.exitCode !== null &&
+      !daemonAlive(layout)
+    ) {
+      checkedStartupFailure = true;
+      const reason = readStartupFailure(spawned);
+      if (reason !== undefined) {
+        throw new DaemonCommandError("not_ready", reason);
+      }
+    }
+    if (spawned === undefined && !daemonAlive(layout)) {
+      spawned = startDetachedDaemon(options);
     }
     if (Date.now() > deadline) {
       throw new ProcessTimeoutError(
@@ -422,19 +614,20 @@ function clientOver(
   { channel, hello, subscriptions }: Opened,
   layout: Layout
 ): MarblesClient {
-  const summaries = (value: unknown): readonly WorkspaceSummary[] =>
-    workspaceSummarySchema.array().parse(value);
+  async function command<K extends CommandMethod>(
+    method: K,
+    input: CommandWireInput<K>
+  ): Promise<CommandResult<K>> {
+    return parseCommandResult(method, await channel.request(method, input));
+  }
   let closedByUs = false;
   return {
-    async attach(source, options = {}) {
-      return workspaceSummarySchema.parse(
-        await channel.request(DAEMON_METHODS.attach, {
-          root: options.root ?? process.cwd(),
-          ...(options.setup === undefined ? {} : { setup: options.setup }),
-          source,
-        })
-      );
-    },
+    attach: (source, options = {}) =>
+      command("workspaces.attach", {
+        ...options,
+        root: options.root ?? process.cwd(),
+        source,
+      }),
     close() {
       closedByUs = true;
       channel.close();
@@ -442,15 +635,12 @@ function clientOver(
     closed: channel.closed.then((reason) =>
       explainDisconnect(layout, hello, reason, closedByUs)
     ),
+    command,
     async detach(id) {
-      await channel.request(DAEMON_METHODS.detach, { id });
+      await command("workspaces.detach", { id });
     },
     hello,
-    async reload(id) {
-      return workspaceSummarySchema.parse(
-        await channel.request(DAEMON_METHODS.reload, { id })
-      );
-    },
+    reload: (id) => command("workspaces.reload", { id }),
     async shutdown() {
       await channel.request(DAEMON_METHODS.shutdown);
     },
@@ -475,83 +665,245 @@ function clientOver(
         }
       };
     },
-    workspace: (summary) => remoteWorkspace(channel, summary, layout),
+    workspace: (summary) => remoteWorkspace(command, summary, layout),
     async workspaces() {
-      return summaries(await channel.request(DAEMON_METHODS.workspaces));
+      const items: WorkspaceSummary[] = [];
+      let cursor: number | undefined;
+      for (;;) {
+        const page = await command("workspaces.list", {
+          ...(cursor === undefined ? {} : { cursor }),
+          hostedOnly: true,
+        });
+        items.push(...page.items);
+        if (
+          page.nextCursor === undefined ||
+          (cursor !== undefined && page.nextCursor <= cursor)
+        ) {
+          return items;
+        }
+        cursor = page.nextCursor;
+      }
     },
   };
 }
 
+type CommandCaller = <K extends CommandMethod>(
+  method: K,
+  input: CommandWireInput<K>
+) => Promise<CommandResult<K>>;
+
+const TASK_ERROR_CODE_SET: ReadonlySet<string> = new Set(TASK_ERROR_CODES);
+
+function asTaskError(error: unknown): unknown {
+  if (
+    error instanceof RemoteError &&
+    error.code !== undefined &&
+    TASK_ERROR_CODE_SET.has(error.code)
+  ) {
+    const refusal = new TaskError(error.code as TaskErrorCode, "");
+    refusal.message = error.message;
+    return refusal;
+  }
+  return error;
+}
+
+const REMOTE_TASKS: {
+  readonly [K in TaskCommandKind]: (
+    command: CommandCaller,
+    workspace: string,
+    taskCommand: TaskCommand<K>
+  ) => Promise<TaskCommandResult<K>>;
+} = {
+  create: async (command, workspace, { tasks }) =>
+    (await command("tasks.create", { tasks: [...tasks], workspace })).tasks,
+  dependencies: async (command, workspace, { id }) => {
+    const { dependents, dependsOn } = await command("tasks.dependencies", {
+      id,
+      workspace,
+    });
+    return { dependents, dependsOn };
+  },
+  get: async (command, workspace, { depth, id }) =>
+    (
+      await command("tasks.get", {
+        ...(depth === undefined ? {} : { depth }),
+        id,
+        workspace,
+      })
+    ).item.task,
+  inspect: async (command, workspace, { depth, id }) => {
+    const { item } = await command("tasks.get", {
+      ...(depth === undefined ? {} : { depth }),
+      id,
+      relations: true,
+      workspace,
+    });
+    return {
+      ...item.task,
+      dependents: item.dependents ?? [],
+      dependsOn: item.dependsOn ?? [],
+    };
+  },
+  list: async (command, workspace, { query }) => {
+    const page = await command("tasks.list", { query, workspace });
+    return {
+      items: page.items.map(({ task }) => task),
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+      total: page.total,
+    };
+  },
+  ready: async (command, workspace, { query }) => {
+    const page = await command("tasks.ready", { query, workspace });
+    return {
+      items: page.items.map(({ task }) => task),
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+      total: page.total,
+    };
+  },
+  remove: (command, workspace, { expectedRevision, id }) =>
+    command("tasks.remove", {
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      id,
+      workspace,
+    }),
+  update: async (command, workspace, { updates }) =>
+    (await command("tasks.update", { updates: [...updates], workspace })).tasks,
+};
+
+async function runRemoteTask<K extends TaskCommandKind>(
+  command: CommandCaller,
+  workspace: string,
+  taskCommand: TaskCommand<K>
+): Promise<TaskCommandResult<K>> {
+  const run: (
+    command: CommandCaller,
+    workspace: string,
+    taskCommand: TaskCommand<K>
+  ) => Promise<TaskCommandResult<K>> = REMOTE_TASKS[taskCommand.kind];
+  try {
+    return await run(command, workspace, taskCommand);
+  } catch (error) {
+    throw asTaskError(error);
+  }
+}
+
 function remoteWorkspace(
-  channel: Channel,
+  command: CommandCaller,
   { config, id, root }: Pick<WorkspaceSummary, "config" | "id" | "root">,
   layout: Layout
 ): WorkspaceConnection {
-  const call = <T>(method: WorkspaceMethod, params: object = {}): Promise<T> =>
-    channel.request(`${WORKSPACE_PREFIX}${method}`, {
-      id,
-      ...params,
-    }) as Promise<T>;
   return {
     actions: {
-      answer: (entryId, answer) =>
-        call(WORKSPACE_METHODS.answer, { answer, entryId }),
-      launch: (name, input) =>
-        call<string>(WORKSPACE_METHODS.launch, { input, name }),
+      async answer(entryId, answer) {
+        await command("feed.answer", { answer, entryId, workspace: id });
+      },
+      async launch(name, input) {
+        const { runId } = await command("runs.launch", {
+          ...(input === undefined ? {} : { input }),
+          name,
+          workspace: id,
+        });
+        return runId;
+      },
       runs: {
-        cancel: (runId) => call(WORKSPACE_METHODS.cancel, { runId }),
-        deleteTrigger: (triggerId) =>
-          call(WORKSPACE_METHODS.deleteTrigger, { triggerId }),
-        pause: (runId, stepId) =>
-          call(WORKSPACE_METHODS.pause, { runId, stepId }),
-        resume: (runId, stepId, prompt) =>
-          call(WORKSPACE_METHODS.resume, { prompt, runId, stepId }),
-        send: (runId, stepId, input) =>
-          call(WORKSPACE_METHODS.send, { ...input, runId, stepId }),
-        setTriggerEnabled: (triggerId, enabled) =>
-          call(WORKSPACE_METHODS.setTriggerEnabled, { enabled, triggerId }),
-        steer: (runId, stepId, prompt) =>
-          call(WORKSPACE_METHODS.steer, { prompt, runId, stepId }),
-        stopActivity: (sessionId, activityId) =>
-          call(WORKSPACE_METHODS.stopActivity, { activityId, sessionId }),
+        async cancel(runId) {
+          await command("runs.abort", { runId, workspace: id });
+        },
+        async deleteTrigger(triggerId) {
+          await command("triggers.delete", { triggerId, workspace: id });
+        },
+        async pause(runId, stepId) {
+          await command("runs.pause", { runId, stepId, workspace: id });
+        },
+        async resume(runId, stepId, prompt) {
+          await command("runs.resume", {
+            ...(prompt === undefined ? {} : { prompt }),
+            runId,
+            stepId,
+            workspace: id,
+          });
+        },
+        async send(runId, stepId, input) {
+          await command("runs.send", {
+            ...input,
+            runId,
+            stepId,
+            workspace: id,
+          });
+        },
+        async setTriggerEnabled(triggerId, enabled) {
+          await command("triggers.setEnabled", {
+            enabled,
+            triggerId,
+            workspace: id,
+          });
+        },
+        async steer(runId, stepId, prompt) {
+          await command("runs.steer", { prompt, runId, stepId, workspace: id });
+        },
+        async stopActivity(sessionId, activityId) {
+          await command("activities.stop", {
+            activityId,
+            sessionId,
+            workspace: id,
+          });
+        },
         stream: (runId, signal) => runOutputStream(layout.state, runId, signal),
-        toolOutputs: (sessionId, toolCallIds) =>
-          readToolOutputs(layout.state, id, sessionId, toolCallIds),
+        async toolOutputs(sessionId, toolCallIds) {
+          const { outputs } = await command("sessions.toolOutputs", {
+            sessionId,
+            toolCallIds: [...toolCallIds],
+            workspace: id,
+          });
+          return outputs;
+        },
       },
     },
-    cancelRun: (runId) => call<RunInfo>(WORKSPACE_METHODS.cancelRun, { runId }),
+    cancelRun: (runId) => command("runs.cancel", { runId, workspace: id }),
     config,
-    describe: () => call<WorkspaceConfig>(WORKSPACE_METHODS.describe),
-    dispatchAgent: (options: DispatchOptions) =>
-      call<DispatchInfo>(WORKSPACE_METHODS.dispatchAgent, options),
+    describe: () => command("workspaces.describe", { id }),
+    dispatchAgent: (options) =>
+      command("runs.dispatchAgent", { ...options, workspace: id }),
     dispatchWorkflow: (name, input, options) =>
-      call<DispatchInfo>(WORKSPACE_METHODS.dispatchWorkflow, {
-        input,
-        name,
+      command("runs.dispatchWorkflow", {
+        ...(input === undefined ? {} : { input }),
         ...(options?.key === undefined ? {} : { key: options.key }),
+        name,
+        workspace: id,
       }),
-    getRun: (runId) => call<RunInfo>(WORKSPACE_METHODS.getRun, { runId }),
-    id,
-    listRuns: (query = {}) =>
-      call<RunPage>(WORKSPACE_METHODS.listRuns, { query }),
-    providerUsage: (options) =>
-      call<ProviderUsageReport>(WORKSPACE_METHODS.providerUsage, options ?? {}),
-    roll: (name, input) =>
-      call<RollResult>(WORKSPACE_METHODS.roll, { input, name }),
-    root,
-    snapshot: () => call<DashboardSnapshot>(WORKSPACE_METHODS.snapshot),
-    async tasks(command) {
-      const outcome = await call<TaskOutcome<(typeof command)["kind"]>>(
-        WORKSPACE_METHODS.tasks,
-        { command }
-      );
-      if ("result" in outcome) {
-        return outcome.result;
-      }
-      const { code, message } = outcome.refusal;
-      const refusal = new TaskError(code, "");
-      refusal.message = message;
-      throw refusal;
+    async getRun(runId) {
+      const {
+        item: { workspaceId: _workspaceId, ...info },
+      } = await command("runs.get", { id: runId, workspace: id });
+      return info;
     },
+    id,
+    async listRuns(query = {}) {
+      const page = await command("runs.list", { query, workspace: id });
+      return {
+        items: page.items.map(
+          ({ record: _record, workspaceId: _workspaceId, ...summary }) =>
+            summary
+        ),
+        ...(page.nextCursor === undefined
+          ? {}
+          : { nextCursor: page.nextCursor }),
+        total: page.total,
+      };
+    },
+    providerUsage: (options) =>
+      command("provider.usage", {
+        ...(options?.force === undefined ? {} : { force: options.force }),
+        workspace: id,
+      }),
+    roll: (name, input) =>
+      command("runs.roll", {
+        ...(input === undefined ? {} : { input }),
+        name,
+        workspace: id,
+      }),
+    root,
+    snapshot: () => command("dashboard.snapshot", { workspace: id }),
+    tasks: (taskCommand) => runRemoteTask(command, id, taskCommand),
   };
 }

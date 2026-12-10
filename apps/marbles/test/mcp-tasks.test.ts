@@ -9,6 +9,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { DatabaseBusyError } from "~/database/busy";
 import { TaskStorageError } from "~/database/tasks";
+import {
+  type CommandMethod,
+  type CommandResult,
+  DaemonCommandError,
+} from "~/process/contract";
 import { hostTasks } from "~/workspace/open";
 import { runTaskCommand } from "~/workspace/tasks";
 import { testEngine } from "./helpers/engine";
@@ -39,9 +44,116 @@ afterEach(async () => {
 async function connect(tasks = new Tasks({ clock })) {
   const addressed: (string | undefined)[] = [];
   const connected = await connectMcp({
-    tasks: (command, workspace) => {
-      addressed.push(workspace);
-      return runTaskCommand(tasks, command);
+    command: async <K extends CommandMethod>(
+      method: K,
+      rawInput: unknown
+    ): Promise<CommandResult<K>> => {
+      const input = rawInput as Record<string, unknown>;
+      if (method === "workspaces.resolve") {
+        const id = (input.selector as string | undefined) ?? "own";
+        return {
+          workspace: {
+            entry: {
+              config: null,
+              hosted: true,
+              id,
+              root: `/${id}`,
+              state: "ready" as const,
+            },
+            kind: "recorded" as const,
+            matchedBy: "id" as const,
+          },
+        } as CommandResult<K>;
+      }
+      const workspace = input.workspace as string | undefined;
+      addressed.push(workspace ?? "own");
+      if (method === "tasks.list") {
+        const page = await runTaskCommand(tasks, {
+          kind: "list",
+          query: (input.query as never) ?? {},
+        });
+        return {
+          items: page.items.map((task) => ({
+            task,
+            workspaceId: workspace ?? "own",
+          })),
+          ...(page.nextCursor === undefined
+            ? {}
+            : { nextCursor: page.nextCursor }),
+          total: page.total ?? page.items.length,
+        } as CommandResult<K>;
+      }
+      if (method === "tasks.ready") {
+        const page = await runTaskCommand(tasks, {
+          kind: "ready",
+          query: (input.query as never) ?? {},
+        });
+        return {
+          items: page.items.map((task) => ({
+            task,
+            workspaceId: workspace ?? "own",
+          })),
+          ...(page.nextCursor === undefined
+            ? {}
+            : { nextCursor: page.nextCursor }),
+          total: page.total ?? page.items.length,
+        } as CommandResult<K>;
+      }
+      if (method === "tasks.get") {
+        const id = input.id as string;
+        const depth = input.depth as number | undefined;
+        if (input.relations) {
+          const { dependents, dependsOn, ...task } = await runTaskCommand(
+            tasks,
+            {
+              ...(depth === undefined ? {} : { depth }),
+              id,
+              kind: "inspect",
+            }
+          );
+          return {
+            item: {
+              dependents,
+              dependsOn,
+              task,
+              workspaceId: workspace ?? "own",
+            },
+          } as CommandResult<K>;
+        }
+        const task = await runTaskCommand(tasks, {
+          ...(depth === undefined ? {} : { depth }),
+          id,
+          kind: "get",
+        });
+        return {
+          item: { task, workspaceId: workspace ?? "own" },
+        } as CommandResult<K>;
+      }
+      if (method === "tasks.create") {
+        return {
+          tasks: await runTaskCommand(tasks, {
+            kind: "create",
+            tasks: input.tasks as never,
+          }),
+        } as CommandResult<K>;
+      }
+      if (method === "tasks.update") {
+        return {
+          tasks: await runTaskCommand(tasks, {
+            kind: "update",
+            updates: input.updates as never,
+          }),
+        } as CommandResult<K>;
+      }
+      if (method === "tasks.remove") {
+        const expectedRevision = input.expectedRevision as number | undefined;
+        return (await runTaskCommand(tasks, {
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          id: input.id as string,
+          kind: "remove",
+        })) as CommandResult<K>;
+      }
+      throw new DaemonCommandError("unknown_command", method);
     },
   });
   open.push(() => connected.close());
@@ -454,7 +566,26 @@ it("answers a storage refusal or a re-entrant call with a coded tool error carry
     new DatabaseBusyError("the Marbles database is busy"),
   ];
   for (const thrown of refusals) {
-    const connected = await connectMcp({ tasks: () => Promise.reject(thrown) });
+    const connected = await connectMcp({
+      command: (method) => {
+        if (method === "workspaces.resolve") {
+          return Promise.resolve({
+            workspace: {
+              entry: {
+                config: null,
+                hosted: true,
+                id: "own",
+                root: "/own",
+                state: "ready" as const,
+              },
+              kind: "recorded" as const,
+              matchedBy: "id" as const,
+            },
+          } as never);
+        }
+        return Promise.reject(thrown);
+      },
+    });
     open.push(() => connected.close());
     for (const [name, args] of [
       ["list", tasksIn()],

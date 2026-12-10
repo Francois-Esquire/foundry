@@ -5,7 +5,6 @@ import { createCliContext } from "~/cli/context";
 import { COMMANDS, parseArgs } from "~/cli/index";
 import { BUILT_IN_PALETTES } from "~/components/ui/theme";
 import { applyTheme } from "~/tui/theme";
-import type { OpenedWorkspace } from "~/workspace/open";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const shown = vi.hoisted(() => ({ backgrounds: [] as string[] }));
@@ -57,15 +56,8 @@ describe("the interactive status view", () => {
     }
     const args = { ...parsed, state };
     const handler = COMMANDS.workspaces;
-    if (handler.needs !== "workspace") {
-      throw new Error("expected workspaces to need a workspace");
-    }
-    const opened = { workspace: { id: "ws1" } } as unknown as OpenedWorkspace;
     asTerminal();
-    const ctx = {
-      ...createCliContext({ argv: ["workspaces"], flags: args }),
-      workspace: opened,
-    };
+    const ctx = createCliContext({ argv: ["workspaces"], flags: args });
     await handler.run(ctx, args);
     expect(shown.backgrounds).toEqual([
       BUILT_IN_PALETTES.light.colors.background,

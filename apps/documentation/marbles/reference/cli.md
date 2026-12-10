@@ -6,8 +6,11 @@ description: Reference for Marbles CLI flags, core and resource commands, backgr
 One background Marbles process per machine hosts every attached workspace in a
 single engine subprocess and replaces it automatically whenever you edit a
 module. Commands that launch work (`marbles`, `marbles start`, and
-`marbles trigger`) start that process when none is running and leave the
-workspace hosted after exiting.
+`marbles trigger`) start that process when none is running—or replace it if it
+runs a different Marbles version or wire protocol—and leave the workspace hosted
+after exiting. Read-only commands report a version or protocol mismatch without
+stopping the running daemon. The CLI launches the packaged JavaScript daemon
+with Bun or Node.
 
 Everything lives under `$FOUNDRY_ROOT` (default `~/.foundry`):
 
@@ -69,7 +72,7 @@ kind has its own ID namespace. These commands read SQLite and support `--json`.
 | `marbles start` | Start the background Marbles daemon if needed, attach the current workspace so its triggers stay active, and exit. |
 | `marbles stop` | Drain active engine generations and stop the Marbles daemon for every workspace. |
 | `marbles stop --workspace` | Detach only the current workspace so it stops running and will not auto-host on restart. |
-| `marbles mcp` | Serve this workspace over stdio for an MCP client. Never starts the daemon; task tools work standalone while dispatch tools require a hosted workspace. See [MCP reference](/marbles/reference/mcp). |
+| `marbles mcp` | Serve this workspace over stdio for an MCP client. Never starts the daemon or opens SQLite; reads durable state and dispatches work through the running daemon. See [MCP reference](/marbles/reference/mcp). |
 | `marbles settings [list \| get <key> \| set <key> <value> \| themes]` | View or update global CLI settings (currently `theme`). |
 
 ## Renamed commands

@@ -2,7 +2,6 @@ import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { sameProcess, thisProcess } from "@foundry/lib/node/process-identity";
 import { prompt } from "@foundry/prompts";
-import type { RunStatus } from "@foundry/workflows/types";
 import type { Output } from "ai";
 import type { Catalog } from "~/authoring/catalog";
 import { activeRunSignal, writeRunStream } from "~/lib/definitions/context";
@@ -17,19 +16,18 @@ import type {
 } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions/record";
-import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
 import { buildDefinition } from "~/lib/managers/agents";
 import type { RunView } from "~/lib/managers/runs";
 import { idempotencyKeyOf } from "~/lib/runs";
-import type { RunRecord } from "~/lib/runs/records";
 import {
   AGENT_DISPATCH,
-  completedRunOutput,
-  matchesRun,
-  resourceRunStatus,
-  runIdentity,
-  summarizeRun,
-} from "~/lib/runs/resource";
+  deriveRunIdentity,
+  durableRunDetails,
+  matchesRunQuery,
+  normalizeRunStatus,
+  snapshotRunTimes,
+} from "~/lib/runs/projection";
+import type { RunRecord } from "~/lib/runs/records";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import type {
   DispatchInfo,
@@ -40,6 +38,7 @@ import type {
   RunPage,
   RunSummary,
 } from "~/model/connection";
+import { RunNotFoundError } from "~/model/errors";
 
 const DEFAULT_RUN_PAGE = 50;
 const MAX_RUN_PAGE = 200;
@@ -78,32 +77,6 @@ interface AgentResult {
   readonly text: string;
 }
 
-function isoOf(at: number | null | undefined): string | undefined {
-  return at === null || at === undefined
-    ? undefined
-    : new Date(at).toISOString();
-}
-
-function snapshotTimes(
-  status: RunStatus,
-  stored: RunRecord | undefined,
-  execution: ExecutionRun | undefined
-): Pick<RunInfo, "endedAt" | "queuedAt" | "startedAt"> {
-  const queuedAt =
-    execution?.timestamps.queuedAt ?? isoOf(stored?.timestamps.createdAt);
-  const startedAt =
-    execution?.timestamps.startedAt ?? isoOf(stored?.timestamps.startedAt);
-  const endedAt = TERMINAL_RUN_STATUSES.has(status)
-    ? (isoOf(stored?.timestamps.completedAt ?? stored?.timestamps.failedAt) ??
-      execution?.timestamps.settledAt)
-    : undefined;
-  return {
-    ...(endedAt === undefined ? {} : { endedAt }),
-    ...(queuedAt === undefined ? {} : { queuedAt }),
-    ...(startedAt === undefined ? {} : { startedAt }),
-  };
-}
-
 type RunDetails = Omit<RunInfo, "status">;
 
 interface Held {
@@ -112,38 +85,6 @@ interface Held {
 }
 
 const SETTLED = Promise.resolve();
-
-function storedDetails(
-  runId: string,
-  stored: RunRecord | undefined,
-  execution: ExecutionRun | undefined
-): RunDetails | undefined {
-  const known =
-    stored ?? (execution?.kind === "workflow" ? execution : undefined);
-  if (known === undefined) {
-    return;
-  }
-  const record: RunDetails = {
-    runId,
-    ...runIdentity(
-      stored?.step ?? execution?.name ?? "",
-      stored?.input ?? execution?.input,
-      execution?.correlation
-    ),
-  };
-  const status = stored?.status ?? execution?.status ?? "queued";
-  if (stored?.status === "complete") {
-    return { ...record, ...completedRunOutput(record.kind, stored.output) };
-  }
-  const error = stored?.error?.message ?? execution?.error?.message;
-  if (
-    error !== undefined &&
-    (SETTLED_EXECUTION_STATUSES as ReadonlySet<string>).has(status)
-  ) {
-    record.error = error;
-  }
-  return record;
-}
 
 function inside(parent: string, path: string): boolean {
   const rest = relative(parent, path);
@@ -460,7 +401,7 @@ export class BackgroundRuns {
     return {
       ...meta,
       runId: record.runId,
-      status: resourceRunStatus((await this.#lookup(record.runId)).status),
+      status: normalizeRunStatus((await this.#lookup(record.runId)).status),
     };
   }
 
@@ -472,7 +413,7 @@ export class BackgroundRuns {
     return {
       ...record,
       ...times,
-      status: resourceRunStatus(status),
+      status: normalizeRunStatus(status),
     };
   }
 
@@ -481,7 +422,7 @@ export class BackgroundRuns {
       .reverse()
       .filter((view) => view.kind === "workflow")
       .map((view) => this.#summary(view))
-      .filter((run) => matchesRun(run, query));
+      .filter((run) => matchesRunQuery(run, query));
     const cursor = query.cursor ?? 0;
     const end =
       cursor + Math.min(query.limit ?? DEFAULT_RUN_PAGE, MAX_RUN_PAGE);
@@ -496,15 +437,30 @@ export class BackgroundRuns {
     const known =
       this.#held.get(view.id)?.record ??
       (view.input === undefined ? this.#identities.get(view.id) : undefined);
-    return summarizeRun(
-      view,
+    const { kind, name, session } =
       known ??
-        runIdentity(
-          view.name,
-          view.input,
-          this.#engine.executions.get(view.id)?.correlation
-        )
-    );
+      deriveRunIdentity(
+        view.id,
+        view.name,
+        view.input,
+        this.#engine.executions.get(view.id)?.correlation
+      );
+    const status = normalizeRunStatus(view.status);
+    const terminal =
+      status === "completed" || status === "failed" || status === "cancelled";
+    return {
+      ...(terminal && view.endedAt !== undefined
+        ? { endedAt: view.endedAt }
+        : {}),
+      ...(terminal && view.error !== undefined ? { error: view.error } : {}),
+      id: view.id,
+      kind,
+      name,
+      queuedAt: view.queuedAt,
+      ...(session === undefined ? {} : { session }),
+      ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }),
+      status,
+    };
   }
 
   async #lookup(runId: string) {
@@ -514,17 +470,17 @@ export class BackgroundRuns {
     const held = this.#held.get(runId);
     const record = held?.record ?? this.#derive(runId, stored, execution);
     if (!record) {
-      throw new Error(`no run "${runId}" in this host`);
+      throw new RunNotFoundError(`no run "${runId}" in this host`);
     }
     if (status === undefined) {
-      throw new Error(`no engine run "${runId}"`);
+      throw new RunNotFoundError(`no engine run "${runId}"`);
     }
     const normalized = status === "interrupted" ? ("failed" as const) : status;
     return {
       completion: held?.completion ?? SETTLED,
       record,
       status: normalized,
-      times: snapshotTimes(normalized, stored, execution),
+      times: snapshotRunTimes(normalized, stored, execution),
     };
   }
 
@@ -546,7 +502,7 @@ export class BackgroundRuns {
     stored: RunRecord | undefined,
     execution: ExecutionRun | undefined
   ): RunDetails | undefined {
-    const record = storedDetails(runId, stored, execution);
+    const record = durableRunDetails(runId, stored, execution);
     if (!record) {
       return;
     }

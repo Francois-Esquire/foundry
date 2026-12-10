@@ -12,6 +12,7 @@ import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { taskCommandText } from "~/cli/format/tasks";
 import type { TaskCommand, TaskCommandResult } from "~/model/tasks";
+import { RemoteError } from "~/process/protocol";
 
 const TASK_SWITCHES = new Set(["--clear-tags", "--ready", "--root"]);
 const TASK_OPTIONS = new Set([
@@ -287,12 +288,17 @@ export const tasksCommand = defineCommand({
     try {
       result = await ctx.runTask(args.task, args.workspace);
     } catch (error) {
-      if (!(error instanceof TaskError)) {
-        throw error;
+      if (error instanceof TaskError) {
+        ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
+        process.exitCode = 1;
+        return;
       }
-      ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
-      process.exitCode = 1;
-      return;
+      if (error instanceof RemoteError && error.code !== undefined) {
+        ctx.io.diagnose(`marbles: ${error.message} (${error.code})`);
+        process.exitCode = 1;
+        return;
+      }
+      throw error;
     }
     ctx.output(result, (value) => taskCommandText(args.task, value));
   },

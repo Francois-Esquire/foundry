@@ -35,6 +35,16 @@ import type { WorkspaceSummary } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
 import {
+  type CommandHandlers,
+  DaemonCommandError,
+  dispatchCommand,
+  isCommandMethod,
+} from "~/process/contract";
+import {
+  type SetupDraftParams,
+  workspaceIdSchema,
+} from "~/process/contract-schemas";
+import {
   differences,
   FileDigests,
   type Fingerprint,
@@ -48,7 +58,6 @@ import {
 import type { ProcessInstance } from "~/process/instance";
 import { claimProcess, STATE_MODE } from "~/process/instance";
 import {
-  attachParamsSchema,
   CLIENT_NOTIFICATIONS,
   DAEMON_METHODS,
   GENERATION_METHODS,
@@ -67,13 +76,22 @@ import {
   queuedTakeSchema,
   readParamsSchema,
   registerParamsSchema,
-  type SetupDraftParams,
   startResultSchema,
   WORKSPACE_METHODS,
   WORKSPACE_PREFIX,
   type WorkspaceLoadResult,
-  workspaceIdSchema,
 } from "~/process/protocol";
+import { canonicalWorkspacePlacement } from "~/process/resolve";
+import {
+  executionCommands,
+  type WorkspaceCallOptions,
+} from "~/process/routes/execution";
+import { resourceCommands } from "~/process/routes/resources";
+import {
+  recordedSummary,
+  requireHostedWorkspace,
+  workspaceCommands,
+} from "~/process/routes/workspaces";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
 import {
@@ -82,12 +100,7 @@ import {
   type WorkspaceRecord,
 } from "~/state/workspace";
 import { liveActivities } from "~/workspace/live-work";
-import {
-  DEFAULT_SOURCE,
-  resolveSource,
-  sourceFiles,
-  sourceRoot,
-} from "~/workspace/source";
+import { DEFAULT_SOURCE } from "~/workspace/source";
 import { version } from "../../package.json";
 
 export interface DaemonClock {
@@ -187,14 +200,6 @@ const HELD_METHODS = new Set<string>([
 ]);
 
 const GATHERING_METHODS = new Set<string>([WORKSPACE_METHODS.snapshot]);
-
-const DISPATCHING = new Set<string>([
-  WORKSPACE_METHODS.dispatchAgent,
-  WORKSPACE_METHODS.dispatchWorkflow,
-  WORKSPACE_METHODS.launch,
-  WORKSPACE_METHODS.resume,
-  WORKSPACE_METHODS.roll,
-]);
 
 function timeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1001,9 +1006,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return {
       source: record.config ?? join(record.root, DEFAULT_SOURCE),
       summary: {
-        config: record.config,
-        id: record.id,
-        root: record.root,
+        ...recordedSummary(record),
         state: "starting",
       },
     };
@@ -1533,29 +1536,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
-  function attach(
+  async function attach(
     source: string,
     setup?: SetupDraftParams,
     root?: string
   ): Promise<WorkspaceSummary> {
     if (!isAbsolute(source)) {
-      return Promise.reject(
-        new Error(`the source to attach must be absolute, not "${source}"`)
-      );
+      throw new Error(`the source to attach must be absolute, not "${source}"`);
     }
-    const configPath = resolveSource(source, root ?? dirname(source));
-    const found = sourceFiles(configPath) !== undefined;
-    const placed = found ? sourceRoot(configPath) : root;
-    if (placed === undefined) {
-      return Promise.reject(
-        new Error(
-          `nothing is at ${configPath}, and no workspace root was given to register instead`
-        )
-      );
-    }
-    const workspace = layout.workspace(placed);
-    const config = found ? configPath : null;
-    return attachInTurn(workspace, config, configPath, setup);
+    const placement = canonicalWorkspacePlacement(source, root, {
+      stateRoot: layout.state,
+    });
+    const workspace = layout.workspace(placement.root);
+    return await attachInTurn(
+      workspace,
+      placement.config,
+      placement.configPath,
+      setup
+    );
   }
 
   async function attachInTurn(
@@ -1717,12 +1715,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return entry.summary;
   }
 
-  function knownWorkspace(id: string): Hosted {
-    const workspace = hosted.get(id);
-    if (workspace === undefined) {
-      throw new Error(`no workspace "${id}" is hosted`);
-    }
-    return workspace;
+  function knownWorkspace(id: string): Promise<Hosted> {
+    return requireHostedWorkspace(id, hosted, registry);
   }
 
   async function drainEverywhere(
@@ -1818,26 +1812,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (failure !== undefined) {
       throw failure.error;
     }
-  }
-
-  function startsWork(method: string, params: unknown): boolean {
-    if (method === `${WORKSPACE_PREFIX}${WORKSPACE_METHODS.tasks}`) {
-      const { command } = workspaceIdSchema.passthrough().parse(params);
-      return (
-        typeof command === "object" &&
-        command !== null &&
-        "kind" in command &&
-        (command.kind === "create" ||
-          command.kind === "update" ||
-          command.kind === "remove")
-      );
-    }
-    return (
-      method === DAEMON_METHODS.attach ||
-      method === DAEMON_METHODS.reload ||
-      (method.startsWith(WORKSPACE_PREFIX) &&
-        DISPATCHING.has(method.slice(WORKSPACE_PREFIX.length)))
-    );
   }
 
   function hostsOf(id: string): Generation[] {
@@ -2025,16 +1999,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   async function workspaceCall(
     id: string,
     name: string,
-    rest: Record<string, unknown>
+    rest: Record<string, unknown>,
+    callOptions?: WorkspaceCallOptions
   ): Promise<unknown> {
-    const workspace = knownWorkspace(id);
+    const workspace = await knownWorkspace(id);
     if (!isWorkspaceMethod(name)) {
-      throw new Error(`no workspace method "${name}"`);
+      throw new DaemonCommandError(
+        "unknown_command",
+        `no workspace method "${name}"`
+      );
     }
     const method = `${WORKSPACE_PREFIX}${name}`;
     const params = { ...rest, id };
-    if (workspace.detaching !== undefined && DISPATCHING.has(name)) {
-      throw new Error(`workspace ${id} is detaching; it starts no new work`);
+    if (workspace.detaching !== undefined && callOptions?.startsWork === true) {
+      throw new DaemonCommandError(
+        "not_ready",
+        `workspace ${id} is detaching; it starts no new work`
+      );
     }
     if (RUN_METHODS.has(name)) {
       const answered = await askOwner(id, name, method, rest.runId, params);
@@ -2058,19 +2039,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   async function startedCurrent(workspace: Hosted): Promise<Generation> {
     const target = current;
     await settledStart(target);
-    const { error, id, state } = workspace.summary;
+    const { error, id, root, state } = workspace.summary;
     if (workspace.detaching !== undefined) {
-      throw new Error(`workspace ${id} is detaching`);
+      throw new DaemonCommandError("not_ready", `workspace ${id} is detaching`);
+    }
+    if (state === "stopped") {
+      throw new DaemonCommandError("not_hosted", `workspace ${id} is stopped`, {
+        hint: `Run \`marbles start\` in ${root}.`,
+      });
     }
     if (
       target === undefined ||
       target !== current ||
       !target.hosts.has(id) ||
       state === "failed" ||
-      state === "starting" ||
-      state === "stopped"
+      state === "starting"
     ) {
-      throw new Error(
+      throw new DaemonCommandError(
+        "not_ready",
         `workspace ${id} is ${state}${error ? `: ${error}` : ""}`
       );
     }
@@ -2090,7 +2076,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return { prepared, target };
       }
       if (Date.now() >= deadline) {
-        throw new Error(
+        throw new DaemonCommandError(
+          "not_ready",
           `workspace ${workspace.summary.id} kept switching while reading its live work`
         );
       }
@@ -2129,45 +2116,48 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
+  const commandHandlers: CommandHandlers = {
+    ...workspaceCommands({
+      attach: (source, setup, root) =>
+        timeout(
+          attach(source, setup, root),
+          READY_TIMEOUT_MS,
+          "starting the workspace"
+        ),
+      detach,
+      hosted,
+      registry,
+      reload: (id) =>
+        timeout(
+          switchGenerations(`workspace ${id} reloaded`),
+          READY_TIMEOUT_MS,
+          "reloading the workspace"
+        ),
+      stateRoot: layout.state,
+    }),
+    ...resourceCommands({
+      acceptWorkspace: (workspaceId) => insideState(layout.state, workspaceId),
+      database: database.database,
+      hosted,
+      registry,
+      workspaceCall,
+    }),
+    ...executionCommands({ workspaceCall }),
+  };
+
   async function answer(
     client: Client,
     method: string,
     params: unknown
   ): Promise<unknown> {
-    if (stopping && startsWork(method, params)) {
-      throw new Error(
-        "the Marbles process is stopping; retry once it has exited"
-      );
+    if (isCommandMethod(method)) {
+      return await dispatchCommand(method, params, commandHandlers, {
+        acceptingWork: !stopping,
+      });
     }
     switch (method) {
       case DAEMON_METHODS.hello:
         return hello;
-      case DAEMON_METHODS.workspaces:
-        return [...hosted.values()].map((workspace) => workspace.summary);
-      case DAEMON_METHODS.attach: {
-        const { root, setup, source } = attachParamsSchema.parse(params);
-        return await timeout(
-          attach(source, setup, root),
-          READY_TIMEOUT_MS,
-          "starting the workspace"
-        );
-      }
-      case DAEMON_METHODS.reload: {
-        const { id } = workspaceIdSchema.parse(params);
-        const workspace = knownWorkspace(id);
-        await timeout(
-          switchGenerations(`workspace ${id} reloaded`),
-          READY_TIMEOUT_MS,
-          "reloading the workspace"
-        );
-        return workspace.summary;
-      }
-      case DAEMON_METHODS.detach: {
-        const { id } = workspaceIdSchema.parse(params);
-        knownWorkspace(id);
-        await detach(id);
-        return undefined;
-      }
       case DAEMON_METHODS.subscribe: {
         const { id } = workspaceIdSchema.parse(params);
         client.subscriptions.add(id);
@@ -2185,17 +2175,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         });
         return undefined;
       default:
-        break;
+        throw new DaemonCommandError(
+          "unknown_command",
+          `Unknown Marbles command "${method}"`
+        );
     }
-    if (method.startsWith(WORKSPACE_PREFIX)) {
-      const { id, ...rest } = workspaceIdSchema.passthrough().parse(params);
-      return await workspaceCall(
-        id,
-        method.slice(WORKSPACE_PREFIX.length),
-        rest
-      );
-    }
-    throw new Error(`no method "${method}"`);
   }
 
   function onConnection(socket: Socket): void {

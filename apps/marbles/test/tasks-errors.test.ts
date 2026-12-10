@@ -209,12 +209,18 @@ describe("a task command the database refuses", { timeout: 60_000 }, () => {
           name: "list",
         })
       )
-    ).toMatch(NEWER);
-    expect(toolError(await change(client, "Refused"))).toMatch(NEWER);
+    ).toContain("marbles start");
+    expect(toolError(await change(client, "Refused"))).toContain(
+      "marbles start"
+    );
   });
 
   it("says the database stayed busy, in one line", async () => {
     const home = testHome();
+    const source = join(home.path, "marbles.ts");
+    writeFileSync(source, 'import "@foundry.sh/marbles";\n');
+    const started = marbles(home, "start", "--source", source);
+    expect(started.status, started.stderr).toBe(0);
     await holdWriteLock(home);
     const refused = marbles(home, "tasks", "create", "Waiting");
     expect(refused.status).toBe(1);

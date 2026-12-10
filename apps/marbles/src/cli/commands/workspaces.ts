@@ -4,16 +4,72 @@ import { UsageError } from "~/cli/errors";
 import { statusText, workspaceLines } from "~/cli/format/status";
 import { loadSettings, settingsPath } from "~/cli/settings";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
-import { readStatus } from "~/process/status";
+import { DaemonCommandError } from "~/process/contract";
+import {
+  canonicalWorkspacePlacement,
+  resolveWorkspace,
+  type WorkspaceInventoryEntry,
+} from "~/process/resolve";
+import { readStatus, type WorkspaceStatus } from "~/process/status";
+import { workspaceState } from "~/state/workspace";
 
 type WorkspacesArgs =
   | { readonly action: "list" }
   | { readonly action: "get"; readonly id: string };
 
+function findWorkspaceInReport(
+  workspaces: readonly WorkspaceStatus[],
+  selector: string,
+  cwd: string,
+  stateRoot: string
+): WorkspaceStatus {
+  const inventory: WorkspaceInventoryEntry[] = workspaces.map((workspace) => ({
+    config: workspace.config,
+    hosted: workspace.hosted,
+    id: workspace.id,
+    root: workspace.root,
+    state: workspace.alive ? "ready" : "stopped",
+  }));
+  const resolved = resolveWorkspace(inventory, {
+    cwd,
+    selector,
+    stateRoot,
+  });
+  if (!resolved.ok) {
+    if (resolved.error.code === "ambiguous_workspace") {
+      throw new DaemonCommandError(
+        resolved.error.code,
+        resolved.error.message,
+        {
+          ...(resolved.error.candidates === undefined
+            ? {}
+            : { candidates: resolved.error.candidates }),
+          ...(resolved.error.hint === undefined
+            ? {}
+            : { hint: resolved.error.hint }),
+        }
+      );
+    }
+    throw new ResourceNotFoundError(`no workspace "${selector}"`);
+  }
+  const resolvedId =
+    resolved.workspace.kind === "recorded"
+      ? resolved.workspace.entry.id
+      : undefined;
+  const found =
+    resolvedId === undefined
+      ? undefined
+      : workspaces.find((workspace) => workspace.id === resolvedId);
+  if (found === undefined) {
+    throw new ResourceNotFoundError(`no workspace "${selector}"`);
+  }
+  return found;
+}
+
 export const workspacesCommand = defineCommand({
   group: "resources",
   name: "workspaces",
-  needs: "workspace",
+  needs: "none",
   parse(positionals: readonly string[]): WorkspacesArgs {
     const [first, ...rest] = positionals;
     if (first === undefined || first === "list") {
@@ -34,31 +90,34 @@ export const workspacesCommand = defineCommand({
     throw new UsageError("workspaces takes list or get <id|dir>");
   },
   async run(ctx, args) {
-    const report = await readStatus(resolve(ctx.flags.state));
+    const stateRoot = resolve(ctx.flags.state);
+    const report = await readStatus(stateRoot);
     if (args.action === "get") {
-      const targetPath = resolve(ctx.flags.directory, args.id);
-      const found = report.workspaces.find(
-        (workspace) =>
-          workspace.id === args.id || resolve(workspace.root) === targetPath
+      const found = findWorkspaceInReport(
+        report.workspaces,
+        args.id,
+        ctx.flags.directory,
+        stateRoot
       );
-      if (found === undefined) {
-        throw new ResourceNotFoundError(`no workspace "${args.id}"`);
-      }
       ctx.output(found, (value) => workspaceLines(value).join("\n"));
       return;
     }
+    const placed = canonicalWorkspacePlacement(
+      ctx.flags.config,
+      ctx.flags.directory,
+      { stateRoot }
+    );
+    const here = workspaceState(stateRoot, placed.root).id;
     if (ctx.interactive && !ctx.flags.json) {
       const [{ showStatus }, { applyTheme }] = await Promise.all([
         import("~/tui/views/status"),
         import("~/tui/theme"),
       ]);
       applyTheme(loadSettings(settingsPath(ctx.flags.state)).settings.theme);
-      await showStatus({ here: ctx.workspace.workspace.id, report });
+      await showStatus({ here, report });
       return;
     }
-    ctx.output(report, (value) =>
-      statusText(value, ctx.workspace.workspace.id)
-    );
+    ctx.output(report, (value) => statusText(value, here));
   },
   summary: "the Marbles process and every workspace it has run",
   usage: [

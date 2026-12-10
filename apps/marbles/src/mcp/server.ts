@@ -4,26 +4,29 @@ import {
   taskUpdateBatchSchema,
 } from "@foundry/tasks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { answered } from "~/mcp/errors";
+import { getInput, listInput, WORKSPACE_INPUT } from "~/mcp/resource-specs";
 import {
-  getInput,
-  listInput,
+  type DaemonCommand,
   type McpServerOptions,
-  requireWorkspaceId,
+  resolveWorkspaceId,
   resources,
   runItem,
-  WORKSPACE_INPUT,
+  type WorkspaceContext,
+  withDaemon,
 } from "~/mcp/resources";
-import type { DispatchInfo, WorkspaceConnection } from "~/model/connection";
-import { dispatchSchema } from "~/workspace/dispatch";
+import { createRootsTracker } from "~/mcp/roots";
+import type { DispatchInfo } from "~/model/connection";
+import { dispatchSchema } from "~/model/dispatch";
 import { version } from "../../package.json";
 
 const NEEDS_HOST =
-  "Needs a running Marbles process that hosts the workspace (marbles start); this server starts none.";
+  "Needs a running Marbles process that hosts the workspace (`marbles start`); this server starts none.";
 
-const OFFLINE =
-  "workspaces and tasks are read from stored state without a running Marbles process; definitions and runs need one.";
+const DAEMON_READS =
+  "Reads require a running Marbles daemon (`marbles start`); durable resources (workspaces, tasks, runs, sessions, artifacts, sandboxes) can be read even when a workspace is stopped, while definitions require a hosted workspace.";
 
 const listOutput = z.looseObject({
   items: z.array(z.record(z.string(), z.unknown())),
@@ -48,18 +51,36 @@ function launched({ runId, ...run }: DispatchInfo): Record<string, unknown> {
 }
 
 export function createMcpServer(options: McpServerOptions): McpServer {
-  const on = <T>(
-    id: string | undefined,
-    work: (workspace: WorkspaceConnection) => Promise<T>
-  ): Promise<T> => options.hosted(requireWorkspaceId(id, options.id), work);
-  const read = resources(options);
-
   const server = new McpServer({ name: "marbles", version });
+  const roots = options.roots ?? createRootsTracker();
+  server.server.setNotificationHandler(
+    RootsListChangedNotificationSchema,
+    () => {
+      roots.invalidate();
+    }
+  );
+  const context: WorkspaceContext = {
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    readRoots: () => roots.read(server.server),
+    ...(options.source === undefined ? {} : { source: options.source }),
+  };
+  const onHosted = <T>(
+    selector: string | undefined,
+    work: (command: DaemonCommand, workspace: string) => Promise<T>
+  ): Promise<T> =>
+    withDaemon(options.connect, async (command) => {
+      const workspace = await resolveWorkspaceId(command, context, selector, {
+        requireHosted: true,
+      });
+      return await work(command, workspace);
+    });
+  const read = resources(options.connect, context);
+
   server.registerTool(
     "list",
     {
       annotations: { readOnlyHint: true },
-      description: `List one resource of a Marbles workspace: workspaces (every workspace the Marbles process hosts, or those kept under the state root, each stopped), definitions (launchable workflows and steps), tasks (oldest first; filter.ready true lists what is next), or runs (agent and workflow runs, newest first). filter takes only the keys its resource names; fields picks top-level fields and always keeps the identity field. Paginated: pass the returned nextCursor as cursor (runs cursors are offsets into the current newest-first list). A task's revision is the expectedRevision token for update_tasks and remove_task. ${OFFLINE} Refusals return {error: {code, message}}.`,
+      description: `List one resource of a Marbles workspace: workspaces (every workspace known to the Marbles daemon), definitions (launchable workflows and steps), tasks (oldest first; filter.ready true lists what is next), runs (agent and workflow runs, newest first), sessions (agent sessions), artifacts (stored artifacts), or sandboxes (container records). filter takes only the keys its resource names; fields picks top-level fields and always keeps the identity field. Paginated: pass the returned nextCursor as cursor. A task's revision is the expectedRevision token for update_tasks and remove_task. ${DAEMON_READS} Refusals return {error: {code, message, hint?, candidates?}}.`,
       inputSchema: listInput,
       outputSchema: listOutput,
     },
@@ -69,7 +90,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     "get",
     {
       annotations: { readOnlyHint: true },
-      description: `Read one resource by id: workspace (its summary, and when hosted and ready its definitions, agents, schedules, monitors and observers; id defaults to this server's workspace), definition (by name, with its input schema), task (with depth levels of subtasks; ask for dependsOn or dependents in fields to read its dependencies), or run (status, session, final text or output, error). fields picks top-level fields and always keeps the identity field. ${OFFLINE} Refusals return {error: {code, message}}.`,
+      description: `Read one resource by id: workspace (its summary, and when hosted and ready its definitions, agents, schedules, monitors and observers; id defaults to the active workspace), definition (by name, with its input schema), task (with depth levels of subtasks; ask for dependsOn or dependents in fields to read its dependencies), run (status, session, final text or output, error), session (message count and metadata), artifact (metadata and files), or sandbox (container state). task, run, session, artifact, and sandbox support ID-first lookup without requiring workspace. fields picks top-level fields and always keeps the identity field. ${DAEMON_READS} Refusals return {error: {code, message, hint?, candidates?}}.`,
       inputSchema: getInput,
       outputSchema: getOutput,
     },
@@ -90,15 +111,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         workspace: WORKSPACE_INPUT,
       },
     },
-    ({ input, key, name, workspace: id }) =>
+    ({ input, key, name, workspace: selector }) =>
       answered(async () =>
         launched(
-          await on(id, (workspace) =>
-            workspace.dispatchWorkflow(
+          await onHosted(selector, (command, workspace) =>
+            command("runs.dispatchWorkflow", {
+              ...(input === undefined ? {} : { input }),
+              ...(key === undefined ? {} : { key }),
               name,
-              input,
-              key === undefined ? undefined : { key }
-            )
+              workspace,
+            })
           )
         )
       )
@@ -109,9 +131,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description: `Start an agent in the background and return its run id and session. Use an agent ID from get (resource: workspace, fields: ["agents"]), or omit agent for an ad hoc agent; pass the returned session to continue it. Read status and final text with get (resource: run), or follow it live with marbles watch <id>. ${NEEDS_HOST}`,
       inputSchema: { ...dispatchSchema.shape, workspace: WORKSPACE_INPUT },
     },
-    ({ workspace: id, ...dispatch }) =>
+    ({ workspace: selector, ...dispatch }) =>
       answered(async () =>
-        launched(await on(id, (workspace) => workspace.dispatchAgent(dispatch)))
+        launched(
+          await onHosted(selector, (command, workspace) =>
+            command("runs.dispatchAgent", { ...dispatch, workspace })
+          )
+        )
       )
   );
   server.registerTool(
@@ -120,57 +146,56 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description: `Cancel an agent or workflow run by id and return the run as get (resource: run) reads it. Read it again with get until cancellation finishes. ${NEEDS_HOST}`,
       inputSchema: { id: z.string().min(1), workspace: WORKSPACE_INPUT },
     },
-    ({ id: runId, workspace: id }) =>
+    ({ id: runId, workspace: selector }) =>
       answered(async () =>
-        runItem(await on(id, (workspace) => workspace.cancelRun(runId)))
+        runItem(
+          await onHosted(selector, (command, workspace) =>
+            command("runs.cancel", { runId, workspace })
+          )
+        )
       )
   );
   server.registerTool(
     "create_tasks",
     {
       annotations: { destructiveHint: false, readOnlyHint: false },
-      description:
-        "Atomically create one or more tasks. Give an item a local key to reference it from later items' parentId or any item's dependsOn in the same batch; other ids refer to existing tasks. Every task is created or none is; a refusal returns {error: {code, message}}.",
+      description: `Atomically create one or more tasks. Give an item a local key to reference it from later items' parentId or any item's dependsOn in the same batch; other ids refer to existing tasks. Every task is created or none is; a refusal returns {error: {code, message, hint?, candidates?}}. ${NEEDS_HOST}`,
       inputSchema: z.strictObject({
         tasks: createTasksInputSchema,
         workspace: WORKSPACE_INPUT,
       }),
       outputSchema: tasksBatchOutput,
     },
-    ({ tasks, workspace }) =>
-      answered(async () => ({
-        tasks: await options.tasks(
-          { kind: "create", tasks },
-          requireWorkspaceId(workspace, options.id)
-        ),
-      }))
+    ({ tasks, workspace: selector }) =>
+      answered(() =>
+        onHosted(selector, (command, workspace) =>
+          command("tasks.create", { tasks, workspace })
+        )
+      )
   );
   server.registerTool(
     "update_tasks",
     {
       annotations: { destructiveHint: false, readOnlyHint: false },
-      description:
-        "Atomically update one or more tasks in order. Each entry targets a task by id and may set title, description, tags (replaces stored tags), metadata (shallow merge; null deletes a key), parentId (null detaches to root and re-paths descendants), dependsOn ({add, remove}), status (open, active, completed, cancelled; requireReady refuses with not_ready unless ready after the entry's graph updates), and expectedRevision (checked once against the task before applying the entry). Every update applies or none does; a refusal returns {error: {code, message}}.",
+      description: `Atomically update one or more tasks in order. Each entry targets a task by id and may set title, description, tags (replaces stored tags), metadata (shallow merge; null deletes a key), parentId (null detaches to root and re-paths descendants), dependsOn ({add, remove}), status (open, active, completed, cancelled; requireReady refuses with not_ready unless ready after the entry's graph updates), and expectedRevision (checked once against the task before applying the entry). Every update applies or none does; a refusal returns {error: {code, message, hint?, candidates?}}. ${NEEDS_HOST}`,
       inputSchema: z.strictObject({
         updates: taskUpdateBatchSchema,
         workspace: WORKSPACE_INPUT,
       }),
       outputSchema: tasksBatchOutput,
     },
-    ({ updates, workspace }) =>
-      answered(async () => ({
-        tasks: await options.tasks(
-          { kind: "update", updates },
-          requireWorkspaceId(workspace, options.id)
-        ),
-      }))
+    ({ updates, workspace: selector }) =>
+      answered(() =>
+        onHosted(selector, (command, workspace) =>
+          command("tasks.update", { updates, workspace })
+        )
+      )
   );
   server.registerTool(
     "remove_task",
     {
       annotations: { destructiveHint: true, readOnlyHint: false },
-      description:
-        "Remove a single task that has no children and is not in use, dropping its dependency edges. Pass expectedRevision to refuse removal if the task moved on. A refusal returns {error: {code, message}}.",
+      description: `Remove a single task that has no children and is not in use, dropping its dependency edges. Pass expectedRevision to refuse removal if the task moved on. A refusal returns {error: {code, message, hint?, candidates?}}. ${NEEDS_HOST}`,
       inputSchema: z.strictObject({
         expectedRevision: z.int().min(1).optional(),
         id: z.string().min(1),
@@ -178,15 +203,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }),
       outputSchema: removedTaskOutput,
     },
-    ({ expectedRevision, id, workspace }) =>
+    ({ expectedRevision, id, workspace: selector }) =>
       answered(() =>
-        options.tasks(
-          {
+        onHosted(selector, (command, workspace) =>
+          command("tasks.remove", {
             ...(expectedRevision === undefined ? {} : { expectedRevision }),
             id,
-            kind: "remove",
-          },
-          requireWorkspaceId(workspace, options.id)
+            workspace,
+          })
         )
       )
   );

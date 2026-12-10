@@ -3,14 +3,14 @@ title: MCP server
 description: Drive a hosted Marbles workspace over STDIO with marbles mcp to inspect tasks, enqueue workflows, dispatch agents, and track run status.
 ---
 
-The Marbles MCP server reads and writes a workspace's stored state and
-drives a running Marbles process. It manages nothing: it never starts the
-process, never attaches a workspace, and runs no source or trigger itself.
-External agents can list workspaces, read or change the workspace's tasks,
-and, while the Marbles process hosts the workspace, inspect its loaded
-configuration, enqueue workflows, dispatch agents, read run status, and
-cancel work. Both workflow and agent dispatches return a run `id` without
-waiting for completion.
+The Marbles MCP server is a thin stdio client for a running Marbles daemon. It
+manages nothing: it never starts the daemon, never opens SQLite directly, never
+attaches a workspace, and runs no source or trigger itself. External agents can
+list workspaces, inspect durable state (tasks, runs, sessions, artifacts, and
+sandboxes), and, while the Marbles daemon hosts the workspace, inspect its
+loaded configuration and definitions, manage tasks, enqueue workflows, dispatch
+agents, and cancel runs. Both workflow and agent dispatches return a run `id`
+without waiting for completion.
 
 ## Start the server
 
@@ -37,32 +37,30 @@ client configuration as needed, keeping the same command and arguments.
 looks for `.foundry/marbles` under its working directory, with the CLI's
 legacy `marbles.config.ts` fallback. See [project discovery](/marbles/reference/operations/project).
 
-Starting the server finds the `--source` workspace without running its
-source. It starts without a source too: the task tools still work, and the
-tools that need a host name the missing source. What each tool needs:
+Starting the server does not load `--source` or touch the database. Every tool
+connects to the running Marbles daemon (`start: false`). When no daemon is
+running, calls return a structured `{ error: { code: "daemon_not_running", message, hint } }`
+refusal without starting one. Once a daemon is running, what each tool needs:
 
-- The task tools work with or without a running Marbles process, for the
-  server's own workspace and any workspace recorded under the state root.
-  The Marbles process, when it hosts the workspace, answers them; otherwise the server
-  opens the stored tasks for that one call and gives them up, the same as
-  `marbles tasks`. Calls sent together take turns.
-- `list` (`resource: "workspaces"`) lists what the Marbles process hosts. Without one, it
-  lists the workspaces kept under the state root, each `stopped`. The
-  server's own workspace is always listed. `get` (`resource: "workspace"`) degrades
-  to the offline summary when the workspace is not hosted or not ready, unless
-  config fields were explicitly requested.
-- `list` (`definitions`, `runs`), `get` (`definition`, `run`),
-  `enqueue_workflow`, `dispatch_agent`, and `cancel_run` need a running Marbles
-  process that hosts the workspace and has it `ready`. Without one they return
-  a structured `{ error: { code, message } }` refusal. Host the workspace with
-  `marbles start`, `marbles`, or `marbles trigger <name>` first.
+- Durable reads (`list`/`get` for `workspaces`, `tasks`, `runs`, `sessions`,
+  `artifacts`, and `sandboxes`) are served by the running daemon for any
+  recorded workspace, even when that workspace is stopped or unhosted.
+  `get` (`resource: "workspace"`) degrades to the recorded summary when the
+  workspace is not hosted or not ready, unless config fields were explicitly
+  requested.
+- Live and mutating operations (`list`/`get` for `definitions`, `create_tasks`,
+  `update_tasks`, `remove_task`, `enqueue_workflow`, `dispatch_agent`, and
+  `cancel_run`) require the daemon to host the workspace and have it `ready`.
+  Otherwise they return a structured `{ error: { code: "not_hosted" | "not_ready", message, hint } }`
+  refusal. Host the workspace with `marbles start`, `marbles`, or
+  `marbles trigger <name>` first.
 
-The server joins the Marbles process on each call and leaves it after, so
-a process started or stopped while the server runs is seen by the next
-call. The process's current engine generation loads the source; an edit
-starts the next generation, which takes over once it has loaded. The
-workspace's schedules and monitors run in the current generation, never in
-the server.
+The server connects to the Marbles daemon lazily and reconnects on subsequent
+calls, so a daemon started or restarted while the MCP session stays connected
+is picked up automatically. The daemon's current engine generation loads the
+source; an edit starts the next generation, which takes over once it has
+loaded. The workspace's schedules and monitors run in the current generation,
+never in the MCP server.
 
 The server keeps everything under the Foundry home `FOUNDRY_ROOT` names, as the
 [CLI](/marbles/reference/cli#flags) does. Diagnostics go to stderr; stdout
@@ -74,8 +72,8 @@ stderr too.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `list` | `resource` (`"workspaces"`, `"definitions"`, `"tasks"`, `"runs"`), optional `filter`, `fields`, `cursor`, `limit`, `workspace` | A paginated `{ items, total, nextCursor? }` list of the requested resource. Use `resource: "tasks"` with `filter: { ready: true }` for open tasks nothing holds back. |
-| `get` | `resource` (`"workspace"`, `"definition"`, `"task"`, `"run"`), `id`, optional `fields`, `depth` (tasks), `workspace` | `{ item }` for one resource. Request `fields: ["dependsOn", "dependents"]` on a task for its relations in a single snapshot; `resource: "workspace"` includes source path, definitions, agents, schedules, monitors, and observers when hosted and ready. |
+| `list` | `resource` (`"workspaces"`, `"definitions"`, `"tasks"`, `"runs"`, `"sessions"`, `"artifacts"`, `"sandboxes"`), optional `filter`, `fields`, `cursor`, `limit`, `workspace` | A paginated `{ items, total, nextCursor? }` list of the requested resource. Use `resource: "tasks"` with `filter: { ready: true }` for open tasks nothing holds back. |
+| `get` | `resource` (`"workspace"`, `"definition"`, `"task"`, `"run"`, `"session"`, `"artifact"`, `"sandbox"`), `id`, optional `fields`, `depth` (tasks), `workspace` | `{ item }` for one resource. Request `fields: ["dependsOn", "dependents"]` on a task for its relations in a single snapshot; `resource: "workspace"` includes source path, definitions, agents, schedules, monitors, and observers when hosted and ready. |
 | `enqueue_workflow` | `name`, optional `input`, optional `key` (non-blank idempotency key), optional `workspace` | Enqueues a named workflow or step and returns `{ id, kind, name, status }`. |
 | `dispatch_agent` | `prompt`, optional agent and execution options below, optional `workspace` | Starts agent work and returns `{ id, kind, name, status, session }`. |
 | `cancel_run` | `id`, optional `workspace` | Requests cancellation and returns the current run item shape. |
@@ -84,15 +82,13 @@ stderr too.
 | `remove_task` | `id`, optional `expectedRevision`, optional `workspace` | Removes a single leaf task not in use and drops its dependency edges. |
 
 Every tool except `list` (`resource: "workspaces"`) takes an optional `workspace`:
-an id from `list` (`resource: "workspaces"`), defaulting to the server's own
-workspace. The task tools (`list`/`get` with `resource: "tasks"`/`"task"`,
-`create_tasks`, `update_tasks`, and `remove_task`) reach any workspace recorded under the state root, even one whose
-checkout is gone; an id with no record is a refusal. A symlink under
-the state root is not a record, and the server's own workspace is refused
-when its state directory is a symlink. The hosted tools reach a workspace only
-through the Marbles process that hosts it: an id that is not hosted returns
-`{ error: { code: "not_hosted", message } }`, and a workspace that is not `ready`
-returns `{ error: { code: "not_ready", message } }`.
+an id or directory path from `list` (`resource: "workspaces"`). When omitted,
+the daemon resolves the workspace from `--source`, MCP client roots, or the
+server's working directory (and ID-first `get` lookups for `task`, `run`,
+`session`, `artifact`, and `sandbox` resolve directly by ID when unambiguous).
+Durable reads reach any workspace recorded in the daemon's state root; live
+definitions, dispatch, cancellation, and task mutations require the workspace
+to be hosted and `ready` (`not_hosted` or `not_ready` otherwise).
 
 Dispatch responses are acknowledgements, even if their status is already
 `completed`. They contain no final `output`, `text`, or `error`; call `get`
@@ -210,5 +206,5 @@ their separate task controls. The
 its files have no automatic retention policy yet.
 
 `marbles stop` ends the process and every workspace it hosts;
-`marbles workspaces` shows the process and which workspaces are hosted. Custom
-artifact tools, sandbox tools, and remote transport are outside this iteration.
+`marbles workspaces` shows the process and which workspaces are hosted. Remote
+transport is outside this iteration.

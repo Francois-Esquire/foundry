@@ -1,5 +1,5 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { TaskNotFoundError, Tasks } from "@foundry/tasks";
+import { Tasks } from "@foundry/tasks";
 import { Catalog, type ModuleSource } from "~/authoring/catalog";
 import { configOf } from "~/authoring/config";
 import {
@@ -15,23 +15,13 @@ import { runLoadScope, setHost } from "~/authoring/runtime";
 import type { Triggers } from "~/create";
 import { createEngine, readTriggers } from "~/create";
 import type { MarblesDatabase } from "~/database/open";
-import {
-  changeTasks,
-  readDatabase,
-  readResourceView,
-  readTasks,
-} from "~/database/open";
+import { readDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { environmentSnapshot } from "~/host/environment";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { WorkspaceSourceKind } from "~/model/settings";
-import type {
-  TaskCommand,
-  TaskCommandKind,
-  TaskCommandResult,
-} from "~/model/tasks";
 import type { Workspace } from "~/state/workspace";
 import {
   insideState,
@@ -50,7 +40,6 @@ import {
   sourceIndexFile,
   sourceRoot,
 } from "~/workspace/source";
-import { runTaskCommand } from "~/workspace/tasks";
 
 export interface HostOptions {
   readonly artifacts: string;
@@ -453,53 +442,4 @@ export async function asRegistered(
 
 export function hostTasks(engine: Engine): Tasks {
   return new Tasks({ store: engine.taskStore });
-}
-
-export async function runStoredTask<K extends TaskCommandKind>(
-  state: string,
-  { dir, id }: Workspace,
-  command: TaskCommand<K>
-): Promise<TaskCommandResult<K>> {
-  if (!insideState(state, id)) {
-    throw new Error(
-      `the state of workspace ${id} at ${dir} is not a directory inside ${state}`
-    );
-  }
-  const current = command as TaskCommand;
-  if (current.kind === "list") {
-    const page = await readResourceView(
-      state,
-      (view) => view.list("task", current.query),
-      { workspace: id }
-    );
-    if (page === undefined) {
-      return (await new Tasks().list(
-        current.query
-      )) as unknown as TaskCommandResult<K>;
-    }
-    return {
-      ...page,
-      items: page.items.map(({ value }) => value),
-    } as unknown as TaskCommandResult<K>;
-  }
-  if (current.kind === "get") {
-    const options = current.depth === undefined ? {} : { depth: current.depth };
-    const found = await readResourceView(
-      state,
-      (view) => view.get("task", current.id, options),
-      { workspace: id }
-    );
-    if (found === undefined) {
-      await new Tasks().get(current.id, options);
-      throw new TaskNotFoundError(current.id);
-    }
-    return found.value as unknown as TaskCommandResult<K>;
-  }
-  const access =
-    current.kind === "create" ||
-    current.kind === "update" ||
-    current.kind === "remove"
-      ? changeTasks
-      : readTasks;
-  return access(state, id, (tasks) => runTaskCommand(tasks, command));
 }

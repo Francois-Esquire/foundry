@@ -10,12 +10,12 @@ import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { ConfigurationError } from "~/lib/providers/store";
 import { RunEndedError } from "~/lib/runs/followed";
 import { RunOutputError } from "~/lib/runs/output";
-import { NotHostedError } from "~/model/errors";
 import {
   NoProcessError,
   ProcessMismatchError,
   ProcessTimeoutError,
 } from "~/process/client";
+import { DaemonCommandError } from "~/process/contract";
 import { ProcessHeldError } from "~/process/instance";
 import { RemoteError } from "~/process/protocol";
 import { LaunchInputError } from "~/workspace/host";
@@ -28,12 +28,12 @@ export function isActionableError(error: unknown): error is Error {
   return (
     error instanceof UsageError ||
     error instanceof ConfigurationError ||
+    error instanceof DaemonCommandError ||
     error instanceof DatabaseBusyError ||
     error instanceof DuplicateResourceIdError ||
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
     error instanceof NoProcessError ||
-    error instanceof NotHostedError ||
     error instanceof ProcessMismatchError ||
     error instanceof ProcessTimeoutError ||
     error instanceof ProcessHeldError ||

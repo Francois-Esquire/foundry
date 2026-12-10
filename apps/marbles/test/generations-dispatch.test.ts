@@ -6,8 +6,8 @@ import { GenerationRecords } from "~/database/generations";
 import { readLiveGenerations } from "~/database/open";
 import type { Engine } from "~/lib/engine";
 import type { DispatchInfo, DispatchOptions } from "~/model/connection";
+import { dispatchSchema } from "~/model/dispatch";
 import { BackgroundRuns } from "~/workspace/background-runs";
-import { dispatchSchema } from "~/workspace/dispatch";
 import { type TestEngineOptions, testEngine } from "./helpers/engine";
 import {
   gone,

@@ -12,34 +12,57 @@ import { Sessions } from "@foundry/agents/session";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
 import type { RunId } from "@foundry/queue";
+import { Tasks } from "@foundry/tasks";
 import { observe, tasks as tasksSource } from "@foundry.sh/marbles";
 import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { resourceLines } from "~/cli/format/resources";
-import { resolveWorkspaceTarget } from "~/cli/resource-runner";
 import { createEngine } from "~/create";
+import { asBusy } from "~/database/busy";
 import {
-  changeTasks,
   initializeDatabase,
   readResourceView,
+  writeAsHost,
 } from "~/database/open";
 import { DuplicateResourceIdError } from "~/database/resource-changes";
 import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
+import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
+import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { readStatus } from "~/process/status";
 import { workspaceState } from "~/state/workspace";
-import { runStoredTask } from "~/workspace/open";
 import { putRun } from "./helpers/queue-runs";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns } from "./helpers/stored-runs";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const SEEN = "2026-11-01T00:00:00.000Z";
+
+function changeTasks<T>(
+  state: string,
+  scope: string,
+  work: (tasks: Tasks) => Promise<T>
+): Promise<T> {
+  return asBusy(() =>
+    writeAsHost(state, async (database) => {
+      const records = new DatabaseWorkspaceRecords({
+        database,
+        liveness: NODE_OWNER_LIVENESS,
+        scope,
+      });
+      try {
+        return await work(new Tasks({ store: records.taskStore }));
+      } finally {
+        await records.close();
+      }
+    })
+  );
+}
 
 async function machine() {
   const state = temporaryDirectory("marbles-resources-");
@@ -719,23 +742,24 @@ describe("the resource views", () => {
         },
       ]);
 
-      // Production offline readers: runStoredTask (list/get with tags & depth) and readStatus.
+      // ResourceView task reads (list/get with tags & depth) and readStatus.
       const child = await changeTasks(state, ws1.id, (tasks) =>
         tasks.create({ parentId: task.id, title: "Subtask" })
       );
-      const listedTasks = await runStoredTask(state, ws1, {
-        kind: "list",
-        query: { depth: 1, tags: { all: ["ship"] } },
-      });
-      expect(listedTasks.items).toMatchObject([
+      const listedTasks = await readResourceView(
+        state,
+        (v) => v.list("task", { depth: 1, tags: { all: ["ship"] } }),
+        { workspace: ws1.id }
+      );
+      expect(listedTasks?.items.map(({ value }) => value)).toMatchObject([
         { id: task.id, subtasks: [{ id: child.id }] },
       ]);
-      const fetchedTask = await runStoredTask(state, ws1, {
-        depth: 1,
-        id: task.id,
-        kind: "get",
-      });
-      expect(fetchedTask).toMatchObject({
+      const fetchedTask = await readResourceView(
+        state,
+        (v) => v.get("task", task.id, { depth: 1 }),
+        { workspace: ws1.id }
+      );
+      expect(fetchedTask?.value).toMatchObject({
         id: task.id,
         subtasks: [{ id: child.id }],
       });
@@ -843,8 +867,14 @@ describe("the resource views", () => {
     if (!last) {
       throw new Error("missing last workspace");
     }
-    expect(await resolveWorkspaceTarget(state, "/", last.id)).toEqual(last);
-    expect(await resolveWorkspaceTarget(state, "/", last.root)).toEqual(last);
+    const listed = await readResourceView(state, (v) => v.all("workspace"));
+    expect(listed).toHaveLength(55);
+    expect(listed?.find(({ ref }) => ref.id === last.id)?.value).toMatchObject(
+      last
+    );
+    expect(
+      listed?.find(({ value }) => value.root === last.root)?.value
+    ).toMatchObject(last);
   });
 
   it("moves legacy per-workspace run transcripts safely, preserves both originals on collision, and can be rerun", () => {
