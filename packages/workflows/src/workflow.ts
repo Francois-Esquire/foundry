@@ -6,6 +6,7 @@ import {
   Exit,
   Stream as FxStream,
   Option,
+  PubSub,
   Scope as ScopeMod,
   SubscriptionRef,
 } from "effect";
@@ -163,7 +164,7 @@ interface WorkflowRuntime<I, O, X extends BaseContext> {
   readonly persistence?: WorkflowPersistence;
   readonly result: Deferred.Deferred<WorkflowResult<O>>;
   readonly root: Step<I, O, X>;
-  readonly scope: Scope.CloseableScope;
+  readonly scope: Scope.Closeable;
   readonly state: SubscriptionRef.SubscriptionRef<WorkflowState>;
   readonly status: SubscriptionRef.SubscriptionRef<RunStatus>;
   readonly telemetry: Telemetry;
@@ -420,7 +421,7 @@ export abstract class Workflow<
 
     Effect.runSync(
       Effect.forkIn(
-        FxStream.runForEach(status.changes, (next) =>
+        FxStream.runForEach(SubscriptionRef.changes(status), (next) =>
           SubscriptionRef.update(state, (row) => ({
             ...row,
             status: next,
@@ -472,7 +473,7 @@ export abstract class Workflow<
   }
 
   get statusChanges(): ReadableStream<RunStatus> {
-    return FxStream.toReadableStream(this.#status.changes);
+    return this.#readableChanges(this.#status);
   }
 
   get state(): WorkflowState {
@@ -480,7 +481,23 @@ export abstract class Workflow<
   }
 
   get stateChanges(): ReadableStream<WorkflowState> {
-    return FxStream.toReadableStream(this.#state.changes);
+    return this.#readableChanges(this.#state);
+  }
+
+  #readableChanges<A>(
+    ref: SubscriptionRef.SubscriptionRef<A>
+  ): ReadableStream<A> {
+    const scope = Effect.runSync(
+      ScopeMod.fork(this.#requireRuntime().scope, "sequential")
+    );
+    const subscription = Effect.runSync(
+      PubSub.subscribe(ref.pubsub).pipe(ScopeMod.provide(scope))
+    );
+    return FxStream.toReadableStream(
+      FxStream.fromSubscription(subscription).pipe(
+        FxStream.ensuring(ScopeMod.close(scope, Exit.void))
+      )
+    );
   }
 
   result(): Promise<WorkflowResult<O>> {
@@ -570,7 +587,7 @@ export abstract class Workflow<
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
         try: () => self.root.run(nextInput, ctxExtension),
       }).pipe(
-        Effect.catchAll((err) =>
+        Effect.catch((err) =>
           Effect.gen(function* () {
             const currentStatus = yield* SubscriptionRef.get(self.#status);
             if (currentStatus === "cancelled") {
@@ -801,7 +818,7 @@ export abstract class Workflow<
       cancel: (reason) => this.#cancel(reason),
       restoreTelemetry: (telemetry) =>
         Effect.sync(() => this.#telemetry.restore(telemetry)).pipe(
-          Effect.zipRight(
+          Effect.andThen(
             SubscriptionRef.update(this.#state, (row) => ({
               ...row,
               telemetry: this.#telemetry.snapshot(),

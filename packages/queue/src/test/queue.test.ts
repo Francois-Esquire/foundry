@@ -25,15 +25,8 @@ import {
 } from "@foundry/queue/node";
 import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import {
-  Clock,
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  Stream,
-  TestClock,
-} from "effect";
+import { Clock, Deferred, Effect, Fiber, Layer, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   jobIn,
@@ -76,7 +69,7 @@ const reject: RunHandler = () =>
     kind: "bailed",
   });
 
-const crash: RunHandler = () => Effect.dieMessage("handler bug");
+const crash: RunHandler = () => Effect.die(new Error("handler bug"));
 
 const coop: RunHandler = (context) =>
   Effect.gen(function* () {
@@ -162,7 +155,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               Effect.as(Deferred.await(release), complete("released"))
             );
             yield* queue.register("hang", ({ job, signal }) =>
-              Effect.zipRight(
+              Effect.andThen(
                 Effect.sync(() => {
                   signals.set(String(job.input), signal);
                 }),
@@ -451,7 +444,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               state: "pending",
             });
             if (question === undefined) {
-              return yield* Effect.dieMessage("no pending suspension");
+              return yield* Effect.die(new Error("no pending suspension"));
             }
             expect(question, "suspension opened").toMatchObject({
               key: "sign-off",
@@ -497,7 +490,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               runId: yield* openRunOf(queue, withdrawn.id),
             });
             if (unanswered === undefined) {
-              return yield* Effect.dieMessage("no second suspension");
+              return yield* Effect.die(new Error("no second suspension"));
             }
             expect(
               (yield* queue.cancelSuspension(unanswered.id, "withdrawn")).state,
@@ -579,7 +572,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
               input: "drained",
             });
             yield* started("drained");
-            const draining = yield* Effect.fork(queue.drain(1000));
+            const draining = yield* Effect.forkChild(queue.drain(1000));
             yield* TestClock.adjust(1000);
             yield* Fiber.join(draining);
             expect(
@@ -708,7 +701,7 @@ describe("refusals", () => {
             runId: yield* openRunOf(queue, withdrawn.id),
           });
           if (pending === undefined || settled === undefined) {
-            return yield* Effect.dieMessage("suspensions missing");
+            return yield* Effect.die(new Error("suspensions missing"));
           }
           yield* queue.cancelSuspension(settled.id);
           const before = yield* Effect.all([

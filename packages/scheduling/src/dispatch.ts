@@ -35,6 +35,7 @@ export interface ScheduleDispatchService {
   ) => Effect.Effect<{ readonly jobId: string }, DispatchError>;
 }
 
-export class ScheduleDispatch extends Context.Tag(
-  "@foundry/scheduling/ScheduleDispatch"
-)<ScheduleDispatch, ScheduleDispatchService>() {}
+export class ScheduleDispatch extends Context.Service<
+  ScheduleDispatch,
+  ScheduleDispatchService
+>()("@foundry/scheduling/ScheduleDispatch") {}

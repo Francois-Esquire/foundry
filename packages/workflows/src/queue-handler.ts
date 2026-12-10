@@ -8,7 +8,7 @@ import type {
   RunId,
   RunOutcome,
 } from "@foundry/queue";
-import { Deferred, Effect, Either } from "effect";
+import { Deferred, Effect, Result } from "effect";
 import {
   asJson,
   DEFAULT_MAX_CHECKPOINT_BYTES,
@@ -200,30 +200,30 @@ const bindAbortSignal = <I, O, X extends BaseContext>(
 };
 
 const resolveRunOutcome = <O>(
-  result: Either.Either<O | Bail<unknown>, Error>,
+  result: Result.Result<O | Bail<unknown>, Error>,
   signal: AbortSignal,
   transient: boolean
 ): Effect.Effect<RunOutcome, ErrorShape | NotJsonError> => {
   if (signal.aborted) {
     return Effect.fail(abortErrorShape(signal.reason));
   }
-  if (Either.isLeft(result)) {
-    if (isTurnYieldSignal(result.left)) {
+  if (Result.isFailure(result)) {
+    if (isTurnYieldSignal(result.failure)) {
       return Effect.succeed({ kind: "yield" } satisfies RunOutcome);
     }
-    if (isSuspendSignal(result.left)) {
-      return suspendedOn(result.left);
+    if (isSuspendSignal(result.failure)) {
+      return suspendedOn(result.failure);
     }
-    if (isNonSerializableValueError(result.left)) {
+    if (isNonSerializableValueError(result.failure)) {
       return Effect.succeed({
-        error: { message: result.left.message, name: "not-json" },
+        error: { message: result.failure.message, name: "not-json" },
         kind: "bailed",
       } satisfies RunOutcome);
     }
-    return Effect.fail(errorToShape(result.left));
+    return Effect.fail(errorToShape(result.failure));
   }
-  if (isBail(result.right)) {
-    return Effect.succeed(bailedWith(result.right));
+  if (isBail(result.success)) {
+    return Effect.succeed(bailedWith(result.success));
   }
   if (transient) {
     return Effect.succeed({
@@ -232,7 +232,7 @@ const resolveRunOutcome = <O>(
     } satisfies RunOutcome);
   }
   return Effect.map(
-    asJson(result.right ?? null, "workflow output"),
+    asJson(result.success ?? null, "workflow output"),
     (output): RunOutcome => ({ kind: "complete", output })
   );
 };
@@ -276,7 +276,7 @@ const drive = <I, O, X extends BaseContext>(
       });
 
       const runWorkflow = access.run().pipe(
-        Effect.either,
+        Effect.result,
         Effect.onInterrupt(() =>
           checkpoints.hasFailure() ? Effect.void : access.cancel("cancelled")
         )
@@ -286,19 +286,19 @@ const drive = <I, O, X extends BaseContext>(
         runWorkflow,
         Deferred.await(checkpoints.fatal).pipe(
           Effect.map(
-            (failure): Either.Either<O | Bail<unknown>, Error> =>
-              Either.left(new CheckpointFailure(failure, "checkpoint failure"))
+            (failure): Result.Result<O | Bail<unknown>, Error> =>
+              Result.fail(new CheckpointFailure(failure, "checkpoint failure"))
           )
         )
       );
 
       const finalSave = yield* checkpoints.finish();
-      if (Either.isLeft(finalSave)) {
-        return yield* settleSaveFailure(finalSave.left);
+      if (Result.isFailure(finalSave)) {
+        return yield* settleSaveFailure(finalSave.failure);
       }
 
-      if (Either.isLeft(result) && isCheckpointFailure(result.left)) {
-        return yield* settleSaveFailure(result.left.failure as SaveFailure);
+      if (Result.isFailure(result) && isCheckpointFailure(result.failure)) {
+        return yield* settleSaveFailure(result.failure.failure as SaveFailure);
       }
 
       return yield* resolveRunOutcome(result, context.signal, transient);

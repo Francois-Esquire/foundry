@@ -17,15 +17,8 @@ import {
   ScheduleStore,
   type ScheduleStoreService,
 } from "@foundry/scheduling/store";
-import {
-  Clock,
-  Context,
-  Effect,
-  Layer,
-  Ref,
-  type Scope,
-  TestContext,
-} from "effect";
+import { Clock, Context, Effect, Layer, Ref, type Scope } from "effect";
+import { TestClock } from "effect/testing";
 
 export interface FakeDispatch {
   readonly cancelled: Ref.Ref<readonly string[]>;
@@ -58,7 +51,7 @@ export const fakeDispatch: Effect.Effect<FakeDispatch> = Effect.gen(
       );
     const service = ScheduleDispatch.of({
       cancel: (jobId) =>
-        Effect.zipRight(
+        Effect.andThen(
           Ref.update(cancelled, (all) => [...all, jobId]),
           settle(jobId, "cancelled")
         ),
@@ -127,7 +120,7 @@ export const inTestContext = <A, E>(
   body: Effect.Effect<A, E, Scope.Scope>
 ): Promise<A> =>
   Effect.runPromise(
-    Effect.scoped(body).pipe(Effect.provide(TestContext.TestContext))
+    Effect.scoped(body).pipe(Effect.provide(TestClock.layer()))
   );
 
 export const soonestDue = (
@@ -135,7 +128,7 @@ export const soonestDue = (
   after?: Instant
 ): Effect.Effect<Instant | undefined, StoreError> =>
   store.nextDueAt === undefined
-    ? Effect.dieMessage("the store keeps no due index")
+    ? Effect.die(new Error("the store keeps no due index"))
     : store.nextDueAt(after);
 
 export const dueSchedules = (
@@ -143,5 +136,5 @@ export const dueSchedules = (
   now: Instant
 ): Effect.Effect<readonly Schedule[], StoreError> =>
   store.listDueSchedules === undefined
-    ? Effect.dieMessage("the store keeps no due index")
+    ? Effect.die(new Error("the store keeps no due index"))
     : store.listDueSchedules(now);

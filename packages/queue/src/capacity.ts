@@ -11,7 +11,7 @@ import type {
 } from "./domain";
 
 interface Slot {
-  readonly fiber: Fiber.RuntimeFiber<void>;
+  readonly fiber: Fiber.Fiber<void>;
   readonly lease: Lease;
   readonly pool: PoolName;
 }

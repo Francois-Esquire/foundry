@@ -1,12 +1,4 @@
-import {
-  Effect,
-  ExecutionStrategy,
-  Exit,
-  Option,
-  PubSub,
-  Scope,
-  Stream,
-} from "effect";
+import { Effect, Exit, PubSub, Result, Scope, Stream } from "effect";
 import { type ClockNow, isoTimestamp } from "../clock";
 import type { JsonValue } from "../json-value";
 import type { ChannelEvent, ErrorShape, SuspensionState } from "../schema";
@@ -186,7 +178,7 @@ export class Channels<S = unknown> {
         publish: (chunk) =>
           Effect.sync(() => {
             enqueue({ _tag: "chunk", chunk });
-          }).pipe(Effect.zipRight(PubSub.publish(chunksPubSub, chunk))),
+          }).pipe(Effect.andThen(PubSub.publish(chunksPubSub, chunk))),
         pubsub: chunksPubSub,
         push: (chunk) => {
           enqueue({ _tag: "chunk", chunk });
@@ -394,12 +386,12 @@ export class Channels<S = unknown> {
     return this.events.stream.pipe(
       Stream.filterMap((event) => {
         if (event._tag !== "step.complete") {
-          return Option.none();
+          return Result.failVoid;
         }
         if (!Channels.#eventMatchesPath(event, path)) {
-          return Option.none();
+          return Result.failVoid;
         }
-        return Option.some(event.value as O);
+        return Result.succeed(event.value as O);
       })
     );
   }
@@ -409,12 +401,12 @@ export class Channels<S = unknown> {
     return this.events.stream.pipe(
       Stream.filterMap((event) => {
         if (event._tag !== "step.progress") {
-          return Option.none();
+          return Result.failVoid;
         }
         if (!Channels.#eventMatchesPath(event, path)) {
-          return Option.none();
+          return Result.failVoid;
         }
-        return Option.some(event.value);
+        return Result.succeed(event.value);
       })
     );
   }
@@ -425,7 +417,7 @@ export class Channels<S = unknown> {
   ): Effect.Effect<Stream.Stream<StepStatus>, never, Scope.Scope> {
     const { pubsub } = this.events;
     return Effect.map(PubSub.subscribe(pubsub), (dequeue) =>
-      this.#statusStream(Stream.fromQueue(dequeue), path)
+      this.#statusStream(Stream.fromSubscription(dequeue), path)
     );
   }
 
@@ -435,15 +427,15 @@ export class Channels<S = unknown> {
   ): Effect.Effect<Stream.Stream<O>, never, Scope.Scope> {
     const { pubsub } = this.events;
     return Effect.map(PubSub.subscribe(pubsub), (dequeue) =>
-      Stream.fromQueue(dequeue).pipe(
+      Stream.fromSubscription(dequeue).pipe(
         Stream.filterMap((event) => {
           if (event._tag !== "step.complete") {
-            return Option.none();
+            return Result.failVoid;
           }
           if (!Channels.#eventMatchesPath(event, path)) {
-            return Option.none();
+            return Result.failVoid;
           }
-          return Option.some(event.value as O);
+          return Result.succeed(event.value as O);
         })
       )
     );
@@ -462,16 +454,15 @@ export class Channels<S = unknown> {
     const seed: SnapshotState = Effect.runSync(this.#snapshot.current);
     const seedStatus: StepStatus = seed.steps[key]?.status ?? "pending";
     return source.pipe(
-      Stream.mapAccum({ state: seed, status: seedStatus }, (acc, event) => {
-        const state = Snapshot.apply(acc.state, event);
-        const status: StepStatus = state.steps[key]?.status ?? "pending";
-        const out =
-          status === acc.status
-            ? Option.none<StepStatus>()
-            : Option.some(status);
-        return [{ state, status }, out];
-      }),
-      Stream.filterMap((o) => o)
+      Stream.mapAccum(
+        () => ({ state: seed, status: seedStatus }),
+        (acc, event) => {
+          const state = Snapshot.apply(acc.state, event);
+          const status: StepStatus = state.steps[key]?.status ?? "pending";
+          const out = status === acc.status ? [] : [status];
+          return [{ state, status }, out] as const;
+        }
+      )
     );
   }
 
@@ -507,11 +498,9 @@ export class Channels<S = unknown> {
       });
     }
     const { pubsub } = this.chunks;
-    const scope = Effect.runSync(
-      Scope.fork(this.#scope, ExecutionStrategy.sequential)
-    );
+    const scope = Effect.runSync(Scope.fork(this.#scope, "sequential"));
     const subscription = Effect.runSync(
-      PubSub.subscribe(pubsub).pipe(Scope.extend(scope))
+      PubSub.subscribe(pubsub).pipe(Scope.provide(scope))
     );
 
     let closed = false;
@@ -572,7 +561,7 @@ export class Channels<S = unknown> {
           Effect.forkIn(
             Effect.gen(function* () {
               while (!closed) {
-                const next = yield* subscription.take;
+                const next = yield* PubSub.take(subscription);
                 if (closed) {
                   return;
                 }

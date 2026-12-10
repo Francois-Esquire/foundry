@@ -158,7 +158,7 @@ const makeQueue = (options: QueueOptions) =>
           intervalMs: syncIntervalMs,
           onChange: Effect.gen(function* () {
             const stale = yield* mutate(
-              Effect.zipRight(syncPersistedPools, releaseStaleSlots)
+              Effect.andThen(syncPersistedPools, releaseStaleSlots)
             );
             yield* Effect.sync(() => waiters.notify("unknown"));
             yield* Fiber.interruptAll(stale);
@@ -486,12 +486,12 @@ const makeQueue = (options: QueueOptions) =>
           return recovered.summary;
         }),
       register: (name, handler) =>
-        Effect.zipLeft(locked(register(name, handler)), nudge),
+        Effect.tap(locked(register(name, handler)), nudge),
       resolveSuspension: (suspensionId, value, resolveOptions) =>
         mutate(
           resolveSuspensionOn(ledger, suspensionId, value, resolveOptions)
         ),
-      resume: Effect.zipLeft(
+      resume: Effect.tap(
         locked(
           Effect.sync(() => {
             capacity.admission.paused = false;
@@ -504,18 +504,17 @@ const makeQueue = (options: QueueOptions) =>
         Effect.flatMap(mutate(submit(input)), (job) =>
           Effect.map(store.getJob(job.id), (latest) => latest ?? job)
         ),
-      subscribe: Stream.fromPubSub(hub, { scoped: true }),
+      subscribe: Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
     });
   });
 
-export class Queue extends Context.Tag("@foundry/queue/Queue")<
-  Queue,
-  QueueService
->() {
+export class Queue extends Context.Service<Queue, QueueService>()(
+  "@foundry/queue/Queue"
+) {
   static readonly layer = (
     options: QueueOptions = {}
   ): Layer.Layer<Queue, InvalidPoolLimitError | StoreError, QueueStore> =>
-    Layer.scoped(Queue, makeQueue(options));
+    Layer.effect(Queue, makeQueue(options));
 
   static readonly memory = (
     options: QueueOptions = {}

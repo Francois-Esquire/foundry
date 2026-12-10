@@ -95,17 +95,36 @@ audio or file) or named data a renderer can be registered for. Blocks are
 built in the dashboard from the tool result the session stores, which a
 turn saves as each of its steps ends; the run output holds none.
 
+## Host lifecycle
+
+**Generation**:
+One engine host process serving workspaces for a single loaded snapshot of
+their definitions. When workspace source or installation changes, the daemon
+starts a new generation and retires the previous one.
+
+**Retire**:
+Transitioning a generation or engine out of active service while a successor
+takes over: new top-level work and schedule dispatches stop, queued runs are
+handed over to the successor, and already-running work finishes untouched
+while suspended runs remain preserved for the successor.
+
+**Stop**:
+Ending an engine or generation intentionally, as in daemon shutdown or
+workspace removal. A graceful stop lets running work finish before releasing
+host resources; a cancelling stop interrupts and cancels open work within an
+optional grace period before teardown.
+
+**Orphan**:
+A generation that has lost its daemon control channel while still alive. It
+stops admitting new work and drains running work without cancelling suspended
+runs, escalating to a cancelling stop only if explicitly signalled.
+
 ## Daemon and resources
 
 **Daemon**:
 The single local process per state root that owns the control socket, durable
 state, workspace registry, and generation supervision ("changing of the guard"),
 without loading or executing user workspace source.
-
-**Generation**:
-A disposable engine subprocess spawned by the daemon that loads hosted
-workspace source, runs workflows, agents, triggers, and observers, holds live
-run state, and drains cleanly across handovers.
 
 **Recorded workspace**:
 A project root known to the daemon's durable registry. Its history remains
