@@ -204,7 +204,9 @@ Statuses follow the engine: `queued`, `running`, `suspended`, `completed`,
 Cancellation through the engine or MCP appears in the same run record.
 Cancellation is a request; keep reading status until the run settles.
 Code inside workflow bodies must honor the context's `signal` to stop its
-external work. Cancellation cannot undo completed side effects.
+external work. A body that ignores it may keep running and producing side
+effects after its step reports timed out, paused or failed; Marbles discards
+its late result. Cancellation cannot undo completed side effects.
 
 A dispatched run belongs to its workspace's engine. Closing stdin, ending the
 `marbles mcp` process, SIGHUP, SIGINT or

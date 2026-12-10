@@ -230,7 +230,7 @@ export class ArtifactsManager implements ScopedArtifacts {
         runId: scope.id,
         sessionId: scope.session.id,
       });
-      scope.ledger.set(key, version.id);
+      scope.record(frame, key, version.id);
       return version;
     };
     return {

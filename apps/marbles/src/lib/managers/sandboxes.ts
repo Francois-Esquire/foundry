@@ -937,7 +937,7 @@ export class SandboxesManager implements Sandboxes {
         const recorded = scope.ledger.get<string>(key);
         if (recorded !== undefined && this.#started.has(recorded)) {
           const reopened = await this.#open(recorded, signal).catch(() => {
-            scope.ledger.set(key, undefined);
+            scope.record(frame, key, undefined);
           });
           if (reopened !== undefined) {
             return attach(reopened, args, signal);
@@ -945,7 +945,7 @@ export class SandboxesManager implements Sandboxes {
         }
         const container = await this.#start(sandbox, signal);
         const handle = await attach(container, args, signal);
-        scope.ledger.set(key, container.id);
+        scope.record(frame, key, container.id);
         return handle;
       },
     };

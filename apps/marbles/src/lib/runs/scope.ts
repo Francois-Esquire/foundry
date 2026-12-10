@@ -28,7 +28,7 @@ interface Pause {
 export const PAUSE_KIND = "marbles.pause";
 
 export interface Frame {
-  controller: AbortController;
+  readonly controller: AbortController;
   readonly counters: Map<string, number>;
   detached: readonly Promise<unknown>[];
   failed?: boolean;
@@ -37,7 +37,7 @@ export interface Frame {
   readonly path: readonly string[];
   paused?: Pause;
   resumePrompt?: string;
-  signal: AbortSignal;
+  readonly signal: AbortSignal;
   readonly work: StepWork;
 }
 
@@ -216,18 +216,18 @@ export class RunScope {
   }
 
   frame(path: readonly string[]): Frame {
+    return this.frames.get(path.join(".")) ?? this.#open(path, new Set());
+  }
+
+  #open(path: readonly string[], opened: Set<Closable>): Frame {
     const key = path.join(".");
-    const existing = this.frames.get(key);
-    if (existing) {
-      return existing;
-    }
     const controller = this.#stepController(path);
     const frame: Frame = {
       controller,
       counters: new Map(),
       detached: [],
       key,
-      opened: new Set(),
+      opened,
       path,
       signal: controller.signal,
       work: new StepWork(key),
@@ -267,27 +267,25 @@ export class RunScope {
     return controller;
   }
 
-  async enter(frame: Frame): Promise<void> {
-    frame.counters.clear();
-    if (frame.failed) {
-      frame.failed = false;
-      this.ledger.forget(frame.path);
+  async enter(previous: Frame): Promise<Frame> {
+    if (previous.failed) {
+      this.ledger.forget(previous.path);
     }
-    frame.paused = undefined;
-    if (frame.signal.aborted && !this.controller.signal.aborted) {
-      frame.controller = this.#stepController(frame.path);
-      frame.signal = frame.controller.signal;
-    }
+    previous.controller.abort(
+      new Error(`step "${previous.key}" began another attempt`)
+    );
+    const frame = this.#open(previous.path, previous.opened);
     const ancestor = this.#pausedAncestor(frame);
     if (ancestor) {
       frame.paused = ancestor;
       frame.controller.abort(new Error(ancestor.reason));
     }
-    if (frame.detached.length > 0) {
-      const pending = frame.detached;
-      frame.detached = [];
+    if (previous.detached.length > 0) {
+      const pending = previous.detached;
+      previous.detached = [];
       await Promise.allSettled(pending);
     }
+    return frame;
   }
 
   #pausedAncestor(frame: Frame): Pause | undefined {
@@ -373,9 +371,16 @@ export class RunScope {
   }
 
   claim(frame: Frame, kind: string): { key: string; occurrence: number } {
+    frame.signal.throwIfAborted();
     const occurrence = frame.counters.get(kind) ?? 0;
     frame.counters.set(kind, occurrence + 1);
     return { key: Ledger.key(frame.path, kind, occurrence), occurrence };
+  }
+
+  record(frame: Frame, key: string, value: unknown): void {
+    if (this.frames.get(frame.key) === frame) {
+      this.ledger.set(key, value);
+    }
   }
 
   registerEnvironment(environment: RunEnvironment): void {

@@ -815,8 +815,10 @@ describe("replay", () => {
     });
     const first = await new AgentsManager(deps).scoped(a).session(reviewer);
     fromUsage = "codex";
-    await a.scope.enter(a.frame);
-    const replayed = await new AgentsManager(deps).scoped(a).session(reviewer);
+    const replay = { ...a, frame: await a.scope.enter(a.frame) };
+    const replayed = await new AgentsManager(deps)
+      .scoped(replay)
+      .session(reviewer);
     expect(replayed.ref).toEqual(first.ref);
     expect(replayed.ref.provider).toBe("claude-code");
     expect(seen).toEqual([{}, { provider: "claude-code" }]);
@@ -830,9 +832,9 @@ describe("replay", () => {
     const first = await new AgentsManager(deps)
       .turns(a)
       .generate(reviewer, "Look.");
-    await a.scope.enter(a.frame);
+    const replay = { ...a, frame: await a.scope.enter(a.frame) };
     const replayed = await new AgentsManager(deps)
-      .turns(a)
+      .turns(replay)
       .generate(reviewer, "Look.");
     expect(replayed.text).toBe(first.text);
     expect(define).toHaveBeenCalledOnce();

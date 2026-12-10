@@ -1,7 +1,7 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import { bail as bailWith } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
@@ -28,6 +28,8 @@ const TYPED_INPUT = /"typed" input: n/;
 const TYPED_OUTPUT = /"typed" output/;
 const TIMED_OUT = /"slow" timed out after 30/;
 const UNREADABLE_TIMEOUT = /cannot read timeout "soon"/;
+const ABANDONED = (path: string) =>
+  expect.stringContaining(`step "${path}" did not stop when aborted`);
 const NOT_JSON =
   /"dated" returned a value that is not JSON: runs\[0\]\.at is a Date/;
 
@@ -330,6 +332,10 @@ describe("trees", () => {
     await expect(wf.run()).rejects.toThrow("unrecoverable");
     expect(wf.status).toBe("failed");
     expect(seen).toEqual([true]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lines, "a body that stops on its signal is not reported").toEqual(
+      []
+    );
     expect(scopes.size).toBe(1);
   });
 
@@ -352,11 +358,15 @@ describe("trees", () => {
     expect(scopes.get(observed?.id ?? "")).toBeDefined();
   });
 
-  it("a failing parallel sibling aborts the others, and the run fails only once they have stopped", async () => {
+  it("a failing parallel sibling aborts the others, and the run fails without waiting for one that ignores its signal", async () => {
     const seen: string[] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const hang = step().do(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      seen.push(run.signal?.aborted ? "stopped after the abort" : "ran");
+      await held;
+      seen.push(run.signal?.aborted ? "ended after the abort" : "ran");
       return "late";
     });
     const bail = step().do((): string => {
@@ -368,7 +378,11 @@ describe("trees", () => {
     const flow = workflow("fails", both.parallel({ a: hang({}), b: bail({}) }));
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("boom");
-    expect(seen).toEqual(["stopped after the abort"]);
+    expect(seen, "failed while the sibling still ran").toEqual([]);
+    await vi.waitFor(() => expect(lines).toEqual([ABANDONED("fails.a")]));
+    release();
+    await vi.waitFor(() => expect(seen).toEqual(["ended after the abort"]));
+    expect(lines, "its late value is discarded").toHaveLength(1);
     expect(wf.status).toBe("failed");
     expect(
       Object.entries(wf.state.steps)
@@ -423,23 +437,48 @@ describe("trees", () => {
 });
 
 describe("step config", () => {
-  it("aborts the body's signal when a timeout passes, and fails the attempt", async () => {
+  it("aborts the body's signal when a timeout passes, and fails the attempt at the deadline", async () => {
     let seen: unknown;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const slow = step("slow")
       .config({ timeout: 30 })
-      .do(
-        () =>
-          new Promise((resolve) => {
-            const { signal } = run;
-            signal?.addEventListener("abort", () => {
-              seen = signal.reason;
-              resolve("too late");
-            });
-          })
-      );
+      .do(async () => {
+        const { signal } = run;
+        signal?.addEventListener("abort", () => {
+          seen = signal.reason;
+        });
+        await held;
+        throw new Error("too late to matter");
+      });
     const { wf } = await launch(slow);
     await expect(wf.run()).rejects.toThrow(TIMED_OUT);
     expect(String(seen)).toMatch(TIMED_OUT);
+    await vi.waitFor(() => expect(lines).toEqual([ABANDONED("slow")]));
+    release();
+    await held;
+    expect(wf.status, "its late throw is discarded").toBe("failed");
+  });
+
+  it("times out a step that ignores its signal inside a nested workflow", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<string>((resolve) => {
+      release = () => resolve("late");
+    });
+    const slow = step("slow")
+      .config({ timeout: 30 })
+      .do(() => held);
+    const inner = workflow("inner", slow({}));
+    const outer = workflow("outer").do(() => inner({}));
+    const { wf } = await launch(outer);
+    await expect(wf.run()).rejects.toThrow(TIMED_OUT);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(lines).toEqual([ABANDONED("outer.$workflow")]);
+    release();
+    await held;
+    expect(wf.status).toBe("failed");
   });
 
   it("retries an attempt fresh, without replaying what it recorded or re-running children", async () => {
@@ -471,6 +510,52 @@ describe("step config", () => {
     expect(attempts).toBe(2);
     expect(inner).toBe(2);
     expect(child).toBe(1);
+  });
+
+  it("retries a timed-out attempt in a frame of its own, refusing what the abandoned body calls later", async () => {
+    let inner = 0;
+    const count = step().do(() => {
+      inner += 1;
+      return inner;
+    });
+    let wake: () => void = () => undefined;
+    const woken = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    let report: (outcome: unknown) => void = () => undefined;
+    const lateCall = new Promise<unknown>((resolve) => {
+      report = resolve;
+    });
+    let attempts = 0;
+    const slow = step("slow")
+      .config({ retry: { maxAttempts: 2 }, timeout: 300 })
+      .do(async () => {
+        attempts += 1;
+        const first = await count.run();
+        if (attempts === 1) {
+          await woken;
+          report(await count.run().catch((error: unknown) => error));
+          throw new Error("too late to matter");
+        }
+        wake();
+        const refused = await lateCall;
+        const second = await count.run();
+        return { first, refused: String(refused), second };
+      });
+    const { wf } = await launch(slow);
+    const result = await wf.run();
+    expect(result).toEqual({
+      first: 2,
+      refused: expect.stringMatching(TIMED_OUT),
+      second: 3,
+    });
+    expect(attempts).toBe(2);
+    expect(inner, "the abandoned body ran no child").toBe(3);
+    expect(
+      Object.keys(wf.state.steps)
+        .filter((key) => key.startsWith("slow."))
+        .sort()
+    ).toEqual(["slow.$run-0-1", "slow.$run-0-2", "slow.$run-1-2"]);
   });
 
   it("passes a bail through an output schema", async () => {

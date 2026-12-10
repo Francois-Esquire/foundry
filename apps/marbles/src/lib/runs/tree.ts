@@ -32,6 +32,7 @@ import {
 } from "~/lib/runs/workflow-scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
+import type { Log } from "~/lib/shared/log";
 
 type Input = Readonly<Record<string, unknown>>;
 
@@ -158,8 +159,7 @@ async function runBody(
   workflowScope?: WorkflowScope,
   inheritedEnv?: RunEnvironment
 ): Promise<unknown> {
-  const frame = scope.frame(ctx.path);
-  await scope.enter(frame);
+  const frame = await scope.enter(scope.frame(ctx.path));
   scope.offerResumePrompt(frame);
   const results =
     node.mode === "parallel"
@@ -178,7 +178,7 @@ async function runBody(
       : merged
   ) as Input;
   if (body.kind === "workflow") {
-    const outcome = await settle(frame, ctx, scope, () =>
+    const outcome = await settle(frame, ctx, scope, undefined, () =>
       current.exit(() =>
         runNested(
           body.workflow,
@@ -243,7 +243,7 @@ async function runBody(
     );
   let outcome: Attempt;
   try {
-    outcome = await settle(frame, ctx, scope, () =>
+    outcome = await settle(frame, ctx, scope, bindings.log, () =>
       current.run(store, () =>
         setupCounters.exit(() =>
           Promise.resolve(
@@ -279,18 +279,42 @@ async function runBody(
 
 type Attempt = { readonly output: unknown } | { readonly suspended: unknown };
 
+function warnIfStillRunning(
+  frame: Frame,
+  running: Promise<unknown>,
+  scope: RunScope,
+  log: Log
+): void {
+  let ended = false;
+  const end = () => {
+    ended = true;
+  };
+  running.then(end, end);
+  setTimeout(() => {
+    if (!ended) {
+      log.warn(
+        `step "${frame.key}" did not stop when aborted; run ${scope.id} went on without it and discards whatever it returns`
+      );
+    }
+  }, 0);
+}
+
 async function settle(
   frame: Frame,
   ctx: StepContext,
   scope: RunScope,
+  log: Log | undefined,
   work: () => Promise<unknown>
 ): Promise<Attempt> {
   let running: Promise<unknown> | undefined;
   try {
+    frame.signal.throwIfAborted();
     running = work();
     return { output: await raceAbort(frame, running) };
   } catch (error) {
-    await running?.catch(() => undefined);
+    if (running !== undefined && log !== undefined && frame.signal.aborted) {
+      warnIfStillRunning(frame, running, scope, log);
+    }
     const { paused } = frame;
     if (!paused) {
       if (!isSuspendSignal(error)) {
@@ -390,8 +414,9 @@ async function runChild(
   const input =
     scope.ledger.get<{ readonly input: Input }>(key)?.input ??
     (await childInput(definition, raw, describe(definition, name)));
+  frame.signal.throwIfAborted();
   if (notJson(input) === undefined) {
-    scope.ledger.set(key, { input });
+    scope.record(frame, key, { input });
   }
   const path = [...parent.path, name];
   scope.identifyDurable(path, [

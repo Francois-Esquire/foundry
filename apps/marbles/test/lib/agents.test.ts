@@ -196,9 +196,12 @@ describe("agents.session", () => {
     const first = await agents.session(reviewer);
     const second = await agents.session(reviewer);
     expect(second.ref.id).not.toBe(first.ref.id);
-    await a.scope.enter(a.frame);
-    const replayedFirst = await agents.session(reviewer);
-    const replayedSecond = await agents.session(reviewer);
+    const replaying = new AgentsManager(deps()).scoped({
+      ...a,
+      frame: await a.scope.enter(a.frame),
+    });
+    const replayedFirst = await replaying.session(reviewer);
+    const replayedSecond = await replaying.session(reviewer);
     expect(replayedFirst.ref.id).toBe(first.ref.id);
     expect(replayedSecond.ref.id).toBe(second.ref.id);
   });
@@ -349,11 +352,11 @@ describe("agents.session", () => {
       seen.push(prompt);
       return "ok";
     });
-    const agents = new AgentsManager({ ...deps(), models }).scoped(a);
-    await agents.session(reviewer);
-    await a.scope.enter(a.frame);
-    a.frame.resumePrompt = "focus on the tests";
-    const session = await agents.session(reviewer);
+    const manager = new AgentsManager({ ...deps(), models });
+    await manager.scoped(a).session(reviewer);
+    const frame = await a.scope.enter(a.frame);
+    frame.resumePrompt = "focus on the tests";
+    const session = await manager.scoped({ ...a, frame }).session(reviewer);
     await session.generate("continue the review");
     await session.generate("and then?");
     expect(seen[0]).toContain("focus on the tests\n\ncontinue the review");

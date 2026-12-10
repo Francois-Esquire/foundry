@@ -4,7 +4,7 @@ import type { AnyDefinition } from "~/lib/definitions";
 import { DEFINITION_IDENTITY } from "~/lib/definitions/handles";
 import { type RunsSource, scopedRuns } from "~/lib/managers/runs";
 import { Ledger } from "~/lib/runs/ledger";
-import { RunScope, RunScopes, raceAbort } from "~/lib/runs/scope";
+import { type Frame, RunScope, RunScopes, raceAbort } from "~/lib/runs/scope";
 
 const idle = () =>
   Promise.resolve(
@@ -122,7 +122,7 @@ describe("RunScope", () => {
     expect(scope.frame(["root", "b"]).signal.aborted).toBe(true);
   });
 
-  it("counts occurrences per kind and restarts them when the body re-enters", async () => {
+  it("counts occurrences per kind and restarts them in each attempt, refusing claims from the one before", async () => {
     const scope = new RunScope("run-3", "/tmp");
     const frame = scope.frame(["root"]);
     expect(scope.claim(frame, "ask")).toEqual({
@@ -131,8 +131,11 @@ describe("RunScope", () => {
     });
     expect(scope.claim(frame, "ask").occurrence).toBe(1);
     expect(scope.claim(frame, "session").occurrence).toBe(0);
-    await scope.enter(frame);
-    expect(scope.claim(frame, "ask").occurrence).toBe(0);
+    const next = await scope.enter(frame);
+    expect(scope.frame(["root"])).toBe(next);
+    expect(scope.claim(next, "ask").occurrence).toBe(0);
+    expect(() => scope.claim(frame, "ask")).toThrow("began another attempt");
+    expect(scope.claim(next, "ask").occurrence).toBe(1);
   });
 
   it("waits for detached children before a body re-enters", async () => {
@@ -215,19 +218,17 @@ describe("Ledger", () => {
   it("pause spends the step controller and re-entry reissues it", async () => {
     const scope = new RunScope("run-pause", "/tmp");
     const frame = scope.frame(["root", "step"]);
-    const before = frame.signal;
     expect(scope.pause("root.step", "hold on")).toBe(true);
-    expect(before.aborted).toBe(true);
+    expect(frame.signal.aborted).toBe(true);
     expect(frame.paused).toEqual({ reason: "hold on" });
     expect(scope.pause("root.step")).toBe(false);
     expect(scope.pause("root.other")).toBe(false);
-    await scope.enter(frame);
-    expect(frame.signal).not.toBe(before);
-    expect(frame.signal.aborted).toBe(false);
+    const resumed = await scope.enter(frame);
+    expect(resumed.paused).toBeUndefined();
+    expect(resumed.signal.aborted).toBe(false);
     scope.abort(new Error("all stop"));
-    expect(frame.signal.aborted).toBe(true);
-    await scope.enter(frame);
-    expect(frame.signal.aborted).toBe(true);
+    expect(resumed.signal.aborted).toBe(true);
+    expect((await scope.enter(resumed)).signal.aborted).toBe(true);
   });
 
   it("pause suspends the subtree and a step entering under it suspends at once", async () => {
@@ -242,15 +243,15 @@ describe("Ledger", () => {
     expect(other.signal.aborted).toBe(false);
     const late = scope.frame(["flow", "b"]);
     expect(late.signal.aborted).toBe(false);
-    await scope.enter(late);
-    expect(late.paused).toEqual({ reason: "hold" });
-    expect(late.signal.aborted).toBe(true);
-    await scope.enter(root);
-    expect(root.paused).toBeUndefined();
-    expect(root.signal.aborted).toBe(false);
-    await scope.enter(child);
-    expect(child.paused).toBeUndefined();
-    expect(child.signal.aborted).toBe(false);
+    const entered = await scope.enter(late);
+    expect(entered.paused).toEqual({ reason: "hold" });
+    expect(entered.signal.aborted).toBe(true);
+    const resumed = await scope.enter(root);
+    expect(resumed.paused).toBeUndefined();
+    expect(resumed.signal.aborted).toBe(false);
+    const again = await scope.enter(child);
+    expect(again.paused).toBeUndefined();
+    expect(again.signal.aborted).toBe(false);
   });
 });
 
@@ -265,43 +266,72 @@ describe("scoped runs", () => {
     return definition;
   }
 
-  function recording() {
+  function recording(landed: Promise<void> = Promise.resolve()) {
     const launched: AnyDefinition[] = [];
     const source = {
-      enqueue: (definition: AnyDefinition) => {
+      enqueue: async (definition: AnyDefinition) => {
         launched.push(definition);
-        return Promise.resolve({
-          id: `rn-${String(launched.length)}`,
-          result: Promise.resolve(undefined),
-        });
+        const id = `rn-${String(launched.length)}`;
+        await landed;
+        return { id, result: Promise.resolve(undefined) };
       },
       resultOf: () => Promise.resolve(undefined),
     } as unknown as RunsSource;
     const scope = new RunScope("rn-parent", process.cwd());
-    const frame = scope.frame(["parent"]);
-    const runs = scopedRuns(source, { frame, scope, write: () => undefined });
-    return { frame, launched, runs, scope };
+    const runsIn = (frame: Frame) =>
+      scopedRuns(source, { frame, scope, write: () => undefined });
+    return { frame: scope.frame(["parent"]), launched, runsIn, scope };
   }
 
   describe("a launch from a run body", () => {
     it("reuses the run recorded at its place for a definition the authoring words did not build", async () => {
-      const { frame, launched, runs, scope } = recording();
-      const first = await runs.enqueue(raw("first"), {});
-      await scope.enter(frame);
-      const again = await runs.enqueue(raw("second"), {});
+      const { frame, launched, runsIn, scope } = recording();
+      const first = await runsIn(frame).enqueue(raw("first"), {});
+      const retried = runsIn(await scope.enter(frame));
+      const again = await retried.enqueue(raw("second"), {});
       expect(again.id).toBe(first.id);
       expect(launched).toHaveLength(1);
     });
 
     it("launches anew when the definition built at its place differs, and reuses the same one", async () => {
-      const { frame, launched, runs, scope } = recording();
-      const first = await runs.enqueue(raw("first", "catalog:a#1"), {});
-      await scope.enter(frame);
-      const switched = await runs.enqueue(raw("second", "catalog:a#2"), {});
-      await scope.enter(frame);
-      const same = await runs.enqueue(raw("second", "catalog:a#2"), {});
+      const { frame, launched, runsIn, scope } = recording();
+      const first = await runsIn(frame).enqueue(
+        raw("first", "catalog:a#1"),
+        {}
+      );
+      const second = await scope.enter(frame);
+      const switched = await runsIn(second).enqueue(
+        raw("second", "catalog:a#2"),
+        {}
+      );
+      const third = await scope.enter(second);
+      const same = await runsIn(third).enqueue(
+        raw("second", "catalog:a#2"),
+        {}
+      );
       expect(switched.id).not.toBe(first.id);
       expect(same.id).toBe(switched.id);
+      expect(launched).toHaveLength(2);
+    });
+
+    it("keeps a launch that lands after its attempt was replaced out of the next attempt", async () => {
+      let land: () => void = () => undefined;
+      const { frame, launched, runsIn, scope } = recording(
+        new Promise<void>((resolve) => {
+          land = resolve;
+        })
+      );
+      const late = runsIn(frame).enqueue(raw("first"), {});
+      const next = await scope.enter(frame);
+      land();
+      expect((await late).id, "the abandoned body gets its run").toBe("rn-1");
+      const own = await runsIn(next).enqueue(raw("first"), {});
+      expect(own.id, "the next attempt launches its own").toBe("rn-2");
+      const replay = await runsIn(await scope.enter(next)).enqueue(
+        raw("first"),
+        {}
+      );
+      expect(replay.id).toBe(own.id);
       expect(launched).toHaveLength(2);
     });
   });

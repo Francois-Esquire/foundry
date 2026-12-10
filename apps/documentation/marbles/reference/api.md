@@ -91,7 +91,11 @@ step(name?)
 - **Export to register.** `export const myStep = step("my-step").do(...)`. If
   `name` is omitted, Marbles infers it from the export identifier.
 - **`.config(config)`:**
-  - `timeout`: duration string (`"30s"`, `"10m"`) or milliseconds.
+  - `timeout`: duration string (`"30s"`, `"10m"`) or milliseconds. At the
+    deadline Marbles aborts `run.signal` and fails the attempt at once. A body
+    that ignores the signal may keep running, with its side effects, after its
+    step reports timed out, paused or failed; Marbles discards its late result
+    and refuses its later calls into the run.
   - `retry`: `{ maxAttempts, backoff?: { kind: "fixed" | "exponential", initial, factor?, max? }, shouldRetry?(error) }`.
     `maxAttempts` includes the first attempt.
 - **`.exec(command, options?)`.** Parses string templates into argv without a

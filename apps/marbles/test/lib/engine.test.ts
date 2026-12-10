@@ -372,7 +372,7 @@ describe("lib2 through the engine", () => {
     await untouched();
   });
 
-  it("pauses a running step and resumes it with a prompt on the recorded session", async () => {
+  it("pauses a running step that ignores its signal and resumes it with a prompt on the recorded session", async () => {
     const prompts: string[] = [];
     const mock = bindMock(
       ({ prompt }) => {
@@ -392,15 +392,7 @@ describe("lib2 through the engine", () => {
       attempts.push(session.ref.id);
       const reply = await session.generate("look at the tests");
       run.stream.write("waiting\n");
-      const { signal } = run;
-      await Promise.race([
-        gate,
-        new Promise((_, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          });
-        }),
-      ]);
+      await gate;
       return reply.text;
     });
     const engine = await startEngine({

@@ -181,7 +181,7 @@ export function scopedRuns(source: RunsSource, fallback: ManagerArgs): Runs {
       const launched = await current.exit(() =>
         source.enqueue(definition, input, options)
       );
-      args.scope.ledger.set(key, {
+      args.scope.record(args.frame, key, {
         definition: identity,
         run: launched.id,
       } satisfies RecordedLaunch);

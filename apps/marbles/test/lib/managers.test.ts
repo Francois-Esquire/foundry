@@ -390,8 +390,9 @@ describe("artifacts", () => {
     const file = await system.readFile(second.id as ContentId, "report.md");
     expect(new TextDecoder().decode(file?.blob)).toBe("# two\n");
 
-    await a.scope.enter(a.frame);
-    const replayed = await artifacts.write(report, { "report.md": "# x\n" });
+    const replay = { ...a, frame: await a.scope.enter(a.frame) };
+    const replaying = manager.scoped(replay);
+    const replayed = await replaying.write(report, { "report.md": "# x\n" });
     expect(replayed.id).toBe(first.id);
 
     const prototype = {
@@ -399,12 +400,15 @@ describe("artifacts", () => {
       name: "Prototype",
       type: "text/html",
     };
-    const fresh = await artifacts.create(prototype);
+    const fresh = await replaying.create(prototype);
     expect(fresh.artifactId).not.toBe(first.artifactId);
 
-    await a.scope.enter(a.frame);
-    await artifacts.write(report, { "report.md": "# x\n" });
-    expect((await artifacts.create(prototype)).id).toBe(fresh.id);
+    const again = manager.scoped({
+      ...replay,
+      frame: await replay.scope.enter(replay.frame),
+    });
+    await again.write(report, { "report.md": "# x\n" });
+    expect((await again.create(prototype)).id).toBe(fresh.id);
   });
 
   it("reads the latest version", async () => {
@@ -594,8 +598,11 @@ describe("sandboxes", () => {
     expect(typeof env.files.readFile).toBe("function");
     expect("row" in env).toBe(false);
 
-    await a.scope.enter(a.frame);
-    const again = await sandboxes.start({ image: "docker.io/oven/bun:1-slim" });
+    const replaying = manager.scoped({
+      ...a,
+      frame: await a.scope.enter(a.frame),
+    });
+    const again = await replaying.start({ image: "docker.io/oven/bun:1-slim" });
     expect(again.id).toBe(env.id);
     expect((await containers.list()).map((row) => row.id)).toEqual([env.id]);
 
@@ -689,11 +696,11 @@ describe("sandboxes", () => {
       store: new MemoryContainerStore(),
     });
     const a = args(root);
-    const sandboxes = new SandboxesManager({
+    const manager = new SandboxesManager({
       containers: () => Promise.resolve(containers),
       root,
-    }).scoped(a);
-    const env = await sandboxes.start({
+    });
+    const env = await manager.scoped(a).start({
       files: { "b.txt": "beta", "notes/a.txt": "alpha" },
       id: "sandbox#1",
       image: "img:2",
@@ -712,8 +719,11 @@ describe("sandboxes", () => {
 
     await env.close();
     await containers.delete(env.id);
-    await a.scope.enter(a.frame);
-    const fresh = await sandboxes.start({
+    const replaying = manager.scoped({
+      ...a,
+      frame: await a.scope.enter(a.frame),
+    });
+    const fresh = await replaying.start({
       files: { "b.txt": "beta" },
       id: "sandbox#1",
       image: "img:2",
@@ -761,12 +771,12 @@ describe("sandboxes", () => {
       expect((await later.containers.list()).map((row) => row.id)).toEqual([
         env.id,
       ]);
-      await a.scope.enter(a.frame);
+      const replay = { ...a, frame: await a.scope.enter(a.frame) };
       const replayed = await new SandboxesManager({
         containers: () => Promise.resolve(later.containers),
         root,
       })
-        .scoped(a)
+        .scoped(replay)
         .start(sandbox);
       expect(replayed.id).not.toBe(env.id);
       const [instance] = later.runtime.handles;

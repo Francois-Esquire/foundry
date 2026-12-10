@@ -408,7 +408,7 @@ function frameSite(
     cwd: scope.cwd,
     ...(observe === undefined ? {} : { observe }),
     parent: scope.session.id,
-    record: (ref) => scope.ledger.set(key, ref),
+    record: (ref) => scope.record(frame, key, ref),
     ...(recorded === undefined ? {} : { recorded }),
     retain: (closable) => frame.opened.add(closable),
     sessionKind: "session",
@@ -1508,7 +1508,7 @@ export class AgentsManager implements Agents {
       },
       record: (message: SessionMessage) => {
         if (claim && message.status === "complete") {
-          args?.scope.ledger.set(claim.key, {
+          args?.scope.record(args.frame, claim.key, {
             agent: agentId,
             message: message.id,
             path: [...args.frame.path],
