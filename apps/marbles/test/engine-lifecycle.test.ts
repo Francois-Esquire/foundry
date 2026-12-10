@@ -2,8 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
-import { feed, run } from "@foundry.sh/marbles";
+import { createQueueClient } from "@foundry/queue/client";
+import { MemoryTaskStore } from "@foundry/tasks/store/memory";
+import { feed, run, step } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
+import { MemoryWorkspaceRecords } from "~/lib/events/records";
+import { TASKS } from "~/lib/events/source";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -247,3 +251,227 @@ it.each(["stop", "dispose"] as const)(
   },
   20_000
 );
+
+it("bounds stop with graceMs when cancellation stalls and still tears down delivery", async () => {
+  const started = deferred();
+  const taskStore = new MemoryTaskStore();
+  const records = new MemoryWorkspaceRecords({
+    scope: "test",
+    store: taskStore,
+  });
+  const peerRecords = new MemoryWorkspaceRecords({
+    scope: "test",
+    store: taskStore,
+  });
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      vi.spyOn(client, "cancel").mockImplementation(
+        () => new Promise(() => undefined)
+      );
+      return client;
+    },
+    records,
+  });
+  engine.define({
+    fn: async () => {
+      started.resolve();
+      await new Promise(() => undefined);
+    },
+    kind: "step",
+    name: "stuck",
+  });
+  engine.observe(TASKS, function onTask() {
+    // observer registers delivery so start() claims the delivery lease
+  });
+  await engine.start();
+  try {
+    expect(
+      await peerRecords.claimDelivery(),
+      "delivery claimed while running"
+    ).toBeDefined();
+    await engine.launch("stuck", {});
+    await started.promise;
+    await expect(engine.stop({ cancel: true, graceMs: 100 })).rejects.toThrow(
+      "engine stop timed out"
+    );
+    expect(
+      await peerRecords.claimDelivery(),
+      "delivery lease released in finally"
+    ).toBeUndefined();
+  } finally {
+    await peerRecords.releaseDelivery();
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("tears down delivery and queue when cancellation fails during stop", async () => {
+  const started = deferred();
+  const taskStore = new MemoryTaskStore();
+  const records = new MemoryWorkspaceRecords({
+    scope: "test",
+    store: taskStore,
+  });
+  const peerRecords = new MemoryWorkspaceRecords({
+    scope: "test",
+    store: taskStore,
+  });
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      vi.spyOn(client, "cancel").mockRejectedValue(new Error("cancel failed"));
+      return client;
+    },
+    records,
+  });
+  engine.define({
+    fn: async () => {
+      started.resolve();
+      await new Promise(() => undefined);
+    },
+    kind: "step",
+    name: "running",
+  });
+  engine.observe(TASKS, function onTask() {
+    // observer registers delivery so start() claims the delivery lease
+  });
+  await engine.start();
+  try {
+    expect(
+      await peerRecords.claimDelivery(),
+      "delivery claimed while running"
+    ).toBeDefined();
+    await engine.launch("running", {});
+    await started.promise;
+    await expect(engine.stop({ cancel: true })).rejects.toThrow(
+      "cancel failed"
+    );
+    expect(
+      await peerRecords.claimDelivery(),
+      "delivery lease released after cancellation failure"
+    ).toBeUndefined();
+  } finally {
+    await peerRecords.releaseDelivery();
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("does not cancel a followed run after teardown if its state lookup resolves late", async () => {
+  const started = deferred();
+  const lookupEntered = deferred();
+  const releaseLookup = deferred();
+  let runningRun: Awaited<
+    ReturnType<ReturnType<typeof createQueueClient>["getRun"]>
+  >;
+  let readRun!: ReturnType<typeof createQueueClient>["getRun"];
+  let stallLookup = false;
+  let disposed = false;
+  let cancelledAfterDispose = false;
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      const originalGetRun = client.getRun.bind(client);
+      readRun = originalGetRun;
+      const originalCancel = client.cancel.bind(client);
+      const originalDispose = client.dispose.bind(client);
+      vi.spyOn(client, "getRun").mockImplementation(async (runId) => {
+        if (stallLookup) {
+          lookupEntered.resolve();
+          await releaseLookup.promise;
+          return runningRun;
+        }
+        return originalGetRun(runId);
+      });
+      vi.spyOn(client, "cancel").mockImplementation(async (runId, reason) => {
+        if (disposed) {
+          cancelledAfterDispose = true;
+        }
+        return originalCancel(runId, reason);
+      });
+      vi.spyOn(client, "dispose").mockImplementation(async () => {
+        disposed = true;
+        return originalDispose();
+      });
+      return client;
+    },
+  });
+  const hold = step("hold").do(async () => {
+    started.resolve();
+    await new Promise(() => undefined);
+  });
+  engine.define({
+    kind: "workflow",
+    name: "followed",
+    setup: () => hold({}),
+  });
+  await engine.start();
+  try {
+    const launched = await engine.launch("followed", {});
+    await started.promise;
+    runningRun = await readRun(launched.id as never);
+    expect(runningRun?.state.kind).toBe("running");
+    stallLookup = true;
+    await expect(engine.stop({ cancel: true, graceMs: 50 })).rejects.toThrow(
+      "engine stop timed out"
+    );
+    await lookupEntered.promise;
+    expect(disposed).toBe(true);
+    releaseLookup.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelledAfterDispose).toBe(false);
+  } finally {
+    releaseLookup.resolve();
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("joins a late cancelling escalation before the earlier graceful stop resolves", async () => {
+  const gate = deferred();
+  const cancelEntered = deferred();
+  const releaseCancel = deferred();
+  let cancelFinished = false;
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      const originalCancel = client.cancel.bind(client);
+      vi.spyOn(client, "cancel").mockImplementation(async (runId, reason) => {
+        cancelEntered.resolve();
+        await releaseCancel.promise;
+        await originalCancel(runId, reason);
+        cancelFinished = true;
+      });
+      return client;
+    },
+    pools: { default: { limit: 1 } },
+  });
+  engine.define({ fn: () => gate.promise, kind: "step", name: "blocking" });
+  engine.define({ fn: () => "done", kind: "step", name: "waiting" });
+  await engine.start();
+  try {
+    const blocking = await engine.launch("blocking", {});
+    await engine.launch("waiting", {});
+    await engine.retire(thisProcess());
+    gate.resolve();
+    await blocking.result;
+
+    let firstResolved = false;
+    const firstStop = engine.stop().then(() => {
+      firstResolved = true;
+    });
+    const escalated = engine.stop({ cancel: true });
+    await cancelEntered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(firstResolved, "earlier stop waits for late cancellation").toBe(
+      false
+    );
+    releaseCancel.resolve();
+    await Promise.all([firstStop, escalated]);
+    expect(cancelFinished).toBe(true);
+    expect(firstResolved).toBe(true);
+  } finally {
+    gate.resolve();
+    releaseCancel.resolve();
+    await engine.dispose().catch(() => undefined);
+  }
+});

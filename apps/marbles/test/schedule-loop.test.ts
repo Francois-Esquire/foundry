@@ -21,7 +21,7 @@ import { registration } from "~/lib/schedule";
 import { ScheduleDispatcher } from "~/lib/schedule/dispatch";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
-import { startEngine } from "./helpers/engine";
+import { startEngine, testInstances } from "./helpers/engine";
 import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
@@ -64,7 +64,11 @@ function fakeEngine(
   return {
     automations: { paused: () => Promise.resolve(paused()) },
     cancel: () => Promise.resolve(),
-    executions: { peek: () => Promise.resolve(undefined) },
+    executions: {
+      get: () => undefined,
+      peek: () => Promise.resolve(undefined),
+      watch: () => () => undefined,
+    },
     has: () => true,
     launch: (name: string) => {
       launched.push(name);
@@ -329,32 +333,128 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     expect(engine.executions.get(await jobOf())?.status).toBe("suspended");
   });
 
-  it("joins an in-flight abort cancellation during drain even after the run settles", async () => {
-    const runDone = Promise.withResolvers<void>();
-    const cancelStarted = Promise.withResolvers<void>();
-    const feedWrite = Promise.withResolvers<void>();
-    let status: "cancelled" | "suspended" = "suspended";
-    let cancelCalls = 0;
+  it("waits for a suspended run's Feed cancellation to persist before stopping when cancel aborts", async () => {
+    const cancelWriteStarted = Promise.withResolvers<void>();
+    const releaseCancelWrite = Promise.withResolvers<void>();
+    const instances = testInstances();
+    const originalWrite = instances.artifacts.write.bind(instances.artifacts);
+    vi.spyOn(instances.artifacts, "write").mockImplementation(async (input) => {
+      const metadata = input.metadata as
+        | {
+            readonly feed?: {
+              readonly input?: { readonly status?: string };
+            };
+          }
+        | undefined;
+      if (metadata?.feed?.input?.status === "cancelled") {
+        cancelWriteStarted.resolve();
+        await releaseCancelWrite.promise;
+      }
+      return await originalWrite(input);
+    });
+    const ask = step("ask").do(() => run.ask.question({ title: "Proceed?" }));
+    const engine = await startEngine({
+      ...instances,
+      askable: true,
+      collect: [ask],
+      print: () => undefined,
+    });
+    engines.push(engine);
+    engine.schedule(every("ask", 50));
+    const scheduler = startScheduler(engine);
+    await vi.waitFor(async () =>
+      expect(
+        (await engine.feed()).some(
+          (entry) =>
+            entry.title === "Proceed?" && entry.input?.status === "open"
+        )
+      ).toBe(true)
+    );
+    let stopped = false;
+    const stopping = scheduler.stop().then(() => {
+      stopped = true;
+    });
+    try {
+      await cancelWriteStarted.promise;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(stopped, "drain waits for Feed cancellation write").toBe(false);
+      releaseCancelWrite.resolve();
+      await stopping;
+      expect(stopped).toBe(true);
+      expect(
+        (await engine.feed()).some(
+          (entry) =>
+            entry.title === "Proceed?" && entry.input?.status === "cancelled"
+        ),
+        "Feed cancellation persisted"
+      ).toBe(true);
+      expect(
+        engine.executions.list().map((item) => [item.name, item.status])
+      ).toEqual([["ask", "cancelled"]]);
+    } finally {
+      releaseCancelWrite.resolve();
+      await stopping;
+    }
+  });
+
+  it("preserves a run that suspends during non-cancelled drain", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const lateAsk = step("late-ask").do(async () => {
+      started.resolve();
+      await release.promise;
+      return await run.ask.question({ title: "Still waiting?" });
+    });
+    const engine = await startEngine({
+      askable: true,
+      collect: [lateAsk],
+      print: () => undefined,
+    });
+    engines.push(engine);
+    engine.schedule(every("late-ask", 50));
+    const cancel = new AbortController();
+    const scheduler = startScheduler(engine, { cancel: cancel.signal });
+    await started.promise;
+    const stopping = scheduler.stop();
+    release.resolve();
+    await stopping;
+    expect(
+      engine.executions.list().map((item) => [item.name, item.status])
+    ).toEqual([["late-ask", "suspended"]]);
+    await vi.waitFor(async () =>
+      expect(
+        (await engine.feed()).some(
+          (entry) =>
+            entry.title === "Still waiting?" && entry.input?.status === "open"
+        )
+      ).toBe(true)
+    );
+  });
+
+  it("tracks an in-flight launch handoff during drain and cancels it when cancel aborts", async () => {
+    const launchEntered = Promise.withResolvers<void>();
+    const releaseLaunch = Promise.withResolvers<void>();
+    const runEnded = Promise.withResolvers<void>();
+    const cancelled: string[] = [];
     const engine = {
       automations: { paused: () => Promise.resolve([]) },
-      cancel: async () => {
-        cancelCalls += 1;
-        if (status === "cancelled") {
-          return;
-        }
-        status = "cancelled";
-        runDone.resolve();
-        cancelStarted.resolve();
-        await feedWrite.promise;
+      cancel: (id: string) => {
+        cancelled.push(id);
+        runEnded.reject(new Error("cancelled"));
+        return Promise.resolve();
       },
       executions: {
-        get: () => ({ status }),
+        get: () => undefined,
         peek: () => Promise.resolve(undefined),
+        watch: () => () => undefined,
       },
       has: () => true,
-      launch: () =>
-        Promise.resolve({ id: "rn-suspended", result: runDone.promise }),
-      schedules: () => Promise.resolve([every("hold", 60_000)]),
+      launch: async () => {
+        launchEntered.resolve();
+        await releaseLaunch.promise;
+        return { id: "rn-inflight", result: runEnded.promise };
+      },
+      schedules: () => Promise.resolve([every("slow", 60_000)]),
       triggers: new MemoryTriggerStore(),
     } as unknown as ScheduledEngine;
     const cancel = new AbortController();
@@ -362,32 +462,97 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       cancel: cancel.signal,
       print: () => undefined,
     });
-    await Effect.runPromise(
+    const submitting = Effect.runPromise(
       Effect.flatMap(ScheduleDispatch, (dispatch) =>
         dispatch.submit({
-          idempotencyKey: "hold:1",
+          idempotencyKey: "slow:1",
           scheduledFor: 1,
-          scheduleId: "hold",
-          target: { handler: { name: "hold" }, input: null },
+          scheduleId: "slow",
+          target: { handler: { name: "slow" }, input: null },
         })
       ).pipe(Effect.provide(dispatcher.layer))
     );
-
+    await launchEntered.promise;
     cancel.abort();
-    await cancelStarted.promise;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
     let drained = false;
     const draining = dispatcher.drain().then(() => {
       drained = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(drained, "drain waits for the in-flight cancellation").toBe(false);
-
-    feedWrite.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(drained, "drain waits for in-flight launch handoff").toBe(false);
+    releaseLaunch.resolve();
+    await submitting;
     await draining;
-    expect(drained).toBe(true);
-    expect(cancelCalls, "does not start a duplicate cancellation").toBe(1);
+    expect(cancelled).toEqual(["rn-inflight"]);
+  });
+
+  it("aborts pre-launch lookup on stop and does not hang drain when cancellation fails", async () => {
+    const stalled = fakeEngine(() => new Promise(() => undefined), []);
+    const stalledDispatcher = new ScheduleDispatcher(stalled, {
+      cancel: new AbortController().signal,
+      print: () => undefined,
+    });
+    const lookup = Effect.runPromise(
+      Effect.flatMap(ScheduleDispatch, (dispatch) =>
+        dispatch.submit({
+          idempotencyKey: "stalled:1",
+          scheduledFor: 1,
+          scheduleId: "stalled",
+          target: { handler: { name: "stalled" }, input: null },
+        })
+      ).pipe(Effect.provide(stalledDispatcher.layer))
+    );
+    stalledDispatcher.stop();
+    await expect(lookup).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: "the schedule loop is stopping",
+      }),
+    });
+
+    const lines: string[] = [];
+    const cancelCalls: string[] = [];
+    const runResult = Promise.withResolvers<void>();
+    const failingCancelEngine = {
+      automations: { paused: () => Promise.resolve([]) },
+      cancel: (id: string) => {
+        cancelCalls.push(id);
+        return Promise.reject(new Error("store offline"));
+      },
+      executions: {
+        get: () => undefined,
+        peek: () => Promise.resolve(undefined),
+        watch: () => () => undefined,
+      },
+      has: () => true,
+      launch: () =>
+        Promise.resolve({ id: "rn-fail-cancel", result: runResult.promise }),
+      schedules: () => Promise.resolve([every("fail-cancel", 60_000)]),
+      triggers: new MemoryTriggerStore(),
+    } as unknown as ScheduledEngine;
+    const cancel = new AbortController();
+    const dispatcher = new ScheduleDispatcher(failingCancelEngine, {
+      cancel: cancel.signal,
+      print: (line) => lines.push(line),
+    });
+    await Effect.runPromise(
+      Effect.flatMap(ScheduleDispatch, (dispatch) =>
+        dispatch.submit({
+          idempotencyKey: "fail-cancel:1",
+          scheduledFor: 1,
+          scheduleId: "fail-cancel",
+          target: { handler: { name: "fail-cancel" }, input: null },
+        })
+      ).pipe(Effect.provide(dispatcher.layer))
+    );
+    cancel.abort();
+    await dispatcher.drain();
+    expect(cancelCalls).toEqual(["rn-fail-cancel"]);
+    expect(
+      lines.some(
+        (line) =>
+          line.includes("rn-fail-cancel") && line.includes("store offline")
+      )
+    ).toBe(true);
   });
 
   it("starts a monitor's launch once its detector ended, and polls again a delay after the detector", async () => {
