@@ -15,7 +15,11 @@ import type {
   WorkspaceRow,
 } from "~/components/blocks/workspaces-panel";
 import type { DrawerDock } from "~/components/layouts/dashboard";
-import type { ThemeName } from "~/model/settings";
+import type {
+  ProviderSettingAction,
+  SettingsScope,
+  ThemeName,
+} from "~/model/settings";
 import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
 import { dashboardMetrics, workflowRankingsView } from "./dashboard-metrics";
 import {
@@ -141,9 +145,13 @@ export type DrawerContent =
   | {
       readonly kind: "settings";
       readonly settings: {
+        readonly onProviderAction?: (action: ProviderSettingAction) => void;
         readonly onRail?: (show: boolean) => void;
+        readonly onScope?: (scope: SettingsScope) => void;
         readonly onTheme?: (name: ThemeName) => void;
         readonly rail: boolean;
+        readonly scope: SettingsScope;
+        readonly selectedProvider: number;
         readonly settings?: SettingsView;
       };
     }

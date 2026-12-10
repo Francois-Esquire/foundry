@@ -11,6 +11,7 @@ import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
   cli,
+  cliUnavailableReason,
   credentialReference,
   guestOf,
   withoutVariables,
@@ -156,6 +157,8 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       cli("claude", {}, env) !== null
         ? {}
         : null,
+    diagnose: ({ env }) =>
+      cliUnavailableReason("claude", "ai-sdk-provider-claude-code", env),
     id: "claude-code",
     label: "Claude Code",
     list: async ({ env: host, settings, signal }) => {

@@ -5,7 +5,13 @@ import { openai } from "@foundry/usage/providers/openai";
 import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
-import { ACCOUNT, cli, guestOf, withoutVariables } from "~/providers/cli";
+import {
+  ACCOUNT,
+  cli,
+  cliUnavailableReason,
+  guestOf,
+  withoutVariables,
+} from "~/providers/cli";
 import { credential } from "~/providers/credential";
 import { providerInstalled } from "~/providers/installed";
 
@@ -84,6 +90,8 @@ export const codex = configurableProvider<CodexSettings>(
         ? null
         : { binPath: path };
     },
+    diagnose: ({ env }) =>
+      cliUnavailableReason("codex", "ai-sdk-provider-codex-cli", env),
     id: "codex",
     label: "Codex",
     list: async ({ env: host, settings, signal }) => {

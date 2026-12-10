@@ -6,7 +6,13 @@ import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
-import { BIN, cli, credentialReference, guestOf } from "~/providers/cli";
+import {
+  BIN,
+  cli,
+  cliUnavailableReason,
+  credentialReference,
+  guestOf,
+} from "~/providers/cli";
 import { credential } from "~/providers/credential";
 import { providerInstalled } from "~/providers/installed";
 
@@ -107,6 +113,8 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       providerInstalled("ai-sdk-provider-pi") && cli("pi", {}, env) !== null
         ? {}
         : null,
+    diagnose: ({ env }) =>
+      cliUnavailableReason("pi", "ai-sdk-provider-pi", env),
     id: "pi",
     label: "Pi",
     secrets: ["apiKey"],

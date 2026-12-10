@@ -60,6 +60,9 @@ export interface ProviderPlugin<S = unknown> {
   detect?(context: {
     readonly env: Readonly<Record<string, string>>;
   }): S | null;
+  diagnose?(context: {
+    readonly env: Readonly<Record<string, string>>;
+  }): string | undefined;
   readonly id: string;
   readonly label: string;
   list?(context: {

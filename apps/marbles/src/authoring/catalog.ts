@@ -232,6 +232,10 @@ export class Catalog {
     return { ...this.#defaults };
   }
 
+  defaultsFile(): string | undefined {
+    return this.#defaultsFile;
+  }
+
   poolFor(origin: string | undefined): string | undefined {
     return origin === undefined
       ? undefined
@@ -704,6 +708,18 @@ export class Catalog {
       );
     }
     this.observers.push(observer);
+  }
+
+  agentEntries(): readonly {
+    readonly id: string;
+    readonly model?: string;
+    readonly provider?: string;
+  }[] {
+    return [...this.agents.entries()].map(([id, { model, provider }]) => ({
+      id,
+      ...(model === undefined ? {} : { model }),
+      ...(provider === undefined ? {} : { provider }),
+    }));
   }
 
   observerEntries(): readonly {

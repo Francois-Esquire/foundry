@@ -5,6 +5,7 @@ import type { CliHarness } from "~/lib/managers/cli-harnesses";
 import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import { ENV_NAME } from "~/lib/providers/store";
+import { providerInstalled } from "~/providers/installed";
 
 export const BIN = z.strictObject({ binPath: z.string().optional() });
 export const credentialReference = z.string().regex(ENV_NAME);
@@ -44,4 +45,19 @@ export function guestOf(
     guest: CLI_HARNESSES[harness],
     harness,
   };
+}
+
+export function cliUnavailableReason(
+  bin: string,
+  packageName: string,
+  env: Readonly<Record<string, string>>
+): string | undefined {
+  const missing: string[] = [];
+  if (!providerInstalled(packageName)) {
+    missing.push(`${packageName} not installed`);
+  }
+  if (which(bin, env.PATH || "") === null) {
+    missing.push(`${bin} not on PATH`);
+  }
+  return missing.length > 0 ? missing.join("; ") : undefined;
 }

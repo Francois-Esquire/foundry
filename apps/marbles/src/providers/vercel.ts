@@ -37,6 +37,10 @@ export const vercel = configurableProvider<z.infer<typeof VERCEL>>({
     env.AI_GATEWAY_API_KEY === undefined
       ? null
       : { apiKey: "AI_GATEWAY_API_KEY" },
+  diagnose: ({ env }) =>
+    env.AI_GATEWAY_API_KEY === undefined
+      ? "AI_GATEWAY_API_KEY not set"
+      : undefined,
   id: "vercel",
   label: "Vercel AI Gateway",
   list: async ({ env, settings, signal }) =>

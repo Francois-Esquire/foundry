@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { basename } from "node:path";
 
 import { expectHost, releaseEngine } from "~/authoring/runtime";
 import type { MarblesDatabase } from "~/database/open";
@@ -23,6 +24,10 @@ import type {
   WorkspaceConnection,
 } from "~/model/connection";
 import type { DashboardSnapshot, LiveRun } from "~/model/dashboard";
+import type {
+  WorkspaceConfigSnapshot,
+  WorkspacePolicyState,
+} from "~/model/settings";
 import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
@@ -363,6 +368,35 @@ async function monitorFailures(
   }
 }
 
+function policyState(value: unknown): WorkspacePolicyState {
+  if (value === undefined || value === false) {
+    return "off";
+  }
+  return value === true ? "on" : "custom";
+}
+
+function workspaceConfigSnapshot(
+  opened: Pick<
+    OpenedWorkspace,
+    "catalog" | "configPath" | "indexPath" | "sourceKind" | "workspace"
+  >
+): WorkspaceConfigSnapshot {
+  const { catalog, configPath, indexPath, sourceKind, workspace } = opened;
+  const defaults = catalog.executionDefaults();
+  const defaultsFile = catalog.defaultsFile();
+  return {
+    configPath,
+    ...(defaultsFile === undefined ? {} : { defaultsFile }),
+    indexPath,
+    pools: [...catalog.pools.keys()].sort(),
+    profile: defaults.profile === undefined ? "default" : "custom",
+    sandbox: policyState(defaults.sandbox),
+    sourceKind,
+    workspaceName: basename(workspace.root),
+    worktree: policyState(defaults.worktree),
+  };
+}
+
 function hosted(
   engine: Engine,
   opened: OpenedWorkspace,
@@ -563,13 +597,7 @@ function hosted(
         }
       );
       return {
-        agents: [...catalog.agents.entries()].map(
-          ([id, { model, provider }]) => ({
-            id,
-            ...(model === undefined ? {} : { model }),
-            ...(provider === undefined ? {} : { provider }),
-          })
-        ),
+        agents: catalog.agentEntries(),
         definitions: dispatches.definitions(),
         monitors,
         observers: catalog.observerEntries(),
@@ -657,6 +685,7 @@ function hosted(
         startedAt,
         status: status(),
         usage,
+        workspaceConfig: workspaceConfigSnapshot(opened),
         workspaceId: workspace.id,
       });
     },
