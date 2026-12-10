@@ -69,8 +69,6 @@ may start it", which no status says on its own. See the lifecycle table in
 
 | Term                       | Meaning here                                                                               | Distinguish from                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| Module base                | Application file tree, with `id`, `name`, and optional `instructions`, a workspace starts from | A catalog entry; choosing which bases to offer is outside this package |
-| Module Template            | Composed workspace built from an eligible Module base plus composer-owned files            | A Module Package or released Content                                  |
 | Module SDK pack            | Integrity-checked files injected into a generated workspace as local `@foundry/module-sdk` | The `src/sdk/` modules that build the pack; workspaces never import them |
 | Development session        | Gateway session bound to a development ID and capability catalog                           | Runtime session; it cannot dispatch provider effects                  |
 | Development source binding | Artifact ID, Content ID, and `updatedAt` captured when a workspace opens                   | A save may advance this binding only after passing its conflict check |
