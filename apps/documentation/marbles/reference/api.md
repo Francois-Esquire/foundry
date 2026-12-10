@@ -265,8 +265,8 @@ export const onRun = observe(
 | `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |
 | `run.enqueue(targetOrName, input?, { key? })` | Enqueues a top-level run | Enqueues a top-level run linked to the current run |
 | `run.get(runId)` / `run.list(query?)` | Queries run history | Queries run history |
-| `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream |
-| `run.abort(reason?)` | No-op | Aborts the active run |
+| `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream; dropped from a step attempt a retry replaced |
+| `run.abort(reason?)` | No-op | Aborts the active run; ignored when called from a step attempt that timed out or was replaced by a retry |
 
 `run` is also observable via `observe(run, ...)` for `RunEvent`s.
 

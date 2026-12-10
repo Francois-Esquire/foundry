@@ -33,6 +33,7 @@ export interface Frame {
   detached: readonly Promise<unknown>[];
   failed?: boolean;
   readonly key: string;
+  readonly landing: Set<Promise<unknown>>;
   readonly opened: Set<Closable>;
   readonly path: readonly string[];
   paused?: Pause;
@@ -227,6 +228,7 @@ export class RunScope {
       counters: new Map(),
       detached: [],
       key,
+      landing: new Set(),
       opened,
       path,
       signal: controller.signal,
@@ -377,16 +379,45 @@ export class RunScope {
     return { key: Ledger.key(frame.path, kind, occurrence), occurrence };
   }
 
+  live(frame: Frame): boolean {
+    return this.frames.get(frame.key) === frame;
+  }
+
   record(frame: Frame, key: string, value: unknown): void {
-    if (this.frames.get(frame.key) === frame) {
+    if (this.live(frame)) {
       this.ledger.set(key, value);
     }
   }
 
-  registerEnvironment(environment: RunEnvironment): void {
+  async land<T>(frame: Frame, work: () => Promise<T>): Promise<T> {
+    const landing = work();
+    frame.landing.add(landing);
+    try {
+      return await landing;
+    } finally {
+      frame.landing.delete(landing);
+    }
+  }
+
+  async registerEnvironment(environment: RunEnvironment): Promise<void> {
+    const outcome = this.#outcome;
+    if (outcome !== undefined) {
+      await environment.dispose(outcome).catch(() => undefined);
+      throw new Error(`run ${this.id}'s attempt ended (${outcome})`);
+    }
     if (!this.#environments.includes(environment)) {
       this.#environments.push(environment);
     }
+  }
+
+  hold(frame: Frame, handle: Closable): void {
+    if (this.#outcome === undefined) {
+      frame.opened.add(handle);
+      return;
+    }
+    Promise.resolve()
+      .then(() => handle.close())
+      .catch(() => undefined);
   }
 
   async retain<T extends Closable>(
@@ -417,18 +448,25 @@ export class RunScope {
   async settle(outcome: EnvironmentOutcome = "complete"): Promise<void> {
     this.#outcome = outcome;
     for (const frame of [...this.frames.values()].reverse()) {
-      for (const handle of [...frame.opened].reverse()) {
+      let handle = newest(frame.opened);
+      while (handle !== undefined) {
+        frame.opened.delete(handle);
+        const closing = handle;
         await Promise.resolve()
-          .then(() => handle.close())
+          .then(() => closing.close())
           .catch(() => undefined);
+        handle = newest(frame.opened);
       }
-      frame.opened.clear();
     }
     const environments = this.#environments.splice(0).reverse();
     for (const environment of environments) {
       await environment.dispose(outcome).catch(() => undefined);
     }
   }
+}
+
+function newest<T>(set: ReadonlySet<T>): T | undefined {
+  return [...set].at(-1);
 }
 
 export interface ReadonlyRunScopes extends Iterable<RunScope> {

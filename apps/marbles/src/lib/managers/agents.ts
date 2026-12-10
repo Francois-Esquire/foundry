@@ -410,7 +410,7 @@ function frameSite(
     parent: scope.session.id,
     record: (ref) => scope.record(frame, key, ref),
     ...(recorded === undefined ? {} : { recorded }),
-    retain: (closable) => frame.opened.add(closable),
+    retain: (closable) => scope.hold(frame, closable),
     sessionKind: "session",
     sessions,
     signal: () => frame.signal,

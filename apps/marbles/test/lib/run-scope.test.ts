@@ -1,8 +1,9 @@
 import { Step } from "@foundry/workflows/step";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AnyDefinition } from "~/lib/definitions";
 import { DEFINITION_IDENTITY } from "~/lib/definitions/handles";
 import { type RunsSource, scopedRuns } from "~/lib/managers/runs";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import { Ledger } from "~/lib/runs/ledger";
 import { type Frame, RunScope, RunScopes, raceAbort } from "~/lib/runs/scope";
 
@@ -155,12 +156,18 @@ describe("RunScope", () => {
     expect(frame.detached).toEqual([]);
   });
 
-  it("closes what frames opened when it settles", async () => {
+  it("closes what frames opened when it settles, including what they open meanwhile", async () => {
     const scope = new RunScope("run-5", "/tmp");
     const closed: string[] = [];
-    scope.frame(["root"]).opened.add({
+    const root = scope.frame(["root"]);
+    root.opened.add({
       close: () => {
         closed.push("a");
+        root.opened.add({
+          close: () => {
+            closed.push("opened while closing");
+          },
+        });
       },
     });
     scope.frame(["root", "x"]).opened.add({
@@ -170,7 +177,32 @@ describe("RunScope", () => {
       },
     });
     await scope.settle();
-    expect(closed.sort()).toEqual(["a", "b"]);
+    expect(closed.sort()).toEqual(["a", "b", "opened while closing"]);
+  });
+
+  it("closes a handle and disposes an environment that arrive once it has settled", async () => {
+    const scope = new RunScope("run-late", "/tmp");
+    const frame = scope.frame(["root"]);
+    await scope.settle("failed");
+    const closed: string[] = [];
+    scope.hold(frame, {
+      close: () => {
+        closed.push("session");
+      },
+    });
+    const disposed: string[] = [];
+    const environment = {
+      dispose: (outcome: string) => {
+        disposed.push(outcome);
+        return Promise.resolve();
+      },
+    } as unknown as RunEnvironment;
+    await expect(scope.registerEnvironment(environment)).rejects.toThrow(
+      "attempt ended (failed)"
+    );
+    expect(disposed).toEqual(["failed"]);
+    await vi.waitFor(() => expect(closed).toEqual(["session"]));
+    expect(frame.opened.size).toBe(0);
   });
 
   it("closes child harnesses before parent VMs and waits for terminal writes", async () => {

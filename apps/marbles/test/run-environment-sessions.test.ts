@@ -1213,6 +1213,33 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       rowsAfterRace.at(-1)?.status,
       "racing container transitioned to stopped"
     ).toBe("stopped");
+
+    bootControl.holdNext = true;
+    const lateBootStarted = new Promise<void>((resolve) => {
+      bootControl.onSlowBootStarted = resolve;
+    });
+    const sharedLedger = new Ledger();
+    const lateEnv = createRunEnvironment({
+      config: { sandbox: sandbox({ image: "img:late-boot" }) },
+      ledger: sharedLedger,
+      name: "late-env",
+      path: ["late-env"],
+      root,
+      runId: "rn-late",
+      sandboxes: envSandboxes,
+      signal: () => envSignal,
+      workspaces: envWorkspaces,
+    });
+    const lateBoot = lateEnv.sandbox();
+    await lateBootStarted;
+    sharedLedger.set("marbles:env-sandbox:late-env", "retry-container");
+    bootControl.releaseSlowBoot?.();
+    expect((await lateBoot)?.id).toBeTruthy();
+    expect(
+      sharedLedger.get("marbles:env-sandbox:late-env"),
+      "a boot that lands late leaves the container a retry recorded"
+    ).toBe("retry-container");
+    await lateEnv.dispose("complete");
     await envContainers.shutdown();
 
     const wtDriver = createFakeDriver({ connect: true });

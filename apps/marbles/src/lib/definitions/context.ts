@@ -53,6 +53,7 @@ interface ActiveStepExecution {
   readonly ctx: StepContext;
   readonly cwd: string;
   readonly frame: Frame;
+  readonly live: () => boolean;
   readonly managerArgs: ManagerArgs;
   readonly scope: RunScope;
   readonly write: (value: unknown) => void;
@@ -69,7 +70,12 @@ function activeExecution(): ActiveStepExecution | undefined {
     scope: store.scope,
   };
   const active = executionContext(fallback);
-  const write = (value: unknown) => active.ctx.write(value);
+  const live = () => active.scope.live(active.frame);
+  const write = (value: unknown) => {
+    if (live()) {
+      active.ctx.write(value);
+    }
+  };
   const managerArgs = executionArgs({
     frame: active.frame,
     scope: active.scope,
@@ -80,6 +86,7 @@ function activeExecution(): ActiveStepExecution | undefined {
     ctx: active.ctx,
     cwd: store.cwd,
     frame: active.frame,
+    live,
     managerArgs,
     scope: active.scope,
     write,
@@ -166,11 +173,38 @@ export function activeRunCwd(): string | null {
 }
 
 export function abortActiveRun(reason?: unknown): void {
-  activeExecution()?.scope.abort(reason);
+  const active = activeExecution();
+  if (active === undefined || active.frame.signal.aborted || !active.live()) {
+    return;
+  }
+  active.scope.abort(reason);
 }
 
 export function writeRunStream(value: unknown): void {
-  activeExecution()?.ctx.write(value);
+  activeExecution()?.write(value);
+}
+
+interface Chunks<T> {
+  next(): Promise<{ readonly done?: boolean; readonly value?: T }>;
+  release(): void;
+  stop(): Promise<unknown>;
+}
+
+function chunksOf<T>(source: ReadableStream<T> | AsyncIterable<T>): Chunks<T> {
+  if (source instanceof ReadableStream) {
+    const reader = source.getReader();
+    return {
+      next: () => reader.read(),
+      release: () => reader.releaseLock(),
+      stop: () => reader.cancel(),
+    };
+  }
+  const iterator = source[Symbol.asyncIterator]();
+  return {
+    next: () => iterator.next(),
+    release: () => undefined,
+    stop: async () => await iterator.return?.(),
+  };
 }
 
 export async function pipeRunStream<T>(
@@ -180,7 +214,25 @@ export async function pipeRunStream<T>(
   if (active === undefined) {
     return;
   }
-  await active.ctx.pipe(source);
+  const { signal } = active.ctx;
+  const chunks = chunksOf(source);
+  const stop = () => {
+    chunks.stop().catch(() => undefined);
+  };
+  signal.addEventListener("abort", stop);
+  try {
+    while (!signal.aborted && active.live()) {
+      const next = await chunks.next();
+      if (next.done) {
+        return;
+      }
+      active.write(next.value);
+    }
+    stop();
+  } finally {
+    signal.removeEventListener("abort", stop);
+    chunks.release();
+  }
 }
 
 export function writeRunLog(

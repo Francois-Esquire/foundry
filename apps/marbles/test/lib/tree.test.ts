@@ -7,7 +7,8 @@ import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
 import { run } from "~/authoring/run";
 import type { AnyDefinition } from "~/lib/definitions";
-import type { Bindings } from "~/lib/definitions/bindings";
+import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
+import { type RunsSource, scopedRuns } from "~/lib/managers/runs";
 import { RunScopes } from "~/lib/runs/scope";
 import { factoryFor } from "~/lib/runs/tree";
 import { createLog } from "~/lib/shared/log";
@@ -211,6 +212,60 @@ describe("trees", () => {
     expect(ran).toEqual(["gather", "approve", "approve"]);
   });
 
+  it("a pause waits for a launch already under way, so the resumed body gets the same run back", async () => {
+    const launched: string[] = [];
+    let land: () => void = () => undefined;
+    const landed = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    let submitted: () => void = () => undefined;
+    const submitting = new Promise<void>((resolve) => {
+      submitted = resolve;
+    });
+    const source = {
+      enqueue: async () => {
+        const id = `rn-${String(launched.push("child"))}`;
+        submitted();
+        await landed;
+        return { id, result: Promise.resolve(undefined) };
+      },
+      resultOf: () => Promise.resolve(undefined),
+    } as unknown as RunsSource;
+    const child = step("child").do(() => "child");
+    const parent = step("parent").do(async () => {
+      const { id } = await child.enqueue({});
+      return id;
+    });
+    const root = await factoryFor(
+      named(parent),
+      () => ({
+        ...bindings,
+        runs: (args) => scopedRuns(source, args as ManagerArgs),
+      }),
+      scopes
+    )({}, undefined);
+    const wf = Workflow.attach(root, {});
+    const running = wf.run().catch(() => undefined);
+    await submitting;
+    expect([...scopes][0]?.pause("parent", "hold")).toBe(true);
+    let suspended = false;
+    running.then(() => {
+      suspended = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(suspended, "the run waits for the launch to land").toBe(false);
+    land();
+    await running;
+    expect(wf.status).toBe("suspended");
+    expect(
+      Object.values([...scopes][0]?.recorded().ledger ?? {}),
+      "the suspended run has the launch in its record"
+    ).toContainEqual(expect.objectContaining({ run: "rn-1" }));
+    await wf.resume("marbles.pause:0", {});
+    await expect(wf.run()).resolves.toBe("rn-1");
+    expect(launched).toHaveLength(1);
+  });
+
   it("identifies asks and reports by their position in the body", async () => {
     const twice = step("twice").do(async () => {
       feed.milestone({ title: "start" });
@@ -316,7 +371,7 @@ describe("trees", () => {
           const { signal } = run;
           signal?.addEventListener("abort", () => {
             seen.push(signal.aborted);
-            reject(signal.reason);
+            setTimeout(() => reject(signal.reason), 20);
           });
         })
     );
@@ -332,10 +387,11 @@ describe("trees", () => {
     await expect(wf.run()).rejects.toThrow("unrecoverable");
     expect(wf.status).toBe("failed");
     expect(seen).toEqual([true]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(lines, "a body that stops on its signal is not reported").toEqual(
-      []
-    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(
+      lines,
+      "a body that stops shortly after its signal is not reported"
+    ).toEqual([]);
     expect(scopes.size).toBe(1);
   });
 
@@ -369,29 +425,51 @@ describe("trees", () => {
       seen.push(run.signal?.aborted ? "ended after the abort" : "ran");
       return "late";
     });
-    const bail = step().do((): string => {
+    let setupBegan: () => void = () => undefined;
+    const settingUp = new Promise<void>((resolve) => {
+      setupBegan = resolve;
+    });
+    const nestedStep = step().do(() => {
+      seen.push("nested step ran");
+      return "nested";
+    });
+    const nested = workflow("nested").do(async () => {
+      setupBegan();
+      await held;
+      return nestedStep({});
+    });
+    const bail = step().do(async (): Promise<string> => {
+      await settingUp;
       throw new Error("boom");
     });
-    const both = step()
-      .input(z.object({ a: z.string(), b: z.string() }))
+    const all = step()
+      .input(z.object({ a: z.string(), b: z.string(), c: z.string() }))
       .do((input) => input);
-    const flow = workflow("fails", both.parallel({ a: hang({}), b: bail({}) }));
+    const flow = workflow(
+      "fails",
+      all.parallel({ a: hang({}), b: bail({}), c: nested({}) })
+    );
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("boom");
     expect(seen, "failed while the sibling still ran").toEqual([]);
-    await vi.waitFor(() => expect(lines).toEqual([ABANDONED("fails.a")]));
+    await vi.waitFor(() => expect(lines).toHaveLength(2));
+    expect(lines, "a hung body and a hung nested setup are reported").toEqual(
+      expect.arrayContaining([ABANDONED("fails.a"), ABANDONED("fails.c")])
+    );
     release();
     await vi.waitFor(() => expect(seen).toEqual(["ended after the abort"]));
-    expect(lines, "its late value is discarded").toHaveLength(1);
+    expect(lines, "its late value is discarded").toHaveLength(2);
     expect(wf.status).toBe("failed");
     expect(
       Object.entries(wf.state.steps)
         .map(([key, state]) => [key, state.status])
-        .sort()
+        .sort(),
+      "the nested setup that ended late started no subtree"
     ).toEqual([
       ["fails", "failed"],
       ["fails.a", "failed"],
       ["fails.b", "failed"],
+      ["fails.c", "failed"],
     ]);
   });
 
@@ -534,21 +612,43 @@ describe("step config", () => {
         const first = await count.run();
         if (attempts === 1) {
           await woken;
+          run.stream.write("stale");
+          await run.stream.pipe(
+            new ReadableStream<string>({
+              start(source) {
+                source.enqueue("stale pipe");
+                source.close();
+              },
+            })
+          );
+          run.abort(new Error("the abandoned body gave up"));
           report(await count.run().catch((error: unknown) => error));
           throw new Error("too late to matter");
         }
+        run.stream.write("fresh");
         wake();
         const refused = await lateCall;
         const second = await count.run();
         return { first, refused: String(refused), second };
       });
-    const { wf } = await launch(slow);
+    const { root, wf } = await launch(slow);
+    const controller = new AbortController();
+    const messages = collect(root.subscribe(controller.signal));
     const result = await wf.run();
-    expect(result).toEqual({
+    controller.abort();
+    expect(result, "the abandoned body's run.abort is ignored").toEqual({
       first: 2,
       refused: expect.stringMatching(TIMED_OUT),
       second: 3,
     });
+    expect(
+      (await messages).flatMap((message) =>
+        message._tag === "chunk" && message.chunk.payload.kind === "text"
+          ? [message.chunk.payload.text]
+          : []
+      ),
+      "the abandoned body writes nothing to the stream"
+    ).toEqual(["fresh"]);
     expect(attempts).toBe(2);
     expect(inner, "the abandoned body ran no child").toBe(3);
     expect(

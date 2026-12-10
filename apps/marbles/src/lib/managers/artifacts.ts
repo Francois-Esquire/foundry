@@ -226,12 +226,14 @@ export class ArtifactsManager implements ScopedArtifacts {
           return versionOf(found);
         }
       }
-      const version = await make({
-        runId: scope.id,
-        sessionId: scope.session.id,
+      return await scope.land(frame, async () => {
+        const version = await make({
+          runId: scope.id,
+          sessionId: scope.session.id,
+        });
+        scope.record(frame, key, version.id);
+        return version;
       });
-      scope.record(frame, key, version.id);
-      return version;
     };
     return {
       create: (input) =>

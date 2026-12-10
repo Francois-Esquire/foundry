@@ -341,7 +341,9 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
         `environment "${name}" was disposed while starting sandbox`
       );
     }
-    ledger.set(ledgerKey, started.containerId);
+    if (ledger.get<string>(ledgerKey) === recordedId) {
+      ledger.set(ledgerKey, started.containerId);
+    }
     onReady(started.handle);
     return started.handle;
   };

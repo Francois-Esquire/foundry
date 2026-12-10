@@ -178,14 +178,16 @@ export function scopedRuns(source: RunsSource, fallback: ManagerArgs): Runs {
       if (recorded !== undefined && recorded.definition === identity) {
         return { id: recorded.run, result: source.resultOf(recorded.run) };
       }
-      const launched = await current.exit(() =>
-        source.enqueue(definition, input, options)
-      );
-      args.scope.record(args.frame, key, {
-        definition: identity,
-        run: launched.id,
-      } satisfies RecordedLaunch);
-      return launched;
+      return await args.scope.land(args.frame, async () => {
+        const launched = await current.exit(() =>
+          source.enqueue(definition, input, options)
+        );
+        args.scope.record(args.frame, key, {
+          definition: identity,
+          run: launched.id,
+        } satisfies RecordedLaunch);
+        return launched;
+      });
     },
   };
 }

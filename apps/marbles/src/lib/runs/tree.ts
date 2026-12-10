@@ -144,7 +144,7 @@ async function resolveStepEnvironment(
     scope,
   });
   await env.prepare();
-  scope.registerEnvironment(env);
+  await scope.registerEnvironment(env);
   return env;
 }
 
@@ -178,13 +178,14 @@ async function runBody(
       : merged
   ) as Input;
   if (body.kind === "workflow") {
-    const outcome = await settle(frame, ctx, scope, undefined, () =>
+    const outcome = await settle(frame, ctx, scope, bindings.log, () =>
       current.exit(() =>
         runNested(
           body.workflow,
           key,
           input,
           ctx,
+          frame,
           scope,
           bindings,
           nesting,
@@ -234,7 +235,11 @@ async function runBody(
     },
     scope,
     stepContext: ctx,
-    write: (value: unknown) => ctx.write(value),
+    write: (value: unknown) => {
+      if (scope.live(frame)) {
+        ctx.write(value);
+      }
+    },
   };
   const timer = startTimeout(step, where, frame);
   const invokeStep = () =>
@@ -279,31 +284,29 @@ async function runBody(
 
 type Attempt = { readonly output: unknown } | { readonly suspended: unknown };
 
+const ABANDON_GRACE_MS = 250;
+
 function warnIfStillRunning(
   frame: Frame,
   running: Promise<unknown>,
   scope: RunScope,
   log: Log
 ): void {
-  let ended = false;
-  const end = () => {
-    ended = true;
-  };
-  running.then(end, end);
-  setTimeout(() => {
-    if (!ended) {
-      log.warn(
-        `step "${frame.key}" did not stop when aborted; run ${scope.id} went on without it and discards whatever it returns`
-      );
-    }
-  }, 0);
+  const timer = setTimeout(() => {
+    log.warn(
+      `step "${frame.key}" did not stop when aborted; run ${scope.id} went on without it and discards whatever it returns`
+    );
+  }, ABANDON_GRACE_MS);
+  timer.unref?.();
+  const stop = () => clearTimeout(timer);
+  running.then(stop, stop);
 }
 
 async function settle(
   frame: Frame,
   ctx: StepContext,
   scope: RunScope,
-  log: Log | undefined,
+  log: Log,
   work: () => Promise<unknown>
 ): Promise<Attempt> {
   let running: Promise<unknown> | undefined;
@@ -312,7 +315,7 @@ async function settle(
     running = work();
     return { output: await raceAbort(frame, running) };
   } catch (error) {
-    if (running !== undefined && log !== undefined && frame.signal.aborted) {
+    if (running !== undefined && frame.signal.aborted) {
       warnIfStillRunning(frame, running, scope, log);
     }
     const { paused } = frame;
@@ -326,6 +329,7 @@ async function settle(
       throw error;
     }
     frame.paused = undefined;
+    await Promise.allSettled([...frame.landing]);
     return {
       suspended: await ctx.suspend({
         kind: PAUSE_KIND,
@@ -346,6 +350,7 @@ async function runNested(
   key: string,
   input: Input,
   ctx: StepContext,
+  frame: Frame,
   scope: RunScope,
   bindings: Bindings,
   nesting: Nesting,
@@ -377,6 +382,7 @@ async function runNested(
     parentWorkflow,
     inheritedEnv
   );
+  frame.signal.throwIfAborted();
   return await ctx
     .fork(
       materialize(
@@ -623,7 +629,7 @@ async function openRun(
         });
         await environment.prepare();
         scope.environment = environment;
-        scope.registerEnvironment(environment);
+        await scope.registerEnvironment(environment);
       }
       const root = await rootNode(definition, name, input, scope, bound);
       return Step.create(
@@ -737,7 +743,7 @@ async function setupTree(
     throw error;
   }
   if (environment !== undefined) {
-    scope.registerEnvironment(environment);
+    await scope.registerEnvironment(environment);
     scope.environment ??= environment;
   }
   return { tree, workflowScope };
