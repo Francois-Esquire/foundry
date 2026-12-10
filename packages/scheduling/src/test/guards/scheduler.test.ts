@@ -26,15 +26,8 @@ import {
   MemoryScheduleStore,
   makeMemoryScheduleStore,
 } from "@foundry/scheduling/store/memory";
-import {
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  Ref,
-  TestClock,
-  TestContext,
-} from "effect";
+import { Deferred, Effect, Fiber, Layer, Ref } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   fakeDispatch,
@@ -91,7 +84,7 @@ const intercepting = (
       }
       fired = true;
       return Effect.orDie(injected).pipe(
-        Effect.zipRight(
+        Effect.andThen(
           Effect.fail(
             new CursorConflictError({
               scheduleId: write.cursors?.[0]?.scheduleId ?? "",
@@ -292,10 +285,10 @@ describe("claims and dispatch failures", () => {
           dispatch.layer
         );
         const fast = yield* startScheduler(store, dispatch.layer);
-        const one = yield* Effect.fork(slow.triggerNow("solo"));
+        const one = yield* Effect.forkChild(slow.triggerNow("solo"));
         yield* Deferred.await(claiming);
         yield* TestClock.adjust(10);
-        const other = yield* Effect.fork(fast.triggerNow("solo"));
+        const other = yield* Effect.forkChild(fast.triggerNow("solo"));
         yield* TestClock.adjust(0);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(one);
@@ -476,7 +469,7 @@ describe("the scheduler loop", () => {
         );
         const updating = yield* startScheduler(store, dispatch.layer);
         yield* updating.register({ cadence: every(1000), id: "sync", target });
-        const pause = yield* Effect.fork(pausing.pause("sync"));
+        const pause = yield* Effect.forkChild(pausing.pause("sync"));
         yield* Deferred.await(entered);
         yield* updating.register({
           cadence: every(5000),
@@ -536,7 +529,7 @@ describe("the scheduler loop", () => {
           yield* TestClock.adjust(1000);
           return yield* queue.listJobs();
         })
-      ).pipe(Effect.provide(layer), Effect.provide(TestContext.TestContext))
+      ).pipe(Effect.provide(layer), Effect.provide(TestClock.layer()))
     );
     expect(
       jobs.map((job) => [job.policy.idempotencyKey, job.state.kind])
@@ -579,7 +572,7 @@ describe("dispatch through a queue", () => {
     }
     const result = await run(
       evaluateDueSchedules({ dispatch, now: 500, store }).pipe(
-        Effect.provide(TestContext.TestContext)
+        Effect.provide(TestClock.layer())
       )
     );
     expect(

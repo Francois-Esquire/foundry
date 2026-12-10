@@ -51,6 +51,7 @@ export class ScheduleDispatcher {
   readonly #options: DispatcherOptions;
   readonly #followed = new Map<string, Followed>();
   readonly #open = new Map<string, Promise<unknown>>();
+  readonly #cancellations = new Map<string, Promise<unknown>>();
   readonly #jobs = new Map<string, string>();
   readonly #stopping = new AbortController();
 
@@ -70,13 +71,15 @@ export class ScheduleDispatcher {
         ScheduleDispatch.of({
           cancel: (jobId) => dispatchEffect(() => this.#cancel(jobId)),
           status: (jobId) => dispatchEffect(() => this.#status(jobId)),
-          submit: (request) => dispatchEffect(() => this.#dispatch(request)),
+          submit: (request) =>
+            Effect.uninterruptible(
+              dispatchEffect(() => this.#dispatch(request))
+            ),
         })
       ),
-      Logger.replace(
-        Logger.defaultLogger,
-        Logger.make(({ message }) => print(`[schedule] ${logLine(message)}`))
-      )
+      Logger.layer([
+        Logger.make(({ message }) => print(`[schedule] ${logLine(message)}`)),
+      ])
     );
   }
 
@@ -86,6 +89,9 @@ export class ScheduleDispatcher {
 
   async drain(): Promise<void> {
     this.stop();
+    if (this.#options.cancel.aborted) {
+      await this.#cancelOpen();
+    }
     for (;;) {
       const running = [...this.#open]
         .filter(
@@ -93,7 +99,11 @@ export class ScheduleDispatcher {
         )
         .map(([, ending]) => ending);
       if (running.length === 0) {
-        return;
+        if (this.#cancellations.size === 0) {
+          return;
+        }
+        await Promise.allSettled(this.#cancellations.values());
+        continue;
       }
       await Promise.race([
         Promise.allSettled(running),
@@ -201,10 +211,21 @@ export class ScheduleDispatcher {
     }
   }
 
-  #cancelOpen(): void {
+  #cancelOpen(): Promise<PromiseSettledResult<unknown>[]> {
     for (const id of this.#open.keys()) {
-      this.#engine.cancel(id).catch(() => undefined);
+      if (!this.#cancellations.has(id)) {
+        const cancelling = this.#engine
+          .cancel(id)
+          .catch(() => undefined)
+          .finally(() => {
+            if (this.#cancellations.get(id) === cancelling) {
+              this.#cancellations.delete(id);
+            }
+          });
+        this.#cancellations.set(id, cancelling);
+      }
     }
+    return Promise.allSettled(this.#cancellations.values());
   }
 
   async #status(jobId: string): Promise<DispatchStatus> {

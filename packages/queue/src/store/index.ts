@@ -62,7 +62,7 @@ export interface QueueStoreService {
   readonly watermark: Effect.Effect<number, StoreError>;
 }
 
-export class QueueStore extends Context.Tag("@foundry/queue/QueueStore")<
+export class QueueStore extends Context.Service<
   QueueStore,
   QueueStoreService
->() {}
+>()("@foundry/queue/QueueStore") {}

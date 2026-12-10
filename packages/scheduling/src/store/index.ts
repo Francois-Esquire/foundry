@@ -65,6 +65,7 @@ export interface ScheduleStoreService {
   ) => Effect.Effect<void, StoreError>;
 }
 
-export class ScheduleStore extends Context.Tag(
-  "@foundry/scheduling/ScheduleStore"
-)<ScheduleStore, ScheduleStoreService>() {}
+export class ScheduleStore extends Context.Service<
+  ScheduleStore,
+  ScheduleStoreService
+>()("@foundry/scheduling/ScheduleStore") {}

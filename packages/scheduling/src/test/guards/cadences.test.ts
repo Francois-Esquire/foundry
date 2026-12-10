@@ -21,7 +21,8 @@ import type {
 } from "@foundry/scheduling/store";
 import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { Deferred, Effect, Fiber, Ref, TestClock } from "effect";
+import { Deferred, Effect, Fiber, Ref } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   dueSchedules,
@@ -104,7 +105,7 @@ const intercepting = (
       }
       fired = true;
       return Effect.orDie(injected).pipe(
-        Effect.zipRight(
+        Effect.andThen(
           Effect.fail(
             new CursorConflictError({
               scheduleId: write.cursors?.[0]?.scheduleId ?? "",
@@ -215,7 +216,7 @@ describe("delay cadences", () => {
           {
             ...store,
             claim: (occurrence, replacing, exclusive) =>
-              Effect.zipRight(
+              Effect.andThen(
                 Deferred.await(gate),
                 store.claim(occurrence, replacing, exclusive)
               ),
@@ -344,7 +345,7 @@ describe("stateless evaluation", () => {
           { cadence: every(1000), id: "good", target },
           { now: 0 }
         );
-        const firstFiber = yield* Effect.fork(
+        const firstFiber = yield* Effect.forkChild(
           evaluateDueSchedules({ dispatch: blocking, now: 1000, store })
         );
         yield* Deferred.await(submitting);
@@ -712,7 +713,7 @@ describe("a write that conflicts mid-evaluation", () => {
         }
         raced = true;
         return Effect.flatMap(inner.getCursor("cadence"), (current) =>
-          Effect.zipRight(
+          Effect.andThen(
             inner.commit({
               cursors: [
                 {
@@ -772,7 +773,7 @@ describe("a write that conflicts mid-evaluation", () => {
         return Effect.flatMap(inner.getSchedule("race"), (current) =>
           current === undefined
             ? inner.commit(write)
-            : Effect.zipRight(
+            : Effect.andThen(
                 inner.commit({
                   schedules: [
                     {

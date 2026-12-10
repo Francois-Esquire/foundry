@@ -329,6 +329,67 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     expect(engine.executions.get(await jobOf())?.status).toBe("suspended");
   });
 
+  it("joins an in-flight abort cancellation during drain even after the run settles", async () => {
+    const runDone = Promise.withResolvers<void>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const feedWrite = Promise.withResolvers<void>();
+    let status: "cancelled" | "suspended" = "suspended";
+    let cancelCalls = 0;
+    const engine = {
+      automations: { paused: () => Promise.resolve([]) },
+      cancel: async () => {
+        cancelCalls += 1;
+        if (status === "cancelled") {
+          return;
+        }
+        status = "cancelled";
+        runDone.resolve();
+        cancelStarted.resolve();
+        await feedWrite.promise;
+      },
+      executions: {
+        get: () => ({ status }),
+        peek: () => Promise.resolve(undefined),
+      },
+      has: () => true,
+      launch: () =>
+        Promise.resolve({ id: "rn-suspended", result: runDone.promise }),
+      schedules: () => Promise.resolve([every("hold", 60_000)]),
+      triggers: new MemoryTriggerStore(),
+    } as unknown as ScheduledEngine;
+    const cancel = new AbortController();
+    const dispatcher = new ScheduleDispatcher(engine, {
+      cancel: cancel.signal,
+      print: () => undefined,
+    });
+    await Effect.runPromise(
+      Effect.flatMap(ScheduleDispatch, (dispatch) =>
+        dispatch.submit({
+          idempotencyKey: "hold:1",
+          scheduledFor: 1,
+          scheduleId: "hold",
+          target: { handler: { name: "hold" }, input: null },
+        })
+      ).pipe(Effect.provide(dispatcher.layer))
+    );
+
+    cancel.abort();
+    await cancelStarted.promise;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    let drained = false;
+    const draining = dispatcher.drain().then(() => {
+      drained = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(drained, "drain waits for the in-flight cancellation").toBe(false);
+
+    feedWrite.resolve();
+    await draining;
+    expect(drained).toBe(true);
+    expect(cancelCalls, "does not start a duplicate cancellation").toBe(1);
+  });
+
   it("starts a monitor's launch once its detector ended, and polls again a delay after the detector", async () => {
     const root = temporaryDirectory("marbles-schedule-loop-");
     writeFileSync(join(root, "guide.md"), "one\n");

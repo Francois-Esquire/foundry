@@ -311,7 +311,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
 
   get interrupted(): Effect.Effect<never, "interrupted"> {
     const ctl = this.#controller;
-    return Effect.async<never, "interrupted">((resume) => {
+    return Effect.callback<never, "interrupted">((resume) => {
       if (ctl.signal.aborted) {
         resume(Effect.fail("interrupted"));
         return;
@@ -598,11 +598,13 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
             timeoutMs === null
               ? baseExec
               : baseExec.pipe(
-                  Effect.timeoutFail({
+                  Effect.timeoutOrElse({
                     duration: timeoutMs,
-                    onTimeout: () =>
-                      new Error(
-                        `Step "${step.name}" timed out after ${String(policy.timeout)}`
+                    orElse: () =>
+                      Effect.fail(
+                        new Error(
+                          `Step "${step.name}" timed out after ${String(policy.timeout)}`
+                        )
                       ),
                   })
                 );
