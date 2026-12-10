@@ -814,7 +814,7 @@ export const evaluateDueSchedules = (
           break;
         }
         const result = yield* evaluate(schedule, now).pipe(
-          Effect.catchAll((error) => {
+          Effect.catch((error) => {
             errors.push({ error, scheduleId: schedule.id });
             return Effect.succeed<Evaluation>({
               decided: [],

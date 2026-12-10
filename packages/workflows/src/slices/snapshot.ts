@@ -311,28 +311,28 @@ export class Snapshot {
   }
 
   get changes(): Stream.Stream<SnapshotState> {
-    return this.#state.changes;
+    return SubscriptionRef.changes(this.#state);
   }
 
   get currentSteps(): Effect.Effect<Record<string, StepSnapshot>> {
     return Effect.map(SubscriptionRef.get(this.#state), (s) => s.steps);
   }
   get stepsChanges(): Stream.Stream<Record<string, StepSnapshot>> {
-    return Stream.map(this.#state.changes, (s) => s.steps);
+    return Stream.map(SubscriptionRef.changes(this.#state), (s) => s.steps);
   }
 
   get currentWorkflow(): Effect.Effect<WorkflowSnapshot | null> {
     return Effect.map(SubscriptionRef.get(this.#state), (s) => s.workflow);
   }
   get workflowChanges(): Stream.Stream<WorkflowSnapshot | null> {
-    return Stream.map(this.#state.changes, (s) => s.workflow);
+    return Stream.map(SubscriptionRef.changes(this.#state), (s) => s.workflow);
   }
 
   get currentResults(): Effect.Effect<Record<string, unknown>> {
     return Effect.map(SubscriptionRef.get(this.#state), (s) => s.results);
   }
   get resultsChanges(): Stream.Stream<Record<string, unknown>> {
-    return Stream.map(this.#state.changes, (s) => s.results);
+    return Stream.map(SubscriptionRef.changes(this.#state), (s) => s.results);
   }
 }
 

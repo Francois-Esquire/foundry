@@ -193,6 +193,8 @@ function loadResult(load: WorkspaceLoad): WorkspaceLoadResult {
     : { error: load.error.message, root: load.root };
 }
 
+const CANCEL_STOP_GRACE_MS = 5000;
+
 interface Ticking {
   readonly cancel: AbortController;
   readonly done: Promise<void>;
@@ -446,6 +448,11 @@ async function main(): Promise<void> {
     if (orphaning) {
       for (const loop of loops) {
         loop.cancel.abort();
+      }
+      for (const each of hosted?.list() ?? []) {
+        each.engine
+          .stop({ cancel: true, graceMs: CANCEL_STOP_GRACE_MS })
+          .catch(() => undefined);
       }
     }
     stopping ??= retiring ?? leave(true);

@@ -13,7 +13,8 @@ import {
 import { nodeQueueOptions } from "@foundry/queue/node";
 import type { QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import { Deferred, Effect, Exit, Fiber, Stream, TestClock } from "effect";
+import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   jobIn,
@@ -335,10 +336,7 @@ describe("recovery and retirement", () => {
           Effect.gen(function* () {
             const started = yield* Deferred.make<void>();
             yield* queue.register("work", () =>
-              Effect.zipRight(
-                Deferred.succeed(started, undefined),
-                Effect.never
-              )
+              Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
             );
             yield* queue.submit({ handler: work });
             yield* Deferred.await(started);
@@ -377,7 +375,7 @@ describe("recovery and retirement", () => {
             Effect.gen(function* () {
               let running = 0;
               yield* queue.register("work", () =>
-                Effect.zipRight(
+                Effect.andThen(
                   Effect.sync(() => {
                     running += 1;
                   }),
@@ -442,10 +440,7 @@ describe("recovery and retirement", () => {
           Effect.gen(function* () {
             const started = yield* Deferred.make<void>();
             yield* queue.register("work", () =>
-              Effect.zipRight(
-                Deferred.succeed(started, undefined),
-                Effect.never
-              )
+              Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
             );
             const submitted = yield* queue.submit({
               handler: work,
@@ -485,7 +480,7 @@ describe("recovery and retirement", () => {
       withQueue(store, {}, (queue) =>
         Effect.gen(function* () {
           yield* queue.register("work", (context) =>
-            Effect.zipRight(
+            Effect.andThen(
               Effect.sync(() => started.push(context.job.input)),
               Effect.never
             )
@@ -580,7 +575,7 @@ describe("recovery and retirement", () => {
           });
           const queued = yield* queue.submit({ handler: work, input: "later" });
           const events = yield* queue.subscribe;
-          const handOver = yield* Effect.fork(
+          const handOver = yield* Effect.forkChild(
             Stream.runHead(
               Stream.filter(events, (event) => event.type === "run.handed_over")
             )
@@ -732,10 +727,7 @@ describe("leases and idling", () => {
           Effect.gen(function* () {
             const started = yield* Deferred.make<void>();
             yield* queue.register("hang", () =>
-              Effect.zipRight(
-                Deferred.succeed(started, undefined),
-                Effect.never
-              )
+              Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
             );
             yield* queue.register("fast", () => Effect.succeed(complete("ok")));
             yield* queue.submit({ handler: { name: "hang" } });
@@ -770,10 +762,7 @@ describe("leases and idling", () => {
           Effect.gen(function* () {
             const started = yield* Deferred.make<void>();
             yield* queue.register("hang", () =>
-              Effect.zipRight(
-                Deferred.succeed(started, undefined),
-                Effect.never
-              )
+              Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
             );
             yield* queue.register("next", () => Effect.succeed(complete("ok")));
             const first = yield* queue.submit({
@@ -840,7 +829,7 @@ describe("leases and idling", () => {
               },
             },
           });
-          const idle = yield* Effect.fork(queue.drainUntilIdle());
+          const idle = yield* Effect.forkChild(queue.drainUntilIdle());
           yield* until(
             Effect.sync(() => completed.length === 1),
             "spawned child ran"
@@ -848,7 +837,7 @@ describe("leases and idling", () => {
           yield* TestClock.adjust(20);
           yield* Fiber.join(idle);
           const stuck = yield* queue.submit({ handler: { name: "hang" } });
-          const grace = yield* Effect.fork(queue.drainUntilIdle(100));
+          const grace = yield* Effect.forkChild(queue.drainUntilIdle(100));
           yield* TestClock.adjust(100);
           yield* Fiber.join(grace);
           const after = yield* queue.submit({

@@ -11,7 +11,8 @@ import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { queueTables } from "@foundry/queue/store/tables";
-import { Effect, Layer, type Scope, TestContext } from "effect";
+import { Effect, Layer, type Scope } from "effect";
+import { TestClock } from "effect/testing";
 
 const ROUNDS = 2000;
 
@@ -48,7 +49,7 @@ export const hosted = <A, E>(
       Effect.provide(
         Queue.layer({}).pipe(Layer.provide(Layer.succeed(QueueStore, store)))
       ),
-      Effect.provide(TestContext.TestContext)
+      Effect.provide(TestClock.layer())
     )
   );
 
@@ -65,7 +66,7 @@ export const until = <A, E>(
       }
       yield* turn;
     }
-    return yield* Effect.dieMessage(`never reached: ${stage}`);
+    return yield* Effect.die(new Error(`never reached: ${stage}`));
   });
 
 export const jobIn = (

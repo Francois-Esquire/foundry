@@ -1,10 +1,4 @@
-import {
-  Effect,
-  Duration as EffectDuration,
-  Schedule,
-  ScheduleDecision,
-  ScheduleIntervals,
-} from "effect";
+import { Cause, Effect, Duration as EffectDuration, Schedule } from "effect";
 
 import type { BackoffStrategy, Duration, RetryPolicy } from "./types";
 
@@ -42,70 +36,52 @@ export function toSchedule(
 ): Schedule.Schedule<unknown> {
   const max = policy.maxAttempts ?? 1;
   let schedule: Schedule.Schedule<unknown> = backoffSchedule(policy.backoff);
-  schedule = Schedule.intersect(
-    schedule,
-    Schedule.recurs(Math.max(0, max - 1))
-  );
+  schedule = Schedule.max([schedule, Schedule.recurs(Math.max(0, max - 1))]);
   if (policy.maxElapsed !== undefined) {
     const maxElapsedMs = parseDuration(policy.maxElapsed);
     if (maxElapsedMs <= 0) {
-      return Schedule.stop;
+      return Schedule.recurs(0);
     }
     schedule = withinMaxElapsed(schedule, maxElapsedMs, startedAtMs);
   }
   if (policy.shouldRetry) {
     const predicate = policy.shouldRetry;
-    let attempt = 1;
-    schedule = Schedule.whileInput(schedule, (input: unknown) => {
-      const currentAttempt = attempt;
-      attempt += 1;
-      return predicate(input, currentAttempt);
-    });
+    schedule = Schedule.while(schedule, ({ input, attempt }) =>
+      predicate(input, attempt)
+    );
   }
   return schedule;
 }
 
 function capDelay<Out, In, R>(
-  schedule: Schedule.Schedule<Out, In, R>,
+  schedule: Schedule.Schedule<Out, In, never, R>,
   max?: Duration
-): Schedule.Schedule<Out, In, R> {
+): Schedule.Schedule<Out, In, never, R> {
   if (max === undefined) {
     return schedule;
   }
   const ceiling = EffectDuration.millis(parseDuration(max));
-  return Schedule.modifyDelay(schedule, (_out, duration) =>
-    EffectDuration.min(duration, ceiling)
+  return Schedule.modifyDelay(schedule, ({ duration }) =>
+    Effect.succeed(EffectDuration.min(duration, ceiling))
   );
 }
 
 function withinMaxElapsed<Out, In, R>(
-  schedule: Schedule.Schedule<Out, In, R>,
+  schedule: Schedule.Schedule<Out, In, never, R>,
   maxElapsedMs: number,
   initialStartedAt?: number
-): Schedule.Schedule<Out, In, R> {
-  return Schedule.makeWithState<
-    { readonly base: unknown; readonly startedAt: number | undefined },
-    In,
-    Out,
-    R
-  >(
-    { base: schedule.initial, startedAt: initialStartedAt },
-    (now, input, state) => {
-      const startedAt = state.startedAt ?? now;
-      const deadline = startedAt + maxElapsedMs;
-      return Effect.map(
-        schedule.step(now, input, state.base),
-        ([nextBase, out, decision]) => {
-          if (ScheduleDecision.isDone(decision)) {
-            return [{ base: nextBase, startedAt }, out, decision] as const;
-          }
-          const nextAt = ScheduleIntervals.start(decision.intervals);
-          const boundedDecision =
-            nextAt > deadline ? ScheduleDecision.done : decision;
-          return [{ base: nextBase, startedAt }, out, boundedDecision] as const;
-        }
-      );
-    }
+): Schedule.Schedule<Out, In, never, R> {
+  return Schedule.fromStep(
+    Effect.map(Schedule.toStep(schedule), (step) => {
+      let startedAt = initialStartedAt;
+      return (now: number, input: In) =>
+        Effect.flatMap(step(now, input), ([out, delay]) => {
+          startedAt ??= now;
+          return now + EffectDuration.toMillis(delay) > startedAt + maxElapsedMs
+            ? Cause.done(out)
+            : Effect.succeed([out, delay] as [Out, EffectDuration.Duration]);
+        });
+    })
   );
 }
 
@@ -128,8 +104,15 @@ function backoffSchedule(
       );
     case "linear":
       return capDelay(
-        Schedule.linear(parseDuration(backoff.step)).pipe(
-          Schedule.addDelay((_) => parseDuration(backoff.initial))
+        Schedule.forever.pipe(
+          Schedule.modifyDelay(({ attempt }) =>
+            Effect.succeed(
+              EffectDuration.millis(
+                parseDuration(backoff.initial) +
+                  parseDuration(backoff.step) * attempt
+              )
+            )
+          )
         ),
         backoff.max
       );

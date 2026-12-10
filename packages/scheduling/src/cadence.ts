@@ -1,5 +1,5 @@
 import { Cron } from "croner";
-import { Effect, Either } from "effect";
+import { Effect, Result } from "effect";
 import {
   type Cadence,
   type Instant,
@@ -158,14 +158,14 @@ export const durationMs = (text: string): number | undefined => {
 
 export const parseEvery = (
   text: string
-): Either.Either<
+): Result.Result<
   Extract<Cadence, { kind: "interval" }>,
   InvalidCadenceError
 > => {
   const everyMs = durationMs(text);
   return everyMs !== undefined && Number.isSafeInteger(everyMs) && everyMs > 0
-    ? Either.right({ everyMs, kind: "interval" })
-    : Either.left(
+    ? Result.succeed({ everyMs, kind: "interval" })
+    : Result.fail(
         new InvalidCadenceError({
           cadence: text,
           reason: "expected a positive duration such as 30s, 5m, 1h, or 1d",
