@@ -1,19 +1,17 @@
-import { basename } from "node:path";
 import { useRef } from "react";
 import { Action } from "~/components/ui/action";
 import { Panel } from "~/components/ui/panel";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
-import {
-  type ProviderSettingAction,
-  type ProviderSettingEntry,
-  type ProviderSettingSnapshot,
-  providerSettingEntries,
-  type SettingsScope,
-  type SettingsSnapshot,
-  type ThemeName,
-  type WorkspaceConfigSnapshot,
+import type {
+  ProviderSettingAction,
+  ProviderSettingEntry,
+  ProviderSettingSnapshot,
+  SettingsScope,
+  SettingsSnapshot,
+  ThemeName,
+  WorkspaceConfigSnapshot,
 } from "~/model/settings";
 
 export interface ThemeChoice {
@@ -34,6 +32,31 @@ export interface SettingsView extends SettingsSnapshot {
 const SETUP_DETECTED_ACTION: ProviderSettingAction = {
   kind: "setup-detected",
 };
+
+const TRAILING_SEPARATORS = /[/\\]+$/;
+
+function fileNameOf(filePath: string): string {
+  const trimmed = filePath.replace(TRAILING_SEPARATORS, "");
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+function selectableProviderEntries(
+  providers: readonly ProviderSettingSnapshot[]
+): readonly ProviderSettingEntry[] {
+  const configured: ProviderSettingEntry[] = [];
+  const detected: ProviderSettingSnapshot[] = [];
+  for (const provider of providers) {
+    if (provider.status === "configured") {
+      configured.push({ id: provider.id, kind: "configured", provider });
+    } else {
+      detected.push(provider);
+    }
+  }
+  return detected.length > 0
+    ? [...configured, { id: "detected", kind: "detected", providers: detected }]
+    : configured;
+}
 
 function normalizedIndex(
   index: number | undefined,
@@ -253,7 +276,7 @@ function WorkspaceConfigSection({
     config.defaultsFile ?? config.indexPath ?? config.configPath;
   const missingDirectoryIndex =
     config.sourceKind === "directory" && config.indexPath === null;
-  const editTarget = basename(
+  const editTarget = fileNameOf(
     config.defaultsFile ??
       config.indexPath ??
       (config.sourceKind === "file" ? config.configPath : "index.ts")
@@ -271,7 +294,7 @@ function WorkspaceConfigSection({
           <text fg={theme.colors.mutedForeground} wrapMode="word">
             {config.defaultsFile === undefined
               ? "index.ts is not created yet (using default workspace config)."
-              : `Execution defaults come from ${basename(config.defaultsFile)} (no index.ts yet).`}
+              : `Execution defaults come from ${fileNameOf(config.defaultsFile)} (no index.ts yet).`}
           </text>
         )}
       </box>
@@ -456,7 +479,7 @@ export function SettingsBlock({
   const providerEntries =
     settings?.providers === undefined
       ? undefined
-      : providerSettingEntries(settings.providers);
+      : selectableProviderEntries(settings.providers);
   const activeProviderIndex =
     providerEntries === undefined
       ? undefined
