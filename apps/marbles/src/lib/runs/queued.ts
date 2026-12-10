@@ -234,8 +234,8 @@ export class QueuedWorkflows {
     }
   }
 
-  async drain(): Promise<void> {
-    await this.queue.drain();
+  async drain(graceMs?: number): Promise<void> {
+    await this.queue.drain(graceMs);
   }
 
   settle(): Promise<void> {

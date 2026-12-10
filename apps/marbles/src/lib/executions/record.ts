@@ -112,6 +112,7 @@ export interface ExecutionRuns {
   subscribe(
     listener: (run: ExecutionRun) => void
   ): Promise<ExecutionSubscription>;
+  watch(listener: (run: ExecutionRun) => void): () => void;
 }
 
 export interface ExecutionAnnex {

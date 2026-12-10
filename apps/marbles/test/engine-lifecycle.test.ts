@@ -2,8 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import { createQueueClient } from "@foundry/queue/client";
+import { Tasks } from "@foundry/tasks";
 import { feed, run } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
+import { TASKS } from "~/lib/events/source";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -247,3 +250,139 @@ it.each(["stop", "dispose"] as const)(
   },
   20_000
 );
+
+it("bounds stop with graceMs when cancellation stalls and still tears down delivery", async () => {
+  const started = deferred();
+  const observed: string[] = [];
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      vi.spyOn(client, "cancel").mockImplementation(
+        () => new Promise(() => undefined)
+      );
+      return client;
+    },
+  });
+  engine.define({
+    fn: async () => {
+      started.resolve();
+      await new Promise(() => undefined);
+    },
+    kind: "step",
+    name: "stuck",
+  });
+  engine.observe(TASKS, function onTask(event) {
+    for (const change of event.data.tasks) {
+      if (change.after) {
+        observed.push(change.after.title);
+      }
+    }
+  });
+  await engine.start();
+  try {
+    await engine.launch("stuck", {});
+    await started.promise;
+    await expect(engine.stop({ cancel: true, graceMs: 100 })).rejects.toThrow(
+      "engine stop timed out"
+    );
+    await new Tasks({ store: engine.taskStore }).create({
+      title: "after-stop",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(observed, "delivery stopped in finally").toEqual([]);
+  } finally {
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("tears down delivery and queue when cancellation fails during stop", async () => {
+  const started = deferred();
+  const observed: string[] = [];
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      vi.spyOn(client, "cancel").mockRejectedValue(new Error("cancel failed"));
+      return client;
+    },
+  });
+  engine.define({
+    fn: async () => {
+      started.resolve();
+      await new Promise(() => undefined);
+    },
+    kind: "step",
+    name: "running",
+  });
+  engine.observe(TASKS, function onTask(event) {
+    for (const change of event.data.tasks) {
+      if (change.after) {
+        observed.push(change.after.title);
+      }
+    }
+  });
+  await engine.start();
+  try {
+    await engine.launch("running", {});
+    await started.promise;
+    await expect(engine.stop({ cancel: true })).rejects.toThrow(
+      "cancel failed"
+    );
+    await new Tasks({ store: engine.taskStore }).create({
+      title: "after-failed-cancel",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(observed, "delivery stopped after cancellation failure").toEqual([]);
+  } finally {
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("joins a late cancelling escalation before the earlier graceful stop resolves", async () => {
+  const gate = deferred();
+  const cancelEntered = deferred();
+  const releaseCancel = deferred();
+  let cancelFinished = false;
+  const engine = testEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      const originalCancel = client.cancel.bind(client);
+      vi.spyOn(client, "cancel").mockImplementation(async (runId, reason) => {
+        cancelEntered.resolve();
+        await releaseCancel.promise;
+        await originalCancel(runId, reason);
+        cancelFinished = true;
+      });
+      return client;
+    },
+    pools: { default: { limit: 1 } },
+  });
+  engine.define({ fn: () => gate.promise, kind: "step", name: "blocking" });
+  engine.define({ fn: () => "done", kind: "step", name: "waiting" });
+  await engine.start();
+  try {
+    const blocking = await engine.launch("blocking", {});
+    await engine.launch("waiting", {});
+    await engine.retire(thisProcess());
+    gate.resolve();
+    await blocking.result;
+
+    let firstResolved = false;
+    const firstStop = engine.stop().then(() => {
+      firstResolved = true;
+    });
+    const escalated = engine.stop({ cancel: true });
+    await cancelEntered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(firstResolved, "earlier stop waits for late cancellation").toBe(
+      false
+    );
+    releaseCancel.resolve();
+    await Promise.all([firstStop, escalated]);
+    expect(cancelFinished).toBe(true);
+    expect(firstResolved).toBe(true);
+  } finally {
+    gate.resolve();
+    releaseCancel.resolve();
+    await engine.dispose().catch(() => undefined);
+  }
+});
