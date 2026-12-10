@@ -15,7 +15,7 @@ import type {
   Query,
   WarmQuery,
 } from "ai-sdk-provider-claude-code";
-import { CLAUDE_CODE_FRESH } from "../claude-code-cost";
+import { CLAUDE_CODE_FRESH, claudeCodeCallCost } from "../claude-code-cost";
 import { deferredLanguageModel } from "../deferred-language-model";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
@@ -33,6 +33,7 @@ export interface ClaudeCodeProviderConfig {
 }
 
 export interface ClaudeCodeProviderOptions {
+  assertAccount?: (cwd?: string) => Promise<void>;
   config?: ClaudeCodeProviderConfig;
   defaults?: Partial<Record<ModelKind, string>>;
   env: Readonly<Record<string, string>>;
@@ -167,16 +168,27 @@ export function claudeCodeProvider(
         );
       }
       const settings = {
-        env: liveEnvironmentOverlay(options.env, undefined),
         spawnClaudeCodeProcess: spawnRecordedCli,
         ...(opts?.workingDirectory ? { cwd: opts.workingDirectory } : {}),
         ...(limit === undefined ? {} : { maxTurns: limit }),
       };
       return deferredLanguageModel("claude-code", modelId, async () =>
-        markFreshCalls((await open()).languageModel(modelId, settings))
+        markFreshCalls(
+          (await open()).languageModel(modelId, {
+            ...settings,
+            env: liveEnvironmentOverlay(options.env, undefined),
+          }),
+          () => options.assertAccount?.(opts?.workingDirectory)
+        )
       );
     },
     models: options.models ?? [],
+    reportedCallCost(metadata) {
+      const amount = claudeCodeCallCost(metadata);
+      return amount === undefined
+        ? undefined
+        : { amount, estimate: true, reference: "claude-code total_cost_usd" };
+    },
     turnLimit: "native",
   };
 }
@@ -210,7 +222,10 @@ function marked(
   };
 }
 
-function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
+function markFreshCalls(
+  model: LanguageModelV4,
+  assertAccount: () => Promise<void> | undefined
+): LanguageModelV4 {
   let started = false;
   const fresh = () => {
     const first = !started;
@@ -224,6 +239,7 @@ function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
     middleware: {
       specificationVersion: "v4",
       async wrapGenerate({ doGenerate }) {
+        await assertAccount();
         const own = fresh();
         const result = await withCliStderr(doGenerate).result;
         return own
@@ -231,6 +247,7 @@ function markFreshCalls(model: LanguageModelV4): LanguageModelV4 {
           : result;
       },
       async wrapStream({ doStream }) {
+        await assertAccount();
         const own = fresh();
         const call = withCliStderr(doStream);
         const result = await call.result;

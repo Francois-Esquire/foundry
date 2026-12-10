@@ -1,7 +1,7 @@
 export type { SkillSource } from "@foundry/agents/skills";
 export type { Prompt } from "@foundry/prompts";
 // biome-ignore lint/performance/noBarrelFile: This is the public package entry point for authoring imports.
-export { prompt } from "@foundry/prompts";
+export { PromptError, prompt } from "@foundry/prompts";
 export type {
   CreateTaskInput,
   DepthOptions,
@@ -11,6 +11,7 @@ export type {
   TaskAvailability,
   TaskDelta,
   TaskDependenciesPatch,
+  TaskErrorCode,
   TaskEvent,
   TaskNode,
   TaskQuery,
@@ -20,6 +21,7 @@ export type {
   TaskUpdateEntry,
   TaskUpdatePatch,
 } from "@foundry/tasks";
+export { TaskError } from "@foundry/tasks";
 export type {
   Account,
   Balance,
@@ -44,10 +46,13 @@ export type {
   Span,
   SpendCap,
   Usage,
+  UsageErrorCode,
   Window,
 } from "@foundry/usage";
+export { UsageError } from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
 export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
+export { CommandError } from "~/lib/commands";
 export type { LockedNode, StepConfig, WorkflowConfig } from "~/lib/definitions";
 export type { MonitorRecord } from "~/lib/definitions/registry";
 export type {

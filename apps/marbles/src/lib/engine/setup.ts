@@ -182,7 +182,8 @@ export function agentsOf(
     ...(options.createMcpClient === undefined
       ? {}
       : { createMcpClient: options.createMcpClient }),
-    defaultExecutor: () => selectExecutor(models),
+    defaultExecutor: () =>
+      selectExecutor(models, (id) => providers?.executionOf(id)),
     dialectOf: (provider) => providers?.dialectOf(provider),
     dialects: () => providers?.dialects() ?? [],
     executionOf: (provider) => providers?.executionOf(provider),

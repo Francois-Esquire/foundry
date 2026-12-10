@@ -116,6 +116,16 @@ vi.mock("~/process/client", async (importOriginal) => ({
                   status: "ready",
                   triggers: [],
                   workspace: "ws",
+                  workspaceConfig: {
+                    configPath: join(target.root, ".foundry", "marbles"),
+                    indexPath: null,
+                    pools: ["default"],
+                    profile: "default",
+                    sandbox: "off",
+                    sourceKind: "directory" as const,
+                    workspaceName: "ws",
+                    worktree: "off",
+                  },
                   workspaceId: target.id,
                 }),
         }) as unknown as WorkspaceConnection,
@@ -220,7 +230,8 @@ it("rejects a save over a malformed settings file, changes nothing, and saves on
   });
   expect(theme.colors.background).toBe(LIGHT_BACKGROUND);
   const after = shown();
-  expect(after?.settings).toEqual({ path, theme: "light" });
+  expect(after?.settings).toMatchObject({ path, theme: "light" });
+  expect(after?.settings?.problem).toBeUndefined();
   expect(after?.diagnostics?.map((entry) => entry.message)).toContain(
     "[settings] theme light"
   );
@@ -307,4 +318,32 @@ it("shows the workspace stopped and follows nothing once the last one is detache
       "workspace stopped: no workspace is attached to the Marbles process"
     );
   });
+});
+
+it("forwards read-only workspaceConfig and updates machine providers through settings", async () => {
+  const settings = await open();
+  const initial = shown()?.settings;
+  expect(initial?.providers?.map((entry) => entry.id)).toContain("codex");
+  expect(initial?.workspaceConfig).toMatchObject({
+    indexPath: null,
+    pools: ["default"],
+    profile: "default",
+    sandbox: "off",
+    workspaceName: "ws",
+    worktree: "off",
+  });
+
+  await change(settings, {
+    providerAction: { id: "codex", kind: "disable" },
+  });
+  expect(
+    shown()?.settings?.providers?.find((entry) => entry.id === "codex")?.enabled
+  ).toBe(false);
+
+  await change(settings, {
+    providerAction: { id: "codex", kind: "enable" },
+  });
+  expect(
+    shown()?.settings?.providers?.find((entry) => entry.id === "codex")?.enabled
+  ).toBe(true);
 });

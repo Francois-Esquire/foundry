@@ -28,6 +28,7 @@ import type { Engine } from "~/lib/engine";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import { gateway as gatewayPlugin } from "~/providers/gateway";
+import { vercel } from "~/providers/vercel";
 import { pluginOf } from "./helpers/plugins";
 
 const ENV = { GW_KEY: "secret" };
@@ -218,6 +219,24 @@ function routed(models: Models, selection: string): string | undefined {
 function entry(configured: ProviderConfiguration, id: string) {
   return configured.list().find((each) => each.id === id);
 }
+
+it.each([gatewayPlugin, vercel])(
+  "$id rejects discovery before contacting the server when its named key is missing",
+  async ({ list }) => {
+    expect.assert(list);
+    for (const env of [{}, { GW_KEY: "  " }] as Record<string, string>[]) {
+      const result = list({
+        env,
+        settings: { apiKey: "GW_KEY", baseURL },
+        signal: new AbortController().signal,
+      });
+      await expect(result).rejects.toThrow(
+        "Missing configured environment variable GW_KEY."
+      );
+    }
+    expect(asked).toBe(0);
+  }
+);
 
 it("runs a model the gateway's server lists, and refuses one it does not", async () => {
   served = ["served/chat", "served/other"];
@@ -538,4 +557,24 @@ it("asks no plugin for its models once disposed", async () => {
   await configured.dispose();
   expect(await configured.refresh()).toEqual([]);
   expect(calls).toBe(0);
+});
+
+it("reads an existing Vercel entry with additional stored settings and rejects literal secrets", async () => {
+  expect(
+    vercel.settings.parse({ apiKey: "AI_GATEWAY_API_KEY", legacy: true })
+  ).toEqual({ apiKey: "AI_GATEWAY_API_KEY" });
+  const literal = "sk-secret-value-not-env-name";
+  expect(() =>
+    gatewayPlugin.configure({ apiKey: literal, baseURL, id: "gw" })
+  ).toThrow();
+  expect(() => vercel.configure({ apiKey: literal, id: "vc" })).toThrow();
+  const error = await vercel
+    .list?.({
+      env: {},
+      settings: { apiKey: literal },
+      signal: new AbortController().signal,
+    })
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).not.toContain(literal);
 });

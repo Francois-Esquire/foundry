@@ -1,3 +1,4 @@
+import { DomainError, type DomainErrorOptions } from "@foundry/core/errors";
 import {
   type BillingAccountOptions,
   billingAccount,
@@ -53,6 +54,42 @@ export interface QueryOptions {
 
 export interface QueryAllOptions extends QueryOptions {
   readonly provider?: string;
+}
+
+export type UsageErrorCode = "account_not_found";
+
+export class UsageError extends DomainError<UsageErrorCode> {}
+
+export interface UsageAccountNotFoundErrorOptions extends DomainErrorOptions {
+  readonly message?: string;
+}
+
+export class UsageAccountNotFoundError extends UsageError {
+  readonly account: string;
+  readonly registeredAccounts: readonly string[];
+
+  constructor(
+    account: string,
+    registeredAccounts: readonly string[] = [],
+    options?: UsageAccountNotFoundErrorOptions
+  ) {
+    const registered = [...registeredAccounts];
+    const message =
+      options?.message ??
+      (registered.length === 0
+        ? `No usage account named "${account}" is added (no usage accounts are currently registered).`
+        : `No usage account named "${account}" is added. Registered accounts: ${registered.join(", ")}.`);
+    super("account_not_found", message, {
+      ...(options?.cause === undefined ? {} : { cause: options.cause }),
+      details: {
+        ...options?.details,
+        account,
+        registeredAccounts: registered,
+      },
+    });
+    this.account = account;
+    this.registeredAccounts = registered;
+  }
 }
 
 export interface UsageOptions {
@@ -285,7 +322,7 @@ export const createUsage = (options: UsageOptions = {}): Usage => {
   const requireAccount = (name: string): Account => {
     const account = accounts.get(name);
     if (!account) {
-      throw new Error(`No usage account named "${name}" is added.`);
+      throw new UsageAccountNotFoundError(name, [...accounts.keys()]);
     }
     return account;
   };

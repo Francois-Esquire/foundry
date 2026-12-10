@@ -6,6 +6,8 @@ import {
   createUsage,
   meteredAccount,
   type Snapshot,
+  UsageAccountNotFoundError,
+  UsageError,
 } from "@foundry/usage";
 import {
   createCatalogPricing,
@@ -864,16 +866,42 @@ describe("usage scenarios", () => {
       "nothing changed"
     ).toEqual(["fake"]);
 
-    const missing = 'No usage account named "nobody" is added.';
-    await expect(usage.query("nobody"), "query unknown").rejects.toThrow(
-      missing
-    );
-    await expect(usage.budget("nobody"), "budget unknown").rejects.toThrow(
-      missing
-    );
-    await expect(usage.share("nobody"), "share unknown").rejects.toThrow(
-      missing
-    );
+    const emptyUsage = createUsage();
+    const missingEmpty =
+      'No usage account named "nobody" is added (no usage accounts are currently registered).';
+    for (const [stage, act] of [
+      ["query unknown (empty)", () => emptyUsage.query("nobody")],
+      ["budget unknown (empty)", () => emptyUsage.budget("nobody")],
+      ["share unknown (empty)", () => emptyUsage.share("nobody")],
+    ] as const) {
+      const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
+      expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
+      expect(error, stage).toMatchObject({
+        account: "nobody",
+        code: "account_not_found",
+        message: missingEmpty,
+        registeredAccounts: [],
+      });
+    }
+
+    const missing =
+      'No usage account named "nobody" is added. Registered accounts: fake.';
+    for (const [stage, act] of [
+      ["query unknown", () => usage.query("nobody")],
+      ["budget unknown", () => usage.budget("nobody")],
+      ["share unknown", () => usage.share("nobody")],
+    ] as const) {
+      const error = await act().catch((thrown: unknown) => thrown);
+      expect(error, stage).toBeInstanceOf(UsageError);
+      expect(error, stage).toBeInstanceOf(UsageAccountNotFoundError);
+      expect(error, stage).toMatchObject({
+        account: "nobody",
+        code: "account_not_found",
+        message: missing,
+        registeredAccounts: ["fake"],
+      });
+    }
     await expect(
       usage.query({ since: "soon" as "7d" }),
       "bad since"

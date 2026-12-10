@@ -13,7 +13,12 @@ import {
   SCHEDULE_META,
 } from "~/lib/definitions/handles";
 import type { SandboxPolicy, WorktreePolicy } from "~/lib/definitions/types";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
+import type {
+  ConfiguredProvider,
+  ProviderPlugin,
+} from "~/lib/providers/plugins";
+
+import { providerEntrySchema } from "~/lib/providers/store";
 
 export type PoolConfig = number | { readonly limit: number };
 export interface MarblesConfig {
@@ -22,7 +27,7 @@ export interface MarblesConfig {
   readonly pool?: string;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly profile?: HarnessPermissionProfile;
-  readonly providers?: readonly ProviderPlugin[];
+  readonly providers?: readonly (ProviderPlugin | ConfiguredProvider)[];
   readonly sandbox?: SandboxPolicy;
   readonly worktree?: boolean | WorktreePolicy;
 }
@@ -93,7 +98,18 @@ const schema = z.strictObject({
     )
     .optional(),
   profile: profileSchema.optional(),
-  providers: z.array(providerSchema).readonly().optional(),
+  providers: z
+    .array(
+      z.union([
+        providerSchema,
+        z.object({
+          entry: providerEntrySchema,
+          implementation: providerSchema,
+        }),
+      ])
+    )
+    .readonly()
+    .optional(),
   sandbox: sandboxPolicySchema.optional(),
   worktree: worktreePolicySchema.optional(),
 });

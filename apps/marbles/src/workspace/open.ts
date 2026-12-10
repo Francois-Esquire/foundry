@@ -26,6 +26,7 @@ import { environmentSnapshot } from "~/host/environment";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
+import type { WorkspaceSourceKind } from "~/model/settings";
 import type {
   TaskCommand,
   TaskCommandKind,
@@ -42,6 +43,7 @@ import { openLoadSession } from "~/workspace/loader";
 import {
   DEFAULT_SOURCE,
   filterSourceFiles,
+  isModulePath,
   isSourceDirectory,
   resolveSource,
   sourceFiles,
@@ -65,6 +67,8 @@ export interface OpenedWorkspace {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly files: readonly string[];
+  readonly indexPath: string | null;
+  readonly sourceKind: WorkspaceSourceKind;
   readonly workspace: Workspace;
 }
 
@@ -141,6 +145,12 @@ function workspaceOptionsError(
   );
 }
 
+interface LoadedSource {
+  readonly files: readonly string[];
+  readonly indexPath: string | null;
+  readonly sourceKind: WorkspaceSourceKind;
+}
+
 async function loadSource(
   configPath: string,
   {
@@ -153,7 +163,7 @@ async function loadSource(
     workspaceId: string;
   },
   print: (line: string) => void
-): Promise<readonly string[] | false> {
+): Promise<LoadedSource | false> {
   const files = sourceFiles(configPath);
   if (files === undefined) {
     return false;
@@ -213,7 +223,11 @@ async function loadSource(
     session.dispose();
   }
   print(`[source] ${configPath}`);
-  return [...session.files].sort();
+  return {
+    files: [...session.files].sort(),
+    indexPath: indexFile ?? null,
+    sourceKind: directorySource ? "directory" : "file",
+  };
 }
 
 function placed(args: HostOptions): {
@@ -246,10 +260,14 @@ function opened(
     catalog = new Catalog(),
     cwd,
     files = [],
+    indexPath = null,
+    sourceKind = isModulePath(configPath) ? "file" : "directory",
   }: {
     catalog?: Catalog;
     cwd?: string;
     files?: readonly string[];
+    indexPath?: string | null;
+    sourceKind?: WorkspaceSourceKind;
   } = {}
 ): OpenedWorkspace {
   const workspace = workspaceState(resolve(args.state), root);
@@ -260,6 +278,8 @@ function opened(
     cwd: cwd ?? workspace.root,
     environment,
     files,
+    indexPath,
+    sourceKind,
     workspace,
   };
 }
@@ -283,13 +303,16 @@ export async function recordedWorkspace(
     return;
   }
   const workspace = workspaceAt(state, id, record.root);
+  const configPath = record.config ?? resolve(workspace.root, DEFAULT_SOURCE);
   return {
     catalog: new Catalog(),
     config: record.config,
-    configPath: record.config ?? resolve(workspace.root, DEFAULT_SOURCE),
+    configPath,
     cwd: record.cwd,
     environment: environmentSnapshot(),
     files: [],
+    indexPath: null,
+    sourceKind: isModulePath(configPath) ? "file" : "directory",
     workspace,
   };
 }
@@ -322,17 +345,17 @@ export async function openWorkspace(
       },
       print
     );
-  const files = await load(before);
-  if (files !== false) {
-    return opened(args, before, environment, { catalog, cwd, files });
+  const loaded = await load(before);
+  if (loaded !== false) {
+    return opened(args, before, environment, { catalog, cwd, ...loaded });
   }
   if (onMissing === undefined || !(await onMissing(before.configPath))) {
     return opened(args, before, environment, { catalog, cwd });
   }
   const created = placed(args);
-  let createdFiles: readonly string[] | false;
+  let createdSource: LoadedSource | false;
   try {
-    createdFiles = await load(created);
+    createdSource = await load(created);
   } catch (error) {
     throw new StarterLoadError(
       `Starter was created but could not load: ${String(error)}. Fix it and restart Marbles.`,
@@ -342,7 +365,7 @@ export async function openWorkspace(
   return opened(args, created, environment, {
     catalog,
     cwd,
-    files: createdFiles === false ? [] : createdFiles,
+    ...(createdSource === false ? {} : createdSource),
   });
 }
 

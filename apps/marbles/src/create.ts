@@ -312,6 +312,7 @@ function modelsFor(
   const providers = new ProviderConfiguration({
     environment,
     ...(fixed ? { fixed } : {}),
+    declared: options.catalog.providerEntries,
     liveEnv: () => process.env,
     models,
     plugins: pluginsFor(options),

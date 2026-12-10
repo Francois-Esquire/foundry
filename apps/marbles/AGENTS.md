@@ -620,9 +620,9 @@ transactions.
 
 # Prompts
 
-- `@foundry.sh/marbles` (`src/authoring/index.ts`) exports only `prompt` and
-  `type Prompt` from `@foundry/prompts` (`PromptError` lives on
-  `@foundry.sh/marbles/lib`). Do **not**
+- `@foundry.sh/marbles` (`src/authoring/index.ts`) exports only `prompt`,
+  `PromptError`, and `type Prompt` from `@foundry/prompts` (`PromptError` is
+  also re-exported from `@foundry.sh/marbles/lib`). Do **not**
   re-export `ref`, `assemble`, `PromptSource`, `PromptNames`, `Dialect`, or
   other host/compiler primitives on the authoring surface—authors write bare
   ``prompt`...` `` templates (Foundry dialect, recognized inline by

@@ -10,6 +10,10 @@ import type {
   CliHarness,
   CliHarnessDescriptor,
 } from "~/lib/managers/cli-harnesses";
+import {
+  describeIssues,
+  type ProviderEntryRecord,
+} from "~/lib/providers/store";
 import type { GuestDriver } from "~/lib/sandbox";
 
 export type ProviderScope = "machine" | "workspace";
@@ -31,6 +35,8 @@ export interface ProviderSetup<S> {
 }
 
 export interface Execution {
+  readonly apiKey?: string;
+  readonly assertAccount?: (modelId: string) => void;
   readonly bin?: string;
   readonly driver: GuestDriver;
   readonly env: Readonly<Record<string, string>>;
@@ -54,6 +60,9 @@ export interface ProviderPlugin<S = unknown> {
   detect?(context: {
     readonly env: Readonly<Record<string, string>>;
   }): S | null;
+  diagnose?(context: {
+    readonly env: Readonly<Record<string, string>>;
+  }): string | undefined;
   readonly id: string;
   readonly label: string;
   list?(context: {
@@ -63,4 +72,53 @@ export interface ProviderPlugin<S = unknown> {
   }): Promise<readonly ProviderModelDefinition[]>;
   readonly secrets?: readonly string[];
   readonly settings: z.ZodType<S>;
+  usesProcessEnvironment?(settings: S): boolean;
+}
+
+export interface ConfiguredProvider {
+  readonly entry: ProviderEntryRecord;
+  readonly implementation: ProviderPlugin;
+}
+
+type InstanceOptions<S> = S & {
+  readonly id: string;
+  readonly default?: boolean;
+};
+
+export interface ConfigurableProvider<S> extends ProviderPlugin<S> {
+  configure(options: InstanceOptions<S>): ConfiguredProvider;
+}
+
+export function configurableProvider<S>(
+  plugin: ProviderPlugin<S>,
+  descriptors: PropertyDescriptorMap = {}
+): ConfigurableProvider<S> {
+  const configure = (options: InstanceOptions<S>): ConfiguredProvider => {
+    const { id, default: preferred, ...settings } = options;
+    const checked = plugin.settings.safeParse(settings);
+    if (!checked.success) {
+      throw new Error(
+        `Invalid settings for "${plugin.id}": ${describeIssues(checked.error)}`
+      );
+    }
+    return {
+      entry: {
+        enabled: true,
+        id,
+        plugin: plugin.id,
+        ...(preferred === undefined ? {} : { default: preferred }),
+        settings,
+      },
+      implementation: configured,
+    };
+  };
+  const configured: ConfigurableProvider<S> = Object.create(
+    Object.getPrototypeOf(plugin),
+    {
+      ...Object.getOwnPropertyDescriptors(plugin),
+      ...descriptors,
+      configure: { value: configure },
+    }
+  );
+  return configured;
 }

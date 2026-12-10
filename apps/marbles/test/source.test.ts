@@ -201,3 +201,71 @@ it("lists what agents created from the same triggers, and leaves the state root 
     await rm(root, { force: true, recursive: true });
   }
 }, 30_000);
+
+it("lists exported agents with provider and model in text and --json, excluding unexported and _ helper agents", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "marbles-agents-")));
+  try {
+    const source = join(root, ".foundry", "marbles");
+    await mkdir(source, { recursive: true });
+    await writeFile(
+      join(source, "_helper.ts"),
+      `import { agent } from "@foundry.sh/marbles";
+export const helperAgent = agent({ name: "helper-agent", prompt: "Helper." });`
+    );
+    await writeFile(
+      join(source, "agents.ts"),
+      `import { agent, step } from "@foundry.sh/marbles";
+import { helperAgent } from "./_helper";
+
+const unexported = agent({ name: "internal-only", prompt: "Private." });
+
+export const plain = agent({ prompt: "Plain." });
+export const byProvider = agent({ prompt: "Provider.", provider: "claude" });
+export const byModel = agent({ model: "sonnet", prompt: "Model." });
+export const full = agent({
+  model: "sonnet",
+  name: "writer",
+  prompt: "Full.",
+  provider: "claude",
+});
+export const run = step("run").do(() => ({
+  helper: helperAgent.id,
+  internal: unexported.id,
+}));`
+    );
+
+    const textLines = cli(root, "list")
+      .split("\n")
+      .filter((line) => line.startsWith("["));
+    expect(textLines, "text output").toEqual([
+      `[source] ${source}`,
+      "[agent] byModel sonnet",
+      "[agent] byProvider claude",
+      "[agent] writer claude/sonnet",
+      "[agent] plain",
+      "[step] run",
+    ]);
+
+    const json = JSON.parse(cli(root, "list", "--json")) as {
+      agents: unknown;
+      definitions: unknown;
+      monitors: unknown;
+      observers: unknown;
+      schedules: unknown;
+    };
+    expect(json, "json output").toEqual({
+      agents: [
+        { id: "byModel", model: "sonnet" },
+        { id: "byProvider", provider: "claude" },
+        { id: "writer", model: "sonnet", provider: "claude" },
+        { id: "plain" },
+      ],
+      definitions: [{ kind: "step", name: "run" }],
+      monitors: [],
+      observers: [],
+      schedules: [],
+    });
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+}, 30_000);

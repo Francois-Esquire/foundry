@@ -1,13 +1,54 @@
+import { readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { PI_DEFAULT_MODELS, piProvider } from "@foundry/models/providers/pi";
 import { pi as piDialect } from "@foundry/prompts/providers/pi";
-import { which } from "~/host/which";
+import { meteredAccount } from "@foundry/usage";
+import { z } from "zod";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
-import type { ProviderPlugin } from "~/lib/providers/plugins";
-import type { Bin } from "~/providers/cli";
-import { BIN, cli, guestOf } from "~/providers/cli";
+import { configurableProvider } from "~/lib/providers/plugins";
+import {
+  BIN,
+  cli,
+  cliUnavailableReason,
+  credentialReference,
+  guestOf,
+} from "~/providers/cli";
+import { credential } from "~/providers/credential";
 import { providerInstalled } from "~/providers/installed";
 
-export const pi: ProviderPlugin<Bin> = Object.defineProperty(
+const SETTINGS = BIN.extend({
+  agentDir: z
+    .string()
+    .refine(isAbsolute, "agentDir must be absolute")
+    .optional(),
+  apiKey: credentialReference.optional(),
+}).refine(
+  (s) => !(s.apiKey && s.agentDir),
+  "Choose either apiKey or an existing Pi account directory."
+);
+
+function savedAccounts(directory: string) {
+  try {
+    return JSON.parse(readFileSync(join(directory, "auth.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function requireSavedAccount(directory: string, model: string) {
+  const vendor = model.split("/")[0] ?? "";
+  const entry = savedAccounts(directory)?.[vendor];
+  if (
+    !(
+      (entry?.type === "api_key" && entry.key) ||
+      (entry?.type === "oauth" && entry.access)
+    )
+  ) {
+    throw new Error(`No Pi credential for ${vendor} in the selected agentDir.`);
+  }
+}
+
+export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
   {
     accountEnv: [
       "HOME",
@@ -36,15 +77,30 @@ export const pi: ProviderPlugin<Bin> = Object.defineProperty(
       "XAI_API_KEY",
       "ZAI_API_KEY",
     ],
-    ambient: true,
     catalog: () => PI_DEFAULT_MODELS,
     create: ({ defaults, env, id, models, settings }) => {
       const path = cli("pi", settings, env);
+      const { agentDir, apiKey } = settings;
+      const key = apiKey && credential(env, apiKey);
+      const accountEnv = agentDir
+        ? { ...env, PI_CODING_AGENT_DIR: agentDir }
+        : env;
+      const assertAccount = agentDir
+        ? (model: string) => requireSavedAccount(agentDir, model)
+        : undefined;
       return {
         dialect: piDialect,
-        execution: guestOf("pi", env, path),
+        execution: {
+          ...guestOf("pi", accountEnv, path),
+          ...(key ? { apiKey: key } : {}),
+          ...(assertAccount ? { assertAccount } : {}),
+        },
+        ...(key ? { usage: meteredAccount({ name: id }) } : {}),
         provider: piProvider({
           config: {
+            ...(assertAccount ? { assertAccount } : {}),
+            ...(key ? { apiKey: key } : {}),
+            ...(agentDir ? { defaultSettings: { agentDir } } : {}),
             available: path !== null && providerInstalled("ai-sdk-provider-pi"),
           },
           id,
@@ -54,16 +110,18 @@ export const pi: ProviderPlugin<Bin> = Object.defineProperty(
       };
     },
     detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-pi") &&
-      which("pi", env.PATH || "") !== null
+      providerInstalled("ai-sdk-provider-pi") && cli("pi", {}, env) !== null
         ? {}
         : null,
+    diagnose: ({ env }) =>
+      cliUnavailableReason("pi", "ai-sdk-provider-pi", env),
     id: "pi",
     label: "Pi",
-    settings: BIN,
+    secrets: ["apiKey"],
+    settings: SETTINGS,
+    usesProcessEnvironment: (settings) => !settings.apiKey,
   },
-  DEFAULT_PROVIDER,
-  { value: true }
+  { [DEFAULT_PROVIDER]: { value: true } }
 );
 
 // biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factory.

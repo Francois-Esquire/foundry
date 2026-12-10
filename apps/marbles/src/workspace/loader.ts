@@ -3,6 +3,7 @@ import nodeModule from "node:module";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBunEvaluatingLoad } from "~/authoring/runtime";
+import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { realPathOf } from "~/state/workspace";
 
 const MARBLES_ROOT = realpathSync(
@@ -18,8 +19,6 @@ const entryUrl = (srcPath: string, distFile: string): string =>
     import.meta.url
   ).href;
 
-const PROVIDER_MODULES = ["claude-code", "codex", "gateway", "pi", "vercel"];
-
 const SELF_URLS: ReadonlyMap<string, string> = new Map([
   ["@foundry.sh/marbles", entryUrl("../authoring/index.ts", "index.js")],
   ["@foundry.sh/marbles/lib", entryUrl("../entries/lib.ts", "lib.js")],
@@ -27,7 +26,7 @@ const SELF_URLS: ReadonlyMap<string, string> = new Map([
     "@foundry.sh/marbles/providers",
     entryUrl("../authoring/providers.ts", "providers.js"),
   ],
-  ...PROVIDER_MODULES.map(
+  ...Object.keys(BUILTIN_PROVIDER_EXPORTS).map(
     (name) =>
       [
         `@foundry.sh/marbles/providers/${name}`,

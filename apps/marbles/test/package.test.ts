@@ -687,17 +687,30 @@ step(123);
       join(consumer, "host.ts"),
       `
 import { packedWorkflow } from "./marbles.config";
-import { step } from "@foundry.sh/marbles";
+import {
+  CommandError,
+  PromptError,
+  step,
+  TaskError,
+  type TaskErrorCode,
+  UsageError,
+  type UsageErrorCode,
+} from "@foundry.sh/marbles";
 import {
   Artifacts,
+  CommandError as LibCommandError,
   Engine,
   MemoryArtifactStore,
   MemoryRunOutputSink,
   MemorySessionStore,
   Models,
   PORTABLE_OWNER_LIVENESS,
+  PromptError as LibPromptError,
   Sessions,
+  TaskConflictError as LibTaskConflictError,
+  TaskError as LibTaskError,
   Tasks,
+  UsageError as LibUsageError,
 } from "@foundry.sh/marbles/lib";
 import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
 import { piProvider } from "@foundry.sh/marbles/providers/pi";
@@ -739,6 +752,32 @@ const greeted = await engine.run<{ greeting: string }>("packed-workflow", { name
 const value = await engine.run<number>("host-save", { n: 1 });
 const recorded = engine.executions.list().find((entry) => entry.name === "host-save");
 const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
+if (
+  TaskError !== LibTaskError ||
+  UsageError !== LibUsageError ||
+  CommandError !== LibCommandError ||
+  PromptError !== LibPromptError
+) {
+  throw new Error("Root error classes must be identical across @foundry.sh/marbles and @foundry.sh/marbles/lib");
+}
+const usageCodeCheck: UsageErrorCode = "account_not_found";
+if (usageCodeCheck !== "account_not_found") {
+  throw new Error("Expected UsageErrorCode type to resolve");
+}
+const duplicateError = await new Tasks({ store: engine.taskStore })
+  .create({ id: created.id, title: "Duplicate packed task" })
+  .catch((error: unknown) => error);
+if (
+  !(duplicateError instanceof TaskError) ||
+  !(duplicateError instanceof LibTaskConflictError) ||
+  !(duplicateError instanceof LibTaskError)
+) {
+  throw new Error("TaskError instanceof must hold across entry points");
+}
+const duplicateCode: TaskErrorCode = duplicateError.code;
+if (duplicateCode !== "conflict") {
+  throw new Error(\`Expected conflict error code, got \${duplicateCode}\`);
+}
 const listed = engine.definitions().map((entry) => entry.name).join(",");
 await engine.stop();
 await engine.dispose();
