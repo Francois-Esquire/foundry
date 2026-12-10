@@ -197,8 +197,6 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
     const store = await open();
     const authorization = createMemoryAuthorization();
     for (const capability of [
-      { kind: "tool.call", source: "skill", tool: "list_skills" },
-      { kind: "tool.call", source: "skill", tool: "load_skill" },
       { kind: "mcp.tool", serverId: "echo", tool: "echo" },
       { kind: "tool.call", source: "declared", tool: "probe" },
       { kind: "tool.call", source: "declared", tool: "progress" },

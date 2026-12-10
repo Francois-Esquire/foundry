@@ -128,6 +128,24 @@ leaves context and price metadata unspecified. The exported
 for compatibility with explicit callers and fixtures. Live routing
 uses the discovered catalog.
 
+`open({ tools })` hands a text route a lazy `() => ToolSet`. Providers that
+run their own tool loop read it; others ignore it. Claude Code serves those
+tools to the CLI from an in-process MCP server named `foundry`, adds
+`mcp__foundry` to `allowedTools`, and reads `tools()` each time the CLI lists
+or calls a tool. Each call checks its input against the tool's schema (Zod or
+JSON Schema) and returns a failed result, not an exception, for bad input, an
+unknown tool or a tool that throws. A tool whose `needsApproval` holds for the
+call is refused, because the CLI cannot prompt for approval; a tool that waits
+for its own approval inside `execute` instead runs once approved. A
+`policyDenial` result from `@foundry/core/agents` becomes a failed result.
+Tool calls and results come back under the tool's own name, except ones
+refused for approval, which keep the CLI's `mcp__foundry__<tool>` name so the
+AI SDK raises no approval request for a call that never ran. The provider refuses `tools` when its settings
+already define a `foundry` MCP server or set `mcpServers` or `allowedTools`
+through `sdkOptions`. `createClaudeCodeDriver` serves a turn's tools the same
+way. This path needs `@modelcontextprotocol/sdk`, which the Agent SDK requires
+anyway.
+
 | Subpath | What it holds |
 | --- | --- |
 | `.` | Core `Models`, `fromSdk`, `claudeCodeCallCost`, observability helpers, `modelErrors`, and shared `ModelCosts` type re-exports |

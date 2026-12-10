@@ -123,6 +123,10 @@ function describeCapability(capability: Capability): {
   }
 }
 
+export function runsWithoutGrant(capability: Capability): boolean {
+  return capability.kind === "tool.call" && capability.source === "skill";
+}
+
 export function capabilityToScope(capability: Capability): Scope {
   const { attributes, target } = describeCapability(capability);
   return {

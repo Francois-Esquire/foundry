@@ -180,6 +180,8 @@ from its input, and where its effect runs. The compiler preserves your schema,
 metadata, and any existing `needsApproval`, and adds the authorization
 check. An untagged tool is `declared` with the generic
 `tool.call` capability; a tool without `execute` passes through uncompiled.
+A tool tagged `skill` runs without a grant or approval; an explicit deny rule
+still blocks it.
 
 ```typescript
 import { tagTool, tagTools } from "@foundry/agents/harness";

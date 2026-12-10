@@ -16,14 +16,13 @@ import {
   toolReporter,
 } from "../harness/tool-report";
 import type { ClaudeActivities } from "./activities";
+import { TOOL_SERVER_PREFIX } from "./tool-server";
 
 export type ReportClaudeTool = (
   report: Omit<ToolReport, "activityId">
 ) => Promise<void>;
 
 type ToolCall = Pick<ToolReport, "input" | "toolCallId" | "toolName">;
-
-const FOUNDRY_MCP_PREFIX = "mcp__foundry__";
 
 export interface ClaudeToolsOptions {
   activities: ClaudeActivities;
@@ -220,9 +219,9 @@ function foundryToolName(
   toolName: string,
   tools: DriverRun["tools"]
 ): string | undefined {
-  if (!(tools && toolName.startsWith(FOUNDRY_MCP_PREFIX))) {
+  if (!(tools && toolName.startsWith(TOOL_SERVER_PREFIX))) {
     return undefined;
   }
-  const localName = toolName.slice(FOUNDRY_MCP_PREFIX.length);
+  const localName = toolName.slice(TOOL_SERVER_PREFIX.length);
   return Object.hasOwn(tools, localName) ? localName : undefined;
 }

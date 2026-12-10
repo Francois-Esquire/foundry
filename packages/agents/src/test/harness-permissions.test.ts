@@ -300,6 +300,15 @@ describe("harness permission", () => {
         return Promise.resolve({ approved: true });
       },
     });
+    const loadSkill = bash("ls", "skill", {
+      input: { name: "citing" },
+      source: "skill",
+      toolName: "load_skill",
+    });
+    expect(
+      await createHarnessPermission(config)(loadSkill),
+      "a skill runs without a grant"
+    ).toEqual({ behavior: "allow" });
     await grantCapability(
       authorization,
       "coder",
@@ -322,6 +331,10 @@ describe("harness permission", () => {
     expect(
       await createHarnessPermission(config)(bash("bun test", "test")),
       "policy deny over static allow"
+    ).toEqual({ behavior: "deny", message: "Denied by policy." });
+    expect(
+      await createHarnessPermission(config)(loadSkill),
+      "policy deny over a skill"
     ).toEqual({ behavior: "deny", message: "Denied by policy." });
     expect(asked, "never asked").toEqual([]);
   });

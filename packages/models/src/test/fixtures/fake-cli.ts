@@ -17,6 +17,12 @@ interface FakeCliConfig {
   readonly recordEnv?: readonly string[];
   readonly reply?: string;
   readonly stderr?: string;
+  readonly toolCalls?: readonly ToolCall[];
+}
+
+interface ToolCall {
+  readonly input: Record<string, unknown>;
+  readonly name: string;
 }
 
 interface CodexMessage {
@@ -27,7 +33,19 @@ interface CodexMessage {
 interface ClaudeMessage {
   readonly request?: { readonly subtype?: string };
   readonly request_id?: string;
+  readonly response?: {
+    readonly request_id?: string;
+    readonly response?: { readonly mcp_response?: McpResponse };
+  };
   readonly type?: string;
+}
+
+interface McpResponse {
+  readonly result?: {
+    readonly content?: readonly { readonly text?: string }[];
+    readonly isError?: boolean;
+    readonly tools?: readonly { readonly name: string }[];
+  };
 }
 
 type Send = (message: Record<string, unknown>) => void;
@@ -117,12 +135,110 @@ function handleCodexMessage(
   }
 }
 
-function handleClaudeMessage(
+const mcpReplies = new Map<string, (response: McpResponse) => void>();
+let mcpRequests = 0;
+
+function askToolServer(
+  send: Send,
+  method: string,
+  params: Record<string, unknown>
+): Promise<McpResponse> {
+  mcpRequests += 1;
+  const id = `mcp-${mcpRequests}`;
+  const reply = new Promise<McpResponse>((resolve) => {
+    mcpReplies.set(id, resolve);
+  });
+  send({
+    request: {
+      message: { id: mcpRequests, jsonrpc: "2.0", method, params },
+      server_name: "foundry",
+      subtype: "mcp_message",
+    },
+    request_id: id,
+    type: "control_request",
+  });
+  return reply;
+}
+
+async function callTools(
+  dir: string,
+  send: Send,
+  session: string,
+  calls: readonly ToolCall[]
+): Promise<void> {
+  await askToolServer(send, "initialize", {
+    capabilities: {},
+    clientInfo: { name: "fake-claude", version: "9.9.9" },
+    protocolVersion: "2025-06-18",
+  });
+  const listed = await askToolServer(send, "tools/list", {});
+  appendFileSync(
+    join(dir, "listed"),
+    `${JSON.stringify((listed.result?.tools ?? []).map(({ name }) => name))}\n`
+  );
+  for (const [index, call] of calls.entries()) {
+    const id = `toolu_${index}`;
+    send({
+      message: {
+        content: [
+          {
+            id,
+            input: call.input,
+            name: `mcp__foundry__${call.name}`,
+            type: "tool_use",
+          },
+        ],
+        id: `msg_tool_${index}`,
+        model: "claude-sonnet",
+        role: "assistant",
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        type: "message",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      parent_tool_use_id: null,
+      session_id: session,
+      type: "assistant",
+      uuid: `tool-${index}`,
+    });
+    const answer = await askToolServer(send, "tools/call", {
+      _meta: { "claudecode/toolUseId": id },
+      arguments: call.input,
+      name: call.name,
+    });
+    send({
+      message: {
+        content: [
+          {
+            content: answer.result?.content?.[0]?.text ?? "",
+            is_error: answer.result?.isError === true,
+            tool_use_id: id,
+            type: "tool_result",
+          },
+        ],
+        role: "user",
+      },
+      parent_tool_use_id: null,
+      session_id: session,
+      type: "user",
+      uuid: `result-${index}`,
+    });
+  }
+}
+
+async function handleClaudeMessage(
   config: FakeCliConfig,
+  dir: string,
   send: Send,
   session: string,
   message: ClaudeMessage
-): void {
+): Promise<void> {
+  if (message.type === "control_response") {
+    const id = message.response?.request_id ?? "";
+    mcpReplies.get(id)?.(message.response?.response?.mcp_response ?? {});
+    mcpReplies.delete(id);
+    return;
+  }
   if (message.type === "control_request") {
     const response =
       message.request?.subtype === "initialize"
@@ -163,6 +279,9 @@ function handleClaudeMessage(
     type: "system",
     uuid: "u1",
   });
+  if (config.toolCalls) {
+    await callTools(dir, send, session, config.toolCalls);
+  }
   send({
     message: {
       content: [{ text: config.reply, type: "text" }],
@@ -244,9 +363,18 @@ function main(): void {
     return;
   }
   const session = "11111111-1111-4111-8111-111111111111";
-  readLines((message) =>
-    handleClaudeMessage(config, send, session, message as ClaudeMessage)
-  );
+  readLines((message) => {
+    handleClaudeMessage(
+      config,
+      dir,
+      send,
+      session,
+      message as ClaudeMessage
+    ).catch((error: unknown) => {
+      process.stderr.write(`${String(error)}\n`);
+      process.exit(1);
+    });
+  });
   process.stdin.on("end", () => process.exit(0));
 }
 

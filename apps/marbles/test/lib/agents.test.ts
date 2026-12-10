@@ -1,16 +1,28 @@
+import { fileURLToPath } from "node:url";
 import { createMemoryAuthorization } from "@foundry/agents/authorization";
+import { createNodeMcpClient } from "@foundry/agents/node";
 import type { SessionEvent } from "@foundry/agents/session";
 import { Sessions } from "@foundry/agents/session";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { isPolicyDenial } from "@foundry/core/agents";
+import type { LanguageModelOptions, Provider } from "@foundry/models";
 import { Models } from "@foundry/models";
-import { NoObjectGeneratedError, Output } from "ai";
+import type { ToolSet } from "ai";
+import { NoObjectGeneratedError, Output, simulateReadableStream } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { skills } from "~/authoring/resources";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
-import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
+import type {
+  AgentDefinition,
+  AgentMcpServer,
+  SandboxHandle,
+} from "~/lib/definitions/types";
 import type { AgentsDeps } from "~/lib/managers/agents";
 import { AgentsManager } from "~/lib/managers/agents";
 import { RunScope } from "~/lib/runs/scope";
+import type { HarnessInteractions } from "~/lib/sandbox/interactions";
 import { testEngine } from "../helpers/engine";
 import { CLAUDE_CODE, CODEX } from "../helpers/harnesses";
 import { mockModels } from "../helpers/mock";
@@ -61,6 +73,78 @@ const reviewer: AgentDefinition = {
   kind: "agent",
   prompt: "Review without editing.",
 };
+
+const fixtureServer: AgentMcpServer = {
+  id: "fixture",
+  transport: {
+    args: [
+      fileURLToPath(new URL("../fixtures/mcp-server.ts", import.meta.url)),
+    ],
+    command: process.execPath,
+    kind: "stdio",
+  },
+};
+
+function claudeHost(
+  opened: (LanguageModelOptions | undefined)[],
+  prompts: string[],
+  bridge: (tools: ToolSet) => Promise<{ name: string; output: unknown }>
+): Provider {
+  return {
+    available: true,
+    id: CLAUDE_CODE.provider,
+    languageModel: (_modelId, options) => {
+      opened.push(options);
+      return new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          prompts.push(JSON.stringify(prompt));
+          const { name, output } = await bridge(options?.tools?.() ?? {});
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  dynamic: true,
+                  input: "{}",
+                  providerExecuted: true,
+                  toolCallId: "toolu_1",
+                  toolName: name,
+                  type: "tool-call",
+                },
+                {
+                  dynamic: true,
+                  result: String(output),
+                  toolCallId: "toolu_1",
+                  toolName: name,
+                  type: "tool-result",
+                },
+                { id: "text-1", type: "text-start" },
+                { delta: "Signed.", id: "text-1", type: "text-delta" },
+                { id: "text-1", type: "text-end" },
+                {
+                  finishReason: { raw: undefined, unified: "stop" },
+                  type: "finish",
+                  usage: {
+                    inputTokens: {
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      noCache: 1,
+                      total: 1,
+                    },
+                    outputTokens: { reasoning: 0, text: 1, total: 1 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+    },
+    models: [
+      { id: CLAUDE_CODE.model, kind: "text", modelId: CLAUDE_CODE.model },
+    ],
+    turnLimit: "native",
+  };
+}
 
 describe("agents.session", () => {
   it("rejects sandbox-only permission and credential options on a host session", async () => {
@@ -176,6 +260,158 @@ describe("agents.session", () => {
     expect(reply.text).toContain("hi");
     expect(session.ref.provider).toBe("codex");
   });
+
+  it("hands a Claude Code host session its skill tools, which run without a grant, and observes their calls by name", async () => {
+    const opened: (LanguageModelOptions | undefined)[] = [];
+    const prompts: string[] = [];
+    const claude = claudeHost(opened, prompts, async (tools) => {
+      const output = await tools.load_skill?.execute?.(
+        { name: "sign-off" },
+        { context: {}, messages: [], toolCallId: "toolu_1" }
+      );
+      return { name: "load_skill", output };
+    });
+    const signOff = {
+      description: "How to end a reply.",
+      instructions: "Sign it.",
+      name: "sign-off",
+    };
+    const agents = new AgentsManager({
+      ...deps(),
+      authorization: createMemoryAuthorization(),
+      models: new Models({ providers: [claude] }),
+      skills: (set) => Promise.resolve(set === undefined ? [] : [signOff]),
+    }).scoped(args());
+
+    await agents.session(reviewer);
+    expect(opened[0]?.tools, "an agent without tools hands over none").toBe(
+      undefined
+    );
+
+    const session = await agents.session({
+      ...reviewer,
+      skills: skills.none().add(signOff),
+    });
+    expect(
+      Object.keys(opened[1]?.tools?.() ?? {}),
+      "the session's own tools"
+    ).toEqual(["list_skills", "load_skill"]);
+
+    const calls: string[] = [];
+    const reply = await session.generate("End it.", {
+      onApprovalRequest: (request) =>
+        calls.push(`approval ${request.toolName}`),
+      onToolCall: (call) =>
+        calls.push(`${call.name} from ${call.provenance?.source}`),
+      onToolResult: (result) => calls.push(String(result.output)),
+    });
+    expect(
+      [reply.text, calls],
+      "the call runs with no grant and is observed by the tool's own name"
+    ).toEqual([
+      "Signed.",
+      ["load_skill from skill", expect.stringContaining("Sign it.")],
+    ]);
+    expect(prompts[0], "the prompt names the tools the CLI sees").toContain(
+      "mcp__foundry__load_skill"
+    );
+  });
+
+  it("holds a Claude Code host session's ask-gated MCP calls for approval, and refuses them with no one to approve", async () => {
+    const a = args();
+    const answers = [true, false];
+    const approvals: string[] = [];
+    const approve = (request: { sessionId: string; toolName: string }) => {
+      approvals.push(
+        `${request.toolName} while ${a.scope.sessions.get(request.sessionId)?.status}`
+      );
+      return Promise.resolve({ approved: answers.shift() ?? false });
+    };
+    const attended: Pick<HarnessInteractions, "authority"> = {
+      authority: (source, override) =>
+        host.interactions.authority(source, { ...override, approve }),
+    };
+    const outputs: unknown[] = [];
+    const prompts: string[] = [];
+    const claude = claudeHost([], prompts, async (tools) => {
+      const echo = tools.fixture__echo;
+      const options = { context: {}, messages: [], toolCallId: "toolu_1" };
+      const gate = echo?.needsApproval;
+      const needs =
+        typeof gate === "function"
+          ? await gate({ text: "ping" }, options)
+          : gate === true;
+      if (needs) {
+        return {
+          name: "mcp__foundry__fixture__echo",
+          output: "needs approval",
+        };
+      }
+      const output = await echo?.execute?.({ text: "ping" }, options);
+      outputs.push(output);
+      return { name: "fixture__echo", output: JSON.stringify(output) };
+    });
+    const echoing = { ...reviewer, mcp: [fixtureServer] };
+    const opened = (interactions: Pick<HarnessInteractions, "authority">) =>
+      new AgentsManager({
+        ...deps(),
+        authorization: createMemoryAuthorization(),
+        createMcpClient: createNodeMcpClient,
+        interactions: interactions as HarnessInteractions,
+        models: new Models({ providers: [claude] }),
+      })
+        .scoped(a)
+        .session(echoing);
+    const turn = async (
+      held: Awaited<ReturnType<typeof opened>>,
+      prompt: string
+    ) => {
+      const seen: string[] = [];
+      const reply = await held.generate(prompt, {
+        onApprovalRequest: (request) =>
+          seen.push(`approval ${request.toolName}`),
+        onToolCall: (call) => seen.push(call.name),
+      });
+      return [reply.text, seen];
+    };
+
+    const session = await opened(attended);
+    expect(
+      await turn(session, "Echo."),
+      "an approved call runs under its own name, with no approval from the AI SDK"
+    ).toEqual(["Signed.", ["fixture__echo"]]);
+    expect(
+      await turn(session, "Echo again."),
+      "a rejected call is refused the same way"
+    ).toEqual(["Signed.", ["fixture__echo"]]);
+    expect(approvals, "each call waited for its approver").toEqual([
+      "fixture__echo while waiting",
+      "fixture__echo while waiting",
+    ]);
+    expect(
+      a.scope.sessions.get(session.ref.id)?.status,
+      "no longer waiting once answered"
+    ).toBe("idle");
+    expect(outputs[0], "the approved call ran").toMatchObject({
+      content: [{ text: "ping", type: "text" }],
+    });
+    expect(isPolicyDenial(outputs[1]), "the rejected call was refused").toBe(
+      true
+    );
+    expect(
+      (JSON.parse(prompts[1] ?? "[]") as { role: string }[]).map(
+        (message) => message.role
+      ),
+      "the next turn replays the call, not its approval"
+    ).toEqual(["system", "user", "assistant", "tool", "user"]);
+
+    const unattended = await opened(host.interactions);
+    expect(
+      await turn(unattended, "Echo."),
+      "with no approver the bridge refuses the call under its served name"
+    ).toEqual(["Signed.", ["mcp__foundry__fixture__echo"]]);
+    expect(outputs, "nothing more ran").toHaveLength(2);
+  }, 30_000);
 
   it("continues a session by reference, and refuses to move it to another provider", async () => {
     const agents = new AgentsManager(deps()).scoped(args());

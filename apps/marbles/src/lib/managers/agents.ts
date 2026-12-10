@@ -1,10 +1,13 @@
 import type { AgentSpec } from "@foundry/agents";
 import { composeTools, createAgentPreset } from "@foundry/agents";
 import type {
+  HarnessPermissionCallback,
+  HarnessPermissionProfile,
   HarnessSession,
   SessionHarness,
   TurnOptions,
 } from "@foundry/agents/harness";
+import { createHarnessPermission } from "@foundry/agents/harness";
 import {
   McpClient,
   type McpClientOptions,
@@ -27,7 +30,7 @@ import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import type { BillingModel } from "@foundry/usage";
 import type { ModelsDevCatalogSource } from "@foundry/usage/pricing";
-import type { Output } from "ai";
+import type { Output, ToolSet } from "ai";
 import { ambient } from "~/lib/async-context";
 import type { AutomationService } from "~/lib/automation";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
@@ -533,7 +536,11 @@ function startedSandbox(
 function heldText(
   resolution: Resolution<"text">,
   site: SessionSite,
-  options?: { nativeMaxTurns?: number; workingDirectory?: string }
+  options?: {
+    nativeMaxTurns?: number;
+    tools?: () => ToolSet;
+    workingDirectory?: string;
+  }
 ) {
   const model = resolution.open(options);
   site.retain({ close: () => resolution.release() });
@@ -1218,10 +1225,59 @@ async function openSandboxSession(
   return deps.activities.attach(id, harness);
 }
 
+const ATTENDED_HOST_PROFILE: HarnessPermissionProfile = {
+  allowedTools: [],
+  disallowedTools: [],
+  maxSteps: 1,
+  mode: "attended",
+  unresolved: "ask",
+};
+
+function liveApprovals(
+  deps: AgentsDeps,
+  site: SessionSite,
+  agentId: string,
+  sessionId: string,
+  authorization: Authorization
+): HarnessPermissionCallback | undefined {
+  const authority = deps.interactions.authority(site.source, {
+    authorization,
+  });
+  const { approve } = authority;
+  if (!approve) {
+    return undefined;
+  }
+  return createHarnessPermission({
+    agentId,
+    approve: async (request) => {
+      site.sessions?.setStatus(sessionId, "waiting");
+      try {
+        return await approve(request);
+      } finally {
+        site.sessions?.setStatus(sessionId, "running");
+      }
+    },
+    authorization,
+    onApprovalRequest: async (request) => {
+      site.write({ request, type: "harness-approval" });
+      await authority.onApprovalRequest?.(request);
+    },
+    ...(authority.principalAttributes === undefined
+      ? {}
+      : { principalAttributes: authority.principalAttributes }),
+    profile: ATTENDED_HOST_PROFILE,
+    store: deps.sessions,
+  });
+}
+
+const CLAUDE_CODE_SKILL_TOOLS =
+  "In this session the skill tools are named `mcp__foundry__list_skills` and `mcp__foundry__load_skill`; Claude Code's built-in Skill tool does not know these skills.";
+
 async function openLocalSession(
   deps: AgentsDeps,
   {
     definition,
+    executor,
     id,
     limit,
     mcp,
@@ -1233,8 +1289,10 @@ async function openLocalSession(
   }: Opening,
   meter: CostMeter | undefined
 ): Promise<SessionHarness> {
+  let tools: ToolSet = {};
   const opened = heldText(resolution, site, {
     ...(limit?.kind === "native" ? { nativeMaxTurns: limit.turns } : {}),
+    ...(mcp.length > 0 || skills.length > 0 ? { tools: () => tools } : {}),
     workingDirectory: options.cwd ?? workingDirectory(site.cwd),
   });
   const model = meter ? meter.wrap(opened) : opened;
@@ -1242,13 +1300,20 @@ async function openLocalSession(
     id: definition.id,
     ...(mcp.length === 0 ? {} : { mcp: mcp.map((client) => client.id) }),
     model: resolution.model,
-    prompt,
+    prompt:
+      executor.harness === "claude-code" && skills.length > 0
+        ? `${prompt}\n\n${CLAUDE_CODE_SKILL_TOOLS}`
+        : prompt,
     provider: resolution.provider,
     skills: skills.map((skill) => skill.name),
   };
   const authorization =
     (options.sandbox ? undefined : options.authorization) ?? deps.authorization;
-  return await createAgentPreset(spec, {
+  const permission =
+    executor.harness === "claude-code"
+      ? liveApprovals(deps, site, definition.id, id, authorization)
+      : undefined;
+  const session = await createAgentPreset(spec, {
     authorization,
     mcp: (ids) =>
       Promise.resolve(
@@ -1268,7 +1333,10 @@ async function openLocalSession(
     compaction: resolveCompaction(options.compaction, model),
     model,
     sessionId: id,
+    ...(permission ? { settings: { permission } } : {}),
   });
+  ({ tools } = session.agent);
+  return session;
 }
 
 function retainSession<OUTPUT extends Output.Output>(

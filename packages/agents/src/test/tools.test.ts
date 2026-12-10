@@ -153,6 +153,14 @@ describe("tools compiled under a host's authorization", () => {
     });
     expect(isPolicyDeniedOutput(unanswered), "a policy denial").toBe(true);
     expect(
+      await needs("skillful", { x: 1 }, "s1"),
+      "a skill needs no grant"
+    ).toBe(false);
+    expect(
+      await run("skillful", { x: 3 }, "s1"),
+      "a skill runs without a grant"
+    ).toBe(6);
+    expect(
       isPolicyDeniedOutput(structuredClone(unanswered)),
       "a copy is not"
     ).toBe(false);
@@ -249,6 +257,10 @@ describe("tools compiled under a host's authorization", () => {
     expect(denied, "a denied stream yields the denial once").toEqual([
       { approved: false, reason: "nope" },
     ]);
+    expect(
+      await run("skillful", { x: 3 }, "s2"),
+      "a deny rule still blocks a skill"
+    ).toEqual({ approved: false, reason: "nope" });
 
     const context = { messages: [], toolCallId: "c9" };
     expect(
@@ -392,7 +404,11 @@ describe("tools compiled under a host's authorization", () => {
       instructions: "x",
       model: scriptedModel(
         [
-          reply([call("c3", "probe", {}), call("c4", "guarded", {})]),
+          reply([
+            call("c3", "probe", {}),
+            call("c4", "guarded", {}),
+            call("c5", "recall", {}),
+          ]),
           reply([say("done")]),
         ],
         []
@@ -406,7 +422,7 @@ describe("tools compiled under a host's authorization", () => {
         );
       },
       sessionId: "live",
-      tools: { guarded: probe, probe },
+      tools: { guarded: probe, probe, ...tagTools({ recall: probe }, "skill") },
     });
     const outputs: Record<string, unknown> = {};
     for await (const part of (await live.stream({ prompt: "go" })).parts) {
@@ -418,6 +434,7 @@ describe("tools compiled under a host's authorization", () => {
     expect(outputs, "live permission decides").toEqual({
       c3: "ok",
       c4: { approved: false, reason: "not this one" },
+      c5: "ok",
     });
   });
 });

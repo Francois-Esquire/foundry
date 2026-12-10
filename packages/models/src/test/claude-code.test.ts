@@ -13,6 +13,7 @@ import type {
   HarnessQuestionRequest,
   HarnessToolEvent,
 } from "@foundry/core/agents";
+import { policyDenial } from "@foundry/core/agents";
 import { claudeCodeCallCost, Models } from "@foundry/models";
 import {
   CLAUDE_CODE_DEFAULT_MODELS,
@@ -21,10 +22,14 @@ import {
   claudeCodeProvider,
   createClaudeCodeDriver,
 } from "@foundry/models/providers/claude-code";
-import { generateText, streamText, tool } from "ai";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { ToolSet } from "ai";
+import { generateText, jsonSchema, streamText, tool } from "ai";
 import {
   type ClaudeCodeSettings,
   createClaudeCodeQueryController,
+  type McpSdkServerConfigWithInstance,
   type MessageInjector,
 } from "ai-sdk-provider-claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +39,7 @@ import { type FakeCli, fakeClaudeCli } from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
+const REFUSED_INPUT = /^error add: .*expected number/is;
 const unregistered = () => Promise.reject(new Error("hook not registered"));
 
 type Script = (
@@ -545,6 +551,14 @@ describe("the Claude Code native driver", () => {
         },
         responseFormat: { schema: { type: "object" }, type: "json" },
         tools: {
+          github__issues: tool({
+            execute: ({ label }: { label: string }) => [`#1 ${label}`],
+            inputSchema: jsonSchema<{ label: string }>({
+              properties: { label: { type: "string" } },
+              required: ["label"],
+              type: "object",
+            }),
+          }),
           github__search: Object.assign(
             tool({
               execute: async () => "ok",
@@ -638,6 +652,27 @@ describe("the Claude Code native driver", () => {
       [{ content: [{ text: "new input only", type: "text" }], role: "user" }],
       { schema: { type: "object" }, type: "json" },
     ]);
+    const served = new Client({ name: "cli", version: "0.0.0" });
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const foundry = seen.settings?.mcpServers?.foundry as
+      | McpSdkServerConfigWithInstance
+      | undefined;
+    await foundry?.instance.connect(far);
+    await served.connect(near);
+    expect(
+      [
+        (await served.listTools()).tools.map(({ name }) => name),
+        await served.callTool({
+          arguments: { label: "bug" },
+          name: "github__issues",
+        }),
+      ],
+      "host tools served to the CLI, JSON Schema inputs included"
+    ).toEqual([
+      ["github__issues", "github__search", "question_alias"],
+      { content: [{ text: '["#1 bug"]', type: "text" }] },
+    ]);
+    await served.close();
     expect(
       [sessions, stopped, injected],
       "session, stops and steering"
@@ -1255,9 +1290,146 @@ describe("the Claude Code provider", () => {
       readArgv(fake).some((argv) => argv.join(" ").includes("--max-turns")),
       "native turn limit"
     ).toBe(true);
+    expect(
+      readArgv(fake).some((argv) => argv.join(" ").includes("mcp__foundry")),
+      "no tool server without tools"
+    ).toBe(false);
     await vi.waitFor(() =>
       expect(fake.records(), "finished calls are forgotten").toEqual([])
     );
+  }, 30_000);
+
+  it("serves a session's tools to the CLI and reports its calls by their own names", async () => {
+    const fake = cli({
+      toolCalls: [
+        { input: { a: 2, b: 3 }, name: "add" },
+        { input: { text: "hello" }, name: "notes__echo" },
+        { input: { a: "two" }, name: "add" },
+        { input: {}, name: "guarded" },
+        { input: {}, name: "denied" },
+        { input: {}, name: "missing" },
+      ],
+    });
+    const ran: string[] = [];
+    const sessionTools: ToolSet = {
+      add: tool({
+        description: "Add two numbers.",
+        execute: ({ a, b }) => {
+          ran.push("add");
+          return { sum: a + b };
+        },
+        inputSchema: z.object({ a: z.number(), b: z.number() }),
+      }),
+      denied: tool({
+        execute: () => {
+          ran.push("denied");
+          return policyDenial("Blocked by policy.");
+        },
+        inputSchema: z.object({}),
+      }),
+      guarded: tool({
+        execute: () => {
+          ran.push("guarded");
+          return "ran";
+        },
+        inputSchema: z.object({}),
+        needsApproval: () => Promise.resolve(true),
+      }),
+      notes__echo: tool({
+        async *execute({ text }: { text: string }) {
+          ran.push("notes__echo");
+          yield "partial";
+          yield text;
+        },
+        inputSchema: jsonSchema<{ text: string }>({
+          properties: { text: { type: "string" } },
+          required: ["text"],
+          type: "object",
+        }),
+      }),
+      remote: tool({ inputSchema: z.object({}) }),
+    };
+    let offered: ToolSet = {};
+    const provider = claudeCodeProvider({
+      config: {
+        available: true,
+        defaultSettings: {
+          allowedTools: ["Read"],
+          mcpServers: { issues: { command: "issues-mcp" } },
+          pathToClaudeCodeExecutable: fake.bin,
+        },
+      },
+      env: machine(fake),
+      models: CLAUDE_CODE_DEFAULT_MODELS,
+    });
+    const model = new Models({ providers: [provider] })
+      .resolve("text", "sonnet")
+      .open({ tools: () => offered });
+    offered = sessionTools;
+
+    const streamed = streamText({ model, prompt: "hi", tools: offered });
+    const parts: string[] = [];
+    for await (const part of streamed.fullStream) {
+      if (part.type === "tool-call") {
+        parts.push(`call ${part.toolName}`);
+      } else if (part.type === "tool-result" || part.type === "tool-error") {
+        const shown = part.type === "tool-error" ? part.error : part.output;
+        parts.push(
+          `${part.type === "tool-error" ? "error" : "result"} ${part.toolName}: ${typeof shown === "string" ? shown : JSON.stringify(shown)}`
+        );
+      } else if (part.type === "tool-approval-request") {
+        parts.push(`approval ${part.toolCall.toolName}`);
+      }
+    }
+    expect(parts, "calls and results").toEqual([
+      "call add",
+      'result add: {"sum":5}',
+      "call notes__echo",
+      "result notes__echo: hello",
+      "call add",
+      expect.stringMatching(REFUSED_INPUT),
+      "call mcp__foundry__guarded",
+      'error mcp__foundry__guarded: Tool "guarded" needs approval, and no one can approve it in this Claude Code session.',
+      "call denied",
+      'error denied: Tool "denied" was refused: Blocked by policy.',
+      "call mcp__foundry__missing",
+      'error mcp__foundry__missing: No tool named "missing".',
+    ]);
+    expect(ran, "each tool ran once, in the CLI's turn only").toEqual([
+      "add",
+      "notes__echo",
+      "denied",
+    ]);
+
+    const again = await generateText({ model, prompt: "again" });
+    expect(
+      again.content.flatMap((part) =>
+        part.type === "tool-call" ? [part.toolName] : []
+      ),
+      "a later turn reaches the same tools"
+    ).toEqual([
+      "add",
+      "notes__echo",
+      "add",
+      "mcp__foundry__guarded",
+      "denied",
+      "mcp__foundry__missing",
+    ]);
+    expect(
+      readFileSync(join(fake.root, "listed"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+      "listed on each turn"
+    ).toEqual([
+      ["add", "denied", "guarded", "notes__echo"],
+      ["add", "denied", "guarded", "notes__echo"],
+    ]);
+    const argv = readArgv(fake).map((each) => each.join(" "));
+    expect(argv.every((line) => line.includes("Read,mcp__foundry"))).toBe(true);
+    expect(
+      argv.every((line) => line.includes("issues") && line.includes("foundry"))
+    ).toBe(true);
   }, 30_000);
 
   it("never marks a call that may resume a session", async () => {
@@ -1388,6 +1560,31 @@ describe("the Claude Code provider", () => {
       ),
       "native limit boundaries"
     ).toEqual(["accepted", "accepted"]);
+    const toolServers = [
+      { mcpServers: { foundry: { command: "foundry-mcp" } } },
+      { sdkOptions: { mcpServers: {} } },
+      { sdkOptions: { allowedTools: ["Read"] } },
+    ];
+    expect(
+      toolServers.flatMap((defaultSettings) => {
+        const configured = claudeCodeProvider({
+          config: { defaultSettings },
+          env: {},
+        });
+        return [
+          attempt(() => configured.languageModel("sonnet")),
+          attempt(() =>
+            configured.languageModel("sonnet", { tools: () => ({}) })
+          ),
+        ];
+      }),
+      "settings that would drop the session's tools"
+    ).toEqual(
+      toolServers.flatMap(() => [
+        "accepted",
+        'Claude Code settings already define MCP server "foundry" or replace mcpServers or allowedTools through sdkOptions, which would drop the session\'s tools',
+      ])
+    );
     const provider = claudeCodeProvider({ env: {} });
     expect(
       [provider.available, provider.models, provider.defaults],

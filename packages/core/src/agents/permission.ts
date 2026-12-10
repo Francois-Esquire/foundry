@@ -36,3 +36,27 @@ export type HarnessPermissionResult =
 export type HarnessPermissionCallback = (
   request: HarnessPermissionRequest
 ) => Promise<HarnessPermissionResult>;
+
+const POLICY_DENIAL = Symbol.for("foundry.policy-denial");
+
+export interface PolicyDenial {
+  readonly approved: false;
+  readonly reason: string;
+}
+
+export function policyDenial(reason: string): PolicyDenial {
+  const denial: PolicyDenial = { approved: false, reason };
+  Object.defineProperty(denial, POLICY_DENIAL, {
+    enumerable: false,
+    value: true,
+  });
+  return denial;
+}
+
+export function isPolicyDenial(value: unknown): value is PolicyDenial {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as Record<PropertyKey, unknown>)[POLICY_DENIAL] === true
+  );
+}

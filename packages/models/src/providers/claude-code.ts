@@ -21,6 +21,12 @@ import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 import { fromClaudeCodeListing } from "./claude-code/listing";
 import { spawnRecordedCli, withCliStderr } from "./claude-code/spawn";
+import {
+  assertToolServerFree,
+  toolServer,
+  withHostToolNames,
+  withToolServer,
+} from "./claude-code/tool-server";
 import { liveEnvironmentOverlay } from "./environment-overlay";
 
 export type { ClaudeCodeDriverOptions } from "./claude-code/driver";
@@ -167,20 +173,31 @@ export function claudeCodeProvider(
           `Claude Code maxTurns must be an integer between 1 and ${CLAUDE_CODE_MAX_TURNS}`
         );
       }
+      const configured = config.defaultSettings as
+        | ClaudeCodeSettings
+        | undefined;
+      const tools = opts?.tools;
+      if (tools) {
+        assertToolServerFree(configured);
+      }
       const settings = {
         spawnClaudeCodeProcess: spawnRecordedCli,
         ...(opts?.workingDirectory ? { cwd: opts.workingDirectory } : {}),
         ...(limit === undefined ? {} : { maxTurns: limit }),
       };
-      return deferredLanguageModel("claude-code", modelId, async () =>
-        markFreshCalls(
+      return deferredLanguageModel("claude-code", modelId, async () => {
+        const model = markFreshCalls(
           (await open()).languageModel(modelId, {
             ...settings,
+            ...(tools
+              ? withToolServer(configured, await toolServer(tools))
+              : {}),
             env: liveEnvironmentOverlay(options.env, undefined),
           }),
           () => options.assertAccount?.(opts?.workingDirectory)
-        )
-      );
+        );
+        return tools ? withHostToolNames(model, tools) : model;
+      });
     },
     models: options.models ?? [],
     reportedCallCost(metadata) {

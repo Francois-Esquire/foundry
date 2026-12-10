@@ -63,8 +63,13 @@ export type {
   HarnessPermissionProfile,
   HarnessPermissionRequest,
   HarnessPermissionResult,
+  PolicyDenial,
 } from "./permission";
-export { validateHarnessProfile } from "./permission";
+export {
+  isPolicyDenial,
+  policyDenial,
+  validateHarnessProfile,
+} from "./permission";
 export type {
   DeferredQuestionRequest,
   HarnessQuestion,

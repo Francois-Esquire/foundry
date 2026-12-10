@@ -4,6 +4,7 @@ import type {
   LanguageModelV4,
 } from "@ai-sdk/provider";
 import type { AgentModel, ModelLimits } from "@foundry/core/agents";
+import type { ToolSet } from "ai";
 import { modelErrors } from "./errors";
 import type {
   ModelLimits as CatalogLimits,
@@ -22,6 +23,7 @@ export interface KindModels {
 export interface OpenOptions {
   text: {
     readonly nativeMaxTurns?: number;
+    readonly tools?: () => ToolSet;
     readonly workingDirectory?: string;
   };
 }
@@ -136,6 +138,7 @@ function build<K extends ModelKind>(
           ...(options?.nativeMaxTurns === undefined
             ? {}
             : { nativeMaxTurns: options.nativeMaxTurns }),
+          ...(options?.tools === undefined ? {} : { tools: options.tools }),
           ...(options?.workingDirectory === undefined
             ? {}
             : { workingDirectory: options.workingDirectory }),

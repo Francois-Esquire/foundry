@@ -3,7 +3,11 @@ import type {
   Authorization,
   Permit,
 } from "@foundry/authorization";
-import type { HarnessPermissionCallback } from "@foundry/core/agents";
+import type {
+  HarnessPermissionCallback,
+  PolicyDenial,
+} from "@foundry/core/agents";
+import { isPolicyDenial, policyDenial } from "@foundry/core/agents";
 import type {
   ModelMessage,
   TextStreamPart,
@@ -19,6 +23,7 @@ import {
   capabilityToAccessRequest,
   capabilityToScope,
   HOST_APPROVER,
+  runsWithoutGrant,
 } from "../authorization/authorization";
 import type { Capability, ToolSource } from "../authorization/capability";
 import { isHarnessQuestionTool } from "./question";
@@ -50,23 +55,8 @@ export interface CompiledTools {
   tools: ToolSet;
 }
 
-interface PolicyDeniedOutput {
-  approved: false;
-  reason: string;
-}
-
-const policyDenials = new WeakSet<object>();
-
 export function isPolicyDeniedOutput(value: unknown): boolean {
-  return (
-    typeof value === "object" && value !== null && policyDenials.has(value)
-  );
-}
-
-function deniedOutput(reason: string): PolicyDeniedOutput {
-  const output: PolicyDeniedOutput = { approved: false, reason };
-  policyDenials.add(output);
-  return output;
+  return isPolicyDenial(value);
 }
 
 export function deriveInvocationId(
@@ -218,7 +208,7 @@ function wasApprovalGrantedFor(
 }
 
 type ToolAuthResult =
-  | { readonly denied: PolicyDeniedOutput; readonly permit?: undefined }
+  | { readonly denied: PolicyDenial; readonly permit?: undefined }
   | { readonly denied?: undefined; readonly permit?: Permit };
 
 interface ToolAuthorization {
@@ -238,12 +228,15 @@ function standardAuthorization(
       const request = requestFor(call, authoritySessionId);
       const decision = await authorization.check(request);
       if (decision.kind === "deny") {
-        return { denied: deniedOutput(decision.reason) };
+        return { denied: policyDenial(decision.reason) };
+      }
+      if (decision.kind === "ask" && runsWithoutGrant(call.capability)) {
+        return {};
       }
       if (decision.kind === "ask") {
         if (!wasApprovalGrantedFor(options.toolCallId, options.messages)) {
           return {
-            denied: deniedOutput("Approval required but not yet resolved."),
+            denied: policyDenial("Approval required but not yet resolved."),
           };
         }
         const pending = await authorization.request({
@@ -274,7 +267,7 @@ function standardAuthorization(
         return { permit: outcome.permit };
       }
       return {
-        denied: deniedOutput(
+        denied: policyDenial(
           outcome.kind === "denied"
             ? outcome.reason
             : "Approval required but not yet resolved."
@@ -285,7 +278,7 @@ function standardAuthorization(
       const decision = await authorization.check(
         requestFor(call, authoritySessionId)
       );
-      return decision.kind === "ask";
+      return decision.kind === "ask" && !runsWithoutGrant(call.capability);
     },
   };
 }
@@ -300,7 +293,10 @@ function liveAuthorization(
       const request = requestFor(call, authoritySessionId);
       const current = await authorization.check(request);
       if (current.kind === "deny") {
-        return { denied: deniedOutput(current.reason) };
+        return { denied: policyDenial(current.reason) };
+      }
+      if (current.kind === "ask" && runsWithoutGrant(call.capability)) {
+        return {};
       }
       const result = await permission({
         capability: call.capability,
@@ -312,7 +308,7 @@ function liveAuthorization(
         toolName: call.toolName,
       });
       if (result.behavior !== "allow") {
-        return { denied: deniedOutput(result.message) };
+        return { denied: policyDenial(result.message) };
       }
       const outcome = await authorization.authorize(
         request,
@@ -329,7 +325,7 @@ function liveAuthorization(
         return { permit: outcome.permit };
       }
       return {
-        denied: deniedOutput(
+        denied: policyDenial(
           outcome.kind === "denied"
             ? outcome.reason
             : "Approval required but not yet resolved."

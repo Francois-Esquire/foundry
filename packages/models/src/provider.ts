@@ -5,6 +5,7 @@ import type {
   ProviderV4,
   SharedV4ProviderMetadata,
 } from "@ai-sdk/provider";
+import type { ToolSet } from "ai";
 import { modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
 
@@ -12,6 +13,7 @@ export type TurnLimit = "native" | "steps" | "unsupported";
 
 export interface LanguageModelOptions {
   nativeMaxTurns?: number;
+  tools?: () => ToolSet;
   workingDirectory?: string;
 }
 

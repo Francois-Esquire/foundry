@@ -8,6 +8,7 @@ import type {
 import { inputText } from "../harness/payload";
 import { type ClaudeActivities, createClaudeActivities } from "./activities";
 import { claudeActivityHooks, claudeMessages, consume } from "./events";
+import { toolServer } from "./tool-server";
 import { createClaudeTools } from "./tools";
 
 export interface ClaudeCodeDriverOptions {
@@ -75,9 +76,11 @@ export function createClaudeCodeDriver(
         injector = undefined;
       };
       try {
-        const { createAiSdkMcpServer, createClaudeCode } = await import(
+        const { createClaudeCode } = await import(
           "ai-sdk-provider-claude-code"
         );
+        const hostTools = run.tools;
+        const server = hostTools && (await toolServer(() => hostTools));
         abort.signal.throwIfAborted();
         const settings: ClaudeCodeSettings = {
           ...options.settings,
@@ -107,13 +110,7 @@ export function createClaudeCodeDriver(
           settingSources: [],
           spawnClaudeCodeProcess: options.spawnClaudeCodeProcess,
           streamingInput: "always",
-          ...(run.tools
-            ? {
-                mcpServers: {
-                  foundry: createAiSdkMcpServer("foundry", run.tools),
-                },
-              }
-            : {}),
+          ...(server ? { mcpServers: { [server.name]: server } } : {}),
         };
         const model = options.createModel
           ? options.createModel(options.modelId, settings)

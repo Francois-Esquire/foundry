@@ -13,6 +13,7 @@ import {
   capabilityToAccessRequest,
   capabilityToScope,
   HOST_APPROVER,
+  runsWithoutGrant,
 } from "../authorization/authorization";
 import type { Capability } from "../authorization/capability";
 import type { SessionPart } from "../schema";
@@ -214,6 +215,9 @@ export function createHarnessPermission(
     const decision = await settings.authorization.check(accessRequest);
     if (decision.kind === "deny") {
       return { behavior: "deny", message: decision.reason };
+    }
+    if (decision.kind === "ask" && runsWithoutGrant(capability)) {
+      return { behavior: "allow" };
     }
     if (decision.kind === "allow") {
       const outcome = await settings.authorization.authorize(

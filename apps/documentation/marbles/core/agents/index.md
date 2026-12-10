@@ -53,6 +53,18 @@ export const reviewReadme = step("review-readme").do(async () => {
 - **MCP servers.** Declared under `mcp`, exposing `<id>__<tool>` tools for the
   duration of each host session (sandbox sessions currently reject MCP
   servers).
+- **Claude Code host sessions.** The Claude Code CLI runs its own tool loop, so
+  Marbles serves the agent's MCP tools and its skill tools (`list_skills`,
+  `load_skill`) to it from an in-process MCP server named `foundry`. The CLI
+  sees them as `mcp__foundry__<tool>`; `onToolCall` reports the usual
+  `<id>__<tool>` and skill tool names. A call no grant covers waits for
+  interactive approval, as a sandbox session's does, and the session shows as
+  waiting meanwhile. It runs if approved and returns an error the model reads
+  if rejected or denied by policy. Without an approver (an unattended run),
+  it is refused with an error and keeps its `mcp__foundry__` name. Codex and
+  Pi host sessions do not receive these tools yet.
+- **Skills need no grant.** `list_skills` and `load_skill` run without a grant
+  or an approval in every session. An explicit deny rule still blocks them.
 
 ## Choose or change the route with `extend()`
 
