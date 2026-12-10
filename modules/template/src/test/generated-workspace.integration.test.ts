@@ -4,40 +4,32 @@ import { get } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { composeModuleStarter } from "@foundry/module-template";
 import { buildModuleSdkPack } from "@foundry/modules/sdk";
-import {
-  composeModuleTemplate,
-  moduleTemplateBaseIssue,
-} from "@foundry/modules/template";
 import { describe, expect, it } from "vitest";
-import { reactModuleBase } from "./helpers/module-base";
 
 const runGeneratedWorkspace =
-  process.env.FOUNDRY_RUN_GENERATED_MODULE_WORKSPACE === "1";
+  process.env.FOUNDRY_RUN_GENERATED_WORKSPACE === "1";
 const execute = promisify(execFile);
 
 describe.skipIf(!runGeneratedWorkspace)("generated Module workspace", () => {
-  it("installs, serves generated typed operations, and persists state across restarts", async () => {
-    expect(moduleTemplateBaseIssue(reactModuleBase)).toBeNull();
-    const root = await mkdtemp(path.join(tmpdir(), "foundry-module-graphql-"));
+  it("installs, generates, validates, builds, and smoke-tests the composed starter workspace", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "foundry-module-starter-integration-")
+    );
     try {
-      const workspace = await composeModuleTemplate({
-        base: reactModuleBase,
-        project: {
-          displayName: "Generated Module",
-          id: "generated-module",
-          packageName: "generated-module",
-        },
+      const files = await composeModuleStarter({
+        id: "generated-module",
+        name: "Generated Module",
         sdk: await buildModuleSdkPack(),
       });
-      await materialize(root, workspace.files);
+      await materialize(root, files);
 
       await run(root, [
         "install",
-        "--offline",
         "--ignore-scripts",
         "--minimum-release-age",
-        "0",
+        "604800",
       ]);
       await run(root, ["run", "generate"]);
       await run(root, ["run", "validate"]);
@@ -89,7 +81,7 @@ async function materialize(
     Object.entries(files).map(async ([relative, content]) => {
       const target = path.join(root, relative);
       await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, content);
+      await writeFile(target, content, "utf8");
     })
   );
 }
@@ -110,7 +102,7 @@ async function run(
         FOUNDRY_MODULE_DATA_PATH: path.join(root, "installation-data.sqlite"),
         TMPDIR: temporaryDirectory,
       },
-      timeout: 45_000,
+      timeout: 60_000,
     });
   } catch (error) {
     const output = error as { stdout?: string; stderr?: string };

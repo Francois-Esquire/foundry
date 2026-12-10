@@ -1,0 +1,9 @@
+.tmp/
+.turbo/
+node_modules/
+packages/*/dist/
+!packages/module-sdk/dist/
+!packages/module-sdk/dist/**
+packages/*/generated/
+packages/database/.data/
+*.sqlite*

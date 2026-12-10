@@ -17,6 +17,7 @@ import {
   nodeStartedAt,
   processAlive,
 } from "@foundry/lib/node/process-identity";
+import { gc } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { readDatabase } from "~/database/open";
@@ -201,6 +202,47 @@ describe("the Marbles process", () => {
     );
     await expect(workspace.describe()).rejects.toThrow(RemoteError);
     client.close();
+  }, 60_000);
+
+  it("releases dashboard replies while the same engine keeps serving snapshots", async () => {
+    const { machine, source } = fixture();
+    writeFileSync(source, greeter("greet"));
+    await daemonFor(machine);
+    const client = await connect({ layout: machine, start: false });
+    const snapshots: WeakRef<object>[] = [];
+    try {
+      const summary = await client.attach(source);
+      const workspace = client.workspace(summary);
+      const { request } = Channel.prototype;
+      const observe = vi
+        .spyOn(Channel.prototype, "request")
+        .mockImplementation(async function (this: Channel, method, params) {
+          const reply = await request.call(this, method, params);
+          if (
+            method === "workspace.snapshot" &&
+            typeof reply === "object" &&
+            reply !== null
+          ) {
+            snapshots.push(new WeakRef(reply));
+          }
+          return reply;
+        });
+      try {
+        for (let i = 0; i < 8; i += 1) {
+          await workspace.snapshot();
+        }
+      } finally {
+        observe.mockRestore();
+      }
+      expect(snapshots.length, "observed snapshot replies").toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        gc(true);
+        expect(snapshots.every((ref) => ref.deref() === undefined)).toBe(true);
+      });
+      expect((await client.workspaces())[0]?.pid).toBe(summary.pid);
+    } finally {
+      client.close();
+    }
   }, 60_000);
 
   it("reports a source that fails to load and hosts it again once it is fixed", async () => {
