@@ -154,7 +154,10 @@ export class MemoryRunStore implements RunStore {
                 }),
               }),
               (taken) =>
-                Effect.tap(gated.commit(owned), () => this.#file(taken))
+                Effect.tap(
+                  gated.commit(owned),
+                  Effect.sync(() => this.#file(taken))
+                )
             );
           }),
       });

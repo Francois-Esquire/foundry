@@ -3,6 +3,7 @@
   "include-component-in-tag": true,
   "separate-pull-requests": true,
   "always-update": true,
+  "bootstrap-sha": "60e6f8364533ae1bd4297cb38821a534f1481a2a",
   "packages": {
     "apps/spyglass": {
       "release-type": "node",

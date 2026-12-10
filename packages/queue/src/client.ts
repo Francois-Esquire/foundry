@@ -3,6 +3,7 @@ import {
   Cause,
   Effect,
   Exit,
+  Scheduler as FxScheduler,
   Layer,
   ManagedRuntime,
   Scope,
@@ -74,6 +75,9 @@ export const createQueueClient = (
   const runtime = ManagedRuntime.make(
     Queue.layer(queueOptions).pipe(Layer.provide(store))
   );
+  const microtaskOrdered = {
+    scheduler: new FxScheduler.MixedScheduler("sync"),
+  };
   const listeners = new Set<(event: QueueEvent) => void>();
   const fanOut = Effect.runSync(Scope.make());
   const announce = (event: QueueEvent) =>
@@ -81,7 +85,7 @@ export const createQueueClient = (
       [...listeners],
       (listener) =>
         Effect.try(() => listener(event)).pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.logWarning("queue listener failed", error)
           )
         ),
@@ -89,14 +93,15 @@ export const createQueueClient = (
     );
   const ready = runtime.runPromiseExit(
     Effect.flatMap(Queue, (queue) =>
-      Effect.flatMap(Scope.extend(queue.subscribe, fanOut), (events) =>
+      Effect.flatMap(Scope.provide(queue.subscribe, fanOut), (events) =>
         Effect.forkIn(Stream.runForEach(events, announce), fanOut)
       )
-    )
+    ),
+    microtaskOrdered
   );
   const run = async <A, E>(effect: Effect.Effect<A, E, Queue>): Promise<A> => {
     settledValue(await ready);
-    return settledValue(await runtime.runPromiseExit(effect));
+    return settledValue(await runtime.runPromiseExit(effect, microtaskOrdered));
   };
   const use = <A, E>(
     operation: (queue: QueueService) => Effect.Effect<A, E>

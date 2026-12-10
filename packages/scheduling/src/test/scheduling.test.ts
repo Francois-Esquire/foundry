@@ -49,14 +49,13 @@ import {
   Context,
   Deferred,
   Effect,
-  Either,
   Exit,
   Layer,
   Ref,
+  Result,
   Stream,
-  TestClock,
-  TestContext,
 } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
   dueSchedules,
@@ -135,7 +134,7 @@ describe.each(stores)("a fleet of schedules on the %s store", (_, open) => {
             const events = yield* scheduler.subscribe;
             yield* Effect.forkScoped(
               Stream.runForEach(events, (event) =>
-                Effect.zipRight(
+                Effect.andThen(
                   Ref.update(seen, (all) => [...all, event]),
                   event.type === "schedule.removed" &&
                     event.scheduleId === "launch"
@@ -697,7 +696,7 @@ describe.each(stores)("a serverless worker on the %s store", (_, open) => {
         await run(
           Effect.flip(
             triggerScheduleNow(store, dispatch.service, "idle-0")
-          ).pipe(Effect.provide(TestContext.TestContext))
+          ).pipe(Effect.provide(TestClock.layer()))
         )
       )._tag,
       "trigger while dispatch is down"
@@ -721,7 +720,7 @@ describe.each(stores)("a serverless worker on the %s store", (_, open) => {
     );
     await run(
       recordSettlement(store, "nightly:2100", "cancelled").pipe(
-        Effect.provide(TestContext.TestContext)
+        Effect.provide(TestClock.layer())
       )
     );
     await run(dispatch.settle("job:poll:5000", "complete", 6000));
@@ -825,7 +824,9 @@ describe("a caller asking for something the scheduler refuses", () => {
         return {
           refused,
           schedules: yield* scheduler.list,
-          unparsed: [parseEvery("soon"), parseEvery("0s")].map(Either.isLeft),
+          unparsed: [parseEvery("soon"), parseEvery("0s")].map(
+            Result.isFailure
+          ),
         };
       })
     );
@@ -916,7 +917,7 @@ describe("a caller working out due times", () => {
       toDispatch: null,
     });
     expect(parseEvery("5m"), "parsed").toEqual(
-      Either.right({ everyMs: 300_000, kind: "interval" })
+      Result.succeed({ everyMs: 300_000, kind: "interval" })
     );
     expect(
       [durationMs("90 s"), durationMs("1d"), durationMs("soon")],
@@ -1142,7 +1143,7 @@ describe("schedules feeding a queue", () => {
             ]),
           };
         })
-      ).pipe(Effect.provide(layer), Effect.provide(TestContext.TestContext))
+      ).pipe(Effect.provide(layer), Effect.provide(TestClock.layer()))
     );
     expect(result.outcomes, "settled outcomes").toEqual([
       "complete",
@@ -1208,7 +1209,7 @@ describe("schedules feeding a queue", () => {
             job.state.kind,
           ]),
         };
-      }).pipe(Effect.provide(TestContext.TestContext))
+      }).pipe(Effect.provide(TestClock.layer()))
     );
     expect(result.decided, "decided").toEqual([
       ["sync:1000", "dispatched"],

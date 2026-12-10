@@ -1,5 +1,12 @@
-import { existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { isBuiltin } from "node:module";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -37,7 +44,6 @@ const ALLOWED_PORTABLE_EXTERNAL_PACKAGES = new Set([
   "@ai-sdk/provider",
   "@ai-sdk/provider-utils",
   "@ai-sdk/vercel",
-  "@noble/hashes",
   "ai",
   "croner",
   "drizzle-orm",
@@ -45,9 +51,44 @@ const ALLOWED_PORTABLE_EXTERNAL_PACKAGES = new Set([
   "evlog",
   "ignore",
   "just-bash",
-  "vitest",
   "zod",
 ]);
+
+const ALLOWED_PORTABLE_EXTERNAL_SUBPATHS = new Set([
+  "@noble/hashes/sha2.js",
+  "@noble/hashes/utils.js",
+  "drizzle-orm/sqlite-core",
+  "evlog/ai",
+]);
+
+const ALLOWED_STORE_CONTRACT_EXTERNAL_SPECIFIERS = new Set([
+  "effect/testing",
+  "vitest",
+]);
+
+function auditExternalSpecifier(
+  label: string,
+  specifier: string,
+  isStoreContractAudit: boolean
+): string | null {
+  if (
+    isStoreContractAudit &&
+    ALLOWED_STORE_CONTRACT_EXTERNAL_SPECIFIERS.has(specifier)
+  ) {
+    return null;
+  }
+  const { name, subpath } = splitSpecifier(specifier);
+  if (isOptInSubpath(subpath)) {
+    return `${label}: forbidden opt-in subpath import "${specifier}"`;
+  }
+  const allowed =
+    subpath === "."
+      ? ALLOWED_PORTABLE_EXTERNAL_PACKAGES.has(name)
+      : ALLOWED_PORTABLE_EXTERNAL_SUBPATHS.has(specifier);
+  return allowed
+    ? null
+    : `${label}: unreviewed external import "${specifier}" in portable subpath`;
+}
 
 function isOptInSubpath(subpath: string): boolean {
   return (
@@ -426,6 +467,7 @@ function auditWebStandard(
           pending.push(next);
         }
       } else if (
+        specifier.startsWith("@foundry/") &&
         isOptInSubpath(splitSpecifier(specifier).subpath) &&
         !(
           entryFiles.length > 0 &&
@@ -451,11 +493,13 @@ function auditWebStandard(
           );
         }
       } else {
-        const externalName = splitSpecifier(specifier).name;
-        if (!ALLOWED_PORTABLE_EXTERNAL_PACKAGES.has(externalName)) {
-          violations.push(
-            `${label}: unreviewed external package "${externalName}" in portable subpath`
-          );
+        const externalViolation = auditExternalSpecifier(
+          label,
+          specifier,
+          entryFiles.length > 0
+        );
+        if (externalViolation !== null) {
+          violations.push(externalViolation);
         }
       }
     }
@@ -496,4 +540,125 @@ describe("Web-standard portable exports", () => {
       expect(auditWebStandard(dir, [], WORKSPACE_GRAPH, [suite])).toEqual([]);
     }
   );
+
+  it("rejects Node-only external subpaths and test-only imports in portable production while allowing store helpers and approved portable subpaths", () => {
+    const dir = mkdtempSync(join(tmpdir(), "foundry-web-standard-"));
+    try {
+      mkdirSync(join(dir, "src/test/helpers"), { recursive: true });
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          exports: {
+            ".": "./src/index.ts",
+            "./bad-prod": "./src/bad-prod.ts",
+            "./good-prod": "./src/good-prod.ts",
+          },
+          name: "@foundry/web-standard-fixture",
+        })
+      );
+      writeFileSync(join(dir, "src/index.ts"), "export const ok = true;\n");
+      writeFileSync(
+        join(dir, "src/good-prod.ts"),
+        [
+          'import { sha256 } from "@noble/hashes/sha2.js";',
+          'import { bytesToHex } from "@noble/hashes/utils.js";',
+          'import { sql } from "drizzle-orm";',
+          'import { text } from "drizzle-orm/sqlite-core";',
+          'import { Effect } from "effect";',
+          'import { createLogger } from "evlog";',
+          'import { createAILogger } from "evlog/ai";',
+          "export const used = [sha256, bytesToHex, sql, text, Effect, createLogger, createAILogger];",
+        ].join("\n")
+      );
+      writeFileSync(
+        join(dir, "src/bad-prod.ts"),
+        [
+          'import { createServer } from "vitest/node";',
+          'import { createWorker } from "vitest/worker";',
+          'import { describe } from "vitest";',
+          'import { drizzle } from "drizzle-orm/bun-sqlite";',
+          'import { TestClock } from "effect/testing";',
+          "export const bad = [createServer, createWorker, describe, drizzle, TestClock];",
+        ].join("\n")
+      );
+      const goodStoreSuite = join(dir, "src/test/helpers/store.ts");
+      writeFileSync(
+        goodStoreSuite,
+        [
+          'import { sha256 } from "@noble/hashes/sha2.js";',
+          'import { bytesToHex } from "@noble/hashes/utils.js";',
+          'import { text } from "drizzle-orm/sqlite-core";',
+          'import { createAILogger } from "evlog/ai";',
+          'import { TestClock } from "effect/testing";',
+          'import { describe, expect, test } from "vitest";',
+          'import * as coreTesting from "@foundry/core/testing";',
+          "export const ok = [sha256, bytesToHex, text, createAILogger, TestClock, describe, expect, test, coreTesting];",
+        ].join("\n")
+      );
+      const badStoreSuite = join(dir, "src/test/helpers/bad-store.ts");
+      writeFileSync(
+        badStoreSuite,
+        [
+          'import { createServer } from "vitest/node";',
+          'import { createWorker } from "vitest/worker";',
+          'import { drizzle } from "drizzle-orm/bun-sqlite";',
+          "export const bad = [createServer, createWorker, drizzle];",
+        ].join("\n")
+      );
+
+      expect(
+        auditWebStandard(dir, ["./good-prod"], WORKSPACE_GRAPH),
+        "approved portable external subpaths pass in production"
+      ).toEqual([]);
+
+      const badProdViolations = auditWebStandard(
+        dir,
+        ["./bad-prod"],
+        WORKSPACE_GRAPH
+      );
+      expect(
+        badProdViolations,
+        "production rejects vitest/node"
+      ).toContainEqual(expect.stringContaining('"vitest/node"'));
+      expect(
+        badProdViolations,
+        "production rejects vitest/worker"
+      ).toContainEqual(expect.stringContaining('"vitest/worker"'));
+      expect(
+        badProdViolations,
+        "production rejects vitest root"
+      ).toContainEqual(expect.stringContaining('"vitest"'));
+      expect(
+        badProdViolations,
+        "production rejects drizzle-orm/bun-sqlite"
+      ).toContainEqual(expect.stringContaining('"drizzle-orm/bun-sqlite"'));
+      expect(
+        badProdViolations,
+        "production rejects effect/testing"
+      ).toContainEqual(expect.stringContaining('"effect/testing"'));
+
+      expect(
+        auditWebStandard(dir, [], WORKSPACE_GRAPH, [goodStoreSuite]),
+        "store contract suite allows vitest root, effect/testing, and approved portable subpaths"
+      ).toEqual([]);
+
+      const badStoreViolations = auditWebStandard(dir, [], WORKSPACE_GRAPH, [
+        badStoreSuite,
+      ]);
+      expect(
+        badStoreViolations,
+        "store contract suite rejects vitest/node"
+      ).toContainEqual(expect.stringContaining('"vitest/node"'));
+      expect(
+        badStoreViolations,
+        "store contract suite rejects vitest/worker"
+      ).toContainEqual(expect.stringContaining('"vitest/worker"'));
+      expect(
+        badStoreViolations,
+        "store contract suite rejects drizzle-orm/bun-sqlite"
+      ).toContainEqual(expect.stringContaining('"drizzle-orm/bun-sqlite"'));
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
 });

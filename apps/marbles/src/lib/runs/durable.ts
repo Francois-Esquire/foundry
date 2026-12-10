@@ -20,7 +20,7 @@ function outcomeOfExit(
   exit: Exit.Exit<RunOutcome, unknown>
 ): EnvironmentOutcome {
   if (Exit.isFailure(exit)) {
-    return Cause.isInterruptedOnly(exit.cause) ? "cancelled" : "failed";
+    return Cause.hasInterruptsOnly(exit.cause) ? "cancelled" : "failed";
   }
   switch (exit.value.kind) {
     case "complete":

@@ -9,9 +9,11 @@ import {
   Context,
   Duration,
   Effect,
+  Latch,
   Layer,
   PubSub,
   type Scope,
+  Semaphore,
   Stream,
 } from "effect";
 import { ScheduleDispatch } from "./dispatch";
@@ -103,8 +105,8 @@ const makeScheduler = (options: SchedulerOptions) =>
       PubSub.unbounded<ScheduleEvent>(),
       PubSub.shutdown
     );
-    const lock = yield* Effect.makeSemaphore(1);
-    const wake = yield* Effect.makeLatch(false);
+    const lock = yield* Semaphore.make(1);
+    const wake = yield* Latch.make(false);
     const self = yield* Effect.acquireRelease(
       Effect.sync(() =>
         openInstance(options.identity ?? portableProcess(), options.instanceId)
@@ -184,7 +186,7 @@ const makeScheduler = (options: SchedulerOptions) =>
       }
       return evaluate(schedule, now).pipe(
         Effect.tap(() => Effect.sync(() => failures.delete(schedule.id))),
-        Effect.catchAll((error) => recover(error, now, schedule.id))
+        Effect.catch((error) => recover(error, now, schedule.id))
       );
     };
 
@@ -242,8 +244,8 @@ const makeScheduler = (options: SchedulerOptions) =>
     yield* Effect.gen(function* () {
       yield* wake.close;
       const { soonest } = yield* locked(evaluateAll(tolerate, true)).pipe(
-        Effect.catchAll((error) =>
-          Effect.zipRight(
+        Effect.catch((error) =>
+          Effect.andThen(
             Effect.logWarning("schedule evaluation failed", error),
             Effect.map(Clock.currentTimeMillis, (now) => ({
               soonest: now + retryDelayMs,
@@ -255,7 +257,7 @@ const makeScheduler = (options: SchedulerOptions) =>
     }).pipe(Effect.forever, Effect.forkScoped);
 
     const changed = <A, E>(effect: Effect.Effect<A, E>) =>
-      Effect.zipLeft(locked(effect), wake.open);
+      Effect.tap(locked(effect), wake.open);
 
     const register = (input: RegisterScheduleInput) =>
       Effect.tap(registerSchedule(store, input, { commit }), () =>
@@ -269,7 +271,9 @@ const makeScheduler = (options: SchedulerOptions) =>
         const schedule = yield* requireSchedule(id);
         const now = yield* Clock.currentTimeMillis;
         const occurrence = yield* fireNow(schedule, now);
-        return occurrence ?? (yield* Effect.dieMessage("nothing was decided"));
+        return (
+          occurrence ?? (yield* Effect.die(new Error("nothing was decided")))
+        );
       });
 
     const unregister = (id: ScheduleId) =>
@@ -291,7 +295,7 @@ const makeScheduler = (options: SchedulerOptions) =>
       pause: (id) => changed(pauseSchedule(store, id, { commit })),
       register: (input) => changed(register(input)),
       resume: (id) => changed(resumeSchedule(store, id, { commit })),
-      subscribe: Stream.fromPubSub(hub, { scoped: true }),
+      subscribe: Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
       tick: Effect.map(tickWithNext, (result) => result.decided),
       tickWithNext,
       triggerNow: (id) => changed(triggerNow(id)),
@@ -299,12 +303,11 @@ const makeScheduler = (options: SchedulerOptions) =>
     });
   });
 
-export class Scheduler extends Context.Tag("@foundry/scheduling/Scheduler")<
-  Scheduler,
-  SchedulerService
->() {
+export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
+  "@foundry/scheduling/Scheduler"
+) {
   static readonly layer = (
     options: SchedulerOptions = {}
   ): Layer.Layer<Scheduler, never, ScheduleDispatch | ScheduleStore> =>
-    Layer.scoped(Scheduler, makeScheduler(options));
+    Layer.effect(Scheduler, makeScheduler(options));
 }

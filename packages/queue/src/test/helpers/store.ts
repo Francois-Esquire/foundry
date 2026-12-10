@@ -17,7 +17,8 @@ import {
   yieldRun,
 } from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
-import { Duration, Effect, Exit, TestClock, TestContext } from "effect";
+import { Duration, Effect, Exit } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, test } from "vitest";
 
 type Open = () => QueueStoreService | Promise<QueueStoreService>;
@@ -394,7 +395,7 @@ function describeYieldAndLeases(open: Open): void {
           second,
           yielded,
         };
-      }).pipe(Effect.provide(TestContext.TestContext))
+      }).pipe(Effect.provide(TestClock.layer()))
     );
 
     expect(res.yielded).toBe(true);
@@ -489,7 +490,7 @@ function describeYieldAndLeases(open: Open): void {
           staleYield,
           yielded,
         };
-      }).pipe(Effect.provide(TestContext.TestContext))
+      }).pipe(Effect.provide(TestClock.layer()))
     );
 
     expect(res.yielded).toBe(true);

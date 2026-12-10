@@ -26,7 +26,7 @@ import {
 } from "./transitions";
 
 const errorShapeOf = (cause: Cause.Cause<ErrorShape>): ErrorShape =>
-  Option.getOrElse(Cause.failureOption(cause), () => ({
+  Option.getOrElse(Cause.findErrorOption(cause), () => ({
     message: Cause.pretty(cause),
     name: "defect",
   }));
@@ -138,7 +138,7 @@ export const makeSettlement = (ledger: Ledger) => {
     exit: Exit.Exit<RunOutcome, ErrorShape>
   ) => {
     if (Exit.isFailure(exit)) {
-      return Cause.isInterruptedOnly(exit.cause)
+      return Cause.hasInterruptsOnly(exit.cause)
         ? Effect.void
         : fail(job, run, errorShapeOf(exit.cause), true);
     }
@@ -153,8 +153,10 @@ export const makeSettlement = (ledger: Ledger) => {
       case "yield":
         return yieldBack(job, run, outcome.delayMs);
       default:
-        return Effect.dieMessage(
-          `unknown run outcome ${JSON.stringify(outcome satisfies never)}`
+        return Effect.die(
+          new Error(
+            `unknown run outcome ${JSON.stringify(outcome satisfies never)}`
+          )
         );
     }
   };

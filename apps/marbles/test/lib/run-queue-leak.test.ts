@@ -124,7 +124,7 @@ describe("RunQueue preloaded workflow lifecycle", () => {
           return Effect.promise(async () => {
             releaseFirstCommit();
             await holdFirstCommit;
-          }).pipe(Effect.zipRight(inner.commit(write)));
+          }).pipe(Effect.andThen(inner.commit(write)));
         }
         return inner.commit(write);
       },
