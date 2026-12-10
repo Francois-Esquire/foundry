@@ -212,7 +212,7 @@ export class QueuedWorkflows {
     return this.#followed.workflow(runId)?.root.subscribe(signal);
   }
 
-  async cancelFollowed(): Promise<void> {
+  async cancelFollowed(signal?: AbortSignal): Promise<void> {
     const doomed = new Set(
       this.#options.durable
         ? ["queued", "running"]
@@ -220,7 +220,13 @@ export class QueuedWorkflows {
     );
     await Promise.all(
       this.#followed.ids().map(async (runId) => {
+        if (signal?.aborted) {
+          return;
+        }
         const state = await this.queue.stateOf(runId).catch(() => undefined);
+        if (signal?.aborted) {
+          return;
+        }
         if (state !== undefined && doomed.has(state)) {
           await this.queue.cancelRun(runId);
         }

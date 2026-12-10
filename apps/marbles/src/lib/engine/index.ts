@@ -926,15 +926,15 @@ export class Engine {
 
   async #cancelRuns(
     running: QueuedWorkflows,
-    isDisposed: () => boolean
+    signal: AbortSignal
   ): Promise<void> {
     this.#launcher.close(new Error("engine is stopping"));
     const errors: unknown[] = [];
     await this.#launcher.cancelPending().catch((error: unknown) => {
       errors.push(error);
     });
-    if (!isDisposed()) {
-      await running.cancelFollowed().catch((error: unknown) => {
+    if (!signal.aborted) {
+      await running.cancelFollowed(signal).catch((error: unknown) => {
         errors.push(error);
       });
     }
@@ -982,11 +982,11 @@ export class Engine {
     deadline.tighten(graceMs);
     let cancelling: Promise<void> | undefined;
     let ended = false;
-    let disposed = false;
+    const teardown = new AbortController();
     let deliveryStopped = false;
 
     const startCancel = (): Promise<void> => {
-      cancelling ??= this.#cancelRuns(running, () => disposed);
+      cancelling ??= this.#cancelRuns(running, teardown.signal);
       cancelling.catch(() => undefined);
       return cancelling;
     };
@@ -1040,7 +1040,7 @@ export class Engine {
         });
       }
       deadline.clear();
-      disposed = true;
+      teardown.abort();
       try {
         await this.#teardown(running, deliveryStopped);
       } catch (error) {

@@ -510,10 +510,14 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     });
 
     const lines: string[] = [];
+    const cancelCalls: string[] = [];
     const runResult = Promise.withResolvers<void>();
     const failingCancelEngine = {
       automations: { paused: () => Promise.resolve([]) },
-      cancel: () => Promise.reject(new Error("store offline")),
+      cancel: (id: string) => {
+        cancelCalls.push(id);
+        return Promise.reject(new Error("store offline"));
+      },
       executions: {
         get: () => undefined,
         peek: () => Promise.resolve(undefined),
@@ -542,8 +546,12 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     );
     cancel.abort();
     await dispatcher.drain();
+    expect(cancelCalls).toEqual(["rn-fail-cancel"]);
     expect(
-      lines.some((line) => line.includes("cancelling rn-fail-cancel failed"))
+      lines.some(
+        (line) =>
+          line.includes("rn-fail-cancel") && line.includes("store offline")
+      )
     ).toBe(true);
   });
 
