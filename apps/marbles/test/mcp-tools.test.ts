@@ -216,7 +216,9 @@ async function serve(
     switch (method) {
       case "workspaces.resolve": {
         const selector = (input.selector as string | undefined) ?? "own";
-        const found = SUMMARIES.find((entry) => entry.id === selector);
+        const found = SUMMARIES.find(
+          (entry) => entry.id === selector || entry.root === selector
+        );
         if (found === undefined) {
           throw new DaemonCommandError(
             "not_found",
@@ -874,7 +876,7 @@ it("lists runs, sessions, artifacts, and sandboxes with projection and ID-first 
 });
 
 it("gets workspace summary and config, handling unhosted and unexpected describe errors", async () => {
-  const { connected } = await serve();
+  const { calls, connected } = await serve();
   expect(
     structured(await connected.call("get", { resource: "workspace" }))
   ).toEqual({
@@ -891,6 +893,7 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
       state: "ready",
     },
   });
+  calls.length = 0;
   expect(
     structured(
       await connected.call("get", { id: "idle", resource: "workspace" })
@@ -898,6 +901,19 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
   ).toEqual({
     item: { id: "idle", root: "/idle", source: null, state: "stopped" },
   });
+  expect(calls.filter(([method]) => method === "workspaces.resolve")).toEqual(
+    []
+  );
+  expect(
+    structured(
+      await connected.call("get", { id: "/idle", resource: "workspace" })
+    )
+  ).toEqual({
+    item: { id: "idle", root: "/idle", source: null, state: "stopped" },
+  });
+  expect(
+    calls.filter(([method]) => method === "workspaces.resolve")
+  ).toHaveLength(1);
   expect(
     refused(
       await connected.call("get", {
@@ -916,6 +932,30 @@ it("gets workspace summary and config, handling unhosted and unexpected describe
       })
     ).code
   ).toBe("not_hosted");
+
+  const unregistered = await serve({
+    "workspaces.resolve": () => ({
+      workspace: {
+        config: "/unregistered/.foundry/marbles",
+        id: "deadbeef1234",
+        kind: "discovered",
+        matchedBy: "path",
+        root: "/unregistered",
+      },
+    }),
+  });
+  expect(
+    refused(
+      await unregistered.connected.call("get", {
+        id: "/unregistered",
+        resource: "workspace",
+      })
+    )
+  ).toEqual({
+    code: "not_found",
+    hint: "Run `marbles start` in /unregistered.",
+    message: 'workspace at "/unregistered" is not registered',
+  });
 
   const broken = await serve({
     "workspaces.describe": () =>
@@ -1166,4 +1206,19 @@ it("tracks MCP roots generations: caches, invalidates in-flight on roots/list_ch
   await connected.client.sendRootsListChanged();
   await connected.call("list", { resource: "sessions" });
   expect(resolvedRoots).toEqual([["file:///ws-one"], ["file:///ws-two"]]);
+
+  const churnTracker = createRootsTracker({ timeoutMs: 50 });
+  let churnCalls = 0;
+  const churningServer: RootsCapableServer = {
+    getClientCapabilities: () => ({ roots: { listChanged: true } }),
+    listRoots: () => {
+      churnCalls += 1;
+      churnTracker.invalidate();
+      return Promise.resolve({ roots: [{ uri: "file:///churn" }] });
+    },
+  };
+  await expect(churnTracker.read(churningServer)).rejects.toMatchObject({
+    code: "not_ready",
+  });
+  expect(churnCalls).toBe(4);
 });

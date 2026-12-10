@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -515,6 +521,45 @@ describe("resolveWorkspace", () => {
         kind: "discovered",
         matchedBy: "cwd",
         root: wtOnlyNested,
+      },
+    });
+
+    const outsideRoot = join(base, "outside-project");
+    makeProject(outsideRoot);
+    symlinkSync(outsideRoot, join(primaryRoot, "linked-outside"));
+    const wtLinkedDir = join(externalWt, "linked-outside");
+    mkdirSync(wtLinkedDir, { recursive: true });
+    expect(
+      resolveWorkspace(inventory, { cwd: wtLinkedDir }),
+      "primary checkout symlink escaping primaryRoot never redirects worktree resolution outside the repo"
+    ).toEqual({
+      ok: true,
+      workspace: {
+        entry: primaryEntry,
+        kind: "recorded",
+        matchedBy: "cwd",
+      },
+    });
+
+    symlinkSync(outsideRoot, join(sharedNestedPrimary, "linked-outside"));
+    const wtNestedLinkedDir = join(
+      externalWt,
+      "packages",
+      "docs",
+      "linked-outside"
+    );
+    mkdirSync(wtNestedLinkedDir, { recursive: true });
+    expect(
+      resolveWorkspace(inventory, { cwd: wtNestedLinkedDir }),
+      "escaping symlink below a shared nested project resolves to the nested project, not primaryRoot or the symlink target"
+    ).toEqual({
+      ok: true,
+      workspace: {
+        config: sharedNestedConfig,
+        id: idFor(sharedNestedPrimary),
+        kind: "discovered",
+        matchedBy: "cwd",
+        root: sharedNestedPrimary,
       },
     });
 

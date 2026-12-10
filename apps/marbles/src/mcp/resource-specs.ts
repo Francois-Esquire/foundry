@@ -389,11 +389,11 @@ export const getInput = z.strictObject({
     .min(1)
     .optional()
     .describe(
-      "The workspace id (defaults to the active workspace when omitted), definition name, task id, run id, session id, artifact id, or sandbox id."
+      "The workspace id, path, or unique directory name (defaults to the active workspace when omitted), definition name, task id, run id, session id, artifact id, or sandbox id."
     ),
   resource: z.enum(GET_RESOURCES).describe("What to read."),
   workspace: WORKSPACE_INPUT.describe(
-    `${WORKSPACE_DESCRIPTION} Refused for resource workspace; pass the workspace's id as id instead. Optional for task, run, session, artifact, and sandbox (ID-first lookup across known workspaces when omitted).`
+    `${WORKSPACE_DESCRIPTION} Refused for resource workspace; pass the workspace selector as id instead. Optional for task, run, session, artifact, and sandbox (ID-first lookup across known workspaces when omitted).`
   ),
 });
 export type GetInput = z.infer<typeof getInput>;

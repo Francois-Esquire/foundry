@@ -14,28 +14,42 @@ without waiting for completion.
 
 ## Start the server
 
-`marbles mcp` starts the server. Configure your MCP client to launch it:
+Register `marbles mcp` once globally—no `--source` path, `cwd`, or per-project
+registration is required.
+
+In Claude Code:
+
+```sh
+claude mcp add --scope user marbles -- marbles mcp
+```
+
+Or in an MCP JSON config:
 
 ```json
 {
   "mcpServers": {
     "marbles": {
       "command": "marbles",
-      "args": ["mcp", "--source", "/absolute/path/to/project/.foundry/marbles"]
+      "args": ["mcp"]
     }
   }
 }
 ```
 
 From a Foundry checkout, without a build, use `bun` as the command and
-`--no-env-file`, `/absolute/path/to/foundry/apps/marbles/src/cli.ts` and
-`mcp` as the first arguments.
+`--no-env-file`, `/absolute/path/to/foundry/apps/marbles/src/cli.ts`, and
+`mcp` as the arguments.
 
 The example uses the common `mcpServers` configuration shape. Adapt the
 client configuration as needed, keeping the same command and arguments.
-`--source` accepts a single module or a directory. Without it, the server
-looks for `.foundry/marbles` under its working directory, with the CLI's
-legacy `marbles.config.ts` fallback. See [project discovery](/marbles/reference/operations/project).
+Optional `--source <path>` pins the default workspace to a specific module or
+directory; without it, the daemon resolves the active workspace per call from
+MCP client `roots` (reacting to `notifications/roots/list_changed`), the server's
+working directory (walking up subdirectories and normalizing git worktrees to
+their main checkout), or, for unmatched read queries, the sole hosted workspace
+(or the sole recorded workspace when none are hosted; pass an explicit
+`workspace` selector to avoid the fallback). See
+[project discovery](/marbles/reference/operations/project).
 
 Starting the server does not load `--source` or touch the database. Every tool
 connects to the running Marbles daemon (`start: false`). When no daemon is
@@ -82,11 +96,14 @@ stderr too.
 | `remove_task` | `id`, optional `expectedRevision`, optional `workspace` | Removes a single leaf task not in use and drops its dependency edges. |
 
 Every tool except `list` (`resource: "workspaces"`) takes an optional `workspace`:
-an id or directory path from `list` (`resource: "workspaces"`). When omitted,
-the daemon resolves the workspace from `--source`, MCP client roots, or the
-server's working directory (and ID-first `get` lookups for `task`, `run`,
-`session`, `artifact`, and `sandbox` resolve directly by ID when unambiguous).
-Durable reads reach any workspace recorded in the daemon's state root; live
+an id, directory/worktree path, or unique directory name from `list`
+(`resource: "workspaces"`). `get` (`resource: "workspace"`) accepts the same
+selector as `id` (or resolves the active workspace when `id` is omitted). When
+`workspace` is omitted on other tools, the daemon resolves it from `--source`,
+MCP client roots, or the server's working directory (including subdirectories
+and git worktrees); ID-first `get` lookups for `task`, `run`, `session`,
+`artifact`, and `sandbox` resolve directly by ID when unambiguous. Durable
+reads reach any workspace recorded in the daemon's state root; live
 definitions, dispatch, cancellation, and task mutations require the workspace
 to be hosted and `ready` (`not_hosted` or `not_ready` otherwise).
 

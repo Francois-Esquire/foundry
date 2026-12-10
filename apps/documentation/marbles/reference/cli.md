@@ -72,7 +72,7 @@ kind has its own ID namespace. These commands read SQLite and support `--json`.
 | `marbles start` | Start the background Marbles daemon if needed, attach the current workspace so its triggers stay active, and exit. |
 | `marbles stop` | Drain active engine generations and stop the Marbles daemon for every workspace. |
 | `marbles stop --workspace` | Detach only the current workspace so it stops running and will not auto-host on restart. |
-| `marbles mcp` | Serve this workspace over stdio for an MCP client. Never starts the daemon or opens SQLite; reads durable state and dispatches work through the running daemon. See [MCP reference](/marbles/reference/mcp). |
+| `marbles mcp` | Serve a global MCP server over stdio across workspaces. Resolves the active workspace from MCP client roots, `cwd` (including subdirectories and git worktrees), or `--source`. Never starts the daemon or opens SQLite; reads durable state and dispatches work through the running daemon. See [MCP reference](/marbles/reference/mcp). |
 | `marbles settings [list \| get <key> \| set <key> <value> \| themes]` | View or update global CLI settings (currently `theme`). |
 
 ## Renamed commands

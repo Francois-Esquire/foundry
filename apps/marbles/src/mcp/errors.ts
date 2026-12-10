@@ -72,6 +72,17 @@ export function isHostingUnavailable(error: unknown): boolean {
   return false;
 }
 
+export function isNotFoundError(error: unknown): boolean {
+  if (
+    error instanceof ToolRefusal ||
+    error instanceof DaemonCommandError ||
+    error instanceof RemoteError
+  ) {
+    return error.code === "not_found";
+  }
+  return false;
+}
+
 function mismatchCodeOf(error: Error): "daemon_outdated" | "store_mismatch" {
   const { code } = error as { readonly code?: unknown };
   return code === "store_mismatch" ? "store_mismatch" : "daemon_outdated";
