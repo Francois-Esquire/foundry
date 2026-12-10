@@ -3,11 +3,12 @@ import {
   Clock,
   Duration,
   Effect,
-  ExecutionStrategy,
   type Exit,
   Fiber,
+  Latch,
   Schedule,
   Scope,
+  Semaphore,
 } from "effect";
 import type { Capacity } from "./capacity";
 import {
@@ -30,21 +31,23 @@ import { availableAt, heldBy, leaseExpiry, starting } from "./transitions";
 
 const LOOP_RETRY_MS = 1000;
 
-const settleRetries = Schedule.exponential(Duration.millis(50)).pipe(
-  Schedule.intersect(Schedule.recurs(6))
-);
+const settleRetries = Schedule.max([
+  Schedule.exponential(Duration.millis(50)),
+  Schedule.recurs(6),
+]);
 
 const withTimeout =
   (timeoutMs: number | undefined) =>
   (effect: Effect.Effect<RunOutcome, ErrorShape>) =>
     timeoutMs === undefined
       ? effect
-      : Effect.timeoutFail(effect, {
+      : Effect.timeoutOrElse(effect, {
           duration: Duration.millis(timeoutMs),
-          onTimeout: (): ErrorShape => ({
-            message: `run exceeded ${timeoutMs}ms`,
-            name: "timeout",
-          }),
+          orElse: () =>
+            Effect.fail<ErrorShape>({
+              message: `run exceeded ${timeoutMs}ms`,
+              name: "timeout",
+            }),
         });
 
 export interface DispatcherOptions {
@@ -89,12 +92,9 @@ export const makeDispatcher = ({
 }: DispatcherOptions) =>
   Effect.gen(function* () {
     const { commit, store } = ledger;
-    const runScope = yield* Scope.fork(
-      yield* Effect.scope,
-      ExecutionStrategy.parallel
-    );
-    const lock = yield* Effect.makeSemaphore(1);
-    const wake = yield* Effect.makeLatch(false);
+    const runScope = yield* Scope.fork(yield* Effect.scope, "parallel");
+    const lock = yield* Semaphore.make(1);
+    const wake = yield* Latch.make(false);
     const locked = lock.withPermits(1);
     let target: Instant | undefined;
 
@@ -214,8 +214,8 @@ export const makeDispatcher = ({
           const result = yield* retryOnConflict(effect);
           yield* dispatch.pipe(
             Effect.flatMap(rearm),
-            Effect.catchAll((error) =>
-              Effect.zipRight(
+            Effect.catch((error) =>
+              Effect.andThen(
                 Effect.logWarning("dispatch failed after mutation", error),
                 wake.open
               )
@@ -247,7 +247,7 @@ export const makeDispatcher = ({
         const heartbeat = (
           ttlMs: number,
           intervalMs: number,
-          handlerFiber: Fiber.RuntimeFiber<RunOutcome, ErrorShape>
+          handlerFiber: Fiber.Fiber<RunOutcome, ErrorShape>
         ) =>
           Effect.gen(function* () {
             for (;;) {
@@ -256,7 +256,7 @@ export const makeDispatcher = ({
                 leaseTtlMs: ttlMs,
               }).pipe(
                 Effect.map((next) => ({ kind: "ok" as const, next })),
-                Effect.catchAll((error) =>
+                Effect.catch((error) =>
                   Effect.as(
                     Effect.logWarning("lease heartbeat failed", error),
                     { kind: "retry" as const }
@@ -267,7 +267,7 @@ export const makeDispatcher = ({
                 yield* Effect.sync(() => {
                   controller.abort(new Error(`lease lost for run ${run.id}`));
                 });
-                yield* Fiber.interruptFork(handlerFiber);
+                yield* Effect.forkDetach(Fiber.interrupt(handlerFiber));
                 return;
               }
             }
@@ -276,10 +276,10 @@ export const makeDispatcher = ({
         leaseTtlMs === undefined
           ? Effect.exit(runHandler)
           : Effect.acquireUseRelease(
-              Effect.fork(runHandler),
+              Effect.forkChild(runHandler),
               (handlerFiber) =>
                 Effect.acquireUseRelease(
-                  Effect.fork(
+                  Effect.forkChild(
                     heartbeat(leaseTtlMs, heartbeatIntervalMs, handlerFiber)
                   ),
                   () => Fiber.await(handlerFiber),
@@ -293,8 +293,8 @@ export const makeDispatcher = ({
             Effect.logWarning("settle failed; retrying", error)
           ),
           Effect.retry(settleRetries),
-          Effect.catchAllCause((cause) =>
-            Effect.zipRight(
+          Effect.catchCause((cause) =>
+            Effect.andThen(
               Effect.logWarning(
                 "settle abandoned; the run is left to recovery",
                 cause
@@ -354,7 +354,7 @@ export const makeDispatcher = ({
       });
 
     const releaseStaleSlots = Effect.gen(function* () {
-      const stale: Fiber.RuntimeFiber<void>[] = [];
+      const stale: Fiber.Fiber<void>[] = [];
       for (const [runId, slot] of [...capacity.slots]) {
         if (!heldBy(yield* store.getRun(runId), slot.lease)) {
           capacity.slots.delete(runId);
@@ -380,8 +380,8 @@ export const makeDispatcher = ({
       yield* wake.close;
       const soonest = yield* locked(
         dispatch.pipe(
-          Effect.catchAll((error) =>
-            Effect.zipRight(
+          Effect.catch((error) =>
+            Effect.andThen(
               Effect.logWarning("dispatch failed", error),
               Effect.map(Clock.currentTimeMillis, (now) => now + LOOP_RETRY_MS)
             )

@@ -207,7 +207,9 @@ export const triggerScheduleNow = (
       });
       const now = options.now ?? (yield* Clock.currentTimeMillis);
       const occurrence = yield* triggerNow(schedule, now);
-      return occurrence ?? (yield* Effect.dieMessage("nothing was decided"));
+      return (
+        occurrence ?? (yield* Effect.die(new Error("nothing was decided")))
+      );
     })
   );
 

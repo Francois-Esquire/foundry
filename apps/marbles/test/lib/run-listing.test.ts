@@ -79,7 +79,10 @@ it("lists no Run pruned while a listing was reading it", async () => {
   listing.add("rn-a");
   const { getRun } = store;
   vi.spyOn(store, "getRun").mockImplementation((id) =>
-    Effect.tap(getRun(id), () => listing.remove(id))
+    Effect.tap(
+      getRun(id),
+      Effect.sync(() => listing.remove(id))
+    )
   );
 
   expect(await listing.list()).toEqual([]);
@@ -92,7 +95,10 @@ it("lists no suspended Run pruned while a listing was reading it", async () => {
   await listing.load();
   const { getRun } = store;
   vi.spyOn(store, "getRun").mockImplementation((id) =>
-    Effect.tap(getRun(id), () => listing.remove(id))
+    Effect.tap(
+      getRun(id),
+      Effect.sync(() => listing.remove(id))
+    )
   );
 
   expect(await listing.list()).toEqual([]);

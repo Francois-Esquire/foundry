@@ -39,12 +39,12 @@ export const watchStore = ({
       seen = mark;
     }
   }).pipe(
-    Effect.catchAll((error) =>
+    Effect.catch((error) =>
       Effect.logWarning("queue store watch failed", error)
     )
   );
   return Effect.forever(
-    Effect.zipRight(Effect.sleep(Duration.millis(intervalMs)), poll)
+    Effect.andThen(Effect.sleep(Duration.millis(intervalMs)), poll)
   );
 };
 
@@ -89,7 +89,7 @@ const terminalOrWoken = (
   Effect.flatMap(Deferred.make<void>(), (woken) =>
     Effect.acquireUseRelease(
       Effect.sync(() =>
-        waiters.register(id, () => Deferred.unsafeDone(woken, Exit.void))
+        waiters.register(id, () => Deferred.doneUnsafe(woken, Exit.void))
       ),
       () =>
         Effect.gen(function* () {

@@ -1,6 +1,14 @@
 import type { JsonValue } from "@foundry/lib/json";
 import type { ErrorShape, RunContext, RunOutcome } from "@foundry/queue";
-import { Data, Deferred, Effect, Either, Fiber, Stream } from "effect";
+import {
+  Data,
+  Deferred,
+  Effect,
+  Fiber,
+  Result,
+  Semaphore,
+  Stream,
+} from "effect";
 import { z } from "zod";
 import type { ClockNow } from "./clock";
 import { CheckpointFailure, TurnYieldSignal } from "./control-signals";
@@ -204,7 +212,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
 ) =>
   Effect.gen(function* () {
     const access = workflow[workflowEffectAccessKey]();
-    const saveLock = yield* Effect.makeSemaphore(1);
+    const saveLock = yield* Semaphore.make(1);
     const fatalDeferred = yield* Deferred.make<SaveFailure>();
 
     let fatalFailure: SaveFailure | undefined;
@@ -259,10 +267,10 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
       Effect.gen(function* () {
         fatalFailure ??= failure;
         const active = fatalFailure;
-        yield* Deferred.succeed(fatalDeferred, active);
         yield* Effect.sync(() => {
           workflow.abort(failureSignal(active));
         });
+        yield* Deferred.succeed(fatalDeferred, active);
       });
 
     const shouldYield = (): boolean =>
@@ -285,10 +293,10 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
               return Effect.void;
             }
             return Effect.gen(function* () {
-              const saved = yield* Effect.either(saveLatest("progress"));
-              if (Either.isLeft(saved)) {
-                yield* recordFatalFailure(saved.left);
-                return yield* Effect.fail(failureSignal(saved.left));
+              const saved = yield* Effect.result(saveLatest("progress"));
+              if (Result.isFailure(saved)) {
+                yield* recordFatalFailure(saved.failure);
+                return yield* Effect.fail(failureSignal(saved.failure));
               }
             });
           },
@@ -318,7 +326,7 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
             Stream.filter((state) => progressOf(state) !== lastSavedProgress),
             Stream.takeWhile(() => fatalFailure === undefined),
             Stream.runForEach(() =>
-              saveLatest("progress").pipe(Effect.catchAll(recordFatalFailure))
+              saveLatest("progress").pipe(Effect.catch(recordFatalFailure))
             ),
             Effect.forkScoped
           )
@@ -332,9 +340,9 @@ export const makeCheckpointCoordinator = <I, O, X extends BaseContext>(
             yield* Fiber.interrupt(streaming);
           }
           if (fatalFailure !== undefined) {
-            return Either.left(fatalFailure);
+            return Result.fail(fatalFailure);
           }
-          return yield* Effect.either(saveLatest("final"));
+          return yield* Effect.result(saveLatest("final"));
         }),
       hasFailure: () => fatalFailure !== undefined,
     };
