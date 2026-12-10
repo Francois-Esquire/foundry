@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { step } from "~/authoring/builder";
+import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
 import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
@@ -278,4 +278,51 @@ it("pauses and resumes a parent while a dynamic child is running", async () => {
   await engine.resume(launched.id, "pausable-parent");
   await expect(launched.result).resolves.toBe("resumed");
   expect(calls).toBe(2);
+});
+
+it("parks a paused parent whose child launch is still setting up, and never submits that child", async () => {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let settingUp: () => void = () => undefined;
+  const setupBegan = new Promise<void>((resolve) => {
+    settingUp = resolve;
+  });
+  let setups = 0;
+  const leaf = step("setup-leaf").do(() => "child done");
+  const child = workflow("slow-setup").do(async () => {
+    setups += 1;
+    if (setups === 1) {
+      settingUp();
+      await held;
+    }
+    return leaf({});
+  });
+  const parent = step("launching-parent").do(
+    async () => (await child.enqueue({})).id
+  );
+  const engine = await startEngine({ collect: [leaf, child, parent] });
+  engines.push(engine);
+  const launched = await engine.launch("launching-parent", {});
+  await setupBegan;
+  expect(engine.pause(launched.id, "launching-parent")).toBe(true);
+  await vi.waitFor(async () =>
+    expect(
+      (await engine.runs()).map((each) => each.status),
+      "the parent parks without waiting for the child's setup"
+    ).toEqual(["suspended"])
+  );
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(
+    (await engine.runs()).map((each) => each.id),
+    "the child abandoned during setup is never submitted"
+  ).toEqual([launched.id]);
+  await engine.resume(launched.id, "launching-parent");
+  const childId = await launched.result;
+  expect(setups, "the resumed parent sets the child up again").toBe(2);
+  expect((await engine.runs()).map((each) => each.id).sort()).toEqual(
+    [launched.id, childId].sort()
+  );
 });

@@ -200,7 +200,8 @@ export class Launcher {
   async launch<O>(
     name: string,
     input: unknown,
-    options: LaunchOptions
+    options: LaunchOptions,
+    admit?: () => void
   ): Promise<Launched<O>> {
     if (!this.#runnable(name)) {
       throw new Error(`Definition is not registered: ${name}`);
@@ -210,7 +211,7 @@ export class Launcher {
     if (this.#retiring && parent === undefined) {
       throw new EngineRetiringError(name);
     }
-    const launching = this.#launch<O>(name, input, options, parent);
+    const launching = this.#launch<O>(name, input, options, parent, admit);
     const tracked = launching.then(
       () => undefined,
       () => undefined
@@ -227,7 +228,8 @@ export class Launcher {
     name: string,
     input: unknown,
     options: LaunchOptions,
-    parent: string | undefined
+    parent: string | undefined,
+    admit: (() => void) | undefined
   ): Promise<Launched<O>> {
     const queue = this.#requireQueue();
     const task = this.#tasks.get(name);
@@ -244,14 +246,17 @@ export class Launcher {
       return existing as Launched<O>;
     }
     const runId = `rn-${crypto.randomUUID()}`;
-    const submit = submitOptionsOf(
-      runId,
-      idempotencyKey,
-      task,
-      options,
-      parent,
-      this.#options.workflows.poolOf(name)
-    );
+    const submit = {
+      ...submitOptionsOf(
+        runId,
+        idempotencyKey,
+        task,
+        options,
+        parent,
+        this.#options.workflows.poolOf(name)
+      ),
+      ...(admit === undefined ? {} : { admit }),
+    };
     const owed = this.#owe(runId, options.recordErrorMessage ?? true);
     let job: Job;
     try {
@@ -288,6 +293,7 @@ export class Launcher {
     const { runId } = submit;
     if (task) {
       await this.#registered.get(name);
+      submit.admit?.();
       this.#inputs.set(runId, input);
       this.#contexts.set(runId, ambient.snapshot());
       return await queue.submit(

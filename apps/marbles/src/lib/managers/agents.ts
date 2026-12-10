@@ -149,6 +149,7 @@ export interface AgentsDeps {
 
 const KIND = "agents.session";
 const TURN_KIND = "agent.turn";
+const SESSION_CLOSE_GRACE_MS = 5000;
 
 interface RecordedTurn {
   readonly agent?: string;
@@ -1057,7 +1058,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ...definition.settings,
       ...(limit?.kind === "steps" ? { stopWhen: limit.stopWhen } : {}),
     },
-    { ...stamp, input, meter }
+    { ...stamp, input, meter, warn: deps.warn }
   );
 }
 
@@ -1271,6 +1272,34 @@ async function openLocalSession(
   });
 }
 
+async function endedWithinGrace(
+  running: Promise<unknown> | undefined,
+  id: string,
+  warn: (message: string) => void
+): Promise<void> {
+  if (running === undefined) {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), SESSION_CLOSE_GRACE_MS);
+    timer.unref?.();
+  });
+  const ended = await Promise.race([
+    running.then(
+      () => true,
+      () => true
+    ),
+    expired,
+  ]);
+  clearTimeout(timer);
+  if (!ended) {
+    warn(
+      `agent session ${id} did not end its turn within ${String(SESSION_CLOSE_GRACE_MS)}ms of closing; its run went on without it`
+    );
+  }
+}
+
 function retainSession<OUTPUT extends Output.Output>(
   harness: SessionHarness | HarnessSession,
   id: string,
@@ -1281,11 +1310,13 @@ function retainSession<OUTPUT extends Output.Output>(
     input,
     instance,
     meter,
+    warn,
   }: {
     readonly implementation: string | undefined;
     readonly input: KeptInput;
     readonly instance: string | undefined;
     readonly meter: CostMeter | undefined;
+    readonly warn: (message: string) => void;
   }
 ): Session<OUTPUT> {
   const close =
@@ -1300,7 +1331,7 @@ function retainSession<OUTPUT extends Output.Output>(
       try {
         await close?.();
       } finally {
-        await live?.running?.catch(() => undefined);
+        await endedWithinGrace(live?.running, id, warn);
       }
     },
   });

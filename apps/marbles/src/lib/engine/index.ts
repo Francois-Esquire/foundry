@@ -224,8 +224,8 @@ export class Engine {
   readonly #delivery: Delivery;
   readonly #runsSource: RunsSource = {
     declaredName: (definition) => this.#definitions.declaredName(definition),
-    enqueue: (definition, input, options) =>
-      this.enqueueDefinition(definition, input, options),
+    enqueue: (definition, input, options, admit) =>
+      this.#enqueueDefinition(definition, input, options, admit),
     execution: (runId) => this.executions.get(runId),
     executions: () => this.executions.list(),
     named: (name) => this.definition(name),
@@ -714,10 +714,23 @@ export class Engine {
     return this.#launcher.cancel(runId);
   }
 
-  async launch<O>(
+  launch<O>(
     name: string,
     input: unknown,
     options?: string | LaunchOptions
+  ): Promise<Launched<O>> {
+    return this.#launch<O>(
+      name,
+      input,
+      typeof options === "string" ? { triggerId: options } : (options ?? {})
+    );
+  }
+
+  async #launch<O>(
+    name: string,
+    input: unknown,
+    options: LaunchOptions,
+    admit?: () => void
   ): Promise<Launched<O>> {
     this.#live();
     if (this.#phase !== "started") {
@@ -727,11 +740,7 @@ export class Engine {
           : "engine has not finished starting"
       );
     }
-    return await this.#launcher.launch<O>(
-      name,
-      input,
-      typeof options === "string" ? { triggerId: options } : (options ?? {})
-    );
+    return await this.#launcher.launch<O>(name, input, options, admit);
   }
 
   pause(runId: string, stepId: string, reason?: string): boolean {
@@ -751,10 +760,19 @@ export class Engine {
     return launched.result;
   }
 
-  async enqueueDefinition<O>(
+  enqueueDefinition<O>(
     definition: AnyDefinition,
     input: unknown,
     options: DefinitionLaunch = {}
+  ): Promise<Launched<O>> {
+    return this.#enqueueDefinition<O>(definition, input, options);
+  }
+
+  async #enqueueDefinition<O>(
+    definition: AnyDefinition,
+    input: unknown,
+    options: DefinitionLaunch = {},
+    admit?: () => void
   ): Promise<Launched<O>> {
     const { key } = options;
     if (key !== undefined && (typeof key !== "string" || key.trim() === "")) {
@@ -776,10 +794,11 @@ export class Engine {
     }
     const name =
       declared ?? this.#definitions.directName(definition, this.#live());
-    return await this.launch<O>(
+    return await this.#launch<O>(
       name,
       input,
-      key === undefined ? {} : { idempotencyKey: idempotencyKeyOf(name, key) }
+      key === undefined ? {} : { idempotencyKey: idempotencyKeyOf(name, key) },
+      admit
     );
   }
 

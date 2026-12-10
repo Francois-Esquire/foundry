@@ -17,6 +17,7 @@ import type { Log } from "~/lib/shared/log";
 
 interface EnvironmentRequest {
   readonly config?: ExecutionConfig;
+  readonly live?: () => boolean;
   readonly name: string;
   readonly parent?: RunEnvironment;
   readonly path: readonly string[];

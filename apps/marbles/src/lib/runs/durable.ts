@@ -33,6 +33,19 @@ function outcomeOfExit(
   }
 }
 
+function refuseAbandonedCaller(): void {
+  const caller = current.getStore();
+  if (caller?.stepContext === undefined) {
+    return;
+  }
+  caller.frame.signal.throwIfAborted();
+  if (!caller.scope.live(caller.frame)) {
+    throw new Error(
+      `step "${caller.frame.key}" began another attempt; durable() is refused from the one it replaced`
+    );
+  }
+}
+
 export class DurableRuns {
   readonly #client: QueueClient;
   readonly #pending = new Map<string, Promise<unknown>>();
@@ -51,6 +64,7 @@ export class DurableRuns {
     bindings: Bindings,
     scopes: RunScopes
   ): Promise<unknown> {
+    refuseAbandonedCaller();
     const pending = this.#pending.get(key);
     if (pending !== undefined) {
       return pending.then((value) => structuredClone(value));

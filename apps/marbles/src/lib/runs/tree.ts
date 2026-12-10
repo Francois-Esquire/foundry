@@ -138,6 +138,7 @@ async function resolveStepEnvironment(
   }
   const env = bindings.environment({
     config,
+    live: () => scope.live(frame),
     name: step.name ?? key,
     ...(baseEnv === undefined ? {} : { parent: baseEnv }),
     path: frame.path,
@@ -329,7 +330,7 @@ async function settle(
       throw error;
     }
     frame.paused = undefined;
-    await Promise.allSettled([...frame.landing]);
+    await scope.landed(frame);
     return {
       suspended: await ctx.suspend({
         kind: PAUSE_KIND,

@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
+import { sandbox } from "~/authoring/resources";
 import { run } from "~/authoring/run";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import { type RunsSource, scopedRuns } from "~/lib/managers/runs";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import { RunScopes } from "~/lib/runs/scope";
 import { factoryFor } from "~/lib/runs/tree";
 import { createLog } from "~/lib/shared/log";
@@ -223,7 +225,8 @@ describe("trees", () => {
       submitted = resolve;
     });
     const source = {
-      enqueue: async () => {
+      enqueue: async (...[, , , admit]: Parameters<RunsSource["enqueue"]>) => {
+        admit?.();
         const id = `rn-${String(launched.push("child"))}`;
         submitted();
         await landed;
@@ -264,6 +267,75 @@ describe("trees", () => {
     await wf.resume("marbles.pause:0", {});
     await expect(wf.run()).resolves.toBe("rn-1");
     expect(launched).toHaveLength(1);
+  });
+
+  it("pausing a nested workflow waits for a launch its descendant has submitted, so a resume from the record submits it once", async () => {
+    const launched: string[] = [];
+    let land: () => void = () => undefined;
+    const landed = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    let submitted: () => void = () => undefined;
+    const submitting = new Promise<void>((resolve) => {
+      submitted = resolve;
+    });
+    const source = {
+      enqueue: async (...[, , , admit]: Parameters<RunsSource["enqueue"]>) => {
+        admit?.();
+        const id = `rn-${String(launched.push("child"))}`;
+        if (launched.length === 1) {
+          submitted();
+          await landed;
+        }
+        return { id, result: Promise.resolve(undefined) };
+      },
+      resultOf: () => Promise.resolve(undefined),
+    } as unknown as RunsSource;
+    const child = step("child").do(() => "child");
+    const leaf = step("leaf").do(async () => {
+      const { id } = await child.enqueue({});
+      return id;
+    });
+    const inner = workflow("inner").do(() => leaf({}));
+    const report = step()
+      .input(z.object({ id: z.string() }))
+      .do((input) => input.id);
+    const flow = workflow("outer", report({ id: inner({}) }));
+    const launchedBindings = () => ({
+      ...bindings,
+      runs: (args?: ManagerArgs) => scopedRuns(source, args as ManagerArgs),
+    });
+    const root = await factoryFor(
+      named(flow),
+      launchedBindings,
+      scopes
+    )({}, { runId: "rn-outer" });
+    const wf = Workflow.attach(root, {});
+    const running = wf.run().catch(() => undefined);
+    await submitting;
+    expect(scopes.get("rn-outer")?.pause("outer.id", "hold")).toBe(true);
+    let suspended = false;
+    running.then(() => {
+      suspended = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(suspended, "the nested workflow waits for the launch to land").toBe(
+      false
+    );
+    land();
+    await running;
+    expect(wf.status).toBe("suspended");
+    const recorded = scopes.get("rn-outer")?.recorded();
+    const resumed = new RunScopes(() => Promise.resolve(recorded));
+    const again = await factoryFor(
+      named(flow),
+      launchedBindings,
+      resumed
+    )({}, { runId: "rn-outer" });
+    await expect(Workflow.attach(again, {}).run()).resolves.toBe("rn-1");
+    expect(launched, "the resumed run reuses the recorded launch").toEqual([
+      "child",
+    ]);
   });
 
   it("identifies asks and reports by their position in the body", async () => {
@@ -515,6 +587,42 @@ describe("trees", () => {
 });
 
 describe("step config", () => {
+  it("owns each attempt's sandbox environment by that attempt, which a retry takes over", async () => {
+    const owners: (() => boolean)[] = [];
+    const boxed: Bindings = {
+      ...bindings,
+      environment: (request) => {
+        if (request.live !== undefined) {
+          owners.push(request.live);
+        }
+        return {
+          cwd: process.cwd(),
+          dispose: () => Promise.resolve(),
+          prepare: () => Promise.resolve(),
+        } as unknown as RunEnvironment;
+      },
+    };
+    let attempts = 0;
+    const flaky = step("boxed")
+      .config({ retry: { maxAttempts: 2 }, sandbox: sandbox({ image: "img" }) })
+      .do(() => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("try again");
+        }
+        return owners.map((live) => live());
+      });
+    const root = await factoryFor(
+      named(workflow("boxed-flow", flaky({}))),
+      () => boxed,
+      scopes
+    )({}, undefined);
+    await expect(
+      Workflow.attach(root, {}).run(),
+      "only the retry's environment may still record"
+    ).resolves.toEqual([false, true]);
+  });
+
   it("aborts the body's signal when a timeout passes, and fails the attempt at the deadline", async () => {
     let seen: unknown;
     let release: () => void = () => undefined;

@@ -1214,32 +1214,55 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "racing container transitioned to stopped"
     ).toBe("stopped");
 
-    bootControl.holdNext = true;
-    const lateBootStarted = new Promise<void>((resolve) => {
-      bootControl.onSlowBootStarted = resolve;
-    });
-    const sharedLedger = new Ledger();
-    const lateEnv = createRunEnvironment({
-      config: { sandbox: sandbox({ image: "img:late-boot" }) },
-      ledger: sharedLedger,
-      name: "late-env",
-      path: ["late-env"],
-      root,
-      runId: "rn-late",
-      sandboxes: envSandboxes,
-      signal: () => envSignal,
-      workspaces: envWorkspaces,
-    });
-    const lateBoot = lateEnv.sandbox();
-    await lateBootStarted;
-    sharedLedger.set("marbles:env-sandbox:late-env", "retry-container");
-    bootControl.releaseSlowBoot?.();
-    expect((await lateBoot)?.id).toBeTruthy();
-    expect(
-      sharedLedger.get("marbles:env-sandbox:late-env"),
-      "a boot that lands late leaves the container a retry recorded"
-    ).toBe("retry-container");
-    await lateEnv.dispose("complete");
+    for (const abandonedLands of ["first", "second"] as const) {
+      const sharedLedger = new Ledger();
+      let attempt: "abandoned" | "retry" = "abandoned";
+      const attemptEnv = (owner: "abandoned" | "retry") =>
+        createRunEnvironment({
+          config: { sandbox: sandbox({ image: "img:late-boot" }) },
+          ledger: sharedLedger,
+          live: () => attempt === owner,
+          name: "late-env",
+          path: ["late-env"],
+          root,
+          runId: "rn-late",
+          sandboxes: envSandboxes,
+          signal: () => envSignal,
+          workspaces: envWorkspaces,
+        });
+      const heldBoot = async (
+        attemptOf: ReturnType<typeof createRunEnvironment>
+      ) => {
+        bootControl.holdNext = true;
+        const started = new Promise<void>((resolve) => {
+          bootControl.onSlowBootStarted = resolve;
+        });
+        const booting = attemptOf.sandbox();
+        await started;
+        return { booting, release: bootControl.releaseSlowBoot };
+      };
+      const abandonedEnv = attemptEnv("abandoned");
+      const abandoned = await heldBoot(abandonedEnv);
+      attempt = "retry";
+      const retryEnv = attemptEnv("retry");
+      const retry = await heldBoot(retryEnv);
+      const [early, late] =
+        abandonedLands === "first" ? [abandoned, retry] : [retry, abandoned];
+      early.release?.();
+      await early.booting;
+      late.release?.();
+      await late.booting;
+      expect(
+        sharedLedger.get("marbles:env-sandbox:late-env"),
+        `the retry's container is recorded when the abandoned boot lands ${abandonedLands}`
+      ).toBe((await retry.booting)?.id);
+      await abandonedEnv.dispose("complete");
+      await retryEnv.dispose("complete");
+      expect(
+        (await envContainers.list()).filter((row) => row.status === "running"),
+        `the abandoned boot's container closes with its environment when it lands ${abandonedLands}`
+      ).toHaveLength(0);
+    }
     await envContainers.shutdown();
 
     const wtDriver = createFakeDriver({ connect: true });

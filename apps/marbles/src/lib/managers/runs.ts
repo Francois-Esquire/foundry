@@ -42,7 +42,8 @@ export interface RunsSource {
   enqueue(
     definition: AnyDefinition,
     input: unknown,
-    options?: DefinitionLaunch
+    options?: DefinitionLaunch,
+    admit?: () => void
   ): Promise<Launched<unknown>>;
   execution(runId: string): ExecutionRun | undefined;
   executions(): readonly ExecutionRun[];
@@ -178,16 +179,25 @@ export function scopedRuns(source: RunsSource, fallback: ManagerArgs): Runs {
       if (recorded !== undefined && recorded.definition === identity) {
         return { id: recorded.run, result: source.resultOf(recorded.run) };
       }
-      return await args.scope.land(args.frame, async () => {
+      const committed = Promise.withResolvers<void>();
+      const admit = () => {
+        args.frame.signal.throwIfAborted();
+        args.scope
+          .land(args.frame, () => committed.promise)
+          .catch(() => undefined);
+      };
+      try {
         const launched = await current.exit(() =>
-          source.enqueue(definition, input, options)
+          source.enqueue(definition, input, options, admit)
         );
         args.scope.record(args.frame, key, {
           definition: identity,
           run: launched.id,
         } satisfies RecordedLaunch);
         return launched;
-      });
+      } finally {
+        committed.resolve();
+      }
     },
   };
 }

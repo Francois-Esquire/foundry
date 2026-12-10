@@ -243,6 +243,7 @@ export function bindingsOf(
           ? {}
           : { defaults: options.defaults }),
         ledger: request.scope.ledger,
+        ...(request.live === undefined ? {} : { live: request.live }),
         name: request.name,
         ...(request.parent === undefined ? {} : { parent: request.parent }),
         path: request.path,

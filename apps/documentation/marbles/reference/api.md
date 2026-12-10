@@ -282,6 +282,8 @@ const named = await durable("step-name", work, deps?);
   and JSON-serializable `deps`.
 - Survives retries, replays, callback schedules, and engine restarts.
 - Rejects native/bound functions (no stable source) and non-JSON `deps`.
+- Rejects with the step's abort reason when called from a step attempt that
+  timed out, was paused, or was replaced by a retry.
 
 ### `bail`
 

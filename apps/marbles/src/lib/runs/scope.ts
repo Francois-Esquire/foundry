@@ -399,6 +399,18 @@ export class RunScope {
     }
   }
 
+  async landed(frame: Frame): Promise<void> {
+    for (;;) {
+      const pending = [frame, ...this.subtree(frame.key)].flatMap((each) => [
+        ...each.landing,
+      ]);
+      if (pending.length === 0) {
+        return;
+      }
+      await Promise.allSettled(pending);
+    }
+  }
+
   async registerEnvironment(environment: RunEnvironment): Promise<void> {
     const outcome = this.#outcome;
     if (outcome !== undefined) {

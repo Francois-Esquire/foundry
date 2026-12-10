@@ -385,6 +385,41 @@ it("reuses a successful value when the containing step retries", async () => {
   expect(computed).toBe(1);
 });
 
+it("refuses durable() from a step attempt that timed out and was retried", async () => {
+  const computed: number[] = [];
+  const retrying = Promise.withResolvers<void>();
+  const lateCall = Promise.withResolvers<unknown>();
+  let attempts = 0;
+  const compute = () => {
+    computed.push(attempts);
+    return attempts;
+  };
+  const read = step("abandoned")
+    .config({ retry: { maxAttempts: 2 }, timeout: 30 })
+    .do(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        await retrying.promise;
+        lateCall.resolve(
+          await durable(compute).catch((error: unknown) => error)
+        );
+        return "too late";
+      }
+      retrying.resolve();
+      const refused = await lateCall.promise;
+      return { refused: String(refused), value: await durable(compute) };
+    });
+  const engine = testEngine();
+  engines.push(engine);
+  engine.define(read);
+  await engine.start();
+  expect(await engine.execute(read, {})).toEqual({
+    refused: expect.stringContaining('"abandoned" timed out'),
+    value: 2,
+  });
+  expect(computed, "only the retry computed the value").toEqual([2]);
+});
+
 it("allows a running step to call durable while its generation retires", async () => {
   const entered = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();

@@ -98,6 +98,7 @@ export interface RunEnvironmentDeps {
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
   readonly ledger: Ledger;
+  readonly live?: () => boolean;
   readonly name: string;
   readonly parent?: RunEnvironment;
   readonly path: readonly string[];
@@ -248,6 +249,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const {
     config,
     ledger,
+    live = () => true,
     name,
     parent,
     path,
@@ -341,7 +343,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
         `environment "${name}" was disposed while starting sandbox`
       );
     }
-    if (ledger.get<string>(ledgerKey) === recordedId) {
+    if (live() && ledger.get<string>(ledgerKey) === recordedId) {
       ledger.set(ledgerKey, started.containerId);
     }
     onReady(started.handle);

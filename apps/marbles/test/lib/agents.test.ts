@@ -4,13 +4,14 @@ import { Sessions } from "@foundry/agents/session";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Models } from "@foundry/models";
 import { NoObjectGeneratedError, Output } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { AgentsDeps } from "~/lib/managers/agents";
 import { AgentsManager } from "~/lib/managers/agents";
 import { RunScope } from "~/lib/runs/scope";
+import type { UsageLedger } from "~/lib/usage";
 import { testEngine } from "../helpers/engine";
 import { CLAUDE_CODE, CODEX } from "../helpers/harnesses";
 import { mockModels } from "../helpers/mock";
@@ -299,6 +300,48 @@ describe("agents.session", () => {
       );
     } finally {
       await a.scope.settle();
+      await manager.close();
+    }
+  });
+
+  it("settles its run within a grace when a closed session's turn never finishes", async () => {
+    const warnings: string[] = [];
+    const a = args();
+    let recording: () => void = () => undefined;
+    const usageRecording = new Promise<void>((resolve) => {
+      recording = resolve;
+    });
+    const manager = new AgentsManager({
+      ...deps(warnings),
+      usage: {
+        ledger: {
+          record: () => {
+            recording();
+            return new Promise<never>(() => undefined);
+          },
+        } as unknown as UsageLedger,
+        workspaceId: "ws",
+      },
+    });
+    const session = await manager.scoped(a).session(reviewer);
+    session.generate("record my usage").catch(() => undefined);
+    await usageRecording;
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const settling = a.scope.settle().then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled, "the scope settles once the grace runs out").toBe(true);
+      await settling;
+      expect(warnings).toEqual([
+        expect.stringContaining(
+          `agent session ${session.ref.id} did not end its turn`
+        ),
+      ]);
+    } finally {
+      vi.useRealTimers();
       await manager.close();
     }
   });

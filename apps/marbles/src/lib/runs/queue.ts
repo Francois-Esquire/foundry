@@ -81,6 +81,7 @@ export interface Suspension {
 }
 
 export interface SubmitOptions {
+  readonly admit?: () => void;
   readonly idempotencyKey?: string;
   readonly links: Links;
   readonly pool: string;
@@ -302,6 +303,7 @@ export class RunQueue {
     const staged = await this.#preloaded.stage(name, runId, made);
     let job: Job;
     try {
+      options.admit?.();
       job = await this.submit(name, stored, options);
     } catch (error) {
       if (staged) {
