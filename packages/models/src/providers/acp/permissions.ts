@@ -360,7 +360,7 @@ function structuredFoundryToolName(
   return undefined;
 }
 
-function matchFoundryMcpToolCall(
+export function matchFoundryMcpToolCall(
   toolCall: AcpPermissionToolCall,
   serverName: string,
   registeredTools: ReadonlySet<string>,

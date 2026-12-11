@@ -741,8 +741,10 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     const liveEvents = createAcpEvents({
       agentId: options.agentId,
       driverId,
+      hasActiveMcpBridge: () => activeMcpBridge !== undefined,
       isAccepting: () => acceptingEvents,
       isDeferredToolCall: (toolCallId) => deferredToolCallIds.has(toolCallId),
+      matchFoundryMcpTool: options.matchFoundryMcpTool,
       onToolCompleted: (toolCallId) => permits?.release(toolCallId),
       push: (part) => {
         if (acceptingEvents) {
@@ -750,6 +752,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         }
       },
       run,
+      serverName,
       stop: (error) => connection?.close(error),
     });
 
@@ -997,6 +1000,12 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
               bridge.rebind === undefined ? undefined : bridge;
             reusableBridgeOwnerToken =
               bridge.rebind === undefined ? undefined : expectedToken;
+            if (
+              reusableAcpBridge === bridge &&
+              locallyCreatedBridge === bridge
+            ) {
+              locallyCreatedBridge = undefined;
+            }
             return;
           }
           sessionMcpKind = "ephemeral";
@@ -1213,7 +1222,10 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           finishTurn(expectedToken, turnBridge);
           await teardownTurnBridge(turnBridge, expectedToken);
         }
-        if (locallyCreatedBridge !== undefined) {
+        if (
+          locallyCreatedBridge !== undefined &&
+          locallyCreatedBridge !== reusableAcpBridge
+        ) {
           await closeBridge(locallyCreatedBridge);
         }
         throw error;

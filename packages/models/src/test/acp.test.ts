@@ -2624,5 +2624,132 @@ describe("the generic ACP turn driver", () => {
       expect.objectContaining({ outcome: "refused", toolCallId: "fail-step-2" })
     );
     await failedSteps.driver.close?.();
+
+    const cancelAfterAdoptAbort = new AbortController();
+    let persistedSessionId: string | undefined;
+    const adoptedRetry = createHarness(
+      { mcpTransport: "acp" },
+      { loadSession: false, mcpAcp: true, resumeSession: false }
+    );
+    await expect(
+      adoptedRetry.driver.run(
+        runOptions({
+          onSessionId: async (id) => {
+            persistedSessionId = id;
+            cancelAfterAdoptAbort.abort(new Error("canceled before prompt"));
+          },
+          permission: async () => ({ behavior: "allow" }),
+          profile: PROFILE,
+          signal: cancelAfterAdoptAbort.signal,
+          tools: {
+            lookup: tool({
+              execute: async () => "retry-ok",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      ),
+      "turn 1 aborts after persisting nativeSessionId"
+    ).rejects.toThrow();
+    expect(persistedSessionId).toBe("acp-session-1");
+
+    const retryStream = await adoptedRetry.driver.run(
+      runOptions({
+        nativeSessionId: persistedSessionId,
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => "retry-ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const retryParts = collect(retryStream);
+    await adoptedRetry.peer().waitForPrompt();
+    const retryConn = await adoptedRetry
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: retryConnId } = retryConn.result as {
+      connectionId: string;
+    };
+    const retryCall = await adoptedRetry.peer().requestClient("mcp/message", {
+      connectionId: retryConnId,
+      method: "tools/call",
+      params: { arguments: {}, name: "lookup" },
+    });
+    expect(
+      retryCall.result,
+      "adopted reusable ACP bridge stays alive for retry without loadSession/resumeSession"
+    ).toEqual({ content: [{ text: "retry-ok", type: "text" }] });
+    adoptedRetry.peer().finishPrompt("end_turn");
+    await retryParts;
+    await adoptedRetry.driver.close?.();
+
+    const failedMcpNoPerm = createHarness(
+      { mcpTransport: "acp" },
+      { mcpAcp: true }
+    );
+    const fmStream = await failedMcpNoPerm.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: { ...PROFILE, maxSteps: 1 },
+        tools: {
+          failing_host: tool({
+            execute: async (): Promise<string> => {
+              throw new Error("boom");
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const fmPartsPromise = collect(fmStream);
+    await failedMcpNoPerm.peer().waitForPrompt();
+    const fmConn = await failedMcpNoPerm
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: fmConnId } = fmConn.result as {
+      connectionId: string;
+    };
+    failedMcpNoPerm.peer().emitUpdate({
+      name: "mcp__foundry__failing_host",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "mcp-fail-noperm-1",
+    });
+    const fmCall = await failedMcpNoPerm.peer().requestClient("mcp/message", {
+      connectionId: fmConnId,
+      method: "tools/call",
+      params: { arguments: {}, name: "failing_host" },
+    });
+    expect(fmCall.result).toEqual({
+      content: [{ text: "Host tool failed", type: "text" }],
+      isError: true,
+    });
+    failedMcpNoPerm.peer().emitUpdate({
+      sessionUpdate: "tool_call_update",
+      status: "failed",
+      toolCallId: "mcp-fail-noperm-1",
+    });
+    failedMcpNoPerm.peer().emitUpdate({
+      content: { text: "handled-error", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    failedMcpNoPerm.peer().finishPrompt("end_turn");
+    const fmParts = (await fmPartsPromise) as StreamPart[];
+    expect(
+      fmParts.filter((part) => part.type === "error"),
+      "failed Foundry MCP tool without permission request does not double-charge maxSteps"
+    ).toEqual([]);
+    expect(fmParts).toContainEqual(
+      expect.objectContaining({ text: "handled-error", type: "text-delta" })
+    );
+    expect(fmParts.at(-1)).toMatchObject({
+      finishReason: "stop",
+      type: "finish",
+    });
+    await failedMcpNoPerm.driver.close?.();
   });
 });

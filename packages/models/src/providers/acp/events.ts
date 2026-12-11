@@ -2,7 +2,8 @@ import type { HarnessActivity, StreamPart } from "@foundry/core/agents";
 import { createNativeActivities } from "../harness/native-activity";
 import { nonEmpty, record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
-import type { AcpPermissionToolCall } from "./types";
+import { matchFoundryMcpToolCall } from "./permissions";
+import type { AcpDriverOptions, AcpPermissionToolCall } from "./types";
 
 export interface AcpUsageCounters {
   readonly cachedReadTokens?: number;
@@ -16,11 +17,14 @@ export interface AcpUsageCounters {
 export interface AcpEventsOptions {
   readonly agentId: string;
   readonly driverId: string;
+  readonly hasActiveMcpBridge: () => boolean;
   readonly isAccepting: () => boolean;
   readonly isDeferredToolCall: (toolCallId: string) => boolean;
+  readonly matchFoundryMcpTool?: AcpDriverOptions["matchFoundryMcpTool"];
   readonly onToolCompleted: (toolCallId: string) => void;
   readonly push: (part: StreamPart) => void;
   readonly run: DriverRun;
+  readonly serverName: string;
   readonly stop: (error: Error) => void;
 }
 
@@ -262,34 +266,69 @@ export function createAcpEvents(options: AcpEventsOptions) {
     });
   };
 
+  const isRecognizedFoundryMcpToolCall = (
+    state: AcpPermissionToolCall
+  ): boolean => {
+    if (foundryMcpToolCallIds.has(state.toolCallId)) {
+      return true;
+    }
+    if (!options.hasActiveMcpBridge()) {
+      return false;
+    }
+    const registeredTools = new Set(Object.keys(run.tools ?? {}));
+    return (
+      matchFoundryMcpToolCall(
+        state,
+        options.serverName,
+        registeredTools,
+        options.matchFoundryMcpTool
+      ) !== undefined
+    );
+  };
+
+  const handleFoundryMcpToolUpdate = (
+    state: AcpPermissionToolCall
+  ): boolean => {
+    if (!isRecognizedFoundryMcpToolCall(state)) {
+      return false;
+    }
+    foundryMcpToolCallIds.add(state.toolCallId);
+    if (countedSteps.delete(state.toolCallId)) {
+      steps = Math.max(0, steps - 1);
+    }
+    if (
+      state.status !== undefined &&
+      TERMINAL_TOOL_STATUSES.has(state.status)
+    ) {
+      options.onToolCompleted(state.toolCallId);
+    }
+    return true;
+  };
+
+  const toolCallIdentity = (state: AcpPermissionToolCall) => {
+    const meta = record(state._meta);
+    return {
+      input: state.rawInput ?? {},
+      toolCallId: state.toolCallId,
+      toolName:
+        nonEmpty(state.name) ??
+        nonEmpty(meta.toolName) ??
+        nonEmpty(state.title) ??
+        nonEmpty(state.kind) ??
+        "tool",
+    };
+  };
+
   const handleToolUpdate = async (
     kind: "tool_call" | "tool_call_update",
     update: Record<string, unknown>
   ): Promise<void> => {
     const state = mergeToolCall(update);
-    if (foundryMcpToolCallIds.has(state.toolCallId)) {
-      if (
-        state.status !== undefined &&
-        TERMINAL_TOOL_STATUSES.has(state.status)
-      ) {
-        options.onToolCompleted(state.toolCallId);
-      }
+    if (handleFoundryMcpToolUpdate(state)) {
       return;
     }
 
-    const meta = record(state._meta);
-    const toolName =
-      nonEmpty(state.name) ??
-      nonEmpty(meta.toolName) ??
-      nonEmpty(state.title) ??
-      nonEmpty(state.kind) ??
-      "tool";
-    const call = {
-      input: state.rawInput ?? {},
-      toolCallId: state.toolCallId,
-      toolName,
-    };
-
+    const call = toolCallIdentity(state);
     if (
       state.status === "in_progress" ||
       (kind === "tool_call" && state.status === undefined)
