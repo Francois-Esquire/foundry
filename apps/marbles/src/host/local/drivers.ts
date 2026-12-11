@@ -131,12 +131,12 @@ function assertOwnedDirectory(dir: string): void {
       `Refusing to use account directory "${dir}": owned by another user.`
     );
   }
-  const worldWritable =
-    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for world-writable directory.
-    (stats.mode & 0o002) !== 0;
-  if (worldWritable) {
+  const unsafeWritable =
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for group- or world-writable directory.
+    (stats.mode & 0o022) !== 0;
+  if (unsafeWritable) {
     throw new Error(
-      `Refusing to use world-writable account directory "${dir}".`
+      `Refusing to use group- or world-writable account directory "${dir}".`
     );
   }
 }

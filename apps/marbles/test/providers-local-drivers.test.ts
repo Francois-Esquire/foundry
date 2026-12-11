@@ -282,6 +282,28 @@ for await (const line of createInterface({ input: process.stdin })) {
       "symlinked config.toml target is rejected before atomic rename"
     ).rejects.toThrow("Refusing to overwrite unsafe account file");
 
+    const groupWritableRoot = join(root, "group-writable-foundry");
+    mkdirSync(groupWritableRoot, { recursive: true });
+    chmodSync(groupWritableRoot, 0o770);
+    await expect(
+      openCodexLocalDriver({
+        agentId: "agent-codex-gw",
+        cwd: root,
+        env: {
+          ...codexExecution.env,
+          FOUNDRY_ROOT: groupWritableRoot,
+        },
+        instructions: "",
+        modelId: "gpt-6.1-sol",
+        sessionId: "sess-gw",
+        signal: new AbortController().signal,
+      }),
+      "group-writable FOUNDRY_ROOT is rejected without modifying its mode"
+    ).rejects.toThrow(
+      "Refusing to use group- or world-writable account directory"
+    );
+    expect(modeBits(groupWritableRoot)).toBe(0o770);
+
     const codexSubInstance = codex.create({
       env: {
         HOME: root,
