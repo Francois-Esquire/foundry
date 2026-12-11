@@ -1,4 +1,5 @@
 import type { StreamPart } from "@foundry/core/agents";
+import type { LanguageModelUsage } from "ai";
 import { record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
 import { createCodexActivities } from "./activities";
@@ -25,6 +26,7 @@ export function createCodexEvents(options: EventOptions) {
   const activities = createCodexActivities(run);
   const tools = toolReporter(options.agentId, "codex", () => run);
   const countedSteps = new Set<string>();
+  let latestUsage: LanguageModelUsage | undefined;
   let steps = 0;
   let limitExceeded = false;
   const recordStep = async (call: {
@@ -138,18 +140,36 @@ export function createCodexEvents(options: EventOptions) {
         "item/reasoning/textDelta": () =>
           push(deltaPart("reasoning-delta", params)),
         "item/started": () => itemEvent(params, true),
-        "thread/tokenUsage/updated": () => push(usagePart(params)),
+        "thread/tokenUsage/updated": () => {
+          latestUsage = codexUsage(params);
+        },
         "turn/completed": async () => {
           const turn = record(params.turn);
           const suppressedDeferred =
             turn.status === "interrupted" &&
             options.isDeferredInterrupt?.() === true;
-          if (turn.status !== "completed" && !suppressedDeferred) {
+          const finalUsage = latestUsage;
+          latestUsage = undefined;
+          if (turn.status === "completed") {
+            push({
+              finishReason: "stop",
+              rawFinishReason: "completed",
+              totalUsage: finalUsage ?? emptyCodexUsage(),
+              type: "finish",
+            });
+          } else if (!suppressedDeferred) {
             push({
               error: new Error(
                 `Codex turn ${String(turn.status ?? "failed")}.`
               ),
               type: "error",
+            });
+          } else if (finalUsage !== undefined) {
+            push({
+              finishReason: "stop",
+              rawFinishReason: "interrupted",
+              totalUsage: finalUsage,
+              type: "finish",
             });
           }
           await options.onComplete(
@@ -167,6 +187,7 @@ export function createCodexEvents(options: EventOptions) {
       activities.setRun(value);
       tools.reset();
       countedSteps.clear();
+      latestUsage = undefined;
       limitExceeded = false;
       steps = 0;
     },
@@ -226,28 +247,48 @@ function deltaPart(
   };
 }
 
-function usagePart(params: Record<string, unknown>): StreamPart {
-  const usage = record(record(params.tokenUsage).last);
+function emptyCodexUsage(): LanguageModelUsage {
   return {
-    finishReason: "other",
-    rawFinishReason: undefined,
-    totalUsage: {
-      inputTokenDetails: {
-        cacheReadTokens: undefined,
-        cacheWriteTokens: undefined,
-        noCacheTokens: undefined,
-      },
-      inputTokens: tokenCount(usage.inputTokens),
-      outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
-      outputTokens: tokenCount(usage.outputTokens),
-      totalTokens: tokenCount(usage.totalTokens),
+    inputTokenDetails: {
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+      noCacheTokens: undefined,
     },
-    type: "finish",
+    inputTokens: 0,
+    outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
+    outputTokens: 0,
+    totalTokens: 0,
   };
 }
 
+function codexUsage(params: Record<string, unknown>): LanguageModelUsage {
+  const usage = record(record(params.tokenUsage).last);
+  const inputTokens = tokenCount(usage.inputTokens);
+  const cacheReadTokens = optionalTokenCount(usage.cachedInputTokens);
+  return {
+    inputTokenDetails: {
+      cacheReadTokens,
+      cacheWriteTokens: undefined,
+      noCacheTokens:
+        cacheReadTokens === undefined
+          ? undefined
+          : Math.max(0, inputTokens - cacheReadTokens),
+    },
+    inputTokens,
+    outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
+    outputTokens: tokenCount(usage.outputTokens),
+    totalTokens: tokenCount(usage.totalTokens),
+  };
+}
+
+function optionalTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function tokenCount(value: unknown): number {
-  return typeof value === "number" ? value : 0;
+  return optionalTokenCount(value) ?? 0;
 }
 
 function itemToolName(item: Record<string, unknown>): string {

@@ -2,6 +2,7 @@ import {
   type HarnessTurnDriver,
   type RuntimeMode,
   resolveRuntimeMode,
+  SessionExpiredError,
   type StreamPart,
   validateHarnessProfile,
 } from "@foundry/core/agents";
@@ -11,13 +12,15 @@ import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import { toolReporter } from "../harness/tool-report";
 import { createPiEvents } from "./events";
-import { PiRpc } from "./rpc";
+import { isPiSessionExpiredMessage, PiRpc, PiSessionExpiredError } from "./rpc";
 import { type PiToolDefinition, piExtension, piTools } from "./tools";
 
 export const PI_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5";
 
 const PI_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
+  "auto-accept-edits",
+  "full-access",
 ];
 
 export type PiExtensionFile =
@@ -66,7 +69,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       deferredApprovals: true,
       interruption: true,
       nativeAutoReview: false,
-      nativeCodingTools: false,
+      nativeCodingTools: Boolean(options.nativeTools?.length),
       nativeQuestions: false,
       resume: true,
       steering: true,
@@ -193,6 +196,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         );
         await startPiTurn(state.rpc, run);
       } catch (error) {
+        const stderrTail = state.rpc?.stderrTail ?? "";
+        const expiredSession =
+          run.nativeSessionId !== undefined &&
+          !signal.aborted &&
+          (error instanceof PiSessionExpiredError ||
+            (error instanceof Error &&
+              isPiSessionExpiredMessage(error.message)) ||
+            isPiSessionExpiredMessage(stderrTail));
         events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
@@ -200,6 +211,10 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           active = undefined;
         }
         await cleanupExtension();
+        if (expiredSession) {
+          // biome-ignore lint/style/useErrorCause: Raw Pi CLI diagnostics are withheld to avoid leaking secrets.
+          throw new SessionExpiredError(run.nativeSessionId);
+        }
         throw error;
       }
       return {

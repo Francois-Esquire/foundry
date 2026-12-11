@@ -1,10 +1,11 @@
-import type {
-  Capability,
-  HarnessActivity,
-  HarnessPermissionProfile,
-  HarnessPermissionRequest,
-  HarnessQuestionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessActivity,
+  type HarnessPermissionProfile,
+  type HarnessPermissionRequest,
+  type HarnessQuestionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
@@ -170,7 +171,10 @@ describe("the Codex native driver", () => {
       approvalsReviewer: "user",
       cwd: "/workspace",
       developerInstructions: "Follow the agent instructions",
+      ephemeral: false,
+      experimentalRawEvents: false,
       model: "gpt-5.5",
+      persistExtendedHistory: true,
       sandbox: "workspace-write",
     });
     expect(
@@ -305,7 +309,24 @@ describe("the Codex native driver", () => {
       itemId: "r1",
     });
     codex.notify("thread/tokenUsage/updated", {
-      tokenUsage: { last: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 1,
+          inputTokens: 2,
+          outputTokens: 1,
+          totalTokens: 3,
+        },
+      },
+    });
+    codex.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 3,
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+        },
+      },
     });
     codex.notify("error", {});
     codex.notify("thread/unknown", {});
@@ -326,13 +347,19 @@ describe("the Codex native driver", () => {
       { id: "r1", text: "think", type: "reasoning-delta" },
       { id: "r1", text: "sum", type: "reasoning-delta" },
       {
-        finishReason: "other",
-        rawFinishReason: undefined,
+        error: new Error(
+          "Codex turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
         totalUsage: {
           inputTokenDetails: {
-            cacheReadTokens: undefined,
+            cacheReadTokens: 3,
             cacheWriteTokens: undefined,
-            noCacheTokens: undefined,
+            noCacheTokens: 2,
           },
           inputTokens: 5,
           outputTokenDetails: {
@@ -343,12 +370,6 @@ describe("the Codex native driver", () => {
           totalTokens: 7,
         },
         type: "finish",
-      },
-      {
-        error: new Error(
-          "Codex turn failed; raw CLI diagnostics are withheld."
-        ),
-        type: "error",
       },
     ]);
     const replies = Object.fromEntries(
@@ -476,7 +497,11 @@ describe("the Codex native driver", () => {
     expect(
       codex.sent("thread/resume")[0]?.params,
       "resumed thread"
-    ).toMatchObject({ sandbox: "read-only", threadId: "thread-1" });
+    ).toMatchObject({
+      excludeTurns: true,
+      sandbox: "read-only",
+      threadId: "thread-1",
+    });
     expect(codex.sent("turn/start")[1]?.params, "read-only turn").toMatchObject(
       {
         sandboxPolicy: { type: "readOnly" },
@@ -1261,6 +1286,25 @@ describe("the Codex native driver", () => {
     });
     expect(await collect(first), "parent turn").toEqual([
       { id: "", text: "parent", type: "text-delta" },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 0,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 0,
+          totalTokens: 0,
+        },
+        type: "finish",
+      },
     ]);
 
     parentAbort.abort();
@@ -1541,7 +1585,114 @@ describe("the Codex native driver", () => {
     expect(await drainCollected, "queued frames drained on exit").toEqual([
       { id: "m1", text: "final ", type: "text-delta" },
       { id: "m1", text: "answer", type: "text-delta" },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 0,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 0,
+          totalTokens: 0,
+        },
+        type: "finish",
+      },
     ]);
+
+    class ResumeErrorAppServer extends FakeAppServer {
+      private readonly rpcError: {
+        readonly code: number;
+        readonly message: string;
+      };
+      constructor(rpcError: {
+        readonly code: number;
+        readonly message: string;
+      }) {
+        super();
+        this.rpcError = rpcError;
+      }
+      override send(message: Message): void {
+        const request = this.messages.find((entry) => entry.id === message.id);
+        super.send(
+          request?.method === "thread/resume"
+            ? { error: this.rpcError, id: message.id }
+            : message
+        );
+      }
+    }
+
+    const expiredServer = new ResumeErrorAppServer({
+      code: -32_600,
+      message: "thread not found: stale-codex-1 (secret=sk-leak)",
+    });
+    const expiredDriver = createCodexDriver({
+      agentId: "agent",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => expiredServer,
+    });
+    const expiredError = await expiredDriver
+      .run(runOptions({ nativeSessionId: "stale-codex-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredError),
+      "thread/resume not-found JsonRpcError throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredError as SessionExpiredError).nativeSessionId).toBe(
+      "stale-codex-1"
+    );
+    expect((expiredError as Error).message).not.toContain("sk-leak");
+
+    const otherResumeErrorServer = new ResumeErrorAppServer({
+      code: -32_600,
+      message: "already has an active writer (secret=sk-other-leak)",
+    });
+    const otherResumeDriver = createCodexDriver({
+      agentId: "agent",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => otherResumeErrorServer,
+    });
+    const otherResumeError = await otherResumeDriver
+      .run(runOptions({ nativeSessionId: "busy-codex-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(otherResumeError),
+      "non-expiry thread/resume error is not SessionExpiredError"
+    ).toBe(false);
+    expect(
+      (otherResumeError as Error).message,
+      "non-expiry thread/resume error stays generic and secret-redacted"
+    ).toBe("Codex app-server rejected a request.");
+
+    for (const mode of ["auto", "full-access"] as const) {
+      const directCodex = harness();
+      await expect(
+        directCodex.driver.run(
+          runOptions({
+            profile: {
+              ...PROFILE,
+              disallowedTools: ["Edit"],
+              runtimeMode: mode,
+            },
+          })
+        ),
+        `direct Codex driver rejects ${mode} with disallowed write tools`
+      ).rejects.toThrow("cannot enforce disallowed write tools");
+      expect(
+        directCodex.spawned,
+        `rejected ${mode} posture fails before spawning app-server`
+      ).toHaveLength(0);
+    }
   });
 });
 

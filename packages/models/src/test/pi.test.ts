@@ -1,9 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type {
-  Capability,
-  HarnessPermissionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessPermissionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createPiDriver as createPortablePiDriver } from "@foundry/models/drivers/pi";
@@ -893,6 +894,65 @@ describe("the Pi native driver", () => {
       SHA256
     );
     await hashed.driver.close?.();
+
+    const expiredRpcPi = setup(
+      {},
+      new Quiet({
+        get_state: {
+          error: "Session not found: /state/sessions/stale-pi-1 (secret=sk)",
+          success: false,
+        },
+      })
+    );
+    const expiredRpcErr = await expiredRpcPi.driver
+      .run(runOptions({ nativeSessionId: "stale-pi-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredRpcErr),
+      "Pi RPC missing-session error on resume throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredRpcErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-1"
+    );
+    expect((expiredRpcErr as Error).message).not.toContain("secret=sk");
+
+    const stderrChild = new FakePi();
+    const expiredStderrPi = setup(
+      {
+        spawn: async () => {
+          queueMicrotask(() => {
+            stderrChild.emitStderr(
+              "Error: failed to read session file stale-pi-2: ENOENT\n"
+            );
+            stderrChild.emitExit(1, null);
+            stderrChild.closeStdout();
+          });
+          return stderrChild;
+        },
+      },
+      stderrChild
+    );
+    const expiredStderrErr = await expiredStderrPi.driver
+      .run(runOptions({ nativeSessionId: "stale-pi-2", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredStderrErr),
+      "Pi startup exit with unreadable session stderr throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredStderrErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-2"
+    );
+
+    const freshMissingPi = setup(
+      {},
+      new Quiet({
+        get_state: { error: "Session not found", success: false },
+      })
+    );
+    await expect(
+      freshMissingPi.driver.run(runOptions({ profile: PROFILE })),
+      "non-resumed Pi turn does not emit SessionExpiredError"
+    ).rejects.not.toSatisfy(SessionExpiredError.is);
   });
 
   it("decodes split UTF-8 frames, drains queued frames on early exit, and handles rejecting EOF callbacks", async () => {
@@ -1206,7 +1266,7 @@ describe("the Pi native driver", () => {
 describe("the Pi provider", () => {
   it("serves Pi models through the registry without a LanguageModelV4 shim", async () => {
     const provider = piProvider({
-      config: { available: true, defaultSettings: { thinkingLevel: "low" } },
+      config: { available: true, defaultSettings: { agentDir: "/state/pi" } },
     });
     const models = new Models({ providers: [provider] });
     const route = models.resolve("text");

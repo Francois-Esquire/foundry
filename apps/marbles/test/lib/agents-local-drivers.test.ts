@@ -1020,6 +1020,85 @@ describe("local driver and control-plane routing", () => {
       await codexAuth.revoke({ grantId: childGrantA.id, kind: "grant" });
       await codexAuth.revoke({ grantId: parentGrantA.id, kind: "grant" });
 
+      const fixedClockAuth = createMemoryAuthorization({
+        clock: () => 1000,
+      });
+      await legacySessions.createSession({ id: "codex-custom-clock" });
+      const clockParentGrant = await fixedClockAuth.grant({
+        canDelegate: true,
+        expiresAt: 2000,
+        holder: agentPrincipalMatcher("orchestrator"),
+        issuer: HOST_APPROVER,
+        reason: "Short-lived grant under custom clock",
+        requestedBy: agentPrincipal("orchestrator"),
+        scope: {
+          action: "tool.call",
+          target: { kind: "any" },
+        },
+        sessionId: "codex-custom-clock",
+      });
+      await fixedClockAuth.grant({
+        expiresAt: 2000,
+        holder: agentPrincipalMatcher("codex-agent"),
+        issuer: agentPrincipal("orchestrator"),
+        parentIds: [clockParentGrant.id],
+        reason: "Child grant under custom clock",
+        requestedBy: agentPrincipal("codex-agent"),
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "shell" },
+        },
+        sessionId: "codex-custom-clock",
+      });
+      await fixedClockAuth.restrict({
+        appliesUnder: clockParentGrant.id,
+        kind: "require-direct-grant",
+        reason: "Direct grant required under custom-clock parent",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "shell" },
+        },
+      });
+      const customClockManager = new AgentsManager({
+        ...baseDeps(),
+        authorization: fixedClockAuth,
+        executionOf: () => ({
+          env: {},
+          harness: "codex",
+          localDriver: () =>
+            scriptedDriver({
+              id: "codex",
+              nativeAutoReview: true,
+              nativeQuestions: true,
+              supportedRuntimeModes: [
+                "approval-required",
+                "auto-accept-edits",
+                "auto",
+                "full-access",
+              ],
+            }),
+        }),
+        models: mockModels([CODEX], () => "unused"),
+        sessions: codexStore,
+      });
+      try {
+        await expect(
+          customClockManager.session(codexAgent, {
+            runtimeMode: "full-access",
+            session: {
+              id: "codex-custom-clock",
+              model: CODEX.model,
+              provider: CODEX.provider,
+            },
+          }),
+          "custom-clock Authorization active grant is not falsely expired against Date.now()"
+        ).rejects.toThrow(
+          "cannot enforce Authorization require-direct-grant restriction"
+        );
+      } finally {
+        await customClockManager.close();
+      }
+
       await codexAuth.restrict({
         holder: agentPrincipalMatcher("codex-agent"),
         kind: "deny",

@@ -1,6 +1,7 @@
 import {
   type HarnessPermissionResult,
   type HarnessTurnDriver,
+  SessionExpiredError,
   type StreamPart,
   validateHarnessProfile,
 } from "@foundry/core/agents";
@@ -8,7 +9,7 @@ import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import type { DriverRun } from "../harness/tool-report";
-import { AppServerConnection } from "./app-server";
+import { AppServerConnection, CodexThreadNotFoundError } from "./app-server";
 import {
   authenticate,
   CODEX_SUPPORTED_RUNTIME_MODES,
@@ -456,22 +457,17 @@ export function createCodexDriver(
           abort();
         }
         const resumeId = parentThreadId ?? run.nativeSessionId;
-        const threadIdentity = await threadParameters(run, resumeId);
-        const started = record(
-          await liveConnection.request(
-            resumeId ? "thread/resume" : "thread/start",
-            {
-              ...turnConfig,
-              developerInstructions: options.instructions ?? "",
-              sandbox: posture.sandbox,
-              ...threadIdentity,
-            }
-          )
-        );
-        const threadId = record(started.thread).id;
-        if (typeof threadId !== "string" || !threadId) {
-          throw new Error("Codex app-server did not return a thread id.");
-        }
+        const threadId = await openCodexThread({
+          connection: liveConnection,
+          instructions: options.instructions ?? "",
+          onExpired: () => {
+            parentThreadId = undefined;
+          },
+          resumeId,
+          run,
+          sandbox: posture.sandbox,
+          turnConfig,
+        });
         parentThreadId = threadId;
         await run.onSessionId(threadId);
         acceptingEvents = true;
@@ -517,14 +513,60 @@ export function createCodexDriver(
   };
 }
 
+async function openCodexThread(params: {
+  readonly connection: AppServerConnection;
+  readonly instructions: string;
+  readonly onExpired: () => void;
+  readonly resumeId?: string;
+  readonly run: DriverRun;
+  readonly sandbox: string;
+  readonly turnConfig: Record<string, unknown>;
+}): Promise<string> {
+  const threadIdentity = await threadParameters(params.run, params.resumeId);
+  let started: Record<string, unknown>;
+  try {
+    started = record(
+      await params.connection.request(
+        params.resumeId ? "thread/resume" : "thread/start",
+        {
+          ...params.turnConfig,
+          developerInstructions: params.instructions,
+          sandbox: params.sandbox,
+          ...threadIdentity,
+        }
+      )
+    );
+  } catch (error) {
+    if (
+      params.resumeId !== undefined &&
+      error instanceof CodexThreadNotFoundError
+    ) {
+      params.onExpired();
+      // biome-ignore lint/style/useErrorCause: Raw app-server diagnostics are intentionally withheld.
+      throw new SessionExpiredError(params.resumeId);
+    }
+    throw error;
+  }
+  const threadId = record(started.thread).id;
+  if (typeof threadId !== "string" || !threadId) {
+    throw new Error("Codex app-server did not return a thread id.");
+  }
+  return threadId;
+}
+
 async function threadParameters(run: DriverRun, resumeId?: string) {
   if (resumeId) {
-    return { threadId: resumeId };
+    return {
+      excludeTurns: true,
+      threadId: resumeId,
+    };
   }
-  if (run.tools) {
-    return { dynamicTools: await dynamicTools(run) };
-  }
-  return {};
+  return {
+    ephemeral: false,
+    experimentalRawEvents: false,
+    persistExtendedHistory: true,
+    ...(run.tools ? { dynamicTools: await dynamicTools(run) } : {}),
+  };
 }
 
 function structuredOutput(run: DriverRun) {
@@ -533,17 +575,20 @@ function structuredOutput(run: DriverRun) {
 }
 
 const UNSUPPORTED_SCHEMA_KEYS = new Set([
-  "$defs",
   "$id",
-  "$ref",
   "$schema",
   "default",
-  "definitions",
   "examples",
   "format",
   "pattern",
   "title",
 ]);
+
+const SCHEMA_MAP_KEYS = new Set(["$defs", "definitions", "properties"]);
+
+function isLocalJsonPointer(value: unknown): value is string {
+  return typeof value === "string" && (value === "#" || value.startsWith("#/"));
+}
 
 export function sanitizeCodexOutputSchema(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -556,10 +601,15 @@ export function sanitizeCodexOutputSchema(value: unknown): unknown {
   for (const [key, entry] of Object.entries(value)) {
     if (key === "const" || key === "enum") {
       result[key] = entry;
+    } else if (key === "$ref") {
+      if (isLocalJsonPointer(entry)) {
+        result[key] = entry;
+      }
     } else if (
-      key === "properties" &&
+      SCHEMA_MAP_KEYS.has(key) &&
       typeof entry === "object" &&
-      entry !== null
+      entry !== null &&
+      !Array.isArray(entry)
     ) {
       result[key] = Object.fromEntries(
         Object.entries(entry).map(([name, schema]) => [

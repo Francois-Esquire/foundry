@@ -16,6 +16,7 @@ import { liveEnvironmentOverlay } from "./environment-overlay";
 
 export type {
   ClaudeCodeDriverOptions,
+  ClaudeCodePromptCacheTtl,
   ClaudeCodeQueryFactory,
 } from "./claude-code/driver";
 // biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver and text generator.
@@ -137,7 +138,11 @@ function noMessages(signal: AbortSignal): AsyncIterable<never> {
 
 function isClaudeCodeEffort(value: unknown): value is ClaudeCodeEffort {
   return (
-    value === "low" || value === "medium" || value === "high" || value === "max"
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
   );
 }
 

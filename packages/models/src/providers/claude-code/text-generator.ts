@@ -16,7 +16,7 @@ import { validateFlexibleSchema } from "../harness/tool-exec";
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 const CLAUDE_SETTINGS_JSON = '{"disableAllHooks":true}';
 
-export type ClaudeCodeEffort = "low" | "medium" | "high" | "max";
+export type ClaudeCodeEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ClaudeCodeTextGeneratorOptions {
   readonly binPath?: string;

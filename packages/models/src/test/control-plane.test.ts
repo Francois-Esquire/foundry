@@ -686,16 +686,31 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
         return handle;
       },
     });
-    expect(piDriver.capabilities, "Pi capabilities").toEqual({
+    expect(piDriver.capabilities, "Pi capabilities with nativeTools").toEqual({
       deferredApprovals: true,
       interruption: true,
       nativeAutoReview: false,
-      nativeCodingTools: false,
+      nativeCodingTools: true,
       nativeQuestions: false,
       resume: true,
       steering: true,
-      supportedRuntimeModes: ["approval-required"],
+      supportedRuntimeModes: [
+        "approval-required",
+        "auto-accept-edits",
+        "full-access",
+      ],
     });
+    const hostOnlyPiDriver = createPiDriver({
+      agentId: "agent-pi-host-only",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: async () => piChild,
+    });
+    expect(
+      hostOnlyPiDriver.capabilities.nativeCodingTools,
+      "Pi capabilities without nativeTools report nativeCodingTools=false"
+    ).toBe(false);
     const piPermitAbort = new AbortController();
     let piReleased = 0;
     const piStream = await piDriver.run(
@@ -1234,22 +1249,112 @@ if (outIdx !== -1) {
 
     expect(
       sanitizeCodexOutputSchema({
+        $defs: {
+          Address: {
+            additionalProperties: false,
+            properties: {
+              city: { pattern: "^[A-Z]", title: "City", type: "string" },
+            },
+            required: ["city"],
+            type: "object",
+          },
+        },
+        definitions: {
+          title: {
+            default: "fallback",
+            format: "uri",
+            type: "string",
+          },
+        },
         properties: {
+          external: { $ref: "https://example.com/schema.json" },
+          home: { $ref: "#/$defs/Address" },
+          label: { $ref: "#/definitions/title" },
           literal: { const: { format: "json", title: "keep" } },
           mode: { enum: [{ format: "raw" }] },
+          parent: { $ref: "#" },
           url: { format: "uri", type: "string" },
         },
         type: "object",
       }),
-      "Codex schema sanitizer preserves const/enum literals while stripping schema keywords"
+      "Codex schema sanitizer preserves $defs, definitions, local $ref, and const/enum literals while stripping unsupported keywords and external refs"
     ).toEqual({
+      $defs: {
+        Address: {
+          additionalProperties: false,
+          properties: {
+            city: { type: "string" },
+          },
+          required: ["city"],
+          type: "object",
+        },
+      },
+      definitions: {
+        title: {
+          type: "string",
+        },
+      },
       properties: {
+        external: {},
+        home: { $ref: "#/$defs/Address" },
+        label: { $ref: "#/definitions/title" },
         literal: { const: { format: "json", title: "keep" } },
         mode: { enum: [{ format: "raw" }] },
+        parent: { $ref: "#" },
         url: { type: "string" },
       },
       type: "object",
     });
+
+    const codexIsolationBin = await writeFakeCli(
+      "fake-codex-isolation",
+      `
+import { writeFileSync } from "node:fs";
+const outIdx = process.argv.indexOf("--output-last-message");
+const outPath = outIdx >= 0 ? process.argv[outIdx + 1] : undefined;
+const payload = JSON.stringify({
+  args: process.argv.slice(2),
+  codexHome: process.env.CODEX_HOME ?? "",
+});
+if (outPath) {
+  writeFileSync(outPath, payload, "utf8");
+} else {
+  process.stdout.write(payload);
+}
+`
+    );
+    const standaloneIso = JSON.parse(
+      (
+        await createCodexTextGenerator({
+          binPath: codexIsolationBin,
+          env: { PATH: process.env.PATH ?? "" },
+        }).generate({ prompt: "iso" })
+      ).text
+    ) as { readonly args: readonly string[] };
+    expect(
+      standaloneIso.args,
+      "standalone Codex text generator passes --ignore-user-config to isolate ambient config.toml MCP servers"
+    ).toContain("--ignore-user-config");
+    const keyedIso = JSON.parse(
+      (
+        await createCodexTextGenerator({
+          binPath: codexIsolationBin,
+          env: {
+            OPENAI_API_KEY: "sk-iso-key",
+            PATH: process.env.PATH ?? "",
+          },
+        }).generate({ prompt: "iso-key" })
+      ).text
+    ) as { readonly args: readonly string[] };
+    expect(
+      keyedIso.args,
+      "API-key Codex text generator passes both --ignore-user-config and ephemeral credentials store config"
+    ).toEqual(
+      expect.arrayContaining([
+        "--ignore-user-config",
+        'cli_auth_credentials_store="ephemeral"',
+      ])
+    );
 
     if (process.platform !== "win32") {
       const pidDir = await mkdtemp(join(tmpdir(), "foundry-pgroup-"));

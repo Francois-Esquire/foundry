@@ -121,15 +121,8 @@ function codexNativeRequests(
   );
 }
 
-function isUsableGrantForSession(
-  grant: Grant,
-  sessionId: string,
-  now: number
-): boolean {
+function isUsableGrantForSession(grant: Grant, sessionId: string): boolean {
   if (grant.state !== "active") {
-    return false;
-  }
-  if (grant.expiresAt !== undefined && grant.expiresAt <= now) {
     return false;
   }
   if (grant.usesRemaining !== undefined && grant.usesRemaining <= 0) {
@@ -141,8 +134,7 @@ function isUsableGrantForSession(
 function collectValidAncestorPath(
   grant: Grant,
   grantMap: ReadonlyMap<GrantId, Grant>,
-  sessionId: string,
-  now: number
+  sessionId: string
 ): readonly GrantId[] | null {
   const ordered: GrantId[] = [grant.id];
   const visited = new Set<GrantId>(ordered);
@@ -160,7 +152,7 @@ function collectValidAncestorPath(
       if (
         parent === undefined ||
         !parent.canDelegate ||
-        !isUsableGrantForSession(parent, sessionId, now)
+        !isUsableGrantForSession(parent, sessionId)
       ) {
         return false;
       }
@@ -184,19 +176,18 @@ async function collectReachableGrantIds(
   sessionId: string
 ): Promise<ReadonlySet<GrantId>> {
   const activeGrants = await authorization.listGrants({ state: "active" });
-  const now = Date.now();
   const grantMap = new Map(activeGrants.map((grant) => [grant.id, grant]));
   const reachable = new Set<GrantId>();
   for (const grant of activeGrants) {
     if (
       !(
-        isUsableGrantForSession(grant, sessionId, now) &&
+        isUsableGrantForSession(grant, sessionId) &&
         matchesPrincipal(grant.holder, principal, "allow")
       )
     ) {
       continue;
     }
-    const path = collectValidAncestorPath(grant, grantMap, sessionId, now);
+    const path = collectValidAncestorPath(grant, grantMap, sessionId);
     if (path === null) {
       continue;
     }

@@ -8,7 +8,11 @@ import type {
   SDKPartialAssistantMessage,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { HarnessResponseFormat, StreamPart } from "@foundry/core/agents";
+import {
+  type HarnessResponseFormat,
+  SessionExpiredError,
+  type StreamPart,
+} from "@foundry/core/agents";
 import type { FinishReason, LanguageModelUsage } from "ai";
 import { CLAUDE_CODE_FRESH } from "../../claude-code-cost";
 import { record } from "../harness/payload";
@@ -18,6 +22,8 @@ import type { ReportClaudeTool } from "./tools";
 
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
 const INTERRUPT_ERROR_PATTERN = /abort|interrupt|cancel/i;
+const SESSION_EXPIRED_PATTERN =
+  /no conversation found|session.*(?:not found|expired|invalid|missing|does not exist)|(?:invalid|expired|missing|unknown)\s+session|conversation.*(?:not found|expired)/i;
 const WITHHELD_ERROR =
   "Claude Code turn failed; raw CLI diagnostics are withheld.";
 
@@ -88,9 +94,11 @@ export interface ConsumeClaudeQueryOptions {
   readonly closePrompt: () => void;
   readonly finish: () => Promise<void>;
   readonly freshTurn: boolean;
+  readonly getStderrTail?: () => string;
   readonly isDeferredInterrupt?: () => boolean;
   readonly onMessage: (message: SDKMessage) => Promise<void>;
   readonly responseFormat?: HarnessResponseFormat;
+  readonly resumedSessionId?: string;
   readonly signal: AbortSignal;
 }
 
@@ -151,6 +159,12 @@ export async function* consume(
         break;
       }
       if (step.kind === "error") {
+        if (
+          options.resumedSessionId !== undefined &&
+          isClaudeSessionExpiredError(step.error, options.getStderrTail?.())
+        ) {
+          throw new SessionExpiredError(options.resumedSessionId);
+        }
         if (
           options.isDeferredInterrupt?.() &&
           !tracker.suppressedDeferredError &&
@@ -381,6 +395,12 @@ function* handleErrorResult(
   resetTurnStreamState(tracker);
   clearPendingStructured(tracker);
   tracker.pendingFinish = undefined;
+  if (
+    options.resumedSessionId !== undefined &&
+    isClaudeSessionExpiredResult(message, options.getStderrTail?.())
+  ) {
+    throw new SessionExpiredError(options.resumedSessionId);
+  }
   if (
     options.isDeferredInterrupt?.() &&
     !tracker.suppressedDeferredError &&
@@ -749,6 +769,42 @@ function isDeferredInterruptError(error: unknown): boolean {
   return (
     error.name === "AbortError" || INTERRUPT_ERROR_PATTERN.test(error.message)
   );
+}
+
+export function isClaudeSessionExpiredError(
+  error: unknown,
+  stderrTail = ""
+): boolean {
+  if (SessionExpiredError.is(error)) {
+    return true;
+  }
+  if (error instanceof Error && SESSION_EXPIRED_PATTERN.test(error.message)) {
+    return true;
+  }
+  return stderrTail.length > 0 && SESSION_EXPIRED_PATTERN.test(stderrTail);
+}
+
+function isClaudeSessionExpiredResult(
+  message: SDKResultMessage,
+  stderrTail = ""
+): boolean {
+  const errors =
+    "errors" in message && Array.isArray(message.errors)
+      ? message.errors.filter(
+          (entry): entry is string => typeof entry === "string"
+        )
+      : [];
+  if (errors.some((entry) => SESSION_EXPIRED_PATTERN.test(entry))) {
+    return true;
+  }
+  const resultText =
+    "result" in message && typeof message.result === "string"
+      ? message.result
+      : "";
+  if (resultText.length > 0 && SESSION_EXPIRED_PATTERN.test(resultText)) {
+    return true;
+  }
+  return stderrTail.length > 0 && SESSION_EXPIRED_PATTERN.test(stderrTail);
 }
 
 function isDeferredInterruptResult(message: SDKResultMessage): boolean {

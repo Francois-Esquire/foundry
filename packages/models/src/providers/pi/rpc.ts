@@ -11,6 +11,19 @@ import { record } from "../harness/payload";
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 const PI_ERROR_CODE = -32_000;
+const PI_SESSION_EXPIRED_PATTERN =
+  /session.*(?:not found|missing|expired|unreadable|corrupt|invalid|enoent|does not exist|failed to (?:load|open|read))|(?:failed to (?:load|open|read)|cannot (?:load|open|read)|missing|unreadable|corrupt|invalid|expired)\s+session/i;
+
+export function isPiSessionExpiredMessage(message: string): boolean {
+  return message.length > 0 && PI_SESSION_EXPIRED_PATTERN.test(message);
+}
+
+export class PiSessionExpiredError extends Error {
+  constructor() {
+    super("Pi session expired.");
+    this.name = "PiSessionExpiredError";
+  }
+}
 
 function createPiCodec(): JsonRpcWireCodec {
   return {
@@ -77,11 +90,18 @@ export class PiRpc {
     });
   }
 
+  get stderrTail(): string {
+    return this.peer.stderrTail;
+  }
+
   request(type: string, data: Record<string, unknown> = {}): Promise<unknown> {
     return this.peer
       .request(type, data, { timeoutMs: REQUEST_TIMEOUT_MS })
       .catch((error: unknown) => {
         if (error instanceof JsonRpcError) {
+          if (isPiSessionExpiredMessage(error.message)) {
+            throw new PiSessionExpiredError();
+          }
           throw new Error(
             `Pi command ${type} failed; diagnostics are withheld.`
           );

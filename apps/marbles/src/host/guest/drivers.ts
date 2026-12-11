@@ -241,8 +241,27 @@ export function guestSpawn(
     sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
+const GUEST_CLAUDE_FORWARDED_ENV = [
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "MCP_CONNECTION_NONBLOCKING",
+] as const;
+
+function guestClaudeRuntimeEnv(
+  requested: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of GUEST_CLAUDE_FORWARDED_ENV) {
+    const value = requested[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 export function createClaudeCodeGuestDriver(options?: {
-  readonly effort?: "low" | "medium" | "high" | "max";
+  readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  readonly promptCacheTtl?: "5m" | "1h";
 }): GuestDriver {
   return async ({ guest, settings }) => {
     const spawn = createGuestSpawner(settings, guest.environment);
@@ -253,17 +272,32 @@ export function createClaudeCodeGuestDriver(options?: {
       agentId: settings.agentId,
       cwd: settings.hostCwd,
       modelId: settings.modelId,
+      ...(options?.promptCacheTtl === undefined
+        ? {}
+        : { promptCacheTtl: options.promptCacheTtl }),
       settings: {
         ...(options?.effort === undefined ? {} : { effort: options.effort }),
         env: { ...guest.environment },
         pathToClaudeCodeExecutable: guest.executable,
-        systemPrompt: settings.instructions,
+        systemPrompt: settings.instructions
+          ? {
+              append: settings.instructions,
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            }
+          : {
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            },
       },
       spawnClaudeCodeProcess: (request) =>
         prepareSandboxProcess(() =>
           spawn({
             argv: [guest.executable, ...request.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+            env: guestClaudeRuntimeEnv(request.env),
             signal: request.signal,
           })
         ),
@@ -308,7 +342,14 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
         await settings.container.files.copyIn({
           [path]: new TextEncoder().encode(source),
         });
-        return path;
+        return {
+          cleanup: async () => {
+            await settings.container.commands
+              .exec(["rm", "-f", path])
+              .catch(() => undefined);
+          },
+          path,
+        };
       },
     });
   },

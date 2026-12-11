@@ -65,10 +65,9 @@ export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
   options: GuestAuthOptions
 ) => Promise<GuestAuth<H>>;
 
-export interface CliHarnessDescriptor<H extends CliHarness> {
+export interface GuestDescriptor<Auth = GuestAuth> {
   artifact(architecture: GuestArchitecture): GuestArtifact;
-  env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
-  readonly executor: TurnExecutorRef & { readonly harness: H };
+  env(state: string, auth: Auth): Readonly<Record<string, string>>;
   readonly expectedVersion: string;
   readonly pathEntries?: readonly string[];
   readonly releaseBaseURL?: string;
@@ -77,9 +76,14 @@ export interface CliHarnessDescriptor<H extends CliHarness> {
   readonly usesHostCodingTools?: true;
 }
 
+export interface CliHarnessDescriptor<H extends CliHarness>
+  extends GuestDescriptor<GuestAuth<H>> {
+  readonly executor: TurnExecutorRef & { readonly harness: H };
+}
+
 const CLAUDE_SDK_VERSION = "0.3.330";
 const CLAUDE_CLI_VERSION = "2.1.330";
-const CODEX_VERSION = "0.144.6";
+const CODEX_VERSION = "0.166.0";
 const PI_VERSION = "1.3.0";
 const PI_RELEASE = `https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/`;
 const PI_CHECKSUMS: Record<GuestArchitecture, string> = {
@@ -94,7 +98,6 @@ const CODEX_MEMBERS = [
   "bin/codex",
   "bin/codex-code-mode-host",
   "codex-resources/bwrap",
-  "codex-resources/zsh/bin/zsh",
   "codex-path/rg",
   "codex-package.json",
 ];

@@ -73,6 +73,11 @@ function claudeEnvOverlay(
   return overlay;
 }
 
+const CLAUDE_DRIVER_ENV_KEYS = new Set([
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "MCP_CONNECTION_NONBLOCKING",
+]);
+
 function scopedClaudeProcessEnv(
   requested: Readonly<Record<string, string | undefined>>,
   target: Readonly<Record<string, string>>
@@ -82,7 +87,11 @@ function scopedClaudeProcessEnv(
     if (value === undefined) {
       continue;
     }
-    if (Object.hasOwn(target, name) || process.env[name] !== value) {
+    if (
+      Object.hasOwn(target, name) ||
+      CLAUDE_DRIVER_ENV_KEYS.has(name) ||
+      process.env[name] !== value
+    ) {
       env[name] = value;
     }
   }
@@ -94,7 +103,8 @@ function scopedClaudeProcessEnv(
 
 export function createLocalClaudeCodeDriver(options: {
   readonly binPath: string | null;
-  readonly effort?: "low" | "medium" | "high" | "max";
+  readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  readonly promptCacheTtl?: "5m" | "1h";
 }): LocalDriver {
   return async (input) => {
     const { createClaudeCodeDriver, spawnRecordedCli } = await import(
@@ -104,13 +114,27 @@ export function createLocalClaudeCodeDriver(options: {
       agentId: input.agentId,
       cwd: input.cwd,
       modelId: input.modelId,
+      ...(options.promptCacheTtl === undefined
+        ? {}
+        : { promptCacheTtl: options.promptCacheTtl }),
       settings: {
         ...(options.effort === undefined ? {} : { effort: options.effort }),
         env: claudeEnvOverlay(input.env),
         ...(options.binPath === null
           ? {}
           : { pathToClaudeCodeExecutable: options.binPath }),
-        ...(input.instructions ? { systemPrompt: input.instructions } : {}),
+        systemPrompt: input.instructions
+          ? {
+              append: input.instructions,
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            }
+          : {
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            },
       },
       spawnClaudeCodeProcess: (request) =>
         spawnRecordedCli({
