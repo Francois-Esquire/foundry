@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { createUsage } from "@foundry/usage";
 import {
   createAnthropic,
+  decodeAnthropicOAuthUsage,
   detectAnthropicEnvBilling,
+  readAnthropicOAuthUsage,
 } from "@foundry/usage/providers/anthropic";
 import { describe, expect, it, vi } from "vitest";
 
@@ -653,5 +655,452 @@ describe("Claude history", () => {
       "ENOTDIR"
     );
     expect(snapshot.weekly?.usedPercent, "limits still read").toBe(46);
+  });
+});
+
+describe("Anthropic OAuth usage", () => {
+  const NOW = new Date("2026-10-28T12:00:00Z");
+
+  it("requests /api/oauth/usage with beta header, redirect error policy, and decodes windows, caps, and early resets", async () => {
+    const calls: { init: RequestInit | undefined; url: string }[] = [];
+    const reading = await readAnthropicOAuthUsage({
+      accessToken: "sk-ant-oat01-secret-token",
+      clock: () => NOW,
+      fetch: async (input, init) => {
+        calls.push({ init, url: String(input) });
+        return new Response(
+          JSON.stringify({
+            cedar_ember: {
+              eligible: true,
+              grants: [
+                {
+                  clears: ["five_hour"],
+                  ends_at: "2026-11-01T00:00:00Z",
+                  id: "grant_hourly_1",
+                  paused: false,
+                  resets_left: 2,
+                  type: "session",
+                  usable_now: true,
+                },
+                {
+                  clears: ["seven_day"],
+                  ends_at: "2026-11-02T00:00:00Z",
+                  gives_back_weekly: true,
+                  id: "grant_fable_1",
+                  resets_left: 1,
+                  usable_now: true,
+                },
+                {
+                  ends_at: "2026-10-27T00:00:00Z",
+                  id: "grant_expired",
+                  resets_left: 3,
+                  type: "weekly",
+                  usable_now: true,
+                },
+                {
+                  ends_at: "2026-02-31T00:00:00Z",
+                  id: "grant_bad_date",
+                  resets_left: 1,
+                  type: "weekly",
+                  usable_now: true,
+                },
+                {
+                  id: "grant_paused",
+                  paused: true,
+                  resets_left: 1,
+                  type: "full",
+                  usable_now: true,
+                },
+                {
+                  id: "INVALID ID!",
+                  resets_left: 5,
+                  type: "full",
+                  usable_now: true,
+                },
+                {
+                  id: "grant_unknown_kind",
+                  resets_left: 2,
+                  type: "mystery",
+                  usable_now: true,
+                },
+                {
+                  id: "grant_zero_left",
+                  resets_left: 0,
+                  type: "weekly",
+                  usable_now: true,
+                },
+              ],
+              next_grant_id: "grant_hourly_1",
+            },
+            extra_usage: {
+              currency: "USD",
+              decimal_places: 2,
+              is_enabled: true,
+              monthly_limit: 5000,
+              used_credits: 1250,
+            },
+            five_hour: {
+              resets_at: "2026-10-28T17:00:00Z",
+              utilization: 24,
+            },
+            model_scoped: [
+              {
+                display_name: "Opus",
+                resets_at: "2026-11-04T00:00:00Z",
+                utilization: 60,
+              },
+            ],
+            seven_day: {
+              resets_at: "2026-11-04T00:00:00Z",
+              utilization: 55,
+            },
+            seven_day_opus: {
+              resets_at: "2026-11-04T00:00:00Z",
+              utilization: 99,
+            },
+            seven_day_sonnet: {
+              resets_at: "2026-11-04T00:00:00Z",
+              utilization: 18,
+            },
+          }),
+          { status: 200 }
+        );
+      },
+      includeEarlyResets: true,
+      userAgent: "claude-cli/2.0.0 (external, cli)",
+    });
+
+    expect(calls, "single request").toHaveLength(1);
+    expect(calls[0]?.url, "endpoint with early resets query").toBe(
+      "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
+    );
+    expect(calls[0]?.init?.method, "HTTP GET").toBe("GET");
+    expect(calls[0]?.init?.redirect, "refuses redirects").toBe("error");
+    expect(calls[0]?.init?.headers, "OAuth headers").toEqual({
+      accept: "application/json",
+      "anthropic-beta": "oauth-2025-04-20",
+      authorization: "Bearer sk-ant-oat01-secret-token",
+      "user-agent": "claude-cli/2.0.0 (external, cli)",
+    });
+
+    expect(reading, "decoded reading").toEqual({
+      details: {
+        anthropic: {
+          earlyResets: {
+            availableCount: 3,
+            nextExpiresAt: new Date("2026-11-01T00:00:00Z"),
+            nextGrantId: "grant_hourly_1",
+            options: [
+              {
+                availableCount: 2,
+                expiresAt: new Date("2026-11-01T00:00:00Z"),
+                grantId: "grant_hourly_1",
+                kind: "hourly",
+              },
+              {
+                availableCount: 1,
+                expiresAt: new Date("2026-11-02T00:00:00Z"),
+                grantId: "grant_fable_1",
+                kind: "fable",
+              },
+            ],
+          },
+          extraUsage: { enabled: true },
+        },
+      },
+      limits: [
+        {
+          duration: 5 * HOUR,
+          kind: "window",
+          resetsAt: new Date("2026-10-28T17:00:00Z"),
+          span: "hourly",
+          usedPercent: 24,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 55,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Opus",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 60,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Sonnet",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 18,
+        },
+        {
+          cap: { amount: 50, unit: "usd" },
+          kind: "spend-cap",
+          used: { amount: 12.5, unit: "usd" },
+        },
+      ],
+    });
+  });
+
+  it("refuses redirects, invalid tokens, HTTP errors, empty payloads, timeouts, and caller aborts without leaking tokens", async () => {
+    const fetchSpy = vi.fn<() => Promise<Response>>();
+    const secret = "sk-ant-oat01-never-leak";
+
+    await expect(
+      readAnthropicOAuthUsage({ accessToken: "   ", fetch: fetchSpy }),
+      "blank token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: `${secret}\r\nX-Injected: 1`,
+        fetch: fetchSpy,
+      }),
+      "CRLF token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: `${secret} extra`,
+        fetch: fetchSpy,
+      }),
+      "space in token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: `${secret}é`,
+        fetch: fetchSpy,
+      }),
+      "non-ASCII token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: fetchSpy,
+        userAgent: "bad\nagent",
+      }),
+      "CRLF user-agent"
+    ).rejects.toThrow("user-agent");
+    for (const badTimeout of [0, -5, Number.NaN]) {
+      await expect(
+        readAnthropicOAuthUsage({
+          accessToken: secret,
+          fetch: fetchSpy,
+          timeoutMs: badTimeout,
+        }),
+        `invalid timeout ${String(badTimeout)}`
+      ).rejects.toThrow("positive finite number");
+    }
+    expect(
+      fetchSpy,
+      "invalid inputs never invoke fetch"
+    ).not.toHaveBeenCalled();
+
+    const redirectedResponse = new Response(null, { status: 200 });
+    Object.defineProperty(redirectedResponse, "redirected", { value: true });
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: async () => redirectedResponse,
+      }),
+      "redirected flag refused"
+    ).rejects.toThrow("redirect");
+
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: async () => new Response(null, { status: 302 }),
+      }),
+      "3xx response refused"
+    ).rejects.toThrow("redirect");
+
+    const unauthorizedError = await readAnthropicOAuthUsage({
+      accessToken: secret,
+      fetch: async () => new Response("nope", { status: 401 }),
+    }).catch((error: unknown) => error);
+    expect(String(unauthorizedError), "401 message").toContain("unauthorized");
+    expect(String(unauthorizedError), "token never leaked").not.toContain(
+      secret
+    );
+
+    let bodyCancelled = false;
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: async () => {
+          const response = new Response("err", { status: 503 });
+          const originalCancel = response.body?.cancel.bind(response.body);
+          if (response.body) {
+            response.body.cancel = async () => {
+              bodyCancelled = true;
+              await originalCancel?.();
+            };
+          }
+          return response;
+        },
+      }),
+      "5xx failure"
+    ).rejects.toThrow("HTTP 503");
+    expect(bodyCancelled, "failed response body cancelled").toBe(true);
+
+    expect(
+      () => decodeAnthropicOAuthUsage({}, NOW),
+      "empty response rejected"
+    ).toThrow("no limits");
+
+    const rawScoped = decodeAnthropicOAuthUsage(
+      {
+        cedar_ember: {
+          eligible: true,
+          grants: [
+            {
+              clears: ["seven_day"],
+              id: "grant_weekly_only",
+              resets_left: 2,
+              usable_now: true,
+            },
+            {
+              clears: ["five_hour", "unknown_bucket"],
+              id: "grant_unknown_clears",
+              resets_left: 4,
+              usable_now: true,
+            },
+            {
+              id: "grant_used_up",
+              resets_left: 0,
+              type: "full",
+              usable_now: true,
+            },
+          ],
+          next_grant_id: "grant_used_up",
+        },
+        extra_usage: {
+          decimal_places: 2,
+          is_enabled: true,
+          monthly_limit: 2500,
+          used_credits: 500,
+        },
+        limits: [
+          {
+            kind: "weekly_scoped",
+            percent: 45,
+            resets_at: "2026-11-04T00:00:00Z",
+            scope: { model: { display_name: "Fable", id: null } },
+          },
+          {
+            kind: "weekly_scoped",
+            percent: 70,
+            resets_at: "2026-11-04T00:00:00Z",
+            scope: { model: "Opus 4" },
+          },
+        ],
+        model_scoped: [
+          { display_name: "Opus", utilization: 60 },
+          { display_name: "opus", utilization: 99 },
+        ],
+        seven_day_oauth_apps: { utilization: 10 },
+        seven_day_opus: { utilization: 88 },
+      },
+      NOW
+    );
+    expect(
+      rawScoped,
+      "raw kind=weekly_scoped with object scope.model, omitted currency cap, and exact case-insensitive dedup"
+    ).toEqual({
+      details: {
+        anthropic: {
+          earlyResets: {
+            availableCount: 2,
+            options: [
+              {
+                availableCount: 2,
+                grantId: "grant_weekly_only",
+                kind: "weekly",
+              },
+            ],
+          },
+          extraUsage: { enabled: true },
+        },
+      },
+      limits: [
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Opus",
+          span: "weekly",
+          usedPercent: 60,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Fable",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 45,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Opus 4",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 70,
+        },
+        {
+          cap: { amount: 25, unit: "usd" },
+          kind: "spend-cap",
+          used: { amount: 5, unit: "usd" },
+        },
+      ],
+    });
+
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: () => new Promise<Response>(() => undefined),
+        timeoutMs: 25,
+      }),
+      "timeout rejects even when transport ignores signal"
+    ).rejects.toThrow("did not respond within 25 ms");
+
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(init.signal?.reason);
+            });
+          }),
+        timeoutMs: 25,
+      }),
+      "timeout aborts fetch"
+    ).rejects.toThrow("did not respond within 25 ms");
+
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: fetchSpy,
+        signal: AbortSignal.abort(new Error("caller cancelled")),
+      }),
+      "pre-aborted signal"
+    ).rejects.toThrow("caller cancelled");
+
+    const syncAbort = new AbortController();
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: () => {
+          syncAbort.abort(new Error("aborted synchronously"));
+          return Promise.reject(new Error("late transport failure"));
+        },
+        signal: syncAbort.signal,
+      }),
+      "synchronously aborted transport leaves no unhandled rejection"
+    ).rejects.toThrow("aborted synchronously");
   });
 });
