@@ -186,11 +186,14 @@ function assertSafeSpawnEnvironment(
   baseEnvironment: Readonly<Record<string, string>>,
   driverEnvironment?: Readonly<Record<string, string>>
 ): void {
-  if (!isCliHarness(settings.harness)) {
+  const descriptor =
+    settings.execution?.guest ??
+    (isCliHarness(settings.harness)
+      ? CLI_HARNESSES[settings.harness]
+      : undefined);
+  if (descriptor === undefined) {
     return;
   }
-  const descriptor =
-    settings.execution?.guest ?? CLI_HARNESSES[settings.harness];
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,

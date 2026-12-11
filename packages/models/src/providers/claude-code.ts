@@ -26,6 +26,7 @@ import { liveEnvironmentOverlay } from "./environment-overlay";
 export type { ClaudeCodeDriverOptions } from "./claude-code/driver";
 // biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver and text generator.
 export { createClaudeCodeDriver } from "./claude-code/driver";
+export { spawnRecordedCli } from "./claude-code/spawn";
 export type { ClaudeCodeTextGeneratorOptions } from "./claude-code/text-generator";
 export { createClaudeCodeTextGenerator } from "./claude-code/text-generator";
 

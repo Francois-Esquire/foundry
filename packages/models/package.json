@@ -45,6 +45,11 @@
       "types": "./dist/src/drivers/pi.d.ts",
       "import": "./src/drivers/pi.ts",
       "default": "./src/drivers/pi.ts"
+    },
+    "./node": {
+      "types": "./dist/src/node.d.ts",
+      "import": "./src/node.ts",
+      "default": "./src/node.ts"
     }
   },
   "files": [

@@ -179,6 +179,7 @@ export class HarnessInteractions {
     override?: Partial<
       Pick<
         HarnessAuthoritySettings,
+        | "approvalHook"
         | "approve"
         | "authorization"
         | "onApprovalRequest"
@@ -195,6 +196,9 @@ export class HarnessInteractions {
         ? (request: LiveApproval) => this.#approve(source, request)
         : undefined);
     return {
+      ...(override?.approvalHook === undefined
+        ? {}
+        : { approvalHook: override.approvalHook }),
       authorization,
       ...(approve ? { approve } : {}),
       onApprovalRequest: async (request) => {

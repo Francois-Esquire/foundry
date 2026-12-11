@@ -4,6 +4,7 @@ import { PI_DEFAULT_MODELS, piProvider } from "@foundry/models/providers/pi";
 import { pi as piDialect } from "@foundry/prompts/providers/pi";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
+import { createLocalPiDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -91,7 +92,15 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       return {
         dialect: piDialect,
         execution: {
-          ...guestOf("pi", accountEnv, path),
+          ...guestOf(
+            "pi",
+            accountEnv,
+            path,
+            createLocalPiDriver({
+              ...(key ? { apiKey: key } : {}),
+              binPath: path,
+            })
+          ),
           ...(key ? { apiKey: key } : {}),
           ...(assertAccount ? { assertAccount } : {}),
         },

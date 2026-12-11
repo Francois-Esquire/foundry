@@ -52,7 +52,6 @@ const NOT_CONNECTED = /MCP server "missing" did not connect/;
 const ROUTE_CONFLICT =
   /returned provider "claude-code" for a session on provider "codex"/;
 const NO_NAME = /cannot name it/;
-const SANDBOX_MCP = /sandbox session cannot reach/;
 const ANOTHER_FUNCTION = /already declared by another function/;
 const NOT_JSON = /extend's input must be JSON/;
 const ANOTHER_INPUT = /was opened with another input/;
@@ -706,14 +705,16 @@ describe("failures", () => {
     expect(await deps.sessions.getSession(a.scope.session.id)).toBeNull();
   });
 
-  it("refuses MCP servers on a sandbox session", async () => {
+  it("connects MCP servers for a sandbox session and closes them if opening fails", async () => {
+    const closed = vi.spyOn(McpClient.prototype, "close");
     const reviewer = agent(() => ({ mcp: [fixtureServer], prompt: "Review." }));
     const sandbox = { exec: () => undefined } as never;
     await expect(
       new AgentsManager(managerDeps()).scoped(args()).session(reviewer, {
         sandbox,
       })
-    ).rejects.toThrow(SANDBOX_MCP);
+    ).rejects.toThrow("no sandbox in these tests");
+    expect(closed).toHaveBeenCalled();
   });
 
   it("opens nothing, and closes its servers, when the step is cancelled while an MCP server connects", async () => {

@@ -3,6 +3,7 @@ import type {
   Models,
   Provider,
   ProviderModelDefinition,
+  TextGenerator,
 } from "@foundry/models";
 import type { Dialect } from "@foundry/prompts";
 import { createUsage, type Usage } from "@foundry/usage";
@@ -568,6 +569,11 @@ export class ProviderConfiguration {
       return undefined;
     }
     return this.#instances.get(id)?.execution ?? null;
+  }
+
+  textGeneratorOf(id: string): TextGenerator | undefined {
+    const instance = this.#instances.get(id);
+    return instance?.textGenerator ?? instance?.provider.textGenerator;
   }
 
   propose(): readonly Proposal[] {
@@ -1181,7 +1187,12 @@ export class ProviderConfiguration {
           this.#options.liveEnv
         )
       : created.provider;
-    return { ...created, provider: served };
+    const textGenerator = served.textGenerator ?? created.textGenerator;
+    return {
+      ...created,
+      provider: served,
+      ...(textGenerator === undefined ? {} : { textGenerator }),
+    };
   }
 
   #create(

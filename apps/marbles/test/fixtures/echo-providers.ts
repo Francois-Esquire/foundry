@@ -9,6 +9,14 @@ function echo<S>(plugin: ProviderPlugin<S>) {
     const created = create(setup);
     return {
       ...created,
+      ...(created.execution
+        ? {
+            execution: {
+              ...created.execution,
+              localDriver: undefined,
+            },
+          }
+        : {}),
       provider: echoInstance(created.provider, () => undefined),
     };
   };

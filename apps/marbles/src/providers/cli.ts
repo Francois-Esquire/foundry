@@ -1,9 +1,10 @@
+import type { ProviderModelDefinition, TextGenerator } from "@foundry/models";
 import { z } from "zod";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { which } from "~/host/which";
 import type { CliHarness } from "~/lib/managers/cli-harnesses";
-import type { Execution } from "~/lib/providers/plugins";
+import type { Execution, LocalDriver } from "~/lib/providers/plugins";
 import { ENV_NAME } from "~/lib/providers/store";
 import { providerInstalled } from "~/providers/installed";
 
@@ -36,7 +37,8 @@ export function cli(
 export function guestOf(
   harness: CliHarness,
   env: Readonly<Record<string, string>>,
-  bin: string | null
+  bin: string | null,
+  localDriver?: LocalDriver
 ): Execution {
   return {
     ...(bin === null ? {} : { bin }),
@@ -44,6 +46,44 @@ export function guestOf(
     env,
     guest: GUEST_HARNESSES[harness],
     harness,
+    ...(localDriver === undefined ? {} : { localDriver }),
+  };
+}
+
+export function createCatalogTextGenerator(
+  base: TextGenerator,
+  models: readonly ProviderModelDefinition[],
+  defaultTextModel?: string,
+  beforeCall?: (signal?: AbortSignal) => void | Promise<void>
+): TextGenerator {
+  const resolveModelId = (requested?: string): string | undefined => {
+    if (requested !== undefined) {
+      const entry = models.find(
+        (row) => row.kind === "text" && row.id === requested
+      );
+      return entry ? entry.modelId : requested;
+    }
+    const preferred =
+      models.find(
+        (row) => row.kind === "text" && row.id === defaultTextModel
+      ) ?? models.find((row) => row.kind === "text");
+    return preferred?.modelId;
+  };
+  return {
+    generate: async (request) => {
+      await beforeCall?.(request.signal);
+      const modelId = resolveModelId(request.modelId);
+      return await base.generate(
+        modelId === undefined ? request : { ...request, modelId }
+      );
+    },
+    generateObject: async (request) => {
+      await beforeCall?.(request.signal);
+      const modelId = resolveModelId(request.modelId);
+      return await base.generateObject(
+        modelId === undefined ? request : { ...request, modelId }
+      );
+    },
   };
 }
 

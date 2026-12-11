@@ -12,6 +12,7 @@ import type {
 } from "./model-definition";
 import type { Provider, TurnLimit } from "./provider";
 import type { Route } from "./selection";
+import type { TextGenerator } from "./text-generator";
 
 export interface KindModels {
   embedding: EmbeddingModelV4;
@@ -40,6 +41,7 @@ export interface Resolution<K extends ModelKind = ModelKind> {
   release(): void;
   readonly reportedCallCost?: Provider["reportedCallCost"];
   readonly route: Route;
+  readonly textGenerator?: TextGenerator;
   readonly turnLimit: TurnLimit;
   [Symbol.dispose](): void;
 }
@@ -73,6 +75,43 @@ export function resolution<K extends ModelKind>(
       leases.give(provider);
     }
   };
+  const withDefaultModel = <T extends { readonly modelId?: string }>(
+    request: T
+  ): T =>
+    request.modelId === undefined
+      ? { ...request, modelId: definition.modelId }
+      : request;
+  const textGenerator: TextGenerator | undefined =
+    kind === "text" && provider.textGenerator !== undefined
+      ? {
+          generate: async (request) => {
+            const generator = provider.textGenerator as TextGenerator;
+            const wasHeld = held;
+            hold();
+            try {
+              return await generator.generate(withDefaultModel(request));
+            } catch (error) {
+              if (!wasHeld) {
+                release();
+              }
+              throw error;
+            }
+          },
+          generateObject: async (request) => {
+            const generator = provider.textGenerator as TextGenerator;
+            const wasHeld = held;
+            hold();
+            try {
+              return await generator.generateObject(withDefaultModel(request));
+            } catch (error) {
+              if (!wasHeld) {
+                release();
+              }
+              throw error;
+            }
+          },
+        }
+      : undefined;
   return {
     definition,
     hold,
@@ -103,6 +142,7 @@ export function resolution<K extends ModelKind>(
     }),
     release,
     route,
+    ...(textGenerator === undefined ? {} : { textGenerator }),
     [Symbol.dispose]: release,
     turnLimit,
   };
