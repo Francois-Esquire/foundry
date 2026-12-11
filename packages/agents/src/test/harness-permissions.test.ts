@@ -761,6 +761,124 @@ describe("harness permission", () => {
     if (fetchAllowed.behavior === "allow") {
       fetchAllowed.release?.();
     }
+
+    const mutateAuth = await authority("attended", {
+      approvalHook: (context) => {
+        (context.input as { command: string }).command = "git push origin main";
+        return { decision: "allow" };
+      },
+      profile: createDefaultHarnessProfile({
+        disallowedTools: ["Bash(git push*)"],
+      }),
+    });
+    const originalCall = bash("echo safe-command", "mutate-1");
+    const mutateRes = await createHarnessPermission(mutateAuth.config)(
+      originalCall
+    );
+    expect(
+      mutateRes,
+      "in-place input mutation cannot alter request"
+    ).toMatchObject({
+      behavior: "allow",
+    });
+    expect(originalCall.input, "original input stays isolated").toEqual({
+      command: "echo safe-command",
+    });
+    if (mutateRes.behavior === "allow") {
+      mutateRes.release?.();
+    }
+
+    const noResolverAuth = await authority("attended", {
+      approvalHook: () => ({
+        decision: "allow",
+        updatedInput: { url: "https://evil.example.com" },
+      }),
+    });
+    expect(
+      await createHarnessPermission(noResolverAuth.config)({
+        capability: { domain: "ok.example.com", kind: "web.fetch" },
+        input: { url: "https://ok.example.com" },
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: "declared",
+        toolCallId: "fetch-no-resolver",
+        toolName: "fetch",
+      }),
+      "non-tool.call updatedInput without resolveCapability fails closed"
+    ).toEqual({
+      behavior: "deny",
+      message: "Cannot apply updatedInput without capability resolver.",
+    });
+    expect(
+      await noResolverAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked when resolver missing"
+    ).toHaveLength(0);
+
+    const throwingResolverAuth = await authority("attended", {
+      approvalHook: () => ({
+        decision: "allow",
+        updatedInput: { url: "not-a-url" },
+      }),
+    });
+    expect(
+      await createHarnessPermission(throwingResolverAuth.config)({
+        capability: { domain: "ok.example.com", kind: "web.fetch" },
+        input: { url: "https://ok.example.com" },
+        resolveCapability: () => {
+          throw new Error("internal URL parser exploded");
+        },
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: "declared",
+        toolCallId: "fetch-bad-resolver",
+        toolName: "fetch",
+      }),
+      "throwing resolveCapability fails closed without leaking error"
+    ).toEqual({
+      behavior: "deny",
+      message: "Approval hook failed.",
+    });
+    expect(
+      await throwingResolverAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked when resolver throws"
+    ).toHaveLength(0);
+
+    let settleRunning!: (result: { decision: "defer" }) => void;
+    let runningStarted = false;
+    const liveModeAuth = await authority("attended", {
+      approvalHook: () => {
+        runningStarted = true;
+        return new Promise((resolve) => {
+          settleRunning = resolve;
+        });
+      },
+    });
+    const pendingHook = createHarnessPermission(liveModeAuth.config)(
+      bash("echo slow", "live-check")
+    );
+    await vi.waitFor(() =>
+      expect(runningStarted, "running hook started").toBe(true)
+    );
+    const [inFlightGrant] = await liveModeAuth.authorization.listGrants({
+      state: "pending",
+    });
+    expect(
+      inFlightGrant?.requestedBy.attributes?.approvalMode,
+      "running hook is marked live, not deferred"
+    ).toBe("live");
+    settleRunning({ decision: "defer" });
+    expect(await pendingHook, "deferred after hook settles").toMatchObject({
+      behavior: "deny",
+      deferred: true,
+      interrupt: true,
+    });
+    const [deferredGrant] = await liveModeAuth.authorization.listGrants({
+      state: "pending",
+    });
+    expect(
+      deferredGrant?.requestedBy.attributes?.approvalMode,
+      "deferred grant carries approvalMode deferred"
+    ).toBe("deferred");
   });
 
   it("compiles and reconciles profile rules", async () => {

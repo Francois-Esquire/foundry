@@ -150,14 +150,18 @@ export class AgentHarness {
   async stream<OUTPUT extends Output.Output = never>(
     opts: LoopAgentStreamParameters<OUTPUT>
   ): Promise<AgentHarnessStream<OUTPUT>> {
-    const turnState = createTurnPermitState(opts.abortSignal);
+    const turnController = new AbortController();
+    const turnSignal = opts.abortSignal
+      ? AbortSignal.any([turnController.signal, opts.abortSignal])
+      : turnController.signal;
+    const turnState = createTurnPermitState(turnSignal);
     const releaseTurn = () => {
       this.#releasePendingPermits(turnState.toolCallIds);
       turnState.toolCallIds.clear();
     };
-    opts.abortSignal?.addEventListener("abort", releaseTurn, { once: true });
+    turnSignal.addEventListener("abort", releaseTurn, { once: true });
     const cleanup = () => {
-      opts.abortSignal?.removeEventListener("abort", releaseTurn);
+      turnSignal.removeEventListener("abort", releaseTurn);
       releaseTurn();
     };
 
@@ -165,6 +169,7 @@ export class AgentHarness {
     try {
       result = await this.agent.stream({
         ...opts,
+        abortSignal: turnSignal,
         onEnd: async (event) => {
           cleanup();
           await opts.onEnd?.(event);
@@ -186,6 +191,9 @@ export class AgentHarness {
           experimentalContext: this.#toolsContext,
           messages: opts.messages ?? [],
         }),
+        () => {
+          turnController.abort(new Error("Agent stream cancelled."));
+        },
         cleanup
       ),
       result,
@@ -219,13 +227,19 @@ export class AgentHarness {
 
 async function* withStreamCleanup<T>(
   source: AsyncIterable<T>,
+  onCancel: () => void,
   cleanup: () => void
 ): AsyncIterable<T> {
+  let completed = false;
   try {
     for await (const item of source) {
       yield item;
     }
+    completed = true;
   } finally {
+    if (!completed) {
+      onCancel();
+    }
     cleanup();
   }
 }
@@ -248,6 +262,9 @@ function resolveCheckpoint(input: ResolveCheckpointInput): {
   readonly ensureProfile?: (authoritySessionId: string) => Promise<void>;
   readonly resolvedPermission?: HarnessPermissionCallback;
 } {
+  if (input.permission !== undefined && input.approvalHook !== undefined) {
+    throw new Error("Cannot specify both permission and approvalHook.");
+  }
   const needsCheckpoint =
     input.permission === undefined &&
     (input.profile !== undefined ||

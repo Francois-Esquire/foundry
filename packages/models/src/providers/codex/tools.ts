@@ -106,6 +106,8 @@ export async function answerRequest(
         toolCallId,
         toolName,
       });
+    } else {
+      result.release?.();
     }
     const response =
       method === "item/permissions/requestApproval"
@@ -209,19 +211,25 @@ async function callHostTool(
     return;
   }
   if (!tool?.execute) {
+    result.release?.();
     connection.respond(id, toolResponse("Unknown host tool", false));
     return;
   }
+  const executionSignal =
+    result.signal === undefined
+      ? run.signal
+      : AbortSignal.any([run.signal, result.signal]);
   try {
     const input = result.updatedInput ?? params.arguments;
     const validated = await asSchema(tool.inputSchema).validate?.(input);
     if (validated && !validated.success) {
       throw new Error("Invalid host tool arguments");
     }
+    executionSignal.throwIfAborted();
     const output = await tool.execute(
       validated?.success ? validated.value : input,
       {
-        abortSignal: run.signal,
+        abortSignal: executionSignal,
         context: { activityId: context.activityId },
         messages: [],
         toolCallId,
@@ -247,6 +255,8 @@ async function callHostTool(
   } catch {
     await report({ ...call, outcome: "failed", reason: "Host tool failed" });
     connection.respond(id, toolResponse("Host tool failed", false));
+  } finally {
+    result.release?.();
   }
 }
 

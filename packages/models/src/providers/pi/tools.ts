@@ -47,51 +47,61 @@ export async function executePiTool(
     if (!tool?.execute) {
       throw new Error("Unknown host tool");
     }
-    const permission = isHarnessQuestionTool(tool)
-      ? { behavior: "allow" as const }
-      : await run.permission({
-          ...request,
-          ...toolPermissionMeta(tool, {
-            agentId,
-            input: request.input,
+    let releasePermit: (() => void) | undefined;
+    try {
+      const permission = isHarnessQuestionTool(tool)
+        ? { behavior: "allow" as const }
+        : await run.permission({
+            ...request,
+            ...toolPermissionMeta(tool, {
+              agentId,
+              input: request.input,
+              sessionId: run.sessionId,
+              toolCallId: request.toolCallId,
+            }),
             sessionId: run.sessionId,
-            toolCallId: request.toolCallId,
-          }),
-          sessionId: run.sessionId,
-          signal: run.signal,
+            signal: run.signal,
+          });
+      if (permission.behavior === "deny") {
+        await report({
+          ...request,
+          outcome: "refused",
+          reason: permission.message,
         });
-    if (permission.behavior === "deny") {
-      await report({
-        ...request,
-        outcome: "refused",
-        reason: permission.message,
+        return { success: false, text: permission.message };
+      }
+      releasePermit = permission.release;
+      const executionSignal =
+        permission.signal === undefined
+          ? run.signal
+          : AbortSignal.any([run.signal, permission.signal]);
+      const input = permission.updatedInput ?? request.input;
+      const validated = await validateToolInput(tool, input);
+      executionSignal.throwIfAborted();
+      const output = await tool.execute(validated, {
+        abortSignal: executionSignal,
+        context: {},
+        messages: [],
+        toolCallId: request.toolCallId,
       });
-      return { success: false, text: permission.message };
+      if (
+        typeof output === "object" &&
+        output !== null &&
+        Symbol.asyncIterator in output
+      ) {
+        throw new Error("Streaming host tools are not supported by Pi.");
+      }
+      await report({ ...request, outcome: "ran" });
+      return {
+        success: true,
+        text:
+          typeof output === "string"
+            ? output
+            : (JSON.stringify(output) ?? "null"),
+      };
+    } finally {
+      releasePermit?.();
     }
-    const input = permission.updatedInput ?? request.input;
-    const validated = await validateToolInput(tool, input);
-    run.signal.throwIfAborted();
-    const output = await tool.execute(validated, {
-      abortSignal: run.signal,
-      context: {},
-      messages: [],
-      toolCallId: request.toolCallId,
-    });
-    if (
-      typeof output === "object" &&
-      output !== null &&
-      Symbol.asyncIterator in output
-    ) {
-      throw new Error("Streaming host tools are not supported by Pi.");
-    }
-    await report({ ...request, outcome: "ran" });
-    return {
-      success: true,
-      text:
-        typeof output === "string"
-          ? output
-          : (JSON.stringify(output) ?? "null"),
-    };
   } catch {
     await report({ ...request, outcome: "failed", reason: "Host tool failed" });
     return { success: false, text: "Host tool failed" };

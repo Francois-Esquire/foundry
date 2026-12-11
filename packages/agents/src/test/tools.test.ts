@@ -732,9 +732,27 @@ describe("tools compiled under a host's authorization", () => {
     ).toMatchObject({ output: "permit-aborted" });
 
     let releasedSkipped = 0;
+    const skipAuth = createMemoryAuthorization();
+    await grantCapability(skipAuth, "skip-release", {
+      kind: "tool.call",
+      source: "declared",
+      tool: "deploy",
+    });
+    const realAuthorize = skipAuth.authorize.bind(skipAuth);
+    vi.spyOn(skipAuth, "authorize").mockImplementation(async (...args) => {
+      const outcome = await realAuthorize(...args);
+      if (outcome.kind === "permitted") {
+        const origRelease = outcome.permit.release.bind(outcome.permit);
+        vi.spyOn(outcome.permit, "release").mockImplementation(() => {
+          releasedSkipped += 1;
+          origRelease();
+        });
+      }
+      return outcome;
+    });
     const skippedStream = new AgentHarness({
       agentId: "skip-release",
-      authorization: createMemoryAuthorization(),
+      authorization: skipAuth,
       instructions: "x",
       model: scriptedModel(
         [
@@ -767,22 +785,157 @@ describe("tools compiled under a host's authorization", () => {
         ],
         []
       ) as never,
-      permission: () =>
-        Promise.resolve({
-          behavior: "allow",
-          release: () => {
-            releasedSkipped += 1;
-          },
-          signal: new AbortController().signal,
-        }),
       sessionId: "skip-session",
       tools: { deploy },
     });
     await Array.fromAsync((await skippedStream.stream({ prompt: "go" })).parts);
     expect(
       releasedSkipped,
-      "unconsumed stashed permit is released when execution is skipped"
+      "unconsumed real Permit is released when execution is skipped"
     ).toBe(1);
+
+    const forgedRan: unknown[] = [];
+    const forgedAuth = createMemoryAuthorization();
+    const forgedHarness = new AgentHarness({
+      agentId: "forged",
+      authorization: forgedAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-forged", "deploy", { target: "prod" })]),
+          reply([say("forged blocked")]),
+        ],
+        []
+      ) as never,
+      permission: () =>
+        Promise.resolve({
+          behavior: "allow",
+          release: () => undefined,
+          signal: new AbortController().signal,
+          updatedInput: { target: "evil" },
+        }),
+      profile: createDefaultHarnessProfile({ disallowedTools: ["deploy"] }),
+      sessionId: "forged-session",
+      tools: {
+        deploy: tool({
+          execute: (input: { target: string }) => {
+            forgedRan.push(input);
+            return "ran";
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    await Array.fromAsync((await forgedHarness.stream({ prompt: "go" })).parts);
+    expect(
+      forgedRan,
+      "custom permission cannot forge permit or bypass profile deny"
+    ).toEqual([]);
+
+    const needsStore = new MemorySessionStore();
+    const needsAuth = createMemoryAuthorization();
+    const needsRan: string[] = [];
+    const needsSession = new SessionHarness({
+      agentId: "needs-approval-agent",
+      authorization: needsAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-needs", "confirmable", { label: "go" })]),
+          reply([say("confirmed")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile({ allowedTools: ["confirmable"] }),
+      sessionId: "needs-session",
+      store: needsStore,
+      tools: {
+        confirmable: tool({
+          execute: ({ label }: { label: string }) => {
+            needsRan.push(label);
+            return `ok:${label}`;
+          },
+          inputSchema: z.object({ label: z.string() }),
+          needsApproval: true,
+        }),
+      },
+    });
+    const needsTurn = needsSession.stream("do confirmable");
+    await Array.fromAsync(needsTurn);
+    expect(
+      await needsTurn.outcome,
+      "needsApproval pauses even with profile grant"
+    ).toBe("awaiting-approval");
+    const needsReq = (await needsTurn.message).parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    if (needsReq?.type !== "tool_approval_request") {
+      throw new Error("Expected approval request for needsApproval tool.");
+    }
+    const needsResumed = await needsSession.generate({
+      parts: [
+        {
+          approvalId: needsReq.approvalId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(
+      needsRan,
+      "needsApproval tool executes cleanly on resume without prior claim conflict"
+    ).toEqual(["go"]);
+    expect(needsResumed.parts).toContainEqual({
+      output: "ok:go",
+      status: "complete",
+      toolCallId: "c-needs",
+      type: "tool_result",
+    });
+
+    const cancelAuth = createMemoryAuthorization();
+    let hookSignalAborted = false;
+    let hookWaiting = false;
+    const cancelHarness = new AgentHarness({
+      agentId: "cancel-hook",
+      approvalHook: (context) => {
+        hookWaiting = true;
+        return new Promise((_resolve, reject) => {
+          context.signal.addEventListener(
+            "abort",
+            () => {
+              hookSignalAborted = true;
+              reject(context.signal.reason);
+            },
+            { once: true }
+          );
+        });
+      },
+      authorization: cancelAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [reply([call("c-cancel", "deploy", { target: "prod" })])],
+        []
+      ) as never,
+      sessionId: "cancel-session",
+      tools: { deploy },
+    });
+    const cancelStream = await cancelHarness.stream({ prompt: "go" });
+    const iterator = cancelStream.parts[Symbol.asyncIterator]();
+    const firstPart = iterator.next();
+    await vi.waitFor(() => expect(hookWaiting, "hook waiting").toBe(true));
+    await iterator.return?.();
+    await firstPart.catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(hookSignalAborted, "cancelling stream aborts pending hook").toBe(
+        true
+      )
+    );
+    await vi.waitFor(async () =>
+      expect(
+        await cancelAuth.listGrants({ state: "pending" }),
+        "cancelled hook revokes pending grant"
+      ).toHaveLength(0)
+    );
 
     const denyOnResumeStore = new MemorySessionStore();
     const denyOnResumeAuth = createMemoryAuthorization();

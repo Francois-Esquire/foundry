@@ -1,6 +1,8 @@
 import type {
   AccessRequest,
+  Authorization,
   Grant,
+  Permit,
   Principal,
   Scope,
 } from "@foundry/authorization";
@@ -39,6 +41,46 @@ import { deriveInvocationId } from "./tool-compiler";
 const MAX_SUMMARY = 240;
 const MAX_DETAIL = 2000;
 const TRUNCATION_MARKER = "… [truncated]";
+
+interface AuthenticPermitRecord {
+  readonly authorization: Authorization;
+  readonly invocationId: string;
+  readonly permit: Permit;
+}
+
+const authenticPermits = new WeakMap<object, AuthenticPermitRecord>();
+
+function createAuthenticAllowResult(
+  authorization: Authorization,
+  invocationId: string,
+  permit: Permit,
+  updatedInput?: { readonly value: unknown }
+): Extract<HarnessPermissionResult, { behavior: "allow" }> {
+  const result: Extract<HarnessPermissionResult, { behavior: "allow" }> = {
+    behavior: "allow",
+    release: () => permit.release(),
+    signal: permit.signal,
+    ...(updatedInput === undefined ? {} : { updatedInput: updatedInput.value }),
+  };
+  authenticPermits.set(result, { authorization, invocationId, permit });
+  return result;
+}
+
+export function verifyAuthenticPermit(
+  result: Extract<HarnessPermissionResult, { behavior: "allow" }>,
+  authorization: Authorization,
+  invocationId: string
+): Permit | undefined {
+  const record = authenticPermits.get(result);
+  if (
+    record === undefined ||
+    record.authorization !== authorization ||
+    record.invocationId !== invocationId
+  ) {
+    return undefined;
+  }
+  return record.permit;
+}
 
 export interface ApprovalContext extends AgentApprovalRequest {
   readonly accessRequest: AccessRequest;
@@ -102,6 +144,14 @@ export type HarnessPermissionSettings = Omit<
 > & {
   store?: SessionStore;
 };
+
+function cloneInput<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
 
 export function summarizeHarnessInput(input: unknown): string {
   if (typeof input === "string") {
@@ -169,79 +219,89 @@ function capabilityFor(
   );
 }
 
-function accessRequestFor(
+function requestedByFor(
   settings: Pick<
     HarnessPermissionSettings,
     "agentGeneration" | "agentId" | "authoritySessionId" | "principalAttributes"
   >,
   request: Pick<
     HarnessPermissionRequest,
-    | "activityId"
-    | "capability"
-    | "input"
-    | "sessionId"
-    | "source"
-    | "toolCallId"
-    | "toolName"
+    "activityId" | "input" | "sessionId" | "source" | "toolCallId" | "toolName"
   >,
+  authoritySessionId: string,
   approvalMode: "live" | "deferred"
-): {
-  readonly accessRequest: AccessRequest;
-  readonly capability: Capability;
-  readonly invocationId: string;
-  readonly requestedBy: ReturnType<typeof agentPrincipal>;
-} {
-  const capability = capabilityFor(request);
-  const authoritySessionId = settings.authoritySessionId ?? request.sessionId;
-  const invocationId = deriveInvocationId(
-    {
-      agentGeneration: settings.agentGeneration,
-      agentId: settings.agentId,
-      sessionId: request.sessionId,
-    },
-    request.toolCallId
-  );
-  const accessRequest = capabilityToAccessRequest({
+): ReturnType<typeof agentPrincipal> {
+  return agentPrincipal(settings.agentId, settings.agentGeneration, {
+    ...settings.principalAttributes,
+    agentId: settings.agentId,
+    ...(settings.agentGeneration === undefined
+      ? {}
+      : { agentGeneration: settings.agentGeneration }),
+    approvalMode,
+    inputSummary: summarizeHarnessInput(request.input),
+    recordSessionId: request.sessionId,
+    sessionId: authoritySessionId,
+    toolCallId: request.toolCallId,
+    toolName: request.toolName,
+    toolSource: request.source ?? "harness",
+    ...(request.activityId === undefined
+      ? {}
+      : { activityId: request.activityId }),
+  });
+}
+
+function buildAccessRequest(
+  settings: Pick<
+    HarnessPermissionSettings,
+    "agentGeneration" | "agentId" | "principalAttributes"
+  >,
+  capability: Capability,
+  input: unknown,
+  invocationId: string,
+  authoritySessionId: string
+): AccessRequest {
+  return capabilityToAccessRequest({
     agentGeneration: settings.agentGeneration,
     agentId: settings.agentId,
     capability,
-    input: request.input,
+    input,
     invocationId,
     ...(settings.principalAttributes === undefined
       ? {}
       : { principalAttributes: settings.principalAttributes }),
     sessionId: authoritySessionId,
   });
-  const requestedBy = agentPrincipal(
-    settings.agentId,
-    settings.agentGeneration,
-    {
-      ...settings.principalAttributes,
-      agentId: settings.agentId,
-      ...(settings.agentGeneration === undefined
-        ? {}
-        : { agentGeneration: settings.agentGeneration }),
-      approvalMode,
-      inputSummary: summarizeHarnessInput(request.input),
-      recordSessionId: request.sessionId,
-      sessionId: authoritySessionId,
-      toolCallId: request.toolCallId,
-      toolName: request.toolName,
-      toolSource: request.source ?? "harness",
-      ...(request.activityId === undefined
-        ? {}
-        : { activityId: request.activityId }),
-    }
-  );
-  return { accessRequest, capability, invocationId, requestedBy };
+}
+
+function buildApprovalRecord(
+  settings: Pick<HarnessPermissionSettings, "agentGeneration" | "agentId">,
+  request: Pick<
+    HarnessPermissionRequest,
+    "activityId" | "input" | "toolCallId" | "toolName"
+  >,
+  capability: Capability,
+  approvalId: string
+): AgentApprovalRequest {
+  return {
+    activityId: request.activityId,
+    agentGeneration: settings.agentGeneration,
+    agentId: settings.agentId,
+    approvalId,
+    capability,
+    input: summarizeHarnessInput(request.input),
+    toolCallId: request.toolCallId,
+    toolName: request.toolName,
+  };
 }
 
 function legacyApproveHook(
   settings: HarnessPermissionSettings,
   approve: NonNullable<HarnessPermissionSettings["approve"]>,
-  approval: AgentApprovalRequest
+  approval: AgentApprovalRequest,
+  ensureLivePersisted: () => Promise<void>
 ): ApprovalHook {
   return async (context) => {
+    await ensureLivePersisted();
     await settings.onApprovalRequest?.({
       ...approval,
       approvalMode: "live",
@@ -289,16 +349,29 @@ export function createHarnessPermission(
     settings.approve !== undefined &&
     settings.profile.mode === "attended" &&
     settings.profile.unresolved === "ask";
-  const initialApprovalMode: "live" | "deferred" =
-    settings.approvalHook === undefined && legacyLive ? "live" : "deferred";
+  const hasHook = settings.approvalHook !== undefined || legacyLive;
 
   return async (request) => {
     request.signal.throwIfAborted();
     const authoritySessionId = settings.authoritySessionId ?? request.sessionId;
     await reconcileProfile(authoritySessionId);
 
-    const { accessRequest, capability, invocationId, requestedBy } =
-      accessRequestFor(settings, request, initialApprovalMode);
+    const capability = capabilityFor(request);
+    const invocationId = deriveInvocationId(
+      {
+        agentGeneration: settings.agentGeneration,
+        agentId: settings.agentId,
+        sessionId: request.sessionId,
+      },
+      request.toolCallId
+    );
+    const accessRequest = buildAccessRequest(
+      settings,
+      capability,
+      request.input,
+      invocationId,
+      authoritySessionId
+    );
 
     const decision = await settings.authorization.check(accessRequest);
     if (decision.kind === "deny") {
@@ -311,65 +384,140 @@ export function createHarnessPermission(
         { idempotent: true, openPending: false, signal: request.signal }
       );
       if (outcome.kind === "permitted") {
-        return {
-          behavior: "allow",
-          release: () => outcome.permit.release(),
-          signal: outcome.permit.signal,
-        };
+        return createAuthenticAllowResult(
+          settings.authorization,
+          invocationId,
+          outcome.permit
+        );
       }
       if (outcome.kind === "denied") {
         return { behavior: "deny", message: outcome.reason };
       }
     }
 
+    if (!hasHook) {
+      return await openDeferredApproval(
+        settings,
+        request,
+        capability,
+        invocationId,
+        authoritySessionId
+      );
+    }
+
     const pendingGrant = await settings.authorization.request({
       holder: agentPrincipalMatcher(settings.agentId, settings.agentGeneration),
       invocationId,
-      requestedBy,
+      requestedBy: requestedByFor(
+        settings,
+        request,
+        authoritySessionId,
+        "live"
+      ),
       scope: capabilityToScope(capability),
       sessionId: authoritySessionId,
     });
-    const approval = await persistApprovalRequest(
+    const approval = buildApprovalRecord(
       settings,
       request,
       capability,
-      pendingGrant.id,
-      initialApprovalMode
+      pendingGrant.id
     );
+    let livePersisted = false;
+    const ensureLivePersisted = async () => {
+      if (livePersisted) {
+        return;
+      }
+      livePersisted = true;
+      await persistApprovalRequest(settings, request, approval, "live");
+    };
 
-    const legacyHook =
-      legacyLive && settings.approve !== undefined
-        ? legacyApproveHook(settings, settings.approve, approval)
-        : undefined;
-    const effectiveHook =
-      settings.approvalHook && legacyHook
-        ? composeApprovalHooks(settings.approvalHook, legacyHook)
-        : (settings.approvalHook ?? legacyHook);
+    const effectiveHook = composeEffectiveHook(
+      settings,
+      legacyLive,
+      approval,
+      ensureLivePersisted
+    );
 
     if (effectiveHook === undefined) {
-      return await deferApproval(settings, request, approval);
+      await settings.authorization
+        .revoke(
+          { grantId: pendingGrant.id, kind: "grant" },
+          "Approval deferred."
+        )
+        .catch(() => undefined);
+      return await openDeferredApproval(
+        settings,
+        request,
+        capability,
+        invocationId,
+        authoritySessionId
+      );
     }
 
-    return await evaluateApprovalHook(
-      settings,
-      effectiveHook,
-      request,
-      pendingGrant,
-      approval,
-      capability,
-      authoritySessionId,
+    return await evaluateApprovalHook({
       accessRequest,
-      invocationId
-    );
+      approval,
+      authoritySessionId,
+      capability,
+      ensureLivePersisted,
+      hook: effectiveHook,
+      invocationId,
+      pendingGrant,
+      request,
+      settings,
+    });
   };
 }
 
-async function deferApproval(
+function composeEffectiveHook(
+  settings: HarnessPermissionSettings,
+  legacyLive: boolean,
+  approval: AgentApprovalRequest,
+  ensureLivePersisted: () => Promise<void>
+): ApprovalHook | undefined {
+  const legacyHook =
+    legacyLive && settings.approve !== undefined
+      ? legacyApproveHook(
+          settings,
+          settings.approve,
+          approval,
+          ensureLivePersisted
+        )
+      : undefined;
+  if (settings.approvalHook && legacyHook) {
+    return composeApprovalHooks(settings.approvalHook, legacyHook);
+  }
+  return settings.approvalHook ?? legacyHook;
+}
+
+async function openDeferredApproval(
   settings: HarnessPermissionSettings,
   request: HarnessPermissionRequest,
-  approval: AgentApprovalRequest,
+  capability: Capability,
+  invocationId: string,
+  authoritySessionId: string,
   reason?: string
 ): Promise<HarnessPermissionResult> {
+  const deferredGrant = await settings.authorization.request({
+    holder: agentPrincipalMatcher(settings.agentId, settings.agentGeneration),
+    invocationId,
+    requestedBy: requestedByFor(
+      settings,
+      request,
+      authoritySessionId,
+      "deferred"
+    ),
+    scope: capabilityToScope(capability),
+    sessionId: authoritySessionId,
+  });
+  const approval = buildApprovalRecord(
+    settings,
+    request,
+    capability,
+    deferredGrant.id
+  );
+  await persistApprovalRequest(settings, request, approval, "deferred");
   await settings.onApprovalRequest?.({
     ...approval,
     approvalMode: "deferred",
@@ -383,21 +531,35 @@ async function deferApproval(
   };
 }
 
-async function evaluateApprovalHook(
-  settings: HarnessPermissionSettings,
-  hook: ApprovalHook,
-  request: HarnessPermissionRequest,
-  pendingGrant: Grant,
-  approval: AgentApprovalRequest,
-  capability: Capability,
-  authoritySessionId: string,
-  accessRequest: AccessRequest,
-  invocationId: string
-): Promise<HarnessPermissionResult> {
+async function evaluateApprovalHook(args: {
+  readonly accessRequest: AccessRequest;
+  readonly approval: AgentApprovalRequest;
+  readonly authoritySessionId: string;
+  readonly capability: Capability;
+  readonly ensureLivePersisted: () => Promise<void>;
+  readonly hook: ApprovalHook;
+  readonly invocationId: string;
+  readonly pendingGrant: Grant;
+  readonly request: HarnessPermissionRequest;
+  readonly settings: HarnessPermissionSettings;
+}): Promise<HarnessPermissionResult> {
+  const {
+    accessRequest,
+    approval,
+    authoritySessionId,
+    capability,
+    ensureLivePersisted,
+    hook,
+    invocationId,
+    pendingGrant,
+    request,
+    settings,
+  } = args;
+
   const context: ApprovalContext = {
     ...approval,
-    accessRequest,
-    input: request.input,
+    accessRequest: cloneInput(accessRequest),
+    input: cloneInput(request.input),
     inputSummary: summarizeHarnessInput(request.input),
     sessionId: request.sessionId,
     signal: request.signal,
@@ -434,8 +596,21 @@ async function evaluateApprovalHook(
   }
 
   if (hookResult.decision === "defer") {
-    return await deferApproval(settings, request, approval, hookResult.reason);
+    await settings.authorization.revoke(
+      { grantId: pendingGrant.id, kind: "grant" },
+      "Approval deferred."
+    );
+    return await openDeferredApproval(
+      settings,
+      request,
+      capability,
+      invocationId,
+      authoritySessionId,
+      hookResult.reason
+    );
   }
+
+  await ensureLivePersisted();
 
   if (hookResult.decision === "deny") {
     await applyGrantResolution(
@@ -460,51 +635,127 @@ async function evaluateApprovalHook(
     };
   }
 
-  return await settleAllowedHook(
-    settings,
-    request,
-    pendingGrant,
-    capability,
-    authoritySessionId,
+  return await settleAllowedHook({
     accessRequest,
+    authoritySessionId,
+    capability,
+    hookResult,
     invocationId,
-    hookResult
-  );
+    pendingGrant,
+    request,
+    settings,
+  });
 }
 
-async function settleAllowedHook(
-  settings: HarnessPermissionSettings,
-  request: HarnessPermissionRequest,
-  pendingGrant: Grant,
-  capability: Capability,
-  authoritySessionId: string,
-  accessRequest: AccessRequest,
-  invocationId: string,
-  hookResult: Extract<ApprovalHookResult, { decision: "allow" }>
-): Promise<HarnessPermissionResult> {
+async function resolveUpdatedTarget(args: {
+  readonly authoritySessionId: string;
+  readonly capability: Capability;
+  readonly effectiveInput: unknown;
+  readonly invocationId: string;
+  readonly pendingGrant: Grant;
+  readonly request: HarnessPermissionRequest;
+  readonly settings: HarnessPermissionSettings;
+}): Promise<
+  | {
+      readonly effectiveAccessRequest: AccessRequest;
+      readonly effectiveCapability: Capability;
+    }
+  | { readonly deniedMessage: string }
+> {
+  const {
+    authoritySessionId,
+    capability,
+    effectiveInput,
+    invocationId,
+    pendingGrant,
+    request,
+    settings,
+  } = args;
+
+  if (
+    capability.kind !== "tool.call" &&
+    request.resolveCapability === undefined
+  ) {
+    await settings.authorization
+      .revoke(
+        { grantId: pendingGrant.id, kind: "grant" },
+        "Cannot apply updatedInput without capability resolver."
+      )
+      .catch(() => undefined);
+    return {
+      deniedMessage: "Cannot apply updatedInput without capability resolver.",
+    };
+  }
+
+  let effectiveCapability = capability;
+  if (request.resolveCapability !== undefined) {
+    try {
+      effectiveCapability = request.resolveCapability(effectiveInput);
+    } catch {
+      await settings.authorization
+        .revoke(
+          { grantId: pendingGrant.id, kind: "grant" },
+          "Live approval cancelled"
+        )
+        .catch(() => undefined);
+      return { deniedMessage: "Approval hook failed." };
+    }
+  }
+
+  const effectiveAccessRequest = buildAccessRequest(
+    settings,
+    effectiveCapability,
+    effectiveInput,
+    invocationId,
+    authoritySessionId
+  );
+  return { effectiveAccessRequest, effectiveCapability };
+}
+
+async function settleAllowedHook(args: {
+  readonly accessRequest: AccessRequest;
+  readonly authoritySessionId: string;
+  readonly capability: Capability;
+  readonly hookResult: Extract<ApprovalHookResult, { decision: "allow" }>;
+  readonly invocationId: string;
+  readonly pendingGrant: Grant;
+  readonly request: HarnessPermissionRequest;
+  readonly settings: HarnessPermissionSettings;
+}): Promise<HarnessPermissionResult> {
+  const {
+    accessRequest,
+    authoritySessionId,
+    capability,
+    hookResult,
+    invocationId,
+    pendingGrant,
+    request,
+    settings,
+  } = args;
+
   const hasUpdatedInput = hookResult.updatedInput !== undefined;
   const effectiveInput = hasUpdatedInput
-    ? hookResult.updatedInput
+    ? cloneInput(hookResult.updatedInput)
     : request.input;
-  const effectiveCapability =
-    hasUpdatedInput && request.resolveCapability !== undefined
-      ? request.resolveCapability(effectiveInput)
-      : capability;
-  const effectiveAccessRequest = hasUpdatedInput
-    ? capabilityToAccessRequest({
-        agentGeneration: settings.agentGeneration,
-        agentId: settings.agentId,
-        capability: effectiveCapability,
-        input: effectiveInput,
-        invocationId,
-        ...(settings.principalAttributes === undefined
-          ? {}
-          : { principalAttributes: settings.principalAttributes }),
-        sessionId: authoritySessionId,
-      })
-    : accessRequest;
+
+  let effectiveCapability = capability;
+  let effectiveAccessRequest = accessRequest;
 
   if (hasUpdatedInput) {
+    const resolved = await resolveUpdatedTarget({
+      authoritySessionId,
+      capability,
+      effectiveInput,
+      invocationId,
+      pendingGrant,
+      request,
+      settings,
+    });
+    if ("deniedMessage" in resolved) {
+      return { behavior: "deny", message: resolved.deniedMessage };
+    }
+    ({ effectiveAccessRequest, effectiveCapability } = resolved);
+
     const recheck = await settings.authorization.check(effectiveAccessRequest);
     if (recheck.kind === "deny") {
       await applyGrantResolution(
@@ -551,12 +802,12 @@ async function settleAllowedHook(
     { idempotent: true, openPending: false, signal: request.signal }
   );
   if (retry.kind === "permitted") {
-    return {
-      behavior: "allow",
-      release: () => retry.permit.release(),
-      signal: retry.permit.signal,
-      ...(hasUpdatedInput ? { updatedInput: hookResult.updatedInput } : {}),
-    };
+    return createAuthenticAllowResult(
+      settings.authorization,
+      invocationId,
+      retry.permit,
+      hasUpdatedInput ? { value: effectiveInput } : undefined
+    );
   }
   return {
     behavior: "deny",
@@ -602,6 +853,7 @@ async function approveEffectiveGrant(args: {
     sessionId,
     settings,
   } = args;
+  let replacementId: Grant["id"] | undefined;
   try {
     if (covers(pendingGrant.scope, effectiveAccessRequest, "allow")) {
       await applyGrantResolution(
@@ -625,6 +877,7 @@ async function approveEffectiveGrant(args: {
       scope: effectiveScope,
       sessionId: authoritySessionId,
     });
+    replacementId = replacement.id;
     await applyGrantResolution(
       settings,
       replacement,
@@ -636,6 +889,14 @@ async function approveEffectiveGrant(args: {
     );
     return undefined;
   } catch (error) {
+    if (replacementId !== undefined) {
+      await settings.authorization
+        .revoke(
+          { grantId: replacementId, kind: "grant" },
+          "Replacement grant approval failed."
+        )
+        .catch(() => undefined);
+    }
     if (error instanceof AuthorizationDeniedError) {
       return error.message;
     }
@@ -646,41 +907,30 @@ async function approveEffectiveGrant(args: {
 async function persistApprovalRequest(
   settings: HarnessPermissionSettings,
   request: HarnessPermissionRequest,
-  capability: Capability,
-  approvalId: string,
+  approval: AgentApprovalRequest,
   approvalMode: "live" | "deferred"
-): Promise<AgentApprovalRequest> {
-  const approval: AgentApprovalRequest = {
-    activityId: request.activityId,
-    agentGeneration: settings.agentGeneration,
-    agentId: settings.agentId,
-    approvalId,
-    capability,
-    input: summarizeHarnessInput(request.input),
-    toolCallId: request.toolCallId,
-    toolName: request.toolName,
-  };
-  if (settings.store !== undefined) {
-    await new Sessions({ store: settings.store }).appendMessage({
-      parts: [
-        {
-          activityId: approval.activityId,
-          agentGeneration: settings.agentGeneration,
-          agentId: settings.agentId,
-          approvalId: approval.approvalId,
-          approvalMode,
-          capability: approval.capability,
-          input: approval.input,
-          name: approval.toolName,
-          toolCallId: approval.toolCallId,
-          type: "tool_approval_request",
-        },
-      ],
-      role: "system",
-      sessionId: request.sessionId,
-    });
+): Promise<void> {
+  if (settings.store === undefined) {
+    return;
   }
-  return approval;
+  await new Sessions({ store: settings.store }).appendMessage({
+    parts: [
+      {
+        activityId: approval.activityId,
+        agentGeneration: settings.agentGeneration,
+        agentId: settings.agentId,
+        approvalId: approval.approvalId,
+        approvalMode,
+        capability: approval.capability,
+        input: approval.input,
+        name: approval.toolName,
+        toolCallId: approval.toolCallId,
+        type: "tool_approval_request",
+      },
+    ],
+    role: "system",
+    sessionId: request.sessionId,
+  });
 }
 
 async function applyGrantResolution(
@@ -759,7 +1009,7 @@ async function appendApprovalResponse(
   });
 }
 
-function grantBelongsToAgent(
+export function grantBelongsToAgent(
   grant: Grant,
   agentId: string,
   agentGeneration?: number
