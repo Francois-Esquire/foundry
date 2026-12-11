@@ -26,6 +26,7 @@ import {
   attachTurnPermitState,
   compileTools,
   createTurnPermitState,
+  readDeniedOutputReason,
   withToolCallRegistration,
 } from "./tool-compiler";
 
@@ -75,8 +76,6 @@ export class AgentHarness {
   readonly #releasePendingPermits: ReturnType<
     typeof compileTools
   >["releasePendingPermits"];
-  readonly #deniedCalls = new Map<string, string>();
-  #activeStreams = 0;
   readonly #toolsContext: Record<string, unknown>;
 
   constructor(settings: AgentHarnessSettings, context?: TurnContext) {
@@ -125,9 +124,6 @@ export class AgentHarness {
       authoritySessionId,
       authorization: this.authorization,
       ...(ensureProfile === undefined ? {} : { ensureProfile }),
-      onDenied: (toolCallId, reason) => {
-        this.#deniedCalls.set(toolCallId, reason);
-      },
       ...(resolvedPermission === undefined
         ? {}
         : { permission: resolvedPermission }),
@@ -165,19 +161,11 @@ export class AgentHarness {
       turnState.toolCallIds.clear();
     };
     turnSignal.addEventListener("abort", releaseTurn, { once: true });
-    this.#activeStreams += 1;
-    let streamCleaned = false;
     const cleanup = () => {
       turnState.ended = true;
+      turnState.deniedCalls.clear();
       turnSignal.removeEventListener("abort", releaseTurn);
       releaseTurn();
-      if (!streamCleaned) {
-        streamCleaned = true;
-        this.#activeStreams = Math.max(0, this.#activeStreams - 1);
-        if (this.#activeStreams === 0) {
-          this.#deniedCalls.clear();
-        }
-      }
     };
 
     let result: StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>;
@@ -211,10 +199,15 @@ export class AgentHarness {
         },
         cleanup
       ),
-      (toolCallId) => {
-        const reason = this.#deniedCalls.get(toolCallId);
+      (toolCallId, output) => {
+        const fromOutput = readDeniedOutputReason(output);
+        if (fromOutput !== undefined) {
+          turnState.deniedCalls.delete(toolCallId);
+          return fromOutput;
+        }
+        const reason = turnState.deniedCalls.get(toolCallId);
         if (reason !== undefined) {
-          this.#deniedCalls.delete(toolCallId);
+          turnState.deniedCalls.delete(toolCallId);
         }
         return reason;
       }

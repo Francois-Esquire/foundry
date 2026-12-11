@@ -1437,6 +1437,186 @@ describe("tools compiled under a host's authorization", () => {
       }),
     ]);
     mismatchCompiled.releasePendingPermits();
+
+    const genReplies = [
+      {
+        ...textGenerateResult(""),
+        content: [
+          {
+            input: JSON.stringify({ target: "prod" }),
+            toolCallId: "reused-call",
+            toolName: "deploy",
+            type: "tool-call" as const,
+          },
+        ],
+        finishReason: { raw: undefined, unified: "tool-calls" as const },
+      },
+      textGenerateResult("denied-gen"),
+    ];
+    const followStreams = [
+      reply([call("reused-call", "deploy", { target: "staging" })]),
+      reply([say("allowed-stream")]),
+    ];
+    let generateDeniedSeen = false;
+    const isolatedHarness = new AgentHarness({
+      agentId: "isolated-denials",
+      approvalHook: (request) => {
+        const { target } = request.input as { target?: string };
+        if (target === "prod") {
+          generateDeniedSeen = true;
+          return { decision: "deny", reason: "Denied in earlier generate." };
+        }
+        return { decision: "allow" };
+      },
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: new MockLanguageModelV4({
+        doGenerate: () => {
+          const next = genReplies.shift();
+          if (next === undefined) {
+            throw new Error("no generation scripted");
+          }
+          return Promise.resolve(next);
+        },
+        doStream: () => {
+          const next = followStreams.shift();
+          if (next === undefined) {
+            throw new Error("no stream scripted");
+          }
+          return Promise.resolve(next);
+        },
+      }) as never,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "isolated-denials-session",
+      tools: {
+        deploy: tool({
+          execute: ({ target }) => ({ deployed: target }),
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    await isolatedHarness.generate({ prompt: "first" });
+    expect(
+      generateDeniedSeen,
+      "generate() actually triggered denial on reused-call"
+    ).toBe(true);
+    const followStream = await isolatedHarness.stream({ prompt: "second" });
+    const followSession = transformStream(followStream.parts);
+    const followToolEvents: unknown[] = [];
+    for await (const event of followSession) {
+      if (event.type === "tool-result") {
+        followToolEvents.push(event);
+      }
+    }
+    expect(
+      followToolEvents,
+      "denied generate() does not taint a later stream() reusing the same toolCallId"
+    ).toEqual([
+      expect.objectContaining({
+        output: { deployed: "staging" },
+        status: "complete",
+        toolCallId: "reused-call",
+        type: "tool-result",
+      }),
+    ]);
+
+    let releaseDeniedOverlap!: () => void;
+    let releaseAllowedOverlap!: () => void;
+    const overlapHarness = new AgentHarness({
+      agentId: "overlap-denials",
+      approvalHook: async () => {
+        await new Promise<void>((resolve) => {
+          releaseDeniedOverlap = resolve;
+        });
+        return { decision: "deny", reason: "Overlap deny." };
+      },
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("overlap-id", "deploy", { target: "deny" })]),
+          reply([call("overlap-id", "inspect", { target: "allow" })]),
+          reply([say("overlap-a")]),
+          reply([say("overlap-b")]),
+        ],
+        []
+      ) as never,
+      profile: {
+        allowedTools: ["inspect"],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "overlap-denials-session",
+      tools: {
+        deploy: tool({
+          execute: ({ target }) => ({ deployed: target }),
+          inputSchema: z.object({ target: z.string() }),
+        }),
+        inspect: tool({
+          execute: async ({ target }) => {
+            await new Promise<void>((resolve) => {
+              releaseAllowedOverlap = resolve;
+            });
+            return { inspected: target };
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const [overlapA, overlapB] = await Promise.all([
+      overlapHarness.stream({ prompt: "a" }),
+      overlapHarness.stream({ prompt: "b" }),
+    ]);
+    const streamA = transformStream(overlapA.parts);
+    const streamB = transformStream(overlapB.parts);
+    const collectResults = async (stream: typeof streamA) => {
+      const results: unknown[] = [];
+      for await (const event of stream) {
+        if (event.type === "tool-result") {
+          results.push(event);
+        }
+      }
+      return results;
+    };
+    const resultsAPromise = collectResults(streamA);
+    const resultsBPromise = collectResults(streamB);
+    await vi.waitFor(() => {
+      expect(releaseDeniedOverlap, "stream A entered approval").toBeDefined();
+      expect(releaseAllowedOverlap, "stream B entered execute").toBeDefined();
+    });
+    releaseDeniedOverlap();
+    releaseAllowedOverlap();
+    const [resultsA, resultsB] = await Promise.all([
+      resultsAPromise,
+      resultsBPromise,
+    ]);
+    expect(resultsA, "overlapping stream A keeps its own denial").toEqual([
+      expect.objectContaining({
+        reason: "Overlap deny.",
+        status: "denied",
+        toolCallId: "overlap-id",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      resultsB,
+      "overlapping stream B is not tainted by stream A's denial of the same toolCallId"
+    ).toEqual([
+      expect.objectContaining({
+        output: { inspected: "allow" },
+        status: "complete",
+        toolCallId: "overlap-id",
+        type: "tool-result",
+      }),
+    ]);
   });
 });
 

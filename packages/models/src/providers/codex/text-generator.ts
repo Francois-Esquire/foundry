@@ -38,10 +38,10 @@ export interface CodexTextGeneratorOptions {
   readonly timeoutMs?: number;
 }
 
-function hasExplicitApiKey(
+function selectedCodexApiKey(
   env: Readonly<Record<string, string | undefined>>
-): boolean {
-  return Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim());
+): string | undefined {
+  return env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() || undefined;
 }
 
 async function verifyCodexSubscription(
@@ -77,6 +77,30 @@ async function readOutputMessage(
   return fileText.length > 0 ? fileText : stdout.trim();
 }
 
+async function prepareCodexExecEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  scratchDir: string,
+  subscription?: boolean
+): Promise<Readonly<Record<string, string | undefined>>> {
+  const apiKey =
+    subscription === true ? undefined : selectedCodexApiKey(baseEnv);
+  if (apiKey === undefined) {
+    return baseEnv;
+  }
+  const isolatedHome = join(scratchDir, "codex-home");
+  await mkdir(isolatedHome, { mode: 0o700 });
+  await writeFile(
+    join(isolatedHome, "config.toml"),
+    'cli_auth_credentials_store = "ephemeral"\n',
+    { encoding: "utf8", mode: 0o600 }
+  );
+  return {
+    ...baseEnv,
+    CODEX_API_KEY: apiKey,
+    CODEX_HOME: isolatedHome,
+  };
+}
+
 export function createCodexTextGenerator(
   config: CodexTextGeneratorOptions = {}
 ): TextGenerator {
@@ -103,17 +127,11 @@ export function createCodexTextGenerator(
           request.signal
         );
       }
-      let env: Readonly<Record<string, string | undefined>> = baseEnv;
-      if (config.subscription !== true && hasExplicitApiKey(baseEnv)) {
-        const isolatedHome = join(scratchDir, "codex-home");
-        await mkdir(isolatedHome, { mode: 0o700 });
-        await writeFile(
-          join(isolatedHome, "config.toml"),
-          'cli_auth_credentials_store = "ephemeral"\n',
-          { encoding: "utf8", mode: 0o600 }
-        );
-        env = { ...baseEnv, CODEX_HOME: isolatedHome };
-      }
+      const env = await prepareCodexExecEnv(
+        baseEnv,
+        scratchDir,
+        config.subscription
+      );
       if (schemaPath !== undefined) {
         await writeFile(
           schemaPath,

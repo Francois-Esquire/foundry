@@ -56,7 +56,10 @@ export async function openCodexAppServer({
 
   try {
     abortController.signal.throwIfAborted();
-    const childEnv = environmentOverlay(env, "");
+    const childEnv: Record<string, string> = {
+      ...environmentOverlay(env, ""),
+      ...env,
+    };
     if (home) {
       writeFileSync(
         join(home, "config.toml"),

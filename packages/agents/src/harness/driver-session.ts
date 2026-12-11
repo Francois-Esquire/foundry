@@ -508,12 +508,13 @@ export function createDriverSession(
       if (!driver.capabilities.interruption) {
         throw new Error(`${driver.id} does not support interruption.`);
       }
-      if (gate.active && driver.interrupt) {
+      const abortCapturedTurn = gate.captureInterrupt();
+      if (abortCapturedTurn && driver.interrupt) {
         await interruptDriverGracefully(
           () => driver.interrupt?.() ?? Promise.resolve()
         );
       }
-      gate.interrupt();
+      abortCapturedTurn?.();
     },
     route: settings.model,
     sessionId,

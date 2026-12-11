@@ -1037,10 +1037,11 @@ writeFileSync(${JSON.stringify(codexExecMarker)}, "ran", "utf8");
 const outIdx = process.argv.indexOf("--output-last-message");
 const outPath = outIdx >= 0 ? process.argv[outIdx + 1] : "";
 const codexHome = process.env.CODEX_HOME || "";
+const codexApiKey = process.env.CODEX_API_KEY || "";
 const configToml = existsSync(join(codexHome, "config.toml"))
   ? readFileSync(join(codexHome, "config.toml"), "utf8")
   : "";
-const payload = JSON.stringify({ codexHome, configToml });
+const payload = JSON.stringify({ codexApiKey, codexHome, configToml });
 if (outPath) {
   writeFileSync(outPath, payload, "utf8");
 } else {
@@ -1068,12 +1069,23 @@ if (outPath) {
     ).toBe(false);
 
     await writeFile(join(hostCodexHome, "subscription-ok"), "", "utf8");
-    const subOk = await subProvider.textGenerator?.generate({
-      prompt: "hello",
-    });
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = hostCodexHome;
+    let subOk: { readonly text: string } | undefined;
+    try {
+      subOk = await subProvider.textGenerator?.generate({
+        prompt: "hello",
+      });
+    } finally {
+      if (previousCodexHome === undefined) {
+        delete process.env.CODEX_HOME;
+      } else {
+        process.env.CODEX_HOME = previousCodexHome;
+      }
+    }
     expect(
       JSON.parse(subOk?.text ?? "{}"),
-      "subscription Codex TextGenerator keeps caller CODEX_HOME"
+      "subscription Codex TextGenerator keeps caller CODEX_HOME even when matching parent env"
     ).toMatchObject({ codexHome: hostCodexHome });
 
     const apiKeyResult = JSON.parse(
@@ -1087,7 +1099,15 @@ if (outPath) {
           },
         }).generate({ prompt: "hello" })
       ).text
-    ) as { readonly codexHome: string; readonly configToml: string };
+    ) as {
+      readonly codexApiKey: string;
+      readonly codexHome: string;
+      readonly configToml: string;
+    };
+    expect(
+      apiKeyResult.codexApiKey,
+      "API-key Codex TextGenerator forwards selected OPENAI_API_KEY as CODEX_API_KEY"
+    ).toBe("sk-isolated-key");
     expect(
       apiKeyResult.codexHome,
       "API-key Codex TextGenerator isolates CODEX_HOME away from host login"

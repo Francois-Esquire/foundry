@@ -75,7 +75,10 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
 
 type AccumulatingPart = Extract<SessionPart, { type: "text" | "reasoning" }>;
 
-type DeniedReasonReader = (toolCallId: string) => string | undefined;
+type DeniedReasonReader = (
+  toolCallId: string,
+  output?: unknown
+) => string | undefined;
 
 const deniedReasonReaders = new WeakMap<
   AsyncIterable<StreamPart>,
@@ -521,7 +524,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const kept = keptToolResult(part, (error) => {
         unkept ??= error;
       });
-      const deniedReason = takeDeniedReason?.(part.toolCallId);
+      const deniedReason = takeDeniedReason?.(part.toolCallId, part.output);
       if (deniedReason !== undefined) {
         await emitDeniedToolResult(part, kept, deniedReason);
         return;
