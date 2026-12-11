@@ -321,7 +321,13 @@ const PART_FIELDS: Readonly<Record<string, Fields>> = {
       toolCallId: string,
     },
   },
-  harness_session: { required: { harness: string, nativeSessionId: string } },
+  harness_session: {
+    optional: {
+      providerInstanceId: string,
+      throughMessageId: string,
+    },
+    required: { harness: string, nativeSessionId: string },
+  },
   harness_tool: { required: { event: harnessToolEvent } },
   image: { optional: { mediaType: string }, required: { url: string } },
   reasoning: { required: { text: string } },

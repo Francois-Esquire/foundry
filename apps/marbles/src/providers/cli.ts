@@ -1,8 +1,8 @@
 import { z } from "zod";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { which } from "~/host/which";
 import type { CliHarness } from "~/lib/managers/cli-harnesses";
-import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import { ENV_NAME } from "~/lib/providers/store";
 import { providerInstalled } from "~/providers/installed";
@@ -42,7 +42,7 @@ export function guestOf(
     ...(bin === null ? {} : { bin }),
     driver: FIRST_PARTY_DRIVERS[harness],
     env,
-    guest: CLI_HARNESSES[harness],
+    guest: GUEST_HARNESSES[harness],
     harness,
   };
 }

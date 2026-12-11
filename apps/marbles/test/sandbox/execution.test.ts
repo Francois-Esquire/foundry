@@ -51,6 +51,7 @@ vi.mock("~/lib/sandbox/session-state", () => ({
 }));
 
 const container = {
+  env: {},
   processes: { spawn: vi.fn() },
   row: { nativeId: "guest-1" },
 } as unknown as Container;

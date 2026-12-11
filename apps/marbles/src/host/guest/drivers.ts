@@ -9,7 +9,12 @@ import {
 } from "@foundry/sandbox";
 import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
-import type { CliHarness } from "~/lib/managers/cli-harnesses";
+import {
+  assertSafeContainerEnvironment,
+  CLI_HARNESSES,
+  type CliHarness,
+  isCliHarness,
+} from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
 function requireSpawn(settings: SandboxSessionSettings) {
@@ -169,24 +174,73 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   };
 }
 
-function guestSpawn(
+interface GuestSpawnRequest {
+  readonly argv: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
+function assertSafeSpawnEnvironment(
+  settings: SandboxSessionSettings,
+  baseEnvironment: Readonly<Record<string, string>>,
+  driverEnvironment?: Readonly<Record<string, string>>
+): void {
+  if (!isCliHarness(settings.harness)) {
+    return;
+  }
+  const descriptor =
+    settings.execution?.guest ?? CLI_HARNESSES[settings.harness];
+  assertSafeContainerEnvironment(
+    settings.harness,
+    settings.container.env,
+    descriptor
+  );
+  if (!driverEnvironment) {
+    return;
+  }
+  const conflicts = descriptor.reservedEnvironment.filter(
+    (key) =>
+      Object.hasOwn(driverEnvironment, key) &&
+      driverEnvironment[key] !== undefined &&
+      !Object.hasOwn(baseEnvironment, key)
+  );
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot start ${settings.harness} session: driver environment defines reserved variable(s): ${conflicts.join(", ")}.`
+    );
+  }
+}
+
+function createGuestSpawner(
+  settings: SandboxSessionSettings,
+  baseEnvironment: Readonly<Record<string, string>>
+) {
+  const spawn = requireSpawn(settings);
+  return (request: GuestSpawnRequest): Promise<SandboxPipedProcess> => {
+    assertSafeSpawnEnvironment(settings, baseEnvironment, request.env);
+    return spawn(request.argv, {
+      cwd: request.cwd || DEFAULT_SANDBOX_WORKING_DIRECTORY,
+      environment: { ...request.env, ...baseEnvironment },
+      signal: request.signal
+        ? AbortSignal.any([settings.signal, request.signal])
+        : settings.signal,
+    });
+  };
+}
+
+export function guestSpawn(
   settings: SandboxSessionSettings,
   environment: Readonly<Record<string, string>>
 ): CliSpawn {
-  const spawn = requireSpawn(settings);
-  return async (argv, { signal }) =>
-    sandboxProcessToCliProcess(
-      await spawn(argv, {
-        cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-        environment,
-        signal: AbortSignal.any([settings.signal, signal]),
-      })
-    );
+  const spawn = createGuestSpawner(settings, environment);
+  return async (argv, { cwd, env, signal }) =>
+    sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   "claude-code": async ({ guest, settings }) => {
-    const spawnProcess = requireSpawn(settings);
+    const spawn = createGuestSpawner(settings, guest.environment);
     const { createClaudeCodeDriver } = await import(
       "@foundry/models/providers/claude-code"
     );
@@ -199,14 +253,12 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
         pathToClaudeCodeExecutable: guest.executable,
         systemPrompt: settings.instructions,
       },
-      spawnClaudeCodeProcess: (spawn) =>
+      spawnClaudeCodeProcess: (request) =>
         prepareSandboxProcess(() =>
-          spawnProcess([guest.executable, ...spawn.args], {
+          spawn({
+            argv: [guest.executable, ...request.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            environment: guest.environment,
-            signal: spawn.signal
-              ? AbortSignal.any([settings.signal, spawn.signal])
-              : settings.signal,
+            signal: request.signal,
           })
         ),
     });

@@ -19,9 +19,11 @@ import type { Tool, ToolSet } from "ai";
 import type { SandboxAgentOptions } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import {
+  assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
   type GuestAuth,
+  type GuestAuthOptions,
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
 import { resolveCompaction } from "~/lib/managers/session-options";
@@ -48,13 +50,7 @@ export type GuestDriver = (
 
 type SandboxGuestAuth = <H extends CliHarness>(
   harness: H,
-  options: {
-    readonly apiKey?: string;
-    readonly bin?: string;
-    readonly env?: Readonly<Record<string, string>>;
-    readonly modelId?: string;
-    readonly oauthToken?: string;
-  }
+  options: GuestAuthOptions
 ) => Promise<GuestAuth<H>>;
 
 type SandboxPrepareGuest = (
@@ -265,6 +261,7 @@ async function cliSession(
     );
   }
   const profile = options.profile ?? SCHEDULED_PROFILE;
+  assertSafeContainerEnvironment(harness, container.env, execution?.guest);
   const { nativeId } = container.row;
   if (!nativeId) {
     throw new Error("Sandbox has no active guest instance.");

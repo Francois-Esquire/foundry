@@ -1,27 +1,63 @@
+import type { CliProcess } from "../harness/cli-process";
 import {
-  CliLineChannel,
-  type CliProcess,
-  drainDeliveryOnExit,
-} from "../harness/cli-process";
+  JsonRpcError,
+  type JsonRpcIncoming,
+  JsonRpcPeer,
+  JsonRpcTimeoutError,
+  type JsonRpcWireCodec,
+} from "../harness/json-rpc";
 import { record } from "../harness/payload";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
+const PI_ERROR_CODE = -32_000;
+
+function createPiCodec(): JsonRpcWireCodec {
+  return {
+    decode(message): JsonRpcIncoming {
+      if (typeof message.type !== "string") {
+        throw new Error("Invalid Pi record.");
+      }
+      if (message.type === "response") {
+        const id = String(message.id);
+        if (message.success === true) {
+          return { id, kind: "response", result: message.data };
+        }
+        return {
+          error: {
+            code: PI_ERROR_CODE,
+            ...(message.data === undefined ? {} : { data: message.data }),
+            message:
+              typeof message.error === "string"
+                ? message.error
+                : "Pi command failed.",
+          },
+          id,
+          kind: "response",
+        };
+      }
+      return { kind: "message", method: message.type, params: message };
+    },
+    encodeError(id, error) {
+      return { error: error.message, id, success: false, type: "response" };
+    },
+    encodeNotification(method, params) {
+      return { ...record(params), type: method };
+    },
+    encodeRequest(id, method, params) {
+      return { ...record(params), id, type: method };
+    },
+    encodeResponse(id, result) {
+      return { data: result, id, success: true, type: "response" };
+    },
+    nextId() {
+      return crypto.randomUUID();
+    },
+  };
+}
 
 export class PiRpc {
-  private readonly pending = new Map<
-    string,
-    {
-      resolve(value: unknown): void;
-      reject(error: Error): void;
-      timer: ReturnType<typeof setTimeout>;
-      command: string;
-    }
-  >();
-  private delivery: Promise<void> = Promise.resolve();
-  private readonly channel: CliLineChannel;
-  private closeNotified: boolean;
-  private readonly notifyClose: (error: Error) => void;
+  private readonly peer: JsonRpcPeer;
 
   constructor(
     child: CliProcess,
@@ -29,99 +65,41 @@ export class PiRpc {
     receive: (event: Record<string, unknown>) => Promise<void>,
     onClose: (error: Error) => void
   ) {
-    this.closeNotified = false;
-    this.notifyClose = (error) => {
-      if (this.closeNotified) {
-        return;
-      }
-      this.closeNotified = true;
-      onClose(error);
-    };
-    this.channel = new CliLineChannel(child, {
+    this.peer = new JsonRpcPeer(child, {
+      codec: createPiCodec(),
+      invalidLineMessage: "Pi returned an invalid protocol record.",
       label: "Pi",
       maxLineBytes: MAX_RECORD_BYTES,
-      onClose: (error, reason) => {
-        for (const { reject, timer } of this.pending.values()) {
-          clearTimeout(timer);
-          reject(error);
-        }
-        this.pending.clear();
-        if (reason === "exited") {
-          drainDeliveryOnExit(this.delivery, signal, () =>
-            this.notifyClose(error)
-          );
-          return;
-        }
-        this.notifyClose(error);
-      },
-      onLine: (line) => {
-        try {
-          const event = record(JSON.parse(line));
-          if (typeof event.type !== "string") {
-            throw new Error("Invalid Pi record.");
-          }
-          if (event.type === "response") {
-            this.respond(event);
-          } else {
-            this.delivery = this.delivery
-              .then(() => receive(event))
-              .catch(() => this.fail(new Error("Pi event handling failed.")));
-          }
-        } catch {
-          this.fail(new Error("Pi returned an invalid protocol record."));
-        }
-      },
+      onClose,
+      onMessage: (_method, params) => receive(params),
+      receiveErrorMessage: "Pi event handling failed.",
       signal,
     });
   }
 
-  private respond(event: Record<string, unknown>): void {
-    const id = String(event.id);
-    const waiting = this.pending.get(id);
-    if (!waiting) {
-      return;
-    }
-    this.pending.delete(id);
-    clearTimeout(waiting.timer);
-    if (event.success === true) {
-      waiting.resolve(event.data);
-    } else {
-      waiting.reject(
-        new Error(
-          `Pi command ${waiting.command} failed; diagnostics are withheld.`
-        )
-      );
-    }
-  }
-
   request(type: string, data: Record<string, unknown> = {}): Promise<unknown> {
-    if (this.channel.closed) {
-      return Promise.reject(new Error("Pi connection is closed."));
-    }
-    const id = crypto.randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => this.fail(new Error(`Pi command ${type} timed out.`)),
-        REQUEST_TIMEOUT_MS
-      );
-      this.pending.set(id, { command: type, reject, resolve, timer });
-      this.send({ ...data, id, type }).catch(() =>
-        this.fail(new Error("Pi input failed."))
-      );
-    });
+    return this.peer
+      .request(type, data, { timeoutMs: REQUEST_TIMEOUT_MS })
+      .catch((error: unknown) => {
+        if (error instanceof JsonRpcError) {
+          throw new Error(
+            `Pi command ${type} failed; diagnostics are withheld.`
+          );
+        }
+        if (error instanceof JsonRpcTimeoutError) {
+          const timeoutError = new Error(`Pi command ${type} timed out.`);
+          this.peer.close(timeoutError);
+          throw timeoutError;
+        }
+        throw error;
+      });
   }
 
   send(value: Record<string, unknown>): Promise<void> {
-    return this.channel.writeLine(JSON.stringify(value));
-  }
-
-  private fail(error: Error): void {
-    this.channel.close(error);
+    return this.peer.notify(String(value.type), value);
   }
 
   close(): void {
-    const error = new Error("Pi connection closed.");
-    this.channel.close(error);
-    this.notifyClose(error);
+    this.peer.close(new Error("Pi connection closed."));
   }
 }

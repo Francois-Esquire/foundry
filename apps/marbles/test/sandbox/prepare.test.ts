@@ -199,28 +199,51 @@ describe("guest authentication", () => {
     );
   });
 
-  it("falls through to the host's subscription login for an empty key", async () => {
+  it("authenticates through descriptor options and falls through for an empty key", async () => {
     const tokens = { accessToken: "access", chatgptAccountId: "account" };
-    const logins = {
-      "claude-code": vi.fn(async (oauthToken?: string) => ({
+    const authenticators = {
+      "claude-code": vi.fn(async ({ oauthToken }: { oauthToken?: string }) => ({
         kind: "oauth" as const,
         token: oauthToken ?? "keychain",
       })),
       codex: vi.fn(async () => ({ kind: "chatgpt" as const, tokens })),
       pi: vi.fn(async () => ({ apiKey: "pi-key", kind: "apiKey" as const })),
     };
-    await expect(guestAuth("codex", { apiKey: "" }, logins)).resolves.toEqual({
+    await expect(
+      guestAuth("codex", { apiKey: "" }, authenticators)
+    ).resolves.toEqual({
       kind: "chatgpt",
       tokens,
     });
     await expect(
-      guestAuth("claude-code", { apiKey: "", oauthToken: "explicit" }, logins)
+      guestAuth(
+        "claude-code",
+        { apiKey: "", oauthToken: "explicit" },
+        authenticators
+      )
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
-    await expect(guestAuth("claude-code", {}, logins)).resolves.toEqual({
-      kind: "oauth",
-      token: "keychain",
+    await expect(guestAuth("claude-code", {}, authenticators)).resolves.toEqual(
+      {
+        kind: "oauth",
+        token: "keychain",
+      }
+    );
+    await expect(
+      guestAuth("codex", { apiKey: "key" }, authenticators)
+    ).resolves.toEqual({
+      apiKey: "key",
+      kind: "apiKey",
     });
-    await guestAuth("codex", { apiKey: "key" }, logins);
-    expect(logins.codex).toHaveBeenCalledOnce();
+    await expect(
+      guestAuth(
+        "codex",
+        {
+          apiKey: "key",
+          env: { OPENAI_BASE_URL: "https://custom.example/v1" },
+        },
+        authenticators
+      )
+    ).rejects.toThrow("unsupported in a sandbox");
+    expect(authenticators.codex).toHaveBeenCalledOnce();
   });
 });

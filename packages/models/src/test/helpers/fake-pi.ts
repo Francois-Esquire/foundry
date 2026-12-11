@@ -15,6 +15,7 @@ export class FakePi implements CliProcess {
   private nextWriteError: Error | undefined;
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
+  private stderrController!: ReadableStreamDefaultController<Uint8Array>;
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
   private readonly exitDeferred = Promise.withResolvers<{
     readonly exitCode: number | null;
@@ -32,7 +33,9 @@ export class FakePi implements CliProcess {
       cancel: () => {
         this.stderrCanceled = true;
       },
-      start: () => undefined,
+      start: (controller) => {
+        this.stderrController = controller;
+      },
     });
     this.stdin = new WritableStream<Uint8Array>({
       write: (chunk) => {
@@ -69,6 +72,10 @@ export class FakePi implements CliProcess {
 
   emitExit(exitCode: number | null = 0, signal: string | null = null): void {
     this.exitDeferred.resolve({ exitCode, signal });
+  }
+
+  emitStderr(text: string): void {
+    this.stderrController.enqueue(this.encoder.encode(text));
   }
 
   emitError(error: Error): void {

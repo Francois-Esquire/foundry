@@ -53,6 +53,18 @@ interface GuestAuthentication {
 export type GuestAuth<H extends CliHarness = CliHarness> =
   GuestAuthentication[H];
 
+export interface GuestAuthOptions {
+  readonly apiKey?: string;
+  readonly bin?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly modelId?: string;
+  readonly oauthToken?: string;
+}
+
+export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
+  options: GuestAuthOptions
+) => Promise<GuestAuth<H>>;
+
 export interface CliHarnessDescriptor<H extends CliHarness> {
   artifact(architecture: GuestArchitecture): GuestArtifact;
   env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
@@ -60,6 +72,7 @@ export interface CliHarnessDescriptor<H extends CliHarness> {
   readonly expectedVersion: string;
   readonly pathEntries?: readonly string[];
   readonly releaseBaseURL?: string;
+  readonly reservedEnvironment: readonly string[];
   readonly stateDir: string;
   readonly usesHostCodingTools?: true;
 }
@@ -85,6 +98,20 @@ const CODEX_MEMBERS = [
   "codex-path/rg",
   "codex-package.json",
 ];
+
+const TRANSPORT_TRUST_ENVIRONMENT = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+] as const;
 
 export const CLI_HARNESSES: {
   readonly [H in CliHarness]: CliHarnessDescriptor<H>;
@@ -117,6 +144,16 @@ export const CLI_HARNESSES: {
       provider: "claude-code",
     },
     expectedVersion: CLAUDE_CLI_VERSION,
+    reservedEnvironment: [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "CLAUDE_CODE_USE_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+      ...TRANSPORT_TRUST_ENVIRONMENT,
+    ],
     stateDir: CLAUDE_STATE_DIR,
   },
   codex: {
@@ -137,6 +174,14 @@ export const CLI_HARNESSES: {
     executor: { harness: "codex", model: "gpt-5.5", provider: "codex" },
     expectedVersion: CODEX_VERSION,
     pathEntries: ["/opt/foundry/codex-path"],
+    reservedEnvironment: [
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_BASE_URL",
+      "AZURE_OPENAI_ENDPOINT",
+      "AZURE_OPENAI_API_KEY",
+      ...TRANSPORT_TRUST_ENVIRONMENT,
+    ],
     stateDir: CODEX_STATE_DIR,
   },
   pi: {
@@ -175,6 +220,19 @@ export const CLI_HARNESSES: {
     },
     expectedVersion: PI_VERSION,
     releaseBaseURL: PI_RELEASE,
+    reservedEnvironment: [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL",
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_BASE_URL",
+      "AZURE_OPENAI_ENDPOINT",
+      "AZURE_OPENAI_API_KEY",
+      "GOOGLE_GEMINI_BASE_URL",
+      "FOUNDRY_PI_API_KEY",
+      ...TRANSPORT_TRUST_ENVIRONMENT,
+    ],
     stateDir: "pi",
     usesHostCodingTools: true,
   },
@@ -204,4 +262,20 @@ export function harnessOf(
 
 export function isGuestArchitecture(name: string): name is GuestArchitecture {
   return Object.hasOwn(NPM_ARCHITECTURE, name);
+}
+
+export function assertSafeContainerEnvironment(
+  harness: CliHarness,
+  containerEnv: Readonly<Record<string, string>>,
+  guest?: Pick<CliHarnessDescriptor<CliHarness>, "reservedEnvironment">
+): void {
+  const { reservedEnvironment } = guest ?? CLI_HARNESSES[harness];
+  const conflicts = reservedEnvironment.filter(
+    (key) => Object.hasOwn(containerEnv, key) && containerEnv[key] !== undefined
+  );
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot start ${harness} session: container environment defines reserved variable(s): ${conflicts.join(", ")}.`
+    );
+  }
 }

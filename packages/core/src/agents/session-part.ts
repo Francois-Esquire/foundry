@@ -57,6 +57,8 @@ export type SessionPart =
   | {
       harness: string;
       nativeSessionId: string;
+      providerInstanceId?: string;
+      throughMessageId?: string;
       type: "harness_session";
     }
   | {

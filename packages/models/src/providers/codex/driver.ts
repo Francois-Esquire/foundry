@@ -52,20 +52,27 @@ export function createCodexDriver(
   let parentThreadId: string | undefined;
   let turnId: string | undefined;
   let running = false;
+  let acceptingEvents = false;
   let removeTurnAbort: (() => void) | undefined;
   const childTurns = new Map<
     string,
     { turnId: string; abort: AbortController }
   >();
   const subscribedChildren = new Set<string>();
+  const finishedTurns = new Set<string>();
   const turnDefaults = {
     approvalPolicy: "untrusted",
     approvalsReviewer: "user",
     cwd: options.cwd,
     model: options.modelId,
   } as const;
-  const finishTurn = () => {
+  const finishTurn = (completedTurnId?: string) => {
+    const endedTurnId = completedTurnId ?? turnId;
+    if (endedTurnId) {
+      finishedTurns.add(endedTurnId);
+    }
     running = false;
+    acceptingEvents = false;
     turnId = undefined;
     removeTurnAbort?.();
     removeTurnAbort = undefined;
@@ -75,6 +82,7 @@ export function createCodexDriver(
     const turn = record(params.turn);
     if (running && typeof turn.id === "string") {
       turnId = turn.id;
+      finishedTurns.delete(turn.id);
     }
   };
   const receive = async (
@@ -156,6 +164,9 @@ export function createCodexDriver(
     });
     events = createCodexEvents({
       agentId: options.agentId,
+      isActiveParentTurn: (eventTurnId) =>
+        acceptingEvents &&
+        (eventTurnId === undefined || !finishedTurns.has(eventTurnId)),
       isParentThread: (threadId) =>
         threadId === undefined || threadId === parentThreadId,
       onChildTurn: (threadId, turn) => {
@@ -175,7 +186,7 @@ export function createCodexDriver(
       onComplete: finishTurn,
       onTurn: updateTurn,
       push: (part) => {
-        if (running) {
+        if (acceptingEvents) {
           queue?.push(part);
         }
       },
@@ -217,6 +228,7 @@ export function createCodexDriver(
         events = undefined;
         subscribedChildren.clear();
         childTurns.clear();
+        finishedTurns.clear();
         parentThreadId = undefined;
         if (running) {
           queue?.push({ error, type: "error" });
@@ -297,6 +309,7 @@ export function createCodexDriver(
         }
         parentThreadId = threadId;
         await run.onSessionId(threadId);
+        acceptingEvents = true;
         const turn = record(
           await liveConnection.request("turn/start", {
             ...turnDefaults,

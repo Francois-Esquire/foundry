@@ -20,6 +20,7 @@ import type {
 import type { ContainerSpecInput } from "./spec";
 
 export interface ContainerFacets extends Sandbox {
+  readonly env: Readonly<Record<string, string>>;
   readonly files: SandboxFilesystemFacet &
     Partial<Storage> &
     Partial<StorageObserver>;

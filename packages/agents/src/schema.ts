@@ -125,6 +125,8 @@ const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     harness: z.string(),
     nativeSessionId: z.string(),
+    providerInstanceId: z.string().optional(),
+    throughMessageId: z.string().optional(),
     type: z.literal("harness_session"),
   }),
   z.object({ text: z.string(), type: z.literal("text") }),
