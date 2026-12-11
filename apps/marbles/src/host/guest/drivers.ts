@@ -241,8 +241,10 @@ export function guestSpawn(
     sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
-export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
-  "claude-code": async ({ guest, settings }) => {
+export function createClaudeCodeGuestDriver(options?: {
+  readonly effort?: "low" | "medium" | "high" | "max";
+}): GuestDriver {
+  return async ({ guest, settings }) => {
     const spawn = createGuestSpawner(settings, guest.environment);
     const { createClaudeCodeDriver } = await import(
       "@foundry/models/providers/claude-code"
@@ -252,6 +254,7 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       cwd: settings.hostCwd,
       modelId: settings.modelId,
       settings: {
+        ...(options?.effort === undefined ? {} : { effort: options.effort }),
         env: { ...guest.environment },
         pathToClaudeCodeExecutable: guest.executable,
         systemPrompt: settings.instructions,
@@ -265,7 +268,11 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
           })
         ),
     });
-  },
+  };
+}
+
+export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
+  "claude-code": createClaudeCodeGuestDriver(),
   codex: async ({ auth, guest, settings }) => {
     const { createCodexDriver } = await import("@foundry/models/drivers/codex");
     return createCodexDriver({

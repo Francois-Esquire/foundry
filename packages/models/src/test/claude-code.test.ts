@@ -1353,35 +1353,113 @@ describe("Claude Code driver scenarios", () => {
       writeFileSync(
         promptBin,
         `#!${process.execPath}
-const idx = process.argv.indexOf("--system-prompt");
-const system = idx >= 0 ? process.argv[idx + 1] : null;
-process.stdout.write(JSON.stringify({ is_error: false, result: String(system), type: "result" }));
+const args = process.argv.slice(2);
+const sysIdx = args.indexOf("--system-prompt");
+const effIdx = args.indexOf("--effort");
+const hasSchema = args.includes("--json-schema");
+const payload = {
+  effort: effIdx >= 0 ? args[effIdx + 1] : null,
+  hasEffortFlag: effIdx >= 0,
+  system: sysIdx >= 0 ? args[sysIdx + 1] : null,
+};
+process.stdout.write(
+  JSON.stringify(
+    hasSchema
+      ? { is_error: false, structured_output: payload, type: "result" }
+      : { is_error: false, result: JSON.stringify(payload), type: "result" }
+  )
+);
 `,
         { mode: 0o755 }
       );
+      const env = { PATH: process.env.PATH ?? "" };
+      const payloadSchema = z.object({
+        effort: z.string().nullable(),
+        hasEffortFlag: z.boolean(),
+        system: z.string().nullable(),
+      });
       const sysProvider = claudeCodeProvider({
         config: {
           available: true,
           defaultSettings: {
+            effort: "high",
             pathToClaudeCodeExecutable: promptBin,
             systemPrompt: "default system",
           },
         },
-        env: { PATH: process.env.PATH ?? "" },
+        env,
       });
       expect(
-        (await sysProvider.textGenerator?.generate({ prompt: "hi" }))?.text,
-        "forwards defaultSettings.systemPrompt"
-      ).toBe("default system");
+        JSON.parse(
+          (await sysProvider.textGenerator?.generate({ prompt: "hi" }))?.text ??
+            "{}"
+        ),
+        "forwards defaultSettings.systemPrompt and defaultSettings.effort on generate"
+      ).toEqual({
+        effort: "high",
+        hasEffortFlag: true,
+        system: "default system",
+      });
+      expect(
+        JSON.parse(
+          (
+            await sysProvider.textGenerator?.generate({
+              prompt: "hi",
+              system: "override system",
+            })
+          )?.text ?? "{}"
+        ),
+        "per-request system overrides defaultSettings.systemPrompt while keeping effort"
+      ).toEqual({
+        effort: "high",
+        hasEffortFlag: true,
+        system: "override system",
+      });
       expect(
         (
-          await sysProvider.textGenerator?.generate({
+          await sysProvider.textGenerator?.generateObject({
             prompt: "hi",
-            system: "override system",
+            schema: payloadSchema,
           })
-        )?.text,
-        "per-request system overrides defaultSettings.systemPrompt"
-      ).toBe("override system");
+        )?.output,
+        "forwards defaultSettings.effort on generateObject"
+      ).toEqual({
+        effort: "high",
+        hasEffortFlag: true,
+        system: "default system",
+      });
+
+      const plainProvider = claudeCodeProvider({
+        config: {
+          available: true,
+          defaultSettings: { pathToClaudeCodeExecutable: promptBin },
+        },
+        env,
+      });
+      expect(
+        JSON.parse(
+          (await plainProvider.textGenerator?.generate({ prompt: "hi" }))
+            ?.text ?? "{}"
+        ),
+        "omits --effort on generate when unset"
+      ).toEqual({
+        effort: null,
+        hasEffortFlag: false,
+        system: null,
+      });
+      expect(
+        (
+          await plainProvider.textGenerator?.generateObject({
+            prompt: "hi",
+            schema: payloadSchema,
+          })
+        )?.output,
+        "omits --effort on generateObject when unset"
+      ).toEqual({
+        effort: null,
+        hasEffortFlag: false,
+        system: null,
+      });
     } finally {
       rmSync(promptRoot, { force: true, recursive: true });
     }

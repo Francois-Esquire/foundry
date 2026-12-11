@@ -7,6 +7,7 @@ import {
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
+import { createClaudeCodeGuestDriver } from "~/host/guest/drivers";
 import { createLocalClaudeCodeDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
@@ -129,6 +130,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       const textGenerator = createCatalogTextGenerator(
         createClaudeCodeTextGenerator({
           ...(path === null ? {} : { binPath: path }),
+          ...(settings.effort ? { effort: settings.effort } : {}),
           env,
         }),
         models,
@@ -170,6 +172,9 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
               binPath: path,
               ...(settings.effort ? { effort: settings.effort } : {}),
             })
+          ),
+          driver: createClaudeCodeGuestDriver(
+            settings.effort ? { effort: settings.effort } : undefined
           ),
           ...(assertAccount
             ? {

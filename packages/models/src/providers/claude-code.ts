@@ -8,7 +8,10 @@ import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 import { fromClaudeCodeListing } from "./claude-code/listing";
 import { spawnRecordedCli } from "./claude-code/spawn";
-import { createClaudeCodeTextGenerator } from "./claude-code/text-generator";
+import {
+  type ClaudeCodeEffort,
+  createClaudeCodeTextGenerator,
+} from "./claude-code/text-generator";
 import { liveEnvironmentOverlay } from "./environment-overlay";
 
 export type {
@@ -18,7 +21,10 @@ export type {
 // biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver and text generator.
 export { createClaudeCodeDriver } from "./claude-code/driver";
 export { spawnRecordedCli } from "./claude-code/spawn";
-export type { ClaudeCodeTextGeneratorOptions } from "./claude-code/text-generator";
+export type {
+  ClaudeCodeEffort,
+  ClaudeCodeTextGeneratorOptions,
+} from "./claude-code/text-generator";
 export { createClaudeCodeTextGenerator } from "./claude-code/text-generator";
 
 export interface ClaudeCodeProviderConfig {
@@ -129,6 +135,12 @@ function noMessages(signal: AbortSignal): AsyncIterable<never> {
   };
 }
 
+function isClaudeCodeEffort(value: unknown): value is ClaudeCodeEffort {
+  return (
+    value === "low" || value === "medium" || value === "high" || value === "max"
+  );
+}
+
 export function claudeCodeProvider(
   options: ClaudeCodeProviderOptions
 ): Provider {
@@ -137,12 +149,16 @@ export function claudeCodeProvider(
     | Partial<Options>
     | undefined;
   const binPath = defaultSettings?.pathToClaudeCodeExecutable;
+  const effort = isClaudeCodeEffort(defaultSettings?.effort)
+    ? defaultSettings.effort
+    : undefined;
   const system =
     typeof defaultSettings?.systemPrompt === "string"
       ? defaultSettings.systemPrompt
       : undefined;
   const baseGenerator = createClaudeCodeTextGenerator({
     ...(binPath ? { binPath } : {}),
+    ...(effort === undefined ? {} : { effort }),
     env: options.env,
     ...(system === undefined ? {} : { system }),
   });
