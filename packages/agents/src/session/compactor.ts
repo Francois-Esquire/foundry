@@ -203,46 +203,72 @@ export function selectMarker(
   return markerIndex > 0 ? messages[markerIndex]?.id : undefined;
 }
 
-function firstUnresolvedApproval(
-  messages: SessionMessage[],
-  limit: number
-): number {
-  const resolvedApprovalIds = new Set<string>();
-  const resolvedToolCallIds = new Set<string>();
-  for (let i = 0; i < limit; i += 1) {
+interface ResolutionIndex {
+  readonly earliestApprovalResponseAt: Map<string, number>;
+  readonly earliestToolResultAt: Map<string, number>;
+  readonly latestToolResultAt: Map<string, number>;
+}
+
+function indexResolutions(messages: SessionMessage[]): ResolutionIndex {
+  const earliestApprovalResponseAt = new Map<string, number>();
+  const earliestToolResultAt = new Map<string, number>();
+  const latestToolResultAt = new Map<string, number>();
+  for (let i = 0; i < messages.length; i += 1) {
     for (const p of messages[i]?.parts ?? []) {
       if (p.type === "tool_approval_response") {
-        resolvedApprovalIds.add(p.approvalId);
+        if (!earliestApprovalResponseAt.has(p.approvalId)) {
+          earliestApprovalResponseAt.set(p.approvalId, i);
+        }
       } else if (p.type === "tool_result") {
-        resolvedToolCallIds.add(p.toolCallId);
+        if (!earliestToolResultAt.has(p.toolCallId)) {
+          earliestToolResultAt.set(p.toolCallId, i);
+        }
+        latestToolResultAt.set(p.toolCallId, i);
       }
     }
   }
+  return {
+    earliestApprovalResponseAt,
+    earliestToolResultAt,
+    latestToolResultAt,
+  };
+}
 
-  for (let i = 0; i < limit; i += 1) {
-    const hasUnresolved = (messages[i]?.parts ?? []).some(
-      (p) =>
-        p.type === "tool_approval_request" &&
-        !resolvedApprovalIds.has(p.approvalId) &&
-        !resolvedToolCallIds.has(p.toolCallId)
-    );
-    if (hasUnresolved) {
-      return i;
-    }
+function partCrossesBoundary(
+  part: SessionMessage["parts"][number],
+  limit: number,
+  index: ResolutionIndex
+): boolean {
+  if (part.type === "tool_approval_request") {
+    const responseAt =
+      index.earliestApprovalResponseAt.get(part.approvalId) ??
+      Number.POSITIVE_INFINITY;
+    const resultAt =
+      index.earliestToolResultAt.get(part.toolCallId) ??
+      Number.POSITIVE_INFINITY;
+    return responseAt >= limit && resultAt >= limit;
   }
-  return limit;
+  if (part.type === "tool_call") {
+    const latestResult = index.latestToolResultAt.get(part.toolCallId);
+    return latestResult !== undefined && latestResult >= limit;
+  }
+  return false;
 }
 
 function protectUnresolvedApprovals(
   messages: SessionMessage[],
   markerIndex: number
 ): number {
+  const index = indexResolutions(messages);
   let limit = markerIndex;
-  for (;;) {
-    const next = firstUnresolvedApproval(messages, limit);
-    if (next === limit) {
-      return limit;
+  for (let i = markerIndex - 1; i >= 0; i -= 1) {
+    if (
+      (messages[i]?.parts ?? []).some((p) =>
+        partCrossesBoundary(p, limit, index)
+      )
+    ) {
+      limit = i;
     }
-    limit = next;
   }
+  return limit;
 }

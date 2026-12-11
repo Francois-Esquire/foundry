@@ -292,6 +292,115 @@ describe("a session whose context fills up", () => {
       selectMarker(straddling, 3, one),
       "denied tool_result after fold boundary pulls marker back to keep tool_call outside fold"
     ).toBe("a1");
+
+    const splitApproved = [
+      message("u1", "user"),
+      message("a1", "assistant", [
+        { input: {}, name: "danger", toolCallId: "c1", type: "tool_call" },
+        request,
+      ]),
+      message("t1", "tool", [
+        { approvalId: "a1", approved: true, type: "tool_approval_response" },
+      ]),
+      message("a2", "assistant", [
+        {
+          output: { kept: "first-result" },
+          status: "complete",
+          toolCallId: "c1",
+          type: "tool_result",
+        },
+        { input: {}, name: "danger", toolCallId: "c2", type: "tool_call" },
+        {
+          approvalId: "a2",
+          capability,
+          input: {},
+          name: "danger",
+          toolCallId: "c2",
+          type: "tool_approval_request",
+        },
+      ]),
+      message("u2", "user"),
+      message("t2", "tool", [
+        { approvalId: "a2", approved: true, type: "tool_approval_response" },
+      ]),
+      message("a3", "assistant"),
+    ];
+    const splitMarker = selectMarker(splitApproved, 3, one);
+    expect(
+      splitMarker,
+      "pulling back past a2 also keeps c1 together with its tool_result in a2"
+    ).toBe("a1");
+    const splitRetained = splitApproved.slice(
+      splitApproved.findIndex((m) => m.id === splitMarker)
+    );
+    const replayedSplit = await toModelMessages(splitRetained);
+    expect(
+      replayedSplit.flatMap<unknown>((m) =>
+        Array.isArray(m.content) ? m.content : []
+      ),
+      "replay of retained tail preserves first call and its tool result"
+    ).toContainEqual(
+      expect.objectContaining({
+        output: { type: "json", value: { kept: "first-result" } },
+        toolCallId: "c1",
+        type: "tool-result",
+      })
+    );
+
+    const chained = [
+      message("u0", "user"),
+      message("a-abandoned", "assistant", [
+        {
+          input: {},
+          name: "orphan",
+          toolCallId: "c-orphan",
+          type: "tool_call",
+        },
+      ]),
+      message("a0", "assistant", [
+        {
+          approvalId: "ap0",
+          capability,
+          input: {},
+          name: "danger",
+          toolCallId: "c0",
+          type: "tool_approval_request",
+        },
+      ]),
+      message("a1", "assistant", [
+        {
+          approvalId: "ap1",
+          capability,
+          input: {},
+          name: "danger",
+          toolCallId: "c1",
+          type: "tool_approval_request",
+        },
+      ]),
+      message("a2", "assistant", [
+        { approvalId: "ap0", approved: true, type: "tool_approval_response" },
+        {
+          approvalId: "ap2",
+          capability,
+          input: {},
+          name: "danger",
+          toolCallId: "c2",
+          type: "tool_approval_request",
+        },
+      ]),
+      message("t1", "tool", [
+        { approvalId: "ap1", approved: true, type: "tool_approval_response" },
+      ]),
+      message("u2", "user"),
+      message("t2", "tool", [
+        { approvalId: "ap2", approved: true, type: "tool_approval_response" },
+      ]),
+      message("a3", "assistant"),
+    ];
+    expect(
+      selectMarker(chained, 3, one),
+      "overlapping approval chain reduces linearly to earliest unresolved request without stopping on abandoned tool_call"
+    ).toBe("a0");
     expect(
       selectMarker(turns.slice(0, 2), 99, one),
       "nothing to fold"
