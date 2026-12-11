@@ -9,7 +9,24 @@ import type { Reading } from "../../snapshot";
 import { within } from "../machine";
 import { dateFrom, finite, record, text } from "../payload";
 
+export type AnthropicEarlyResetKind = "hourly" | "weekly" | "fable" | "full";
+
+export interface AnthropicEarlyResetOption {
+  readonly availableCount: number;
+  readonly expiresAt?: Date;
+  readonly grantId: string;
+  readonly kind: AnthropicEarlyResetKind;
+}
+
+export interface AnthropicEarlyResets {
+  readonly availableCount: number;
+  readonly nextExpiresAt?: Date;
+  readonly nextGrantId?: string;
+  readonly options: readonly AnthropicEarlyResetOption[];
+}
+
 export interface AnthropicDetails {
+  readonly earlyResets?: AnthropicEarlyResets;
   readonly extraUsage?: {
     readonly enabled: boolean;
     readonly disabledReason?: string;
@@ -225,7 +242,7 @@ const refusal = (account: Record<string, unknown>): Reading | undefined => {
   }
 };
 
-const windowOf = (
+export const windowOf = (
   build: (fields: { usedPercent: number; resetsAt?: Date }) => ReportedLimit,
   value: unknown
 ): ReportedLimit | undefined => {
@@ -250,7 +267,9 @@ const dollars = (value: unknown): number | undefined => {
   return money.amount_minor / MINOR_UNITS_BASE ** money.exponent;
 };
 
-const capOf = (limits: Record<string, unknown>): ReportedLimit | undefined => {
+export const capOf = (
+  limits: Record<string, unknown>
+): ReportedLimit | undefined => {
   const spend = record(limits.spend);
   const used = dollars(record(spend.used));
   const cap = dollars(record(spend.limit));
@@ -274,7 +293,7 @@ const capOf = (limits: Record<string, unknown>): ReportedLimit | undefined => {
   }
 };
 
-const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
+export const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   const found = new Map<string, ReportedLimit>();
   for (const entry of (Array.isArray(scoped) ? scoped : []).map(record)) {
     const model = text(entry.display_name);
@@ -292,7 +311,7 @@ const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   return [...found.values()];
 };
 
-const detailsOf = (extraUsage: unknown): AnthropicDetails => {
+export const detailsOf = (extraUsage: unknown): AnthropicDetails => {
   const extra = record(extraUsage);
   const disabledReason = text(extra.disabled_reason);
   return typeof extra.is_enabled === "boolean"

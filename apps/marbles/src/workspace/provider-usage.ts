@@ -25,6 +25,8 @@ import type {
 } from "~/model/provider-usage";
 
 const DEFAULT_TTL_MS = 60_000;
+const USAGE_ACCESS_DISABLED_REASON =
+  "Local provider usage access is disabled in settings.";
 
 export interface ProviderUsageReader {
   read(options?: { readonly force?: boolean }): Promise<ProviderUsageReport>;
@@ -36,6 +38,7 @@ export interface ProviderUsageCacheOptions {
   readonly priceFeed?: PriceFeed;
   readonly ttlMs?: number;
   readonly usage: Usage;
+  readonly usageAccess?: boolean | (() => boolean);
 }
 
 function serializeWindow(limit: Window): AccountWindowSnapshot {
@@ -254,6 +257,46 @@ function untrackedProviderSnapshots(
     }));
 }
 
+function isUsageAccessAllowed(
+  gate: ProviderUsageCacheOptions["usageAccess"]
+): boolean {
+  return typeof gate === "function" ? gate() : (gate ?? true);
+}
+
+function disabledAccountSnapshots(
+  usage: Usage,
+  models: Models,
+  atIso: string
+): readonly AccountUsageSnapshot[] {
+  const accounts: AccountUsageSnapshot[] = usage.list().map((account) => ({
+    at: atIso,
+    modelWindows: [],
+    name: account.name,
+    ...(account.provider === undefined
+      ? {}
+      : { provider: account.provider.id }),
+    unsupported: USAGE_ACCESS_DISABLED_REASON,
+  }));
+  const seen = new Set<string>();
+  for (const account of accounts) {
+    seen.add(account.name);
+    if (account.provider !== undefined) {
+      seen.add(account.provider);
+    }
+  }
+  for (const provider of models.providers) {
+    if (!seen.has(provider.id)) {
+      accounts.push({
+        at: atIso,
+        modelWindows: [],
+        name: provider.id,
+        unsupported: USAGE_ACCESS_DISABLED_REASON,
+      });
+    }
+  }
+  return accounts;
+}
+
 export function createProviderUsageCache(
   options: ProviderUsageCacheOptions
 ): ProviderUsageReader {
@@ -276,12 +319,27 @@ export function createProviderUsageCache(
       fetchedAt,
       prices: collectModelListPrices(options.models, options.priceFeed),
     };
-    cached = report;
+    if (isUsageAccessAllowed(options.usageAccess)) {
+      cached = report;
+    }
     return report;
   }
 
   return {
     read(request): Promise<ProviderUsageReport> {
+      if (!isUsageAccessAllowed(options.usageAccess)) {
+        cached = undefined;
+        const fetchedAt = clock();
+        return Promise.resolve({
+          accounts: disabledAccountSnapshots(
+            options.usage,
+            options.models,
+            new Date(fetchedAt).toISOString()
+          ),
+          fetchedAt,
+          prices: collectModelListPrices(options.models, options.priceFeed),
+        });
+      }
       const force = request?.force === true;
       if (
         !force &&

@@ -1,12 +1,17 @@
 import { z } from "zod";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
-import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
+import {
+  isUsageAccessEnabled,
+  loadSettings,
+  saveSettings,
+  settingsPath,
+} from "~/cli/settings";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { ENV_NAME } from "~/lib/providers/store";
 import { isTheme, THEME_NAMES, type ThemeName } from "~/model/settings";
 
-const SETTING_KEYS = ["theme"] as const;
+const SETTING_KEYS = ["theme", "usageAccess"] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
 
 type SettingsArgs =
@@ -24,7 +29,23 @@ type SettingsArgs =
       readonly action: "set";
       readonly key: "theme";
       readonly value: ThemeName;
+    }
+  | {
+      readonly action: "set";
+      readonly key: "usageAccess";
+      readonly value: boolean;
     };
+
+function parseBooleanSetting(value: string): boolean | undefined {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "off") {
+    return false;
+  }
+  return undefined;
+}
 
 function isSettingKey(value: string): value is SettingKey {
   return (SETTING_KEYS as readonly string[]).includes(value);
@@ -89,6 +110,29 @@ function providerSettings(
   };
 }
 
+function parseSetArgs(rest: readonly string[]): SettingsArgs {
+  const [rawKey, value, ...extra] = rest;
+  const key = checkedKey("set", rawKey);
+  if (value === undefined || extra.length > 0) {
+    throw new UsageError(`settings set ${key} takes one value`);
+  }
+  if (key === "usageAccess") {
+    const parsed = parseBooleanSetting(value);
+    if (parsed === undefined) {
+      throw new UsageError(
+        `invalid usageAccess "${value}"; expected true or false`
+      );
+    }
+    return { action: "set", key, value: parsed };
+  }
+  if (!isTheme(value)) {
+    throw new UsageError(
+      `unknown theme "${value}"; marbles settings themes lists them`
+    );
+  }
+  return { action: "set", key, value };
+}
+
 export const settingsCommand = defineCommand({
   flags: { switches: new Set(["--default", "--no-default"]) },
   group: "system",
@@ -116,17 +160,7 @@ export const settingsCommand = defineCommand({
       return { action: "get", key: checkedKey("get", key) };
     }
     if (action === "set") {
-      const [rawKey, value, ...extra] = rest;
-      const key = checkedKey("set", rawKey);
-      if (value === undefined || extra.length > 0) {
-        throw new UsageError(`settings set ${key} takes one value`);
-      }
-      if (!isTheme(value)) {
-        throw new UsageError(
-          `unknown theme "${value}"; marbles settings themes lists them`
-        );
-      }
-      return { action: "set", key, value };
+      return parseSetArgs(rest);
     }
     if (action === "provider" && rest[0]) {
       return providerSettings(rest[0], rest.slice(1));
@@ -164,8 +198,17 @@ export const settingsCommand = defineCommand({
     const path = settingsPath(ctx.flags.state);
     if (args.action === "set") {
       try {
-        const saved = saveSettings(path, { theme: args.value }).theme;
-        ctx.output({ key: args.key, value: saved }, ({ value }) => value);
+        if (args.key === "usageAccess") {
+          const saved = isUsageAccessEnabled(
+            saveSettings(path, { usageAccess: args.value })
+          );
+          ctx.output({ key: args.key, value: saved }, ({ value }) =>
+            String(value)
+          );
+        } else {
+          const saved = saveSettings(path, { theme: args.value }).theme;
+          ctx.output({ key: args.key, value: saved }, ({ value }) => value);
+        }
       } catch (error) {
         throw new UsageError(
           error instanceof Error ? error.message : String(error),
@@ -179,19 +222,29 @@ export const settingsCommand = defineCommand({
       ctx.io.diagnose(`${loaded.problem} (${loaded.path})`);
     }
     if (args.action === "get") {
-      const value = loaded.settings[args.key];
-      ctx.output({ key: args.key, value }, (entry) => entry.value);
+      const value =
+        args.key === "usageAccess"
+          ? isUsageAccessEnabled(loaded.settings)
+          : loaded.settings.theme;
+      ctx.output({ key: args.key, value }, (entry) => String(entry.value));
       return;
     }
-    ctx.output(loaded.settings, (settings) => `theme: ${settings.theme}`);
+    ctx.output(loaded.settings, (settings) =>
+      settings.usageAccess === undefined
+        ? `theme: ${settings.theme}`
+        : `theme: ${settings.theme}\nusageAccess: ${String(settings.usageAccess)}`
+    );
   },
   summary: "read or save Marbles settings",
   usage: [
     { command: "settings", summary: "print saved settings" },
-    { command: "settings get <key>", summary: "print one setting (theme)" },
+    {
+      command: "settings get <key>",
+      summary: "print one setting (theme, usageAccess)",
+    },
     {
       command: "settings set <key> <value>",
-      summary: "save a setting for every workspace (e.g. theme)",
+      summary: "save a setting for every workspace (theme, usageAccess)",
     },
     {
       command:

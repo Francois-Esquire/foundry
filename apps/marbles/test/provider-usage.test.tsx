@@ -242,6 +242,98 @@ describe("provider usage cache and report", () => {
     await cache.read();
     expect(queries, "after TTL expiry").toBe(3);
   });
+
+  it("skips all credential and history reads when usageAccess is disabled and clears cached snapshots on toggle", async () => {
+    let limitReads = 0;
+    let historyReads = 0;
+    let allowed = false;
+    const now = Date.parse("2026-12-01T12:00:00.000Z");
+
+    const account: Account = {
+      billing: "allowance",
+      history: async () => {
+        historyReads += 1;
+      },
+      limits: async () => {
+        limitReads += 1;
+        return {
+          limits: [limitWindow.weekly({ usedPercent: 30 })],
+        };
+      },
+      name: "claude-code",
+      provider: {
+        defaultAccount: async () => undefined,
+        id: "anthropic",
+      },
+    };
+
+    const usage = createUsage({ clock: () => new Date(now) });
+    usage.add(account);
+
+    const models = new Models();
+    models.setProviders([
+      fakeProvider("claude-code", [
+        {
+          costs: { input: 3, output: 15 },
+          id: "claude-sonnet-4",
+          kind: "text",
+          label: "Claude Sonnet 4",
+          modelId: "claude-sonnet-4",
+          vendor: "anthropic",
+        },
+      ]),
+    ]);
+
+    const cache = createProviderUsageCache({
+      clock: () => now,
+      models,
+      usage,
+      usageAccess: () => allowed,
+    });
+
+    const blocked = await cache.read();
+    expect(limitReads, "no limit reads when disabled").toBe(0);
+    expect(historyReads, "no history reads when disabled").toBe(0);
+    expect(blocked.accounts, "disabled account reported cleanly").toEqual([
+      {
+        at: "2026-12-01T12:00:00.000Z",
+        modelWindows: [],
+        name: "claude-code",
+        provider: "anthropic",
+        unsupported: "Local provider usage access is disabled in settings.",
+      },
+    ]);
+    expect(blocked.prices, "catalog list prices stay available").toHaveLength(
+      1
+    );
+
+    await cache.read({ force: true });
+    expect(limitReads, "force refresh still skips when disabled").toBe(0);
+    expect(historyReads, "force refresh still skips history").toBe(0);
+
+    allowed = true;
+    const live = await cache.read();
+    expect(limitReads, "queries once re-enabled").toBe(1);
+    expect(historyReads, "history read once re-enabled").toBe(1);
+    expect(live.accounts[0]?.weekly?.usedPercent, "live window returned").toBe(
+      30
+    );
+
+    allowed = false;
+    const disabledAgain = await cache.read();
+    expect(limitReads, "no new reads after disabling").toBe(1);
+    expect(disabledAgain.accounts[0]?.weekly, "stale window cleared").toBe(
+      undefined
+    );
+    expect(
+      disabledAgain.accounts[0]?.unsupported,
+      "disabled reason shown"
+    ).toContain("disabled");
+
+    allowed = true;
+    await cache.read();
+    expect(limitReads, "cache was cleared when disabled").toBe(2);
+  });
 });
 
 describe("provider usage TUI formatting and dashboard view", () => {

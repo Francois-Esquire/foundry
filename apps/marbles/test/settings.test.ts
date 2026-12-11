@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { parseArgs } from "~/cli/index";
 import {
   DEFAULT_SETTINGS,
+  isUsageAccessEnabled,
   loadSettings,
   saveSettings,
   settingsPath,
@@ -236,3 +237,40 @@ it("lists every theme with its label and swatches for the settings panel", () =>
     },
   });
 });
+
+it("reads, validates, and toggles usageAccess via settings and CLI", async () => {
+  const path = settingsPath(state);
+  expect(isUsageAccessEnabled(loadSettings(path).settings)).toBe(true);
+  expect(saveSettings(path, { usageAccess: false })).toEqual({
+    theme: "dark",
+    usageAccess: false,
+  });
+  expect(isUsageAccessEnabled(loadSettings(path).settings)).toBe(false);
+
+  await writeFile(path, JSON.stringify({ theme: "dark", usageAccess: "yes" }));
+  const invalid = loadSettings(path);
+  expect(invalid.settings).toEqual(DEFAULT_SETTINGS);
+  expect(invalid.problem).toContain('usageAccess "yes"');
+
+  const cli = (...args: string[]) =>
+    spawnSync([process.execPath, "src/cli.ts", "settings", ...args], {
+      env: { ...process.env, FOUNDRY_ROOT: state },
+    });
+  expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("true");
+  expect(cli("set", "usageAccess", "off").exitCode).toBe(0);
+  expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("false");
+  expect(
+    JSON.parse(cli("get", "usageAccess", "--json").stdout.toString())
+  ).toEqual({
+    key: "usageAccess",
+    value: false,
+  });
+  expect(cli().stdout.toString().trim()).toBe(
+    "theme: dark\nusageAccess: false"
+  );
+  expect(cli("set", "usageAccess", "on").exitCode).toBe(0);
+  expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("true");
+  const bad = cli("set", "usageAccess", "maybe");
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr.toString()).toContain("expected true or false");
+}, 15_000);
