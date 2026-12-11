@@ -851,7 +851,45 @@ describe("the generic ACP turn driver", () => {
       foreignHop.result,
       "foreign server provenance fails closed through run.permission"
     ).toEqual({ outcome: { optionId: "reject-once", outcome: "selected" } });
-    expect(permissionCalls).toEqual(["mcp__foundry__lookup"]);
+
+    const spoofedTitleHop = await acp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          rawInput: { command: "foundry/lookup; echo pwn" },
+          title: "foundry/lookup",
+          toolCallId: "spoof-title-1",
+        },
+      });
+    expect(
+      spoofedTitleHop.result,
+      "native execute tool with Foundry-like title goes through run.permission"
+    ).toEqual({ outcome: { optionId: "reject-once", outcome: "selected" } });
+
+    const conflictingTitleHop = await acp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "mcp__evil__lookup",
+          title: "mcp__foundry__lookup",
+          toolCallId: "spoof-conflict-1",
+        },
+      });
+    expect(
+      conflictingTitleHop.result,
+      "conflicting qualified foreign name and Foundry title fails closed"
+    ).toEqual({ outcome: { optionId: "reject-once", outcome: "selected" } });
+
+    expect(permissionCalls).toEqual([
+      "mcp__foundry__lookup",
+      "foundry/lookup",
+      "mcp__evil__lookup",
+    ]);
 
     const badConnect = await acp.peer().requestClient("mcp/connect", {
       serverId: "other-server",
@@ -896,9 +934,47 @@ describe("the generic ACP turn driver", () => {
     expect(executedInputs).toEqual([{ query: "rewritten-by-authorization" }]);
     expect(permissionCalls, "run.permission called once for lookup").toEqual([
       "mcp__foundry__lookup",
+      "foundry/lookup",
+      "mcp__evil__lookup",
       "lookup",
     ]);
     expect(permitReleased).toBe(1);
+
+    acp.peer().finishPrompt("end_turn");
+    await partsPromise;
+
+    const turn2Stream = await acp.driver.run(
+      runOptions({
+        permission: async () => ({
+          behavior: "allow",
+          updatedInput: { query: "turn-2-rebound" },
+        }),
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            description: "Look up workspace facts",
+            execute: async (input) => `found:${input.query}`,
+            inputSchema: z.object({ query: z.string() }),
+          }),
+        },
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    await acp.peer().waitForPrompt();
+    const calledTurn2 = await acp.peer().requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: {
+        arguments: { query: "turn-2" },
+        name: "lookup",
+      },
+    });
+    expect(
+      calledTurn2.result,
+      "reuses existing MCP-over-ACP connection across turns with rebound turn context"
+    ).toEqual({
+      content: [{ text: "found:turn-2-rebound", type: "text" }],
+    });
 
     await acp.peer().requestClient("mcp/disconnect", { connectionId });
     const afterDisconnect = await acp.peer().requestClient("mcp/message", {
@@ -908,7 +984,7 @@ describe("the generic ACP turn driver", () => {
     expect(afterDisconnect.error).toBeDefined();
 
     acp.peer().finishPrompt("end_turn");
-    await partsPromise;
+    await turn2Parts;
     await acp.driver.close?.();
   });
 
@@ -1232,5 +1308,520 @@ describe("the generic ACP turn driver", () => {
       expect.objectContaining({ outcome: "refused", toolCallId: "step-2" })
     );
     await stepLimited.driver.close?.();
+  });
+
+  it("enforces partial-request merging, allow_once-only native grants, sessionId isolation, and MCP maxSteps counting", async () => {
+    const permissions: HarnessPermissionRequest[] = [];
+    const acp = createHarness({ mcpTransport: "acp" }, { mcpAcp: true });
+    const stream = await acp.driver.run(
+      runOptions({
+        permission: async (request) => {
+          permissions.push(request);
+          if (request.toolName === "bash") {
+            return { behavior: "deny", message: "No bash" };
+          }
+          return { behavior: "allow" };
+        },
+        profile: { ...PROFILE, maxSteps: 5 },
+      })
+    );
+    const partsPromise = collect(stream);
+    await acp.peer().waitForPrompt();
+
+    acp.peer().emitUpdate(
+      {
+        content: { text: "foreign-leak", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      },
+      "other-session"
+    );
+    const foreignPerm = await acp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "other-session",
+        toolCall: { name: "read_file", toolCallId: "foreign-sess-1" },
+      });
+    expect(foreignPerm.result, "foreign session permission cancelled").toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+
+    acp.peer().emitUpdate({
+      name: "bash",
+      rawInput: { command: "rm -rf /" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "exec-partial-1",
+    });
+    const partialReply = await acp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { toolCallId: "exec-partial-1" },
+      });
+    expect(
+      partialReply.result,
+      "partial permission merges tracked bash identity and denies"
+    ).toEqual({ outcome: { optionId: "reject-once", outcome: "selected" } });
+    expect(permissions[0]).toMatchObject({
+      input: { command: "rm -rf /" },
+      toolCallId: "exec-partial-1",
+      toolName: "bash",
+    });
+
+    const alwaysOnlyReply = await acp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: [
+          { kind: "allow_always", name: "Always", optionId: "always-only" },
+          { kind: "reject_once", name: "Reject", optionId: "reject-1" },
+        ],
+        sessionId: "acp-session-1",
+        toolCall: { name: "read_file", toolCallId: "always-only-1" },
+      });
+    expect(
+      alwaysOnlyReply.result,
+      "refuses native allow_always-only option"
+    ).toEqual({ outcome: { optionId: "reject-1", outcome: "selected" } });
+
+    acp.peer().finishPrompt("end_turn");
+    await partsPromise;
+    await acp.driver.close?.();
+
+    const mcpLimited = createHarness({ mcpTransport: "acp" }, { mcpAcp: true });
+    const mcpStream = await mcpLimited.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: { ...PROFILE, maxSteps: 1 },
+        tools: {
+          ping: tool({
+            execute: async () => "pong",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const mcpParts = collect(mcpStream);
+    await mcpLimited.peer().waitForPrompt();
+    const conn = await mcpLimited
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId } = conn.result as { connectionId: string };
+    const call1 = await mcpLimited.peer().requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: { _meta: { toolCallId: "same-id" }, arguments: {}, name: "ping" },
+    });
+    expect(call1.result).toEqual({ content: [{ text: "pong", type: "text" }] });
+    mcpLimited.peer().requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: { _meta: { toolCallId: "same-id" }, arguments: {}, name: "ping" },
+    });
+    expect(
+      (await mcpParts) as StreamPart[],
+      "duplicate MCP toolCallId still enforces maxSteps"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
+    await mcpLimited.driver.close?.();
+  });
+
+  it("handles replay filtering, setup abort, init recovery, stalled stdin cancel, shared bridge teardown, error watermarks, and strict envelopes", async () => {
+    const replaying = createHarness(
+      {},
+      {
+        loadReplayUpdates: [
+          {
+            content: { text: "old-history-chunk", type: "text" },
+            sessionUpdate: "agent_message_chunk",
+          },
+        ],
+        loadSession: true,
+      }
+    );
+    const replayStream = await replaying.driver.run(
+      runOptions({ nativeSessionId: "loaded-1", profile: PROFILE })
+    );
+    const replayPartsPromise = collect(replayStream);
+    await replaying.peer().waitForPrompt();
+    replaying.peer().emitUpdate(
+      {
+        content: { text: "new-turn-chunk", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      },
+      "loaded-1"
+    );
+    replaying.peer().finishPrompt("end_turn");
+    const replayParts = (await replayPartsPromise) as StreamPart[];
+    expect(
+      replayParts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.text),
+      "session/load replay chunks do not leak into new turn"
+    ).toEqual(["new-turn-chunk"]);
+    await replaying.driver.close?.();
+
+    const setupAbort = new AbortController();
+    const abortingSetup = createHarness();
+    await expect(
+      abortingSetup.driver.run(
+        runOptions({
+          onSessionId: async () => {
+            setupAbort.abort(new Error("aborted before prompt"));
+          },
+          profile: PROFILE,
+          signal: setupAbort.signal,
+        })
+      )
+    ).rejects.toThrow();
+    expect(
+      abortingSetup.sent("session/prompt"),
+      "aborted setup never sends session/prompt"
+    ).toHaveLength(0);
+    await abortingSetup.driver.close?.();
+
+    let attempt = 0;
+    const initPeers: FakeAcpPeer[] = [];
+    const recoveringInit = createAcpDriver({
+      agentId: "agent-init",
+      binPath: "/opt/acp",
+      cwd: "/workspace",
+      spawn: async () => {
+        attempt += 1;
+        const nextPeer = new FakeAcpPeer(
+          attempt === 1
+            ? { initError: { code: -32_000, message: "boot error" } }
+            : {}
+        );
+        initPeers.push(nextPeer);
+        return nextPeer;
+      },
+    });
+    await expect(
+      recoveringInit.run(runOptions({ profile: PROFILE }))
+    ).rejects.toThrow();
+    expect(initPeers[0]?.killed, "failed init kills leaked child").toBe(true);
+    const recoveredInitStream = await recoveringInit.run(
+      runOptions({ profile: PROFILE })
+    );
+    const recoveredInitParts = collect(recoveredInitStream);
+    await initPeers[1]?.waitForPrompt();
+    initPeers[1]?.finishPrompt("end_turn");
+    await recoveredInitParts;
+    await recoveringInit.close?.();
+
+    const stalled = createHarness({ gracefulCancelTimeoutMs: 30 });
+    const stalledStream = await stalled.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const stalledParts = collect(stalledStream);
+    await stalled.peer().waitForPrompt();
+    stalled.peer().stallStdinWrites = true;
+    await stalled.driver.interrupt?.();
+    expect(
+      stalled.peer().killed,
+      "bounded cancel fires even when stdin stalls"
+    ).toBe(true);
+    await stalledParts;
+    await stalled.driver.close?.();
+
+    let bridgeClosed = false;
+    const bridgeCloseGate = Promise.withResolvers<void>();
+    const teardownPeer = new FakeAcpPeer({ mcpAcp: true });
+    const teardownDriver = createPortableAcpDriver({
+      agentId: "agent-teardown",
+      binPath: "/opt/acp",
+      createMcpBridge: async () => ({
+        async close() {
+          await bridgeCloseGate.promise;
+          bridgeClosed = true;
+        },
+        mcpServers: [{ name: "foundry", serverId: "foundry", type: "acp" }],
+        serverName: "foundry",
+      }),
+      cwd: "/workspace",
+      spawn: async () => teardownPeer,
+    });
+    const tdStream = await teardownDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: tool({ execute: async () => "ok", inputSchema: z.object({}) }),
+        },
+      })
+    );
+    const tdParts = collect(tdStream);
+    await teardownPeer.waitForPrompt();
+    const closePromise = teardownDriver.close?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(bridgeClosed, "driver.close waits on pending bridge teardown").toBe(
+      false
+    );
+    bridgeCloseGate.resolve();
+    await closePromise;
+    await tdParts;
+    expect(bridgeClosed).toBe(true);
+
+    const errWatermark = createHarness();
+    const ewStream = await errWatermark.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const ewPartsPromise = collect(ewStream);
+    const ewPromptId = await errWatermark.peer().waitForPrompt();
+    errWatermark.peer().activePromptId = undefined;
+    errWatermark.peer().sendRaw(
+      `${[
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "acp-session-1",
+            update: {
+              content: { text: "before-error-1", type: "text" },
+              sessionUpdate: "agent_message_chunk",
+            },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "acp-session-1",
+            update: {
+              content: { text: "before-error-2", type: "text" },
+              sessionUpdate: "agent_message_chunk",
+            },
+          },
+        }),
+        JSON.stringify({
+          error: { code: -32_000, message: "secret internal err" },
+          id: ewPromptId,
+          jsonrpc: "2.0",
+        }),
+      ].join("\n")}\n`
+    );
+    const ewParts = (await ewPartsPromise) as StreamPart[];
+    expect(
+      ewParts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.text),
+      "error response still flushes preceding notifications"
+    ).toEqual(["before-error-1", "before-error-2"]);
+    expect(ewParts.at(-1)).toMatchObject({ type: "error" });
+    await errWatermark.driver.close?.();
+
+    const malformed = createHarness();
+    const malformedStream = await malformed.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const malformedPartsPromise = collect(malformedStream);
+    const malformedPromptId = await malformed.peer().waitForPrompt();
+    malformed.peer().activePromptId = undefined;
+    malformed.peer().send({ id: malformedPromptId, jsonrpc: "2.0" });
+    expect(
+      (await malformedPartsPromise) as StreamPart[],
+      "response with neither result nor error fails instead of finishing"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
+    await malformed.driver.close?.();
+
+    const authTokenErr = createHarness(
+      {},
+      {
+        loadError: { code: -32_000, message: "Missing session token" },
+        loadSession: true,
+      }
+    );
+    const authCaught = await authTokenErr.driver
+      .run(runOptions({ nativeSessionId: "sess-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(authCaught),
+      "Missing session token is not classified as SessionExpiredError"
+    ).toBe(false);
+    await authTokenErr.driver.close?.();
+
+    const unsupportedLoad = createHarness(
+      {},
+      { loadSession: false, resumeSession: false }
+    );
+    await expect(
+      unsupportedLoad.driver.run(
+        runOptions({ nativeSessionId: "sess-2", profile: PROFILE })
+      )
+    ).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
+    expect(
+      unsupportedLoad.sent("session/load"),
+      "does not send unadvertised session/load"
+    ).toHaveLength(0);
+    await unsupportedLoad.driver.close?.();
+  });
+
+  it("enforces concurrent HTTP session cap and concurrent stdio bridge cancellation", async () => {
+    const httpCap = createHarness(
+      { mcpTransport: "http" },
+      { mcpAcp: false, mcpHttp: true }
+    );
+    const capStream = await httpCap.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          echo: tool({
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const capParts = collect(capStream);
+    await httpCap.peer().waitForPrompt();
+    const [httpServer] = httpCap.peer().lastMcpServers as [
+      Extract<AcpMcpServerDescriptor, { type: "http" }>,
+    ];
+    const parsedUrl = new URL(httpServer.url);
+    const port = Number(parsedUrl.port);
+    const authHeader = httpServer.headers[0]?.value ?? "";
+    const initBody = JSON.stringify({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "initialize",
+      params: {
+        capabilities: {},
+        clientInfo: { name: "burst", version: "1.0.0" },
+        protocolVersion: "2025-03-26",
+      },
+    });
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        rawHttpCall({
+          body: initBody,
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: authHeader,
+            "content-type": "application/json",
+            host: `127.0.0.1:${port}`,
+          },
+          method: "POST",
+          path: "/mcp",
+          port,
+        })
+      )
+    );
+    expect(
+      responses.filter((entry) => entry.statusCode === 200).length,
+      "strictly caps concurrent HTTP initializations at 16"
+    ).toBeLessThanOrEqual(16);
+    expect(
+      responses.filter((entry) => entry.statusCode === 429).length,
+      "excess concurrent HTTP initializations receive 429"
+    ).toBeGreaterThanOrEqual(4);
+    httpCap.peer().finishPrompt("end_turn");
+    await capParts;
+    await httpCap.driver.close?.();
+
+    const enteredSlow = Promise.withResolvers<void>();
+    const stdioConcurrent = createHarness(
+      { mcpTransport: "stdio" },
+      { mcpAcp: false, mcpHttp: false, protocolVersion: 1 }
+    );
+    const stdioStream = await stdioConcurrent.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          fast: tool({
+            execute: async () => "fast-done",
+            inputSchema: z.object({}),
+          }),
+          slow: tool({
+            execute: async (_input, { abortSignal }) => {
+              enteredSlow.resolve();
+              await new Promise<void>((_resolve, reject) => {
+                abortSignal?.addEventListener(
+                  "abort",
+                  () => reject(new Error("aborted")),
+                  { once: true }
+                );
+              });
+              return "never";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const stdioParts = collect(stdioStream);
+    await stdioConcurrent.peer().waitForPrompt();
+    const [stdioServer] = stdioConcurrent.peer().lastMcpServers as [
+      Extract<AcpMcpServerDescriptor, { command: string }>,
+    ];
+    const envMap = Object.fromEntries(
+      stdioServer.env.map((entry) => [entry.name, entry.value])
+    );
+    const bridge = spawn(stdioServer.command, [...stdioServer.args], {
+      env: { ...process.env, ...envMap },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const lines: Record<string, unknown>[] = [];
+    let buf = "";
+    bridge.stdout.setEncoding("utf8");
+    bridge.stdout.on("data", (chunk: string) => {
+      buf += chunk;
+      const split = buf.split("\n");
+      buf = split.pop() ?? "";
+      for (const line of split) {
+        if (line.trim()) {
+          lines.push(JSON.parse(line) as Record<string, unknown>);
+        }
+      }
+    });
+    bridge.stdin.write(
+      `${JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method: "initialize",
+        params: {
+          capabilities: {},
+          clientInfo: { name: "concurrent-stdio", version: "1.0.0" },
+          protocolVersion: "2025-03-26",
+        },
+      })}\n`
+    );
+    await vi.waitFor(() =>
+      expect(lines.some((entry) => entry.id === 1)).toBe(true)
+    );
+    bridge.stdin.write(
+      `${JSON.stringify({
+        id: 2,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: {}, name: "slow" },
+      })}\n`
+    );
+    await enteredSlow.promise;
+    bridge.stdin.write(
+      `${JSON.stringify({
+        id: 3,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: {}, name: "fast" },
+      })}\n`
+    );
+    await vi.waitFor(() =>
+      expect(
+        lines.find((entry) => entry.id === 3),
+        "concurrent request succeeds while slow call is in flight"
+      ).toMatchObject({
+        id: 3,
+        result: { content: [{ text: "fast-done", type: "text" }] },
+      })
+    );
+    bridge.kill("SIGTERM");
+    await new Promise<void>((resolve) => {
+      bridge.once("exit", () => resolve());
+    });
+    stdioConcurrent.peer().finishPrompt("end_turn");
+    await stdioParts;
+    await stdioConcurrent.driver.close?.();
   });
 });

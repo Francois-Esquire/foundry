@@ -5,11 +5,16 @@ const ignore = (): void => undefined;
 export interface FakeAcpPeerOptions {
   readonly autoCancelOnSessionCancel?: boolean;
   readonly configOptions?: readonly Record<string, unknown>[];
+  readonly initError?: {
+    readonly code: number;
+    readonly message: string;
+  };
   readonly loadError?: {
     readonly code: number;
     readonly data?: unknown;
     readonly message: string;
   };
+  readonly loadReplayUpdates?: readonly Record<string, unknown>[];
   readonly loadSession?: boolean;
   readonly mcpAcp?: boolean;
   readonly mcpHttp?: boolean;
@@ -38,6 +43,7 @@ export class FakeAcpPeer implements CliProcess {
   killed = false;
   activePromptId: string | number | undefined;
   lastMcpServers: unknown[] = [];
+  stallStdinWrites: boolean;
   private readonly options: FakeAcpPeerOptions;
   private buffer = "";
   private readonly decoder = new TextDecoder("utf-8");
@@ -57,6 +63,7 @@ export class FakeAcpPeer implements CliProcess {
 
   constructor(options: FakeAcpPeerOptions = {}) {
     this.options = options;
+    this.stallStdinWrites = false;
     this.exited = this.exitDeferred.promise;
     this.stdout = new ReadableStream<Uint8Array>({
       start: (controller) => {
@@ -69,7 +76,10 @@ export class FakeAcpPeer implements CliProcess {
       },
     });
     this.stdin = new WritableStream<Uint8Array>({
-      write: (chunk) => {
+      write: async (chunk) => {
+        if (this.stallStdinWrites) {
+          await new Promise<void>(() => undefined);
+        }
         this.buffer += this.decoder.decode(chunk, { stream: true });
         const lines = this.buffer.split("\n");
         this.buffer = lines.pop() ?? "";
@@ -93,6 +103,10 @@ export class FakeAcpPeer implements CliProcess {
   }
 
   private handleInitialize(id: string | number): void {
+    if (this.options.initError) {
+      this.send({ error: this.options.initError, id, jsonrpc: "2.0" });
+      return;
+    }
     this.send({
       id,
       jsonrpc: "2.0",
@@ -151,6 +165,20 @@ export class FakeAcpPeer implements CliProcess {
     }
   }
 
+  private handleSessionLoad(
+    id: string | number,
+    params: Record<string, unknown>
+  ): void {
+    const replaySessionId =
+      typeof params.sessionId === "string"
+        ? params.sessionId
+        : (this.options.sessionId ?? "acp-session-1");
+    for (const update of this.options.loadReplayUpdates ?? []) {
+      this.emitUpdate(update, replaySessionId);
+    }
+    this.handleSessionOpen(id, params, this.options.loadError);
+  }
+
   private handleMessage(message: Record<string, unknown>): void {
     this.messages.push(message);
     if (
@@ -187,7 +215,7 @@ export class FakeAcpPeer implements CliProcess {
         this.handleSessionOpen(id, params, undefined, true);
         return;
       case "session/load":
-        this.handleSessionOpen(id, params, this.options.loadError);
+        this.handleSessionLoad(id, params);
         return;
       case "session/resume":
         this.handleSessionOpen(id, params, this.options.resumeError);

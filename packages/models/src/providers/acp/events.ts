@@ -2,18 +2,7 @@ import type { HarnessActivity, StreamPart } from "@foundry/core/agents";
 import { createNativeActivities } from "../harness/native-activity";
 import { nonEmpty, record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
-import { matchFoundryMcpToolCall } from "./permissions";
-import type { AcpDriverOptions, AcpPermissionToolCall } from "./types";
-
-interface TrackedToolCall {
-  readonly _meta?: Record<string, unknown>;
-  readonly kind?: string;
-  readonly name?: string;
-  readonly rawInput?: unknown;
-  readonly status?: string;
-  readonly title?: string;
-  readonly toolCallId: string;
-}
+import type { AcpPermissionToolCall } from "./types";
 
 export interface AcpUsageCounters {
   readonly cachedReadTokens?: number;
@@ -29,11 +18,9 @@ export interface AcpEventsOptions {
   readonly driverId: string;
   readonly isAccepting: () => boolean;
   readonly isDeferredToolCall: (toolCallId: string) => boolean;
-  readonly matchFoundryMcpTool?: AcpDriverOptions["matchFoundryMcpTool"];
   readonly onToolCompleted: (toolCallId: string) => void;
   readonly push: (part: StreamPart) => void;
   readonly run: DriverRun;
-  readonly serverName: string;
   readonly stop: (error: Error) => void;
 }
 
@@ -163,7 +150,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
   const activities = createNativeActivities(run, options.driverId);
   const tools = toolReporter(options.agentId, options.driverId, () => run);
   const countedSteps = new Set<string>();
-  const toolStates = new Map<string, TrackedToolCall>();
+  const toolStates = new Map<string, AcpPermissionToolCall>();
   const foundryMcpToolCallIds = new Set<string>();
   const deniedToolCallIds = new Set<string>();
   let steps = 0;
@@ -171,16 +158,24 @@ export function createAcpEvents(options: AcpEventsOptions) {
   let latestUsage: AcpUsageCounters | undefined;
   let chain: Promise<void> = Promise.resolve();
 
-  const recordStep = async (call: {
-    input: unknown;
-    toolCallId: string;
-    toolName: string;
-  }): Promise<boolean> => {
+  const recordStep = async (
+    call: {
+      input: unknown;
+      toolCallId: string;
+      toolName: string;
+    },
+    stepOptions: { readonly deduplicate?: boolean } = {}
+  ): Promise<boolean> => {
     if (limitExceeded) {
       return false;
     }
-    if (call.toolCallId === "unknown" || !countedSteps.has(call.toolCallId)) {
-      if (call.toolCallId !== "unknown") {
+    const deduplicate = stepOptions.deduplicate !== false;
+    if (
+      !deduplicate ||
+      call.toolCallId === "unknown" ||
+      !countedSteps.has(call.toolCallId)
+    ) {
+      if (deduplicate && call.toolCallId !== "unknown") {
         countedSteps.add(call.toolCallId);
       }
       steps += 1;
@@ -200,11 +195,13 @@ export function createAcpEvents(options: AcpEventsOptions) {
     return true;
   };
 
-  const mergeToolCall = (update: Record<string, unknown>): TrackedToolCall => {
+  const mergeToolCall = (
+    update: Record<string, unknown>
+  ): AcpPermissionToolCall => {
     const toolCallId = nonEmpty(update.toolCallId) ?? "unknown";
     const previous = toolStates.get(toolCallId);
     const incomingMeta = record(update._meta);
-    const next: TrackedToolCall = {
+    const next: AcpPermissionToolCall = {
       ...previous,
       toolCallId,
     };
@@ -243,7 +240,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
   };
 
   const reportTerminalToolState = async (
-    state: TrackedToolCall,
+    state: AcpPermissionToolCall,
     call: { input: unknown; toolCallId: string; toolName: string }
   ): Promise<void> => {
     options.onToolCompleted(state.toolCallId);
@@ -270,17 +267,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
     update: Record<string, unknown>
   ): Promise<void> => {
     const state = mergeToolCall(update);
-    const registeredTools = new Set(Object.keys(run.tools ?? {}));
-    const isFoundryMcp =
-      foundryMcpToolCallIds.has(state.toolCallId) ||
-      matchFoundryMcpToolCall(
-        state as AcpPermissionToolCall,
-        options.serverName,
-        registeredTools,
-        options.matchFoundryMcpTool
-      ) !== undefined;
-    if (isFoundryMcp) {
-      foundryMcpToolCallIds.add(state.toolCallId);
+    if (foundryMcpToolCallIds.has(state.toolCallId)) {
       if (
         state.status !== undefined &&
         TERMINAL_TOOL_STATUSES.has(state.status)
@@ -309,7 +296,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
       state.status === "in_progress"
     ) {
       await tools.report({ ...call, outcome: "started" });
-      await recordStep(call);
+      await recordStep(call, { deduplicate: true });
     }
 
     if (
@@ -405,6 +392,9 @@ export function createAcpEvents(options: AcpEventsOptions) {
     close: (reason?: string) => activities.close(reason),
     drain: () => chain,
     enqueueSessionUpdate(params: Record<string, unknown>) {
+      if (!options.isAccepting()) {
+        return;
+      }
       const next = chain
         .then(() => processUpdate(params))
         .catch(() => {
@@ -412,6 +402,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
         });
       chain = next;
     },
+    getToolCall: (toolCallId: string) => toolStates.get(toolCallId),
     latestUsage: () => latestUsage,
     markDeniedToolCall(toolCallId: string) {
       deniedToolCallIds.add(toolCallId);

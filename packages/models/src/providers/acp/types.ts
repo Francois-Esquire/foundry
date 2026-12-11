@@ -79,11 +79,14 @@ export interface AcpMcpBridgeContext {
   readonly capabilities: AcpProtocolCapabilities;
   readonly mcpTransport: AcpMcpTransportMode;
   readonly onDeferredInterrupt: (message: string) => void | Promise<void>;
-  readonly recordStep: (call: {
-    input: unknown;
-    toolCallId: string;
-    toolName: string;
-  }) => Promise<boolean>;
+  readonly recordStep: (
+    call: {
+      input: unknown;
+      toolCallId: string;
+      toolName: string;
+    },
+    options?: { readonly deduplicate?: boolean }
+  ) => Promise<boolean>;
   readonly report: ReportTool;
   readonly run: DriverRun;
   readonly serverName: string;
@@ -102,7 +105,9 @@ export interface AcpMcpBridgeSession {
     isNotification: boolean
   ) => Promise<unknown>;
   readonly mcpServers: readonly AcpMcpServerDescriptor[];
+  rebind?: (context: AcpMcpBridgeContext) => Promise<void>;
   readonly serverName: string;
+  suspend?: () => void;
 }
 
 export type AcpMcpBridgeFactory = (
@@ -124,6 +129,7 @@ export interface AcpDriverOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly gracefulCancelTimeoutMs?: number;
   readonly id?: string;
+  readonly initializeTimeoutMs?: number;
   readonly instructions?: string;
   readonly matchFoundryMcpTool?: (
     toolCall: AcpPermissionToolCall,

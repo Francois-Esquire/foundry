@@ -13,11 +13,10 @@ import { record } from "../harness/payload";
 import type { AcpProtocolCapabilities } from "./types";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
-const DEFAULT_ERROR_CODE = -32_000;
 const METHOD_NOT_FOUND_CODE = -32_601;
 const SESSION_NOT_FOUND_CODE = -32_002;
 const SESSION_EXPIRED_PATTERN =
-  /session[^.\n]*(?:not found|expired|does not exist)|(?:unknown|missing|invalid|no such)[^.\n]*session/i;
+  /session[^.\n]*(?:not found|expired|does not exist)|(?:no such|unknown) session\b/i;
 
 export interface AcpJsonRpcCodec extends JsonRpcWireCodec {
   peekNextId(): JsonRpcId;
@@ -32,20 +31,40 @@ function isRpcId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || typeof value === "number";
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function decodeStrictResponse(
   id: JsonRpcId,
   message: Record<string, unknown>
 ): JsonRpcIncoming {
-  if (message.error === undefined || message.error === null) {
+  const hasResult = Object.hasOwn(message, "result");
+  const hasError = Object.hasOwn(message, "error");
+  if (hasResult === hasError) {
+    throw new Error(
+      "Expected JSON-RPC 2.0 response with exactly one of result or error."
+    );
+  }
+  if (hasResult) {
     return { id, kind: "response", result: message.result };
   }
-  const error = record(message.error);
+  if (!isPlainObject(message.error)) {
+    throw new Error("Expected JSON-RPC 2.0 error object.");
+  }
+  const { code, data, message: errorMessage } = message.error;
+  if (
+    typeof code !== "number" ||
+    !Number.isInteger(code) ||
+    typeof errorMessage !== "string"
+  ) {
+    throw new Error("Invalid JSON-RPC 2.0 error object.");
+  }
   return {
     error: {
-      code: typeof error.code === "number" ? error.code : DEFAULT_ERROR_CODE,
-      ...(error.data === undefined ? {} : { data: error.data }),
-      message:
-        typeof error.message === "string" ? error.message : "JSON-RPC error",
+      code,
+      ...(data === undefined ? {} : { data }),
+      message: errorMessage,
     },
     id,
     kind: "response",
@@ -70,10 +89,11 @@ function createAcpJsonRpcCodec(hooks: StrictCodecHooks = {}): AcpJsonRpcCodec {
         };
       }
       if (isRpcId(message.id)) {
+        const decoded = decodeStrictResponse(message.id, message);
         hooks.onDecodedResponse?.(message.id);
-        return decodeStrictResponse(message.id, message);
+        return decoded;
       }
-      return { kind: "ignore" };
+      throw new Error("Invalid JSON-RPC 2.0 frame.");
     },
     encodeError(id, error) {
       return {
@@ -188,6 +208,7 @@ export class AcpConnection {
   private readonly codec: AcpJsonRpcCodec;
   private readonly label: string;
   private readonly peer: JsonRpcPeer;
+  private readonly inFlightIds = new Set<JsonRpcId>();
   private readonly responseWatermarks = new Map<JsonRpcId, number>();
   private readonly responseHooks = new Map<
     JsonRpcId,
@@ -217,7 +238,9 @@ export class AcpConnection {
         this.decodedMessages += 1;
       },
       onDecodedResponse: (id) => {
-        this.responseWatermarks.set(id, this.decodedMessages);
+        if (this.inFlightIds.has(id)) {
+          this.responseWatermarks.set(id, this.decodedMessages);
+        }
         const hook = this.responseHooks.get(id);
         if (hook !== undefined) {
           this.responseHooks.delete(id);
@@ -231,6 +254,7 @@ export class AcpConnection {
       label: options.label,
       maxLineBytes: MAX_FRAME_BYTES,
       onClose: (error) => {
+        this.inFlightIds.clear();
         this.responseWatermarks.clear();
         this.responseHooks.clear();
         this.releaseAllWaiters();
@@ -266,21 +290,21 @@ export class AcpConnection {
     }
   ): Promise<unknown> {
     const id = this.codec.peekNextId();
+    this.inFlightIds.add(id);
     if (options?.onResponseDecoded !== undefined) {
       this.responseHooks.set(id, options.onResponseDecoded);
     }
     try {
       const result = await this.peer.request(method, params, options);
-      const watermark = this.responseWatermarks.get(id);
-      this.responseWatermarks.delete(id);
-      if (watermark !== undefined) {
-        await this.waitForDelivered(watermark);
-      }
+      await this.awaitWatermark(id);
       return result;
     } catch (error) {
+      await this.awaitWatermark(id);
+      throw error;
+    } finally {
+      this.inFlightIds.delete(id);
       this.responseWatermarks.delete(id);
       this.responseHooks.delete(id);
-      throw error;
     }
   }
 
@@ -321,6 +345,14 @@ export class AcpConnection {
 
   close(error = new Error(`${this.label} connection closed.`)): void {
     this.peer.close(error);
+  }
+
+  private async awaitWatermark(id: JsonRpcId): Promise<void> {
+    const watermark = this.responseWatermarks.get(id);
+    this.responseWatermarks.delete(id);
+    if (watermark !== undefined) {
+      await this.waitForDelivered(watermark);
+    }
   }
 
   private waitForDelivered(target: number): Promise<void> {

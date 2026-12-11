@@ -16,7 +16,15 @@ import type {
 
 const HERMES_PREFIX_PATTERN = /^editor_([a-z0-9_]+)_[0-9a-f]{8}$/i;
 const MCP_QUALIFIED_PATTERN = /^mcp__(.+?)__(.+)$/i;
-const DELIMITED_QUALIFIED_PATTERN = /^([^:/.\s]+)(?:::|\/|\.)(.+)$/;
+const NATIVE_TOOL_KINDS = new Set([
+  "delete",
+  "edit",
+  "execute",
+  "fetch",
+  "move",
+  "read",
+  "search",
+]);
 
 interface HeldPermit {
   readonly cleanup: () => void;
@@ -225,15 +233,31 @@ function matchesFoundryServer(candidate: string, serverName: string): boolean {
   );
 }
 
-function explicitForeignServer(
-  toolCall: AcpPermissionToolCall,
-  serverName: string
-): boolean {
+function extractMcpQualifiedParts(
+  candidate: string | undefined
+): { readonly server: string; readonly tool: string } | undefined {
+  if (candidate === undefined) {
+    return undefined;
+  }
+  const match = MCP_QUALIFIED_PATTERN.exec(candidate.trim());
+  if (match?.[1] === undefined || match[2] === undefined) {
+    return undefined;
+  }
+  return { server: match[1], tool: match[2] };
+}
+
+function assertedServerCandidates(
+  toolCall: AcpPermissionToolCall
+): readonly (string | undefined)[] {
   const meta = record(toolCall._meta);
   const rawInput = record(toolCall.rawInput);
   const kiro = record(meta.kiro);
   const gooseToolCall = record(record(meta.goose).toolCall);
-  const candidates = [
+  const nameQualified = extractMcpQualifiedParts(nonEmpty(toolCall.name));
+  const metaToolQualified = extractMcpQualifiedParts(nonEmpty(meta.toolName));
+  return [
+    nameQualified?.server,
+    metaToolQualified?.server,
     nonEmpty(meta.serverId),
     nonEmpty(meta.mcpServer),
     nonEmpty(meta.serverName),
@@ -242,10 +266,38 @@ function explicitForeignServer(
     nonEmpty(rawInput.ServerName),
     ...(meta.is_mcp_tool_call === true ? [nonEmpty(rawInput.server)] : []),
   ];
-  return candidates.some(
+}
+
+function hasConflictingServerProvenance(
+  toolCall: AcpPermissionToolCall,
+  serverName: string
+): boolean {
+  return assertedServerCandidates(toolCall).some(
     (candidate) =>
       candidate !== undefined && !matchesFoundryServer(candidate, serverName)
   );
+}
+
+function antigravityProxyFoundryTool(
+  toolCall: AcpPermissionToolCall,
+  serverName: string,
+  registeredTools: ReadonlySet<string>
+): string | undefined {
+  if (nonEmpty(toolCall.name) !== "call_mcp_tool") {
+    return undefined;
+  }
+  const rawInput = record(toolCall.rawInput);
+  const server = nonEmpty(rawInput.ServerName);
+  const tool = nonEmpty(rawInput.ToolName);
+  if (
+    server !== undefined &&
+    tool !== undefined &&
+    matchesFoundryServer(server, serverName) &&
+    registeredTools.has(tool)
+  ) {
+    return tool;
+  }
+  return undefined;
 }
 
 function structuredFoundryToolName(
@@ -257,7 +309,6 @@ function structuredFoundryToolName(
   const rawInput = record(toolCall.rawInput);
   const pairs: readonly (readonly [string | undefined, string | undefined])[] =
     [
-      [nonEmpty(rawInput.ServerName), nonEmpty(rawInput.ToolName)],
       ...(meta.is_mcp_tool_call === true
         ? [[nonEmpty(rawInput.server), nonEmpty(rawInput.tool)] as const]
         : []),
@@ -274,7 +325,7 @@ function structuredFoundryToolName(
       tool !== undefined &&
       matchesFoundryServer(server, serverName)
     ) {
-      const bare = extractBareToolName(tool, serverName) ?? tool;
+      const bare = extractMcpQualifiedParts(tool)?.tool ?? tool;
       if (registeredTools.has(bare)) {
         return bare;
       }
@@ -296,31 +347,7 @@ function structuredFoundryToolName(
   return undefined;
 }
 
-function extractBareToolName(
-  candidate: string,
-  serverName: string
-): string | undefined {
-  const trimmed = candidate.trim();
-  const mcpMatch = MCP_QUALIFIED_PATTERN.exec(trimmed);
-  if (
-    mcpMatch?.[1] !== undefined &&
-    mcpMatch[2] !== undefined &&
-    matchesFoundryServer(mcpMatch[1], serverName)
-  ) {
-    return mcpMatch[2];
-  }
-  const delimitedMatch = DELIMITED_QUALIFIED_PATTERN.exec(trimmed);
-  if (
-    delimitedMatch?.[1] !== undefined &&
-    delimitedMatch[2] !== undefined &&
-    matchesFoundryServer(delimitedMatch[1], serverName)
-  ) {
-    return delimitedMatch[2];
-  }
-  return undefined;
-}
-
-export function matchFoundryMcpToolCall(
+function matchFoundryMcpToolCall(
   toolCall: AcpPermissionToolCall,
   serverName: string,
   registeredTools: ReadonlySet<string>,
@@ -335,7 +362,18 @@ export function matchFoundryMcpToolCall(
       ? matched
       : undefined;
   }
-  if (explicitForeignServer(toolCall, serverName)) {
+  if (hasConflictingServerProvenance(toolCall, serverName)) {
+    return undefined;
+  }
+  const antigravityTool = antigravityProxyFoundryTool(
+    toolCall,
+    serverName,
+    registeredTools
+  );
+  if (antigravityTool !== undefined) {
+    return antigravityTool;
+  }
+  if (toolCall.kind !== undefined && NATIVE_TOOL_KINDS.has(toolCall.kind)) {
     return undefined;
   }
   const structured = structuredFoundryToolName(
@@ -347,21 +385,45 @@ export function matchFoundryMcpToolCall(
     return structured;
   }
   const meta = record(toolCall._meta);
-  const candidates = [
-    nonEmpty(toolCall.name),
-    nonEmpty(meta.toolName),
-    nonEmpty(toolCall.title),
-  ];
-  for (const candidate of candidates) {
-    if (candidate === undefined) {
-      continue;
-    }
-    const bare = extractBareToolName(candidate, serverName);
-    if (bare !== undefined && registeredTools.has(bare)) {
-      return bare;
+  for (const candidate of [nonEmpty(toolCall.name), nonEmpty(meta.toolName)]) {
+    const qualified = extractMcpQualifiedParts(candidate);
+    if (
+      qualified !== undefined &&
+      matchesFoundryServer(qualified.server, serverName) &&
+      registeredTools.has(qualified.tool)
+    ) {
+      return qualified.tool;
     }
   }
   return undefined;
+}
+
+function mergePermissionToolCall(
+  tracked: AcpPermissionToolCall | undefined,
+  incoming: AcpPermissionToolCall
+): AcpPermissionToolCall {
+  if (tracked === undefined) {
+    return incoming;
+  }
+  const mergedMeta =
+    tracked._meta !== undefined || incoming._meta !== undefined
+      ? { ...tracked._meta, ...incoming._meta }
+      : undefined;
+  const kind = incoming.kind ?? tracked.kind;
+  const name = incoming.name ?? tracked.name;
+  const status = incoming.status ?? tracked.status;
+  const title = incoming.title ?? tracked.title;
+  const rawInput =
+    incoming.rawInput === undefined ? tracked.rawInput : incoming.rawInput;
+  return {
+    ...(mergedMeta === undefined ? {} : { _meta: mergedMeta }),
+    ...(kind === undefined ? {} : { kind }),
+    ...(name === undefined ? {} : { name }),
+    ...(rawInput === undefined ? {} : { rawInput }),
+    ...(status === undefined ? {} : { status }),
+    ...(title === undefined ? {} : { title }),
+    toolCallId: incoming.toolCallId,
+  };
 }
 
 function parseAcpPermissionRequest(
@@ -389,26 +451,22 @@ function parseAcpPermissionRequest(
     }
   }
   const title = nonEmpty(params.title) ?? nonEmpty(rawToolCall.title);
+  const kind = nonEmpty(rawToolCall.kind);
+  const name = nonEmpty(rawToolCall.name);
+  const status = nonEmpty(rawToolCall.status);
+  const toolTitle = nonEmpty(rawToolCall.title);
   return {
     options,
     ...(title === undefined ? {} : { title }),
     toolCall: {
       ...(Object.keys(rawMeta).length > 0 ? { _meta: rawMeta } : {}),
-      ...(nonEmpty(rawToolCall.kind) === undefined
-        ? {}
-        : { kind: nonEmpty(rawToolCall.kind) }),
-      ...(nonEmpty(rawToolCall.name) === undefined
-        ? {}
-        : { name: nonEmpty(rawToolCall.name) }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(name === undefined ? {} : { name }),
       ...(rawToolCall.rawInput === undefined
         ? {}
         : { rawInput: rawToolCall.rawInput }),
-      ...(nonEmpty(rawToolCall.status) === undefined
-        ? {}
-        : { status: nonEmpty(rawToolCall.status) }),
-      ...(nonEmpty(rawToolCall.title) === undefined
-        ? {}
-        : { title: nonEmpty(rawToolCall.title) }),
+      ...(status === undefined ? {} : { status }),
+      ...(toolTitle === undefined ? {} : { title: toolTitle }),
       toolCallId,
     },
   };
@@ -422,13 +480,19 @@ export function permissionOutcomeCancelled() {
   return { outcome: { outcome: "cancelled" as const } };
 }
 
-function pickAllowOutcome(options: readonly AcpPermissionOption[]) {
+function pickFoundryHopAllowOutcome(options: readonly AcpPermissionOption[]) {
   const option =
     options.find((entry) => entry.kind === "allow_once") ??
     options.find((entry) => entry.kind === "allow_always");
   return option === undefined
     ? permissionOutcomeCancelled()
     : permissionOutcomeSelected(option.optionId);
+}
+
+function pickNativeAllowOptionId(
+  options: readonly AcpPermissionOption[]
+): string | undefined {
+  return options.find((entry) => entry.kind === "allow_once")?.optionId;
 }
 
 function pickDenyOutcome(options: readonly AcpPermissionOption[]) {
@@ -442,6 +506,10 @@ function pickDenyOutcome(options: readonly AcpPermissionOption[]) {
 
 export interface HandleAcpPermissionOptions {
   readonly connection: AcpConnection;
+  readonly drainUpdates: () => Promise<void>;
+  readonly getTrackedToolCall: (
+    toolCallId: string
+  ) => AcpPermissionToolCall | undefined;
   readonly id: JsonRpcId;
   readonly isSettled: () => boolean;
   readonly markDeniedToolCall: (toolCallId: string) => void;
@@ -451,11 +519,14 @@ export interface HandleAcpPermissionOptions {
   readonly onPermitAbort: () => void;
   readonly params: Record<string, unknown>;
   readonly permits: AcpPermitTracker;
-  readonly recordStep: (call: {
-    input: unknown;
-    toolCallId: string;
-    toolName: string;
-  }) => Promise<boolean>;
+  readonly recordStep: (
+    call: {
+      input: unknown;
+      toolCallId: string;
+      toolName: string;
+    },
+    options?: { readonly deduplicate?: boolean }
+  ) => Promise<boolean>;
   readonly registerPendingReply: (id: JsonRpcId) => () => boolean;
   readonly report: ReportTool;
   readonly run: DriverRun;
@@ -463,47 +534,42 @@ export interface HandleAcpPermissionOptions {
   readonly signal: AbortSignal;
 }
 
-export async function handleAcpPermissionRequest(
-  options: HandleAcpPermissionOptions
+async function authorizeNativeToolCall(
+  options: HandleAcpPermissionOptions,
+  toolCall: AcpPermissionToolCall,
+  permissionOptions: readonly AcpPermissionOption[],
+  title: string | undefined,
+  reply: (payload: unknown) => Promise<void>
 ): Promise<void> {
-  const {
-    options: permissionOptions,
-    title,
-    toolCall,
-  } = parseAcpPermissionRequest(options.params, options.id);
-  const claimReply = options.registerPendingReply(options.id);
-  const reply = async (payload: unknown) => {
-    if (claimReply()) {
-      await options.connection.respond(options.id, payload);
-    }
-  };
-  const registeredTools = new Set(Object.keys(options.run.tools ?? {}));
-  const matchedHostTool = matchFoundryMcpToolCall(
-    toolCall,
-    options.serverName,
-    registeredTools,
-    options.matchFoundryMcpTool
-  );
-  if (matchedHostTool !== undefined) {
-    options.markFoundryMcpToolCall(toolCall.toolCallId);
-    await reply(pickAllowOutcome(permissionOptions));
-    return;
-  }
-
   const meta = record(toolCall._meta);
   const toolName =
     nonEmpty(toolCall.name) ??
     nonEmpty(meta.toolName) ??
     nonEmpty(toolCall.title) ??
-    nonEmpty(toolCall.kind) ??
-    "tool";
+    nonEmpty(toolCall.kind);
   const input = toolCall.rawInput ?? {};
 
-  const withinLimit = await options.recordStep({
-    input,
-    toolCallId: toolCall.toolCallId,
-    toolName,
-  });
+  if (toolName === undefined) {
+    options.markDeniedToolCall(toolCall.toolCallId);
+    await options.report({
+      input,
+      outcome: "denied",
+      reason: "ACP permission request omitted tool identity.",
+      toolCallId: toolCall.toolCallId,
+      toolName: "unknown",
+    });
+    await reply(pickDenyOutcome(permissionOptions));
+    return;
+  }
+
+  const withinLimit = await options.recordStep(
+    {
+      input,
+      toolCallId: toolCall.toolCallId,
+      toolName,
+    },
+    { deduplicate: true }
+  );
   if (!withinLimit) {
     await reply(permissionOutcomeCancelled());
     return;
@@ -558,12 +624,73 @@ export async function handleAcpPermissionRequest(
     return;
   }
 
+  const allowOptionId = pickNativeAllowOptionId(permissionOptions);
+  if (allowOptionId === undefined) {
+    decision.release?.();
+    options.markDeniedToolCall(toolCall.toolCallId);
+    await options.report({
+      input,
+      outcome: "denied",
+      reason: "Native ACP tool offered no single-use allow option.",
+      toolCallId: toolCall.toolCallId,
+      toolName,
+    });
+    await reply(pickDenyOutcome(permissionOptions));
+    return;
+  }
+
   const held = options.permits.hold(
     toolCall.toolCallId,
     decision,
     options.onPermitAbort
   );
   await reply(
-    held ? pickAllowOutcome(permissionOptions) : permissionOutcomeCancelled()
+    held
+      ? permissionOutcomeSelected(allowOptionId)
+      : permissionOutcomeCancelled()
+  );
+}
+
+export async function handleAcpPermissionRequest(
+  options: HandleAcpPermissionOptions
+): Promise<void> {
+  const claimReply = options.registerPendingReply(options.id);
+  const reply = async (payload: unknown) => {
+    if (claimReply()) {
+      await options.connection.respond(options.id, payload);
+    }
+  };
+  await options.drainUpdates();
+  if (options.isSettled() || options.signal.aborted) {
+    await reply(permissionOutcomeCancelled());
+    return;
+  }
+
+  const parsed = parseAcpPermissionRequest(options.params, options.id);
+  const toolCall = mergePermissionToolCall(
+    options.getTrackedToolCall(parsed.toolCall.toolCallId),
+    parsed.toolCall
+  );
+  const title = parsed.title ?? toolCall.title;
+
+  const registeredTools = new Set(Object.keys(options.run.tools ?? {}));
+  const matchedHostTool = matchFoundryMcpToolCall(
+    toolCall,
+    options.serverName,
+    registeredTools,
+    options.matchFoundryMcpTool
+  );
+  if (matchedHostTool !== undefined) {
+    options.markFoundryMcpToolCall(toolCall.toolCallId);
+    await reply(pickFoundryHopAllowOutcome(parsed.options));
+    return;
+  }
+
+  await authorizeNativeToolCall(
+    options,
+    toolCall,
+    parsed.options,
+    title,
+    reply
   );
 }

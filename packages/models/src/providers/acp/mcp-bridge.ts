@@ -25,6 +25,7 @@ import type {
   AcpMcpBridgeContext,
   AcpMcpBridgeFactory,
   AcpMcpBridgeSession,
+  AcpMcpEnvVariable,
   AcpMcpServerDescriptor,
   AcpMcpTransportMode,
   AcpProtocolCapabilities,
@@ -66,7 +67,7 @@ class InProcessMcpTransport implements Transport {
 
   async send(message: JSONRPCMessage): Promise<void> {
     const payload = record(message);
-    if (typeof payload.id !== "number") {
+    if ("method" in payload || typeof payload.id !== "number") {
       return;
     }
     const entry = this.pending.get(payload.id);
@@ -141,7 +142,7 @@ function buildMcpServer(context: AcpMcpBridgeContext): Server {
   return createMcpToolServer({
     agentId: context.agentId,
     onDeferredInterrupt: context.onDeferredInterrupt,
-    recordStep: context.recordStep,
+    recordStep: (call) => context.recordStep(call, { deduplicate: false }),
     report: context.report,
     run: context.run,
     serverName: context.serverName,
@@ -167,13 +168,15 @@ function resolveTransportMode(
 }
 
 function createMcpOverAcpSession(
-  context: AcpMcpBridgeContext
+  initialContext: AcpMcpBridgeContext
 ): AcpMcpBridgeSession {
   const connections = new Map<
     string,
-    { readonly server: Server; readonly transport: InProcessMcpTransport }
+    { server: Server; transport: InProcessMcpTransport }
   >();
-  const serverId = context.serverName;
+  let currentContext: AcpMcpBridgeContext | undefined = initialContext;
+  const serverId = initialContext.serverName;
+  let pendingConnects = 0;
   let closed = false;
 
   return {
@@ -182,6 +185,7 @@ function createMcpOverAcpSession(
         return;
       }
       closed = true;
+      currentContext = undefined;
       const entries = [...connections.values()];
       connections.clear();
       await Promise.all(
@@ -192,7 +196,8 @@ function createMcpOverAcpSession(
       );
     },
     async handleConnect(params) {
-      if (closed) {
+      const liveContext = currentContext;
+      if (closed || liveContext === undefined) {
         throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is closed.");
       }
       const requestedServerId = nonEmpty(params.serverId);
@@ -202,18 +207,32 @@ function createMcpOverAcpSession(
           `Unknown ACP MCP server "${String(params.serverId ?? "")}".`
         );
       }
-      if (connections.size >= MAX_CONNECTIONS) {
+      if (connections.size + pendingConnects >= MAX_CONNECTIONS) {
         throw new JsonRpcError(
           SERVER_ERROR_CODE,
           "Too many MCP-over-ACP connections."
         );
       }
+      pendingConnects += 1;
       const transport = new InProcessMcpTransport();
-      const server = buildMcpServer(context);
-      await server.connect(transport);
-      const connectionId = randomUUID();
-      connections.set(connectionId, { server, transport });
-      return { connectionId };
+      const server = buildMcpServer(liveContext);
+      try {
+        await server.connect(transport);
+        if (closed || currentContext === undefined) {
+          await transport.close().catch(() => undefined);
+          await server.close().catch(() => undefined);
+          throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is closed.");
+        }
+        const connectionId = randomUUID();
+        connections.set(connectionId, { server, transport });
+        return { connectionId };
+      } catch (error) {
+        await transport.close().catch(() => undefined);
+        await server.close().catch(() => undefined);
+        throw error;
+      } finally {
+        pendingConnects -= 1;
+      }
     },
     async handleDisconnect(params) {
       const connectionId = nonEmpty(params.connectionId);
@@ -233,6 +252,9 @@ function createMcpOverAcpSession(
       return {};
     },
     async handleMessage(params, isNotification) {
+      if (closed || currentContext === undefined) {
+        throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is not active.");
+      }
       const connectionId = nonEmpty(params.connectionId);
       if (connectionId === undefined) {
         throw new JsonRpcError(INVALID_PARAMS_CODE, "Missing connectionId.");
@@ -266,12 +288,32 @@ function createMcpOverAcpSession(
     },
     mcpServers: [
       {
-        name: context.serverName,
+        name: initialContext.serverName,
         serverId,
         type: "acp",
       },
     ],
-    serverName: context.serverName,
+    async rebind(nextContext) {
+      if (closed) {
+        throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is closed.");
+      }
+      currentContext = nextContext;
+      for (const entry of connections.values()) {
+        const previousServer = entry.server;
+        const previousTransport = entry.transport;
+        const nextTransport = new InProcessMcpTransport();
+        const nextServer = buildMcpServer(nextContext);
+        await nextServer.connect(nextTransport);
+        entry.server = nextServer;
+        entry.transport = nextTransport;
+        await previousTransport.close().catch(() => undefined);
+        await previousServer.close().catch(() => undefined);
+      }
+    },
+    serverName: initialContext.serverName,
+    suspend() {
+      currentContext = undefined;
+    },
   };
 }
 
@@ -330,6 +372,7 @@ async function startLoopbackHttpServer(
     }
   >();
   let boundPort = 0;
+  let pendingInits = 0;
   let closed = false;
 
   const handleSessionInit = async (
@@ -340,10 +383,12 @@ async function startLoopbackHttpServer(
       writeStatus(res, 400, "Missing MCP session header");
       return;
     }
-    if (sessions.size >= MAX_CONNECTIONS) {
+    if (sessions.size + pendingInits >= MAX_CONNECTIONS) {
       writeStatus(res, 429, "Too many MCP sessions");
       return;
     }
+    pendingInits += 1;
+    let initializedId: string | undefined;
     const server = buildMcpServer(context);
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,
@@ -352,16 +397,23 @@ async function startLoopbackHttpServer(
         sessions.delete(closedId);
         server.close().catch(() => undefined);
       },
-      onsessioninitialized: (initializedId) => {
-        sessions.set(initializedId, { server, transport });
+      onsessioninitialized: (nextId) => {
+        initializedId = nextId;
+        if (!closed) {
+          sessions.set(nextId, { server, transport });
+        }
       },
       sessionIdGenerator: () => randomUUID(),
     });
-    await server.connect(transport);
     try {
+      await server.connect(transport);
       await transport.handleRequest(req, res);
     } finally {
-      if (transport.sessionId === undefined) {
+      pendingInits -= 1;
+      if (closed || initializedId === undefined) {
+        if (initializedId !== undefined) {
+          sessions.delete(initializedId);
+        }
         await transport.close().catch(() => undefined);
         await server.close().catch(() => undefined);
       }
@@ -372,6 +424,10 @@ async function startLoopbackHttpServer(
     req: IncomingMessage,
     res: ServerResponse
   ): Promise<void> => {
+    if (closed) {
+      writeStatus(res, 503, "Service Unavailable");
+      return;
+    }
     const expectedHost = `127.0.0.1:${boundPort}`;
     if (req.headers.host !== expectedHost || req.headers.origin !== undefined) {
       writeStatus(res, 403, "Forbidden");
@@ -488,11 +544,14 @@ if (!url || !token) {
   process.exit(1);
 }
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
+const SHUTDOWN_DELETE_TIMEOUT_MS = 1000;
 let sessionId = undefined;
 let protocolVersion = undefined;
 let buffer = "";
-let queue = Promise.resolve();
+let initGate = Promise.resolve();
 let closing = false;
+const inFlightControllers = new Set();
+const inFlightTasks = new Set();
 
 function writeJson(value) {
   process.stdout.write(JSON.stringify(value) + "\\n");
@@ -500,16 +559,88 @@ function writeJson(value) {
 
 function parseSsePayloads(text) {
   const payloads = [];
-  for (const line of text.split(/\\r?\\n/)) {
-    if (!line.startsWith("data:")) continue;
-    const raw = line.slice(5).trim();
-    if (!raw) continue;
-    payloads.push(JSON.parse(raw));
+  const blocks = text.split(/\\r?\\n\\r?\\n/);
+  for (const block of blocks) {
+    const dataLines = [];
+    for (const line of block.split(/\\r?\\n/)) {
+      if (!line.startsWith("data:")) continue;
+      dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length === 0) continue;
+    const joined = dataLines.join("\\n").trim();
+    if (joined) {
+      payloads.push(JSON.parse(joined));
+    }
   }
   return payloads;
 }
 
-async function forwardLine(line) {
+async function forwardMessage(message, hasId) {
+  const controller = new AbortController();
+  inFlightControllers.add(controller);
+  const headers = {
+    accept: "application/json, text/event-stream",
+    authorization: "Bearer " + token,
+    "content-type": "application/json",
+  };
+  if (sessionId) headers["mcp-session-id"] = sessionId;
+  if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+  try {
+    const response = await fetch(url, {
+      body: JSON.stringify(message),
+      headers,
+      method: "POST",
+      signal: controller.signal,
+    });
+    const returnedSession = response.headers.get("mcp-session-id");
+    if (returnedSession) sessionId = returnedSession;
+    if (response.status === 202) {
+      await response.arrayBuffer().catch(() => undefined);
+      return;
+    }
+    if (!response.ok) {
+      await response.arrayBuffer().catch(() => undefined);
+      if (hasId) {
+        writeJson({
+          error: { code: -32000, message: "MCP endpoint returned HTTP " + response.status + "." },
+          id: message.id,
+          jsonrpc: "2.0",
+        });
+      }
+      return;
+    }
+    const contentType = response.headers.get("content-type") || "";
+    const body = await response.text();
+    if (!body.trim()) return;
+    const payloads = contentType.includes("text/event-stream")
+      ? parseSsePayloads(body)
+      : [JSON.parse(body)];
+    for (const payload of payloads) {
+      if (
+        payload &&
+        typeof payload === "object" &&
+        payload.result &&
+        typeof payload.result === "object" &&
+        typeof payload.result.protocolVersion === "string"
+      ) {
+        protocolVersion = payload.result.protocolVersion;
+      }
+      writeJson(payload);
+    }
+  } catch {
+    if (hasId && !closing) {
+      writeJson({
+        error: { code: -32000, message: "MCP bridge transport failed." },
+        id: message.id,
+        jsonrpc: "2.0",
+      });
+    }
+  } finally {
+    inFlightControllers.delete(controller);
+  }
+}
+
+function enqueueLine(line) {
   let message;
   try {
     message = JSON.parse(line);
@@ -520,78 +651,47 @@ async function forwardLine(line) {
     message !== null &&
     typeof message === "object" &&
     (typeof message.id === "string" || typeof message.id === "number");
-  const headers = {
-    accept: "application/json, text/event-stream",
-    authorization: "Bearer " + token,
-    "content-type": "application/json",
-  };
-  if (sessionId) headers["mcp-session-id"] = sessionId;
-  if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
-  let response;
-  try {
-    response = await fetch(url, {
-      body: JSON.stringify(message),
-      headers,
-      method: "POST",
-    });
-  } catch {
-    if (hasId) {
-      writeJson({
-        error: { code: -32000, message: "MCP bridge transport failed." },
-        id: message.id,
-        jsonrpc: "2.0",
-      });
-    }
-    return;
+  const isInitialize =
+    message !== null &&
+    typeof message === "object" &&
+    message.method === "initialize";
+  const task = (isInitialize
+    ? initGate.then(() => forwardMessage(message, hasId))
+    : initGate.then(() => forwardMessage(message, hasId))
+  ).catch(() => undefined);
+  if (isInitialize) {
+    initGate = task;
   }
-  const returnedSession = response.headers.get("mcp-session-id");
-  if (returnedSession) sessionId = returnedSession;
-  if (response.status === 202) {
-    await response.arrayBuffer().catch(() => undefined);
-    return;
-  }
-  if (!response.ok) {
-    await response.arrayBuffer().catch(() => undefined);
-    if (hasId) {
-      writeJson({
-        error: { code: -32000, message: "MCP endpoint returned HTTP " + response.status + "." },
-        id: message.id,
-        jsonrpc: "2.0",
-      });
-    }
-    return;
-  }
-  const contentType = response.headers.get("content-type") || "";
-  const body = await response.text();
-  if (!body.trim()) return;
-  const payloads = contentType.includes("text/event-stream")
-    ? parseSsePayloads(body)
-    : [JSON.parse(body)];
-  for (const payload of payloads) {
-    if (
-      payload &&
-      typeof payload === "object" &&
-      payload.result &&
-      typeof payload.result === "object" &&
-      typeof payload.result.protocolVersion === "string"
-    ) {
-      protocolVersion = payload.result.protocolVersion;
-    }
-    writeJson(payload);
-  }
+  inFlightTasks.add(task);
+  task.finally(() => {
+    inFlightTasks.delete(task);
+  });
 }
 
-async function shutdown() {
+async function shutdown(abortPending) {
   if (closing) return;
   closing = true;
-  await queue.catch(() => undefined);
+  if (abortPending) {
+    for (const controller of inFlightControllers) {
+      controller.abort();
+    }
+  } else {
+    await Promise.allSettled([...inFlightTasks]);
+  }
   if (sessionId) {
     const headers = {
       authorization: "Bearer " + token,
       "mcp-session-id": sessionId,
     };
     if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
-    await fetch(url, { headers, method: "DELETE" }).catch(() => undefined);
+    const deleteController = new AbortController();
+    const timer = setTimeout(() => deleteController.abort(), SHUTDOWN_DELETE_TIMEOUT_MS);
+    await fetch(url, {
+      headers,
+      method: "DELETE",
+      signal: deleteController.signal,
+    }).catch(() => undefined);
+    clearTimeout(timer);
   }
   process.exit(0);
 }
@@ -607,7 +707,7 @@ process.stdin.on("data", (chunk) => {
   for (const line of lines) {
     const trimmed = line.trim();
     if (trimmed) {
-      queue = queue.then(() => forwardLine(trimmed));
+      enqueueLine(trimmed);
     }
   }
 });
@@ -615,15 +715,15 @@ process.stdin.on("end", () => {
   const trimmed = buffer.trim();
   buffer = "";
   if (trimmed) {
-    queue = queue.then(() => forwardLine(trimmed));
+    enqueueLine(trimmed);
   }
-  void shutdown();
+  shutdown(false).catch(() => process.exit(0));
 });
 process.on("SIGTERM", () => {
-  void shutdown();
+  shutdown(true).catch(() => process.exit(0));
 });
 process.on("SIGINT", () => {
-  void shutdown();
+  shutdown(true).catch(() => process.exit(0));
 });
 `.trimStart();
 
@@ -643,13 +743,18 @@ async function createStdioMcpSession(
       mode: 0o600,
     });
     const command = options.stdioBridgeCommand ?? process.execPath;
+    const env: AcpMcpEnvVariable[] = [
+      { name: "FOUNDRY_MCP_URL", value: http.url },
+      { name: "FOUNDRY_MCP_TOKEN", value: http.token },
+      ...(options.stdioBridgeCommand === undefined &&
+      "electron" in process.versions
+        ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }]
+        : []),
+    ];
     const descriptor: AcpMcpServerDescriptor = {
       args: [scriptPath],
       command,
-      env: [
-        { name: "FOUNDRY_MCP_URL", value: http.url },
-        { name: "FOUNDRY_MCP_TOKEN", value: http.token },
-      ],
+      env,
       name: context.serverName,
       ...(context.capabilities.protocolVersion >= 2 ? { type: "stdio" } : {}),
     };
