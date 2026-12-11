@@ -1037,6 +1037,52 @@ describe("built-in sandbox session factory", () => {
       });
       await allowedCodexSandbox.close?.();
 
+      const sandboxScopedDeny = await authorization.restrict({
+        holder: {
+          attributes: {
+            agentId: { op: "eq", value: "sandbox-codex" },
+            sessionId: { op: "eq", value: "sb-authority-blocked" },
+          },
+          kind: "match",
+          principalKind: "agent",
+        },
+        kind: "deny",
+        reason: "Session-scoped sandbox bash deny",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "bash" },
+        },
+      });
+      await expect(
+        createSandboxSession({
+          agentId: "sandbox-codex",
+          authoritySessionId: "sb-authority-blocked",
+          container: containerWithRow,
+          drivers: { codex: () => codexSandboxDriver },
+          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+          harness: "codex",
+          hostCwd: process.cwd(),
+          instructions: "Work.",
+          modelId: "gpt-5.5",
+          options: {
+            authority: { authorization },
+            runtimeMode: "auto",
+            sandbox,
+          },
+          prepareGuest: async () => ({
+            environment: {},
+            executable: "codex",
+          }),
+          provider: "codex",
+          sessionId: "sb-child-session",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        }),
+        "sandbox Codex session enforces authoritySessionId-scoped deny restriction"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      await authorization.liftRestriction(sandboxScopedDeny.id);
+
       const skillTools = createSkillRegistry([skill]).tools;
       expect(Object.keys(skillTools).sort()).toEqual([
         "list_skills",

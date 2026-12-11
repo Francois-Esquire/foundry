@@ -430,6 +430,7 @@ async function cliSession(
         ? {}
         : { principalAttributes: options.authority.principalAttributes }),
       profile,
+      sessionId: settings.authoritySessionId ?? settings.sessionId,
     });
     const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
     const delegated = (settings.delegation?.depth ?? 0) > 0;

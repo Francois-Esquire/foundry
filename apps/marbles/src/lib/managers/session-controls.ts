@@ -1,8 +1,10 @@
 import {
+  type AccessRequest,
   type Authorization,
-  agentPrincipal,
+  capabilityToAccessRequest,
+  covers,
   matchesPrincipal,
-  type ScopeMatcher,
+  type Restriction,
 } from "@foundry/agents/authorization";
 import {
   type ApprovalHook,
@@ -22,6 +24,7 @@ export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
 ];
 
 const DEFER_AUTO_APPROVAL_HOOK: ApprovalHook = () => ({ decision: "defer" });
+const CODEX_PROFILE_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
 const CODEX_COMMAND_TOOLS = ["Bash", "shell"] as const;
 const CODEX_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
 
@@ -79,82 +82,89 @@ export function composeSessionApprovalHook(options: {
     : autoHook;
 }
 
-function targetMatchesTools(
-  target: ScopeMatcher,
-  tools: readonly string[]
-): boolean {
-  if (target.kind === "any") {
-    return true;
-  }
-  if (target.kind === "exact") {
-    return tools.includes(target.value);
-  }
-  if (target.kind === "in") {
-    return target.values.some((value) => tools.includes(value));
-  }
-  return tools.some(
-    (tool) => tool.startsWith(target.value) || target.value.startsWith(tool)
-  );
-}
-
 interface CodexPolicyCheckOptions {
   readonly agentId: string;
   readonly authorization: Authorization;
   readonly hasCallerApprovalHook: boolean;
   readonly principalAttributes?: HarnessAuthoritySettings["principalAttributes"];
   readonly profile: HarnessPermissionProfile;
+  readonly sessionId: string;
+}
+
+function codexNativeRequests(
+  options: CodexPolicyCheckOptions,
+  tools: readonly string[]
+): readonly AccessRequest[] {
+  return tools.map((tool) =>
+    capabilityToAccessRequest({
+      agentId: options.agentId,
+      capability: { kind: "tool.call", source: "harness", tool },
+      ...(options.principalAttributes === undefined
+        ? {}
+        : { principalAttributes: options.principalAttributes }),
+      sessionId: options.sessionId,
+    })
+  );
+}
+
+function restrictionMatchesAny(
+  restriction: Restriction,
+  requests: readonly AccessRequest[]
+): boolean {
+  return requests.some((request) => {
+    if (
+      restriction.holder !== undefined &&
+      !matchesPrincipal(restriction.holder, request.principal, "restrictive")
+    ) {
+      return false;
+    }
+    return covers(restriction.scope, request, "restrictive");
+  });
 }
 
 async function assertCodexPolicyEnforceable(
   options: CodexPolicyCheckOptions
 ): Promise<void> {
-  if (
-    (options.profile.runtimeMode === "full-access" ||
-      options.profile.runtimeMode === "auto") &&
-    options.hasCallerApprovalHook
-  ) {
+  const routesApprovalsNatively =
+    options.profile.runtimeMode === "full-access" ||
+    options.profile.runtimeMode === "auto";
+  if (routesApprovalsNatively && options.hasCallerApprovalHook) {
     throw new Error(
       `Codex runtime mode "${options.profile.runtimeMode}" routes built-in approvals natively and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.`
     );
   }
-  const restrictions = await options.authorization.listRestrictions();
-  const principal = agentPrincipal(
-    options.agentId,
-    undefined,
-    options.principalAttributes
+  const hasDisallowedWrite = options.profile.disallowedTools.some((tool) =>
+    (CODEX_PROFILE_WRITE_TOOLS as readonly string[]).includes(tool)
   );
-  const enforcesReadOnly =
-    options.profile.runtimeMode !== "full-access" &&
-    options.profile.disallowedTools.some((tool) =>
-      (CODEX_WRITE_TOOLS as readonly string[]).includes(tool)
+  if (routesApprovalsNatively && hasDisallowedWrite) {
+    throw new Error(
+      `Codex runtime mode "${options.profile.runtimeMode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
     );
+  }
+  const restrictions = await options.authorization.listRestrictions();
+  const enforcesReadOnly =
+    !routesApprovalsNatively &&
+    (options.profile.runtimeMode === "approval-required" || hasDisallowedWrite);
+  const commandRequests = codexNativeRequests(options, CODEX_COMMAND_TOOLS);
+  const writeRequests = codexNativeRequests(options, CODEX_WRITE_TOOLS);
   for (const restriction of restrictions) {
-    if (restriction.kind !== "deny") {
-      continue;
-    }
     if (
-      restriction.holder !== undefined &&
-      !matchesPrincipal(restriction.holder, principal)
+      restriction.kind !== "deny" &&
+      restriction.kind !== "require-direct-grant"
     ) {
       continue;
     }
-    if (
-      restriction.scope.action !== "tool.call" &&
-      restriction.scope.action !== "*"
-    ) {
-      continue;
-    }
-    if (targetMatchesTools(restriction.scope.target, CODEX_COMMAND_TOOLS)) {
+    if (restrictionMatchesAny(restriction, commandRequests)) {
       throw new Error(
-        `Codex cannot enforce Authorization deny restriction (${restriction.reason}) on built-in commands through app-server. Remove this restriction or use Claude Code.`
+        `Codex cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in commands through app-server. Remove this restriction or use Claude Code.`
       );
     }
     if (
       !enforcesReadOnly &&
-      targetMatchesTools(restriction.scope.target, CODEX_WRITE_TOOLS)
+      restrictionMatchesAny(restriction, writeRequests)
     ) {
       throw new Error(
-        `Codex cannot enforce Authorization deny restriction (${restriction.reason}) on built-in write tools under the current posture. Include write tools in disallowedTools or use Claude Code.`
+        `Codex cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in write tools under the current posture. Include write tools in disallowedTools or use Claude Code.`
       );
     }
   }

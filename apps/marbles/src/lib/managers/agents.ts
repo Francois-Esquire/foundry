@@ -1424,6 +1424,7 @@ async function openLocalDriverSession(
           ? {}
           : { principalAttributes: controls.principalAttributes }),
         profile: controls.profile,
+        sessionId: id,
       }
     );
     const tools = composeTools(

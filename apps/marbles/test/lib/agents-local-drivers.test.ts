@@ -740,18 +740,132 @@ describe("local driver and control-plane routing", () => {
         "Codex full-access with caller approvalHook fails closed"
       ).rejects.toThrow("cannot enforce a caller approvalHook");
 
+      await expect(
+        codexManager.session(codexAgent, {
+          profile: {
+            allowedTools: [],
+            disallowedTools: ["Edit"],
+            maxSteps: 10,
+            mode: "attended",
+            runtimeMode: "auto",
+            unresolved: "ask",
+          },
+        }),
+        "Codex auto mode rejects disallowed write tools because native auto-review can escalate"
+      ).rejects.toThrow("cannot enforce disallowed write tools");
+
+      const unrelatedPrefix = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Unrelated shellfish prefix",
+        scope: {
+          action: "tool.call",
+          target: { kind: "prefix", value: "shellfish" },
+        },
+      });
+      const declaredOnly = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Declared bash only",
+        scope: {
+          action: "tool.call",
+          constraints: { source: { op: "eq", value: "declared" } },
+          target: { kind: "exact", value: "bash" },
+        },
+      });
+      const unaffectedCodex = await codexManager.session(codexAgent, {
+        runtimeMode: "full-access",
+      });
+      await unaffectedCodex.generate("Unrelated restrictions do not block");
+      await unaffectedCodex.harness?.close?.();
+      await codexAuth.liftRestriction(unrelatedPrefix.id);
+      await codexAuth.liftRestriction(declaredOnly.id);
+
+      const editSetDeny = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Edit set denied",
+        scope: {
+          action: "tool.call",
+          target: { kind: "in", values: ["read", "edit"] },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, { runtimeMode: "auto" }),
+        "Codex auto mode rejects lowercase set write deny"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      await codexAuth.liftRestriction(editSetDeny.id);
+
+      const directGrantShell = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "require-direct-grant",
+        reason: "Shell requires direct grant",
+        scope: {
+          action: "tool.call",
+          target: { kind: "prefix", value: "sh" },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, { runtimeMode: "full-access" }),
+        "Codex full-access fails closed on require-direct-grant matching native command prefix"
+      ).rejects.toThrow(
+        "cannot enforce Authorization require-direct-grant restriction"
+      );
+      await codexAuth.liftRestriction(directGrantShell.id);
+
+      await legacySessions.createSession({ id: "codex-sess-blocked" });
+      await legacySessions.createSession({ id: "codex-sess-allowed" });
+      const sessionScopedDeny = await codexAuth.restrict({
+        holder: {
+          attributes: {
+            agentId: { op: "eq", value: "codex-agent" },
+            sessionId: { op: "eq", value: "codex-sess-blocked" },
+          },
+          kind: "match",
+          principalKind: "agent",
+        },
+        kind: "deny",
+        reason: "Bash denied for one session",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "bash" },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, {
+          runtimeMode: "full-access",
+          session: {
+            id: "codex-sess-blocked",
+            model: CODEX.model,
+            provider: CODEX.provider,
+          },
+        }),
+        "session-scoped deny blocks its target Codex session"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      const otherCodexSession = await codexManager.session(codexAgent, {
+        runtimeMode: "full-access",
+        session: {
+          id: "codex-sess-allowed",
+          model: CODEX.model,
+          provider: CODEX.provider,
+        },
+      });
+      await otherCodexSession.generate("Unblocked session runs");
+      await otherCodexSession.harness?.close?.();
+      await codexAuth.liftRestriction(sessionScopedDeny.id);
+
       await codexAuth.restrict({
         holder: agentPrincipalMatcher("codex-agent"),
         kind: "deny",
         reason: "Bash denied by policy",
         scope: {
           action: "tool.call",
-          target: { kind: "exact", value: "Bash" },
+          target: { kind: "exact", value: "bash" },
         },
       });
       await expect(
         codexManager.session(codexAgent, { runtimeMode: "full-access" }),
-        "Codex session fails closed when Authorization denies built-in Bash"
+        "Codex session fails closed when Authorization denies built-in bash"
       ).rejects.toThrow("cannot enforce Authorization deny restriction");
       const runsBeforeBlock = codexRuns.length;
       const blockedReply = await reopened.generate(
