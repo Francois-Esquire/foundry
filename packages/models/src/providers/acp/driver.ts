@@ -604,6 +604,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     handleAcpPermissionRequest({
       connection: liveConnection,
       drainUpdates: () => liveEvents.drain(),
+      getAssertedServers: (toolCallId) =>
+        liveEvents.getAssertedServers(toolCallId),
       getTrackedToolCall: (toolCallId) => liveEvents.getToolCall(toolCallId),
       id,
       isContradictedToolCall: (toolCallId) =>

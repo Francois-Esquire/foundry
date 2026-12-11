@@ -274,11 +274,76 @@ function assertedServerCandidates(
     nonEmpty(meta.serverId),
     nonEmpty(meta.mcpServer),
     nonEmpty(meta.serverName),
+    nonEmpty(meta.server),
     nonEmpty(kiro.serverName),
     nonEmpty(gooseToolCall.extensionName),
     nonEmpty(rawInput.ServerName),
     ...(meta.is_mcp_tool_call === true ? [nonEmpty(rawInput.server)] : []),
   ];
+}
+
+export function assertedServerTokens(
+  toolCall: AcpPermissionToolCall
+): readonly string[] {
+  return assertedServerCandidates(toolCall)
+    .filter((entry): entry is string => entry !== undefined)
+    .map(normalizeServerToken);
+}
+
+function rawInputServerTokens(
+  rawInput: unknown,
+  meta: Record<string, unknown> | undefined
+): readonly string[] {
+  const inputRecord = record(rawInput);
+  const metaRecord = record(meta);
+  return [
+    nonEmpty(inputRecord.ServerName),
+    ...(metaRecord.is_mcp_tool_call === true
+      ? [nonEmpty(inputRecord.server)]
+      : []),
+  ]
+    .filter((entry): entry is string => entry !== undefined)
+    .map(normalizeServerToken);
+}
+
+export function hasRawInputServerProvenanceDrop(
+  previous: AcpPermissionToolCall,
+  incoming: AcpPermissionToolCall
+): boolean {
+  if (incoming.rawInput === undefined) {
+    return false;
+  }
+  const previousTokens = rawInputServerTokens(
+    previous.rawInput,
+    previous._meta
+  );
+  if (previousTokens.length === 0) {
+    return false;
+  }
+  const effectiveMeta =
+    previous._meta !== undefined || incoming._meta !== undefined
+      ? { ...previous._meta, ...incoming._meta }
+      : undefined;
+  const incomingTokens = new Set(
+    rawInputServerTokens(incoming.rawInput, effectiveMeta)
+  );
+  return previousTokens.some((token) => !incomingTokens.has(token));
+}
+
+export function hasForeignServerToken(
+  tokens: ReadonlySet<string> | undefined,
+  serverName: string
+): boolean {
+  if (tokens === undefined || tokens.size === 0) {
+    return false;
+  }
+  const expected = normalizeServerToken(serverName);
+  for (const token of tokens) {
+    if (token !== expected) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasConflictingServerProvenance(
@@ -412,6 +477,7 @@ export function matchFoundryMcpToolCall(
 }
 
 const PROVENANCE_META_KEYS = [
+  "server",
   "serverId",
   "mcpServer",
   "serverName",
@@ -618,6 +684,9 @@ function pickDenyOutcome(options: readonly AcpPermissionOption[]) {
 export interface HandleAcpPermissionOptions {
   readonly connection: AcpConnection;
   readonly drainUpdates: () => Promise<void>;
+  readonly getAssertedServers: (
+    toolCallId: string
+  ) => ReadonlySet<string> | undefined;
   readonly getTrackedToolCall: (
     toolCallId: string
   ) => AcpPermissionToolCall | undefined;
@@ -846,6 +915,18 @@ async function reportDeniedPermission(
   await reply(payload);
 }
 
+function hasLatchedServerConflict(
+  priorServers: ReadonlySet<string> | undefined,
+  incoming: AcpPermissionToolCall
+): boolean {
+  if (priorServers === undefined || priorServers.size === 0) {
+    return false;
+  }
+  return assertedServerTokens(incoming).some(
+    (token) => !priorServers.has(token)
+  );
+}
+
 export async function handleAcpPermissionRequest(
   options: HandleAcpPermissionOptions
 ): Promise<void> {
@@ -863,6 +944,7 @@ export async function handleAcpPermissionRequest(
 
   const parsed = parseAcpPermissionRequest(options.params, options.id);
   const tracked = options.getTrackedToolCall(parsed.toolCall.toolCallId);
+  const priorServers = options.getAssertedServers(parsed.toolCall.toolCallId);
   if (options.isContradictedToolCall(parsed.toolCall.toolCallId)) {
     await reportDeniedPermission(
       options,
@@ -882,6 +964,16 @@ export async function handleAcpPermissionRequest(
       "ACP permission request contradicted tracked tool call.",
       reply,
       pickDenyOutcome(parsed.options)
+    );
+    return;
+  }
+  if (hasLatchedServerConflict(priorServers, parsed.toolCall)) {
+    await reportDeniedPermission(
+      options,
+      tracked ?? parsed.toolCall,
+      "ACP permission request contradicted earlier server provenance.",
+      reply,
+      permissionOutcomeCancelled()
     );
     return;
   }
@@ -920,6 +1012,16 @@ export async function handleAcpPermissionRequest(
     return;
   }
   if (matchedHostTool !== undefined) {
+    if (hasForeignServerToken(priorServers, options.serverName)) {
+      await reportDeniedPermission(
+        options,
+        tracked ?? toolCall,
+        "ACP permission request contradicted earlier server provenance.",
+        reply,
+        permissionOutcomeCancelled()
+      );
+      return;
+    }
     options.markFoundryMcpToolCall(toolCall.toolCallId);
     await reply(pickFoundryHopAllowOutcome(parsed.options));
     return;

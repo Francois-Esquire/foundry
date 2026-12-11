@@ -3036,6 +3036,65 @@ describe("the generic ACP turn driver", () => {
       reclassPerms,
       "reclassification retry fails closed without auto-allow or extra policy grant"
     ).toHaveLength(1);
+    reclassGuard.peer().emitUpdate({
+      _meta: { is_mcp_tool_call: true },
+      rawInput: { query: "a", server: "foreign", tool: "lookup" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "erased-prov-1",
+    });
+    reclassGuard.peer().emitUpdate({
+      rawInput: { query: "b" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "erased-prov-1",
+    });
+    const erasedProvPerm = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          _meta: { is_mcp_tool_call: true, serverName: "foundry" },
+          name: "lookup",
+          rawInput: { server: "foundry", tool: "lookup" },
+          toolCallId: "erased-prov-1",
+        },
+      });
+    expect(
+      erasedProvPerm.result,
+      "foreign rawInput server provenance latched monotonically cannot be erased before Foundry claim"
+    ).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    reclassGuard.peer().emitUpdate({
+      name: "call_mcp_tool",
+      rawInput: { ServerName: "foreign", ToolName: "lookup" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "erased-prov-2",
+    });
+    reclassGuard.peer().emitUpdate({
+      rawInput: { query: "b" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "erased-prov-2",
+    });
+    const erasedProxyPerm = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "call_mcp_tool",
+          rawInput: { ServerName: "foundry", ToolName: "lookup" },
+          toolCallId: "erased-prov-2",
+        },
+      });
+    expect(
+      erasedProxyPerm.result,
+      "foreign ServerName provenance latched monotonically cannot be erased before Foundry claim"
+    ).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
     reclassGuard.peer().finishPrompt("end_turn");
     await reclassParts;
     await reclassGuard.driver.close?.();

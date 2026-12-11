@@ -3,6 +3,9 @@ import { createNativeActivities } from "../harness/native-activity";
 import { nonEmpty, record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
 import {
+  assertedServerTokens,
+  hasForeignServerToken,
+  hasRawInputServerProvenanceDrop,
   hasToolCallIdentityContradiction,
   matchFoundryMcpToolCall,
 } from "./permissions";
@@ -158,6 +161,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
   const tools = toolReporter(options.agentId, options.driverId, () => run);
   const countedSteps = new Set<string>();
   const toolStates = new Map<string, AcpPermissionToolCall>();
+  const assertedServersByToolCall = new Map<string, Set<string>>();
   const foundryMcpToolCallIds = new Set<string>();
   const nativeToolCallIds = new Set<string>();
   const contradictedToolCallIds = new Set<string>();
@@ -254,6 +258,40 @@ export function createAcpEvents(options: AcpEventsOptions) {
     }
   };
 
+  const recordAssertedServers = (
+    toolCallId: string,
+    toolCall: AcpPermissionToolCall
+  ): void => {
+    const tokens = assertedServerTokens(toolCall);
+    if (tokens.length === 0) {
+      return;
+    }
+    let recorded = assertedServersByToolCall.get(toolCallId);
+    if (recorded === undefined) {
+      recorded = new Set<string>();
+      assertedServersByToolCall.set(toolCallId, recorded);
+    }
+    for (const token of tokens) {
+      recorded.add(token);
+    }
+  };
+
+  const hasPreAuthServerContradiction = (
+    toolCallId: string,
+    previous: AcpPermissionToolCall,
+    incoming: AcpPermissionToolCall
+  ): boolean => {
+    const priorServers = assertedServersByToolCall.get(toolCallId);
+    if (
+      priorServers !== undefined &&
+      priorServers.size > 0 &&
+      assertedServerTokens(incoming).some((token) => !priorServers.has(token))
+    ) {
+      return true;
+    }
+    return hasRawInputServerProvenanceDrop(previous, incoming);
+  };
+
   const mergeToolCall = (
     update: Record<string, unknown>
   ): AcpPermissionToolCall => {
@@ -281,13 +319,17 @@ export function createAcpEvents(options: AcpEventsOptions) {
     }
     if (
       previous !== undefined &&
-      hasToolCallIdentityContradiction(previous, incoming)
+      (hasToolCallIdentityContradiction(previous, incoming) ||
+        hasPreAuthServerContradiction(toolCallId, previous, incoming))
     ) {
       contradictedToolCallIds.add(toolCallId);
+      recordAssertedServers(toolCallId, incoming);
       toolStates.set(toolCallId, next);
       return next;
     }
     applyToolCallIdentityFields(mutable, previous, incoming);
+    recordAssertedServers(toolCallId, incoming);
+    recordAssertedServers(toolCallId, next);
     toolStates.set(toolCallId, next);
     return next;
   };
@@ -324,6 +366,10 @@ export function createAcpEvents(options: AcpEventsOptions) {
     if (
       nativeToolCallIds.has(state.toolCallId) ||
       countedSteps.has(state.toolCallId) ||
+      hasForeignServerToken(
+        assertedServersByToolCall.get(state.toolCallId),
+        options.serverName
+      ) ||
       !options.hasActiveMcpBridge()
     ) {
       return false;
@@ -493,6 +539,8 @@ export function createAcpEvents(options: AcpEventsOptions) {
         });
       chain = next;
     },
+    getAssertedServers: (toolCallId: string) =>
+      assertedServersByToolCall.get(toolCallId),
     getToolCall: (toolCallId: string) => toolStates.get(toolCallId),
     isContradictedToolCall: (toolCallId: string) =>
       contradictedToolCallIds.has(toolCallId),
@@ -511,6 +559,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
       }
     },
     markNativeToolCall(toolCall: AcpPermissionToolCall) {
+      recordAssertedServers(toolCall.toolCallId, toolCall);
       if (!nativeToolCallIds.has(toolCall.toolCallId)) {
         nativeToolCallIds.add(toolCall.toolCallId);
         toolStates.set(toolCall.toolCallId, toolCall);
@@ -524,6 +573,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
       tools.reset();
       countedSteps.clear();
       toolStates.clear();
+      assertedServersByToolCall.clear();
       foundryMcpToolCallIds.clear();
       nativeToolCallIds.clear();
       contradictedToolCallIds.clear();
