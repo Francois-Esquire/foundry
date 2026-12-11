@@ -291,9 +291,8 @@ export function createAcpEvents(options: AcpEventsOptions) {
     };
 
     if (
-      kind === "tool_call" ||
-      state.status === "pending" ||
-      state.status === "in_progress"
+      state.status === "in_progress" ||
+      (kind === "tool_call" && state.status === undefined)
     ) {
       await tools.report({ ...call, outcome: "started" });
       await recordStep(call, { deduplicate: true });
@@ -303,6 +302,9 @@ export function createAcpEvents(options: AcpEventsOptions) {
       state.status !== undefined &&
       TERMINAL_TOOL_STATUSES.has(state.status)
     ) {
+      if (state.status === "completed") {
+        await recordStep(call, { deduplicate: true });
+      }
       await reportTerminalToolState(state, call);
     }
   };
@@ -409,6 +411,9 @@ export function createAcpEvents(options: AcpEventsOptions) {
     },
     markFoundryMcpToolCall(toolCallId: string) {
       foundryMcpToolCallIds.add(toolCallId);
+      if (countedSteps.delete(toolCallId)) {
+        steps = Math.max(0, steps - 1);
+      }
     },
     recordStep,
     report: tools.report,

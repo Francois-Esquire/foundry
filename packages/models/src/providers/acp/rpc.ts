@@ -168,19 +168,25 @@ function isCapabilityEnabled(value: unknown): boolean {
 
 export function parseAcpCapabilities(
   response: unknown,
-  fallbackProtocolVersion: number
+  expectedProtocolVersion: number
 ): AcpProtocolCapabilities {
   const payload = record(response);
+  const { protocolVersion } = payload;
+  if (
+    typeof protocolVersion !== "number" ||
+    !Number.isSafeInteger(protocolVersion) ||
+    protocolVersion < 1 ||
+    protocolVersion !== expectedProtocolVersion
+  ) {
+    throw new Error(
+      `Unsupported ACP protocolVersion: expected ${expectedProtocolVersion}, received ${String(protocolVersion)}.`
+    );
+  }
   const agentCapabilities = record(payload.agentCapabilities);
   const mcpCapabilities = record(agentCapabilities.mcpCapabilities);
   const promptCapabilities = record(agentCapabilities.promptCapabilities);
   const sessionCapabilities = record(agentCapabilities.sessionCapabilities);
   const metaCapabilities = record(agentCapabilities._meta);
-  const protocolVersion =
-    typeof payload.protocolVersion === "number" &&
-    Number.isFinite(payload.protocolVersion)
-      ? payload.protocolVersion
-      : fallbackProtocolVersion;
   return {
     loadSession: isCapabilityEnabled(agentCapabilities.loadSession),
     mcpAcp:

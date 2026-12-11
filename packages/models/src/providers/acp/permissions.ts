@@ -4,6 +4,7 @@ import {
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/core/agents";
+import { isDeepEqualData } from "ai";
 import type { JsonRpcId } from "../harness/json-rpc";
 import { nonEmpty, record } from "../harness/payload";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
@@ -98,6 +99,12 @@ export function supportedAcpRuntimeModes(
   if (options.capabilities?.supportedRuntimeModes !== undefined) {
     return [...options.capabilities.supportedRuntimeModes];
   }
+  const hasApprovalRequiredMapping =
+    options.modeConfigOption?.values["approval-required"] !== undefined ||
+    options.runtimeModeMap?.["approval-required"] !== undefined;
+  if (!hasApprovalRequiredMapping) {
+    return ["approval-required"];
+  }
   const supported = new Set<RuntimeMode>(["approval-required"]);
   for (const mode of RUNTIME_MODES) {
     if (
@@ -142,7 +149,8 @@ export async function applyAcpRuntimeMode(
   sessionId: string,
   mode: RuntimeMode,
   sessionResponse: Record<string, unknown>,
-  options: Pick<AcpDriverOptions, "modeConfigOption" | "runtimeModeMap">
+  options: Pick<AcpDriverOptions, "modeConfigOption" | "runtimeModeMap">,
+  previousMode?: RuntimeMode
 ): Promise<void> {
   const configOption = options.modeConfigOption;
   const configValue = configOption?.values[mode];
@@ -159,17 +167,22 @@ export async function applyAcpRuntimeMode(
     return;
   }
   const mappedModeId = options.runtimeModeMap?.[mode];
-  if (mappedModeId === undefined) {
+  if (mappedModeId !== undefined) {
+    const modes = record(sessionResponse.modes);
+    if (modes.currentModeId === mappedModeId) {
+      return;
+    }
+    await connection.request("session/set_mode", {
+      modeId: mappedModeId,
+      sessionId,
+    });
     return;
   }
-  const modes = record(sessionResponse.modes);
-  if (modes.currentModeId === mappedModeId) {
-    return;
+  if (previousMode !== undefined && previousMode !== mode) {
+    throw new Error(
+      `Cannot switch ACP session from "${previousMode}" to unmapped runtime mode "${mode}".`
+    );
   }
-  await connection.request("session/set_mode", {
-    modeId: mappedModeId,
-    sessionId,
-  });
 }
 
 export async function applyAcpModelSelection(
@@ -398,12 +411,96 @@ function matchFoundryMcpToolCall(
   return undefined;
 }
 
+const PROVENANCE_META_KEYS = [
+  "serverId",
+  "mcpServer",
+  "serverName",
+  "toolName",
+  "is_mcp_tool_call",
+  "kiro",
+  "goose",
+] as const;
+
+function hasMetaProvenanceConflict(
+  trackedMeta: Record<string, unknown> | undefined,
+  incomingMeta: Record<string, unknown> | undefined
+): boolean {
+  if (!(trackedMeta && incomingMeta)) {
+    return false;
+  }
+  for (const key of PROVENANCE_META_KEYS) {
+    if (
+      trackedMeta[key] !== undefined &&
+      incomingMeta[key] !== undefined &&
+      !isDeepEqualData(trackedMeta[key], incomingMeta[key])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAssertedServerConflict(
+  tracked: AcpPermissionToolCall,
+  incoming: AcpPermissionToolCall
+): boolean {
+  const trackedServers = assertedServerCandidates(tracked).filter(
+    (entry): entry is string => entry !== undefined
+  );
+  const incomingServers = assertedServerCandidates(incoming).filter(
+    (entry): entry is string => entry !== undefined
+  );
+  if (trackedServers.length === 0 || incomingServers.length === 0) {
+    return false;
+  }
+  const trackedNormalized = new Set(trackedServers.map(normalizeServerToken));
+  return incomingServers.some(
+    (candidate) => !trackedNormalized.has(normalizeServerToken(candidate))
+  );
+}
+
+function hasToolCallContradiction(
+  tracked: AcpPermissionToolCall,
+  incoming: AcpPermissionToolCall
+): boolean {
+  if (
+    tracked.kind !== undefined &&
+    incoming.kind !== undefined &&
+    tracked.kind !== incoming.kind
+  ) {
+    return true;
+  }
+  if (
+    tracked.name !== undefined &&
+    incoming.name !== undefined &&
+    tracked.name !== incoming.name
+  ) {
+    return true;
+  }
+  if (
+    tracked.rawInput !== undefined &&
+    incoming.rawInput !== undefined &&
+    !isDeepEqualData(tracked.rawInput, incoming.rawInput)
+  ) {
+    return true;
+  }
+  return (
+    hasMetaProvenanceConflict(tracked._meta, incoming._meta) ||
+    hasAssertedServerConflict(tracked, incoming)
+  );
+}
+
 function mergePermissionToolCall(
   tracked: AcpPermissionToolCall | undefined,
   incoming: AcpPermissionToolCall
-): AcpPermissionToolCall {
+):
+  | { readonly conflicted: true; readonly toolCall: AcpPermissionToolCall }
+  | { readonly conflicted: false; readonly toolCall: AcpPermissionToolCall } {
   if (tracked === undefined) {
-    return incoming;
+    return { conflicted: false, toolCall: incoming };
+  }
+  if (hasToolCallContradiction(tracked, incoming)) {
+    return { conflicted: true, toolCall: tracked };
   }
   const mergedMeta =
     tracked._meta !== undefined || incoming._meta !== undefined
@@ -416,13 +513,16 @@ function mergePermissionToolCall(
   const rawInput =
     incoming.rawInput === undefined ? tracked.rawInput : incoming.rawInput;
   return {
-    ...(mergedMeta === undefined ? {} : { _meta: mergedMeta }),
-    ...(kind === undefined ? {} : { kind }),
-    ...(name === undefined ? {} : { name }),
-    ...(rawInput === undefined ? {} : { rawInput }),
-    ...(status === undefined ? {} : { status }),
-    ...(title === undefined ? {} : { title }),
-    toolCallId: incoming.toolCallId,
+    conflicted: false,
+    toolCall: {
+      ...(mergedMeta === undefined ? {} : { _meta: mergedMeta }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(name === undefined ? {} : { name }),
+      ...(rawInput === undefined ? {} : { rawInput }),
+      ...(status === undefined ? {} : { status }),
+      ...(title === undefined ? {} : { title }),
+      toolCallId: incoming.toolCallId,
+    },
   };
 }
 
@@ -667,10 +767,30 @@ export async function handleAcpPermissionRequest(
   }
 
   const parsed = parseAcpPermissionRequest(options.params, options.id);
-  const toolCall = mergePermissionToolCall(
+  const merged = mergePermissionToolCall(
     options.getTrackedToolCall(parsed.toolCall.toolCallId),
     parsed.toolCall
   );
+  if (merged.conflicted) {
+    const trackedMeta = record(merged.toolCall._meta);
+    const conflictToolName =
+      nonEmpty(merged.toolCall.name) ??
+      nonEmpty(trackedMeta.toolName) ??
+      nonEmpty(merged.toolCall.title) ??
+      nonEmpty(merged.toolCall.kind) ??
+      "unknown";
+    options.markDeniedToolCall(parsed.toolCall.toolCallId);
+    await options.report({
+      input: merged.toolCall.rawInput ?? {},
+      outcome: "denied",
+      reason: "ACP permission request contradicted tracked tool call.",
+      toolCallId: parsed.toolCall.toolCallId,
+      toolName: conflictToolName,
+    });
+    await reply(pickDenyOutcome(parsed.options));
+    return;
+  }
+  const { toolCall } = merged;
   const title = parsed.title ?? toolCall.title;
 
   const registeredTools = new Set(Object.keys(options.run.tools ?? {}));

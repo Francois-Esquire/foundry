@@ -32,6 +32,7 @@ import type {
 } from "./types";
 
 const MAX_CONNECTIONS = 16;
+const MAX_IN_FLIGHT_REQUESTS = 32;
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 const INVALID_PARAMS_CODE = -32_602;
 const SERVER_ERROR_CODE = -32_000;
@@ -177,6 +178,7 @@ function createMcpOverAcpSession(
   let currentContext: AcpMcpBridgeContext | undefined = initialContext;
   const serverId = initialContext.serverName;
   let pendingConnects = 0;
+  let inFlightMessages = 0;
   let closed = false;
 
   return {
@@ -280,11 +282,22 @@ function createMcpOverAcpSession(
           "MCP-over-ACP payload exceeded size limit."
         );
       }
-      if (isNotification) {
-        entry.transport.dispatchNotification(method, params.params);
-        return;
+      if (inFlightMessages >= MAX_IN_FLIGHT_REQUESTS) {
+        throw new JsonRpcError(
+          SERVER_ERROR_CODE,
+          "Too many in-flight MCP requests."
+        );
       }
-      return await entry.transport.dispatchRequest(method, params.params);
+      inFlightMessages += 1;
+      try {
+        if (isNotification) {
+          entry.transport.dispatchNotification(method, params.params);
+          return;
+        }
+        return await entry.transport.dispatchRequest(method, params.params);
+      } finally {
+        inFlightMessages -= 1;
+      }
     },
     mcpServers: [
       {
@@ -373,6 +386,7 @@ async function startLoopbackHttpServer(
   >();
   let boundPort = 0;
   let pendingInits = 0;
+  let inFlightRequests = 0;
   let closed = false;
 
   const handleSessionInit = async (
@@ -442,19 +456,35 @@ async function startLoopbackHttpServer(
       writeStatus(res, 401, "Unauthorized");
       return;
     }
-    const sessionHeader = req.headers["mcp-session-id"];
-    const sessionId =
-      typeof sessionHeader === "string" ? sessionHeader.trim() : undefined;
-    if (sessionId !== undefined && sessionId.length > 0) {
-      const existing = sessions.get(sessionId);
-      if (!existing) {
-        writeStatus(res, 404, "Unknown MCP session");
+    const dispatch = async (): Promise<void> => {
+      const sessionHeader = req.headers["mcp-session-id"];
+      const sessionId =
+        typeof sessionHeader === "string" ? sessionHeader.trim() : undefined;
+      if (sessionId !== undefined && sessionId.length > 0) {
+        const existing = sessions.get(sessionId);
+        if (!existing) {
+          writeStatus(res, 404, "Unknown MCP session");
+          return;
+        }
+        await existing.transport.handleRequest(req, res);
         return;
       }
-      await existing.transport.handleRequest(req, res);
+      await handleSessionInit(req, res);
+    };
+    if (req.method === "DELETE") {
+      await dispatch();
       return;
     }
-    await handleSessionInit(req, res);
+    if (inFlightRequests >= MAX_IN_FLIGHT_REQUESTS) {
+      writeStatus(res, 429, "Too many in-flight MCP requests");
+      return;
+    }
+    inFlightRequests += 1;
+    try {
+      await dispatch();
+    } finally {
+      inFlightRequests -= 1;
+    }
   };
 
   const httpServer: HttpServer = createServer((req, res) => {
