@@ -67,7 +67,6 @@ export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
 
 export interface CliHarnessDescriptor<H extends CliHarness> {
   artifact(architecture: GuestArchitecture): GuestArtifact;
-  readonly authenticate?: GuestAuthenticator<H>;
   env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
   readonly executor: TurnExecutorRef & { readonly harness: H };
   readonly expectedVersion: string;

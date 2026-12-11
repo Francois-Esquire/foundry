@@ -122,6 +122,12 @@ export class CliLineChannel {
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(child: CliProcess, options: CliLineChannelOptions) {
+    const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_TAIL_BYTES;
+    if (!Number.isSafeInteger(maxStderrBytes) || maxStderrBytes < 0) {
+      throw new RangeError(
+        `${options.label} maxStderrBytes must be a non-negative safe integer.`
+      );
+    }
     this.child = child;
     this.stopped = false;
     this.processExited = false;
@@ -129,7 +135,7 @@ export class CliLineChannel {
     this.options = options;
     this.exitDrainTimeoutMs =
       options.exitDrainTimeoutMs ?? DEFAULT_EXIT_DRAIN_TIMEOUT_MS;
-    this.maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_TAIL_BYTES;
+    this.maxStderrBytes = maxStderrBytes;
     this.reader = child.stdout.getReader();
     this.writer = child.stdin.getWriter();
     this.stderrReader = child.stderr?.getReader();

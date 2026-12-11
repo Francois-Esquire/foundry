@@ -236,15 +236,18 @@ export class JsonRpcPeer {
         error instanceof Error ? error : new Error(String(error))
       );
     }
+    if (this.channel.closed) {
+      return Promise.reject(
+        new Error(`${this.options.label} connection is closed.`)
+      );
+    }
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer =
         options?.timeoutMs === undefined
           ? undefined
           : setTimeout(() => {
-              if (!this.pending.delete(id)) {
-                return;
-              }
-              reject(
+              this.rejectPending(
+                id,
                 new JsonRpcTimeoutError(
                   method,
                   `${this.options.label} request ${method} timed out.`
@@ -253,7 +256,16 @@ export class JsonRpcPeer {
             }, options.timeoutMs);
       this.pending.set(id, { reject, resolve, timer });
     });
-    this.channel.writeLine(serialized).catch(() => undefined);
+    this.channel.writeLine(serialized).catch(() => {
+      this.rejectPending(
+        id,
+        new Error(
+          this.channel.closed
+            ? `${this.options.label} connection is closed.`
+            : `${this.options.label} stdin transport failed.`
+        )
+      );
+    });
     return promise;
   }
 
@@ -301,6 +313,18 @@ export class JsonRpcPeer {
 
   private fail(error: Error): void {
     this.channel.close(error);
+  }
+
+  private rejectPending(id: JsonRpcId, error: Error): void {
+    const entry = this.pending.get(id);
+    if (!entry) {
+      return;
+    }
+    this.pending.delete(id);
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer);
+    }
+    entry.reject(error);
   }
 
   private rejectAllPending(error: Error): void {

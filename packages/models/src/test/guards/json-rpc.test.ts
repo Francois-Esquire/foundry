@@ -524,4 +524,103 @@ describe("JsonRpcPeer guards", () => {
     peer.close();
     await peer.settled;
   });
+
+  it("validates maxStderrBytes before locking streams and preserves zero as opt-out", async () => {
+    for (const invalid of [Number.NaN, -1, 2.5, Number.POSITIVE_INFINITY]) {
+      const fake = createFakePeerProcess();
+      expect(
+        () =>
+          new CliLineChannel(fake.child, {
+            label: "Invalid stderr limit",
+            maxLineBytes: 128,
+            maxStderrBytes: invalid,
+            onClose: () => undefined,
+            onLine: () => undefined,
+            signal: new AbortController().signal,
+          }),
+        `rejects maxStderrBytes=${String(invalid)}`
+      ).toThrow(RangeError);
+      expect(fake.child.stdout.locked, "stdout unlocked on error").toBe(false);
+      expect(fake.child.stdin.locked, "stdin unlocked on error").toBe(false);
+      expect(fake.child.stderr?.locked, "stderr unlocked on error").toBe(false);
+    }
+
+    const optOutFake = createFakePeerProcess();
+    const optOutChannel = new CliLineChannel(optOutFake.child, {
+      label: "Zero stderr limit",
+      maxLineBytes: 128,
+      maxStderrBytes: 0,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    optOutFake.emitStderr("ignored stderr output\n");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(optOutChannel.stderrTail, "zero disables retention").toBe("");
+    optOutChannel.close(new Error("done"));
+    await optOutChannel.settled;
+  });
+
+  it("rejects requests when serialization closes the peer or stdin fails after exit while draining other responses", async () => {
+    const abortController = new AbortController();
+    const toJsonFake = createFakePeerProcess();
+    const toJsonPeer = new JsonRpcPeer(toJsonFake.child, {
+      label: "Serialize abort peer",
+      signal: abortController.signal,
+    });
+
+    await expect(
+      toJsonPeer.request("work", {
+        toJSON() {
+          abortController.abort();
+          return { ok: true };
+        },
+      }),
+      "rejects when toJSON closes peer"
+    ).rejects.toThrow("Serialize abort peer connection is closed.");
+    await toJsonPeer.settled;
+
+    const drainFake = createFakePeerProcess();
+    const drainPeer = new JsonRpcPeer(drainFake.child, {
+      exitDrainTimeoutMs: 500,
+      label: "Drain peer",
+      signal: new AbortController().signal,
+    });
+    const first = drainPeer.request("first", {});
+    await vi.waitFor(() => expect(drainFake.written).toHaveLength(1));
+
+    drainFake.emitExit(0);
+    await Promise.resolve();
+    drainFake.failNextWrite(new Error("EPIPE"));
+
+    await expect(
+      drainPeer.request("second", {}),
+      "rejected write settles immediately after exit"
+    ).rejects.toThrow("Drain peer stdin transport failed.");
+
+    drainFake.emitStdout(
+      `${JSON.stringify({ id: 1, result: { ok: true } })}\n`
+    );
+    await expect(first, "earlier request still drains stdout").resolves.toEqual(
+      { ok: true }
+    );
+    drainFake.closeStdout();
+    await drainPeer.settled;
+
+    const piFake = createFakePeerProcess();
+    const pi = new PiRpc(
+      piFake.child,
+      new AbortController().signal,
+      async () => undefined,
+      () => undefined
+    );
+    piFake.emitExit(1);
+    await Promise.resolve();
+    piFake.failNextWrite(new Error("EPIPE"));
+    await expect(
+      pi.request("prompt", { message: "hi" }),
+      "PiRpc fails promptly on post-exit write error"
+    ).rejects.toThrow("Pi stdin transport failed.");
+    pi.close();
+  });
 });
