@@ -1,7 +1,11 @@
-import type { HarnessPermissionProfile } from "@foundry/core/agents";
+import type {
+  HarnessPermissionProfile,
+  StreamPart,
+} from "@foundry/core/agents";
 import { createCodexDriver } from "@foundry/models/drivers/codex";
 import { createPiDriver } from "@foundry/models/drivers/pi";
-import { FakeAppServer } from "./helpers/fake-app-server";
+import { describe, expect, it } from "vitest";
+import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
@@ -112,4 +116,133 @@ describeTurnDriverContract("Pi", () => {
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,
   };
+});
+
+describe("Codex stale turn isolation", () => {
+  it("ignores stale turn completion, tool, and text notifications before turn/start and after a new turn starts", async () => {
+    const child = new FakeAppServer();
+    const driver = createCodexDriver({
+      agentId: "agent-stale",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => child,
+    });
+
+    const firstStream = await driver.run(runOptions({ profile: PROFILE }));
+    const firstParts = collect(firstStream);
+    child.send({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "first",
+        itemId: "msg-1",
+        threadId: "thread-1",
+        turnId: "turn-1",
+      },
+    });
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    await firstParts;
+
+    const toolEvents: unknown[] = [];
+    const secondStream = await driver.run(
+      runOptions({
+        onSessionId: async () => {
+          child.send({
+            method: "item/started",
+            params: {
+              item: {
+                command: "echo stale",
+                id: "cmd-stale",
+                type: "commandExecution",
+              },
+              threadId: "thread-1",
+              turnId: "turn-1",
+            },
+          });
+          child.send({
+            method: "turn/completed",
+            params: {
+              threadId: "thread-1",
+              turn: { id: "turn-1", status: "completed" },
+            },
+          });
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        },
+        onToolEvent: async (event) => {
+          toolEvents.push(event);
+        },
+        profile: PROFILE,
+      })
+    );
+    const secondPartsPromise = collect(secondStream);
+
+    child.send({
+      method: "turn/started",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-2", status: "inProgress" },
+      },
+    });
+
+    child.send({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "stale-after-start",
+        itemId: "msg-stale",
+        threadId: "thread-1",
+        turnId: "turn-1",
+      },
+    });
+    child.send({
+      method: "item/started",
+      params: {
+        item: {
+          command: "echo stale-2",
+          id: "cmd-stale-2",
+          type: "commandExecution",
+        },
+        threadId: "thread-1",
+        turnId: "turn-1",
+      },
+    });
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    child.send({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "second",
+        itemId: "msg-2",
+        threadId: "thread-1",
+        turnId: "turn-2",
+      },
+    });
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-2", status: "completed" },
+      },
+    });
+
+    const secondParts = (await secondPartsPromise) as StreamPart[];
+    expect(
+      secondParts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.text),
+      "second turn receives only its own text"
+    ).toEqual(["second"]);
+    expect(toolEvents, "stale tool notifications ignored").toEqual([]);
+    await driver.close?.();
+  });
 });

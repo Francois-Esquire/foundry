@@ -5,6 +5,7 @@ import { createCodexActivities } from "./activities";
 
 interface EventOptions {
   agentId: string;
+  isActiveParentTurn: (eventTurnId?: string) => boolean;
   isParentThread: (threadId: unknown) => boolean;
   onChildTurn: (threadId: string, turn: Record<string, unknown>) => void;
   onComplete: () => void | Promise<void>;
@@ -95,6 +96,9 @@ export function createCodexEvents(options: EventOptions) {
     observeChildThread: activities.thread,
     async receive(method: string, params: Record<string, unknown>) {
       const parent = options.isParentThread(params.threadId);
+      if (parent && !options.isActiveParentTurn(turnIdFor(method, params))) {
+        return;
+      }
       if (
         !parent &&
         (method === "turn/started" || method === "turn/completed") &&
@@ -156,6 +160,20 @@ export function createCodexEvents(options: EventOptions) {
     },
     stoppableNativeId: activities.taskId,
   };
+}
+
+function turnIdFor(
+  method: string,
+  params: Record<string, unknown>
+): string | undefined {
+  if (method === "turn/started") {
+    return undefined;
+  }
+  if (typeof params.turnId === "string") {
+    return params.turnId;
+  }
+  const turn = record(params.turn);
+  return typeof turn.id === "string" ? turn.id : undefined;
 }
 
 function isTool(type: unknown): boolean {

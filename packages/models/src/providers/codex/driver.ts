@@ -158,6 +158,11 @@ export function createCodexDriver(
     });
     events = createCodexEvents({
       agentId: options.agentId,
+      isActiveParentTurn: (eventTurnId) =>
+        acceptingEvents &&
+        (turnId === undefined ||
+          eventTurnId === undefined ||
+          eventTurnId === turnId),
       isParentThread: (threadId) =>
         threadId === undefined || threadId === parentThreadId,
       onChildTurn: (threadId, turn) => {
