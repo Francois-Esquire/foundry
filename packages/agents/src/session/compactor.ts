@@ -203,14 +203,14 @@ export function selectMarker(
   return markerIndex > 0 ? messages[markerIndex]?.id : undefined;
 }
 
-function protectUnresolvedApprovals(
+function firstUnresolvedApproval(
   messages: SessionMessage[],
-  markerIndex: number
+  limit: number
 ): number {
   const resolvedApprovalIds = new Set<string>();
   const resolvedToolCallIds = new Set<string>();
-  for (const m of messages) {
-    for (const p of m.parts) {
+  for (let i = 0; i < limit; i += 1) {
+    for (const p of messages[i]?.parts ?? []) {
       if (p.type === "tool_approval_response") {
         resolvedApprovalIds.add(p.approvalId);
       } else if (p.type === "tool_result") {
@@ -219,12 +219,8 @@ function protectUnresolvedApprovals(
     }
   }
 
-  for (let i = 0; i < markerIndex; i += 1) {
-    const m = messages[i];
-    if (!m) {
-      continue;
-    }
-    const hasUnresolved = m.parts.some(
+  for (let i = 0; i < limit; i += 1) {
+    const hasUnresolved = (messages[i]?.parts ?? []).some(
       (p) =>
         p.type === "tool_approval_request" &&
         !resolvedApprovalIds.has(p.approvalId) &&
@@ -234,5 +230,19 @@ function protectUnresolvedApprovals(
       return i;
     }
   }
-  return markerIndex;
+  return limit;
+}
+
+function protectUnresolvedApprovals(
+  messages: SessionMessage[],
+  markerIndex: number
+): number {
+  let limit = markerIndex;
+  for (;;) {
+    const next = firstUnresolvedApproval(messages, limit);
+    if (next === limit) {
+      return limit;
+    }
+    limit = next;
+  }
 }

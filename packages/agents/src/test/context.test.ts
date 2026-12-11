@@ -271,6 +271,27 @@ describe("a session whose context fills up", () => {
       ),
       "terminal denied tool_result resolves pending approval for compaction"
     ).toBe("u3");
+    const straddling = [
+      message("u1", "user"),
+      message("a1", "assistant", [
+        { input: {}, name: "danger", toolCallId: "c1", type: "tool_call" },
+        request,
+      ]),
+      message("u2", "user"),
+      message("t1", "tool", [
+        {
+          reason: "denied",
+          status: "denied",
+          toolCallId: "c1",
+          type: "tool_result",
+        },
+      ]),
+      message("a2", "assistant"),
+    ];
+    expect(
+      selectMarker(straddling, 3, one),
+      "denied tool_result after fold boundary pulls marker back to keep tool_call outside fold"
+    ).toBe("a1");
     expect(
       selectMarker(turns.slice(0, 2), 99, one),
       "nothing to fold"
