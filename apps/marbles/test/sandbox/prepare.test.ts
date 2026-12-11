@@ -144,19 +144,23 @@ describe("guest CLI preparation", () => {
       expect(first.environment.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
 
       let agyInstalled = false;
+      const installedBins = new Set<string>();
       const agyRuntime = createFakeDriver({
         exec: (command) => {
           if (command[0] === "uname") {
             return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
           }
-          if (command[0] === "chmod") {
+          if (command[0] === "chmod" && command[2] !== undefined) {
             agyInstalled = true;
+            installedBins.add(command[2]);
           }
           if (command[1] === "--version") {
+            const present =
+              command[0] !== undefined && installedBins.has(command[0]);
             return {
-              exitCode: agyInstalled ? 0 : 127,
+              exitCode: present && agyInstalled ? 0 : 127,
               stderr: "",
-              stdout: agyInstalled ? "agy 1.2.3" : "",
+              stdout: present && agyInstalled ? "agy 1.2.3" : "",
             };
           }
           return { exitCode: 0, stderr: "", stdout: "" };
@@ -225,6 +229,45 @@ describe("guest CLI preparation", () => {
         expect(agyFirst.environment.AGY_HOME).not.toBe(
           agySecond.environment.AGY_HOME
         );
+
+        const altAgyDescriptor: GuestDescriptor<{ readonly token: string }> = {
+          ...agyDescriptor,
+          artifact: (arch) => ({
+            executable: "/opt/foundry/bin/agy-alt",
+            files: [
+              {
+                executable: true,
+                member: `agy-alt-${arch}/agy`,
+                path: "/opt/foundry/bin/agy-alt",
+              },
+            ],
+            packageName: "@example/agy-alt",
+            version: "1.2.3",
+          }),
+          env: (state, auth) => ({
+            AGY_ALT_HOME: `${state}/agy-alt`,
+            AGY_TOKEN: auth.token,
+          }),
+          stateDir: "agy-alt",
+        };
+        const altAgyDownload = vi.fn(async () => ({
+          "/opt/foundry/bin/agy-alt": new Uint8Array([4, 5, 6]),
+        }));
+        const agyAlt = await prepareGuest(agyContainer, {
+          auth: { token: "agy-alt-secret" },
+          download: altAgyDownload,
+          guest: altAgyDescriptor,
+          harness: "agy",
+          sessionId: "agy-alt-sess",
+          signal: new AbortController().signal,
+        });
+        expect(
+          altAgyDownload,
+          "distinct descriptor with same harness name and version does not reuse cached executable"
+        ).toHaveBeenCalledTimes(1);
+        expect(agyAlt.executable).toBe("/opt/foundry/bin/agy-alt");
+        expect(agyAlt.environment.AGY_ALT_HOME).toContain("/agy-alt");
+
         await expect(
           prepareGuest(agyContainer, {
             auth: { token: "x" },
@@ -243,7 +286,20 @@ describe("guest CLI preparation", () => {
             sessionId: "bad-type",
             signal: new AbortController().signal,
           });
+        const checkBuiltinOverrideAuthTyping = () =>
+          prepareGuest(agyContainer, {
+            auth: { kind: "oauth", token: "wrong-kind" },
+            guest: agyDescriptor as unknown as GuestDescriptor<{
+              readonly kind: "oauth";
+              readonly token: string;
+            }>,
+            // @ts-expect-error Built-in CliHarness cannot fall through to PrepareCustomGuestOptions with mismatched auth.
+            harness: "codex",
+            sessionId: "bad-override-type",
+            signal: new AbortController().signal,
+          });
         expect(typeof checkBuiltinAuthTyping).toBe("function");
+        expect(typeof checkBuiltinOverrideAuthTyping).toBe("function");
 
         await expect(
           prepareGuest(agyContainer, {

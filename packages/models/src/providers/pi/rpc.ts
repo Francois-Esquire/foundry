@@ -12,16 +12,42 @@ const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 const PI_ERROR_CODE = -32_000;
 const PI_SESSION_EXPIRED_PATTERN =
-  /no project session found|no session found matching|session\b.*(?:not found|missing|unreadable|corrupt|enoent|does not exist|failed to (?:load|open|read))|(?:failed to (?:load|open|read)|cannot (?:load|open|read)|missing|unreadable|corrupt|invalid)\s+session(?:\s+file)?/i;
+  /no project session found|no session found matching|session(?:\s+file)?\b.*(?:not found|does not exist|\benoent\b)|(?:enoent\b.*session|missing\s+session(?:\s+file)?)/i;
+const PI_SESSION_ID_MENTION_PATTERN =
+  /(?:no project session found with id|no session found matching)\s*:?\s*["'`]?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)["'`]?/i;
 
-export function isPiSessionExpiredMessage(message: string): boolean {
-  return message.length > 0 && PI_SESSION_EXPIRED_PATTERN.test(message);
+export function isPiSessionExpiredMessage(
+  message: string,
+  resumedSessionId?: string
+): boolean {
+  if (message.length === 0 || !PI_SESSION_EXPIRED_PATTERN.test(message)) {
+    return false;
+  }
+  if (resumedSessionId === undefined) {
+    return true;
+  }
+  const mentioned = PI_SESSION_ID_MENTION_PATTERN.exec(message)?.[1];
+  return mentioned === undefined || mentioned === resumedSessionId;
 }
 
 export class PiSessionExpiredError extends Error {
   constructor() {
     super("Pi session expired.");
     this.name = "PiSessionExpiredError";
+  }
+}
+
+export class PiRpcCommandError extends Error {
+  constructor(type: string) {
+    super(`Pi command ${type} failed; diagnostics are withheld.`);
+    this.name = "PiRpcCommandError";
+  }
+}
+
+export class PiRpcTimeoutError extends Error {
+  constructor(type: string) {
+    super(`Pi command ${type} timed out.`);
+    this.name = "PiRpcTimeoutError";
   }
 }
 
@@ -94,20 +120,26 @@ export class PiRpc {
     return this.peer.stderrTail;
   }
 
-  request(type: string, data: Record<string, unknown> = {}): Promise<unknown> {
+  request(
+    type: string,
+    data: Record<string, unknown> = {},
+    options?: { readonly resumedSessionId?: string }
+  ): Promise<unknown> {
     return this.peer
       .request(type, data, { timeoutMs: REQUEST_TIMEOUT_MS })
       .catch((error: unknown) => {
         if (error instanceof JsonRpcError) {
-          if (isPiSessionExpiredMessage(error.message)) {
+          if (
+            type === "get_state" &&
+            options?.resumedSessionId !== undefined &&
+            isPiSessionExpiredMessage(error.message, options.resumedSessionId)
+          ) {
             throw new PiSessionExpiredError();
           }
-          throw new Error(
-            `Pi command ${type} failed; diagnostics are withheld.`
-          );
+          throw new PiRpcCommandError(type);
         }
         if (error instanceof JsonRpcTimeoutError) {
-          const timeoutError = new Error(`Pi command ${type} timed out.`);
+          const timeoutError = new PiRpcTimeoutError(type);
           this.peer.close(timeoutError);
           throw timeoutError;
         }

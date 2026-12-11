@@ -1,6 +1,6 @@
 import type { CommitEffects } from "@foundry/core/storage";
 import { INITIAL_REVISION, nextRevision } from "@foundry/lib/revision";
-import { type Clock, systemClock } from "@foundry/lib/time";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import { prepareApproval, validateParentDelegations } from "./delegation";
 import {
@@ -133,6 +133,10 @@ export class Authorization {
     }
     this.#hub = binding?.hub ?? createEventHub();
     this.#defaultEffects = binding?.defaultEffects;
+  }
+
+  now(): Timestamp {
+    return this.#clock();
   }
 
   within(store: AuthorizationStore, effects?: CommitEffects): Authorization {

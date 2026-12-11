@@ -30,8 +30,56 @@ export function createCodexEvents(options: EventOptions) {
   let turnBaselineTotal: CodexUsageTotals | undefined;
   let latestThreadTotal: CodexUsageTotals | undefined;
   let latestUsage: LanguageModelUsage | undefined;
+  let activeTurnId: string | undefined;
+  const pendingTurnUsage: {
+    readonly params: Record<string, unknown>;
+    readonly turnId: string;
+  }[] = [];
   let steps = 0;
   let limitExceeded = false;
+  const seedBaselineFromParams = (params: Record<string, unknown>) => {
+    const total = parseCodexBreakdown(record(record(params.tokenUsage).total));
+    if (total === undefined) {
+      return;
+    }
+    previousThreadTotal = total;
+    if (latestUsage === undefined) {
+      turnBaselineTotal = total;
+    }
+  };
+  const applyLiveUsage = (params: Record<string, unknown>) => {
+    const update = codexUsageUpdate(
+      params,
+      turnBaselineTotal ?? previousThreadTotal
+    );
+    if (update.baseline !== undefined) {
+      turnBaselineTotal = update.baseline;
+    }
+    if (update.total !== undefined) {
+      latestThreadTotal = update.total;
+    }
+    latestUsage = update.usage;
+  };
+  const reconcilePendingUsage = (resolvedTurnId: string) => {
+    if (pendingTurnUsage.length === 0) {
+      return;
+    }
+    for (const entry of pendingTurnUsage) {
+      if (entry.turnId === resolvedTurnId) {
+        applyLiveUsage(entry.params);
+      } else if (latestUsage === undefined) {
+        seedBaselineFromParams(entry.params);
+      }
+    }
+    pendingTurnUsage.length = 0;
+  };
+  const setActiveTurnId = (id: string) => {
+    if (activeTurnId === id) {
+      return;
+    }
+    activeTurnId = id;
+    reconcilePendingUsage(id);
+  };
   const recordStep = async (call: {
     activityId?: string;
     input: unknown;
@@ -108,7 +156,15 @@ export function createCodexEvents(options: EventOptions) {
     observeChildThread: activities.thread,
     async receive(method: string, params: Record<string, unknown>) {
       const parent = options.isParentThread(params.threadId);
-      if (parent && !options.isActiveParentTurn(turnIdFor(method, params))) {
+      const eventTurnId = turnIdFor(method, params);
+      if (parent && !options.isActiveParentTurn(eventTurnId)) {
+        if (
+          method === "thread/tokenUsage/updated" &&
+          previousThreadTotal === undefined &&
+          latestUsage === undefined
+        ) {
+          seedBaselineFromParams(params);
+        }
         return;
       }
       if (
@@ -144,20 +200,36 @@ export function createCodexEvents(options: EventOptions) {
           push(deltaPart("reasoning-delta", params)),
         "item/started": () => itemEvent(params, true),
         "thread/tokenUsage/updated": () => {
-          const update = codexUsageUpdate(
-            params,
-            turnBaselineTotal ?? previousThreadTotal
-          );
-          if (update.baseline !== undefined) {
-            turnBaselineTotal = update.baseline;
+          const usageTurnId =
+            typeof params.turnId === "string" ? params.turnId : undefined;
+          if (usageTurnId === undefined) {
+            applyLiveUsage(params);
+            return;
           }
-          if (update.total !== undefined) {
-            latestThreadTotal = update.total;
+          if (activeTurnId === undefined) {
+            pendingTurnUsage.push({ params, turnId: usageTurnId });
+            return;
           }
-          latestUsage = update.usage;
+          if (usageTurnId !== activeTurnId) {
+            if (latestUsage === undefined) {
+              seedBaselineFromParams(params);
+            }
+            return;
+          }
+          applyLiveUsage(params);
         },
         "turn/completed": async () => {
           const turn = record(params.turn);
+          const completedTurnId =
+            typeof turn.id === "string" ? turn.id : undefined;
+          if (completedTurnId !== undefined) {
+            setActiveTurnId(completedTurnId);
+          } else if (pendingTurnUsage.length > 0) {
+            for (const entry of pendingTurnUsage) {
+              applyLiveUsage(entry.params);
+            }
+            pendingTurnUsage.length = 0;
+          }
           const suppressedDeferred =
             turn.status === "interrupted" &&
             options.isDeferredInterrupt?.() === true;
@@ -165,6 +237,8 @@ export function createCodexEvents(options: EventOptions) {
           if (latestThreadTotal !== undefined) {
             previousThreadTotal = latestThreadTotal;
           }
+          activeTurnId = undefined;
+          pendingTurnUsage.length = 0;
           turnBaselineTotal = previousThreadTotal;
           latestThreadTotal = undefined;
           latestUsage = undefined;
@@ -174,9 +248,7 @@ export function createCodexEvents(options: EventOptions) {
             finalUsage,
             push
           );
-          await options.onComplete(
-            typeof turn.id === "string" ? turn.id : undefined
-          );
+          await options.onComplete(completedTurnId);
         },
         "turn/started": () => options.onTurn(params),
       };
@@ -184,11 +256,14 @@ export function createCodexEvents(options: EventOptions) {
     },
     recordStep,
     report: tools.report,
+    setActiveTurnId,
     setRun(value: DriverRun) {
       run = value;
       activities.setRun(value);
       tools.reset();
       countedSteps.clear();
+      activeTurnId = undefined;
+      pendingTurnUsage.length = 0;
       turnBaselineTotal = previousThreadTotal;
       latestThreadTotal = undefined;
       latestUsage = undefined;

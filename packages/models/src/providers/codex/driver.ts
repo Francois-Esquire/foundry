@@ -60,6 +60,7 @@ export function createCodexDriver(
   let currentRun: DriverRun | undefined;
   let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
   let parentThreadId: string | undefined;
+  let resumingThreadId: string | undefined;
   let turnId: string | undefined;
   let running = false;
   let acceptingEvents = false;
@@ -185,6 +186,7 @@ export function createCodexDriver(
     if (running && typeof turn.id === "string") {
       turnId = turn.id;
       finishedTurns.delete(turn.id);
+      events?.setActiveTurnId(turn.id);
     }
   };
 
@@ -293,7 +295,9 @@ export function createCodexDriver(
       isDeferredInterrupt: () => deferredInterrupt,
       isDeferredToolCall: (toolCallId) => deferredToolCallIds.has(toolCallId),
       isParentThread: (threadId) =>
-        threadId === undefined || threadId === parentThreadId,
+        threadId === undefined ||
+        threadId === parentThreadId ||
+        (resumingThreadId !== undefined && threadId === resumingThreadId),
       onChildTurn: (threadId, turn) => {
         if (typeof turn.id === "string" && turn.status === "inProgress") {
           if (childTurns.get(threadId)?.turnId !== turn.id) {
@@ -457,17 +461,23 @@ export function createCodexDriver(
           abort();
         }
         const resumeId = parentThreadId ?? run.nativeSessionId;
-        const threadId = await openCodexThread({
-          connection: liveConnection,
-          instructions: options.instructions ?? "",
-          onExpired: () => {
-            parentThreadId = undefined;
-          },
-          resumeId,
-          run,
-          sandbox: posture.sandbox,
-          turnConfig,
-        });
+        resumingThreadId = resumeId;
+        let threadId: string;
+        try {
+          threadId = await openCodexThread({
+            connection: liveConnection,
+            instructions: options.instructions ?? "",
+            onExpired: () => {
+              parentThreadId = undefined;
+            },
+            resumeId,
+            run,
+            sandbox: posture.sandbox,
+            turnConfig,
+          });
+        } finally {
+          resumingThreadId = undefined;
+        }
         parentThreadId = threadId;
         await run.onSessionId(threadId);
         acceptingEvents = true;

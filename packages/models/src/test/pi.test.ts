@@ -992,6 +992,131 @@ describe("the Pi native driver", () => {
       warnChild.messages.filter((msg) => msg.type === "prompt"),
       "prompt not sent when Pi warned session was missing"
     ).toEqual([]);
+
+    const negativePiCases: readonly [string, FakePi, string][] = [
+      [
+        "corrupt session file",
+        new Quiet({
+          get_state: {
+            error: "Corrupt session file: unexpected token in JSON",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "permission denied on session file",
+        new Quiet({
+          get_state: {
+            error: "Failed to open session file: EACCES permission denied",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "auth invalid session token",
+        new Quiet({
+          get_state: {
+            error: "Invalid session token (401 Unauthorized)",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "post-get_state prompt failure",
+        new Quiet({
+          prompt: {
+            error: "Session not found in downstream MCP tool",
+            success: false,
+          },
+        }),
+        "Pi command prompt failed; diagnostics are withheld.",
+      ],
+    ];
+    for (const [label, child, expectedMessage] of negativePiCases) {
+      const negativePi = setup({}, child);
+      const err = await negativePi.driver
+        .run(runOptions({ nativeSessionId: "live-pi-id", profile: PROFILE }))
+        .catch((error: unknown) => error);
+      expect(
+        SessionExpiredError.is(err),
+        `${label} does not emit SessionExpiredError`
+      ).toBe(false);
+      expect((err as Error).message, `${label} keeps normal error`).toBe(
+        expectedMessage
+      );
+    }
+
+    const mismatchedWarnChild = new FakePi();
+    const mismatchedWarnPi = setup(
+      {
+        spawn: async () => {
+          mismatchedWarnChild.emitStderr(
+            "Warning: No project session found with id 'other-pi-id'; creating a new session with that id.\n"
+          );
+          return mismatchedWarnChild;
+        },
+      },
+      mismatchedWarnChild
+    );
+    const mismatchedStream = await mismatchedWarnPi.driver.run(
+      runOptions({ nativeSessionId: "expected-pi-id", profile: PROFILE })
+    );
+    mismatchedWarnChild.send({ type: "agent_settled" });
+    await collect(mismatchedStream);
+
+    const postStartupPromptFailChild = new Quiet({
+      prompt: { error: "downstream failure", success: false },
+    });
+    postStartupPromptFailChild.emitStderr(
+      "Warning: No project session found with id 'other'; ignored\n"
+    );
+    const postStartupPi = setup({}, postStartupPromptFailChild);
+    const postStartupErr = await postStartupPi.driver
+      .run(
+        runOptions({ nativeSessionId: "live-post-startup", profile: PROFILE })
+      )
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(postStartupErr),
+      "post-get_state prompt failure does not turn into SessionExpiredError"
+    ).toBe(false);
+    expect((postStartupErr as Error).message).toBe(
+      "Pi command prompt failed; diagnostics are withheld."
+    );
+
+    vi.useFakeTimers();
+    try {
+      const silentChild = new FakePi();
+      silentChild.send = () => undefined;
+      const timeoutPi = setup(
+        {
+          spawn: async () => {
+            silentChild.emitStderr(
+              "Warning: No project session found with id 'timeout-pi-id'; creating a new session with that id.\n"
+            );
+            return silentChild;
+          },
+        },
+        silentChild
+      );
+      const timeoutPromise = timeoutPi.driver
+        .run(runOptions({ nativeSessionId: "timeout-pi-id", profile: PROFILE }))
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const timeoutErr = await timeoutPromise;
+      expect(
+        SessionExpiredError.is(timeoutErr),
+        "get_state timeout stays a timeout error and is not converted to SessionExpiredError"
+      ).toBe(false);
+      expect((timeoutErr as Error).message).toBe(
+        "Pi command get_state timed out."
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("decodes split UTF-8 frames, drains queued frames on early exit, and handles rejecting EOF callbacks", async () => {

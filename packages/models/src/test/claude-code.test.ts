@@ -1607,6 +1607,28 @@ process.stdout.write(
       "fresh turn without MCP or promptCacheTtl leaves env clean"
     ).toEqual({ ANTHROPIC_API_KEY: "scoped" });
 
+    const callerMcpOnlyRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        settings: {
+          env: { ANTHROPIC_API_KEY: "scoped" },
+          mcpServers: {
+            caller: { command: "echo", type: "stdio" },
+          },
+        },
+      }
+    );
+    await collect(await callerMcpOnlyRun.driver.run(runOptions()));
+    expect(
+      callerMcpOnlyRun.seen.options?.env,
+      "fresh turn with caller-configured settings.mcpServers defaults MCP_CONNECTION_NONBLOCKING=0"
+    ).toEqual({
+      ANTHROPIC_API_KEY: "scoped",
+      MCP_CONNECTION_NONBLOCKING: "0",
+    });
+
     const resumeNoMcpRun = scripted(
       async (_settings, { emit }) => {
         await emit({ subtype: "success", type: "result", usage: {} } as never);
@@ -1875,6 +1897,126 @@ process.stdout.write(
     expect((tappedStderrErr as SessionExpiredError).nativeSessionId).toBe(
       "stale-spawn-stderr"
     );
+
+    const mcpSessionStderrRun = scripted(async (settings) => {
+      settings.stderr?.("MCP session not found for server foo\n");
+      throw new Error("Claude Code process exited with code 1");
+    });
+    expect(
+      await collect(
+        await mcpSessionStderrRun.driver.run(
+          runOptions({ nativeSessionId: "live-mcp-session" })
+        )
+      ),
+      "unrelated MCP session not found stderr does not emit SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const mismatchedIdResult = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["No conversation found with session ID: different-session-id"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    expect(
+      await collect(
+        await mismatchedIdResult.driver.run(
+          runOptions({ nativeSessionId: "expected-session-id" })
+        )
+      ),
+      "mismatched session ID diagnostic does not emit SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const emptyBlockStartResult = scripted(async (_settings, { emit }) => {
+      await emit({
+        event: {
+          content_block: { text: "", type: "text" },
+          index: 0,
+          type: "content_block_start",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      await emit({
+        errors: [
+          "No conversation found with session ID: stale-after-empty-start",
+        ],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const emptyBlockStartResultParts: unknown[] = [];
+    let emptyBlockStartResultErr: unknown;
+    try {
+      for await (const part of await emptyBlockStartResult.driver.run(
+        runOptions({ nativeSessionId: "stale-after-empty-start" })
+      )) {
+        emptyBlockStartResultParts.push(part);
+      }
+    } catch (error) {
+      emptyBlockStartResultErr = error;
+    }
+    expect(
+      SessionExpiredError.is(emptyBlockStartResultErr),
+      "error result after content_block_start with no delta still throws SessionExpiredError"
+    ).toBe(true);
+    expect(
+      emptyBlockStartResultParts,
+      "no orphan text-end emitted before SessionExpiredError after empty content_block_start"
+    ).toEqual([]);
+
+    const emptyBlockStartThrow = scripted(async (settings, { emit }) => {
+      await emit({
+        event: {
+          content_block: { thinking: "", type: "thinking" },
+          index: 0,
+          type: "content_block_start",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      settings.stderr?.(
+        "No conversation found with session ID: stale-after-empty-throw\n"
+      );
+      throw new Error("Claude Code process exited with code 1");
+    });
+    const emptyBlockStartThrowParts: unknown[] = [];
+    let emptyBlockStartThrowErr: unknown;
+    try {
+      for await (const part of await emptyBlockStartThrow.driver.run(
+        runOptions({ nativeSessionId: "stale-after-empty-throw" })
+      )) {
+        emptyBlockStartThrowParts.push(part);
+      }
+    } catch (error) {
+      emptyBlockStartThrowErr = error;
+    }
+    expect(
+      SessionExpiredError.is(emptyBlockStartThrowErr),
+      "iterator error after content_block_start with no delta still throws SessionExpiredError"
+    ).toBe(true);
+    expect(
+      emptyBlockStartThrowParts,
+      "no orphan reasoning-end emitted before SessionExpiredError on iterator error"
+    ).toEqual([]);
   });
 });
 

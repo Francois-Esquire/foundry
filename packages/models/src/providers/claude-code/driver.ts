@@ -459,10 +459,15 @@ export function createClaudeCodeDriver(
           : undefined;
         const queue = createPromptQueue(text, run.nativeSessionId ?? "");
         promptQueue = queue;
+        const hasConfiguredMcpServers =
+          options.settings?.mcpServers !== undefined &&
+          Object.keys(options.settings.mcpServers).length > 0;
         const resolvedEnv = resolveClaudeEnv({
           baseEnv: options.settings?.env,
           blockMcpConnect:
-            mcpServer !== undefined || run.nativeSessionId !== undefined,
+            mcpServer !== undefined ||
+            hasConfiguredMcpServers ||
+            run.nativeSessionId !== undefined,
           promptCacheTtl: options.promptCacheTtl,
         });
         const sdkOptions = buildClaudeSdkOptions({
@@ -515,7 +520,11 @@ export function createClaudeCodeDriver(
         await finish();
         if (
           run.nativeSessionId !== undefined &&
-          isClaudeSessionExpiredError(error, stderrCapture.getTail())
+          isClaudeSessionExpiredError(
+            error,
+            stderrCapture.getTail(),
+            run.nativeSessionId
+          )
         ) {
           // biome-ignore lint/style/useErrorCause: Raw SDK/CLI error diagnostics are withheld to avoid leaking secrets.
           throw new SessionExpiredError(run.nativeSessionId);

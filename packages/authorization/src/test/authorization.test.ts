@@ -226,6 +226,7 @@ describe.each(stores)("an authority tree on the %s store", (_, open) => {
         target: { kind: "prefix", value: "/repo/" },
       },
     });
+    expect(auth.now(), "exposes injected clock timestamp").toBe(clock.now());
     expect(read, "issued").toMatchObject({
       approvals: [],
       canDelegate: false,

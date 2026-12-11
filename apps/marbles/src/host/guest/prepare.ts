@@ -145,13 +145,36 @@ interface PrepareBuiltinGuestOptions<H extends CliHarness = CliHarness>
   readonly harness: H;
 }
 
-interface PrepareCustomGuestOptions<Auth> extends PrepareGuestBaseOptions {
+interface PrepareCustomGuestOptions<H extends string, Auth>
+  extends PrepareGuestBaseOptions {
   readonly auth: Auth;
   readonly guest: GuestDescriptor<Auth>;
-  readonly harness: string;
+  readonly harness: H extends CliHarness ? never : H;
 }
 
-const preparedHarnesses = new WeakMap<Container, Map<string, string>>();
+const preparedHarnesses = new WeakMap<
+  Container,
+  WeakMap<GuestDescriptor<unknown>, Map<string, string>>
+>();
+
+function cachePreparedExecutable(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  cacheKey: string,
+  executable: string
+): void {
+  let byDescriptor = preparedHarnesses.get(container);
+  if (byDescriptor === undefined) {
+    byDescriptor = new WeakMap();
+    preparedHarnesses.set(container, byDescriptor);
+  }
+  let cached = byDescriptor.get(descriptor);
+  if (cached === undefined) {
+    cached = new Map();
+    byDescriptor.set(descriptor, cached);
+  }
+  cached.set(cacheKey, executable);
+}
 
 function assertValidStateDir(stateDir: string): void {
   if (
@@ -167,13 +190,15 @@ export function prepareGuest<H extends CliHarness>(
   container: Container,
   options: PrepareBuiltinGuestOptions<H>
 ): Promise<PreparedGuest>;
-export function prepareGuest<Auth>(
+export function prepareGuest<H extends string, Auth>(
   container: Container,
-  options: PrepareCustomGuestOptions<Auth>
+  options: PrepareCustomGuestOptions<H, Auth>
 ): Promise<PreparedGuest>;
 export async function prepareGuest(
   container: Container,
-  options: PrepareBuiltinGuestOptions | PrepareCustomGuestOptions<unknown>
+  options:
+    | PrepareBuiltinGuestOptions
+    | PrepareCustomGuestOptions<string, unknown>
 ): Promise<PreparedGuest> {
   const exec = async (argv: string[]) => {
     const result = await container.commands.exec(argv, {
@@ -218,7 +243,7 @@ export async function prepareGuest(
   });
   const existing =
     options.preinstalledExecutable ??
-    preparedHarnesses.get(container)?.get(cacheKey);
+    preparedHarnesses.get(container)?.get(descriptor)?.get(cacheKey);
   if (existing !== undefined) {
     await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
     return prepared(existing);
@@ -280,8 +305,6 @@ export async function prepareGuest(
       );
     }
   }
-  const cached = preparedHarnesses.get(container) ?? new Map();
-  cached.set(cacheKey, artifact.executable);
-  preparedHarnesses.set(container, cached);
+  cachePreparedExecutable(container, descriptor, cacheKey, artifact.executable);
   return prepared(artifact.executable);
 }

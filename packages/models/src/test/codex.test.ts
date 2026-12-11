@@ -1801,6 +1801,125 @@ describe("the Codex native driver", () => {
     ]);
     await cumulative.driver.close?.();
 
+    const replayChild = new FakeAppServer();
+    replayChild.resumeResponses.set("thr-replay", {
+      thread: { id: "thr-replay" },
+    });
+    const originalReplaySend = replayChild.send.bind(replayChild);
+    replayChild.send = (message) => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "result" in message &&
+        typeof (message.result as { turn?: { id?: unknown } }).turn?.id ===
+          "string"
+      ) {
+        originalReplaySend({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: "thr-replay",
+            tokenUsage: {
+              last: {
+                cachedInputTokens: 20,
+                inputTokens: 200,
+                outputTokens: 50,
+                totalTokens: 250,
+              },
+              total: {
+                cachedInputTokens: 100,
+                inputTokens: 500,
+                outputTokens: 100,
+                totalTokens: 600,
+              },
+            },
+            turnId: "turn-prior",
+          },
+        });
+        originalReplaySend({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: "thr-replay",
+            tokenUsage: {
+              last: {
+                cachedInputTokens: 10,
+                inputTokens: 120,
+                outputTokens: 30,
+                totalTokens: 150,
+              },
+              total: {
+                cachedInputTokens: 110,
+                inputTokens: 620,
+                outputTokens: 130,
+                totalTokens: 750,
+              },
+            },
+            turnId: "turn-1",
+          },
+        });
+      }
+      originalReplaySend(message);
+    };
+    const replayHarness = harness({
+      spawn: async () => replayChild,
+    });
+    const replayStream = await replayHarness.driver.run(
+      runOptions({ nativeSessionId: "thr-replay", profile: PROFILE })
+    );
+    const replayParts = collect(replayStream);
+    originalReplaySend({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: "thr-replay",
+        tokenUsage: {
+          last: {
+            cachedInputTokens: 5,
+            inputTokens: 80,
+            outputTokens: 20,
+            totalTokens: 100,
+          },
+          total: {
+            cachedInputTokens: 115,
+            inputTokens: 700,
+            outputTokens: 150,
+            totalTokens: 850,
+          },
+        },
+        turnId: "turn-1",
+      },
+    });
+    originalReplaySend({
+      method: "turn/completed",
+      params: {
+        threadId: "thr-replay",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    expect(
+      await replayParts,
+      "delayed historical thread/tokenUsage/updated replay seeds baseline without counting prior turn tokens"
+    ).toEqual([
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 15,
+            cacheWriteTokens: undefined,
+            noCacheTokens: 185,
+          },
+          inputTokens: 200,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 50,
+          totalTokens: 250,
+        },
+        type: "finish",
+      },
+    ]);
+    await replayHarness.driver.close?.();
+
     for (const mode of ["auto", "full-access"] as const) {
       const directCodex = harness();
       await expect(

@@ -1121,6 +1121,173 @@ describe("local driver and control-plane routing", () => {
           }
         );
         await afterExpirySession.harness?.close?.();
+
+        await legacySessions.createSession({ id: "codex-digest-expiry" });
+        const digestNonExpiringRoot = await fixedClockAuth.grant({
+          canDelegate: true,
+          holder: agentPrincipalMatcher("orchestrator"),
+          issuer: HOST_APPROVER,
+          reason: "Non-expiring parent for expiring digest leaf",
+          requestedBy: agentPrincipal("orchestrator"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "any" },
+          },
+          sessionId: "codex-digest-expiry",
+        });
+        await fixedClockAuth.grant({
+          expiresAt: 5500,
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: agentPrincipal("orchestrator"),
+          parentIds: [digestNonExpiringRoot.id],
+          reason: "Expiring digest-scoped leaf",
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            constraintsDigest: "sha256:digest-leaf",
+            target: { kind: "exact", value: "shell" },
+          },
+          sessionId: "codex-digest-expiry",
+        });
+        await fixedClockAuth.restrict({
+          appliesUnder: digestNonExpiringRoot.id,
+          kind: "deny",
+          reason: "Shell denied under expiring digest leaf root",
+          scope: {
+            action: "tool.call",
+            target: { kind: "exact", value: "shell" },
+          },
+        });
+        const digestParent = await fixedClockAuth.grant({
+          canDelegate: true,
+          expiresAt: 5800,
+          holder: agentPrincipalMatcher("orchestrator"),
+          issuer: HOST_APPROVER,
+          reason: "Expiring ancestor for digest leaf",
+          requestedBy: agentPrincipal("orchestrator"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "any" },
+          },
+          sessionId: "codex-digest-expiry",
+        });
+        await fixedClockAuth.grant({
+          expiresAt: 5800,
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: agentPrincipal("orchestrator"),
+          parentIds: [digestParent.id],
+          reason: "Digest leaf under expiring ancestor",
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            constraintsDigest: "sha256:digest-under-expiring-parent",
+            target: { kind: "exact", value: "shell" },
+          },
+          sessionId: "codex-digest-expiry",
+        });
+        await fixedClockAuth.restrict({
+          appliesUnder: digestParent.id,
+          kind: "deny",
+          reason: "Shell denied under expiring digest ancestor",
+          scope: {
+            action: "tool.call",
+            target: { kind: "exact", value: "shell" },
+          },
+        });
+        await expect(
+          customClockManager.session(codexAgent, {
+            runtimeMode: "full-access",
+            session: {
+              id: "codex-digest-expiry",
+              model: CODEX.model,
+              provider: CODEX.provider,
+            },
+          }),
+          "live digest-scoped subtree still blocks Codex"
+        ).rejects.toThrow("cannot enforce Authorization deny restriction");
+
+        clockNow = 5600;
+        await expect(
+          customClockManager.session(codexAgent, {
+            runtimeMode: "full-access",
+            session: {
+              id: "codex-digest-expiry",
+              model: CODEX.model,
+              provider: CODEX.provider,
+            },
+          }),
+          "expiring digest ancestor still blocks Codex until its own expiry"
+        ).rejects.toThrow("Shell denied under expiring digest ancestor");
+
+        clockNow = 6000;
+        const afterDigestExpiry = await customClockManager.session(codexAgent, {
+          runtimeMode: "full-access",
+          session: {
+            id: "codex-digest-expiry",
+            model: CODEX.model,
+            provider: CODEX.provider,
+          },
+        });
+        await afterDigestExpiry.harness?.close?.();
+
+        await legacySessions.createSession({ id: "codex-narrow-deny" });
+        await fixedClockAuth.grant({
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: HOST_APPROVER,
+          reason: "Alternate broad direct grant",
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "any" },
+          },
+          sessionId: "codex-narrow-deny",
+        });
+        const narrowParent = await fixedClockAuth.grant({
+          canDelegate: true,
+          expiresAt: 9000,
+          holder: agentPrincipalMatcher("orchestrator"),
+          issuer: HOST_APPROVER,
+          reason: "Live expiring parent with narrow deny",
+          requestedBy: agentPrincipal("orchestrator"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "any" },
+          },
+          sessionId: "codex-narrow-deny",
+        });
+        await fixedClockAuth.grant({
+          expiresAt: 9000,
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: agentPrincipal("orchestrator"),
+          parentIds: [narrowParent.id],
+          reason: "Live expiring child grant",
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "any" },
+          },
+          sessionId: "codex-narrow-deny",
+        });
+        await fixedClockAuth.restrict({
+          appliesUnder: narrowParent.id,
+          kind: "deny",
+          reason: "Narrow Bash deny under live expiring parent",
+          scope: {
+            action: "tool.call",
+            target: { kind: "exact", value: "bash" },
+          },
+        });
+        await expect(
+          customClockManager.session(codexAgent, {
+            runtimeMode: "full-access",
+            session: {
+              id: "codex-narrow-deny",
+              model: CODEX.model,
+              provider: CODEX.provider,
+            },
+          }),
+          "live expiring grant with narrowly scoped deny still blocks Codex even with alternate grant"
+        ).rejects.toThrow("cannot enforce Authorization deny restriction");
       } finally {
         await customClockManager.close();
       }
