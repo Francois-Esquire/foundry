@@ -13,9 +13,10 @@ const SHELL_WORD = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|${SHELL_
 const FLAG_SHELL_WORD = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|${SHELL_ESCAPED_CHAR}|['"\`](?=[^\\s;})\\]])|[^\\s;'"\`\\\\])+)`;
 const SECRET_VALUE = SHELL_WORD;
 const SECRET_FLAG_VALUE = `(?!--)${SHELL_WORD}`;
-const SECRET_TERM =
-  "(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?key|auth[_-]?key|token|password|passwd|passphrase|secret|credential|credentials|authorization)";
-const SECRET_IDENTIFIER = `(?:[A-Za-z0-9_-]*${SECRET_TERM}[A-Za-z0-9_-]*|(?:[A-Za-z0-9_-]+[_-])?key(?:[_-][A-Za-z0-9_-]+)?)`;
+const SECRET_TERM_TEST =
+  /api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?key|auth[_-]?key|token|password|passwd|passphrase|secret|credential|credentials|authorization/i;
+const KEY_IDENTIFIER_TEST = /(?:^|[_-])key(?:[_-]|$)/i;
+const LEADING_DASHES = /^--?/;
 const COOKIE_TOKEN = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|${HEADER_ESCAPED_CHAR}|['"\`](?=[^\\s;})\\]\\r\\n])|[^\\s;'"\`\\\\\\r\\n])+)`;
 const COOKIE_PAIR = `[^\\s;=,'"\`\\r\\n]+=(?:${COOKIE_TOKEN})?`;
 
@@ -38,19 +39,55 @@ const COOKIE_FLAG = new RegExp(
   `(^|[\\s;|&(])(-b|--cookie)(\\s+|=)(${FLAG_SHELL_WORD})`,
   "g"
 );
-const URL_WITH_AUTHORITY = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"`]+)/g;
+const URL_WITH_AUTHORITY =
+  /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"`]+)/g;
 const USER_PASSWORD_FLAG = new RegExp(
   `(^|[\\s;|&(])(-u|--user)(\\s+|=)(${FLAG_SHELL_WORD})`,
   "gi"
 );
-const SECRET_FLAG = new RegExp(
-  `(^|[\\s;|&(])(--?${SECRET_IDENTIFIER})(\\s+)${SECRET_FLAG_VALUE}`,
-  "gi"
-);
-const SECRET_ASSIGNMENT = new RegExp(
-  `(^|[^A-Za-z0-9_])((?:--)?${SECRET_IDENTIFIER})(["']?\\s*[:=]\\s*)${SECRET_VALUE}`,
-  "gi"
-);
+const SECRET_FLAG_KEY = /(?<=^|[\s;|&(])(--?[A-Za-z0-9_][A-Za-z0-9_-]*)(\s+)/gi;
+const SECRET_ASSIGNMENT_KEY =
+  /(?<![A-Za-z0-9_-])((?:--?)?[A-Za-z0-9_][A-Za-z0-9_-]*)(["']?\s*[:=]\s*)/gi;
+
+function isSecretIdentifier(rawIdentifier: string): boolean {
+  const identifier = rawIdentifier.replace(LEADING_DASHES, "");
+  return (
+    SECRET_TERM_TEST.test(identifier) || KEY_IDENTIFIER_TEST.test(identifier)
+  );
+}
+
+function redactKeyValuePairs(
+  text: string,
+  keyPattern: RegExp,
+  valueSource: string
+): string {
+  const keyRegex = new RegExp(keyPattern.source, keyPattern.flags);
+  const valueRegex = new RegExp(valueSource, "y");
+  let cursor = 0;
+  let output = "";
+  let changed = false;
+
+  for (const match of text.matchAll(keyRegex)) {
+    const matchIndex = match.index;
+    if (matchIndex < cursor) {
+      continue;
+    }
+    const [fullMatch, rawKey] = match;
+    if (rawKey === undefined || !isSecretIdentifier(rawKey)) {
+      continue;
+    }
+    const valueStart = matchIndex + fullMatch.length;
+    valueRegex.lastIndex = valueStart;
+    if (!valueRegex.test(text)) {
+      continue;
+    }
+    output += `${text.slice(cursor, valueStart)}[redacted]`;
+    cursor = valueRegex.lastIndex;
+    changed = true;
+  }
+
+  return changed ? `${output}${text.slice(cursor)}` : text;
+}
 
 function regexRule(
   name: string,
@@ -120,8 +157,16 @@ const REDACTION_RULES: readonly RedactionRule[] = [
     apply: (text) => redactFlagWithDelimiter(text, USER_PASSWORD_FLAG, ":"),
     name: "user-password-flag",
   },
-  regexRule("secret-flag", SECRET_FLAG, "$1$2$3[redacted]"),
-  regexRule("secret-assignment", SECRET_ASSIGNMENT, "$1$2$3[redacted]"),
+  {
+    apply: (text) =>
+      redactKeyValuePairs(text, SECRET_FLAG_KEY, SECRET_FLAG_VALUE),
+    name: "secret-flag",
+  },
+  {
+    apply: (text) =>
+      redactKeyValuePairs(text, SECRET_ASSIGNMENT_KEY, SECRET_VALUE),
+    name: "secret-assignment",
+  },
 ];
 
 export function redactSecrets(text: string): string {

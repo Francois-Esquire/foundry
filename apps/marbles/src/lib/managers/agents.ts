@@ -1010,33 +1010,12 @@ function findUnscopedHarnessBinding(
   return latestUnscoped;
 }
 
-function selectLegacyBindingOwner(
-  sessionId: string,
-  pinned: SessionRef,
-  destinationInstanceId: string | undefined
-): string {
-  if (
-    pinned.instance !== undefined &&
-    pinned.instance !== destinationInstanceId
-  ) {
-    return pinned.instance;
-  }
-  if (
-    pinned.provider !== undefined &&
-    pinned.provider !== destinationInstanceId
-  ) {
-    return pinned.provider;
-  }
-  return `legacy-handoff:${encodeURIComponent(sessionId)}`;
-}
-
 async function scopeLegacyHarnessBinding(
   store: SessionStore,
   sessionId: string,
   harness: string,
   pinned: SessionRef | undefined,
-  allowHandoff: boolean | undefined,
-  destinationInstanceId: string | undefined
+  allowHandoff: boolean | undefined
 ): Promise<void> {
   if (!(allowHandoff === true && pinned !== undefined)) {
     return;
@@ -1056,11 +1035,7 @@ async function scopeLegacyHarnessBinding(
       {
         harness,
         nativeSessionId: latestUnscoped.nativeSessionId,
-        providerInstanceId: selectLegacyBindingOwner(
-          sessionId,
-          pinned,
-          destinationInstanceId
-        ),
+        providerInstanceId: `legacy-handoff:${encodeURIComponent(pinned.id)}`,
         ...(latestUnscoped.throughMessageId === undefined
           ? {}
           : { throughMessageId: latestUnscoped.throughMessageId }),
@@ -1163,8 +1138,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     id,
     executor.harness,
     pinned,
-    options.allowHandoff,
-    opening.providerInstanceId
+    options.allowHandoff
   );
   return retainSession(
     harness,

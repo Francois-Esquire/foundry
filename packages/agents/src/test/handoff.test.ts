@@ -3,6 +3,7 @@ import {
   buildHarnessHandoff,
   DEFAULT_HANDOFF_MAX_BYTES,
   prependHandoffToInput,
+  redactHarnessDetail,
 } from "@foundry/agents/harness";
 import { describe, expect, it } from "vitest";
 
@@ -376,6 +377,69 @@ describe("buildHarnessHandoff", () => {
       String(combined),
       "current live user input left untouched"
     ).toContain("live-current-token-555");
+  });
+
+  it("handles 100k-char non-matching text in linear time, omits oversized parts safely, and redacts secrets near the budget limit", () => {
+    const start = performance.now();
+    const longAlpha = "a".repeat(100_000);
+    const longDashes = "-".repeat(100_000);
+    expect(
+      redactHarnessDetail(longAlpha, Number.POSITIVE_INFINITY),
+      "100k non-matching alpha string preserved"
+    ).toHaveLength(100_000);
+    expect(
+      redactHarnessDetail(longDashes, Number.POSITIVE_INFINITY),
+      "100k dashes preserved"
+    ).toHaveLength(100_000);
+    expect(
+      redactHarnessDetail(
+        `error: api_key=sk-nested-123 ${longAlpha}`,
+        Number.POSITIVE_INFINITY
+      ),
+      "nested secret before long run still redacted"
+    ).toContain("api_key=[redacted]");
+    expect(
+      performance.now() - start,
+      "linear-time redaction on 100k non-matching inputs"
+    ).toBeLessThan(1000);
+
+    const oversizedSecret = `${"x".repeat(80_000)} password=oversized-secret-999`;
+    const oversizedHandoff = buildHarnessHandoff(
+      [
+        msg("m-big", "user", [{ text: oversizedSecret, type: "text" }]),
+        msg("m-small", "assistant", [{ text: "kept reply", type: "text" }]),
+      ],
+      { maxBytes: 4096 }
+    );
+    expect(
+      oversizedHandoff,
+      "handoff built with oversized part omitted"
+    ).toContain("[omitted oversized text part]");
+    expect(oversizedHandoff, "oversized part never leaks secret").not.toContain(
+      "oversized-secret-999"
+    );
+    expect(oversizedHandoff, "subsequent small turn preserved").toContain(
+      "Assistant: kept reply"
+    );
+
+    const nearBudgetSecret = `${"z".repeat(40)} token=near-budget-secret-777 ${"y".repeat(200)}`;
+    const nearBudgetHandoff = buildHarnessHandoff(
+      [msg("m-near", "user", [{ text: nearBudgetSecret, type: "text" }])],
+      { maxBytes: 240 }
+    );
+    expect(nearBudgetHandoff, "near-budget handoff built").toBeDefined();
+    expect(
+      bytesOf(nearBudgetHandoff ?? ""),
+      "near-budget handoff within maxBytes"
+    ).toBeLessThanOrEqual(240);
+    expect(
+      nearBudgetHandoff,
+      "secret near budget boundary redacted before truncation"
+    ).not.toContain("near-budget-secret-777");
+    expect(
+      nearBudgetHandoff,
+      "redaction marker present near budget boundary"
+    ).toContain("[redacted]");
   });
 
   it("prepends handoff cleanly to both string and structured inputs", () => {

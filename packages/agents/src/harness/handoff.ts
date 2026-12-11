@@ -9,6 +9,9 @@ import { redactSecrets } from "./redact";
 export const DEFAULT_HANDOFF_MAX_BYTES = 32_768;
 
 const TOOL_SUMMARY_MAX_BYTES = 240;
+const MIN_PART_SOURCE_SCAN_CHARS = 4096;
+const OVERSIZED_TEXT_PLACEHOLDER = "[omitted oversized text part]";
+const OVERSIZED_VALUE_PLACEHOLDER = "[omitted oversized value]";
 const FULL_HEADER =
   "Continue this existing conversation. Prior transcript:\n<transcript>";
 const DELTA_HEADER = "Conversation updates since your last turn:\n<transcript>";
@@ -97,64 +100,102 @@ function escapeTranscriptFence(text: string): string {
   return text.replace(CLOSING_TRANSCRIPT_TAG, "<\\/transcript>");
 }
 
-function compactValue(value: unknown): string | undefined {
+function maxSourceScanChars(maxBytes: number): number {
+  return Math.max(maxBytes * 2, MIN_PART_SOURCE_SCAN_CHARS);
+}
+
+function compactValue(
+  value: unknown,
+  maxScanChars: number
+): string | undefined {
   if (value === undefined) {
     return undefined;
   }
-  let raw: string;
   if (typeof value === "string") {
-    raw = collapseWhitespace(value);
-  } else {
-    try {
-      raw = collapseWhitespace(JSON.stringify(value) ?? String(value));
-    } catch {
-      raw = collapseWhitespace(String(value));
+    if (value.length > maxScanChars) {
+      return OVERSIZED_VALUE_PLACEHOLDER;
     }
+    const collapsed = collapseWhitespace(value);
+    if (collapsed.length === 0) {
+      return undefined;
+    }
+    return truncateUtf8WithEllipsis(
+      escapeTranscriptFence(redactSecrets(collapsed)),
+      TOOL_SUMMARY_MAX_BYTES
+    );
   }
-  if (raw.length === 0) {
+  let raw: string;
+  try {
+    raw = JSON.stringify(value) ?? String(value);
+  } catch {
+    raw = String(value);
+  }
+  if (raw.length > maxScanChars) {
+    return OVERSIZED_VALUE_PLACEHOLDER;
+  }
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length === 0) {
     return undefined;
   }
-  const safe = escapeTranscriptFence(redactSecrets(raw));
-  return truncateUtf8WithEllipsis(safe, TOOL_SUMMARY_MAX_BYTES);
+  return truncateUtf8WithEllipsis(
+    escapeTranscriptFence(redactSecrets(collapsed)),
+    TOOL_SUMMARY_MAX_BYTES
+  );
+}
+
+function renderToolResultPart(
+  part: Extract<SessionPart, { type: "tool_result" }>,
+  toolNames: ReadonlyMap<string, string>,
+  maxScanChars: number
+): string {
+  const label = toolNames.get(part.toolCallId) ?? part.toolCallId;
+  const status = toolResultStatus(part);
+  const reason =
+    part.reason === undefined
+      ? undefined
+      : compactValue(part.reason, maxScanChars);
+  if (status === "denied") {
+    return reason === undefined
+      ? `[tool_result ${label} status=denied]`
+      : `[tool_result ${label} status=denied reason=${reason}]`;
+  }
+  const output = compactValue(part.output, maxScanChars);
+  const detail = reason ?? output;
+  return detail === undefined
+    ? `[tool_result ${label} status=${status}]`
+    : `[tool_result ${label} status=${status}: ${detail}]`;
 }
 
 function renderPart(
   part: SessionPart,
-  toolNames: ReadonlyMap<string, string>
+  toolNames: ReadonlyMap<string, string>,
+  maxScanChars: number
 ): string | undefined {
   switch (part.type) {
     case "text": {
+      if (part.text.length > maxScanChars) {
+        return OVERSIZED_TEXT_PLACEHOLDER;
+      }
       const trimmed = part.text.trim();
       return trimmed.length > 0 ? redactSecrets(trimmed) : undefined;
     }
     case "image":
       return part.mediaType ? `[image (${part.mediaType})]` : "[image]";
     case "error": {
+      if (part.message.length > maxScanChars) {
+        return `[error: ${OVERSIZED_VALUE_PLACEHOLDER}]`;
+      }
       const message = redactSecrets(collapseWhitespace(part.message));
       return message.length > 0 ? `[error: ${message}]` : undefined;
     }
     case "tool_call": {
-      const args = compactValue(part.input);
+      const args = compactValue(part.input, maxScanChars);
       return args === undefined
         ? `[tool_call ${part.name}]`
         : `[tool_call ${part.name}(${args})]`;
     }
-    case "tool_result": {
-      const label = toolNames.get(part.toolCallId) ?? part.toolCallId;
-      const status = toolResultStatus(part);
-      const reason =
-        part.reason === undefined ? undefined : compactValue(part.reason);
-      if (status === "denied") {
-        return reason === undefined
-          ? `[tool_result ${label} status=denied]`
-          : `[tool_result ${label} status=denied reason=${reason}]`;
-      }
-      const output = compactValue(part.output);
-      const detail = reason ?? output;
-      return detail === undefined
-        ? `[tool_result ${label} status=${status}]`
-        : `[tool_result ${label} status=${status}: ${detail}]`;
-    }
+    case "tool_result":
+      return renderToolResultPart(part, toolNames, maxScanChars);
     default:
       return undefined;
   }
@@ -177,7 +218,8 @@ function roleLabel(role: SessionMessage["role"]): string | undefined {
 
 function renderMessage(
   message: SessionMessage,
-  toolNames: ReadonlyMap<string, string>
+  toolNames: ReadonlyMap<string, string>,
+  maxScanChars: number
 ): string | undefined {
   const label = roleLabel(message.role);
   if (label === undefined) {
@@ -185,7 +227,7 @@ function renderMessage(
   }
   const chunks: string[] = [];
   for (const part of message.parts) {
-    const rendered = renderPart(part, toolNames);
+    const rendered = renderPart(part, toolNames, maxScanChars);
     if (rendered !== undefined) {
       chunks.push(rendered);
     }
@@ -210,24 +252,11 @@ function collectToolNames(
   return names;
 }
 
-function selectNewestLines(lines: readonly string[], budget: number): string[] {
-  if (lines.length === 0 || budget <= 0) {
-    return [];
-  }
-  const fullBytes = utf8Bytes(lines.join("\n"));
-  if (fullBytes <= budget) {
-    return [...lines];
-  }
-  const markerCost = utf8Bytes(TRUNCATION_MARKER) + 1;
-  if (budget <= markerCost) {
-    const newest = lines.at(-1);
-    if (newest === undefined) {
-      return [];
-    }
-    const clipped = truncateUtf8WithEllipsis(newest, budget);
-    return clipped.length > 0 ? [clipped] : [];
-  }
-  let remaining = budget - markerCost;
+function collectNewestWithinBudget(
+  lines: readonly string[],
+  budget: number
+): string[] {
+  let remaining = budget;
   const selected: string[] = [];
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i];
@@ -249,19 +278,46 @@ function selectNewestLines(lines: readonly string[], budget: number): string[] {
     break;
   }
   selected.reverse();
-  return [TRUNCATION_MARKER, ...selected];
+  return selected;
+}
+
+function selectNewestLines(
+  lines: readonly string[],
+  budget: number,
+  omittedOlder: boolean
+): string[] {
+  if (lines.length === 0 || budget <= 0) {
+    return [];
+  }
+  if (!omittedOlder && utf8Bytes(lines.join("\n")) <= budget) {
+    return [...lines];
+  }
+  const markerCost = utf8Bytes(TRUNCATION_MARKER) + 1;
+  if (budget <= markerCost) {
+    const newest = lines.at(-1);
+    if (newest === undefined) {
+      return [];
+    }
+    const clipped = truncateUtf8WithEllipsis(newest, budget);
+    return clipped.length > 0 ? [clipped] : [];
+  }
+  return [
+    TRUNCATION_MARKER,
+    ...collectNewestWithinBudget(lines, budget - markerCost),
+  ];
 }
 
 function packHandoffBody(
   summaryLine: string | undefined,
   turnLines: readonly string[],
-  budget: number
+  budget: number,
+  omittedOlder: boolean
 ): string[] {
   if (budget <= 0) {
     return [];
   }
   if (summaryLine === undefined) {
-    return selectNewestLines(turnLines, budget);
+    return selectNewestLines(turnLines, budget, omittedOlder);
   }
   if (turnLines.length === 0) {
     const clipped = truncateUtf8WithEllipsis(summaryLine, budget);
@@ -269,7 +325,7 @@ function packHandoffBody(
   }
   const summaryBytes = utf8Bytes(summaryLine);
   const turnsBytes = utf8Bytes(turnLines.join("\n"));
-  if (summaryBytes + 1 + turnsBytes <= budget) {
+  if (!omittedOlder && summaryBytes + 1 + turnsBytes <= budget) {
     return [summaryLine, ...turnLines];
   }
   const maxSummaryBytes = Math.floor(budget * SUMMARY_BUDGET_RATIO);
@@ -278,10 +334,10 @@ function packHandoffBody(
       ? summaryLine
       : truncateUtf8WithEllipsis(summaryLine, maxSummaryBytes);
   if (keptSummary.length === 0) {
-    return selectNewestLines(turnLines, budget);
+    return selectNewestLines(turnLines, budget, omittedOlder);
   }
   const turnBudget = budget - utf8Bytes(keptSummary) - 1;
-  const keptTurns = selectNewestLines(turnLines, turnBudget);
+  const keptTurns = selectNewestLines(turnLines, turnBudget, omittedOlder);
   return [keptSummary, ...keptTurns];
 }
 
@@ -309,33 +365,54 @@ function validateMaxBytes(maxBytes: number | undefined): number {
   return maxBytes;
 }
 
-function renderTurnLines(
+function isConversationMessage(message: SessionMessage): boolean {
+  return (
+    message.role === "user" ||
+    message.role === "assistant" ||
+    message.role === "tool"
+  );
+}
+
+function renderBoundedTurnLines(
   messages: readonly SessionMessage[],
-  toolNames: ReadonlyMap<string, string>
-): string[] {
-  const lines: string[] = [];
-  for (const message of messages) {
-    if (
-      message.role !== "user" &&
-      message.role !== "assistant" &&
-      message.role !== "tool"
-    ) {
+  toolNames: ReadonlyMap<string, string>,
+  bodyBudget: number,
+  maxScanChars: number
+): { readonly lines: string[]; readonly omittedOlder: boolean } {
+  const reversed: string[] = [];
+  let accumulatedBytes = 0;
+  let omittedOlder = false;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message === undefined || !isConversationMessage(message)) {
       continue;
     }
-    const rendered = renderMessage(message, toolNames);
-    if (rendered !== undefined) {
-      lines.push(rendered);
+    if (accumulatedBytes > bodyBudget) {
+      omittedOlder = true;
+      break;
     }
+    const rendered = renderMessage(message, toolNames, maxScanChars);
+    if (rendered === undefined) {
+      continue;
+    }
+    reversed.push(rendered);
+    accumulatedBytes += utf8Bytes(rendered) + 1;
   }
-  return lines;
+
+  reversed.reverse();
+  return { lines: reversed, omittedOlder };
 }
 
 function renderSummaryLine(
   active: readonly SessionMessage[],
-  toolNames: ReadonlyMap<string, string>
+  toolNames: ReadonlyMap<string, string>,
+  maxScanChars: number
 ): string | undefined {
   const summary = latestSummaryMessage(active);
-  return summary === undefined ? undefined : renderMessage(summary, toolNames);
+  return summary === undefined
+    ? undefined
+    : renderMessage(summary, toolNames, maxScanChars);
 }
 
 export function buildHarnessHandoff(
@@ -351,24 +428,11 @@ export function buildHarnessHandoff(
     return undefined;
   }
 
-  const toolNames = collectToolNames(active);
   const afterIndex =
     options.afterMessageId === undefined
       ? -1
       : active.findIndex((message) => message.id === options.afterMessageId);
   const isDelta = options.afterMessageId !== undefined && afterIndex !== -1;
-
-  const summaryLine = isDelta
-    ? undefined
-    : renderSummaryLine(active, toolNames);
-  const turnLines = renderTurnLines(
-    isDelta ? active.slice(afterIndex + 1) : active,
-    toolNames
-  );
-
-  if (summaryLine === undefined && turnLines.length === 0) {
-    return undefined;
-  }
 
   const header = isDelta ? DELTA_HEADER : FULL_HEADER;
   const overhead = utf8Bytes(header) + 1 + utf8Bytes(FOOTER) + 1;
@@ -376,10 +440,28 @@ export function buildHarnessHandoff(
     return undefined;
   }
 
+  const bodyBudget = maxBytes - overhead;
+  const maxScanChars = maxSourceScanChars(maxBytes);
+  const toolNames = collectToolNames(active);
+  const summaryLine = isDelta
+    ? undefined
+    : renderSummaryLine(active, toolNames, maxScanChars);
+  const { lines: turnLines, omittedOlder } = renderBoundedTurnLines(
+    isDelta ? active.slice(afterIndex + 1) : active,
+    toolNames,
+    bodyBudget,
+    maxScanChars
+  );
+
+  if (summaryLine === undefined && turnLines.length === 0) {
+    return undefined;
+  }
+
   const bodyLines = packHandoffBody(
     summaryLine,
     turnLines,
-    maxBytes - overhead
+    bodyBudget,
+    omittedOlder
   );
   if (bodyLines.length === 0) {
     return undefined;

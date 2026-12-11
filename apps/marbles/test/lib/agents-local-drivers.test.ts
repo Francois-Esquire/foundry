@@ -1580,6 +1580,114 @@ describe("local driver and control-plane routing", () => {
         String(seenClaude[4]?.input),
         "implicit reopen after close seeds durable transcript via HarnessHandoff"
       ).toContain("User: legacy pre-close prompt");
+
+      await legacySessions.createSession({ id: "s-legacy-handback" });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy account A prompt", type: "text" }],
+        role: "user",
+        sessionId: "s-legacy-handback",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy account A answer", type: "text" }],
+        role: "assistant",
+        sessionId: "s-legacy-handback",
+      });
+      await legacySessions.appendMessage({
+        parts: [
+          {
+            harness: "claude-code",
+            nativeSessionId: "legacy-handback-native-id",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+        sessionId: "s-legacy-handback",
+      });
+
+      claudeInstance = "claude-inst-2";
+      const accountB = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: {
+          id: "s-legacy-handback",
+          instance: "claude-inst-1",
+          model: "opus",
+          provider: "claude-code",
+        },
+      });
+      await accountB.generate("intervening turn on account B");
+
+      claudeInstance = "claude-inst-1";
+      const accountAHandback = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: accountB.ref,
+      });
+      await accountAHandback.generate("handback turn on account A");
+      expect(
+        seenClaude[6]?.nativeSessionId,
+        "handback to original account does not resume quarantined legacy native id"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[6]?.input),
+        "handback to original account receives account B's intervening turn"
+      ).toContain("User: intervening turn on account B");
+
+      await legacySessions.createSession({ id: "s-legacy-guest-to-host" });
+      await legacySessions.appendMessage({
+        metadata: {
+          harnessEnvironment: { harness: "claude-code", id: "guest-vm-legacy" },
+        },
+        parts: [],
+        role: "system",
+        sessionId: "s-legacy-guest-to-host",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy guest prompt", type: "text" }],
+        role: "user",
+        sessionId: "s-legacy-guest-to-host",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy guest answer", type: "text" }],
+        role: "assistant",
+        sessionId: "s-legacy-guest-to-host",
+      });
+      await legacySessions.appendMessage({
+        parts: [
+          {
+            harness: "claude-code",
+            nativeSessionId: "guest-legacy-native-id",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+        sessionId: "s-legacy-guest-to-host",
+      });
+
+      claudeInstance = "claude-inst-2";
+      const guestHandoffB = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: {
+          id: "s-legacy-guest-to-host",
+          instance: "claude-inst-1",
+          model: "opus",
+          provider: "claude-code",
+        },
+      });
+      await guestHandoffB.harness.close?.();
+
+      claudeInstance = "claude-inst-1";
+      const hostAccountA = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: guestHandoffB.ref,
+      });
+      await hostAccountA.generate("continue guest session on host");
+      expect(
+        seenClaude[7]?.nativeSessionId,
+        "host open never adopts quarantined guest legacy native id"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[7]?.input),
+        "host open receives durable transcript handoff from guest session"
+      ).toContain("User: legacy guest prompt");
     } finally {
       await manager.close();
     }
