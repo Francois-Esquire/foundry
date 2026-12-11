@@ -135,16 +135,16 @@ describe("Codex stale turn isolation", () => {
       method: "item/agentMessage/delta",
       params: {
         delta: "first",
-        itemId: "msg-1",
+        itemId: "msg-0",
         threadId: "thread-1",
-        turnId: "turn-1",
+        turnId: "turn-0",
       },
     });
     child.send({
       method: "turn/completed",
       params: {
         threadId: "thread-1",
-        turn: { id: "turn-1", status: "completed" },
+        turn: { id: "turn-0", status: "completed" },
       },
     });
     await firstParts;
@@ -162,14 +162,14 @@ describe("Codex stale turn isolation", () => {
                 type: "commandExecution",
               },
               threadId: "thread-1",
-              turnId: "turn-1",
+              turnId: "turn-0",
             },
           });
           child.send({
             method: "turn/completed",
             params: {
               threadId: "thread-1",
-              turn: { id: "turn-1", status: "completed" },
+              turn: { id: "turn-0", status: "completed" },
             },
           });
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -183,20 +183,12 @@ describe("Codex stale turn isolation", () => {
     const secondPartsPromise = collect(secondStream);
 
     child.send({
-      method: "turn/started",
-      params: {
-        threadId: "thread-1",
-        turn: { id: "turn-2", status: "inProgress" },
-      },
-    });
-
-    child.send({
       method: "item/agentMessage/delta",
       params: {
         delta: "stale-after-start",
         itemId: "msg-stale",
         threadId: "thread-1",
-        turnId: "turn-1",
+        turnId: "turn-0",
       },
     });
     child.send({
@@ -208,6 +200,22 @@ describe("Codex stale turn isolation", () => {
           type: "commandExecution",
         },
         threadId: "thread-1",
+        turnId: "turn-0",
+      },
+    });
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-0", status: "completed" },
+      },
+    });
+    child.send({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "second",
+        itemId: "msg-1",
+        threadId: "thread-1",
         turnId: "turn-1",
       },
     });
@@ -216,22 +224,6 @@ describe("Codex stale turn isolation", () => {
       params: {
         threadId: "thread-1",
         turn: { id: "turn-1", status: "completed" },
-      },
-    });
-    child.send({
-      method: "item/agentMessage/delta",
-      params: {
-        delta: "second",
-        itemId: "msg-2",
-        threadId: "thread-1",
-        turnId: "turn-2",
-      },
-    });
-    child.send({
-      method: "turn/completed",
-      params: {
-        threadId: "thread-1",
-        turn: { id: "turn-2", status: "completed" },
       },
     });
 
@@ -243,6 +235,50 @@ describe("Codex stale turn isolation", () => {
       "second turn receives only its own text"
     ).toEqual(["second"]);
     expect(toolEvents, "stale tool notifications ignored").toEqual([]);
+    await driver.close?.();
+  });
+
+  it("delivers output and completes when a resumed thread's active turn emits under its original ID", async () => {
+    const child = new FakeAppServer();
+    const driver = createCodexDriver({
+      agentId: "agent-resumed-active",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => child,
+    });
+
+    // FakeAppServer returns turn.id = "turn-1" (submission ID), while the
+    // resumed thread continues emitting under its already-active "turn-existing".
+    const stream = await driver.run(
+      runOptions({ nativeSessionId: "thread-1", profile: PROFILE })
+    );
+    const partsPromise = collect(stream);
+
+    child.send({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "joined active turn",
+        itemId: "msg-existing",
+        threadId: "thread-1",
+        turnId: "turn-existing",
+      },
+    });
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-existing", status: "completed" },
+      },
+    });
+
+    const parts = (await partsPromise) as StreamPart[];
+    expect(
+      parts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.text),
+      "receives output emitted under the active turn ID"
+    ).toEqual(["joined active turn"]);
     await driver.close?.();
   });
 });

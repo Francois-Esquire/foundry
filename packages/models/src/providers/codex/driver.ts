@@ -59,13 +59,18 @@ export function createCodexDriver(
     { turnId: string; abort: AbortController }
   >();
   const subscribedChildren = new Set<string>();
+  const finishedTurns = new Set<string>();
   const turnDefaults = {
     approvalPolicy: "untrusted",
     approvalsReviewer: "user",
     cwd: options.cwd,
     model: options.modelId,
   } as const;
-  const finishTurn = () => {
+  const finishTurn = (completedTurnId?: string) => {
+    const endedTurnId = completedTurnId ?? turnId;
+    if (endedTurnId) {
+      finishedTurns.add(endedTurnId);
+    }
     running = false;
     acceptingEvents = false;
     turnId = undefined;
@@ -77,6 +82,7 @@ export function createCodexDriver(
     const turn = record(params.turn);
     if (running && typeof turn.id === "string") {
       turnId = turn.id;
+      finishedTurns.delete(turn.id);
     }
   };
   const receive = async (
@@ -160,9 +166,7 @@ export function createCodexDriver(
       agentId: options.agentId,
       isActiveParentTurn: (eventTurnId) =>
         acceptingEvents &&
-        (turnId === undefined ||
-          eventTurnId === undefined ||
-          eventTurnId === turnId),
+        (eventTurnId === undefined || !finishedTurns.has(eventTurnId)),
       isParentThread: (threadId) =>
         threadId === undefined || threadId === parentThreadId,
       onChildTurn: (threadId, turn) => {
@@ -224,6 +228,7 @@ export function createCodexDriver(
         events = undefined;
         subscribedChildren.clear();
         childTurns.clear();
+        finishedTurns.clear();
         parentThreadId = undefined;
         if (running) {
           queue?.push({ error, type: "error" });

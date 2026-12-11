@@ -8,7 +8,7 @@ interface EventOptions {
   isActiveParentTurn: (eventTurnId?: string) => boolean;
   isParentThread: (threadId: unknown) => boolean;
   onChildTurn: (threadId: string, turn: Record<string, unknown>) => void;
-  onComplete: () => void | Promise<void>;
+  onComplete: (completedTurnId?: string) => void | Promise<void>;
   onTurn: (params: Record<string, unknown>) => void;
   push: (part: StreamPart) => void;
   run: DriverRun;
@@ -142,7 +142,9 @@ export function createCodexEvents(options: EventOptions) {
               type: "error",
             });
           }
-          await options.onComplete();
+          await options.onComplete(
+            typeof turn.id === "string" ? turn.id : undefined
+          );
         },
         "turn/started": () => options.onTurn(params),
       };
