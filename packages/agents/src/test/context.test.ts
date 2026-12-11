@@ -253,6 +253,25 @@ describe("a session whose context fills up", () => {
       "answered approval folds"
     ).toBe("u3");
     expect(
+      selectMarker(
+        [
+          ...turns.slice(0, 2),
+          message("t1", "tool", [
+            {
+              reason: "denied",
+              status: "denied",
+              toolCallId: "c1",
+              type: "tool_result",
+            },
+          ]),
+          ...turns.slice(2),
+        ],
+        2,
+        one
+      ),
+      "terminal denied tool_result resolves pending approval for compaction"
+    ).toBe("u3");
+    expect(
       selectMarker(turns.slice(0, 2), 99, one),
       "nothing to fold"
     ).toBeUndefined();

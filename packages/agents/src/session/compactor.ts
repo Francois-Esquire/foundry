@@ -208,10 +208,13 @@ function protectUnresolvedApprovals(
   markerIndex: number
 ): number {
   const resolvedApprovalIds = new Set<string>();
+  const resolvedToolCallIds = new Set<string>();
   for (const m of messages) {
     for (const p of m.parts) {
       if (p.type === "tool_approval_response") {
         resolvedApprovalIds.add(p.approvalId);
+      } else if (p.type === "tool_result") {
+        resolvedToolCallIds.add(p.toolCallId);
       }
     }
   }
@@ -224,7 +227,8 @@ function protectUnresolvedApprovals(
     const hasUnresolved = m.parts.some(
       (p) =>
         p.type === "tool_approval_request" &&
-        !resolvedApprovalIds.has(p.approvalId)
+        !resolvedApprovalIds.has(p.approvalId) &&
+        !resolvedToolCallIds.has(p.toolCallId)
     );
     if (hasUnresolved) {
       return i;

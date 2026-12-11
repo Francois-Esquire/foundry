@@ -1699,6 +1699,10 @@ describe("an instance that reads the process environment", () => {
         schema: z.object({ ok: z.boolean() }),
       })
     ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
+    const desc = Object.getOwnPropertyDescriptor(textGenOnly, "textGenerator");
+    await expect(
+      (desc?.value as Provider["textGenerator"])?.generate({ prompt: "hi" })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
   });
   const AMBIENT = [
     pluginOf(

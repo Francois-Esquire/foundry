@@ -192,6 +192,19 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
   });
   tools.event({
     input: {},
+    name: "write",
+    toolCallId: "4b",
+    type: "tool-call",
+  });
+  tools.event({
+    output: undefined,
+    reason: "blocked by deny restriction",
+    status: "denied",
+    toolCallId: "4b",
+    type: "tool-result",
+  });
+  tools.event({
+    input: {},
     name: "bash",
     toolCallId: "5",
     type: "tool-call",
@@ -210,6 +223,7 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
     ["s:2b", "denied", "denied", "shell"],
     ["s:3", "failed", "failed", "shell"],
     ["s:4", "failed", "tool_error", "read"],
+    ["s:4b", "denied", "denied", "write"],
     ["s:5", "cancelled", undefined, "bash"],
   ]);
   expect(JSON.stringify(latest())).not.toContain("secret");

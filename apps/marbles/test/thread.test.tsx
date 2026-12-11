@@ -176,6 +176,31 @@ it("keeps tool content out of the run output and shows it from the session", asy
   const state = await follow("rn-thread", WRITTEN.length + 2);
   expect(state.threaded, "identified as a thread").toBe(true);
   expect(
+    threadPart({
+      output: undefined,
+      reason: "blocked",
+      status: "denied",
+      toolCallId: "denied-sdk",
+      type: "tool-result",
+    }),
+    "denied tool-result maps to denied thread-tool"
+  ).toEqual({ id: "denied-sdk", status: "denied", type: "thread-tool" });
+  expect(
+    threadPart({
+      event: {
+        agentId: "a",
+        harness: "codex",
+        inputSummary: "rm",
+        outcome: "denied",
+        sessionId: "s1",
+        toolCallId: "denied-cli",
+        toolName: "shell",
+      },
+      type: "harness-tool",
+    }),
+    "denied harness-tool maps to denied thread-tool"
+  ).toMatchObject({ id: "denied-cli", status: "denied", type: "thread-tool" });
+  expect(
     state.items.map((item) => item.type),
     "one item per tool, in order"
   ).toEqual([

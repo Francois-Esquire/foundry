@@ -70,51 +70,58 @@ export function refusingWhenChanged(
       );
     }
   };
-  const rawLanguageModel = provider.languageModel?.bind(provider);
-  const languageModel: Provider["languageModel"] =
-    rawLanguageModel === undefined
-      ? undefined
-      : (modelId, options) => {
-          const model = rawLanguageModel(modelId, options);
-          return {
-            doGenerate: async (call) => {
-              admit();
-              return await model.doGenerate(call);
-            },
-            doStream: async (call) => {
-              admit();
-              return await model.doStream(call);
-            },
-            modelId: model.modelId,
-            provider: model.provider,
-            specificationVersion: model.specificationVersion,
-            get supportedUrls() {
-              return model.supportedUrls;
-            },
-          };
-        };
-  const rawTextGenerator = provider.textGenerator;
-  const textGenerator: Provider["textGenerator"] =
-    rawTextGenerator === undefined
-      ? undefined
-      : {
-          generate: async (options) => {
-            admit();
-            return await rawTextGenerator.generate(options);
-          },
-          generateObject: async (options) => {
-            admit();
-            return await rawTextGenerator.generateObject(options);
-          },
-        };
+  const guardedLanguageModel = (): Provider["languageModel"] => {
+    const raw = Reflect.get(provider, "languageModel", provider);
+    if (typeof raw !== "function") {
+      return undefined;
+    }
+    const bound = raw.bind(provider) as NonNullable<Provider["languageModel"]>;
+    return (modelId, options) => {
+      const model = bound(modelId, options);
+      return {
+        doGenerate: async (call) => {
+          admit();
+          return await model.doGenerate(call);
+        },
+        doStream: async (call) => {
+          admit();
+          return await model.doStream(call);
+        },
+        modelId: model.modelId,
+        provider: model.provider,
+        specificationVersion: model.specificationVersion,
+        get supportedUrls() {
+          return model.supportedUrls;
+        },
+      };
+    };
+  };
+  const guardedTextGenerator = (): Provider["textGenerator"] => {
+    const raw = Reflect.get(provider, "textGenerator", provider) as
+      | Provider["textGenerator"]
+      | undefined;
+    if (raw === undefined) {
+      return undefined;
+    }
+    return {
+      generate: async (options) => {
+        admit();
+        return await raw.generate(options);
+      },
+      generateObject: async (options) => {
+        admit();
+        return await raw.generateObject(options);
+      },
+    };
+  };
   const methods = new Map<PropertyKey, unknown>();
   return new Proxy(Object.create(null) as Provider, {
     get: (_, name) => {
       if (name === "languageModel") {
-        return languageModel;
+        return guardedLanguageModel();
       }
       if (name === "textGenerator") {
-        return textGenerator;
+        return guardedTextGenerator();
       }
       const value = Reflect.get(provider, name, provider);
       if (typeof value !== "function") {
@@ -127,7 +134,19 @@ export function refusingWhenChanged(
     },
     getOwnPropertyDescriptor: (_, name) => {
       const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
+      if (!descriptor) {
+        return;
+      }
+      if (name === "languageModel" || name === "textGenerator") {
+        const guarded =
+          name === "languageModel"
+            ? guardedLanguageModel
+            : guardedTextGenerator;
+        return "value" in descriptor
+          ? { ...descriptor, configurable: true, value: guarded() }
+          : { ...descriptor, configurable: true, get: guarded };
+      }
+      return { ...descriptor, configurable: true };
     },
     getPrototypeOf: () => Reflect.getPrototypeOf(provider),
     has: (_, name) => Reflect.has(provider, name),

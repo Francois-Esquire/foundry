@@ -1,4 +1,4 @@
-import type { SessionEvent } from "@foundry/agents/session";
+import { type SessionEvent, toolResultStatus } from "@foundry/agents/session";
 import { type AuthoringItem, appendText } from "~/shared/authoring";
 
 export type TranscriptUpdate =
@@ -36,7 +36,13 @@ export function applySessionEvent(
     };
   }
   if (event.type === "tool-result" && !event.preliminary) {
-    const denial = policyDenied ? deniedReason(event.output) : undefined;
+    const status = toolResultStatus(event);
+    let denial: string | undefined;
+    if (status === "denied") {
+      denial = event.reason ?? "Tool call execution denied.";
+    } else if (policyDenied) {
+      denial = deniedReason(event.output);
+    }
     return {
       items: items.map((item) => {
         if (item.kind !== "tool" || item.id !== event.toolCallId) {
@@ -45,7 +51,10 @@ export function applySessionEvent(
         if (denial !== undefined) {
           return { ...item, reason: denial, status: "denied" };
         }
-        return { ...item, status: event.isError ? "failed" : "complete" };
+        return {
+          ...item,
+          status: status === "failed" ? "failed" : "complete",
+        };
       }),
       kind: "turn",
     };
