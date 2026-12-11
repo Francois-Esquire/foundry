@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -7,6 +7,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -129,9 +131,17 @@ function assertOwnedDirectory(dir: string): void {
       `Refusing to use account directory "${dir}": owned by another user.`
     );
   }
+  const worldWritable =
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for world-writable directory.
+    (stats.mode & 0o002) !== 0;
+  if (worldWritable) {
+    throw new Error(
+      `Refusing to use world-writable account directory "${dir}".`
+    );
+  }
 }
 
-function ensurePrivateDirectory(dir: string, recursive = false): void {
+function ensureParentDirectory(dir: string, recursive = false): void {
   try {
     assertOwnedDirectory(dir);
   } catch (error) {
@@ -141,6 +151,10 @@ function ensurePrivateDirectory(dir: string, recursive = false): void {
     mkdirSync(dir, { mode: 0o700, recursive });
     assertOwnedDirectory(dir);
   }
+}
+
+function ensurePrivateDirectory(dir: string): void {
+  ensureParentDirectory(dir);
   chmodSync(dir, 0o700);
 }
 
@@ -154,9 +168,9 @@ function isolatedAccountDir(
   const base = foundryRoot
     ? resolve(foundryRoot)
     : join(home, FOUNDRY_ROOT_DIR);
-  ensurePrivateDirectory(base, true);
+  ensureParentDirectory(base, true);
   const { marbles: state } = resolveFoundryPaths(base, sep);
-  ensurePrivateDirectory(state);
+  ensureParentDirectory(state);
   const accountsRoot = join(state, "accounts");
   ensurePrivateDirectory(accountsRoot);
   const namespaceDir = join(accountsRoot, namespace);
@@ -170,7 +184,7 @@ function isolatedAccountDir(
   return accountDir;
 }
 
-function writePrivateFileNoFollow(filePath: string, content: string): void {
+function assertSafeTargetFile(filePath: string): void {
   try {
     const stats = lstatSync(filePath);
     if (stats.isSymbolicLink() || !stats.isFile()) {
@@ -191,17 +205,41 @@ function writePrivateFileNoFollow(filePath: string, content: string): void {
       throw error;
     }
   }
+}
+
+function writePrivateFileAtomic(
+  dir: string,
+  fileName: string,
+  content: string
+): void {
+  const targetPath = join(dir, fileName);
+  assertSafeTargetFile(targetPath);
+  const tmpPath = join(
+    dir,
+    `.${fileName}.${randomBytes(8).toString("hex")}.tmp`
+  );
   const noFollow = constants.O_NOFOLLOW ?? 0;
-  const writeFlags =
+  const createFlags =
     // biome-ignore lint/suspicious/noBitwiseOperators: POSIX openSync flags require bitwise OR.
-    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow;
-  const fd = openSync(filePath, writeFlags, 0o600);
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow;
+  let created = false;
   try {
-    writeFileSync(fd, content, { encoding: "utf8" });
+    const fd = openSync(tmpPath, createFlags, 0o600);
+    created = true;
+    try {
+      writeFileSync(fd, content, { encoding: "utf8" });
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(tmpPath, 0o600);
+    assertSafeTargetFile(targetPath);
+    renameSync(tmpPath, targetPath);
+    created = false;
   } finally {
-    closeSync(fd);
+    if (created) {
+      rmSync(tmpPath, { force: true });
+    }
   }
-  chmodSync(filePath, 0o600);
 }
 
 function isolatedCodexHome(
@@ -209,8 +247,9 @@ function isolatedCodexHome(
   env: Readonly<Record<string, string>>
 ): string {
   const dir = isolatedAccountDir("codex", apiKey, env);
-  writePrivateFileNoFollow(
-    join(dir, "config.toml"),
+  writePrivateFileAtomic(
+    dir,
+    "config.toml",
     'cli_auth_credentials_store = "ephemeral"\n'
   );
   return dir;

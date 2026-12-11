@@ -1,7 +1,9 @@
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -209,6 +211,76 @@ for await (const line of createInterface({ input: process.stdin })) {
       }),
       "symlinked account directory is rejected before writing config or spawning CLI"
     ).rejects.toThrow("Refusing to use unsafe account directory");
+
+    const operatorFoundryRoot = join(root, "operator-foundry");
+    const operatorMarbles = join(operatorFoundryRoot, "marbles");
+    mkdirSync(operatorMarbles, { recursive: true });
+    chmodSync(operatorFoundryRoot, 0o750);
+    chmodSync(operatorMarbles, 0o750);
+    const openCodexLocalDriver = codexExecution.localDriver;
+    const concurrentDrivers = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        openCodexLocalDriver({
+          agentId: `agent-codex-concurrent-${index}`,
+          cwd: root,
+          env: {
+            ...codexExecution.env,
+            FOUNDRY_ROOT: operatorFoundryRoot,
+          },
+          instructions: "",
+          modelId: "gpt-6.1-sol",
+          sessionId: `sess-concurrent-${index}`,
+          signal: new AbortController().signal,
+        })
+      )
+    );
+    for (const driver of concurrentDrivers) {
+      await driver.close?.();
+    }
+    const modeBits = (filePath: string) => lstatSync(filePath).mode % 0o1000;
+    expect(
+      modeBits(operatorFoundryRoot),
+      "existing FOUNDRY_ROOT preserves 0o750 group permissions"
+    ).toBe(0o750);
+    expect(
+      modeBits(operatorMarbles),
+      "existing marbles state dir preserves 0o750 group permissions"
+    ).toBe(0o750);
+    const operatorAccounts = join(operatorMarbles, "accounts");
+    const operatorCodexNs = join(operatorAccounts, "codex");
+    const [accountHash = ""] = readdirSync(operatorCodexNs);
+    const operatorAccountDir = join(operatorCodexNs, accountHash);
+    expect(modeBits(operatorAccounts)).toBe(0o700);
+    expect(modeBits(operatorCodexNs)).toBe(0o700);
+    expect(modeBits(operatorAccountDir)).toBe(0o700);
+    expect(
+      readdirSync(operatorAccountDir).filter((name) => name.endsWith(".tmp")),
+      "atomic config.toml writes leave no leftover temp files"
+    ).toEqual([]);
+    expect(
+      readFileSync(join(operatorAccountDir, "config.toml"), "utf8"),
+      "config.toml remains complete after concurrent same-key setup"
+    ).toBe('cli_auth_credentials_store = "ephemeral"\n');
+    rmSync(join(operatorAccountDir, "config.toml"));
+    symlinkSync(
+      join(root, "decoy-target"),
+      join(operatorAccountDir, "config.toml")
+    );
+    await expect(
+      codexExecution.localDriver({
+        agentId: "agent-codex-symlink-file",
+        cwd: root,
+        env: {
+          ...codexExecution.env,
+          FOUNDRY_ROOT: operatorFoundryRoot,
+        },
+        instructions: "",
+        modelId: "gpt-6.1-sol",
+        sessionId: "sess-symlink-file",
+        signal: new AbortController().signal,
+      }),
+      "symlinked config.toml target is rejected before atomic rename"
+    ).rejects.toThrow("Refusing to overwrite unsafe account file");
 
     const codexSubInstance = codex.create({
       env: {
