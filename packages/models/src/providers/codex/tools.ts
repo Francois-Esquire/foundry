@@ -4,6 +4,7 @@ import { askQuestions, nativeQuestions } from "../harness/questions";
 import { executeAuthorizedTool } from "../harness/tool-exec";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 import type { AppServerConnection } from "./app-server";
+import { WRITE_TOOLS } from "./authorization";
 
 export interface CodexRequestContext {
   activityId?: string;
@@ -89,6 +90,20 @@ export async function answerRequest(
       toolName,
     });
     if (!withinLimit) {
+      connection.respond(id, approvalRpcResponse(method, params, false));
+      return;
+    }
+    if (
+      method === "item/fileChange/requestApproval" &&
+      run.profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool))
+    ) {
+      await report({
+        input: params,
+        outcome: "denied",
+        reason: "Denied by harness profile.",
+        toolCallId,
+        toolName,
+      });
       connection.respond(id, approvalRpcResponse(method, params, false));
       return;
     }

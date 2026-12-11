@@ -46,7 +46,7 @@ export interface CodexRuntimePosture {
   readonly sandboxPolicy: CodexSandboxPolicy;
 }
 
-const WRITE_TOOLS = ["Write", "Edit", "fileChange"];
+export const WRITE_TOOLS = ["Write", "Edit", "fileChange"];
 
 const FULL_ACCESS_APPROVAL_POLICY: CodexApprovalPolicy = {
   granular: {

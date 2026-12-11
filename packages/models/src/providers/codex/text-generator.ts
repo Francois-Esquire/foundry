@@ -36,12 +36,6 @@ export interface CodexTextGeneratorOptions {
   readonly timeoutMs?: number;
 }
 
-function buildPrompt(request: TextGenerationOptions): string {
-  return request.system
-    ? `${request.system}\n\n${request.prompt}`
-    : request.prompt;
-}
-
 async function readOutputMessage(
   outputPath: string,
   stdout: string
@@ -79,6 +73,12 @@ export function createCodexTextGenerator(
       const args = [
         "exec",
         ...CODEX_ISOLATION_ARGS,
+        ...(request.system === undefined
+          ? []
+          : [
+              "--config",
+              `developer_instructions=${JSON.stringify(request.system).replaceAll("\u007f", "\\u007F")}`,
+            ]),
         ...(modelId ? ["--model", modelId] : []),
         ...(schemaPath === undefined ? [] : ["--output-schema", schemaPath]),
         "--output-last-message",
@@ -92,7 +92,7 @@ export function createCodexTextGenerator(
         env,
         label: "Codex text generation",
         signal: request.signal,
-        stdin: buildPrompt(request),
+        stdin: request.prompt,
         timeoutMs: config.timeoutMs,
       });
       if (result.exitCode !== 0) {

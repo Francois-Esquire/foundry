@@ -929,13 +929,15 @@ if (stdin.includes("HANG")) {
 const outIdx = args.indexOf("--output-last-message");
 const schemaIdx = args.indexOf("--output-schema");
 const outPath = outIdx !== -1 ? args[outIdx + 1] : undefined;
-let payload = "codex:" + stdin.trim();
+const devConfig = args.find((arg, idx) => idx > 0 && args[idx - 1] === "--config" && arg.startsWith("developer_instructions=")) ?? null;
+let payload = JSON.stringify({ devConfig, stdin });
 if (schemaIdx !== -1) {
   const schema = JSON.parse(readFileSync(args[schemaIdx + 1], "utf8"));
   payload = JSON.stringify(
     stdin.includes("BAD_SCHEMA")
       ? { bad: 1 }
       : {
+          devConfig,
           ephemeral: args.includes("--ephemeral"),
           hasFormatKey: JSON.stringify(schema).includes('"format"'),
           prompt: stdin.trim()
@@ -957,32 +959,51 @@ if (outPath) {
     });
     const plainCodex = await codexGen.generate({
       prompt: "hello codex",
-      system: "system rule",
+      system: 'system "rule"\nline 2\u007f',
     });
-    expect(plainCodex.text, "Codex plain text").toBe(
-      "codex:system rule\n\nhello codex"
-    );
+    expect(
+      JSON.parse(plainCodex.text),
+      "Codex passes system via developer_instructions and keeps stdin user-only"
+    ).toEqual({
+      devConfig: 'developer_instructions="system \\"rule\\"\\nline 2\\u007F"',
+      stdin: "hello codex",
+    });
+
+    const noSystemCodex = await codexGen.generate({
+      prompt: "plain only",
+    });
+    expect(
+      JSON.parse(noSystemCodex.text),
+      "Codex omits developer_instructions when system is undefined"
+    ).toEqual({
+      devConfig: null,
+      stdin: "plain only",
+    });
 
     const structuredCodex = await codexGen.generateObject({
       prompt: "https://example.com/codex",
       schema: jsonSchema<{
+        devConfig: string | null;
         ephemeral: boolean;
         hasFormatKey: boolean;
         prompt: string;
       }>({
         properties: {
+          devConfig: { type: ["string", "null"] },
           ephemeral: { type: "boolean" },
           hasFormatKey: { type: "boolean" },
           prompt: { format: "uri", type: "string" },
         },
-        required: ["ephemeral", "hasFormatKey", "prompt"],
+        required: ["devConfig", "ephemeral", "hasFormatKey", "prompt"],
         type: "object",
       }),
+      system: 'schema "rule"\nstrict',
     });
     expect(
       structuredCodex.output,
-      "Codex structured output strips unsupported schema keys"
+      "Codex structured output passes developer_instructions and strips unsupported schema keys"
     ).toEqual({
+      devConfig: 'developer_instructions="schema \\"rule\\"\\nstrict"',
       ephemeral: true,
       hasFormatKey: false,
       prompt: "https://example.com/codex",
@@ -1526,5 +1547,69 @@ process.stdout.write(JSON.stringify({ result: "persisted" }));
     ).resolves.toBeUndefined();
     secondPiChild.send({ aborted: false, type: "agent_settled" });
     await collect(secondRaceTurn);
+
+    const writeDeniedCodexChild = new FakeAppServer();
+    const writeDeniedEvents: HarnessToolEvent[] = [];
+    const writeDeniedPermission = vi.fn(
+      async (): Promise<HarnessPermissionResult> => ({ behavior: "allow" })
+    );
+    const writeDeniedDriver = createCodexDriver({
+      agentId: "agent-write-denied",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => writeDeniedCodexChild,
+    });
+    const writeDeniedStream = await writeDeniedDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          writeDeniedEvents.push(event);
+        },
+        permission: writeDeniedPermission,
+        profile: {
+          allowedTools: ["Edit"],
+          disallowedTools: ["Write"],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+      })
+    );
+    const writeDeniedParts = collect(writeDeniedStream);
+    writeDeniedCodexChild.send({
+      id: "fc-denied",
+      method: "item/fileChange/requestApproval",
+      params: { itemId: "fc-1", path: "README.md" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        writeDeniedCodexChild.messages.find(
+          (message) => message.id === "fc-denied"
+        )
+      ).toEqual({
+        id: "fc-denied",
+        result: { decision: "decline" },
+      })
+    );
+    writeDeniedCodexChild.send({
+      method: "turn/completed",
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    await writeDeniedParts;
+    expect(
+      writeDeniedPermission,
+      "disallowedTools Write declines fileChange without calling run.permission"
+    ).not.toHaveBeenCalled();
+    expect(
+      writeDeniedEvents,
+      "disallowedTools Write emits denied outcome for fileChange"
+    ).toContainEqual(
+      expect.objectContaining({
+        outcome: "denied",
+        reason: "Denied by harness profile.",
+        toolCallId: "fc-1",
+        toolName: "Edit",
+      })
+    );
   });
 });
