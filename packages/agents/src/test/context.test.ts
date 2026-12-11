@@ -637,7 +637,7 @@ describe("history replayed to a model", () => {
           type: "tool-approval-response",
         }),
         expect.objectContaining({
-          output: { type: "error-text", value: "not now" },
+          output: { reason: "not now", type: "execution-denied" },
           toolCallId: "c6",
         }),
         expect.objectContaining({

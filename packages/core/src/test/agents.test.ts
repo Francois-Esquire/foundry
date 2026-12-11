@@ -100,6 +100,13 @@ describe("resolveRuntimeMode", () => {
       ).toThrow(RangeError);
     }
 
+    expect(Object.isFrozen(RUNTIME_MODES), "RUNTIME_MODES is frozen").toBe(
+      true
+    );
+    expect(() => {
+      (RUNTIME_MODES as unknown as string[]).reverse();
+    }, "RUNTIME_MODES cannot be mutated").toThrow(TypeError);
+
     expect(
       () => resolveRuntimeMode({ requested: "bogus" as RuntimeMode }),
       "unknown requested"

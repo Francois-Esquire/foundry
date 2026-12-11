@@ -1,4 +1,5 @@
 import type { SessionPart } from "../schema";
+import { toolResultStatus } from "../schema";
 import { isDeferredQuestionResult } from "./question";
 
 export type ToolSessionPart = Extract<
@@ -185,6 +186,15 @@ function assertPreservedPartIdentity(
       `${source} must preserve approvalId "${original.approvalId}".`
     );
   }
+  if (
+    original.type === "tool_result" &&
+    replacement.type === "tool_result" &&
+    toolResultStatus(replacement) !== toolResultStatus(original)
+  ) {
+    throw new TypeError(
+      `${source} must preserve tool_result status "${toolResultStatus(original)}".`
+    );
+  }
 }
 
 function truncatePart(
@@ -242,6 +252,9 @@ function truncatePart(
       };
       if (serializedPartBytes(withReason) <= maxPartBytes) {
         return withReason;
+      }
+      if (serializedPartBytes({ ...base, reason: "" }) > maxPartBytes) {
+        return base;
       }
       return {
         ...base,

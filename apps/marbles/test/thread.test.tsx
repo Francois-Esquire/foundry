@@ -332,7 +332,10 @@ it("folds a run of tools to its latest, and reads the content of settled tools o
     )
     .mockResolvedValueOnce({})
     .mockRejectedValueOnce(new Error("busy"));
-  const tool = (call: string, status: "running" | "complete"): ThreadItem => ({
+  const tool = (
+    call: string,
+    status: "running" | "complete" | "denied"
+  ): ThreadItem => ({
     call,
     id: `a:${call}`,
     session: "s1",
@@ -341,12 +344,12 @@ it("folds a run of tools to its latest, and reads the content of settled tools o
   });
   const ui = await mount(
     <Probe
-      items={[tool("1", "complete"), tool("2", "running")]}
+      items={[tool("1", "complete"), tool("2", "running"), tool("3", "denied")]}
       source={source}
     />
   );
   expect(ui.captureCharFrame(), "only the latest of a run of tools").toContain(
-    "▸ 2 tool calls"
+    "▸ 3 tool calls"
   );
   expect(ui.captureCharFrame()).not.toContain("✓ 1");
   await click(ui, "thread-tools:a:1");
@@ -358,7 +361,7 @@ it("folds a run of tools to its latest, and reads the content of settled tools o
     { timeout: 8000 }
   );
   expect(ui.captureCharFrame(), "open, it shows them all").toContain(
-    "▾ 2 tool calls"
+    "▾ 3 tool calls"
   );
   await click(ui, "thread-tools:a:1");
   expect(ui.captureCharFrame(), "and closes again").not.toContain("out 1");

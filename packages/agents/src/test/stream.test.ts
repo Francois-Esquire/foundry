@@ -1052,5 +1052,69 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       toolCallId: "tc-ok",
       type: "tool_result",
     });
+
+    const tightDenied = transformStream(
+      from([
+        {
+          approvalId: "ap-tight",
+          approved: false,
+          reason: "x".repeat(120),
+          toolCall: toolCall("c1", "bash", {}),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "c1", toolName: "bash", type: "tool-output-denied" },
+        finish(flatUsage),
+      ]),
+      { partPolicy: { maxPartBytes: 64 } }
+    );
+    await drain(tightDenied);
+    const tightMsg = await tightDenied.message;
+    expect(
+      tightMsg.status,
+      "tight denied part drops reason instead of failing"
+    ).toBe("complete");
+    expect(tightMsg.parts, "tight denied part keeps status").toEqual([
+      { status: "denied", toolCallId: "c1", type: "tool_result" },
+    ]);
+
+    const badExternalizeDenied = transformStream(
+      from([
+        {
+          approvalId: "ap-ext",
+          approved: false,
+          reason: "x".repeat(200),
+          toolCall: toolCall("c2", "bash", {}),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "c2", toolName: "bash", type: "tool-output-denied" },
+        finish(flatUsage),
+      ]),
+      {
+        partPolicy: {
+          externalizePart: ({ part }) =>
+            part.type === "tool_result"
+              ? {
+                  output: { ref: "blob://d" },
+                  toolCallId: part.toolCallId,
+                  type: "tool_result",
+                }
+              : part,
+          maxPartBytes: 80,
+        },
+      }
+    );
+    await drain(badExternalizeDenied);
+    const badExtMsg = await badExternalizeDenied.message;
+    expect(badExtMsg.status, "externalizer dropping denied status fails").toBe(
+      "error"
+    );
+    expect(badExtMsg.parts, "names missing tool_result status").toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'preserve tool_result status "denied"'
+        ),
+        type: "error",
+      })
+    );
   });
 });

@@ -1,11 +1,11 @@
 import type { Capability, ToolSource } from "./capability";
 
-export const RUNTIME_MODES = [
+export const RUNTIME_MODES = Object.freeze([
   "approval-required",
   "auto-accept-edits",
   "auto",
   "full-access",
-] as const;
+] as const);
 
 export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 

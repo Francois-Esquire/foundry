@@ -123,7 +123,7 @@ function toToolPart(
       approval: deniedApproval(request.approvalId, response.reason, signature),
       callProviderMetadata,
       input: call.input,
-      state: "output-denied",
+      state: "approval-responded",
       toolCallId: call.toolCallId,
       type,
     };

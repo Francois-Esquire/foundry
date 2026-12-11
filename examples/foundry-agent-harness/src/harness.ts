@@ -243,15 +243,17 @@ async function step(
           ],
         }));
       },
-      onToolResult: ({ isError, output, toolCallId }) => {
+      onToolResult: ({ isError, output, reason, status, toolCallId }) => {
+        const failed =
+          isError === true || status === "failed" || status === "denied";
         amendStep((worked) => ({
           ...worked,
           tools: worked.tools.map((tool) =>
             tool.id === toolCallId
               ? {
                   ...tool,
-                  error: isError ? failure(output) : undefined,
-                  status: isError ? "error" : "success",
+                  error: failed ? failure(reason ?? output) : undefined,
+                  status: failed ? "error" : "success",
                 }
               : tool
           ),

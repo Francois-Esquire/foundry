@@ -218,19 +218,43 @@ describe("approvals across turns", () => {
 
     const denied = new MemorySessionStore();
     await pending(denied);
-    const model = scripted([reply([say("understood")])]);
-    const reply_ = await new SessionHarness({
+    const model = scripted([
+      reply([say("understood")]),
+      reply([say("follow-up")]),
+    ]);
+    const harness = new SessionHarness({
       instructions: "x",
       model,
       sessionId: "s",
       store: denied,
       tools: { dangerous: dangerous(ran) },
-    }).generate(answer(false));
+    });
+    const deniedEvents: { status?: string; toolCallId: string }[] = [];
+    const reply_ = await harness.generate(answer(false), {
+      onToolResult: (event) =>
+        deniedEvents.push({
+          status: event.status,
+          toolCallId: event.toolCallId,
+        }),
+    });
     expect(ran).toEqual([]);
     expect(reply_.status).toBe("complete");
+    expect(deniedEvents).toEqual([{ status: "denied", toolCallId: "c1" }]);
+    expect(reply_.parts).toContainEqual({
+      status: "denied",
+      toolCallId: "c1",
+      type: "tool_result",
+    });
     expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain(
-      "Tool call execution denied."
+      '"execution-denied"'
     );
+
+    const followUpEvents: unknown[] = [];
+    const next = await harness.generate("continue", {
+      onToolResult: (event) => followUpEvents.push(event),
+    });
+    expect(next.status).toBe("complete");
+    expect(followUpEvents).toEqual([]);
   });
 
   it("keeps asking for a call once it has asked, even when authorization now allows it", async () => {
