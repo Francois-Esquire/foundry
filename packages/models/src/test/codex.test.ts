@@ -1630,7 +1630,7 @@ describe("the Codex native driver", () => {
 
     const expiredServer = new ResumeErrorAppServer({
       code: -32_600,
-      message: "thread not found: stale-codex-1 (secret=sk-leak)",
+      message: "no rollout found for thread id stale-codex-1 (secret=sk-leak)",
     });
     const expiredDriver = createCodexDriver({
       agentId: "agent",
@@ -1644,7 +1644,7 @@ describe("the Codex native driver", () => {
       .catch((error: unknown) => error);
     expect(
       SessionExpiredError.is(expiredError),
-      "thread/resume not-found JsonRpcError throws SessionExpiredError"
+      "thread/resume no-rollout JsonRpcError throws SessionExpiredError"
     ).toBe(true);
     expect((expiredError as SessionExpiredError).nativeSessionId).toBe(
       "stale-codex-1"
@@ -1653,7 +1653,7 @@ describe("the Codex native driver", () => {
 
     const otherResumeErrorServer = new ResumeErrorAppServer({
       code: -32_600,
-      message: "already has an active writer (secret=sk-other-leak)",
+      message: "OAuth session expired (secret=sk-other-leak)",
     });
     const otherResumeDriver = createCodexDriver({
       agentId: "agent",
@@ -1667,12 +1667,139 @@ describe("the Codex native driver", () => {
       .catch((error: unknown) => error);
     expect(
       SessionExpiredError.is(otherResumeError),
-      "non-expiry thread/resume error is not SessionExpiredError"
+      "auth session error on thread/resume does not false-positive as SessionExpiredError"
     ).toBe(false);
     expect(
       (otherResumeError as Error).message,
       "non-expiry thread/resume error stays generic and secret-redacted"
     ).toBe("Codex app-server rejected a request.");
+
+    const cumulative = harness();
+    const firstMulti = await cumulative.driver.run(
+      runOptions({ nativeSessionId: "resumed-usage-1", profile: PROFILE })
+    );
+    const firstMultiParts = collect(firstMulti);
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: 10,
+          inputTokens: 100,
+          outputTokens: 20,
+          reasoningOutputTokens: 5,
+          totalTokens: 120,
+        },
+        total: {
+          cachedInputTokens: 120,
+          cacheWriteInputTokens: 60,
+          inputTokens: 600,
+          outputTokens: 120,
+          reasoningOutputTokens: 25,
+          totalTokens: 720,
+        },
+      },
+    });
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 30,
+          cacheWriteInputTokens: 15,
+          inputTokens: 200,
+          outputTokens: 30,
+          reasoningOutputTokens: 10,
+          totalTokens: 230,
+        },
+        total: {
+          cachedInputTokens: 150,
+          cacheWriteInputTokens: 75,
+          inputTokens: 800,
+          outputTokens: 150,
+          reasoningOutputTokens: 35,
+          totalTokens: 950,
+        },
+      },
+    });
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-1", status: "completed" },
+    });
+    expect(
+      await firstMultiParts,
+      "resumed multi-request Codex turn computes exact turn delta from total minus inferred baseline"
+    ).toEqual([
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 50,
+            cacheWriteTokens: 25,
+            noCacheTokens: 225,
+          },
+          inputTokens: 300,
+          outputTokenDetails: {
+            reasoningTokens: 15,
+            textTokens: undefined,
+          },
+          outputTokens: 50,
+          totalTokens: 350,
+        },
+        type: "finish",
+      },
+    ]);
+
+    const secondFailed = await cumulative.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const secondFailedParts = collect(secondFailed);
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: 5,
+          inputTokens: 90,
+          outputTokens: 30,
+          reasoningOutputTokens: 4,
+          totalTokens: 120,
+        },
+        total: {
+          cachedInputTokens: 160,
+          cacheWriteInputTokens: 80,
+          inputTokens: 890,
+          outputTokens: 180,
+          reasoningOutputTokens: 39,
+          totalTokens: 1070,
+        },
+      },
+    });
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-2", status: "failed" },
+    });
+    expect(
+      await secondFailedParts,
+      "failed Codex turn preserves reported usage with finishReason error before error part"
+    ).toEqual([
+      {
+        finishReason: "error",
+        rawFinishReason: "failed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 10,
+            cacheWriteTokens: 5,
+            noCacheTokens: 75,
+          },
+          inputTokens: 90,
+          outputTokenDetails: {
+            reasoningTokens: 4,
+            textTokens: undefined,
+          },
+          outputTokens: 30,
+          totalTokens: 120,
+        },
+        type: "finish",
+      },
+      { error: new Error("Codex turn failed."), type: "error" },
+    ]);
+    await cumulative.driver.close?.();
 
     for (const mode of ["auto", "full-access"] as const) {
       const directCodex = harness();

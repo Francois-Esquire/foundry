@@ -26,6 +26,9 @@ export function createCodexEvents(options: EventOptions) {
   const activities = createCodexActivities(run);
   const tools = toolReporter(options.agentId, "codex", () => run);
   const countedSteps = new Set<string>();
+  let previousThreadTotal: CodexUsageTotals | undefined;
+  let turnBaselineTotal: CodexUsageTotals | undefined;
+  let latestThreadTotal: CodexUsageTotals | undefined;
   let latestUsage: LanguageModelUsage | undefined;
   let steps = 0;
   let limitExceeded = false;
@@ -141,7 +144,17 @@ export function createCodexEvents(options: EventOptions) {
           push(deltaPart("reasoning-delta", params)),
         "item/started": () => itemEvent(params, true),
         "thread/tokenUsage/updated": () => {
-          latestUsage = codexUsage(params);
+          const update = codexUsageUpdate(
+            params,
+            turnBaselineTotal ?? previousThreadTotal
+          );
+          if (update.baseline !== undefined) {
+            turnBaselineTotal = update.baseline;
+          }
+          if (update.total !== undefined) {
+            latestThreadTotal = update.total;
+          }
+          latestUsage = update.usage;
         },
         "turn/completed": async () => {
           const turn = record(params.turn);
@@ -149,29 +162,18 @@ export function createCodexEvents(options: EventOptions) {
             turn.status === "interrupted" &&
             options.isDeferredInterrupt?.() === true;
           const finalUsage = latestUsage;
-          latestUsage = undefined;
-          if (turn.status === "completed") {
-            push({
-              finishReason: "stop",
-              rawFinishReason: "completed",
-              totalUsage: finalUsage ?? emptyCodexUsage(),
-              type: "finish",
-            });
-          } else if (!suppressedDeferred) {
-            push({
-              error: new Error(
-                `Codex turn ${String(turn.status ?? "failed")}.`
-              ),
-              type: "error",
-            });
-          } else if (finalUsage !== undefined) {
-            push({
-              finishReason: "stop",
-              rawFinishReason: "interrupted",
-              totalUsage: finalUsage,
-              type: "finish",
-            });
+          if (latestThreadTotal !== undefined) {
+            previousThreadTotal = latestThreadTotal;
           }
+          turnBaselineTotal = previousThreadTotal;
+          latestThreadTotal = undefined;
+          latestUsage = undefined;
+          emitCodexTurnCompletion(
+            turn.status,
+            suppressedDeferred,
+            finalUsage,
+            push
+          );
           await options.onComplete(
             typeof turn.id === "string" ? turn.id : undefined
           );
@@ -187,6 +189,8 @@ export function createCodexEvents(options: EventOptions) {
       activities.setRun(value);
       tools.reset();
       countedSteps.clear();
+      turnBaselineTotal = previousThreadTotal;
+      latestThreadTotal = undefined;
       latestUsage = undefined;
       limitExceeded = false;
       steps = 0;
@@ -247,6 +251,56 @@ function deltaPart(
   };
 }
 
+interface CodexUsageTotals {
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens?: number;
+  readonly totalTokens: number;
+}
+
+function emitCodexTurnCompletion(
+  status: unknown,
+  suppressedDeferred: boolean,
+  finalUsage: LanguageModelUsage | undefined,
+  push: (part: StreamPart) => void
+): void {
+  if (status === "completed") {
+    push({
+      finishReason: "stop",
+      rawFinishReason: "completed",
+      totalUsage: finalUsage ?? emptyCodexUsage(),
+      type: "finish",
+    });
+    return;
+  }
+  if (suppressedDeferred) {
+    if (finalUsage !== undefined) {
+      push({
+        finishReason: "other",
+        rawFinishReason: "interrupted",
+        totalUsage: finalUsage,
+        type: "finish",
+      });
+    }
+    return;
+  }
+  const label = String(status ?? "failed");
+  if (finalUsage !== undefined) {
+    push({
+      finishReason: "error",
+      rawFinishReason: label,
+      totalUsage: finalUsage,
+      type: "finish",
+    });
+  }
+  push({
+    error: new Error(`Codex turn ${label}.`),
+    type: "error",
+  });
+}
+
 function emptyCodexUsage(): LanguageModelUsage {
   return {
     inputTokenDetails: {
@@ -261,23 +315,117 @@ function emptyCodexUsage(): LanguageModelUsage {
   };
 }
 
-function codexUsage(params: Record<string, unknown>): LanguageModelUsage {
-  const usage = record(record(params.tokenUsage).last);
-  const inputTokens = tokenCount(usage.inputTokens);
-  const cacheReadTokens = optionalTokenCount(usage.cachedInputTokens);
+function parseCodexBreakdown(
+  raw: Record<string, unknown>
+): CodexUsageTotals | undefined {
+  if (
+    raw.inputTokens === undefined &&
+    raw.outputTokens === undefined &&
+    raw.totalTokens === undefined
+  ) {
+    return undefined;
+  }
+  const cacheReadTokens = optionalTokenCount(raw.cachedInputTokens);
+  const cacheWriteTokens = optionalTokenCount(raw.cacheWriteInputTokens);
+  const reasoningTokens = optionalTokenCount(raw.reasoningOutputTokens);
+  return {
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    inputTokens: tokenCount(raw.inputTokens),
+    outputTokens: tokenCount(raw.outputTokens),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    totalTokens: tokenCount(raw.totalTokens),
+  };
+}
+
+function subtractOptional(
+  current: number | undefined,
+  baseline: number | undefined
+): number | undefined {
+  if (current === undefined) {
+    return undefined;
+  }
+  return Math.max(0, current - (baseline ?? 0));
+}
+
+function subtractCodexTotals(
+  current: CodexUsageTotals,
+  baseline: CodexUsageTotals
+): CodexUsageTotals {
+  const cacheReadTokens = subtractOptional(
+    current.cacheReadTokens,
+    baseline.cacheReadTokens
+  );
+  const cacheWriteTokens = subtractOptional(
+    current.cacheWriteTokens,
+    baseline.cacheWriteTokens
+  );
+  const reasoningTokens = subtractOptional(
+    current.reasoningTokens,
+    baseline.reasoningTokens
+  );
+  return {
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    inputTokens: Math.max(0, current.inputTokens - baseline.inputTokens),
+    outputTokens: Math.max(0, current.outputTokens - baseline.outputTokens),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    totalTokens: Math.max(0, current.totalTokens - baseline.totalTokens),
+  };
+}
+
+function toLanguageModelUsage(totals: CodexUsageTotals): LanguageModelUsage {
+  const hasCacheBreakdown =
+    totals.cacheReadTokens !== undefined ||
+    totals.cacheWriteTokens !== undefined;
   return {
     inputTokenDetails: {
-      cacheReadTokens,
-      cacheWriteTokens: undefined,
-      noCacheTokens:
-        cacheReadTokens === undefined
-          ? undefined
-          : Math.max(0, inputTokens - cacheReadTokens),
+      cacheReadTokens: totals.cacheReadTokens,
+      cacheWriteTokens: totals.cacheWriteTokens,
+      noCacheTokens: hasCacheBreakdown
+        ? Math.max(
+            0,
+            totals.inputTokens -
+              (totals.cacheReadTokens ?? 0) -
+              (totals.cacheWriteTokens ?? 0)
+          )
+        : undefined,
     },
-    inputTokens,
-    outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
-    outputTokens: tokenCount(usage.outputTokens),
-    totalTokens: tokenCount(usage.totalTokens),
+    inputTokens: totals.inputTokens,
+    outputTokenDetails: {
+      reasoningTokens: totals.reasoningTokens,
+      textTokens: undefined,
+    },
+    outputTokens: totals.outputTokens,
+    totalTokens: totals.totalTokens,
+  };
+}
+
+function codexUsageUpdate(
+  params: Record<string, unknown>,
+  baseline: CodexUsageTotals | undefined
+): {
+  readonly baseline?: CodexUsageTotals;
+  readonly total?: CodexUsageTotals;
+  readonly usage: LanguageModelUsage;
+} {
+  const tokenUsage = record(params.tokenUsage);
+  const total = parseCodexBreakdown(record(tokenUsage.total));
+  const last = parseCodexBreakdown(record(tokenUsage.last));
+  if (total !== undefined) {
+    const resolvedBaseline =
+      baseline ??
+      (last === undefined
+        ? { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+        : subtractCodexTotals(total, last));
+    return {
+      baseline: resolvedBaseline,
+      total,
+      usage: toLanguageModelUsage(subtractCodexTotals(total, resolvedBaseline)),
+    };
+  }
+  return {
+    usage: last === undefined ? emptyCodexUsage() : toLanguageModelUsage(last),
   };
 }
 

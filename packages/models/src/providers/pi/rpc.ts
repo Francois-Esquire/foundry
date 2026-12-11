@@ -12,7 +12,7 @@ const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 const PI_ERROR_CODE = -32_000;
 const PI_SESSION_EXPIRED_PATTERN =
-  /session.*(?:not found|missing|expired|unreadable|corrupt|invalid|enoent|does not exist|failed to (?:load|open|read))|(?:failed to (?:load|open|read)|cannot (?:load|open|read)|missing|unreadable|corrupt|invalid|expired)\s+session/i;
+  /no project session found|no session found matching|session\b.*(?:not found|missing|unreadable|corrupt|enoent|does not exist|failed to (?:load|open|read))|(?:failed to (?:load|open|read)|cannot (?:load|open|read)|missing|unreadable|corrupt|invalid)\s+session(?:\s+file)?/i;
 
 export function isPiSessionExpiredMessage(message: string): boolean {
   return message.length > 0 && PI_SESSION_EXPIRED_PATTERN.test(message);

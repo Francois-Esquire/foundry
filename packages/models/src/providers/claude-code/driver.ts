@@ -223,6 +223,66 @@ function claudePermissionSettings(
   }
 }
 
+function decodeStderrChunk(chunk: unknown): string {
+  if (typeof chunk === "string") {
+    return chunk;
+  }
+  if (Buffer.isBuffer(chunk)) {
+    return chunk.toString("utf8");
+  }
+  return String(chunk);
+}
+
+function tapSpawnedStderr(
+  spawn: NonNullable<Options["spawnClaudeCodeProcess"]>,
+  onStderr: (data: string) => void
+): NonNullable<Options["spawnClaudeCodeProcess"]> {
+  return (request) => {
+    const child = spawn(request);
+    const { stderr } = child as {
+      readonly stderr?: NodeJS.ReadableStream | null;
+    };
+    if (stderr && typeof stderr.on === "function") {
+      stderr.on("data", (chunk: unknown) => {
+        onStderr(decodeStderrChunk(chunk));
+      });
+    }
+    return child;
+  };
+}
+
+function createResumedStderrCapture(options: {
+  readonly resumed: boolean;
+  readonly spawn: NonNullable<Options["spawnClaudeCodeProcess"]>;
+  readonly upstreamStderr?: (data: string) => void;
+}): {
+  readonly getTail: () => string;
+  readonly onStderr?: (data: string) => void;
+  readonly spawnClaudeCodeProcess: NonNullable<
+    Options["spawnClaudeCodeProcess"]
+  >;
+} {
+  let tail = "";
+  if (!options.resumed) {
+    return {
+      getTail: () => tail,
+      onStderr: options.upstreamStderr,
+      spawnClaudeCodeProcess: options.spawn,
+    };
+  }
+  const append = (data: string) => {
+    tail = (tail + data).slice(-MAX_STDERR_TAIL_CHARS);
+  };
+  return {
+    getTail: () => tail,
+    onStderr: (data: string) => {
+      append(data);
+      options.upstreamStderr?.(data);
+    },
+    spawnClaudeCodeProcess: tapSpawnedStderr(options.spawn, append),
+  };
+}
+
 function buildClaudeSdkOptions(params: {
   readonly abort: AbortController;
   readonly mcpServer?: ReturnType<typeof createMcpToolServer>;
@@ -235,6 +295,9 @@ function buildClaudeSdkOptions(params: {
   readonly resolvedEnv?: Record<string, string | undefined>;
   readonly run: Parameters<HarnessTurnDriver["run"]>[0];
   readonly runActivities: ClaudeActivities;
+  readonly spawnClaudeCodeProcess: NonNullable<
+    Options["spawnClaudeCodeProcess"]
+  >;
   readonly tools: ReturnType<typeof createClaudeTools>;
 }): Options {
   const {
@@ -246,6 +309,7 @@ function buildClaudeSdkOptions(params: {
     resolvedEnv,
     run,
     runActivities,
+    spawnClaudeCodeProcess,
     tools,
   } = params;
   return {
@@ -275,7 +339,7 @@ function buildClaudeSdkOptions(params: {
       : { resume: run.nativeSessionId }),
     sessionId: undefined,
     settingSources: [],
-    spawnClaudeCodeProcess: options.spawnClaudeCodeProcess,
+    spawnClaudeCodeProcess,
     ...(onStderr === undefined ? {} : { stderr: onStderr }),
     ...(mcpServer
       ? {
@@ -359,7 +423,11 @@ export function createClaudeCodeDriver(
         signal: abort.signal,
       });
       let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
-      let stderrTail = "";
+      const stderrCapture = createResumedStderrCapture({
+        resumed: run.nativeSessionId !== undefined,
+        spawn: options.spawnClaudeCodeProcess,
+        upstreamStderr: options.settings?.stderr,
+      });
       const finish = async () => {
         promptQueue?.close();
         tools.cleanup();
@@ -397,23 +465,16 @@ export function createClaudeCodeDriver(
             mcpServer !== undefined || run.nativeSessionId !== undefined,
           promptCacheTtl: options.promptCacheTtl,
         });
-        const upstreamStderr = options.settings?.stderr;
-        const onStderr =
-          run.nativeSessionId === undefined
-            ? upstreamStderr
-            : (data: string) => {
-                stderrTail = (stderrTail + data).slice(-MAX_STDERR_TAIL_CHARS);
-                upstreamStderr?.(data);
-              };
         const sdkOptions = buildClaudeSdkOptions({
           abort,
           mcpServer,
-          onStderr,
+          onStderr: stderrCapture.onStderr,
           options,
           permissionSettings,
           resolvedEnv,
           run,
           runActivities,
+          spawnClaudeCodeProcess: stderrCapture.spawnClaudeCodeProcess,
           tools,
         });
         const runQuery =
@@ -440,7 +501,7 @@ export function createClaudeCodeDriver(
           ...(run.nativeSessionId === undefined
             ? {}
             : {
-                getStderrTail: () => stderrTail,
+                getStderrTail: stderrCapture.getTail,
                 resumedSessionId: run.nativeSessionId,
               }),
           isDeferredInterrupt: tools.isDeferredInterrupt,
@@ -454,7 +515,7 @@ export function createClaudeCodeDriver(
         await finish();
         if (
           run.nativeSessionId !== undefined &&
-          isClaudeSessionExpiredError(error, stderrTail)
+          isClaudeSessionExpiredError(error, stderrCapture.getTail())
         ) {
           // biome-ignore lint/style/useErrorCause: Raw SDK/CLI error diagnostics are withheld to avoid leaking secrets.
           throw new SessionExpiredError(run.nativeSessionId);

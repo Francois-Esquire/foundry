@@ -23,7 +23,7 @@ import type { ReportClaudeTool } from "./tools";
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
 const INTERRUPT_ERROR_PATTERN = /abort|interrupt|cancel/i;
 const SESSION_EXPIRED_PATTERN =
-  /no conversation found|session.*(?:not found|expired|invalid|missing|does not exist)|(?:invalid|expired|missing|unknown)\s+session|conversation.*(?:not found|expired)/i;
+  /no conversation found with session id\b|\bno conversation found\b|invalid session id\b|session\b.*(?:not found|does not exist)|resume_target_not_found/i;
 const WITHHELD_ERROR =
   "Claude Code turn failed; raw CLI diagnostics are withheld.";
 
@@ -160,17 +160,17 @@ export async function* consume(
       }
       if (step.kind === "error") {
         if (
-          options.resumedSessionId !== undefined &&
-          isClaudeSessionExpiredError(step.error, options.getStderrTail?.())
-        ) {
-          throw new SessionExpiredError(options.resumedSessionId);
-        }
-        if (
           options.isDeferredInterrupt?.() &&
           !tracker.suppressedDeferredError &&
           isDeferredInterruptError(step.error)
         ) {
           tracker.suppressedDeferredError = true;
+        } else if (
+          options.resumedSessionId !== undefined &&
+          !hasStreamedOutput(tracker) &&
+          isClaudeSessionExpiredError(step.error, options.getStderrTail?.())
+        ) {
+          throw new SessionExpiredError(options.resumedSessionId);
         } else {
           yield { error: new Error(WITHHELD_ERROR), type: "error" };
         }
@@ -392,15 +392,10 @@ function* handleErrorResult(
   providerMetadata: Record<string, Record<string, unknown>> | undefined,
   rawFinishReason: string | undefined
 ): Generator<StreamPart> {
+  const hadOutput = hasStreamedOutput(tracker);
   resetTurnStreamState(tracker);
   clearPendingStructured(tracker);
   tracker.pendingFinish = undefined;
-  if (
-    options.resumedSessionId !== undefined &&
-    isClaudeSessionExpiredResult(message, options.getStderrTail?.())
-  ) {
-    throw new SessionExpiredError(options.resumedSessionId);
-  }
   if (
     options.isDeferredInterrupt?.() &&
     !tracker.suppressedDeferredError &&
@@ -417,6 +412,13 @@ function* handleErrorResult(
       };
     }
     return;
+  }
+  if (
+    options.resumedSessionId !== undefined &&
+    !hadOutput &&
+    isClaudeSessionExpiredResult(message, options.getStderrTail?.())
+  ) {
+    throw new SessionExpiredError(options.resumedSessionId);
   }
   if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
     yield {
@@ -771,6 +773,14 @@ function isDeferredInterruptError(error: unknown): boolean {
   );
 }
 
+function hasStreamedOutput(tracker: StreamTracker): boolean {
+  return (
+    tracker.streamedText ||
+    tracker.streamedThinkingThisAssistant ||
+    tracker.partSeq > 0
+  );
+}
+
 export function isClaudeSessionExpiredError(
   error: unknown,
   stderrTail = ""
@@ -788,6 +798,10 @@ function isClaudeSessionExpiredResult(
   message: SDKResultMessage,
   stderrTail = ""
 ): boolean {
+  const raw = record(message);
+  if (raw.startup_failure_reason === "resume_target_not_found") {
+    return true;
+  }
   const errors =
     "errors" in message && Array.isArray(message.errors)
       ? message.errors.filter(

@@ -235,6 +235,16 @@ describe("guest CLI preparation", () => {
           }),
           "rejects escaping guest stateDir"
         ).rejects.toThrow("Invalid guest state directory");
+        const checkBuiltinAuthTyping = () =>
+          // @ts-expect-error Codex does not accept Claude OAuth credentials.
+          prepareGuest(agyContainer, {
+            auth: { kind: "oauth", token: "wrong-kind" },
+            harness: "codex",
+            sessionId: "bad-type",
+            signal: new AbortController().signal,
+          });
+        expect(typeof checkBuiltinAuthTyping).toBe("function");
+
         await expect(
           prepareGuest(agyContainer, {
             auth: { token: "x" },

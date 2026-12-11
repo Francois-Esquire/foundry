@@ -5,7 +5,7 @@ const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const UNSUPPORTED_METHOD_CODE = -32_601;
 const SERVER_ERROR_CODE = -32_000;
 const THREAD_NOT_FOUND_PATTERN =
-  /thread\b.*(?:not found|expired|missing|does not exist|no longer exists)|session\b.*(?:not found|expired|missing|does not exist)|no rollout found|conversation\b.*(?:not found|expired)/i;
+  /no rollout found\b|thread not found\b|thread\b.*\b(?:not found|does not exist|no longer exists)/i;
 
 export class CodexThreadNotFoundError extends Error {
   constructor() {

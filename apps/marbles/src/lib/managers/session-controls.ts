@@ -1,6 +1,7 @@
 import {
   type AccessRequest,
   type Authorization,
+  type ConstraintBound,
   capabilityToAccessRequest,
   covers,
   type Grant,
@@ -8,6 +9,8 @@ import {
   matchesPrincipal,
   type Principal,
   type Restriction,
+  type Scope,
+  type ScopeMatcher,
 } from "@foundry/agents/authorization";
 import {
   type ApprovalHook,
@@ -100,7 +103,7 @@ interface CodexPolicyCheckOptions {
 type PolicyRestriction = Pick<
   Restriction,
   "appliesUnder" | "holder" | "kind" | "reason" | "scope"
->;
+> & { readonly id?: string };
 
 function codexNativeRequests(
   options: CodexPolicyCheckOptions,
@@ -170,11 +173,131 @@ function collectValidAncestorPath(
   return walk(grant.parentIds) ? ordered : null;
 }
 
+function witnessTarget(matcher: ScopeMatcher, fallback: string): string {
+  switch (matcher.kind) {
+    case "exact":
+      return matcher.value;
+    case "prefix":
+      return matcher.value;
+    case "in":
+      return matcher.values[0] ?? fallback;
+    default:
+      return fallback;
+  }
+}
+
+type WitnessAttributeValue = string | number | boolean | null;
+
+function witnessConstraintValue(
+  bound: ConstraintBound
+): WitnessAttributeValue | undefined {
+  switch (bound.op) {
+    case "eq":
+      return bound.value;
+    case "in":
+      return bound.values[0];
+    case "range":
+      return bound.min ?? bound.max ?? 0;
+    case "prefix":
+    case "domainSuffix":
+    case "commandPrefix":
+      return bound.value;
+    default:
+      return undefined;
+  }
+}
+
+function witnessAttributesForGrant(
+  scope: Scope,
+  base?: Readonly<Record<string, WitnessAttributeValue>>
+): Readonly<Record<string, WitnessAttributeValue>> | undefined {
+  if (scope.constraints === undefined) {
+    return base;
+  }
+  const merged: Record<string, WitnessAttributeValue> = { ...base };
+  for (const [key, bound] of Object.entries(scope.constraints)) {
+    if (merged[key] === undefined) {
+      const value = witnessConstraintValue(bound);
+      if (value !== undefined) {
+        merged[key] = value;
+      }
+    }
+  }
+  return merged;
+}
+
+function hasPathExpiry(
+  path: readonly GrantId[],
+  grantMap: ReadonlyMap<GrantId, Grant>
+): boolean {
+  return path.some((id) => grantMap.get(id)?.expiresAt !== undefined);
+}
+
+async function isGrantPathActiveUnderClock(
+  authorization: Authorization,
+  grant: Grant,
+  path: readonly GrantId[],
+  grantMap: ReadonlyMap<GrantId, Grant>,
+  principal: Principal,
+  sessionId: string,
+  appliesUnderRestrictionIds: ReadonlyMap<GrantId, ReadonlySet<string>>
+): Promise<boolean> {
+  if (!hasPathExpiry(path, grantMap)) {
+    return true;
+  }
+  if (grant.scope.constraintsDigest !== undefined) {
+    return true;
+  }
+  const relevantRestrictionIds = new Set<string>();
+  for (const id of path) {
+    const ids = appliesUnderRestrictionIds.get(id);
+    if (ids) {
+      for (const restrictionId of ids) {
+        relevantRestrictionIds.add(restrictionId);
+      }
+    }
+  }
+  if (relevantRestrictionIds.size === 0) {
+    return false;
+  }
+  const attributes = witnessAttributesForGrant(grant.scope, {
+    source: "harness",
+  });
+  const decision = await authorization.check({
+    action: grant.scope.action,
+    ...(attributes === undefined ? {} : { attributes }),
+    principal,
+    sessionId,
+    target: witnessTarget(grant.scope.target, "shell"),
+  });
+  if (decision.kind === "allow") {
+    return decision.grantPath.includes(grant.id);
+  }
+  return (
+    decision.restrictionId !== undefined &&
+    relevantRestrictionIds.has(decision.restrictionId)
+  );
+}
+
 async function collectReachableGrantIds(
   authorization: Authorization,
   principal: Principal,
-  sessionId: string
+  sessionId: string,
+  restrictions: readonly PolicyRestriction[]
 ): Promise<ReadonlySet<GrantId>> {
+  const appliesUnderRestrictionIds = new Map<GrantId, Set<string>>();
+  for (const restriction of restrictions) {
+    if (
+      restriction.appliesUnder !== undefined &&
+      "id" in restriction &&
+      typeof restriction.id === "string"
+    ) {
+      const existing =
+        appliesUnderRestrictionIds.get(restriction.appliesUnder) ?? new Set();
+      existing.add(restriction.id);
+      appliesUnderRestrictionIds.set(restriction.appliesUnder, existing);
+    }
+  }
   const activeGrants = await authorization.listGrants({ state: "active" });
   const grantMap = new Map(activeGrants.map((grant) => [grant.id, grant]));
   const reachable = new Set<GrantId>();
@@ -189,6 +312,19 @@ async function collectReachableGrantIds(
     }
     const path = collectValidAncestorPath(grant, grantMap, sessionId);
     if (path === null) {
+      continue;
+    }
+    if (
+      !(await isGrantPathActiveUnderClock(
+        authorization,
+        grant,
+        path,
+        grantMap,
+        principal,
+        sessionId,
+        appliesUnderRestrictionIds
+      ))
+    ) {
       continue;
     }
     for (const id of path) {
@@ -284,7 +420,8 @@ async function assertCodexPolicyEnforceable(
       ? await collectReachableGrantIds(
           options.authorization,
           commandRequests[0].principal,
-          options.sessionId
+          options.sessionId,
+          effectiveRestrictions
         )
       : undefined;
   for (const restriction of effectiveRestrictions) {

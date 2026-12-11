@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import type {
   Options,
   SDKMessage,
@@ -1756,6 +1758,123 @@ process.stdout.write(
         type: "error",
       },
     ]);
+
+    const structuredStartupExpired = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: [],
+        is_error: true,
+        startup_failure_reason: "resume_target_not_found",
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const structuredStartupErr = await collect(
+      await structuredStartupExpired.driver.run(
+        runOptions({ nativeSessionId: "stale-startup-reason" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(structuredStartupErr),
+      "startup_failure_reason=resume_target_not_found throws SessionExpiredError"
+    ).toBe(true);
+
+    const authSessionError = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["OAuth session expired, please log in again"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    expect(
+      await collect(
+        await authSessionError.driver.run(
+          runOptions({ nativeSessionId: "live-oauth-session" })
+        )
+      ),
+      "OAuth auth error does not false-positive as SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const afterOutputError = scripted(async (_settings, { emit }) => {
+      await emit({
+        event: {
+          delta: { text: "partial", type: "text_delta" },
+          index: 0,
+          type: "content_block_delta",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      await emit({
+        errors: ["No conversation found with session ID: mid-stream"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const afterOutputParts = await collect(
+      await afterOutputError.driver.run(
+        runOptions({ nativeSessionId: "live-after-output" })
+      )
+    );
+    expect(
+      afterOutputParts,
+      "errors after streamed output do not convert to SessionExpiredError"
+    ).toContainEqual({
+      error: new Error(
+        "Claude Code turn failed; raw CLI diagnostics are withheld."
+      ),
+      type: "error",
+    });
+
+    const tappedStderr = new PassThrough();
+    const spawnedStderrRun = scripted(
+      async (settings) => {
+        settings.spawnClaudeCodeProcess?.({
+          args: [],
+          command: "claude",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        tappedStderr.write(
+          "No conversation found with session ID: stale-spawn-stderr\n"
+        );
+        throw new Error("Claude Code process exited with code 1");
+      },
+      {
+        spawnClaudeCodeProcess: () =>
+          Object.assign(new EventEmitter(), {
+            exitCode: null,
+            kill: () => true,
+            killed: false,
+            stderr: tappedStderr,
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+          }) as never,
+      }
+    );
+    const tappedStderrErr = await collect(
+      await spawnedStderrRun.driver.run(
+        runOptions({ nativeSessionId: "stale-spawn-stderr" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(tappedStderrErr),
+      "tapped spawnClaudeCodeProcess stderr triggers SessionExpiredError"
+    ).toBe(true);
+    expect((tappedStderrErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-spawn-stderr"
+    );
   });
 });
 

@@ -953,6 +953,45 @@ describe("the Pi native driver", () => {
       freshMissingPi.driver.run(runOptions({ profile: PROFILE })),
       "non-resumed Pi turn does not emit SessionExpiredError"
     ).rejects.not.toSatisfy(SessionExpiredError.is);
+
+    const warnChild = new FakePi();
+    const warnSessions: string[] = [];
+    const warnFallbackPi = setup(
+      {
+        spawn: async () => {
+          warnChild.emitStderr(
+            "Warning: No project session found with id 'stale-pi-warn'; creating a new session with that id.\n"
+          );
+          return warnChild;
+        },
+      },
+      warnChild
+    );
+    const warnFallbackErr = await warnFallbackPi.driver
+      .run(
+        runOptions({
+          nativeSessionId: "stale-pi-warn",
+          onSessionId: async (id) => {
+            warnSessions.push(id);
+          },
+          profile: PROFILE,
+        })
+      )
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(warnFallbackErr),
+      "Pi missing-session stderr warning before get_state throws SessionExpiredError instead of silently starting fresh"
+    ).toBe(true);
+    expect((warnFallbackErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-warn"
+    );
+    expect(warnSessions, "onSessionId not called on expired Pi resume").toEqual(
+      []
+    );
+    expect(
+      warnChild.messages.filter((msg) => msg.type === "prompt"),
+      "prompt not sent when Pi warned session was missing"
+    ).toEqual([]);
   });
 
   it("decodes split UTF-8 frames, drains queued frames on early exit, and handles rejecting EOF callbacks", async () => {

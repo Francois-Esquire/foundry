@@ -130,20 +130,26 @@ export interface PreparedGuest {
 
 type GuestProvisioningMode = "auto" | "prebaked" | "upload";
 
-export type PrepareGuestOptions<
-  H extends string = CliHarness,
-  Auth = H extends CliHarness ? GuestAuth<H> : unknown,
-> = {
-  readonly auth: Auth;
+interface PrepareGuestBaseOptions {
   readonly download?: typeof downloadGuestCli;
-  readonly harness: H;
   readonly preinstalledExecutable?: string;
   readonly provisioning?: GuestProvisioningMode;
   readonly sessionId: string;
   readonly signal: AbortSignal;
-} & (H extends CliHarness
-  ? { readonly guest?: GuestDescriptor<Auth> }
-  : { readonly guest: GuestDescriptor<Auth> });
+}
+
+interface PrepareBuiltinGuestOptions<H extends CliHarness = CliHarness>
+  extends PrepareGuestBaseOptions {
+  readonly auth: GuestAuth<H>;
+  readonly guest?: GuestDescriptor<GuestAuth<H>>;
+  readonly harness: H;
+}
+
+interface PrepareCustomGuestOptions<Auth> extends PrepareGuestBaseOptions {
+  readonly auth: Auth;
+  readonly guest: GuestDescriptor<Auth>;
+  readonly harness: string;
+}
 
 const preparedHarnesses = new WeakMap<Container, Map<string, string>>();
 
@@ -157,12 +163,17 @@ function assertValidStateDir(stateDir: string): void {
   }
 }
 
-export async function prepareGuest<
-  H extends string = CliHarness,
-  Auth = H extends CliHarness ? GuestAuth<H> : unknown,
->(
+export function prepareGuest<H extends CliHarness>(
   container: Container,
-  options: PrepareGuestOptions<H, Auth>
+  options: PrepareBuiltinGuestOptions<H>
+): Promise<PreparedGuest>;
+export function prepareGuest<Auth>(
+  container: Container,
+  options: PrepareCustomGuestOptions<Auth>
+): Promise<PreparedGuest>;
+export async function prepareGuest(
+  container: Container,
+  options: PrepareBuiltinGuestOptions | PrepareCustomGuestOptions<unknown>
 ): Promise<PreparedGuest> {
   const exec = async (argv: string[]) => {
     const result = await container.commands.exec(argv, {
@@ -178,7 +189,7 @@ export async function prepareGuest<
   const descriptor =
     options.guest ??
     (isCliHarness(options.harness)
-      ? (CLI_HARNESSES[options.harness] as GuestDescriptor<Auth>)
+      ? (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>)
       : undefined);
   if (descriptor === undefined) {
     throw new Error(
@@ -201,7 +212,7 @@ export async function prepareGuest<
         "/usr/bin",
         "/bin",
       ].join(":"),
-      ...descriptor.env(state, options.auth),
+      ...descriptor.env(state, options.auth as never),
     },
     executable,
   });

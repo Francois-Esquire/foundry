@@ -338,6 +338,12 @@ async function startPiTurn(
   run: Parameters<HarnessTurnDriver["run"]>[0]
 ): Promise<void> {
   const session = record(await rpc.request("get_state"));
+  if (
+    run.nativeSessionId !== undefined &&
+    isPiSessionExpiredMessage(rpc.stderrTail)
+  ) {
+    throw new SessionExpiredError(run.nativeSessionId);
+  }
   if (typeof session.sessionId !== "string") {
     throw new Error("Pi did not return a native session id.");
   }

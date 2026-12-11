@@ -1020,8 +1020,9 @@ describe("local driver and control-plane routing", () => {
       await codexAuth.revoke({ grantId: childGrantA.id, kind: "grant" });
       await codexAuth.revoke({ grantId: parentGrantA.id, kind: "grant" });
 
+      let clockNow = 1000;
       const fixedClockAuth = createMemoryAuthorization({
-        clock: () => 1000,
+        clock: () => clockNow,
       });
       await legacySessions.createSession({ id: "codex-custom-clock" });
       const clockParentGrant = await fixedClockAuth.grant({
@@ -1095,6 +1096,31 @@ describe("local driver and control-plane routing", () => {
         ).rejects.toThrow(
           "cannot enforce Authorization require-direct-grant restriction"
         );
+
+        clockNow = 5000;
+        await fixedClockAuth.grant({
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: HOST_APPROVER,
+          reason: "Independent valid direct grant after subtree expiry",
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            target: { kind: "exact", value: "shell" },
+          },
+          sessionId: "codex-custom-clock",
+        });
+        const afterExpirySession = await customClockManager.session(
+          codexAgent,
+          {
+            runtimeMode: "full-access",
+            session: {
+              id: "codex-custom-clock",
+              model: CODEX.model,
+              provider: CODEX.provider,
+            },
+          }
+        );
+        await afterExpirySession.harness?.close?.();
       } finally {
         await customClockManager.close();
       }
