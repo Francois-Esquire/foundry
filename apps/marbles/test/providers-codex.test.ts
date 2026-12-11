@@ -63,6 +63,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
     environment: {
       CODEX_API_KEY: "team-key",
       CODEX_HOME: machineHome,
+      HOME: root,
       OPENAI_API_KEY: "personal-key",
       OPENAI_BASE_URL: "http://localhost:8081/env/v1",
       PATH: "",
