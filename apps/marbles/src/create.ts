@@ -316,13 +316,18 @@ function modelsFor(
   );
   const fixed = options.providers;
   const rawUsage = createUsage({ catalog: priceFeed.current });
+  const usageStateRoot =
+    options.stateRoot ??
+    (options.stores === undefined &&
+    options.database === undefined &&
+    options.stateDir === undefined
+      ? layout().state
+      : undefined);
   const usage =
-    options.stateRoot === undefined
+    usageStateRoot === undefined
       ? rawUsage
       : gateUsage(rawUsage, () =>
-          isUsageAccessAllowed(
-            loadSettings(settingsPath(options.stateRoot as string))
-          )
+          isUsageAccessAllowed(loadSettings(settingsPath(usageStateRoot)))
         );
   const providers = new ProviderConfiguration({
     environment,

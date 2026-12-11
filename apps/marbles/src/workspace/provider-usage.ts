@@ -280,11 +280,57 @@ function disabledSnapshotOf(account: Account, at: Date): Snapshot {
   };
 }
 
+function isAccountValue(value: unknown): value is Account {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Account).limits === "function" &&
+    typeof (value as Account).history === "function"
+  );
+}
+
+function gateAccount(account: Account, isAllowed: () => boolean): Account {
+  return {
+    ...(account.billing === undefined ? {} : { billing: account.billing }),
+    async history(since, options) {
+      if (!isAllowed()) {
+        return;
+      }
+      const result = await account.history(since, options);
+      return isAllowed() ? result : undefined;
+    },
+    async limits(options) {
+      if (!isAllowed()) {
+        return { limits: [], unsupported: USAGE_ACCESS_DISABLED_REASON };
+      }
+      const reading = await account.limits(options);
+      return isAllowed()
+        ? reading
+        : { limits: [], unsupported: USAGE_ACCESS_DISABLED_REASON };
+    },
+    name: account.name,
+    ...(account.provider === undefined ? {} : { provider: account.provider }),
+  };
+}
+
 export function gateUsage(
   usage: Usage,
   isAllowed: () => boolean,
   clock: () => Date = () => new Date()
 ): Usage {
+  const gatedCache = new WeakMap<Account, Account>();
+  const wrapAccount = (account: Account): Account => {
+    const existing = gatedCache.get(account);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const wrapped = gateAccount(account, isAllowed);
+    gatedCache.set(account, wrapped);
+    gatedCache.set(wrapped, wrapped);
+    return wrapped;
+  };
+  const wrapInput = <T>(entry: T): T =>
+    isAccountValue(entry) ? (wrapAccount(entry) as T) : entry;
   const requireAccount = (name: string): Account => {
     const found = usage.list().find((account) => account.name === name);
     if (found === undefined) {
@@ -295,60 +341,69 @@ export function gateUsage(
     }
     return found;
   };
-  const query = ((
+  const disabledAll = (providerFilter?: string): readonly Snapshot[] => {
+    const at = clock();
+    const accounts =
+      providerFilter === undefined
+        ? usage.list()
+        : usage
+            .list()
+            .filter((account) => account.provider?.id === providerFilter);
+    return accounts.map((account) => disabledSnapshotOf(account, at));
+  };
+  const query = (async (
     nameOrOptions?: string | QueryAllOptions,
     options?: QueryOptions
   ): Promise<Snapshot | readonly Snapshot[]> => {
     if (typeof nameOrOptions === "string") {
       if (!isAllowed()) {
-        return Promise.resolve(
-          disabledSnapshotOf(requireAccount(nameOrOptions), clock())
-        );
+        return disabledSnapshotOf(requireAccount(nameOrOptions), clock());
       }
-      return usage.query(nameOrOptions, options);
+      const snapshot = await usage.query(nameOrOptions, options);
+      if (!isAllowed()) {
+        return disabledSnapshotOf(requireAccount(nameOrOptions), clock());
+      }
+      return snapshot;
     }
     if (!isAllowed()) {
-      const at = clock();
-      const providerFilter = nameOrOptions?.provider;
-      const accounts =
-        providerFilter === undefined
-          ? usage.list()
-          : usage
-              .list()
-              .filter((account) => account.provider?.id === providerFilter);
-      return Promise.resolve(
-        accounts.map((account) => disabledSnapshotOf(account, at))
-      );
+      return disabledAll(nameOrOptions?.provider);
     }
-    return usage.query(nameOrOptions);
+    const snapshots = await usage.query(nameOrOptions);
+    if (!isAllowed()) {
+      return disabledAll(nameOrOptions?.provider);
+    }
+    return snapshots;
   }) as Usage["query"];
 
   return {
-    add: (account) => usage.add(account),
-    budget: (name, options) => {
+    add: (account) => usage.add(wrapInput(account)),
+    budget: async (name, options) => {
       if (!isAllowed()) {
         requireAccount(name);
-        return Promise.resolve(undefined);
+        return;
       }
-      return usage.budget(name, options);
+      const result = await usage.budget(name, options);
+      return isAllowed() ? result : undefined;
     },
     has: (name) => usage.has(name),
-    initialize: () => {
+    initialize: async () => {
       if (!isAllowed()) {
-        return Promise.resolve([]);
+        return [];
       }
-      return usage.initialize();
+      const accounts = await usage.initialize();
+      return isAllowed() ? accounts.map(wrapAccount) : [];
     },
-    list: () => usage.list(),
+    list: () => usage.list().map(wrapAccount),
     query,
     remove: (name) => usage.remove(name),
-    setAccounts: (accounts) => usage.setAccounts(accounts),
-    share: (name, span, options) => {
+    setAccounts: (accounts) => usage.setAccounts(accounts.map(wrapInput)),
+    share: async (name, span, options) => {
       if (!isAllowed()) {
         requireAccount(name);
-        return Promise.resolve(undefined);
+        return;
       }
-      return usage.share(name, span, options);
+      const result = await usage.share(name, span, options);
+      return isAllowed() ? result : undefined;
     },
     use: (provider) => usage.use(provider),
   };
@@ -412,7 +467,12 @@ export function createProviderUsageCache(
         controller.signal.aborted ||
         !isUsageAccessAllowed(options.usageAccess)
       ) {
-        cached = undefined;
+        if (
+          inFlightController === controller ||
+          !isUsageAccessAllowed(options.usageAccess)
+        ) {
+          cached = undefined;
+        }
         return disabledReport();
       }
       const fetchedAt = clock();
@@ -427,14 +487,21 @@ export function createProviderUsageCache(
         fetchedAt,
         prices: collectModelListPrices(options.models, options.priceFeed),
       };
-      cached = report;
+      if (inFlightController === controller) {
+        cached = report;
+      }
       return report;
     } catch (error) {
       if (
         controller.signal.aborted ||
         !isUsageAccessAllowed(options.usageAccess)
       ) {
-        cached = undefined;
+        if (
+          inFlightController === controller ||
+          !isUsageAccessAllowed(options.usageAccess)
+        ) {
+          cached = undefined;
+        }
         return disabledReport();
       }
       throw error;

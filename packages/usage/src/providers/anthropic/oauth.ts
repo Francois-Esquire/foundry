@@ -15,6 +15,7 @@ import {
 const OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const TOKEN_PATTERN = /^[\x21-\x7e]+$/;
 const USER_AGENT_PATTERN = /^[\x20-\x7e]+$/;
 const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
@@ -77,6 +78,10 @@ const parseFutureTimestamp = (
   return new Date(parsed);
 };
 
+const isWeeklyClearKey = (entry: unknown): boolean =>
+  typeof entry === "string" &&
+  (entry === "seven_day" || entry.startsWith("seven_day_"));
+
 const kindOfGrant = (
   grant: Record<string, unknown>
 ): AnthropicEarlyResetKind | undefined => {
@@ -93,12 +98,21 @@ const kindOfGrant = (
   if (clears.length === 0) {
     return;
   }
-  const clearsHourly = clears.includes("five_hour");
-  const clearsOther = clears.some((entry) => entry !== "five_hour");
-  if (clearsHourly && !clearsOther) {
+  let clearsHourly = false;
+  let clearsWeekly = false;
+  for (const entry of clears) {
+    if (entry === "five_hour") {
+      clearsHourly = true;
+    } else if (isWeeklyClearKey(entry)) {
+      clearsWeekly = true;
+    } else {
+      return;
+    }
+  }
+  if (clearsHourly && !clearsWeekly) {
     return "hourly";
   }
-  if (clearsOther && !clearsHourly) {
+  if (clearsWeekly && !clearsHourly) {
     return "weekly";
   }
   return "full";
@@ -186,19 +200,12 @@ const earlyResetsOf = (
   };
 };
 
-const hasModel = (seen: ReadonlySet<string>, model: string): boolean => {
-  const normalized = model.toLowerCase();
-  for (const existing of seen) {
-    if (
-      existing === normalized ||
-      existing.startsWith(`${normalized} `) ||
-      normalized.startsWith(`${existing} `)
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
+const modelKey = (model: string): string => model.trim().toLowerCase();
+
+const rawScopedModelName = (
+  scope: Record<string, unknown>
+): string | undefined =>
+  text(scope.model) ?? text(record(scope.model).display_name);
 
 const rawScopedWindowsOf = (
   rawLimits: unknown,
@@ -206,20 +213,24 @@ const rawScopedWindowsOf = (
 ): ReportedLimit[] => {
   const found: ReportedLimit[] = [];
   for (const entry of (Array.isArray(rawLimits) ? rawLimits : []).map(record)) {
-    if (entry.type !== "weekly_scoped") {
+    if (entry.kind !== "weekly_scoped" && entry.type !== "weekly_scoped") {
       continue;
     }
-    const model = text(record(entry.scope).model);
+    const model = rawScopedModelName(record(entry.scope));
     let usedPercent: number | undefined;
     if (finite(entry.percent)) {
       usedPercent = entry.percent;
     } else if (finite(entry.utilization)) {
       usedPercent = entry.utilization;
     }
-    if (!model || usedPercent === undefined || hasModel(seen, model)) {
+    if (!model || usedPercent === undefined) {
       continue;
     }
-    seen.add(model.toLowerCase());
+    const key = modelKey(model);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
     found.push(
       window.weekly({
         model,
@@ -237,7 +248,8 @@ const namedWeeklyWindowsOf = (
 ): ReportedLimit[] => {
   const found: ReportedLimit[] = [];
   for (const [key, model] of NAMED_WEEKLY_BUCKETS) {
-    if (hasModel(seen, model)) {
+    const normalized = modelKey(model);
+    if (seen.has(normalized)) {
       continue;
     }
     const limit = windowOf(
@@ -245,11 +257,31 @@ const namedWeeklyWindowsOf = (
       payload[key]
     );
     if (limit) {
-      seen.add(model.toLowerCase());
+      seen.add(normalized);
       found.push(limit);
     }
   }
   return found;
+};
+
+const dedupeScopedWindows = (
+  scoped: readonly ReportedLimit[],
+  seen: Set<string>
+): ReportedLimit[] => {
+  const unique: ReportedLimit[] = [];
+  for (const limit of scoped) {
+    if (limit.kind !== "window" || limit.model === undefined) {
+      unique.push(limit);
+      continue;
+    }
+    const key = modelKey(limit.model);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(limit);
+  }
+  return unique;
 };
 
 export const decodeAnthropicOAuthUsage = (
@@ -257,14 +289,10 @@ export const decodeAnthropicOAuthUsage = (
   now: Date = new Date()
 ): Reading => {
   const payload = record(value);
-  const scoped = modelWindowsOf(payload.model_scoped);
-  const seenModels = new Set(
-    scoped
-      .filter(
-        (limit): limit is ReportedLimit & { readonly kind: "window" } =>
-          limit.kind === "window" && limit.model !== undefined
-      )
-      .map((limit) => (limit.model as string).toLowerCase())
+  const seenModels = new Set<string>();
+  const scoped = dedupeScopedWindows(
+    modelWindowsOf(payload.model_scoped),
+    seenModels
   );
   const windows = [
     windowOf(
@@ -311,25 +339,52 @@ const buildOAuthHeaders = (
   };
 };
 
+const cancelBody = (response: Response): void => {
+  response.body?.cancel().catch(() => undefined);
+};
+
 const assertOAuthResponse = (response: Response): void => {
   if (
     response.redirected ||
     (response.status >= 300 && response.status < 400)
   ) {
+    cancelBody(response);
     throw new Error(
       "Anthropic OAuth usage refused an HTTP redirect to protect credentials."
     );
   }
   if (response.status === 401 || response.status === 403) {
+    cancelBody(response);
     throw new Error(
       "Anthropic OAuth usage request was rejected as unauthorized."
     );
   }
   if (!response.ok) {
+    cancelBody(response);
     throw new Error(
       `Anthropic OAuth usage request failed with HTTP ${response.status}.`
     );
   }
+};
+
+const raceAbort = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
 };
 
 export const readAnthropicOAuthUsage = async (
@@ -350,23 +405,35 @@ export const readAnthropicOAuthUsage = async (
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort(options.signal?.reason);
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(
-      new Error(`Anthropic OAuth usage did not respond within ${timeoutMs} ms.`)
-    );
-  }, timeoutMs);
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort(
+        new Error(
+          `Anthropic OAuth usage did not respond within ${timeoutMs} ms.`
+        )
+      );
+    },
+    Math.min(timeoutMs, MAX_TIMEOUT_MS)
+  );
   options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const fetchImpl = options.fetch ?? globalThis.fetch;
-    const response = await fetchImpl(url.toString(), {
-      headers,
-      method: "GET",
-      redirect: "error",
-      signal: controller.signal,
-    });
+    const response = await raceAbort(
+      fetchImpl(url.toString(), {
+        headers,
+        method: "GET",
+        redirect: "error",
+        signal: controller.signal,
+      }),
+      controller.signal
+    );
     assertOAuthResponse(response);
-    const payload: unknown = await response.json();
+    const payload: unknown = await raceAbort(
+      response.json(),
+      controller.signal
+    );
+    controller.signal.throwIfAborted();
     return decodeAnthropicOAuthUsage(
       payload,
       (options.clock ?? (() => new Date()))()

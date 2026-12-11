@@ -280,9 +280,12 @@ export const capOf = (
   const scale =
     MINOR_UNITS_BASE **
     (finite(extra.decimal_places) ? extra.decimal_places : 2);
+  const extraCurrency = extra.currency;
   if (
     extra.is_enabled === true &&
-    text(extra.currency) === "USD" &&
+    (extraCurrency === undefined ||
+      extraCurrency === null ||
+      text(extraCurrency) === "USD") &&
     finite(extra.used_credits) &&
     finite(extra.monthly_limit)
   ) {

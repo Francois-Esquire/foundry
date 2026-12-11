@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import {
+  isUsageAccessAllowed,
   isUsageAccessEnabled,
   loadSettings,
   saveSettings,
@@ -224,15 +225,18 @@ export const settingsCommand = defineCommand({
     if (args.action === "get") {
       const value =
         args.key === "usageAccess"
-          ? isUsageAccessEnabled(loaded.settings)
+          ? isUsageAccessAllowed(loaded)
           : loaded.settings.theme;
       ctx.output({ key: args.key, value }, (entry) => String(entry.value));
       return;
     }
+    const effectiveUsageAccess = loaded.usageAccessBlocked
+      ? false
+      : loaded.settings.usageAccess;
     ctx.output(loaded.settings, (settings) =>
-      settings.usageAccess === undefined
+      effectiveUsageAccess === undefined
         ? `theme: ${settings.theme}`
-        : `theme: ${settings.theme}\nusageAccess: ${String(settings.usageAccess)}`
+        : `theme: ${settings.theme}\nusageAccess: ${String(effectiveUsageAccess)}`
     );
   },
   summary: "read or save Marbles settings",

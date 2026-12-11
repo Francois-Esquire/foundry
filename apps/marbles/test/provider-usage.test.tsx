@@ -413,6 +413,9 @@ describe("provider usage cache and report", () => {
     const directOne = await usage.query("claude-code");
     const directShare = await usage.share("claude-code", "weekly");
     const directBudget = await usage.budget("claude-code");
+    const [listedAccount] = usage.list();
+    const listedLimits = await listedAccount?.limits();
+    const listedHistory = await listedAccount?.history(new Date(now));
     expect(limitReads, "gated Usage never reads limits when disabled").toBe(1);
     expect(historyReads, "gated Usage never reads history when disabled").toBe(
       0
@@ -425,6 +428,72 @@ describe("provider usage cache and report", () => {
     expect(directBudget, "budget() returns undefined when disabled").toBe(
       undefined
     );
+    expect(listedLimits?.unsupported, "listed account limits gated").toContain(
+      "disabled"
+    );
+    expect(listedHistory, "listed account history gated").toBe(undefined);
+    await expect(
+      usage.query("missing"),
+      "unknown account rejects asynchronously"
+    ).rejects.toThrow("missing");
+    await expect(
+      usage.budget("missing"),
+      "unknown budget rejects asynchronously"
+    ).rejects.toThrow("missing");
+    await expect(
+      usage.share("missing", "weekly"),
+      "unknown share rejects asynchronously"
+    ).rejects.toThrow("missing");
+  });
+
+  it("keeps a fresh cache intact when an earlier aborted read settles after re-enabling", async () => {
+    let allowed = true;
+    let calls = 0;
+    let releaseFirst: (() => void) | undefined;
+    const now = Date.parse("2026-12-01T12:00:00.000Z");
+
+    const account: Account = {
+      billing: "allowance",
+      history: async () => undefined,
+      limits: async () => {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { limits: [limitWindow.weekly({ usedPercent: calls * 10 })] };
+      },
+      name: "claude-code",
+    };
+
+    const rawUsage = createUsage({ clock: () => new Date(now) });
+    rawUsage.add(account);
+    const cache = createProviderUsageCache({
+      clock: () => now,
+      models: new Models(),
+      usage: rawUsage,
+      usageAccess: () => allowed,
+    });
+
+    const first = cache.read();
+    allowed = false;
+    await cache.read();
+    allowed = true;
+    const fresh = await cache.read();
+    expect(fresh.accounts[0]?.weekly?.usedPercent, "fresh read cached").toBe(
+      20
+    );
+
+    releaseFirst?.();
+    await first;
+
+    const afterStale = await cache.read();
+    expect(calls, "fresh cache was not wiped by stale abort").toBe(2);
+    expect(
+      afterStale.accounts[0]?.weekly?.usedPercent,
+      "cached value kept"
+    ).toBe(20);
   });
 });
 

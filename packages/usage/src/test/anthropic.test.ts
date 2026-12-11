@@ -927,13 +927,25 @@ describe("Anthropic OAuth usage", () => {
       secret
     );
 
+    let bodyCancelled = false;
     await expect(
       readAnthropicOAuthUsage({
         accessToken: secret,
-        fetch: async () => new Response("err", { status: 503 }),
+        fetch: async () => {
+          const response = new Response("err", { status: 503 });
+          const originalCancel = response.body?.cancel.bind(response.body);
+          if (response.body) {
+            response.body.cancel = async () => {
+              bodyCancelled = true;
+              await originalCancel?.();
+            };
+          }
+          return response;
+        },
       }),
       "5xx failure"
     ).rejects.toThrow("HTTP 503");
+    expect(bodyCancelled, "failed response body cancelled").toBe(true);
 
     expect(
       () => decodeAnthropicOAuthUsage({}, NOW),
@@ -952,6 +964,12 @@ describe("Anthropic OAuth usage", () => {
               usable_now: true,
             },
             {
+              clears: ["five_hour", "unknown_bucket"],
+              id: "grant_unknown_clears",
+              resets_left: 4,
+              usable_now: true,
+            },
+            {
               id: "grant_used_up",
               resets_left: 0,
               type: "full",
@@ -960,28 +978,38 @@ describe("Anthropic OAuth usage", () => {
           ],
           next_grant_id: "grant_used_up",
         },
+        extra_usage: {
+          decimal_places: 2,
+          is_enabled: true,
+          monthly_limit: 2500,
+          used_credits: 500,
+        },
         limits: [
           {
+            kind: "weekly_scoped",
             percent: 45,
             resets_at: "2026-11-04T00:00:00Z",
-            scope: { model: "Fable" },
-            type: "weekly_scoped",
+            scope: { model: { display_name: "Fable", id: null } },
           },
           {
+            kind: "weekly_scoped",
             percent: 70,
             resets_at: "2026-11-04T00:00:00Z",
             scope: { model: "Opus 4" },
-            type: "weekly_scoped",
           },
         ],
+        model_scoped: [
+          { display_name: "Opus", utilization: 60 },
+          { display_name: "opus", utilization: 99 },
+        ],
         seven_day_oauth_apps: { utilization: 10 },
-        seven_day_opus: { utilization: 99 },
+        seven_day_opus: { utilization: 88 },
       },
       NOW
     );
     expect(
       rawScoped,
-      "raw weekly_scoped limits and live grants without valid next"
+      "raw kind=weekly_scoped with object scope.model, omitted currency cap, and exact case-insensitive dedup"
     ).toEqual({
       details: {
         anthropic: {
@@ -995,9 +1023,17 @@ describe("Anthropic OAuth usage", () => {
               },
             ],
           },
+          extraUsage: { enabled: true },
         },
       },
       limits: [
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Opus",
+          span: "weekly",
+          usedPercent: 60,
+        },
         {
           duration: 168 * HOUR,
           kind: "window",
@@ -1014,8 +1050,22 @@ describe("Anthropic OAuth usage", () => {
           span: "weekly",
           usedPercent: 70,
         },
+        {
+          cap: { amount: 25, unit: "usd" },
+          kind: "spend-cap",
+          used: { amount: 5, unit: "usd" },
+        },
       ],
     });
+
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: () => new Promise<Response>(() => undefined),
+        timeoutMs: 25,
+      }),
+      "timeout rejects even when transport ignores signal"
+    ).rejects.toThrow("did not respond within 25 ms");
 
     await expect(
       readAnthropicOAuthUsage({

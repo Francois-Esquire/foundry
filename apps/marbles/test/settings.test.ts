@@ -261,11 +261,11 @@ it("reads, validates, and toggles usageAccess via settings and CLI", async () =>
   await writeFile(path, "{not valid json");
   expect(isUsageAccessAllowed(loadSettings(path))).toBe(false);
 
-  await writeFile(path, JSON.stringify({ theme: "dark" }));
   const cli = (...args: string[]) =>
     spawnSync([process.execPath, "src/cli.ts", "settings", ...args], {
       env: { ...process.env, FOUNDRY_ROOT: state },
     });
+  const cliPath = settingsPath(join(state, "marbles"));
   expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("true");
   expect(cli("set", "usageAccess", "off").exitCode).toBe(0);
   expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("false");
@@ -278,6 +278,12 @@ it("reads, validates, and toggles usageAccess via settings and CLI", async () =>
   expect(cli().stdout.toString().trim()).toBe(
     "theme: dark\nusageAccess: false"
   );
+  await writeFile(cliPath, "{not valid json");
+  expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("false");
+  expect(cli().stdout.toString().trim()).toBe(
+    "theme: dark\nusageAccess: false"
+  );
+  await writeFile(cliPath, JSON.stringify({ theme: "dark" }));
   expect(cli("set", "usageAccess", "on").exitCode).toBe(0);
   expect(cli("get", "usageAccess").stdout.toString().trim()).toBe("true");
   const bad = cli("set", "usageAccess", "maybe");
