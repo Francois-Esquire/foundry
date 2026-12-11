@@ -21,16 +21,16 @@ const COOKIE_TOKEN = `(?:${UNTERMINATED_QUOTED}|(?:${BALANCED_SHELL_PART}|${HEAD
 const COOKIE_PAIR = `[^\\s;=,'"\`\\r\\n]+=(?:${COOKIE_TOKEN})?`;
 
 const AUTH_HEADER_QUOTED =
-  /(["'])(\s*(?:proxy-)?authorization\s*:\s*)(?:\\.|(?!\1)[^\\])*\1/gi;
+  /(["'])(\s*(?:proxy-)?authorization\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*\1/gi;
 const AUTH_HEADER_UNTERMINATED =
-  /(["'])(\s*(?:proxy-)?authorization\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*$/gi;
+  /(["'])(\s*(?:proxy-)?authorization\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*\\?$/gi;
 const AUTH_HEADER_UNQUOTED =
   /(\b(?:proxy-)?authorization\s*:\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;'"`]+/gi;
 const AUTH_SCHEME = /\b(Bearer|Basic|Digest)\s+[^\s,;'"`]+/gi;
 const COOKIE_HEADER_QUOTED =
-  /(["'])(\s*(?:set-)?cookie\s*:\s*)(?:\\.|(?!\1)[^\\])*\1/gi;
+  /(["'])(\s*(?:set-)?cookie\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*\1/gi;
 const COOKIE_HEADER_UNTERMINATED =
-  /(["'])(\s*(?:set-)?cookie\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*$/gi;
+  /(["'])(\s*(?:set-)?cookie\s*:\s*)(?:\\[\s\S]|(?!\1)[^\\])*\\?$/gi;
 const COOKIE_HEADER_UNQUOTED = new RegExp(
   `(^|[^A-Za-z0-9_-])(cookie["']?\\s*:\\s*)${COOKIE_TOKEN}(?:\\s*;\\s*${COOKIE_PAIR})*`,
   "gi"

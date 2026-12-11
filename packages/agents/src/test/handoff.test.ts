@@ -539,6 +539,83 @@ describe("buildHarnessHandoff", () => {
       "unterminated quoted Cookie header redacted"
     ).toBe("ctx 'Cookie: [redacted]");
 
+    const danglingAuthPrefix =
+      'Safe prefix before slash cutoff. Header: "Authorization: Negotiate dangling-auth-secret-111 ';
+    const danglingAuthSummary = `${danglingAuthPrefix}${"x".repeat(4096 - danglingAuthPrefix.length - 20)}\\ ${"tail".repeat(200)}"`;
+    const danglingAuthHandoff = buildHarnessHandoff(
+      [
+        msg("m-dangling-auth-sum", "summary", [
+          { text: danglingAuthSummary, type: "text" },
+        ]),
+        msg("m-dangling-auth-user", "user", [
+          { text: "proceed", type: "text" },
+        ]),
+      ],
+      { maxBytes: 1024 }
+    );
+    expect(
+      danglingAuthHandoff,
+      "handoff with dangling-backslash quoted authorization header built"
+    ).toBeDefined();
+    expect(
+      danglingAuthHandoff,
+      "preceding safe context preserved before dangling-backslash authorization header"
+    ).toContain("Summary: Safe prefix before slash cutoff.");
+    expect(
+      danglingAuthHandoff,
+      "dangling-backslash quoted Negotiate secret redacted"
+    ).not.toContain("dangling-auth-secret-111");
+    expect(
+      danglingAuthHandoff,
+      "redaction marker emitted for dangling-backslash quoted authorization header"
+    ).toContain('"Authorization: [redacted]');
+
+    const danglingCookiePrefix =
+      "Safe cookie prefix. Header: 'Cookie: sid=dangling-cookie-secret-222; opt=";
+    const danglingCookieSummary = `${danglingCookiePrefix}${"y".repeat(4096 - danglingCookiePrefix.length - 20)}\\ ${"tail".repeat(200)}'`;
+    const danglingCookieHandoff = buildHarnessHandoff(
+      [
+        msg("m-dangling-cookie-sum", "summary", [
+          { text: danglingCookieSummary, type: "text" },
+        ]),
+        msg("m-dangling-cookie-user", "user", [
+          { text: "proceed", type: "text" },
+        ]),
+      ],
+      { maxBytes: 1024 }
+    );
+    expect(
+      danglingCookieHandoff,
+      "handoff with dangling-backslash quoted cookie header built"
+    ).toBeDefined();
+    expect(
+      danglingCookieHandoff,
+      "preceding safe context preserved before dangling-backslash cookie header"
+    ).toContain("Summary: Safe cookie prefix.");
+    expect(
+      danglingCookieHandoff,
+      "dangling-backslash quoted cookie secret redacted"
+    ).not.toContain("dangling-cookie-secret-222");
+    expect(
+      danglingCookieHandoff,
+      "redaction marker emitted for dangling-backslash quoted cookie header"
+    ).toContain("'Cookie: [redacted]");
+
+    expect(
+      redactHarnessDetail(
+        'ctx "Authorization: Negotiate escaped-nl-secret-333\\\nmore"',
+        Number.POSITIVE_INFINITY
+      ),
+      "balanced quoted authorization header with escaped newline redacted"
+    ).toBe('ctx "Authorization: [redacted]"');
+    expect(
+      redactHarnessDetail(
+        "ctx 'Cookie: sid=escaped-nl-cookie-444\\\nmore'",
+        Number.POSITIVE_INFINITY
+      ),
+      "balanced quoted cookie header with escaped newline redacted"
+    ).toBe("ctx 'Cookie: [redacted]'");
+
     const oversizedSecret = `${"x".repeat(80_000)} password=oversized-secret-999`;
     const oversizedHandoff = buildHarnessHandoff(
       [
