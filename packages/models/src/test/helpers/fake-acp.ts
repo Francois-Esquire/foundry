@@ -47,6 +47,8 @@ export class FakeAcpPeer implements CliProcess {
   lastMcpServers: unknown[] = [];
   stallStdinWrites: boolean;
   currentSessionId = "acp-session-1";
+  holdNextSetMode: (() => void) | undefined;
+  private setModeGate: Promise<void> | undefined;
   private sessionCounter = 0;
   private readonly options: FakeAcpPeerOptions;
   private buffer = "";
@@ -197,6 +199,32 @@ export class FakeAcpPeer implements CliProcess {
     this.handleSessionOpen(id, params, this.options.loadError);
   }
 
+  armSetModeHold(): Promise<() => void> {
+    const gate = Promise.withResolvers<void>();
+    this.setModeGate = gate.promise;
+    const arrived = Promise.withResolvers<() => void>();
+    this.holdNextSetMode = () => {
+      arrived.resolve(() => gate.resolve());
+    };
+    return arrived.promise;
+  }
+
+  private replySetMode(id: string | number): void {
+    const gate = this.setModeGate;
+    const notifyArrived = this.holdNextSetMode;
+    if (gate !== undefined) {
+      this.setModeGate = undefined;
+      this.holdNextSetMode = undefined;
+      notifyArrived?.();
+      gate.then(
+        () => this.send({ id, jsonrpc: "2.0", result: {} }),
+        () => undefined
+      );
+      return;
+    }
+    this.send({ id, jsonrpc: "2.0", result: {} });
+  }
+
   private handleMessage(message: Record<string, unknown>): void {
     this.messages.push(message);
     if (
@@ -239,6 +267,8 @@ export class FakeAcpPeer implements CliProcess {
         this.handleSessionOpen(id, params, this.options.resumeError);
         return;
       case "session/set_mode":
+        this.replySetMode(id);
+        return;
       case "session/set_config_option":
       case "session/set_model":
         this.send({ id, jsonrpc: "2.0", result: {} });

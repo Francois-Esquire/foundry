@@ -312,7 +312,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
   let activeSessionId: string | undefined;
   let activeFoundrySessionId: string | undefined;
-  let appliedRuntimeMode: RuntimeMode | undefined;
+  let appliedRuntimeMode: RuntimeMode | "unknown" | undefined;
   let sessionMcpKind: "none" | "acp" | "ephemeral" = "none";
   let running = false;
   let acceptingEvents = false;
@@ -1114,13 +1114,15 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           wasReused: boolean
         ) => {
           if (appliedRuntimeMode !== resolvedMode) {
+            const previousMode = appliedRuntimeMode;
+            appliedRuntimeMode = "unknown";
             await applyAcpRuntimeMode(
               liveConnection,
               targetId,
               resolvedMode,
               targetResponse,
               options,
-              appliedRuntimeMode
+              previousMode
             );
             assertTurnCurrent(liveConnection);
             appliedRuntimeMode = resolvedMode;
@@ -1210,7 +1212,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         if (turnToken === expectedToken) {
           finishTurn(expectedToken, turnBridge);
           await teardownTurnBridge(turnBridge, expectedToken);
-        } else if (locallyCreatedBridge !== undefined) {
+        }
+        if (locallyCreatedBridge !== undefined) {
           await closeBridge(locallyCreatedBridge);
         }
         throw error;

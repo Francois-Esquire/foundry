@@ -150,7 +150,7 @@ export async function applyAcpRuntimeMode(
   mode: RuntimeMode,
   sessionResponse: Record<string, unknown>,
   options: Pick<AcpDriverOptions, "modeConfigOption" | "runtimeModeMap">,
-  previousMode?: RuntimeMode
+  previousMode?: RuntimeMode | "unknown"
 ): Promise<void> {
   const configOption = options.modeConfigOption;
   const configValue = configOption?.values[mode];
@@ -479,7 +479,9 @@ function hasToolCallContradiction(
   }
   if (
     tracked.rawInput !== undefined &&
+    tracked.rawInput !== null &&
     incoming.rawInput !== undefined &&
+    incoming.rawInput !== null &&
     !isDeepEqualData(tracked.rawInput, incoming.rawInput)
   ) {
     return true;
@@ -511,7 +513,9 @@ function mergePermissionToolCall(
   const status = incoming.status ?? tracked.status;
   const title = incoming.title ?? tracked.title;
   const rawInput =
-    incoming.rawInput === undefined ? tracked.rawInput : incoming.rawInput;
+    incoming.rawInput === undefined || incoming.rawInput === null
+      ? tracked.rawInput
+      : incoming.rawInput;
   return {
     conflicted: false,
     toolCall: {
@@ -562,7 +566,7 @@ function parseAcpPermissionRequest(
       ...(Object.keys(rawMeta).length > 0 ? { _meta: rawMeta } : {}),
       ...(kind === undefined ? {} : { kind }),
       ...(name === undefined ? {} : { name }),
-      ...(rawToolCall.rawInput === undefined
+      ...(rawToolCall.rawInput === undefined || rawToolCall.rawInput === null
         ? {}
         : { rawInput: rawToolCall.rawInput }),
       ...(status === undefined ? {} : { status }),

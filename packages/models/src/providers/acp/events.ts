@@ -224,7 +224,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
     if (name !== undefined) {
       mutable.name = name;
     }
-    if (update.rawInput !== undefined) {
+    if (update.rawInput !== undefined && update.rawInput !== null) {
       mutable.rawInput = update.rawInput;
     }
     const status = nonEmpty(update.status);
@@ -302,7 +302,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
       state.status !== undefined &&
       TERMINAL_TOOL_STATUSES.has(state.status)
     ) {
-      if (state.status === "completed") {
+      if (state.status === "completed" || state.status === "failed") {
         await recordStep(call, { deduplicate: true });
       }
       await reportTerminalToolState(state, call);

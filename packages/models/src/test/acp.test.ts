@@ -2419,4 +2419,210 @@ describe("the generic ACP turn driver", () => {
     await inflightParts;
     await inflight.driver.close?.();
   });
+
+  it("closes interrupted createMcpBridge before grace deadline, restores mode after interrupted set_mode, normalizes null rawInput, and charges pending->failed native steps", async () => {
+    const createGate = Promise.withResolvers<void>();
+    let bridgeCloseCalls = 0;
+    const gracePeer = new FakeAcpPeer({ mcpAcp: true });
+    const graceDriver = createPortableAcpDriver({
+      agentId: "agent-grace",
+      binPath: "/opt/acp",
+      createMcpBridge: async () => {
+        await createGate.promise;
+        return {
+          async close() {
+            bridgeCloseCalls += 1;
+          },
+          mcpServers: [{ name: "foundry", serverId: "foundry", type: "acp" }],
+          serverName: "foundry",
+        };
+      },
+      cwd: "/workspace",
+      gracefulCancelTimeoutMs: 500,
+      spawn: async () => gracePeer,
+    });
+    const interruptedRun = graceDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: tool({ execute: async () => "ok", inputSchema: z.object({}) }),
+        },
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const interruptPromise = graceDriver.interrupt?.();
+    createGate.resolve();
+    await expect(
+      interruptedRun,
+      "interrupted run rejects when bridge resolves before grace deadline"
+    ).rejects.toThrow();
+    await interruptPromise;
+    expect(
+      bridgeCloseCalls,
+      "locallyCreatedBridge closed exactly once even while turnToken is still current"
+    ).toBe(1);
+    await graceDriver.close?.();
+
+    const modeRestore = createHarness(
+      {
+        gracefulCancelTimeoutMs: 500,
+        runtimeModeMap: {
+          "approval-required": "ask",
+          "full-access": "yolo",
+        },
+      },
+      { modes: { availableModes: [], currentModeId: "ask" } }
+    );
+    const warmStream = await modeRestore.driver.run(
+      runOptions({
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const warmParts = collect(warmStream);
+    await modeRestore.peer().waitForPrompt();
+    modeRestore.peer().finishPrompt("end_turn");
+    await warmParts;
+
+    const releaseSetModePromise = modeRestore.peer().armSetModeHold();
+    const escalateRun = modeRestore.driver.run(
+      runOptions({
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "full-access" },
+      })
+    );
+    const releaseSetMode = await releaseSetModePromise;
+    const cancelEscalate = modeRestore.driver.interrupt?.();
+    releaseSetMode();
+    await expect(escalateRun).rejects.toThrow();
+    await cancelEscalate;
+
+    const restoredStream = await modeRestore.driver.run(
+      runOptions({
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const restoredParts = collect(restoredStream);
+    await modeRestore.peer().waitForPrompt();
+    const setModeCalls = modeRestore
+      .sent("session/set_mode")
+      .map((message) => (message.params as { modeId: string }).modeId);
+    expect(
+      setModeCalls,
+      "next approval-required turn restores ask mode after interrupted full-access transition"
+    ).toEqual(["yolo", "ask"]);
+    modeRestore.peer().finishPrompt("end_turn");
+    await restoredParts;
+    await modeRestore.driver.close?.();
+
+    const seenPermInputs: unknown[] = [];
+    const nullInputAcp = createHarness();
+    const nullStream = await nullInputAcp.driver.run(
+      runOptions({
+        permission: async (request) => {
+          seenPermInputs.push(request.input);
+          return { behavior: "allow" };
+        },
+        profile: PROFILE,
+      })
+    );
+    const nullParts = collect(nullStream);
+    await nullInputAcp.peer().waitForPrompt();
+
+    nullInputAcp.peer().emitUpdate({
+      name: "read_file",
+      rawInput: { path: "README.md" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "null-perm-1",
+    });
+    const nullInPerm = await nullInputAcp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "read_file",
+          rawInput: null,
+          toolCallId: "null-perm-1",
+        },
+      });
+    expect(
+      nullInPerm.result,
+      "tracked concrete args + rawInput: null in permission succeeds"
+    ).toEqual({ outcome: { optionId: "allow-once", outcome: "selected" } });
+
+    nullInputAcp.peer().emitUpdate({
+      name: "read_file",
+      rawInput: null,
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "null-update-2",
+    });
+    const concreteInPerm = await nullInputAcp
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "read_file",
+          rawInput: { path: "package.json" },
+          toolCallId: "null-update-2",
+        },
+      });
+    expect(
+      concreteInPerm.result,
+      "initial rawInput: null notification + concrete args in permission succeeds"
+    ).toEqual({ outcome: { optionId: "allow-once", outcome: "selected" } });
+    expect(seenPermInputs).toEqual([
+      { path: "README.md" },
+      { path: "package.json" },
+    ]);
+    nullInputAcp.peer().finishPrompt("end_turn");
+    await nullParts;
+    await nullInputAcp.driver.close?.();
+
+    const failedSteps = createHarness();
+    const failedEvents: HarnessToolEvent[] = [];
+    const failedStream = await failedSteps.driver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          failedEvents.push(event);
+        },
+        profile: { ...PROFILE, maxSteps: 1 },
+      })
+    );
+    const failedParts = collect(failedStream);
+    await failedSteps.peer().waitForPrompt();
+    failedSteps.peer().emitUpdate({
+      name: "bash",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "fail-step-1",
+    });
+    failedSteps.peer().emitUpdate({
+      sessionUpdate: "tool_call_update",
+      status: "failed",
+      toolCallId: "fail-step-1",
+    });
+    failedSteps.peer().emitUpdate({
+      name: "bash",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "fail-step-2",
+    });
+    failedSteps.peer().emitUpdate({
+      sessionUpdate: "tool_call_update",
+      status: "failed",
+      toolCallId: "fail-step-2",
+    });
+    expect(
+      (await failedParts) as StreamPart[],
+      "two pending->failed native calls at maxSteps: 1 trip the step limit"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
+    expect(failedEvents).toContainEqual(
+      expect.objectContaining({ outcome: "refused", toolCallId: "fail-step-2" })
+    );
+    await failedSteps.driver.close?.();
+  });
 });
