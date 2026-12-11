@@ -25,8 +25,9 @@ import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   baseURL: z.httpUrl().optional(),
-  effort: z.enum(["low", "medium", "high", "max"]).optional(),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   oauthToken: credentialReference.optional(),
+  promptCacheTtl: z.enum(["5m", "1h"]).optional(),
 }).refine(
   (s) => !((s.auth || s.oauthToken) && (s.apiKey || s.baseURL)),
   "Subscription credentials cannot be combined with API key or endpoint settings"
@@ -101,6 +102,15 @@ function subscriptionCheck(
   };
 }
 
+function claudeDriverOptions(settings: ClaudeSettings) {
+  return {
+    ...(settings.effort ? { effort: settings.effort } : {}),
+    ...(settings.promptCacheTtl
+      ? { promptCacheTtl: settings.promptCacheTtl }
+      : {}),
+  };
+}
+
 export const claudeCode = configurableProvider<ClaudeSettings>(
   {
     accountEnv: [
@@ -161,6 +171,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
         }),
         { textGenerator }
       );
+      const driverOptions = claudeDriverOptions(settings);
       return {
         dialect: claudeCodeDialect,
         execution: {
@@ -170,12 +181,10 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             path,
             createLocalClaudeCodeDriver({
               binPath: path,
-              ...(settings.effort ? { effort: settings.effort } : {}),
+              ...driverOptions,
             })
           ),
-          driver: createClaudeCodeGuestDriver(
-            settings.effort ? { effort: settings.effort } : undefined
-          ),
+          driver: createClaudeCodeGuestDriver(driverOptions),
           ...(assertAccount
             ? {
                 assertAccount: (_modelId, context) =>

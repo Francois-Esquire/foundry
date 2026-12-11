@@ -2,6 +2,7 @@ import {
   type HarnessTurnDriver,
   type RuntimeMode,
   resolveRuntimeMode,
+  SessionExpiredError,
   type StreamPart,
   validateHarnessProfile,
 } from "@foundry/core/agents";
@@ -11,13 +12,21 @@ import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import { toolReporter } from "../harness/tool-report";
 import { createPiEvents } from "./events";
-import { PiRpc } from "./rpc";
+import {
+  isPiSessionExpiredMessage,
+  PiRpc,
+  PiRpcCommandError,
+  PiRpcTimeoutError,
+  PiSessionExpiredError,
+} from "./rpc";
 import { type PiToolDefinition, piExtension, piTools } from "./tools";
 
 export const PI_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5";
 
 const PI_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
+  "auto-accept-edits",
+  "full-access",
 ];
 
 export type PiExtensionFile =
@@ -53,6 +62,38 @@ const NATIVE_TOOLS = new Set([
   "ls",
 ]);
 
+function normalizePiStartupError(
+  error: unknown,
+  params: {
+    readonly aborted: boolean;
+    readonly hasRpc: boolean;
+    readonly resumedSessionId?: string;
+    readonly startupPhase: boolean;
+    readonly stderrTail: string;
+  }
+): unknown {
+  if (SessionExpiredError.is(error)) {
+    return error;
+  }
+  if (
+    !params.startupPhase ||
+    params.resumedSessionId === undefined ||
+    params.aborted
+  ) {
+    return error;
+  }
+  const isStartupExitMismatch =
+    params.hasRpc &&
+    !(
+      error instanceof PiRpcCommandError || error instanceof PiRpcTimeoutError
+    ) &&
+    isPiSessionExpiredMessage(params.stderrTail, params.resumedSessionId);
+  if (error instanceof PiSessionExpiredError || isStartupExitMismatch) {
+    return new SessionExpiredError(params.resumedSessionId);
+  }
+  return error;
+}
+
 export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
   let active:
     | {
@@ -66,7 +107,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       deferredApprovals: true,
       interruption: true,
       nativeAutoReview: false,
-      nativeCodingTools: false,
+      nativeCodingTools: Boolean(options.nativeTools?.length),
       nativeQuestions: false,
       resume: true,
       steering: true,
@@ -172,6 +213,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           await state.rpc?.send(message);
         },
       });
+      let startupPhase = true;
       try {
         const prepared = await preparePiLaunch(options, run, signal);
         await registerExtensionCleanup(prepared.cleanup);
@@ -191,8 +233,17 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           },
           (error) => finish(error)
         );
-        await startPiTurn(state.rpc, run);
+        await startPiTurn(state.rpc, run, () => {
+          startupPhase = false;
+        });
       } catch (error) {
+        const normalized = normalizePiStartupError(error, {
+          aborted: signal.aborted,
+          hasRpc: state.rpc !== undefined,
+          resumedSessionId: run.nativeSessionId,
+          startupPhase,
+          stderrTail: state.rpc?.stderrTail ?? "",
+        });
         events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
@@ -200,7 +251,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           active = undefined;
         }
         await cleanupExtension();
-        throw error;
+        throw normalized;
       }
       return {
         async *[Symbol.asyncIterator]() {
@@ -320,9 +371,25 @@ async function preparePiLaunch(
 
 async function startPiTurn(
   rpc: PiRpc,
-  run: Parameters<HarnessTurnDriver["run"]>[0]
+  run: Parameters<HarnessTurnDriver["run"]>[0],
+  onStartupComplete: () => void
 ): Promise<void> {
-  const session = record(await rpc.request("get_state"));
+  const session = record(
+    await rpc.request(
+      "get_state",
+      {},
+      run.nativeSessionId === undefined
+        ? undefined
+        : { resumedSessionId: run.nativeSessionId }
+    )
+  );
+  if (
+    run.nativeSessionId !== undefined &&
+    isPiSessionExpiredMessage(rpc.stderrTail, run.nativeSessionId)
+  ) {
+    throw new SessionExpiredError(run.nativeSessionId);
+  }
+  onStartupComplete();
   if (typeof session.sessionId !== "string") {
     throw new Error("Pi did not return a native session id.");
   }

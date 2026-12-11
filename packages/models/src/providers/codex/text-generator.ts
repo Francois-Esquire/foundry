@@ -17,6 +17,7 @@ import { sanitizeCodexOutputSchema } from "./driver";
 
 const CODEX_ISOLATION_ARGS = [
   "--ephemeral",
+  "--ignore-user-config",
   "--skip-git-repo-check",
   "-s",
   "read-only",
@@ -103,13 +104,16 @@ async function prepareCodexExecEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
   scratchDir: string,
   subscription?: boolean
-): Promise<Readonly<Record<string, string | undefined>>> {
+): Promise<{
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly ephemeralAuthStore: boolean;
+}> {
   if (subscription === true) {
-    return subscriptionEnv(baseEnv);
+    return { env: subscriptionEnv(baseEnv), ephemeralAuthStore: false };
   }
   const apiKey = selectedCodexApiKey(baseEnv);
   if (apiKey === undefined) {
-    return baseEnv;
+    return { env: baseEnv, ephemeralAuthStore: false };
   }
   const isolatedHome = join(scratchDir, "codex-home");
   await mkdir(isolatedHome, { mode: 0o700 });
@@ -119,10 +123,42 @@ async function prepareCodexExecEnv(
     { encoding: "utf8", mode: 0o600 }
   );
   return {
-    ...baseEnv,
-    CODEX_API_KEY: apiKey,
-    CODEX_HOME: isolatedHome,
+    env: {
+      ...baseEnv,
+      CODEX_API_KEY: apiKey,
+      CODEX_HOME: isolatedHome,
+    },
+    ephemeralAuthStore: true,
   };
+}
+
+function buildCodexExecArgs(options: {
+  readonly ephemeralAuthStore: boolean;
+  readonly modelId?: string;
+  readonly outputPath: string;
+  readonly schemaPath?: string;
+  readonly system?: string;
+}): string[] {
+  return [
+    "exec",
+    ...CODEX_ISOLATION_ARGS,
+    ...(options.ephemeralAuthStore
+      ? ["--config", 'cli_auth_credentials_store="ephemeral"']
+      : []),
+    ...(options.system === undefined
+      ? []
+      : [
+          "--config",
+          `developer_instructions=${JSON.stringify(options.system).replaceAll("\u007f", "\\u007F")}`,
+        ]),
+    ...(options.modelId ? ["--model", options.modelId] : []),
+    ...(options.schemaPath === undefined
+      ? []
+      : ["--output-schema", options.schemaPath]),
+    "--output-last-message",
+    options.outputPath,
+    "-",
+  ];
 }
 
 export function createCodexTextGenerator(
@@ -144,7 +180,7 @@ export function createCodexTextGenerator(
     const modelId = request.modelId ?? config.modelId;
 
     try {
-      const env = await prepareCodexExecEnv(
+      const { env, ephemeralAuthStore } = await prepareCodexExecEnv(
         baseEnv,
         scratchDir,
         config.subscription
@@ -159,21 +195,13 @@ export function createCodexTextGenerator(
           { encoding: "utf8", mode: 0o600 }
         );
       }
-      const args = [
-        "exec",
-        ...CODEX_ISOLATION_ARGS,
-        ...(request.system === undefined
-          ? []
-          : [
-              "--config",
-              `developer_instructions=${JSON.stringify(request.system).replaceAll("\u007f", "\\u007F")}`,
-            ]),
-        ...(modelId ? ["--model", modelId] : []),
-        ...(schemaPath === undefined ? [] : ["--output-schema", schemaPath]),
-        "--output-last-message",
+      const args = buildCodexExecArgs({
+        ephemeralAuthStore,
+        modelId,
         outputPath,
-        "-",
-      ];
+        schemaPath,
+        system: request.system,
+      });
       const result = await runCliOneShot({
         args,
         binPath,

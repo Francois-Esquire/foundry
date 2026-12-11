@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   lstatSync,
@@ -11,12 +12,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { Models } from "@foundry/models";
+import type { SandboxPipedProcess } from "@foundry/sandbox";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { layout as foundryLayout } from "~/layout";
 import { guardExecution } from "~/lib/providers/account";
 import { ProviderConfiguration } from "~/lib/providers/index";
@@ -604,17 +608,24 @@ if (process.argv.slice(2).join(" ") === "auth status --json") {
   process.exit(0);
 }
 const logPath = ${JSON.stringify(claudeLog)};
-writeFileSync(logPath, JSON.stringify({
+const seen = {
+  argv: process.argv.slice(2),
   cwd: process.cwd(),
   env: {
     AMBIENT_SECRET: process.env.AMBIENT_SECRET ?? null,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
+    CLAUDE_CODE_PROMPT_CACHE_TTL: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL ?? null,
+    MCP_CONNECTION_NONBLOCKING: process.env.MCP_CONNECTION_NONBLOCKING ?? null,
   },
-}));
+  initialize: null,
+};
+writeFileSync(logPath, JSON.stringify(seen));
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const req = JSON.parse(line);
   if (req.type === "control_request" && req.request?.subtype === "initialize") {
+    seen.initialize = req.request;
+    writeFileSync(logPath, JSON.stringify(seen));
     send({
       type: "control_response",
       response: { request_id: req.request_id, response: { commands: [], models: [] }, subtype: "success" },
@@ -658,6 +669,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       "Claude Code subscription assertAccount rejects non-subscription auth"
     ).rejects.toThrow("requires a signed-in Claude subscription");
 
+    vi.stubEnv("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h");
+    vi.stubEnv("MCP_CONNECTION_NONBLOCKING", "0");
     const claudeKeyInstance = claudeCode.create({
       env: {
         HOME: root,
@@ -667,8 +680,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       id: "claude-key",
       models: [{ id: "sonnet", kind: "text", modelId: "sonnet" }],
       scope: "workspace",
-      settings: { apiKey: "MY_CLAUDE_KEY", binPath: fakeClaudeBin },
+      settings: {
+        apiKey: "MY_CLAUDE_KEY",
+        binPath: fakeClaudeBin,
+        effort: "xhigh",
+        promptCacheTtl: "1h",
+      },
     });
+    expect(
+      claudeCode.settings.safeParse({
+        effort: "xhigh",
+        promptCacheTtl: "1h",
+      }).success,
+      "Claude Code plugin settings accept effort=xhigh and promptCacheTtl"
+    ).toBe(true);
     const claudeExecution = claudeKeyInstance.execution;
     if (!claudeExecution?.localDriver) {
       throw new Error("Expected Claude Code local driver");
@@ -685,6 +710,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     try {
       const stream = await claudeDriver.run({
         input: "hello claude",
+        nativeSessionId: "11111111-1111-4111-8111-111111111111",
         onActivity: async () => undefined,
         onSessionId: async () => undefined,
         onToolEvent: async () => undefined,
@@ -708,15 +734,330 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       expect(claudeText).toBe("claude-local-ok");
       const claudeLaunch = JSON.parse(readFileSync(claudeLog, "utf8")) as {
+        readonly argv: readonly string[];
         readonly env: Record<string, string | null>;
+        readonly initialize: Record<string, unknown> | null;
       };
       expect(claudeLaunch.env).toEqual({
         AMBIENT_SECRET: null,
         ANTHROPIC_API_KEY: "scoped-anthropic-key",
+        CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+        MCP_CONNECTION_NONBLOCKING: "0",
       });
+      expect(
+        claudeLaunch.argv,
+        "local Claude driver passes effort=xhigh"
+      ).toContain("--effort=xhigh");
+      expect(
+        claudeLaunch.initialize,
+        "local Claude driver uses preset+append systemPrompt with snapshot: true instead of raw string replacement"
+      ).toMatchObject({
+        appendSystemPrompt: "Help locally.",
+        systemPromptSnapshot: true,
+      });
+      expect(claudeLaunch.initialize?.systemPrompt).toBeUndefined();
     } finally {
       await claudeDriver.close?.();
     }
+
+    const guestClaudeRequests: {
+      readonly argv: readonly string[];
+      readonly env?: Readonly<Record<string, string>>;
+      initialize?: Record<string, unknown>;
+    }[] = [];
+    const guestClaudeDriver = await claudeExecution.driver?.({
+      auth: { apiKey: "guest-anthropic-key", kind: "apiKey" },
+      guest: {
+        environment: {
+          ANTHROPIC_API_KEY: "guest-anthropic-key",
+          CLAUDE_CONFIG_DIR: "/state/claude",
+        },
+        executable: "/opt/foundry/bin/claude",
+      },
+      settings: {
+        agentId: "agent-claude-guest",
+        container: {
+          commands: {
+            exec: vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" })),
+          },
+          env: {},
+          files: { copyIn: vi.fn(async () => undefined) },
+          processes: {
+            spawn: vi.fn(async (argv, opts) => {
+              const stdin = new PassThrough();
+              const stdout = new PassThrough();
+              const stderr = new PassThrough();
+              const emitter = new EventEmitter();
+              let resolveExited!: (value: { exitCode: number | null }) => void;
+              const exited = new Promise<{ exitCode: number | null }>(
+                (resolve) => {
+                  resolveExited = resolve;
+                }
+              );
+              const entry: {
+                readonly argv: readonly string[];
+                readonly env?: Readonly<Record<string, string>>;
+                initialize?: Record<string, unknown>;
+              } = { argv, env: opts?.environment };
+              guestClaudeRequests.push(entry);
+              let buf = "";
+              stdin.on("data", (chunk: Buffer) => {
+                buf += chunk.toString("utf8");
+                for (;;) {
+                  const nl = buf.indexOf("\n");
+                  if (nl < 0) {
+                    break;
+                  }
+                  const line = buf.slice(0, nl);
+                  buf = buf.slice(nl + 1);
+                  const msg = JSON.parse(line) as Record<string, unknown>;
+                  if (
+                    msg.type === "control_request" &&
+                    typeof msg.request === "object" &&
+                    msg.request !== null &&
+                    (msg.request as Record<string, unknown>).subtype ===
+                      "initialize"
+                  ) {
+                    entry.initialize = msg.request as Record<string, unknown>;
+                    stdout.write(
+                      `${JSON.stringify({
+                        response: {
+                          request_id: msg.request_id,
+                          response: { commands: [], models: [] },
+                          subtype: "success",
+                        },
+                        type: "control_response",
+                      })}\n`
+                    );
+                  } else if (msg.type === "user") {
+                    stdout.write(
+                      `${JSON.stringify({
+                        is_error: false,
+                        result: "claude-guest-ok",
+                        session_id: "22222222-2222-4222-8222-222222222222",
+                        subtype: "success",
+                        type: "result",
+                      })}\n`
+                    );
+                    stdout.end();
+                    stderr.end();
+                    emitter.emit("exit", 0, null);
+                    resolveExited({ exitCode: 0 });
+                  }
+                }
+              });
+              return Object.assign(emitter, {
+                exited,
+                kill: () => {
+                  stdout.end();
+                  stderr.end();
+                  emitter.emit("exit", 0, null);
+                  resolveExited({ exitCode: 0 });
+                },
+                stderr,
+                stdin,
+                stdout,
+              }) as unknown as SandboxPipedProcess;
+            }),
+          },
+        } as never,
+        harness: "claude-code",
+        hostCwd: root,
+        instructions: "",
+        modelId: "sonnet",
+        options: {} as never,
+        provider: "claude-code",
+        sessionId: "sess-claude-guest",
+        signal: new AbortController().signal,
+        store: {} as never,
+        write: () => undefined,
+      },
+    });
+    expect(guestClaudeDriver).toBeDefined();
+    try {
+      const guestStream = await guestClaudeDriver?.run({
+        input: "hello guest claude",
+        nativeSessionId: "22222222-2222-4222-8222-222222222222",
+        onActivity: async () => undefined,
+        onSessionId: async () => undefined,
+        onToolEvent: async () => undefined,
+        permission: async () => ({ behavior: "deny", message: "unused" }),
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+        question: async () => ({ outcome: "declined", reason: "unused" }),
+        sessionId: "sess-claude-guest",
+        signal: new AbortController().signal,
+      });
+      let guestText = "";
+      if (guestStream) {
+        for await (const part of guestStream) {
+          if (part.type === "text-delta") {
+            guestText += part.text;
+          }
+        }
+      }
+      expect(guestText).toBe("claude-guest-ok");
+      expect(
+        guestClaudeRequests[0]?.env,
+        "guest Claude driver forwards promptCacheTtl and MCP_CONNECTION_NONBLOCKING=0"
+      ).toMatchObject({
+        ANTHROPIC_API_KEY: "guest-anthropic-key",
+        CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+        MCP_CONNECTION_NONBLOCKING: "0",
+      });
+      expect(
+        guestClaudeRequests[0]?.initialize,
+        "guest Claude driver uses preset systemPrompt with snapshot: true when instructions are empty"
+      ).toMatchObject({
+        systemPromptSnapshot: true,
+      });
+      expect(
+        guestClaudeRequests[0]?.initialize?.appendSystemPrompt
+      ).toBeUndefined();
+      expect(guestClaudeRequests[0]?.initialize?.systemPrompt).toBeUndefined();
+    } finally {
+      await guestClaudeDriver?.close?.();
+    }
+
+    const piGuestExecCalls: string[][] = [];
+    const piGuestCopied: string[] = [];
+    const piGuestDriver = await FIRST_PARTY_DRIVERS.pi({
+      auth: { apiKey: "guest-pi-key", kind: "apiKey" },
+      guest: {
+        environment: {
+          FOUNDRY_PI_API_KEY: "guest-pi-key",
+          PI_CODING_AGENT_DIR: "/state/pi",
+        },
+        executable: "/opt/foundry/pi/pi",
+      },
+      settings: {
+        agentId: "agent-pi-guest",
+        container: {
+          commands: {
+            exec: vi.fn(async (argv: string[]) => {
+              piGuestExecCalls.push(argv);
+              return { exitCode: 0, stderr: "", stdout: "" };
+            }),
+          },
+          env: {},
+          files: {
+            copyIn: vi.fn(async (files: Record<string, Uint8Array>) => {
+              piGuestCopied.push(...Object.keys(files));
+            }),
+          },
+          processes: {
+            spawn: vi.fn(async () => {
+              const stdin = new PassThrough();
+              const stdout = new PassThrough();
+              const stderr = new PassThrough();
+              const emitter = new EventEmitter();
+              let resolveExited!: (value: { exitCode: number | null }) => void;
+              const exited = new Promise<{ exitCode: number | null }>(
+                (resolve) => {
+                  resolveExited = resolve;
+                }
+              );
+              let buf = "";
+              stdin.on("data", (chunk: Buffer) => {
+                buf += chunk.toString("utf8");
+                for (;;) {
+                  const nl = buf.indexOf("\n");
+                  if (nl < 0) {
+                    break;
+                  }
+                  const line = buf.slice(0, nl);
+                  buf = buf.slice(nl + 1);
+                  const msg = JSON.parse(line) as Record<string, unknown>;
+                  if (msg.type === "get_state") {
+                    stdout.write(
+                      `${JSON.stringify({
+                        data: { sessionId: "pi-guest-1" },
+                        id: msg.id,
+                        success: true,
+                        type: "response",
+                      })}\n`
+                    );
+                  } else if (msg.type === "prompt") {
+                    stdout.write(
+                      `${JSON.stringify({
+                        data: { disposition: "started" },
+                        id: msg.id,
+                        success: true,
+                        type: "response",
+                      })}\n`
+                    );
+                    stdout.write(
+                      `${JSON.stringify({ aborted: false, type: "agent_settled" })}\n`
+                    );
+                    stdout.end();
+                    stderr.end();
+                    emitter.emit("exit", 0, null);
+                    resolveExited({ exitCode: 0 });
+                  }
+                }
+              });
+              return Object.assign(emitter, {
+                exited,
+                kill: () => {
+                  stdout.end();
+                  stderr.end();
+                  emitter.emit("exit", 0, null);
+                  resolveExited({ exitCode: 0 });
+                },
+                stderr,
+                stdin,
+                stdout,
+              }) as unknown as SandboxPipedProcess;
+            }),
+          },
+        } as never,
+        harness: "pi",
+        hostCwd: root,
+        instructions: "",
+        modelId: "anthropic/claude-sonnet-4-5",
+        options: {} as never,
+        provider: "pi",
+        sessionId: "sess-pi-guest",
+        signal: new AbortController().signal,
+        store: {} as never,
+        write: () => undefined,
+      },
+    });
+    const piGuestStream = await piGuestDriver.run({
+      input: "hello guest pi",
+      onActivity: async () => undefined,
+      onSessionId: async () => undefined,
+      onToolEvent: async () => undefined,
+      permission: async () => ({ behavior: "deny", message: "unused" }),
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      question: async () => ({ outcome: "declined", reason: "unused" }),
+      sessionId: "sess-pi-guest",
+      signal: new AbortController().signal,
+    });
+    const piGuestParts: unknown[] = [];
+    for await (const part of piGuestStream) {
+      piGuestParts.push(part);
+    }
+    await piGuestDriver.close?.();
+    expect(piGuestParts.length).toBeGreaterThan(0);
+    expect(piGuestCopied, "guest Pi wrote extension file").toEqual([
+      "/state/pi/foundry-tools.mjs",
+    ]);
+    expect(
+      piGuestExecCalls,
+      "guest Pi cleans up extension file on turn completion/close"
+    ).toContainEqual(["rm", "-f", "/state/pi/foundry-tools.mjs"]);
 
     let liveKey = "initial-key";
     const guarded = guardExecution(

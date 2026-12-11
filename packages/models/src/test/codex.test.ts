@@ -1,10 +1,11 @@
-import type {
-  Capability,
-  HarnessActivity,
-  HarnessPermissionProfile,
-  HarnessPermissionRequest,
-  HarnessQuestionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessActivity,
+  type HarnessPermissionProfile,
+  type HarnessPermissionRequest,
+  type HarnessQuestionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
@@ -170,7 +171,10 @@ describe("the Codex native driver", () => {
       approvalsReviewer: "user",
       cwd: "/workspace",
       developerInstructions: "Follow the agent instructions",
+      ephemeral: false,
+      experimentalRawEvents: false,
       model: "gpt-5.5",
+      persistExtendedHistory: true,
       sandbox: "workspace-write",
     });
     expect(
@@ -305,7 +309,24 @@ describe("the Codex native driver", () => {
       itemId: "r1",
     });
     codex.notify("thread/tokenUsage/updated", {
-      tokenUsage: { last: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 1,
+          inputTokens: 2,
+          outputTokens: 1,
+          totalTokens: 3,
+        },
+      },
+    });
+    codex.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 3,
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+        },
+      },
     });
     codex.notify("error", {});
     codex.notify("thread/unknown", {});
@@ -326,13 +347,19 @@ describe("the Codex native driver", () => {
       { id: "r1", text: "think", type: "reasoning-delta" },
       { id: "r1", text: "sum", type: "reasoning-delta" },
       {
-        finishReason: "other",
-        rawFinishReason: undefined,
+        error: new Error(
+          "Codex turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
         totalUsage: {
           inputTokenDetails: {
-            cacheReadTokens: undefined,
+            cacheReadTokens: 3,
             cacheWriteTokens: undefined,
-            noCacheTokens: undefined,
+            noCacheTokens: 2,
           },
           inputTokens: 5,
           outputTokenDetails: {
@@ -343,12 +370,6 @@ describe("the Codex native driver", () => {
           totalTokens: 7,
         },
         type: "finish",
-      },
-      {
-        error: new Error(
-          "Codex turn failed; raw CLI diagnostics are withheld."
-        ),
-        type: "error",
       },
     ]);
     const replies = Object.fromEntries(
@@ -476,7 +497,11 @@ describe("the Codex native driver", () => {
     expect(
       codex.sent("thread/resume")[0]?.params,
       "resumed thread"
-    ).toMatchObject({ sandbox: "read-only", threadId: "thread-1" });
+    ).toMatchObject({
+      excludeTurns: true,
+      sandbox: "read-only",
+      threadId: "thread-1",
+    });
     expect(codex.sent("turn/start")[1]?.params, "read-only turn").toMatchObject(
       {
         sandboxPolicy: { type: "readOnly" },
@@ -1261,6 +1286,25 @@ describe("the Codex native driver", () => {
     });
     expect(await collect(first), "parent turn").toEqual([
       { id: "", text: "parent", type: "text-delta" },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 0,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 0,
+          totalTokens: 0,
+        },
+        type: "finish",
+      },
     ]);
 
     parentAbort.abort();
@@ -1541,7 +1585,360 @@ describe("the Codex native driver", () => {
     expect(await drainCollected, "queued frames drained on exit").toEqual([
       { id: "m1", text: "final ", type: "text-delta" },
       { id: "m1", text: "answer", type: "text-delta" },
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 0,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 0,
+          totalTokens: 0,
+        },
+        type: "finish",
+      },
     ]);
+
+    class ResumeErrorAppServer extends FakeAppServer {
+      private readonly rpcError: {
+        readonly code: number;
+        readonly message: string;
+      };
+      constructor(rpcError: {
+        readonly code: number;
+        readonly message: string;
+      }) {
+        super();
+        this.rpcError = rpcError;
+      }
+      override send(message: Message): void {
+        const request = this.messages.find((entry) => entry.id === message.id);
+        super.send(
+          request?.method === "thread/resume"
+            ? { error: this.rpcError, id: message.id }
+            : message
+        );
+      }
+    }
+
+    const expiredServer = new ResumeErrorAppServer({
+      code: -32_600,
+      message: "no rollout found for thread id stale-codex-1 (secret=sk-leak)",
+    });
+    const expiredDriver = createCodexDriver({
+      agentId: "agent",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => expiredServer,
+    });
+    const expiredError = await expiredDriver
+      .run(runOptions({ nativeSessionId: "stale-codex-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredError),
+      "thread/resume no-rollout JsonRpcError throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredError as SessionExpiredError).nativeSessionId).toBe(
+      "stale-codex-1"
+    );
+    expect((expiredError as Error).message).not.toContain("sk-leak");
+
+    const otherResumeErrorServer = new ResumeErrorAppServer({
+      code: -32_600,
+      message: "OAuth session expired (secret=sk-other-leak)",
+    });
+    const otherResumeDriver = createCodexDriver({
+      agentId: "agent",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => otherResumeErrorServer,
+    });
+    const otherResumeError = await otherResumeDriver
+      .run(runOptions({ nativeSessionId: "busy-codex-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(otherResumeError),
+      "auth session error on thread/resume does not false-positive as SessionExpiredError"
+    ).toBe(false);
+    expect(
+      (otherResumeError as Error).message,
+      "non-expiry thread/resume error stays generic and secret-redacted"
+    ).toBe("Codex app-server rejected a request.");
+
+    const cumulative = harness();
+    const firstMulti = await cumulative.driver.run(
+      runOptions({ nativeSessionId: "resumed-usage-1", profile: PROFILE })
+    );
+    const firstMultiParts = collect(firstMulti);
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: 10,
+          inputTokens: 100,
+          outputTokens: 20,
+          reasoningOutputTokens: 5,
+          totalTokens: 120,
+        },
+        total: {
+          cachedInputTokens: 120,
+          cacheWriteInputTokens: 60,
+          inputTokens: 600,
+          outputTokens: 120,
+          reasoningOutputTokens: 25,
+          totalTokens: 720,
+        },
+      },
+    });
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 30,
+          cacheWriteInputTokens: 15,
+          inputTokens: 200,
+          outputTokens: 30,
+          reasoningOutputTokens: 10,
+          totalTokens: 230,
+        },
+        total: {
+          cachedInputTokens: 150,
+          cacheWriteInputTokens: 75,
+          inputTokens: 800,
+          outputTokens: 150,
+          reasoningOutputTokens: 35,
+          totalTokens: 950,
+        },
+      },
+    });
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-1", status: "completed" },
+    });
+    expect(
+      await firstMultiParts,
+      "resumed multi-request Codex turn computes exact turn delta from total minus inferred baseline"
+    ).toEqual([
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 50,
+            cacheWriteTokens: 25,
+            noCacheTokens: 225,
+          },
+          inputTokens: 300,
+          outputTokenDetails: {
+            reasoningTokens: 15,
+            textTokens: undefined,
+          },
+          outputTokens: 50,
+          totalTokens: 350,
+        },
+        type: "finish",
+      },
+    ]);
+
+    const secondFailed = await cumulative.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const secondFailedParts = collect(secondFailed);
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: 5,
+          inputTokens: 90,
+          outputTokens: 30,
+          reasoningOutputTokens: 4,
+          totalTokens: 120,
+        },
+        total: {
+          cachedInputTokens: 160,
+          cacheWriteInputTokens: 80,
+          inputTokens: 890,
+          outputTokens: 180,
+          reasoningOutputTokens: 39,
+          totalTokens: 1070,
+        },
+      },
+    });
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-2", status: "failed" },
+    });
+    expect(
+      await secondFailedParts,
+      "failed Codex turn preserves reported usage with finishReason error before error part"
+    ).toEqual([
+      {
+        finishReason: "error",
+        rawFinishReason: "failed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 10,
+            cacheWriteTokens: 5,
+            noCacheTokens: 75,
+          },
+          inputTokens: 90,
+          outputTokenDetails: {
+            reasoningTokens: 4,
+            textTokens: undefined,
+          },
+          outputTokens: 30,
+          totalTokens: 120,
+        },
+        type: "finish",
+      },
+      { error: new Error("Codex turn failed."), type: "error" },
+    ]);
+    await cumulative.driver.close?.();
+
+    const replayChild = new FakeAppServer();
+    replayChild.resumeResponses.set("thr-replay", {
+      thread: { id: "thr-replay" },
+    });
+    const originalReplaySend = replayChild.send.bind(replayChild);
+    replayChild.send = (message) => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "result" in message &&
+        typeof (message.result as { turn?: { id?: unknown } }).turn?.id ===
+          "string"
+      ) {
+        originalReplaySend({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: "thr-replay",
+            tokenUsage: {
+              last: {
+                cachedInputTokens: 20,
+                inputTokens: 200,
+                outputTokens: 50,
+                totalTokens: 250,
+              },
+              total: {
+                cachedInputTokens: 100,
+                inputTokens: 500,
+                outputTokens: 100,
+                totalTokens: 600,
+              },
+            },
+            turnId: "turn-prior",
+          },
+        });
+        originalReplaySend({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: "thr-replay",
+            tokenUsage: {
+              last: {
+                cachedInputTokens: 10,
+                inputTokens: 120,
+                outputTokens: 30,
+                totalTokens: 150,
+              },
+              total: {
+                cachedInputTokens: 110,
+                inputTokens: 620,
+                outputTokens: 130,
+                totalTokens: 750,
+              },
+            },
+            turnId: "turn-1",
+          },
+        });
+      }
+      originalReplaySend(message);
+    };
+    const replayHarness = harness({
+      spawn: async () => replayChild,
+    });
+    const replayStream = await replayHarness.driver.run(
+      runOptions({ nativeSessionId: "thr-replay", profile: PROFILE })
+    );
+    const replayParts = collect(replayStream);
+    originalReplaySend({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: "thr-replay",
+        tokenUsage: {
+          last: {
+            cachedInputTokens: 5,
+            inputTokens: 80,
+            outputTokens: 20,
+            totalTokens: 100,
+          },
+          total: {
+            cachedInputTokens: 115,
+            inputTokens: 700,
+            outputTokens: 150,
+            totalTokens: 850,
+          },
+        },
+        turnId: "turn-1",
+      },
+    });
+    originalReplaySend({
+      method: "turn/completed",
+      params: {
+        threadId: "thr-replay",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    expect(
+      await replayParts,
+      "delayed historical thread/tokenUsage/updated replay seeds baseline without counting prior turn tokens"
+    ).toEqual([
+      {
+        finishReason: "stop",
+        rawFinishReason: "completed",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 15,
+            cacheWriteTokens: undefined,
+            noCacheTokens: 185,
+          },
+          inputTokens: 200,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 50,
+          totalTokens: 250,
+        },
+        type: "finish",
+      },
+    ]);
+    await replayHarness.driver.close?.();
+
+    for (const mode of ["auto", "full-access"] as const) {
+      const directCodex = harness();
+      await expect(
+        directCodex.driver.run(
+          runOptions({
+            profile: {
+              ...PROFILE,
+              disallowedTools: ["Edit"],
+              runtimeMode: mode,
+            },
+          })
+        ),
+        `direct Codex driver rejects ${mode} with disallowed write tools`
+      ).rejects.toThrow("cannot enforce disallowed write tools");
+      expect(
+        directCodex.spawned,
+        `rejected ${mode} posture fails before spawning app-server`
+      ).toHaveLength(0);
+    }
   });
 });
 

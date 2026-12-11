@@ -1,9 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type {
-  Capability,
-  HarnessPermissionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessPermissionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createPiDriver as createPortablePiDriver } from "@foundry/models/drivers/pi";
@@ -893,6 +894,229 @@ describe("the Pi native driver", () => {
       SHA256
     );
     await hashed.driver.close?.();
+
+    const expiredRpcPi = setup(
+      {},
+      new Quiet({
+        get_state: {
+          error: "Session not found: /state/sessions/stale-pi-1 (secret=sk)",
+          success: false,
+        },
+      })
+    );
+    const expiredRpcErr = await expiredRpcPi.driver
+      .run(runOptions({ nativeSessionId: "stale-pi-1", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredRpcErr),
+      "Pi RPC missing-session error on resume throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredRpcErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-1"
+    );
+    expect((expiredRpcErr as Error).message).not.toContain("secret=sk");
+
+    const stderrChild = new FakePi();
+    const expiredStderrPi = setup(
+      {
+        spawn: async () => {
+          queueMicrotask(() => {
+            stderrChild.emitStderr(
+              "Error: failed to read session file stale-pi-2: ENOENT\n"
+            );
+            stderrChild.emitExit(1, null);
+            stderrChild.closeStdout();
+          });
+          return stderrChild;
+        },
+      },
+      stderrChild
+    );
+    const expiredStderrErr = await expiredStderrPi.driver
+      .run(runOptions({ nativeSessionId: "stale-pi-2", profile: PROFILE }))
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(expiredStderrErr),
+      "Pi startup exit with unreadable session stderr throws SessionExpiredError"
+    ).toBe(true);
+    expect((expiredStderrErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-2"
+    );
+
+    const freshMissingPi = setup(
+      {},
+      new Quiet({
+        get_state: { error: "Session not found", success: false },
+      })
+    );
+    await expect(
+      freshMissingPi.driver.run(runOptions({ profile: PROFILE })),
+      "non-resumed Pi turn does not emit SessionExpiredError"
+    ).rejects.not.toSatisfy(SessionExpiredError.is);
+
+    const warnChild = new FakePi();
+    const warnSessions: string[] = [];
+    const warnFallbackPi = setup(
+      {
+        spawn: async () => {
+          warnChild.emitStderr(
+            "Warning: No project session found with id 'stale-pi-warn'; creating a new session with that id.\n"
+          );
+          return warnChild;
+        },
+      },
+      warnChild
+    );
+    const warnFallbackErr = await warnFallbackPi.driver
+      .run(
+        runOptions({
+          nativeSessionId: "stale-pi-warn",
+          onSessionId: async (id) => {
+            warnSessions.push(id);
+          },
+          profile: PROFILE,
+        })
+      )
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(warnFallbackErr),
+      "Pi missing-session stderr warning before get_state throws SessionExpiredError instead of silently starting fresh"
+    ).toBe(true);
+    expect((warnFallbackErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-pi-warn"
+    );
+    expect(warnSessions, "onSessionId not called on expired Pi resume").toEqual(
+      []
+    );
+    expect(
+      warnChild.messages.filter((msg) => msg.type === "prompt"),
+      "prompt not sent when Pi warned session was missing"
+    ).toEqual([]);
+
+    const negativePiCases: readonly [string, FakePi, string][] = [
+      [
+        "corrupt session file",
+        new Quiet({
+          get_state: {
+            error: "Corrupt session file: unexpected token in JSON",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "permission denied on session file",
+        new Quiet({
+          get_state: {
+            error: "Failed to open session file: EACCES permission denied",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "auth invalid session token",
+        new Quiet({
+          get_state: {
+            error: "Invalid session token (401 Unauthorized)",
+            success: false,
+          },
+        }),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "post-get_state prompt failure",
+        new Quiet({
+          prompt: {
+            error: "Session not found in downstream MCP tool",
+            success: false,
+          },
+        }),
+        "Pi command prompt failed; diagnostics are withheld.",
+      ],
+    ];
+    for (const [label, child, expectedMessage] of negativePiCases) {
+      const negativePi = setup({}, child);
+      const err = await negativePi.driver
+        .run(runOptions({ nativeSessionId: "live-pi-id", profile: PROFILE }))
+        .catch((error: unknown) => error);
+      expect(
+        SessionExpiredError.is(err),
+        `${label} does not emit SessionExpiredError`
+      ).toBe(false);
+      expect((err as Error).message, `${label} keeps normal error`).toBe(
+        expectedMessage
+      );
+    }
+
+    const mismatchedWarnChild = new FakePi();
+    const mismatchedWarnPi = setup(
+      {
+        spawn: async () => {
+          mismatchedWarnChild.emitStderr(
+            "Warning: No project session found with id 'other-pi-id'; creating a new session with that id.\n"
+          );
+          return mismatchedWarnChild;
+        },
+      },
+      mismatchedWarnChild
+    );
+    const mismatchedStream = await mismatchedWarnPi.driver.run(
+      runOptions({ nativeSessionId: "expected-pi-id", profile: PROFILE })
+    );
+    mismatchedWarnChild.send({ type: "agent_settled" });
+    await collect(mismatchedStream);
+
+    const postStartupPromptFailChild = new Quiet({
+      prompt: { error: "downstream failure", success: false },
+    });
+    postStartupPromptFailChild.emitStderr(
+      "Warning: No project session found with id 'other'; ignored\n"
+    );
+    const postStartupPi = setup({}, postStartupPromptFailChild);
+    const postStartupErr = await postStartupPi.driver
+      .run(
+        runOptions({ nativeSessionId: "live-post-startup", profile: PROFILE })
+      )
+      .catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(postStartupErr),
+      "post-get_state prompt failure does not turn into SessionExpiredError"
+    ).toBe(false);
+    expect((postStartupErr as Error).message).toBe(
+      "Pi command prompt failed; diagnostics are withheld."
+    );
+
+    vi.useFakeTimers();
+    try {
+      const silentChild = new FakePi();
+      silentChild.send = () => undefined;
+      const timeoutPi = setup(
+        {
+          spawn: async () => {
+            silentChild.emitStderr(
+              "Warning: No project session found with id 'timeout-pi-id'; creating a new session with that id.\n"
+            );
+            return silentChild;
+          },
+        },
+        silentChild
+      );
+      const timeoutPromise = timeoutPi.driver
+        .run(runOptions({ nativeSessionId: "timeout-pi-id", profile: PROFILE }))
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const timeoutErr = await timeoutPromise;
+      expect(
+        SessionExpiredError.is(timeoutErr),
+        "get_state timeout stays a timeout error and is not converted to SessionExpiredError"
+      ).toBe(false);
+      expect((timeoutErr as Error).message).toBe(
+        "Pi command get_state timed out."
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("decodes split UTF-8 frames, drains queued frames on early exit, and handles rejecting EOF callbacks", async () => {
@@ -1206,7 +1430,7 @@ describe("the Pi native driver", () => {
 describe("the Pi provider", () => {
   it("serves Pi models through the registry without a LanguageModelV4 shim", async () => {
     const provider = piProvider({
-      config: { available: true, defaultSettings: { thinkingLevel: "low" } },
+      config: { available: true, defaultSettings: { agentDir: "/state/pi" } },
     });
     const models = new Models({ providers: [provider] });
     const route = models.resolve("text");

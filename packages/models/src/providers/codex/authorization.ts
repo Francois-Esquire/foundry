@@ -141,6 +141,16 @@ function codexSandbox(
     : "read-only";
 }
 
+function resolveSandboxPair(
+  writeDisallowed: boolean,
+  writableSandbox: "workspace-write" | "danger-full-access",
+  writablePolicy: CodexSandboxPolicy
+): Pick<CodexRuntimePosture, "sandbox" | "sandboxPolicy"> {
+  return writeDisallowed
+    ? { sandbox: "read-only", sandboxPolicy: { type: "readOnly" } }
+    : { sandbox: writableSandbox, sandboxPolicy: writablePolicy };
+}
+
 export function resolveCodexPosture(
   profile: HarnessPermissionProfile,
   options: {
@@ -150,9 +160,11 @@ export function resolveCodexPosture(
   }
 ): CodexRuntimePosture {
   assertSupportedDenyRestrictions(profile);
+  const hasDisallowedWrite = profile.disallowedTools.some((tool) =>
+    WRITE_TOOLS.includes(tool)
+  );
   const writeDisallowed =
-    options.sandboxPolicy === "read-only" ||
-    profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool));
+    options.sandboxPolicy === "read-only" || hasDisallowedWrite;
   const workspaceWritePolicy: CodexSandboxPolicy = {
     excludeSlashTmp: true,
     excludeTmpdirEnvVar: true,
@@ -166,9 +178,11 @@ export function resolveCodexPosture(
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
-      sandbox,
-      sandboxPolicy:
-        sandbox === "read-only" ? { type: "readOnly" } : workspaceWritePolicy,
+      ...resolveSandboxPair(
+        sandbox === "read-only",
+        "workspace-write",
+        workspaceWritePolicy
+      ),
     };
   }
 
@@ -176,6 +190,12 @@ export function resolveCodexPosture(
     requested: profile.runtimeMode,
     supported: CODEX_SUPPORTED_RUNTIME_MODES,
   });
+
+  if ((mode === "auto" || mode === "full-access") && hasDisallowedWrite) {
+    throw new Error(
+      `Codex runtime mode "${mode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
+    );
+  }
 
   switch (mode) {
     case "approval-required":
@@ -189,27 +209,28 @@ export function resolveCodexPosture(
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
-        sandbox: writeDisallowed ? "read-only" : "workspace-write",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : workspaceWritePolicy,
+        ...resolveSandboxPair(
+          writeDisallowed,
+          "workspace-write",
+          workspaceWritePolicy
+        ),
       };
     case "auto":
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "auto_review",
-        sandbox: writeDisallowed ? "read-only" : "workspace-write",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : workspaceWritePolicy,
+        ...resolveSandboxPair(
+          writeDisallowed,
+          "workspace-write",
+          workspaceWritePolicy
+        ),
       };
     case "full-access":
       return {
         approvalPolicy: FULL_ACCESS_APPROVAL_POLICY,
-        sandbox: writeDisallowed ? "read-only" : "danger-full-access",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : { type: "dangerFullAccess" },
+        ...resolveSandboxPair(writeDisallowed, "danger-full-access", {
+          type: "dangerFullAccess",
+        }),
       };
     default:
       throw new RangeError(`Unknown Codex runtime mode "${String(mode)}".`);

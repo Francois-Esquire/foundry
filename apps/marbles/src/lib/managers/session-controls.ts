@@ -100,7 +100,7 @@ interface CodexPolicyCheckOptions {
 type PolicyRestriction = Pick<
   Restriction,
   "appliesUnder" | "holder" | "kind" | "reason" | "scope"
->;
+> & { readonly id?: string };
 
 function codexNativeRequests(
   options: CodexPolicyCheckOptions,
@@ -183,8 +183,8 @@ async function collectReachableGrantIds(
   principal: Principal,
   sessionId: string
 ): Promise<ReadonlySet<GrantId>> {
+  const now = authorization.now();
   const activeGrants = await authorization.listGrants({ state: "active" });
-  const now = Date.now();
   const grantMap = new Map(activeGrants.map((grant) => [grant.id, grant]));
   const reachable = new Set<GrantId>();
   for (const grant of activeGrants) {

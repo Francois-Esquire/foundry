@@ -1,4 +1,5 @@
 import type { StreamPart } from "@foundry/core/agents";
+import type { LanguageModelUsage } from "ai";
 import { record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
 import { createCodexActivities } from "./activities";
@@ -25,8 +26,60 @@ export function createCodexEvents(options: EventOptions) {
   const activities = createCodexActivities(run);
   const tools = toolReporter(options.agentId, "codex", () => run);
   const countedSteps = new Set<string>();
+  let previousThreadTotal: CodexUsageTotals | undefined;
+  let turnBaselineTotal: CodexUsageTotals | undefined;
+  let latestThreadTotal: CodexUsageTotals | undefined;
+  let latestUsage: LanguageModelUsage | undefined;
+  let activeTurnId: string | undefined;
+  const pendingTurnUsage: {
+    readonly params: Record<string, unknown>;
+    readonly turnId: string;
+  }[] = [];
   let steps = 0;
   let limitExceeded = false;
+  const seedBaselineFromParams = (params: Record<string, unknown>) => {
+    const total = parseCodexBreakdown(record(record(params.tokenUsage).total));
+    if (total === undefined) {
+      return;
+    }
+    previousThreadTotal = total;
+    if (latestUsage === undefined) {
+      turnBaselineTotal = total;
+    }
+  };
+  const applyLiveUsage = (params: Record<string, unknown>) => {
+    const update = codexUsageUpdate(
+      params,
+      turnBaselineTotal ?? previousThreadTotal
+    );
+    if (update.baseline !== undefined) {
+      turnBaselineTotal = update.baseline;
+    }
+    if (update.total !== undefined) {
+      latestThreadTotal = update.total;
+    }
+    latestUsage = update.usage;
+  };
+  const reconcilePendingUsage = (resolvedTurnId: string) => {
+    if (pendingTurnUsage.length === 0) {
+      return;
+    }
+    for (const entry of pendingTurnUsage) {
+      if (entry.turnId === resolvedTurnId) {
+        applyLiveUsage(entry.params);
+      } else if (latestUsage === undefined) {
+        seedBaselineFromParams(entry.params);
+      }
+    }
+    pendingTurnUsage.length = 0;
+  };
+  const setActiveTurnId = (id: string) => {
+    if (activeTurnId === id) {
+      return;
+    }
+    activeTurnId = id;
+    reconcilePendingUsage(id);
+  };
   const recordStep = async (call: {
     activityId?: string;
     input: unknown;
@@ -103,7 +156,15 @@ export function createCodexEvents(options: EventOptions) {
     observeChildThread: activities.thread,
     async receive(method: string, params: Record<string, unknown>) {
       const parent = options.isParentThread(params.threadId);
-      if (parent && !options.isActiveParentTurn(turnIdFor(method, params))) {
+      const eventTurnId = turnIdFor(method, params);
+      if (parent && !options.isActiveParentTurn(eventTurnId)) {
+        if (
+          method === "thread/tokenUsage/updated" &&
+          previousThreadTotal === undefined &&
+          latestUsage === undefined
+        ) {
+          seedBaselineFromParams(params);
+        }
         return;
       }
       if (
@@ -138,23 +199,56 @@ export function createCodexEvents(options: EventOptions) {
         "item/reasoning/textDelta": () =>
           push(deltaPart("reasoning-delta", params)),
         "item/started": () => itemEvent(params, true),
-        "thread/tokenUsage/updated": () => push(usagePart(params)),
+        "thread/tokenUsage/updated": () => {
+          const usageTurnId =
+            typeof params.turnId === "string" ? params.turnId : undefined;
+          if (usageTurnId === undefined) {
+            applyLiveUsage(params);
+            return;
+          }
+          if (activeTurnId === undefined) {
+            pendingTurnUsage.push({ params, turnId: usageTurnId });
+            return;
+          }
+          if (usageTurnId !== activeTurnId) {
+            if (latestUsage === undefined) {
+              seedBaselineFromParams(params);
+            }
+            return;
+          }
+          applyLiveUsage(params);
+        },
         "turn/completed": async () => {
           const turn = record(params.turn);
+          const completedTurnId =
+            typeof turn.id === "string" ? turn.id : undefined;
+          if (completedTurnId !== undefined) {
+            setActiveTurnId(completedTurnId);
+          } else if (pendingTurnUsage.length > 0) {
+            for (const entry of pendingTurnUsage) {
+              applyLiveUsage(entry.params);
+            }
+            pendingTurnUsage.length = 0;
+          }
           const suppressedDeferred =
             turn.status === "interrupted" &&
             options.isDeferredInterrupt?.() === true;
-          if (turn.status !== "completed" && !suppressedDeferred) {
-            push({
-              error: new Error(
-                `Codex turn ${String(turn.status ?? "failed")}.`
-              ),
-              type: "error",
-            });
+          const finalUsage = latestUsage;
+          if (latestThreadTotal !== undefined) {
+            previousThreadTotal = latestThreadTotal;
           }
-          await options.onComplete(
-            typeof turn.id === "string" ? turn.id : undefined
+          activeTurnId = undefined;
+          pendingTurnUsage.length = 0;
+          turnBaselineTotal = previousThreadTotal;
+          latestThreadTotal = undefined;
+          latestUsage = undefined;
+          emitCodexTurnCompletion(
+            turn.status,
+            suppressedDeferred,
+            finalUsage,
+            push
           );
+          await options.onComplete(completedTurnId);
         },
         "turn/started": () => options.onTurn(params),
       };
@@ -162,11 +256,17 @@ export function createCodexEvents(options: EventOptions) {
     },
     recordStep,
     report: tools.report,
+    setActiveTurnId,
     setRun(value: DriverRun) {
       run = value;
       activities.setRun(value);
       tools.reset();
       countedSteps.clear();
+      activeTurnId = undefined;
+      pendingTurnUsage.length = 0;
+      turnBaselineTotal = previousThreadTotal;
+      latestThreadTotal = undefined;
+      latestUsage = undefined;
       limitExceeded = false;
       steps = 0;
     },
@@ -226,28 +326,192 @@ function deltaPart(
   };
 }
 
-function usagePart(params: Record<string, unknown>): StreamPart {
-  const usage = record(record(params.tokenUsage).last);
+interface CodexUsageTotals {
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens?: number;
+  readonly totalTokens: number;
+}
+
+function emitCodexTurnCompletion(
+  status: unknown,
+  suppressedDeferred: boolean,
+  finalUsage: LanguageModelUsage | undefined,
+  push: (part: StreamPart) => void
+): void {
+  if (status === "completed") {
+    push({
+      finishReason: "stop",
+      rawFinishReason: "completed",
+      totalUsage: finalUsage ?? emptyCodexUsage(),
+      type: "finish",
+    });
+    return;
+  }
+  if (suppressedDeferred) {
+    if (finalUsage !== undefined) {
+      push({
+        finishReason: "other",
+        rawFinishReason: "interrupted",
+        totalUsage: finalUsage,
+        type: "finish",
+      });
+    }
+    return;
+  }
+  const label = String(status ?? "failed");
+  if (finalUsage !== undefined) {
+    push({
+      finishReason: "error",
+      rawFinishReason: label,
+      totalUsage: finalUsage,
+      type: "finish",
+    });
+  }
+  push({
+    error: new Error(`Codex turn ${label}.`),
+    type: "error",
+  });
+}
+
+function emptyCodexUsage(): LanguageModelUsage {
   return {
-    finishReason: "other",
-    rawFinishReason: undefined,
-    totalUsage: {
-      inputTokenDetails: {
-        cacheReadTokens: undefined,
-        cacheWriteTokens: undefined,
-        noCacheTokens: undefined,
-      },
-      inputTokens: tokenCount(usage.inputTokens),
-      outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
-      outputTokens: tokenCount(usage.outputTokens),
-      totalTokens: tokenCount(usage.totalTokens),
+    inputTokenDetails: {
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+      noCacheTokens: undefined,
     },
-    type: "finish",
+    inputTokens: 0,
+    outputTokenDetails: { reasoningTokens: undefined, textTokens: undefined },
+    outputTokens: 0,
+    totalTokens: 0,
   };
 }
 
+function parseCodexBreakdown(
+  raw: Record<string, unknown>
+): CodexUsageTotals | undefined {
+  if (
+    raw.inputTokens === undefined &&
+    raw.outputTokens === undefined &&
+    raw.totalTokens === undefined
+  ) {
+    return undefined;
+  }
+  const cacheReadTokens = optionalTokenCount(raw.cachedInputTokens);
+  const cacheWriteTokens = optionalTokenCount(raw.cacheWriteInputTokens);
+  const reasoningTokens = optionalTokenCount(raw.reasoningOutputTokens);
+  return {
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    inputTokens: tokenCount(raw.inputTokens),
+    outputTokens: tokenCount(raw.outputTokens),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    totalTokens: tokenCount(raw.totalTokens),
+  };
+}
+
+function subtractOptional(
+  current: number | undefined,
+  baseline: number | undefined
+): number | undefined {
+  if (current === undefined) {
+    return undefined;
+  }
+  return Math.max(0, current - (baseline ?? 0));
+}
+
+function subtractCodexTotals(
+  current: CodexUsageTotals,
+  baseline: CodexUsageTotals
+): CodexUsageTotals {
+  const cacheReadTokens = subtractOptional(
+    current.cacheReadTokens,
+    baseline.cacheReadTokens
+  );
+  const cacheWriteTokens = subtractOptional(
+    current.cacheWriteTokens,
+    baseline.cacheWriteTokens
+  );
+  const reasoningTokens = subtractOptional(
+    current.reasoningTokens,
+    baseline.reasoningTokens
+  );
+  return {
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    inputTokens: Math.max(0, current.inputTokens - baseline.inputTokens),
+    outputTokens: Math.max(0, current.outputTokens - baseline.outputTokens),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    totalTokens: Math.max(0, current.totalTokens - baseline.totalTokens),
+  };
+}
+
+function toLanguageModelUsage(totals: CodexUsageTotals): LanguageModelUsage {
+  const hasCacheBreakdown =
+    totals.cacheReadTokens !== undefined ||
+    totals.cacheWriteTokens !== undefined;
+  return {
+    inputTokenDetails: {
+      cacheReadTokens: totals.cacheReadTokens,
+      cacheWriteTokens: totals.cacheWriteTokens,
+      noCacheTokens: hasCacheBreakdown
+        ? Math.max(
+            0,
+            totals.inputTokens -
+              (totals.cacheReadTokens ?? 0) -
+              (totals.cacheWriteTokens ?? 0)
+          )
+        : undefined,
+    },
+    inputTokens: totals.inputTokens,
+    outputTokenDetails: {
+      reasoningTokens: totals.reasoningTokens,
+      textTokens: undefined,
+    },
+    outputTokens: totals.outputTokens,
+    totalTokens: totals.totalTokens,
+  };
+}
+
+function codexUsageUpdate(
+  params: Record<string, unknown>,
+  baseline: CodexUsageTotals | undefined
+): {
+  readonly baseline?: CodexUsageTotals;
+  readonly total?: CodexUsageTotals;
+  readonly usage: LanguageModelUsage;
+} {
+  const tokenUsage = record(params.tokenUsage);
+  const total = parseCodexBreakdown(record(tokenUsage.total));
+  const last = parseCodexBreakdown(record(tokenUsage.last));
+  if (total !== undefined) {
+    const resolvedBaseline =
+      baseline ??
+      (last === undefined
+        ? { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+        : subtractCodexTotals(total, last));
+    return {
+      baseline: resolvedBaseline,
+      total,
+      usage: toLanguageModelUsage(subtractCodexTotals(total, resolvedBaseline)),
+    };
+  }
+  return {
+    usage: last === undefined ? emptyCodexUsage() : toLanguageModelUsage(last),
+  };
+}
+
+function optionalTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function tokenCount(value: unknown): number {
-  return typeof value === "number" ? value : 0;
+  return optionalTokenCount(value) ?? 0;
 }
 
 function itemToolName(item: Record<string, unknown>): string {

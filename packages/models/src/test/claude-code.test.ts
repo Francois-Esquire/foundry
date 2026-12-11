@@ -1,18 +1,21 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import type {
   Options,
   SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  Capability,
-  HarnessActivity,
-  HarnessPermissionRequest,
-  HarnessQuestionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessActivity,
+  type HarnessPermissionRequest,
+  type HarnessQuestionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import { claudeCodeCallCost, Models } from "@foundry/models";
 import {
@@ -1382,7 +1385,7 @@ process.stdout.write(
         config: {
           available: true,
           defaultSettings: {
-            effort: "high",
+            effort: "xhigh",
             pathToClaudeCodeExecutable: promptBin,
             systemPrompt: "default system",
           },
@@ -1396,7 +1399,7 @@ process.stdout.write(
         ),
         "forwards defaultSettings.systemPrompt and defaultSettings.effort on generate"
       ).toEqual({
-        effort: "high",
+        effort: "xhigh",
         hasEffortFlag: true,
         system: "default system",
       });
@@ -1411,7 +1414,7 @@ process.stdout.write(
         ),
         "per-request system overrides defaultSettings.systemPrompt while keeping effort"
       ).toEqual({
-        effort: "high",
+        effort: "xhigh",
         hasEffortFlag: true,
         system: "override system",
       });
@@ -1424,7 +1427,7 @@ process.stdout.write(
         )?.output,
         "forwards defaultSettings.effort on generateObject"
       ).toEqual({
-        effort: "high",
+        effort: "xhigh",
         hasEffortFlag: true,
         system: "default system",
       });
@@ -1511,6 +1514,509 @@ process.stdout.write(
     } finally {
       fake.remove();
     }
+  });
+  it("hardens Claude env defaults, promptCacheTtl, systemPrompt shapes, and SessionExpiredError emission", async () => {
+    const presetSystemPrompt = {
+      append: "Workspace policy.",
+      preset: "claude_code" as const,
+      snapshot: true,
+      type: "preset" as const,
+    };
+    const presetRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        promptCacheTtl: "1h",
+        settings: {
+          env: { ANTHROPIC_API_KEY: "scoped" },
+          systemPrompt: presetSystemPrompt,
+        },
+      }
+    );
+    await collect(
+      await presetRun.driver.run(
+        runOptions({
+          tools: {
+            probe: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      presetRun.seen.options?.systemPrompt,
+      "preset systemPrompt with snapshot passes through untouched"
+    ).toEqual(presetSystemPrompt);
+    expect(
+      presetRun.seen.options?.env,
+      "MCP attachment defaults MCP_CONNECTION_NONBLOCKING=0 and applies configured promptCacheTtl"
+    ).toEqual({
+      ANTHROPIC_API_KEY: "scoped",
+      CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+      MCP_CONNECTION_NONBLOCKING: "0",
+    });
+
+    const explicitEnvRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        promptCacheTtl: "1h",
+        settings: {
+          env: {
+            ANTHROPIC_API_KEY: "scoped",
+            CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+            MCP_CONNECTION_NONBLOCKING: "1",
+          },
+          systemPrompt: "Custom standalone prompt",
+        },
+      }
+    );
+    await collect(
+      await explicitEnvRun.driver.run(
+        runOptions({ nativeSessionId: "resume-explicit" })
+      )
+    );
+    expect(
+      explicitEnvRun.seen.options?.systemPrompt,
+      "custom string systemPrompt stays supported"
+    ).toBe("Custom standalone prompt");
+    expect(
+      explicitEnvRun.seen.options?.env,
+      "explicit caller env vars win over defaults"
+    ).toEqual({
+      ANTHROPIC_API_KEY: "scoped",
+      CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+      MCP_CONNECTION_NONBLOCKING: "1",
+    });
+
+    const freshNoMcpRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        settings: { env: { ANTHROPIC_API_KEY: "scoped" } },
+      }
+    );
+    await collect(await freshNoMcpRun.driver.run(runOptions()));
+    expect(
+      freshNoMcpRun.seen.options?.env,
+      "fresh turn without MCP or promptCacheTtl leaves env clean"
+    ).toEqual({ ANTHROPIC_API_KEY: "scoped" });
+
+    const callerMcpOnlyRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        settings: {
+          env: { ANTHROPIC_API_KEY: "scoped" },
+          mcpServers: {
+            caller: { command: "echo", type: "stdio" },
+          },
+        },
+      }
+    );
+    await collect(await callerMcpOnlyRun.driver.run(runOptions()));
+    expect(
+      callerMcpOnlyRun.seen.options?.env,
+      "fresh turn with caller-configured settings.mcpServers defaults MCP_CONNECTION_NONBLOCKING=0"
+    ).toEqual({
+      ANTHROPIC_API_KEY: "scoped",
+      MCP_CONNECTION_NONBLOCKING: "0",
+    });
+
+    const resumeNoMcpRun = scripted(
+      async (_settings, { emit }) => {
+        await emit({ subtype: "success", type: "result", usage: {} } as never);
+      },
+      {
+        settings: { env: { ANTHROPIC_API_KEY: "scoped" } },
+      }
+    );
+    await collect(
+      await resumeNoMcpRun.driver.run(
+        runOptions({ nativeSessionId: "resume-only" })
+      )
+    );
+    expect(
+      resumeNoMcpRun.seen.options?.env,
+      "resumed turn without MCP still defaults MCP_CONNECTION_NONBLOCKING=0"
+    ).toEqual({
+      ANTHROPIC_API_KEY: "scoped",
+      MCP_CONNECTION_NONBLOCKING: "0",
+    });
+
+    const resultExpired = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: [
+          "No conversation found with session ID: stale-claude-1 (secret=sk-leak)",
+        ],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: { input_tokens: 1, output_tokens: 0 },
+      } as never);
+    });
+    const resultExpiredError = await collect(
+      await resultExpired.driver.run(
+        runOptions({ nativeSessionId: "stale-claude-1" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(resultExpiredError),
+      "expired resumed result throws SessionExpiredError"
+    ).toBe(true);
+    expect(
+      (resultExpiredError as SessionExpiredError).nativeSessionId,
+      "SessionExpiredError carries resumed session id"
+    ).toBe("stale-claude-1");
+    expect(
+      (resultExpiredError as Error).message,
+      "SessionExpiredError never leaks raw CLI diagnostics"
+    ).not.toContain("sk-leak");
+
+    const stderrChunks: string[] = [];
+    const stderrExpired = scripted(
+      async (settings) => {
+        settings.stderr?.(
+          "No conversation found with session ID: stale-claude-stderr\n"
+        );
+        throw new Error("Claude Code process exited with code 1");
+      },
+      {
+        settings: {
+          stderr: (chunk) => {
+            stderrChunks.push(chunk);
+          },
+        },
+      }
+    );
+    const stderrExpiredError = await collect(
+      await stderrExpired.driver.run(
+        runOptions({ nativeSessionId: "stale-claude-stderr" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(stderrExpiredError),
+      "stream error with missing-conversation stderr throws SessionExpiredError"
+    ).toBe(true);
+    expect((stderrExpiredError as SessionExpiredError).nativeSessionId).toBe(
+      "stale-claude-stderr"
+    );
+    expect(
+      stderrChunks.join(""),
+      "upstream stderr callback still receives data"
+    ).toContain("stale-claude-stderr");
+
+    const preStreamExpired = createClaudeCodeDriver({
+      agentId: "agent-1",
+      createQuery: () => {
+        throw new Error("Invalid session ID: stale-sync");
+      },
+      cwd: "/workspace",
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+    await expect(
+      preStreamExpired.run(runOptions({ nativeSessionId: "stale-sync" })),
+      "pre-stream session-expired error throws SessionExpiredError"
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        SessionExpiredError.is(error) && error.nativeSessionId === "stale-sync"
+    );
+
+    const genericFailure = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["Rate limit exceeded: sk-secret-token"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const genericParts = await collect(
+      await genericFailure.driver.run(
+        runOptions({ nativeSessionId: "live-session" })
+      )
+    );
+    expect(
+      genericParts,
+      "non-expired resumed failure keeps generic withheld error"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const nonResumedMissing = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["No conversation found with session ID: unexpected"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const nonResumedParts = await collect(
+      await nonResumedMissing.driver.run(runOptions())
+    );
+    expect(
+      nonResumedParts,
+      "fresh turn without nativeSessionId does not emit SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const structuredStartupExpired = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: [],
+        is_error: true,
+        startup_failure_reason: "resume_target_not_found",
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const structuredStartupErr = await collect(
+      await structuredStartupExpired.driver.run(
+        runOptions({ nativeSessionId: "stale-startup-reason" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(structuredStartupErr),
+      "startup_failure_reason=resume_target_not_found throws SessionExpiredError"
+    ).toBe(true);
+
+    const authSessionError = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["OAuth session expired, please log in again"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    expect(
+      await collect(
+        await authSessionError.driver.run(
+          runOptions({ nativeSessionId: "live-oauth-session" })
+        )
+      ),
+      "OAuth auth error does not false-positive as SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const afterOutputError = scripted(async (_settings, { emit }) => {
+      await emit({
+        event: {
+          delta: { text: "partial", type: "text_delta" },
+          index: 0,
+          type: "content_block_delta",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      await emit({
+        errors: ["No conversation found with session ID: mid-stream"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const afterOutputParts = await collect(
+      await afterOutputError.driver.run(
+        runOptions({ nativeSessionId: "live-after-output" })
+      )
+    );
+    expect(
+      afterOutputParts,
+      "errors after streamed output do not convert to SessionExpiredError"
+    ).toContainEqual({
+      error: new Error(
+        "Claude Code turn failed; raw CLI diagnostics are withheld."
+      ),
+      type: "error",
+    });
+
+    const tappedStderr = new PassThrough();
+    const spawnedStderrRun = scripted(
+      async (settings) => {
+        settings.spawnClaudeCodeProcess?.({
+          args: [],
+          command: "claude",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        tappedStderr.write(
+          "No conversation found with session ID: stale-spawn-stderr\n"
+        );
+        throw new Error("Claude Code process exited with code 1");
+      },
+      {
+        spawnClaudeCodeProcess: () =>
+          Object.assign(new EventEmitter(), {
+            exitCode: null,
+            kill: () => true,
+            killed: false,
+            stderr: tappedStderr,
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+          }) as never,
+      }
+    );
+    const tappedStderrErr = await collect(
+      await spawnedStderrRun.driver.run(
+        runOptions({ nativeSessionId: "stale-spawn-stderr" })
+      )
+    ).catch((error: unknown) => error);
+    expect(
+      SessionExpiredError.is(tappedStderrErr),
+      "tapped spawnClaudeCodeProcess stderr triggers SessionExpiredError"
+    ).toBe(true);
+    expect((tappedStderrErr as SessionExpiredError).nativeSessionId).toBe(
+      "stale-spawn-stderr"
+    );
+
+    const mcpSessionStderrRun = scripted(async (settings) => {
+      settings.stderr?.("MCP session not found for server foo\n");
+      throw new Error("Claude Code process exited with code 1");
+    });
+    expect(
+      await collect(
+        await mcpSessionStderrRun.driver.run(
+          runOptions({ nativeSessionId: "live-mcp-session" })
+        )
+      ),
+      "unrelated MCP session not found stderr does not emit SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const mismatchedIdResult = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["No conversation found with session ID: different-session-id"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    expect(
+      await collect(
+        await mismatchedIdResult.driver.run(
+          runOptions({ nativeSessionId: "expected-session-id" })
+        )
+      ),
+      "mismatched session ID diagnostic does not emit SessionExpiredError"
+    ).toEqual([
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const emptyBlockStartResult = scripted(async (_settings, { emit }) => {
+      await emit({
+        event: {
+          content_block: { text: "", type: "text" },
+          index: 0,
+          type: "content_block_start",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      await emit({
+        errors: [
+          "No conversation found with session ID: stale-after-empty-start",
+        ],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+        usage: {},
+      } as never);
+    });
+    const emptyBlockStartResultParts: unknown[] = [];
+    let emptyBlockStartResultErr: unknown;
+    try {
+      for await (const part of await emptyBlockStartResult.driver.run(
+        runOptions({ nativeSessionId: "stale-after-empty-start" })
+      )) {
+        emptyBlockStartResultParts.push(part);
+      }
+    } catch (error) {
+      emptyBlockStartResultErr = error;
+    }
+    expect(
+      SessionExpiredError.is(emptyBlockStartResultErr),
+      "error result after content_block_start with no delta still throws SessionExpiredError"
+    ).toBe(true);
+    expect(
+      emptyBlockStartResultParts,
+      "no orphan text-end emitted before SessionExpiredError after empty content_block_start"
+    ).toEqual([]);
+
+    const emptyBlockStartThrow = scripted(async (settings, { emit }) => {
+      await emit({
+        event: {
+          content_block: { thinking: "", type: "thinking" },
+          index: 0,
+          type: "content_block_start",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      settings.stderr?.(
+        "No conversation found with session ID: stale-after-empty-throw\n"
+      );
+      throw new Error("Claude Code process exited with code 1");
+    });
+    const emptyBlockStartThrowParts: unknown[] = [];
+    let emptyBlockStartThrowErr: unknown;
+    try {
+      for await (const part of await emptyBlockStartThrow.driver.run(
+        runOptions({ nativeSessionId: "stale-after-empty-throw" })
+      )) {
+        emptyBlockStartThrowParts.push(part);
+      }
+    } catch (error) {
+      emptyBlockStartThrowErr = error;
+    }
+    expect(
+      SessionExpiredError.is(emptyBlockStartThrowErr),
+      "iterator error after content_block_start with no delta still throws SessionExpiredError"
+    ).toBe(true);
+    expect(
+      emptyBlockStartThrowParts,
+      "no orphan reasoning-end emitted before SessionExpiredError on iterator error"
+    ).toEqual([]);
   });
 });
 

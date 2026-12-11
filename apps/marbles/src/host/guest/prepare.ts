@@ -10,6 +10,8 @@ import {
   type CliHarness,
   type GuestArtifact,
   type GuestAuth,
+  type GuestDescriptor,
+  isCliHarness,
   isGuestArchitecture,
 } from "~/lib/managers/cli-harnesses";
 
@@ -22,14 +24,16 @@ const manifestSchema = z.object({
 });
 
 export function guestArtifact(
-  harness: CliHarness,
+  harness: CliHarness | Pick<GuestDescriptor<never>, "artifact">,
   architecture: string
 ): GuestArtifact {
   const machine = architecture.trim();
   if (!isGuestArchitecture(machine)) {
     throw new Error(`Unsupported guest architecture: ${machine}`);
   }
-  return CLI_HARNESSES[harness].artifact(machine);
+  const descriptor =
+    typeof harness === "string" ? CLI_HARNESSES[harness] : harness;
+  return descriptor.artifact(machine);
 }
 
 async function downloadGuestCli(
@@ -126,21 +130,75 @@ export interface PreparedGuest {
 
 type GuestProvisioningMode = "auto" | "prebaked" | "upload";
 
-interface PrepareGuestOptions<H extends CliHarness> {
-  readonly auth: GuestAuth<H>;
+interface PrepareGuestBaseOptions {
   readonly download?: typeof downloadGuestCli;
-  readonly harness: H;
   readonly preinstalledExecutable?: string;
   readonly provisioning?: GuestProvisioningMode;
   readonly sessionId: string;
   readonly signal: AbortSignal;
 }
 
-const preparedHarnesses = new WeakMap<Container, Map<CliHarness, string>>();
+interface PrepareBuiltinGuestOptions<H extends CliHarness = CliHarness>
+  extends PrepareGuestBaseOptions {
+  readonly auth: GuestAuth<H>;
+  readonly guest?: GuestDescriptor<GuestAuth<H>>;
+  readonly harness: H;
+}
 
-export async function prepareGuest<H extends CliHarness>(
+interface PrepareCustomGuestOptions<H extends string, Auth>
+  extends PrepareGuestBaseOptions {
+  readonly auth: Auth;
+  readonly guest: GuestDescriptor<Auth>;
+  readonly harness: H extends CliHarness ? never : H;
+}
+
+const preparedHarnesses = new WeakMap<
+  Container,
+  WeakMap<GuestDescriptor<unknown>, Map<string, string>>
+>();
+
+function cachePreparedExecutable(
   container: Container,
-  options: PrepareGuestOptions<H>
+  descriptor: GuestDescriptor<unknown>,
+  cacheKey: string,
+  executable: string
+): void {
+  let byDescriptor = preparedHarnesses.get(container);
+  if (byDescriptor === undefined) {
+    byDescriptor = new WeakMap();
+    preparedHarnesses.set(container, byDescriptor);
+  }
+  let cached = byDescriptor.get(descriptor);
+  if (cached === undefined) {
+    cached = new Map();
+    byDescriptor.set(descriptor, cached);
+  }
+  cached.set(cacheKey, executable);
+}
+
+function assertValidStateDir(stateDir: string): void {
+  if (
+    stateDir.length === 0 ||
+    stateDir.startsWith("/") ||
+    stateDir.split("/").some((segment) => segment === "" || segment === "..")
+  ) {
+    throw new Error(`Invalid guest state directory: "${stateDir}".`);
+  }
+}
+
+export function prepareGuest<H extends CliHarness>(
+  container: Container,
+  options: PrepareBuiltinGuestOptions<H>
+): Promise<PreparedGuest>;
+export function prepareGuest<H extends string, Auth>(
+  container: Container,
+  options: PrepareCustomGuestOptions<H, Auth>
+): Promise<PreparedGuest>;
+export async function prepareGuest(
+  container: Container,
+  options:
+    | PrepareBuiltinGuestOptions
+    | PrepareCustomGuestOptions<string, unknown>
 ): Promise<PreparedGuest> {
   const exec = async (argv: string[]) => {
     const result = await container.commands.exec(argv, {
@@ -153,9 +211,20 @@ export async function prepareGuest<H extends CliHarness>(
     }
     return result.stdout;
   };
-  const descriptor = CLI_HARNESSES[options.harness];
+  const descriptor =
+    options.guest ??
+    (isCliHarness(options.harness)
+      ? (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>)
+      : undefined);
+  if (descriptor === undefined) {
+    throw new Error(
+      `Guest harness "${options.harness}" requires a guest descriptor.`
+    );
+  }
+  assertValidStateDir(descriptor.stateDir);
   const state = `/var/lib/foundry/sessions/${createHash("sha256").update(options.sessionId).digest("hex")}`;
   const provisioning = options.provisioning ?? "auto";
+  const cacheKey = `${options.harness}:${descriptor.expectedVersion}`;
 
   const prepared = (executable: string): PreparedGuest => ({
     environment: {
@@ -168,19 +237,19 @@ export async function prepareGuest<H extends CliHarness>(
         "/usr/bin",
         "/bin",
       ].join(":"),
-      ...descriptor.env(state, options.auth),
+      ...descriptor.env(state, options.auth as never),
     },
     executable,
   });
   const existing =
     options.preinstalledExecutable ??
-    preparedHarnesses.get(container)?.get(options.harness);
+    preparedHarnesses.get(container)?.get(descriptor)?.get(cacheKey);
   if (existing !== undefined) {
     await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
     return prepared(existing);
   }
 
-  const artifact = guestArtifact(options.harness, await exec(["uname", "-m"]));
+  const artifact = guestArtifact(descriptor, await exec(["uname", "-m"]));
   await exec([
     "mkdir",
     "-p",
@@ -236,8 +305,6 @@ export async function prepareGuest<H extends CliHarness>(
       );
     }
   }
-  const cached = preparedHarnesses.get(container) ?? new Map();
-  cached.set(options.harness, artifact.executable);
-  preparedHarnesses.set(container, cached);
+  cachePreparedExecutable(container, descriptor, cacheKey, artifact.executable);
   return prepared(artifact.executable);
 }

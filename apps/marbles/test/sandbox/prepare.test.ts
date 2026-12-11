@@ -4,7 +4,10 @@ import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { guestAuth } from "~/host/guest/credentials";
 import { guestArtifact, prepareGuest } from "~/host/guest/prepare";
-import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
+import {
+  CLI_HARNESSES,
+  type GuestDescriptor,
+} from "~/lib/managers/cli-harnesses";
 
 describe("guest CLI preparation", () => {
   it("pins the SDK paired native binaries for both Linux architectures", () => {
@@ -36,7 +39,7 @@ describe("guest CLI preparation", () => {
     expect(codex).toMatchObject({
       executable: "/opt/foundry/bin/codex",
       packageName: "@openai/codex",
-      version: "0.144.6-linux-x64",
+      version: "0.166.0-linux-x64",
     });
     expect(codex.files).toContainEqual({
       executable: true,
@@ -48,6 +51,10 @@ describe("guest CLI preparation", () => {
       member: "package/vendor/x86_64-unknown-linux-musl/codex-package.json",
       path: "/opt/foundry/codex-package.json",
     });
+    expect(
+      codex.files.some((file) => file.member.includes("zsh")),
+      "0.166.0 omits removed zsh member"
+    ).toBe(false);
     expect(guestArtifact("codex", "aarch64").files[0]?.member).toBe(
       "package/vendor/aarch64-unknown-linux-musl/bin/codex"
     );
@@ -135,6 +142,177 @@ describe("guest CLI preparation", () => {
         JSON.stringify([...(runtime.handles[0]?.files ?? [])])
       ).not.toContain("key-first");
       expect(first.environment.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+
+      let agyInstalled = false;
+      const installedBins = new Set<string>();
+      const agyRuntime = createFakeDriver({
+        exec: (command) => {
+          if (command[0] === "uname") {
+            return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+          }
+          if (command[0] === "chmod" && command[2] !== undefined) {
+            agyInstalled = true;
+            installedBins.add(command[2]);
+          }
+          if (command[1] === "--version") {
+            const present =
+              command[0] !== undefined && installedBins.has(command[0]);
+            return {
+              exitCode: present && agyInstalled ? 0 : 127,
+              stderr: "",
+              stdout: present && agyInstalled ? "agy 1.2.3" : "",
+            };
+          }
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      });
+      const agyContainers = createContainers({
+        driver: agyRuntime,
+        instanceLabel: "prepare-open-descriptor",
+        store: new MemoryContainerStore(),
+      });
+      const agyContainer = await agyContainers.start({ image: "fixture" });
+      try {
+        const agyDescriptor: GuestDescriptor<{ readonly token: string }> = {
+          artifact: (arch) => ({
+            executable: "/opt/foundry/bin/agy",
+            files: [
+              {
+                executable: true,
+                member: `agy-${arch}/agy`,
+                path: "/opt/foundry/bin/agy",
+              },
+            ],
+            packageName: "@example/agy",
+            version: "1.2.3",
+          }),
+          env: (state, auth) => ({
+            AGY_HOME: `${state}/agy`,
+            AGY_TOKEN: auth.token,
+          }),
+          expectedVersion: "1.2.3",
+          pathEntries: ["/opt/foundry/agy-bin"],
+          reservedEnvironment: ["AGY_TOKEN"],
+          stateDir: "agy",
+        };
+        expect(guestArtifact(agyDescriptor, "x86_64")).toMatchObject({
+          executable: "/opt/foundry/bin/agy",
+          version: "1.2.3",
+        });
+        const agyDownload = vi.fn(async () => ({
+          "/opt/foundry/bin/agy": new Uint8Array([9, 8, 7]),
+        }));
+        const agyFirst = await prepareGuest(agyContainer, {
+          auth: { token: "agy-secret-1" },
+          download: agyDownload,
+          guest: agyDescriptor,
+          harness: "agy",
+          sessionId: "agy-sess-1",
+          signal: new AbortController().signal,
+        });
+        const agySecond = await prepareGuest(agyContainer, {
+          auth: { token: "agy-secret-2" },
+          download: agyDownload,
+          guest: agyDescriptor,
+          harness: "agy",
+          sessionId: "agy-sess-2",
+          signal: new AbortController().signal,
+        });
+        expect(
+          agyDownload,
+          "custom descriptor downloads once"
+        ).toHaveBeenCalledTimes(1);
+        expect(agyFirst.executable).toBe("/opt/foundry/bin/agy");
+        expect(agyFirst.environment.AGY_TOKEN).toBe("agy-secret-1");
+        expect(agySecond.environment.AGY_TOKEN).toBe("agy-secret-2");
+        expect(agyFirst.environment.PATH).toContain("/opt/foundry/agy-bin");
+        expect(agyFirst.environment.AGY_HOME).not.toBe(
+          agySecond.environment.AGY_HOME
+        );
+
+        const altAgyDescriptor: GuestDescriptor<{ readonly token: string }> = {
+          ...agyDescriptor,
+          artifact: (arch) => ({
+            executable: "/opt/foundry/bin/agy-alt",
+            files: [
+              {
+                executable: true,
+                member: `agy-alt-${arch}/agy`,
+                path: "/opt/foundry/bin/agy-alt",
+              },
+            ],
+            packageName: "@example/agy-alt",
+            version: "1.2.3",
+          }),
+          env: (state, auth) => ({
+            AGY_ALT_HOME: `${state}/agy-alt`,
+            AGY_TOKEN: auth.token,
+          }),
+          stateDir: "agy-alt",
+        };
+        const altAgyDownload = vi.fn(async () => ({
+          "/opt/foundry/bin/agy-alt": new Uint8Array([4, 5, 6]),
+        }));
+        const agyAlt = await prepareGuest(agyContainer, {
+          auth: { token: "agy-alt-secret" },
+          download: altAgyDownload,
+          guest: altAgyDescriptor,
+          harness: "agy",
+          sessionId: "agy-alt-sess",
+          signal: new AbortController().signal,
+        });
+        expect(
+          altAgyDownload,
+          "distinct descriptor with same harness name and version does not reuse cached executable"
+        ).toHaveBeenCalledTimes(1);
+        expect(agyAlt.executable).toBe("/opt/foundry/bin/agy-alt");
+        expect(agyAlt.environment.AGY_ALT_HOME).toContain("/agy-alt");
+
+        await expect(
+          prepareGuest(agyContainer, {
+            auth: { token: "x" },
+            guest: { ...agyDescriptor, stateDir: "../escape" },
+            harness: "agy",
+            sessionId: "bad-state",
+            signal: new AbortController().signal,
+          }),
+          "rejects escaping guest stateDir"
+        ).rejects.toThrow("Invalid guest state directory");
+        const checkBuiltinAuthTyping = () =>
+          // @ts-expect-error Codex does not accept Claude OAuth credentials.
+          prepareGuest(agyContainer, {
+            auth: { kind: "oauth", token: "wrong-kind" },
+            harness: "codex",
+            sessionId: "bad-type",
+            signal: new AbortController().signal,
+          });
+        const checkBuiltinOverrideAuthTyping = () =>
+          prepareGuest(agyContainer, {
+            auth: { kind: "oauth", token: "wrong-kind" },
+            guest: agyDescriptor as unknown as GuestDescriptor<{
+              readonly kind: "oauth";
+              readonly token: string;
+            }>,
+            // @ts-expect-error Built-in CliHarness cannot fall through to PrepareCustomGuestOptions with mismatched auth.
+            harness: "codex",
+            sessionId: "bad-override-type",
+            signal: new AbortController().signal,
+          });
+        expect(typeof checkBuiltinAuthTyping).toBe("function");
+        expect(typeof checkBuiltinOverrideAuthTyping).toBe("function");
+
+        await expect(
+          prepareGuest(agyContainer, {
+            auth: { token: "x" },
+            harness: "unknown-acp",
+            sessionId: "missing-desc",
+            signal: new AbortController().signal,
+          } as never),
+          "rejects unknown harness without guest descriptor"
+        ).rejects.toThrow("requires a guest descriptor");
+      } finally {
+        await agyContainers.shutdown();
+      }
     } finally {
       await containers.shutdown();
     }
