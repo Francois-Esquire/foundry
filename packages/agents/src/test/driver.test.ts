@@ -668,7 +668,12 @@ describe("turns through a native driver", () => {
       );
       throw new Error("unexpected permission result");
     };
-    const { driver } = nativeDriver([blocked, blocked]);
+    const interruptBeforeSignalAbort: boolean[] = [];
+    const { driver, received } = nativeDriver([blocked, blocked], {
+      interrupt: async () => {
+        interruptBeforeSignalAbort.push(received[0]?.signal.aborted === false);
+      },
+    });
     const session = createDriverSession(config, driver);
     expect(session.activity, "idle before turn").toBe("idle");
 
@@ -679,6 +684,10 @@ describe("turns through a native driver", () => {
     );
     await vi.waitFor(() => expect(approvals, "asked").toEqual(["Bash"]));
     await session.interrupt();
+    expect(
+      interruptBeforeSignalAbort,
+      "driver.interrupt runs before turn signal is aborted"
+    ).toEqual([true]);
     expect(await interrupted, "interrupted turn").toMatchObject({
       parts: expect.arrayContaining([
         { message: "Harness turn interrupted.", type: "error" },

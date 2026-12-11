@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asSchema } from "ai";
@@ -11,6 +11,7 @@ import type {
 } from "../../text-generator";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { validateFlexibleSchema } from "../harness/tool-exec";
+import { openCodexAppServer } from "./account";
 import { sanitizeCodexOutputSchema } from "./driver";
 
 const CODEX_ISOLATION_ARGS = [
@@ -33,9 +34,41 @@ export interface CodexTextGeneratorOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly modelId?: string;
+  readonly subscription?: boolean;
   readonly timeoutMs?: number;
 }
 
+function hasExplicitApiKey(
+  env: Readonly<Record<string, string | undefined>>
+): boolean {
+  return Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim());
+}
+
+async function verifyCodexSubscription(
+  binPath: string,
+  env: Readonly<Record<string, string>>,
+  signal?: AbortSignal
+): Promise<void> {
+  const server = await openCodexAppServer({
+    binPath,
+    env,
+    ...(signal === undefined ? {} : { signal }),
+    subscription: true,
+  });
+  await server.close();
+}
+
+function definedEnv(
+  env: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
 async function readOutputMessage(
   outputPath: string,
   stdout: string
@@ -59,10 +92,28 @@ export function createCodexTextGenerator(
     const schemaPath =
       schema === undefined ? undefined : join(scratchDir, "schema.json");
     const cwd = config.cwd ?? scratchDir;
-    const env = config.env ?? process.env;
+    const baseEnv = config.env ?? process.env;
     const modelId = request.modelId ?? config.modelId;
 
     try {
+      if (config.subscription === true) {
+        await verifyCodexSubscription(
+          binPath,
+          definedEnv(baseEnv),
+          request.signal
+        );
+      }
+      let env: Readonly<Record<string, string | undefined>> = baseEnv;
+      if (config.subscription !== true && hasExplicitApiKey(baseEnv)) {
+        const isolatedHome = join(scratchDir, "codex-home");
+        await mkdir(isolatedHome, { mode: 0o700 });
+        await writeFile(
+          join(isolatedHome, "config.toml"),
+          'cli_auth_credentials_store = "ephemeral"\n',
+          { encoding: "utf8", mode: 0o600 }
+        );
+        env = { ...baseEnv, CODEX_HOME: isolatedHome };
+      }
       if (schemaPath !== undefined) {
         await writeFile(
           schemaPath,

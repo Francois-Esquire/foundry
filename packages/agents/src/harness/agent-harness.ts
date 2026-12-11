@@ -21,7 +21,7 @@ import { LoopAgent } from "./loop-agent";
 import type { ApprovalHook } from "./permission";
 import { createHarnessPermission } from "./permission";
 import { createProfileReconciler } from "./permission-profile";
-import type { StreamPart } from "./stream-transform";
+import { bindDeniedReasonReader, type StreamPart } from "./stream-transform";
 import {
   attachTurnPermitState,
   compileTools,
@@ -75,6 +75,8 @@ export class AgentHarness {
   readonly #releasePendingPermits: ReturnType<
     typeof compileTools
   >["releasePendingPermits"];
+  readonly #deniedCalls = new Map<string, string>();
+  #activeStreams = 0;
   readonly #toolsContext: Record<string, unknown>;
 
   constructor(settings: AgentHarnessSettings, context?: TurnContext) {
@@ -123,6 +125,9 @@ export class AgentHarness {
       authoritySessionId,
       authorization: this.authorization,
       ...(ensureProfile === undefined ? {} : { ensureProfile }),
+      onDenied: (toolCallId, reason) => {
+        this.#deniedCalls.set(toolCallId, reason);
+      },
       ...(resolvedPermission === undefined
         ? {}
         : { permission: resolvedPermission }),
@@ -160,10 +165,19 @@ export class AgentHarness {
       turnState.toolCallIds.clear();
     };
     turnSignal.addEventListener("abort", releaseTurn, { once: true });
+    this.#activeStreams += 1;
+    let streamCleaned = false;
     const cleanup = () => {
       turnState.ended = true;
       turnSignal.removeEventListener("abort", releaseTurn);
       releaseTurn();
+      if (!streamCleaned) {
+        streamCleaned = true;
+        this.#activeStreams = Math.max(0, this.#activeStreams - 1);
+        if (this.#activeStreams === 0) {
+          this.#deniedCalls.clear();
+        }
+      }
     };
 
     let result: StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>;
@@ -186,8 +200,8 @@ export class AgentHarness {
       throw error;
     }
 
-    return {
-      parts: withStreamCleanup(
+    const parts = bindDeniedReasonReader(
+      withStreamCleanup(
         withToolCallRegistration(result.stream, this.#registrationFor, {
           experimentalContext: this.#toolsContext,
           messages: opts.messages ?? [],
@@ -197,6 +211,17 @@ export class AgentHarness {
         },
         cleanup
       ),
+      (toolCallId) => {
+        const reason = this.#deniedCalls.get(toolCallId);
+        if (reason !== undefined) {
+          this.#deniedCalls.delete(toolCallId);
+        }
+        return reason;
+      }
+    );
+
+    return {
+      parts,
       result,
     };
   }

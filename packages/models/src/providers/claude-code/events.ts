@@ -95,15 +95,28 @@ export interface ConsumeClaudeQueryOptions {
 }
 
 interface StreamTracker {
+  hasPendingStructuredOutput: boolean;
   readonly openReasoning: Map<number, string>;
   readonly openText: Map<number, string>;
   partSeq: number;
   pendingFinish: StreamPart | undefined;
+  pendingStructuredOutput: unknown;
   streamedText: boolean;
   streamedThinkingThisAssistant: boolean;
   streamedThisAssistant: boolean;
   suppressedDeferredError: boolean;
   usageAcc: LanguageModelUsage | undefined;
+}
+
+function* flushPendingOnDone(tracker: StreamTracker): Generator<StreamPart> {
+  if (tracker.hasPendingStructuredOutput) {
+    yield* emitStructuredText(tracker.pendingStructuredOutput, tracker);
+    clearPendingStructured(tracker);
+  }
+  if (tracker.pendingFinish !== undefined) {
+    yield tracker.pendingFinish;
+    tracker.pendingFinish = undefined;
+  }
 }
 
 export async function* consume(
@@ -112,10 +125,12 @@ export async function* consume(
 ): AsyncGenerator<StreamPart> {
   const iterator = query[Symbol.asyncIterator]();
   const tracker: StreamTracker = {
+    hasPendingStructuredOutput: false,
     openReasoning: new Map(),
     openText: new Map(),
     partSeq: 0,
     pendingFinish: undefined,
+    pendingStructuredOutput: undefined,
     streamedText: false,
     streamedThinkingThisAssistant: false,
     streamedThisAssistant: false,
@@ -132,10 +147,7 @@ export async function* consume(
         break;
       }
       if (step.kind === "done") {
-        if (tracker.pendingFinish !== undefined) {
-          yield tracker.pendingFinish;
-          tracker.pendingFinish = undefined;
-        }
+        yield* flushPendingOnDone(tracker);
         break;
       }
       if (step.kind === "error") {
@@ -344,6 +356,21 @@ function resetTurnStreamState(tracker: StreamTracker): void {
   tracker.streamedThinkingThisAssistant = false;
 }
 
+function clearPendingStructured(tracker: StreamTracker): void {
+  tracker.hasPendingStructuredOutput = false;
+  tracker.pendingStructuredOutput = undefined;
+}
+
+function* emitStructuredText(
+  structuredOutput: unknown,
+  tracker: StreamTracker
+): Generator<StreamPart> {
+  tracker.partSeq += 1;
+  const id = `text-${tracker.partSeq}`;
+  yield { id, text: JSON.stringify(structuredOutput), type: "text-delta" };
+  yield { id, type: "text-end" };
+}
+
 function* handleErrorResult(
   message: SDKResultMessage,
   tracker: StreamTracker,
@@ -352,6 +379,7 @@ function* handleErrorResult(
   rawFinishReason: string | undefined
 ): Generator<StreamPart> {
   resetTurnStreamState(tracker);
+  clearPendingStructured(tracker);
   tracker.pendingFinish = undefined;
   if (
     options.isDeferredInterrupt?.() &&
@@ -359,6 +387,15 @@ function* handleErrorResult(
     isDeferredInterruptResult(message)
   ) {
     tracker.suppressedDeferredError = true;
+    if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
+      yield {
+        finishReason: "stop",
+        ...(providerMetadata === undefined ? {} : { providerMetadata }),
+        rawFinishReason,
+        totalUsage: tracker.usageAcc ?? claudeUsage(undefined),
+        type: "finish",
+      };
+    }
     return;
   }
   if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
@@ -376,16 +413,28 @@ function* handleErrorResult(
 function* emitResultText(
   message: SDKResultMessage,
   tracker: StreamTracker,
-  structuredMode: boolean
+  structuredMode: boolean,
+  queuedTurns: number
 ): Generator<StreamPart> {
   const structuredOutput =
     "structured_output" in message ? message.structured_output : undefined;
-  if (structuredMode && structuredOutput !== undefined) {
-    tracker.partSeq += 1;
-    const id = `text-${tracker.partSeq}`;
-    yield { id, text: JSON.stringify(structuredOutput), type: "text-delta" };
-    yield { id, type: "text-end" };
-    return;
+  if (structuredMode) {
+    if (structuredOutput !== undefined) {
+      if (queuedTurns > 0) {
+        tracker.hasPendingStructuredOutput = true;
+        tracker.pendingStructuredOutput = structuredOutput;
+        return;
+      }
+      clearPendingStructured(tracker);
+      yield* emitStructuredText(structuredOutput, tracker);
+      return;
+    }
+    if (queuedTurns === 0 && tracker.hasPendingStructuredOutput) {
+      const pending = tracker.pendingStructuredOutput;
+      clearPendingStructured(tracker);
+      yield* emitStructuredText(pending, tracker);
+      return;
+    }
   }
   const resultText =
     "result" in message && typeof message.result === "string"
@@ -438,10 +487,12 @@ function* handleResultMessage(
     );
     return;
   }
-  yield* emitResultText(message, tracker, structuredMode);
+  yield* emitResultText(message, tracker, structuredMode, queuedTurns);
   resetTurnStreamState(tracker);
   const hasStructured =
-    "structured_output" in message && message.structured_output !== undefined;
+    ("structured_output" in message &&
+      message.structured_output !== undefined) ||
+    tracker.hasPendingStructuredOutput;
   const finishReason: FinishReason =
     hasStructured && mapped.unified === "tool-calls" ? "stop" : mapped.unified;
   const finishPart: StreamPart = {

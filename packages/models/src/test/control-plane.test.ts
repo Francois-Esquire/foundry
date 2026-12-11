@@ -14,6 +14,7 @@ import {
   createClaudeCodeTextGenerator,
 } from "@foundry/models/providers/claude-code";
 import {
+  codexProvider,
   createCodexDriver,
   createCodexTextGenerator,
 } from "@foundry/models/providers/codex";
@@ -1001,6 +1002,104 @@ if (outPath) {
     await expect(abortedCodex, "Codex honors AbortSignal").rejects.toThrow(
       "caller aborted"
     );
+
+    const hostCodexHome = await mkdtemp(join(tmpdir(), "foundry-codex-host-"));
+    tempDirs.push(hostCodexHome);
+    await writeFile(
+      join(hostCodexHome, "auth.json"),
+      '{"auth_mode":"chatgpt","tokens":{"access_token":"saved"}}',
+      "utf8"
+    );
+    const codexExecMarker = join(hostCodexHome, "codex-exec-ran");
+    const codexAccountBin = join(hostCodexHome, "fake-codex-account");
+    await writeFile(
+      codexAccountBin,
+      `#!${process.execPath}
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+if (process.argv[2] === "app-server") {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const req = JSON.parse(line);
+    if (req.id === undefined) continue;
+    if (req.method === "initialize") {
+      console.log(JSON.stringify({ id: req.id, result: { userAgent: "codex/0.156.0" } }));
+    } else if (req.method === "account/read") {
+      const hasSub = existsSync(join(process.env.CODEX_HOME || "", "subscription-ok"));
+      console.log(JSON.stringify({ id: req.id, result: { account: hasSub ? { type: "chatgpt" } : { type: "apiKey" } } }));
+    } else {
+      console.log(JSON.stringify({ id: req.id, result: {} }));
+    }
+  }
+  process.exit(0);
+}
+writeFileSync(${JSON.stringify(codexExecMarker)}, "ran", "utf8");
+const outIdx = process.argv.indexOf("--output-last-message");
+const outPath = outIdx >= 0 ? process.argv[outIdx + 1] : "";
+const codexHome = process.env.CODEX_HOME || "";
+const configToml = existsSync(join(codexHome, "config.toml"))
+  ? readFileSync(join(codexHome, "config.toml"), "utf8")
+  : "";
+const payload = JSON.stringify({ codexHome, configToml });
+if (outPath) {
+  writeFileSync(outPath, payload, "utf8");
+} else {
+  process.stdout.write(payload);
+}
+`,
+      "utf8"
+    );
+    await chmod(codexAccountBin, 0o755);
+    const subProvider = codexProvider({
+      config: {
+        available: true,
+        binPath: codexAccountBin,
+        subscription: true,
+      },
+      env: { CODEX_HOME: hostCodexHome, PATH: process.env.PATH ?? "" },
+    });
+    await expect(
+      subProvider.textGenerator?.generate({ prompt: "hello" }),
+      "subscription Codex TextGenerator refuses non-ChatGPT account before exec"
+    ).rejects.toThrow("requires a signed-in ChatGPT subscription");
+    expect(
+      existsSync(codexExecMarker),
+      "codex exec did not run when subscription check failed"
+    ).toBe(false);
+
+    await writeFile(join(hostCodexHome, "subscription-ok"), "", "utf8");
+    const subOk = await subProvider.textGenerator?.generate({
+      prompt: "hello",
+    });
+    expect(
+      JSON.parse(subOk?.text ?? "{}"),
+      "subscription Codex TextGenerator keeps caller CODEX_HOME"
+    ).toMatchObject({ codexHome: hostCodexHome });
+
+    const apiKeyResult = JSON.parse(
+      (
+        await createCodexTextGenerator({
+          binPath: codexAccountBin,
+          env: {
+            CODEX_HOME: hostCodexHome,
+            OPENAI_API_KEY: "sk-isolated-key",
+            PATH: process.env.PATH ?? "",
+          },
+        }).generate({ prompt: "hello" })
+      ).text
+    ) as { readonly codexHome: string; readonly configToml: string };
+    expect(
+      apiKeyResult.codexHome,
+      "API-key Codex TextGenerator isolates CODEX_HOME away from host login"
+    ).not.toBe(hostCodexHome);
+    expect(
+      apiKeyResult.configToml,
+      "API-key Codex TextGenerator writes ephemeral credentials store config"
+    ).toContain('cli_auth_credentials_store = "ephemeral"');
+    expect(
+      readFileSync(join(hostCodexHome, "auth.json"), "utf8"),
+      "host Codex auth.json remains untouched"
+    ).toBe('{"auth_mode":"chatgpt","tokens":{"access_token":"saved"}}');
   });
 
   it("preserves explicit env, isolates concurrent MCP permits, redacts throwing permission errors, cleans up process trees, and releases late permits", async () => {

@@ -33,6 +33,7 @@ import {
   tagTool,
   tagTools,
   toolAccessRequest,
+  transformStream,
 } from "@foundry/agents/harness";
 import {
   createSkillRegistry,
@@ -45,6 +46,8 @@ import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { LoopAgent } from "../harness/loop-agent";
+import { bindDeniedReasonReader } from "../harness/stream-transform";
 import { grantCapability } from "./helpers/authorizer";
 import {
   call,
@@ -990,6 +993,7 @@ describe("tools compiled under a host's authorization", () => {
       resumedBlocked.parts,
       "resumed denial persisted with status denied"
     ).toContainEqual({
+      reason: "Denied by harness profile.",
       status: "denied",
       toolCallId: "c-res-deny",
       type: "tool_result",
@@ -1268,6 +1272,170 @@ describe("tools compiled under a host's authorization", () => {
       mutatedNeedsRan,
       "needsApproval mutation cannot alter authorized updatedInput"
     ).toEqual([{ target: "safe" }]);
+
+    const execDeniedStore = new MemorySessionStore();
+    const execDeniedAuth = createMemoryAuthorization();
+    const execDeniedEvents: unknown[] = [];
+    const execDeniedSession = new SessionHarness({
+      agentId: "exec-denied",
+      authorization: execDeniedAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-exec-deny", "deploy", { target: "prod" })]),
+          reply([say("done")]),
+        ],
+        []
+      ) as never,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 4,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "exec-denied-session",
+      store: execDeniedStore,
+      tools: {
+        deploy: tool({
+          execute: () => "must-not-run",
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const firstTurn = await execDeniedSession.generate("deploy");
+    const approvalReq = firstTurn.parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    expect(approvalReq, "pauses for approval").toBeDefined();
+    await execDeniedAuth.restrict({
+      kind: "deny",
+      reason: "Deployment frozen by policy.",
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "declared",
+        tool: "deploy",
+      }),
+    });
+    const execDeniedStream = execDeniedSession.stream({
+      parts: [
+        {
+          approvalId:
+            approvalReq?.type === "tool_approval_request"
+              ? approvalReq.approvalId
+              : "",
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    for await (const event of execDeniedStream) {
+      if (event.type === "tool-result") {
+        execDeniedEvents.push(event);
+      }
+    }
+    const execDeniedMessage = await execDeniedStream.message;
+    expect(
+      execDeniedEvents,
+      "execute-time permit denial emits denied stream tool-result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        reason: "Deployment frozen by policy.",
+        status: "denied",
+        toolCallId: "c-exec-deny",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      execDeniedMessage.parts.filter((part) => part.type === "tool_result"),
+      "execute-time permit denial persists durable denied tool_result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        reason: "Deployment frozen by policy.",
+        status: "denied",
+        toolCallId: "c-exec-deny",
+        type: "tool_result",
+      }),
+    ]);
+
+    const directDeniedCalls = new Map<string, string>();
+    const directCompiled = compileTools(
+      {
+        deploy: tool({
+          execute: () => "must-not-run",
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+      {
+        agentId: "direct-exec-denied",
+        authorization: createMemoryAuthorization(),
+        onDenied: (toolCallId, reason) => {
+          directDeniedCalls.set(toolCallId, reason);
+        },
+        sessionId: "direct-exec-session",
+      }
+    );
+    const directAgent = new LoopAgent(
+      {
+        instructions: "x",
+        model: scriptedModel(
+          [
+            reply([call("c-direct-deny", "deploy", { target: "prod" })]),
+            reply([say("done")]),
+          ],
+          []
+        ) as never,
+        tools: directCompiled.tools,
+      },
+      { sessionId: "direct-exec-session" }
+    );
+    const directResult = await directAgent.stream({ prompt: "deploy" });
+    const directStream = transformStream(
+      bindDeniedReasonReader(directResult.stream as never, (toolCallId) => {
+        const reason = directDeniedCalls.get(toolCallId);
+        if (reason !== undefined) {
+          directDeniedCalls.delete(toolCallId);
+        }
+        return reason;
+      })
+    );
+    const directEvents: unknown[] = [];
+    for await (const event of directStream) {
+      if (event.type === "tool-result") {
+        directEvents.push(event);
+      }
+    }
+    const directMessage = await directStream.message;
+    expect(
+      directEvents,
+      "direct execute deniedOutput emits denied stream tool-result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        output: {
+          approved: false,
+          reason: "Approval required but not yet resolved.",
+        },
+        reason: "Approval required but not yet resolved.",
+        status: "denied",
+        toolCallId: "c-direct-deny",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      directMessage.parts.filter((part) => part.type === "tool_result"),
+      "direct execute deniedOutput persists durable denied tool_result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        output: {
+          approved: false,
+          reason: "Approval required but not yet resolved.",
+        },
+        reason: "Approval required but not yet resolved.",
+        status: "denied",
+        toolCallId: "c-direct-deny",
+        type: "tool_result",
+      }),
+    ]);
     mismatchCompiled.releasePendingPermits();
   });
 });

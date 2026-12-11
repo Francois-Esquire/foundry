@@ -133,11 +133,18 @@ export function claudeCodeProvider(
   options: ClaudeCodeProviderOptions
 ): Provider {
   const config = withoutEnvironment(options.config ?? {});
-  const binPath = (config.defaultSettings as Partial<Options> | undefined)
-    ?.pathToClaudeCodeExecutable;
+  const defaultSettings = config.defaultSettings as
+    | Partial<Options>
+    | undefined;
+  const binPath = defaultSettings?.pathToClaudeCodeExecutable;
+  const system =
+    typeof defaultSettings?.systemPrompt === "string"
+      ? defaultSettings.systemPrompt
+      : undefined;
   const baseGenerator = createClaudeCodeTextGenerator({
     ...(binPath ? { binPath } : {}),
     env: options.env,
+    ...(system === undefined ? {} : { system }),
   });
   const textGenerator = options.assertAccount
     ? {

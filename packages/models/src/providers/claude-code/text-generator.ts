@@ -21,6 +21,7 @@ export interface ClaudeCodeTextGeneratorOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly modelId?: string;
+  readonly system?: string;
   readonly timeoutMs?: number;
 }
 
@@ -149,7 +150,7 @@ export function createClaudeCodeTextGenerator(
         args: buildArgs({
           modelId,
           schemaJson,
-          system: request.system,
+          system: request.system ?? config.system,
         }),
         binPath,
         cwd,

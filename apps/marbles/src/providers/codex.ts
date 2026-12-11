@@ -63,6 +63,7 @@ export const codex = configurableProvider<CodexSettings>(
         createCodexTextGenerator({
           ...(path === null ? {} : { binPath: path }),
           env,
+          ...(subscription ? { subscription: true } : {}),
         }),
         models,
         defaults?.text

@@ -161,6 +161,7 @@ export function codexProvider(options: CodexProviderOptions): Provider {
   const textGenerator = createCodexTextGenerator({
     ...(config.binPath ? { binPath: config.binPath } : {}),
     env: options.env,
+    ...(config.subscription ? { subscription: true } : {}),
   });
 
   return {

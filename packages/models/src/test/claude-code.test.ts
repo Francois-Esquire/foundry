@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   Options,
   SDKMessage,
@@ -1221,6 +1224,167 @@ describe("Claude Code driver scenarios", () => {
       deferredParts,
       "non-interrupt error result after deferral is not suppressed"
     ).toContainEqual(expect.objectContaining({ type: "error" }));
+
+    const steeredStructured = scripted(async (_settings, { emit }) => {
+      await emit({
+        is_error: false,
+        queued_turn_count: 1,
+        stop_reason: "end_turn",
+        structured_output: { step: 1 },
+        subtype: "success",
+        total_cost_usd: 0.05,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          input_tokens: 10,
+          output_tokens: 5,
+        },
+      } as never);
+      await emit({
+        is_error: false,
+        queued_turn_count: 0,
+        stop_reason: "end_turn",
+        structured_output: { step: 2 },
+        subtype: "success",
+        total_cost_usd: 0.09,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          input_tokens: 12,
+          output_tokens: 8,
+        },
+      } as never);
+    });
+    const structuredParts = await collect(
+      await steeredStructured.driver.run(
+        runOptions({
+          responseFormat: { schema: { type: "object" }, type: "json" },
+        })
+      )
+    );
+    const structuredText = structuredParts
+      .flatMap((part) =>
+        (part as { type: string }).type === "text-delta"
+          ? [(part as { text: string }).text]
+          : []
+      )
+      .join("");
+    expect(
+      JSON.parse(structuredText),
+      "steered structured turn emits only the final JSON document"
+    ).toEqual({ step: 2 });
+    expect(
+      structuredParts.filter(
+        (part) => (part as { type: string }).type === "finish"
+      ),
+      "steered structured turn aggregates usage across queued results"
+    ).toEqual([
+      expect.objectContaining({
+        finishReason: "stop",
+        providerMetadata: {
+          "claude-code": { costUsd: 0.09 },
+          foundry: { claudeCodeFresh: true },
+        },
+        totalUsage: expect.objectContaining({
+          inputTokens: 22,
+          outputTokens: 13,
+          totalTokens: 35,
+        }),
+        type: "finish",
+      }),
+    ]);
+
+    const deferredWithCost = scripted(async (settings, { emit }) => {
+      await hook(settings, "PreToolUse", {
+        tool_input: { command: "deploy" },
+        tool_name: "Bash",
+        tool_use_id: "defer-cost",
+      });
+      await emit({
+        errors: ["Request was interrupted"],
+        is_error: true,
+        subtype: "error_during_execution",
+        total_cost_usd: 0.11,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          input_tokens: 25,
+          output_tokens: 10,
+        },
+      } as never);
+    });
+    const deferredCostParts = await collect(
+      await deferredWithCost.driver.run(
+        runOptions({
+          permission: async () => ({
+            behavior: "deny",
+            deferred: true,
+            interrupt: true,
+            message: "Needs approval",
+          }),
+        })
+      )
+    );
+    expect(
+      deferredCostParts,
+      "deferred interrupt preserves usage and fresh cost without emitting error"
+    ).toEqual([
+      expect.objectContaining({
+        finishReason: "stop",
+        providerMetadata: {
+          "claude-code": { costUsd: 0.11 },
+          foundry: { claudeCodeFresh: true },
+        },
+        totalUsage: expect.objectContaining({
+          inputTokens: 25,
+          outputTokens: 10,
+          totalTokens: 35,
+        }),
+        type: "finish",
+      }),
+    ]);
+
+    const promptRoot = mkdtempSync(join(tmpdir(), "claude-sys-prompt-"));
+    try {
+      const promptBin = join(promptRoot, "claude");
+      writeFileSync(
+        promptBin,
+        `#!${process.execPath}
+const idx = process.argv.indexOf("--system-prompt");
+const system = idx >= 0 ? process.argv[idx + 1] : null;
+process.stdout.write(JSON.stringify({ is_error: false, result: String(system), type: "result" }));
+`,
+        { mode: 0o755 }
+      );
+      const sysProvider = claudeCodeProvider({
+        config: {
+          available: true,
+          defaultSettings: {
+            pathToClaudeCodeExecutable: promptBin,
+            systemPrompt: "default system",
+          },
+        },
+        env: { PATH: process.env.PATH ?? "" },
+      });
+      expect(
+        (await sysProvider.textGenerator?.generate({ prompt: "hi" }))?.text,
+        "forwards defaultSettings.systemPrompt"
+      ).toBe("default system");
+      expect(
+        (
+          await sysProvider.textGenerator?.generate({
+            prompt: "hi",
+            system: "override system",
+          })
+        )?.text,
+        "per-request system overrides defaultSettings.systemPrompt"
+      ).toBe("override system");
+    } finally {
+      rmSync(promptRoot, { force: true, recursive: true });
+    }
   });
 
   it("runs a real turn through the Claude Code SDK and CLI", async () => {
