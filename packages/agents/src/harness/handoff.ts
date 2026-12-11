@@ -4,17 +4,20 @@ import {
   toolResultStatus,
 } from "../schema";
 import type { SessionInput } from "../session/events";
+import { redactSecrets } from "./redact";
 
 export const DEFAULT_HANDOFF_MAX_BYTES = 32_768;
 
 const TOOL_SUMMARY_MAX_BYTES = 240;
-const FULL_HEADER = "Continue this existing conversation. Prior transcript:";
-const DELTA_HEADER = "Conversation updates since your last turn:";
-const FOOTER = "\nCurrent user message:";
+const FULL_HEADER =
+  "Continue this existing conversation. Prior transcript:\n<transcript>";
+const DELTA_HEADER = "Conversation updates since your last turn:\n<transcript>";
+const FOOTER = "</transcript>\n\nCurrent user message:";
 const TRUNCATION_MARKER = "[Earlier turns omitted to fit handoff byte budget]";
 const ELLIPSIS = "...";
 const SUMMARY_BUDGET_RATIO = 0.6;
 const WHITESPACE_PATTERN = /\s+/g;
+const CLOSING_TRANSCRIPT_TAG = /<\/transcript>/gi;
 
 const encoder = new TextEncoder();
 
@@ -46,11 +49,14 @@ function truncateUtf8(text: string, maxBytes: number): string {
   let high = text.length;
   while (low < high) {
     let mid = Math.ceil((low + high) / 2);
-    if (mid > low && isLowSurrogate(text.charCodeAt(mid))) {
-      mid -= 1;
-    }
-    if (mid === low) {
-      break;
+    if (isLowSurrogate(text.charCodeAt(mid))) {
+      if (mid - 1 > low) {
+        mid -= 1;
+      } else if (mid + 1 <= high) {
+        mid += 1;
+      } else {
+        break;
+      }
     }
     if (utf8Bytes(text.slice(0, mid)) <= maxBytes) {
       low = mid;
@@ -87,6 +93,10 @@ function collapseWhitespace(text: string): string {
   return text.replace(WHITESPACE_PATTERN, " ").trim();
 }
 
+function escapeTranscriptFence(text: string): string {
+  return text.replace(CLOSING_TRANSCRIPT_TAG, "<\\/transcript>");
+}
+
 function compactValue(value: unknown): string | undefined {
   if (value === undefined) {
     return undefined;
@@ -104,7 +114,8 @@ function compactValue(value: unknown): string | undefined {
   if (raw.length === 0) {
     return undefined;
   }
-  return truncateUtf8WithEllipsis(raw, TOOL_SUMMARY_MAX_BYTES);
+  const safe = escapeTranscriptFence(redactSecrets(raw));
+  return truncateUtf8WithEllipsis(safe, TOOL_SUMMARY_MAX_BYTES);
 }
 
 function renderPart(
@@ -113,13 +124,15 @@ function renderPart(
 ): string | undefined {
   switch (part.type) {
     case "text": {
-      const trimmed = part.text.trim();
+      const trimmed = escapeTranscriptFence(part.text.trim());
       return trimmed.length > 0 ? trimmed : undefined;
     }
     case "image":
       return part.mediaType ? `[image (${part.mediaType})]` : "[image]";
     case "error": {
-      const message = collapseWhitespace(part.message);
+      const message = escapeTranscriptFence(
+        redactSecrets(collapseWhitespace(part.message))
+      );
       return message.length > 0 ? `[error: ${message}]` : undefined;
     }
     case "tool_call": {
@@ -261,10 +274,7 @@ function packHandoffBody(
   if (summaryBytes + 1 + turnsBytes <= budget) {
     return [summaryLine, ...turnLines];
   }
-  const maxSummaryBytes = Math.max(
-    1,
-    Math.floor(budget * SUMMARY_BUDGET_RATIO)
-  );
+  const maxSummaryBytes = Math.floor(budget * SUMMARY_BUDGET_RATIO);
   const keptSummary =
     summaryBytes <= maxSummaryBytes
       ? summaryLine
@@ -365,9 +375,7 @@ export function buildHarnessHandoff(
   const header = isDelta ? DELTA_HEADER : FULL_HEADER;
   const overhead = utf8Bytes(header) + 1 + utf8Bytes(FOOTER) + 1;
   if (maxBytes <= overhead) {
-    const fallbackSource = turnLines.at(-1) ?? summaryLine ?? "";
-    const clipped = truncateUtf8(fallbackSource, maxBytes);
-    return clipped.length > 0 ? clipped : undefined;
+    return undefined;
   }
 
   const bodyLines = packHandoffBody(

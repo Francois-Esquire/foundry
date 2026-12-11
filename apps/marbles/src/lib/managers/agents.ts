@@ -905,6 +905,7 @@ function turnLimitMode(resolution: Resolution<"text">): TurnLimit["kind"] {
 }
 
 interface Opening {
+  readonly allowLegacySessionBindingFallback: boolean;
   readonly definition: AgentDefinition<Output.Output>;
   readonly execution: Execution | null | undefined;
   readonly executor: TurnExecutorRef;
@@ -1038,6 +1039,9 @@ async function openBuilt<OUTPUT extends Output.Output>(
     ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
   });
   const opening: Opening = {
+    allowLegacySessionBindingFallback: !(
+      options.allowHandoff === true && pinned !== undefined
+    ),
     definition,
     execution,
     executor,
@@ -1146,6 +1150,7 @@ function trackDelegatedChild(
 async function openSandboxSession(
   deps: AgentsDeps,
   {
+    allowLegacySessionBindingFallback,
     definition,
     execution,
     executor,
@@ -1217,6 +1222,9 @@ async function openSandboxSession(
   };
   const harness = await createSandboxSession({
     agentId: definition.id,
+    ...(allowLegacySessionBindingFallback
+      ? {}
+      : { allowLegacySessionBindingFallback: false }),
     ...(deps.autoApprovalHook === undefined
       ? {}
       : { autoApprovalHook: deps.autoApprovalHook }),
@@ -1374,6 +1382,7 @@ async function openLocalDriverSession(
   }
 ): Promise<HarnessSession> {
   const {
+    allowLegacySessionBindingFallback,
     definition,
     executor,
     id,
@@ -1459,6 +1468,9 @@ async function openLocalDriverSession(
     const session = createDriverSession(
       {
         agentId: definition.id,
+        ...(allowLegacySessionBindingFallback
+          ? {}
+          : { allowLegacySessionBindingFallback: false }),
         ...(controls.approvalHook === undefined
           ? {}
           : { approvalHook: controls.approvalHook }),

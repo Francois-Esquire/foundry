@@ -115,6 +115,7 @@ interface ChildSessionInfo {
 
 export interface SandboxSessionSettings {
   agentId: string;
+  allowLegacySessionBindingFallback?: boolean;
   authoritySessionId?: string;
   autoApprovalHook?: ApprovalHook;
   container: Container;
@@ -445,6 +446,12 @@ async function cliSession(
     return createDriverSession(
       {
         agentId: settings.agentId,
+        ...(settings.allowLegacySessionBindingFallback === undefined
+          ? {}
+          : {
+              allowLegacySessionBindingFallback:
+                settings.allowLegacySessionBindingFallback,
+            }),
         ...(settings.authoritySessionId === undefined
           ? {}
           : { authoritySessionId: settings.authoritySessionId }),

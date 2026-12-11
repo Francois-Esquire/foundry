@@ -45,7 +45,7 @@ function legacyAttributionParts(
     {
       harness,
       nativeSessionId: latestUnscoped.nativeSessionId,
-      providerInstanceId: `sandbox:${encodeURIComponent(previousContainerId)}:legacy`,
+      providerInstanceId: `legacy-sandbox:${encodeURIComponent(previousContainerId)}`,
       ...(latestUnscoped.throughMessageId === undefined
         ? {}
         : { throughMessageId: latestUnscoped.throughMessageId }),

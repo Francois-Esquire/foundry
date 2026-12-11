@@ -147,6 +147,9 @@ export function createDriverSession(
 
     let activeNativeSessionId: string | undefined;
     let activeThroughMessageId: string | undefined;
+    let persistedBindingProviderInstanceId: string | undefined;
+    let persistedBindingNativeSessionId: string | undefined;
+    let turnUserMessageId: string | undefined;
 
     const runDriverAttempt = async (
       attemptInput: SessionInput,
@@ -193,8 +196,16 @@ export function createDriverSession(
             nextNativeSessionId === activeNativeSessionId
               ? activeThroughMessageId
               : undefined;
+          const alreadyPersisted =
+            nextNativeSessionId === persistedBindingNativeSessionId &&
+            providerInstanceId === persistedBindingProviderInstanceId;
           activeNativeSessionId = nextNativeSessionId;
           activeThroughMessageId = carriedThrough;
+          if (alreadyPersisted) {
+            return;
+          }
+          persistedBindingNativeSessionId = nextNativeSessionId;
+          persistedBindingProviderInstanceId = providerInstanceId;
           await sessions.appendMessage({
             parts: [
               buildHarnessSessionPart({
@@ -309,6 +320,8 @@ export function createDriverSession(
         signal.throwIfAborted();
         activeNativeSessionId = undefined;
         activeThroughMessageId = undefined;
+        persistedBindingNativeSessionId = undefined;
+        persistedBindingProviderInstanceId = undefined;
         const recoveryInput =
           replacement ??
           prependHandoffToInput(
@@ -348,10 +361,13 @@ export function createDriverSession(
           settings.store,
           sessionId,
           driver.id,
-          providerInstanceId
+          providerInstanceId,
+          settings.allowLegacySessionBindingFallback !== false
         );
         activeNativeSessionId = binding?.nativeSessionId;
         activeThroughMessageId = binding?.throughMessageId;
+        persistedBindingNativeSessionId = binding?.nativeSessionId;
+        persistedBindingProviderInstanceId = binding?.providerInstanceId;
         const priorMessages = await listActiveMessages(
           settings.store,
           sessionId
@@ -363,7 +379,7 @@ export function createDriverSession(
           settings.handoffMaxBytes
         );
         lease.assertActive();
-        await sessions.appendMessage({
+        const userMessage = await sessions.appendMessage({
           parts:
             typeof input === "string"
               ? [{ text: input, type: "text" }]
@@ -371,6 +387,7 @@ export function createDriverSession(
           role: "user",
           sessionId,
         });
+        turnUserMessageId = userMessage.id;
         appendedInput = true;
         resolveStartup();
         const rawFormat = await options.output?.responseFormat;
@@ -437,14 +454,22 @@ export function createDriverSession(
             committed.status === "complete" &&
             activeNativeSessionId !== undefined
           ) {
-            activeThroughMessageId = committed.id;
+            const watermarkId = await resolveCommittedWatermark(
+              settings.store,
+              sessionId,
+              turnUserMessageId,
+              committed.id
+            );
+            activeThroughMessageId = watermarkId;
+            persistedBindingNativeSessionId = activeNativeSessionId;
+            persistedBindingProviderInstanceId = providerInstanceId;
             await sessions.appendMessage({
               parts: [
                 buildHarnessSessionPart({
                   harness: driver.id,
                   nativeSessionId: activeNativeSessionId,
                   providerInstanceId,
-                  throughMessageId: committed.id,
+                  throughMessageId: watermarkId,
                 }),
               ],
               role: "system",
@@ -645,6 +670,7 @@ type HarnessSessionPart = Extract<SessionPart, { type: "harness_session" }>;
 
 interface NativeSessionBinding {
   readonly nativeSessionId: string;
+  readonly providerInstanceId?: string;
   readonly throughMessageId?: string;
 }
 
@@ -670,10 +696,43 @@ function buildHarnessSessionPart(options: {
 function toBinding(part: HarnessSessionPart): NativeSessionBinding {
   return {
     nativeSessionId: part.nativeSessionId,
+    ...(part.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: part.providerInstanceId }),
     ...(part.throughMessageId === undefined
       ? {}
       : { throughMessageId: part.throughMessageId }),
   };
+}
+
+function isConversationRole(role: SessionMessage["role"]): boolean {
+  return role === "user" || role === "assistant" || role === "tool";
+}
+
+async function resolveCommittedWatermark(
+  store: DriverSessionSettings["store"],
+  sessionId: string,
+  userMessageId: string | undefined,
+  committedMessageId: string
+): Promise<string> {
+  if (userMessageId === undefined) {
+    return committedMessageId;
+  }
+  const active = await listActiveMessages(store, sessionId);
+  const userIndex = active.findIndex((message) => message.id === userMessageId);
+  const committedIndex = active.findIndex(
+    (message) => message.id === committedMessageId
+  );
+  if (userIndex === -1 || committedIndex <= userIndex) {
+    return committedMessageId;
+  }
+  for (let i = userIndex + 1; i < committedIndex; i += 1) {
+    const message = active[i];
+    if (message !== undefined && isConversationRole(message.role)) {
+      return userMessageId;
+    }
+  }
+  return committedMessageId;
 }
 
 function prepareDriverInput(
@@ -726,7 +785,8 @@ async function latestNativeSessionBinding(
   store: DriverSessionSettings["store"],
   sessionId: string,
   driverId: string,
-  providerInstanceId: string | undefined
+  providerInstanceId: string | undefined,
+  allowLegacyFallback: boolean
 ): Promise<NativeSessionBinding | undefined> {
   const systemHistory = await listActiveRoleMessages(
     store,
@@ -751,7 +811,10 @@ async function latestNativeSessionBinding(
   if (exact !== undefined) {
     return toBinding(exact);
   }
-  if (parts.some((part) => part.providerInstanceId !== undefined)) {
+  if (
+    !allowLegacyFallback ||
+    parts.some((part) => part.providerInstanceId !== undefined)
+  ) {
     return undefined;
   }
   const legacy = findLastMatchingPart(

@@ -66,7 +66,7 @@ it("transitions seamlessly to a replacement guest and attributes legacy unscoped
     {
       harness: "claude-code",
       nativeSessionId: "native-thread",
-      providerInstanceId: "sandbox:guest-1:legacy",
+      providerInstanceId: "legacy-sandbox:guest-1",
       type: "harness_session",
     },
   ]);

@@ -1464,6 +1464,49 @@ describe("local driver and control-plane routing", () => {
         String(seenClaude[2]?.input),
         "new provider instance includes latest turn"
       ).toContain("User: Turn 4 back on claude-code");
+
+      const legacySessions = new Sessions({ store });
+      await legacySessions.createSession({ id: "s-legacy-account-boundary" });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy work prompt", type: "text" }],
+        role: "user",
+        sessionId: "s-legacy-account-boundary",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy work answer", type: "text" }],
+        role: "assistant",
+        sessionId: "s-legacy-account-boundary",
+      });
+      await legacySessions.appendMessage({
+        parts: [
+          {
+            harness: "claude-code",
+            nativeSessionId: "legacy-work-native-id",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+        sessionId: "s-legacy-account-boundary",
+      });
+
+      const handedOffLegacy = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: {
+          id: "s-legacy-account-boundary",
+          instance: "claude-inst-1",
+          model: "opus",
+          provider: "claude-code",
+        },
+      });
+      await handedOffLegacy.generate("continue under personal instance");
+      expect(
+        seenClaude[3]?.nativeSessionId,
+        "allowHandoff never reuses legacy unscoped native id across account boundary"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[3]?.input),
+        "allowHandoff seeds legacy conversation via HarnessHandoff"
+      ).toContain("User: legacy work prompt");
     } finally {
       await manager.close();
     }

@@ -1870,4 +1870,112 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       nativeSessionId: "fresh-native-2",
     });
   });
+
+  it("does not advance watermark past intervening concurrent turns from another handle on the same session", async () => {
+    const store = new MemorySessionStore();
+    let releaseTurnA!: () => void;
+    const turnAStarted = new Promise<void>((resolve) => {
+      releaseTurnA = resolve;
+    });
+    let unblockTurnA!: () => void;
+    const turnAGate = new Promise<void>((resolve) => {
+      unblockTurnA = resolve;
+    });
+
+    const seenA: { input: unknown; nativeSessionId: string | undefined }[] = [];
+    const driverA: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "harness-a",
+      async run(options) {
+        seenA.push({
+          input: options.input,
+          nativeSessionId: options.nativeSessionId,
+        });
+        await options.onSessionId(options.nativeSessionId ?? "native-a1");
+        if (seenA.length === 1) {
+          releaseTurnA();
+          await turnAGate;
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`A-reply-${seenA.length}`);
+          },
+        };
+      },
+    };
+    const driverB: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "harness-b",
+      async run(options) {
+        await options.onSessionId(options.nativeSessionId ?? "native-b1");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("B-concurrent-reply");
+          },
+        };
+      },
+    };
+
+    const baseProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 10,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const sessionA = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "harness-a", id: "model-a" },
+        profile: baseProfile,
+        providerInstanceId: "inst-a",
+        sessionId: "s-concurrent-watermark",
+        store,
+      },
+      driverA
+    );
+    const sessionB = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "harness-b", id: "model-b" },
+        profile: baseProfile,
+        providerInstanceId: "inst-b",
+        sessionId: "s-concurrent-watermark",
+        store,
+      },
+      driverB
+    );
+
+    const turnAPromise = sessionA.generate("A concurrent turn 1");
+    await turnAStarted;
+    await sessionB.generate("B intervening turn");
+    unblockTurnA();
+    await turnAPromise;
+
+    await sessionA.generate("A turn 2");
+    expect(seenA[1]?.nativeSessionId, "A resumes its native session").toBe(
+      "native-a1"
+    );
+    expect(
+      String(seenA[1]?.input),
+      "A turn 2 receives B's intervening user message instead of skipping it"
+    ).toContain("User: B intervening turn");
+    expect(
+      String(seenA[1]?.input),
+      "A turn 2 receives B's intervening assistant reply"
+    ).toContain("Assistant: B-concurrent-reply");
+  });
 });
