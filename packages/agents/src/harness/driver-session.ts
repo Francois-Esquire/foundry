@@ -149,6 +149,8 @@ export function createDriverSession(
     let activeThroughMessageId: string | undefined;
     let persistedBindingProviderInstanceId: string | undefined;
     let persistedBindingNativeSessionId: string | undefined;
+    let previousThroughMessageId: string | undefined;
+    let turnSnapshotLastId: string | undefined;
     let turnUserMessageId: string | undefined;
 
     const runDriverAttempt = async (
@@ -322,6 +324,7 @@ export function createDriverSession(
         activeThroughMessageId = undefined;
         persistedBindingNativeSessionId = undefined;
         persistedBindingProviderInstanceId = undefined;
+        previousThroughMessageId = undefined;
         const recoveryInput =
           replacement ??
           prependHandoffToInput(
@@ -366,12 +369,14 @@ export function createDriverSession(
         );
         activeNativeSessionId = binding?.nativeSessionId;
         activeThroughMessageId = binding?.throughMessageId;
+        previousThroughMessageId = binding?.throughMessageId;
         persistedBindingNativeSessionId = binding?.nativeSessionId;
         persistedBindingProviderInstanceId = binding?.providerInstanceId;
         const priorMessages = await listActiveMessages(
           settings.store,
           sessionId
         );
+        turnSnapshotLastId = lastObservedMessageId(priorMessages);
         const driverInput = prepareDriverInput(
           priorMessages,
           binding,
@@ -454,27 +459,41 @@ export function createDriverSession(
             committed.status === "complete" &&
             activeNativeSessionId !== undefined
           ) {
-            const watermarkId = await resolveCommittedWatermark(
-              settings.store,
-              sessionId,
-              turnUserMessageId,
-              committed.id
-            );
-            activeThroughMessageId = watermarkId;
-            persistedBindingNativeSessionId = activeNativeSessionId;
-            persistedBindingProviderInstanceId = providerInstanceId;
-            await sessions.appendMessage({
-              parts: [
-                buildHarnessSessionPart({
-                  harness: driver.id,
-                  nativeSessionId: activeNativeSessionId,
-                  providerInstanceId,
-                  throughMessageId: watermarkId,
-                }),
-              ],
-              role: "system",
-              sessionId,
-            });
+            try {
+              const watermarkId = await resolveCommittedWatermark(
+                settings.store,
+                sessionId,
+                {
+                  committedMessageId: committed.id,
+                  previousThroughMessageId,
+                  snapshotLastId: turnSnapshotLastId,
+                  userMessageId: turnUserMessageId,
+                }
+              );
+              const unchangedPersisted =
+                watermarkId === activeThroughMessageId &&
+                activeNativeSessionId === persistedBindingNativeSessionId &&
+                providerInstanceId === persistedBindingProviderInstanceId;
+              if (watermarkId !== undefined && !unchangedPersisted) {
+                await sessions.appendMessage({
+                  parts: [
+                    buildHarnessSessionPart({
+                      harness: driver.id,
+                      nativeSessionId: activeNativeSessionId,
+                      providerInstanceId,
+                      throughMessageId: watermarkId,
+                    }),
+                  ],
+                  role: "system",
+                  sessionId,
+                });
+                activeThroughMessageId = watermarkId;
+                persistedBindingNativeSessionId = activeNativeSessionId;
+                persistedBindingProviderInstanceId = providerInstanceId;
+              }
+            } catch {
+              activeThroughMessageId = previousThroughMessageId;
+            }
           }
           return committed;
         } finally {
@@ -705,18 +724,60 @@ function toBinding(part: HarnessSessionPart): NativeSessionBinding {
   };
 }
 
-function isConversationRole(role: SessionMessage["role"]): boolean {
-  return role === "user" || role === "assistant" || role === "tool";
+function isObservedRole(role: SessionMessage["role"]): boolean {
+  return (
+    role === "user" ||
+    role === "assistant" ||
+    role === "tool" ||
+    role === "summary"
+  );
+}
+
+function lastObservedMessageId(
+  messages: readonly SessionMessage[]
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message !== undefined && isObservedRole(message.role)) {
+      return message.id;
+    }
+  }
+  return undefined;
+}
+
+function hasObservedMessageInRange(
+  messages: readonly SessionMessage[],
+  start: number,
+  end: number
+): boolean {
+  for (let i = start; i < end; i += 1) {
+    const message = messages[i];
+    if (message !== undefined && isObservedRole(message.role)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function resolveCommittedWatermark(
   store: DriverSessionSettings["store"],
   sessionId: string,
-  userMessageId: string | undefined,
-  committedMessageId: string
-): Promise<string> {
+  context: {
+    readonly committedMessageId: string;
+    readonly previousThroughMessageId: string | undefined;
+    readonly snapshotLastId: string | undefined;
+    readonly userMessageId: string | undefined;
+  }
+): Promise<string | undefined> {
+  const {
+    committedMessageId,
+    previousThroughMessageId,
+    snapshotLastId,
+    userMessageId,
+  } = context;
+  const conservativeAnchor = previousThroughMessageId ?? snapshotLastId;
   if (userMessageId === undefined) {
-    return committedMessageId;
+    return conservativeAnchor;
   }
   const active = await listActiveMessages(store, sessionId);
   const userIndex = active.findIndex((message) => message.id === userMessageId);
@@ -724,13 +785,24 @@ async function resolveCommittedWatermark(
     (message) => message.id === committedMessageId
   );
   if (userIndex === -1 || committedIndex <= userIndex) {
-    return committedMessageId;
+    return conservativeAnchor ?? userMessageId;
   }
-  for (let i = userIndex + 1; i < committedIndex; i += 1) {
-    const message = active[i];
-    if (message !== undefined && isConversationRole(message.role)) {
-      return userMessageId;
+  if (snapshotLastId !== undefined) {
+    const snapshotIndex = active.findIndex(
+      (message) => message.id === snapshotLastId
+    );
+    if (
+      snapshotIndex === -1 ||
+      snapshotIndex >= userIndex ||
+      hasObservedMessageInRange(active, snapshotIndex + 1, userIndex)
+    ) {
+      return conservativeAnchor;
     }
+  } else if (hasObservedMessageInRange(active, 0, userIndex)) {
+    return previousThroughMessageId ?? "";
+  }
+  if (hasObservedMessageInRange(active, userIndex + 1, committedIndex)) {
+    return userMessageId;
   }
   return committedMessageId;
 }

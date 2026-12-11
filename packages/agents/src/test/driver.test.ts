@@ -1978,4 +1978,283 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       "A turn 2 receives B's intervening assistant reply"
     ).toContain("Assistant: B-concurrent-reply");
   });
+
+  it("guards watermark against pre-append races, mid-turn compaction, and non-fatal watermark write failures", async () => {
+    const baseProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 10,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const preAppendStore = new MemorySessionStore();
+    const preAppendSessions = new Sessions({ store: preAppendStore });
+    await preAppendSessions.createSession({ id: "s-pre-append" });
+    await preAppendSessions.appendMessage({
+      parts: [{ text: "seed user", type: "text" }],
+      role: "user",
+      sessionId: "s-pre-append",
+    });
+    const seedReply = await preAppendSessions.appendMessage({
+      parts: [{ text: "seed assistant", type: "text" }],
+      role: "assistant",
+      sessionId: "s-pre-append",
+    });
+    await preAppendSessions.appendMessage({
+      parts: [
+        {
+          harness: "race-driver",
+          nativeSessionId: "native-race-1",
+          providerInstanceId: "inst-race",
+          throughMessageId: seedReply.id,
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-pre-append",
+    });
+
+    let injectedPreAppend = false;
+    const racingStore: SessionStore = {
+      commit: (write) => preAppendStore.commit(write),
+      getMessage: (id) => preAppendStore.getMessage(id),
+      getSession: (id) => preAppendStore.getSession(id),
+      listActiveMessages: async (id) => {
+        const active = await preAppendStore.listActiveMessages(id);
+        if (!injectedPreAppend) {
+          injectedPreAppend = true;
+          await preAppendSessions.appendMessage({
+            parts: [{ text: "raced-in user before append", type: "text" }],
+            role: "user",
+            sessionId: id,
+          });
+          await preAppendSessions.appendMessage({
+            parts: [{ text: "raced-in assistant reply", type: "text" }],
+            role: "assistant",
+            sessionId: id,
+          });
+        }
+        return active;
+      },
+      listMessages: (id) => preAppendStore.listMessages(id),
+      listMessagesPage: (id, query) =>
+        preAppendStore.listMessagesPage(id, query),
+    };
+
+    const raceInputs: unknown[] = [];
+    const raceDriver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "race-driver",
+      async run(options) {
+        raceInputs.push(options.input);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`race-reply-${raceInputs.length}`);
+          },
+        };
+      },
+    };
+
+    const raceSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "race-driver", id: "model" },
+        profile: baseProfile,
+        providerInstanceId: "inst-race",
+        sessionId: "s-pre-append",
+        store: racingStore,
+      },
+      raceDriver
+    );
+
+    await raceSession.generate("turn A during pre-append race");
+    expect(
+      String(raceInputs[0]),
+      "turn 1 did not observe the message raced in after snapshot"
+    ).not.toContain("raced-in user before append");
+    await raceSession.generate("turn A after pre-append race");
+    expect(
+      String(raceInputs[1]),
+      "next turn replays raced-in user turn inserted between snapshot and user append"
+    ).toContain("User: raced-in user before append");
+    expect(
+      String(raceInputs[1]),
+      "next turn replays raced-in assistant reply"
+    ).toContain("Assistant: raced-in assistant reply");
+
+    const compactStore = new MemorySessionStore();
+    const compactSessions = new Sessions({ store: compactStore });
+    await compactSessions.createSession({ id: "s-mid-compact" });
+    const compactSeen: unknown[] = [];
+    let midCompacted = false;
+    const compactDriver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "compact-race",
+      async run(options) {
+        compactSeen.push(options.input);
+        await options.onSessionId(
+          options.nativeSessionId ?? "native-compact-1"
+        );
+        if (!midCompacted) {
+          midCompacted = true;
+          const marker = await compactSessions.appendMessage({
+            parts: [{ text: "post-compact marker", type: "text" }],
+            role: "user",
+            sessionId: "s-mid-compact",
+          });
+          await compact(
+            compactStore,
+            { summarize: () => Promise.resolve("Mid-turn compaction summary") },
+            "s-mid-compact",
+            marker.id
+          );
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`compact-reply-${compactSeen.length}`);
+          },
+        };
+      },
+    };
+    const compactSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "compact-race", id: "model" },
+        profile: baseProfile,
+        providerInstanceId: "inst-compact",
+        sessionId: "s-mid-compact",
+        store: compactStore,
+      },
+      compactDriver
+    );
+    await compactSession.generate("turn 1 compacted mid-flight");
+    await compactSession.generate("turn 2 after mid-turn compaction");
+    expect(
+      String(compactSeen[1]),
+      "mid-turn compaction prevents advancing watermark past summary"
+    ).toContain("Summary: Mid-turn compaction summary");
+    expect(
+      String(compactSeen[1]),
+      "post-compaction marker is delivered on next turn"
+    ).toContain("User: post-compact marker");
+
+    const failWmStore = new MemorySessionStore();
+    const failWmSessions = new Sessions({ store: failWmStore });
+    await failWmSessions.createSession({ id: "s-fail-watermark" });
+    await failWmSessions.appendMessage({
+      parts: [{ text: "earlier turn", type: "text" }],
+      role: "user",
+      sessionId: "s-fail-watermark",
+    });
+    const priorReply = await failWmSessions.appendMessage({
+      parts: [{ text: "earlier answer", type: "text" }],
+      role: "assistant",
+      sessionId: "s-fail-watermark",
+    });
+    await failWmSessions.appendMessage({
+      parts: [
+        {
+          harness: "wm-driver",
+          nativeSessionId: "native-wm-1",
+          providerInstanceId: "inst-wm",
+          throughMessageId: priorReply.id,
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-fail-watermark",
+    });
+
+    let failWatermarkWrite = true;
+    const flakyStore: SessionStore = {
+      commit: async (write) => {
+        const isWatermarkWrite = write.putMessages?.some(
+          (message) =>
+            message.role === "system" &&
+            message.parts.some(
+              (part) =>
+                part.type === "harness_session" &&
+                part.throughMessageId !== undefined
+            )
+        );
+        if (failWatermarkWrite && isWatermarkWrite) {
+          failWatermarkWrite = false;
+          throw new Error("transient watermark persistence failure");
+        }
+        await failWmStore.commit(write);
+      },
+      getMessage: (id) => failWmStore.getMessage(id),
+      getSession: (id) => failWmStore.getSession(id),
+      listActiveMessages: (id) => failWmStore.listActiveMessages(id),
+      listMessages: (id) => failWmStore.listMessages(id),
+      listMessagesPage: (id, query) => failWmStore.listMessagesPage(id, query),
+    };
+
+    const wmDriver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "wm-driver",
+      async run() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("durable assistant answer");
+          },
+        };
+      },
+    };
+
+    const wmSession = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "wm-driver", id: "model" },
+        profile: baseProfile,
+        providerInstanceId: "inst-wm",
+        sessionId: "s-fail-watermark",
+        store: flakyStore,
+      },
+      wmDriver
+    );
+
+    const durableReply = await wmSession.generate("turn with flaky watermark");
+    expect(
+      durableReply.status,
+      "durable assistant reply still resolves complete despite watermark write failure"
+    ).toBe("complete");
+    expect(
+      durableReply.parts,
+      "committed assistant text preserved"
+    ).toContainEqual({ text: "durable assistant answer", type: "text" });
+    const latestBinding = (await failWmStore.listMessages("s-fail-watermark"))
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "harness_session")
+      .at(-1);
+    expect(
+      latestBinding,
+      "prior conservative watermark remains intact after watermark write failure"
+    ).toEqual({
+      harness: "wm-driver",
+      nativeSessionId: "native-wm-1",
+      providerInstanceId: "inst-wm",
+      throughMessageId: priorReply.id,
+      type: "harness_session",
+    });
+  });
 });

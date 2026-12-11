@@ -1409,36 +1409,58 @@ describe("local driver and control-plane routing", () => {
         session: plainSession.ref,
       });
       await claudeSession.generate("Turn 2 on claude-code");
-      expect(seenClaude[0]?.nativeSessionId).toBeUndefined();
-      expect(String(seenClaude[0]?.input)).toContain(
-        "User: Turn 1 on plain API"
-      );
-      expect(String(seenClaude[0]?.input)).toContain("Assistant: plain-reply");
+      expect(
+        seenClaude[0]?.nativeSessionId,
+        "first claude handoff starts a fresh native session"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[0]?.input),
+        "first claude handoff receives plain API user prompt"
+      ).toContain("User: Turn 1 on plain API");
+      expect(
+        String(seenClaude[0]?.input),
+        "first claude handoff receives plain API assistant reply"
+      ).toContain("Assistant: plain-reply");
 
       const codexSession = await manager.session(codexAgent, {
         allowHandoff: true,
         session: claudeSession.ref,
       });
       await codexSession.generate("Turn 3 on codex");
-      expect(seenCodex[0]?.nativeSessionId).toBeUndefined();
-      expect(String(seenCodex[0]?.input)).toContain(
-        "User: Turn 2 on claude-code"
-      );
-      expect(String(seenCodex[0]?.input)).toContain(
-        "Assistant: ran:claude-code"
-      );
+      expect(
+        seenCodex[0]?.nativeSessionId,
+        "first codex handoff starts a fresh native session"
+      ).toBeUndefined();
+      expect(
+        String(seenCodex[0]?.input),
+        "first codex handoff receives claude user prompt"
+      ).toContain("User: Turn 2 on claude-code");
+      expect(
+        String(seenCodex[0]?.input),
+        "first codex handoff receives claude assistant reply"
+      ).toContain("Assistant: ran:claude-code");
 
       const claudeReturned = await manager.session(claudeAgent, {
         allowHandoff: true,
         session: codexSession.ref,
       });
       await claudeReturned.generate("Turn 4 back on claude-code");
-      expect(seenClaude[1]?.nativeSessionId).toBe("claude-native-1");
-      expect(String(seenClaude[1]?.input)).toContain(
-        "Conversation updates since your last turn:"
-      );
-      expect(String(seenClaude[1]?.input)).toContain("User: Turn 3 on codex");
-      expect(String(seenClaude[1]?.input)).not.toContain("Turn 1 on plain API");
+      expect(
+        seenClaude[1]?.nativeSessionId,
+        "returning to claude resumes original claude native session"
+      ).toBe("claude-native-1");
+      expect(
+        String(seenClaude[1]?.input),
+        "returning to claude uses delta handoff header"
+      ).toContain("Conversation updates since your last turn:");
+      expect(
+        String(seenClaude[1]?.input),
+        "returning to claude includes codex delta turn"
+      ).toContain("User: Turn 3 on codex");
+      expect(
+        String(seenClaude[1]?.input),
+        "returning to claude omits already-seen earlier turns"
+      ).not.toContain("Turn 1 on plain API");
 
       claudeInstance = "claude-inst-2";
       await expect(
@@ -1450,7 +1472,10 @@ describe("local driver and control-plane routing", () => {
         allowHandoff: true,
         session: claudeReturned.ref,
       });
-      expect(claudeNewInstance.ref.instance).toBe("claude-inst-2");
+      expect(
+        claudeNewInstance.ref.instance,
+        "new provider instance ref records updated instance id"
+      ).toBe("claude-inst-2");
       await claudeNewInstance.generate("Turn 5 on new claude instance");
       expect(
         seenClaude[2]?.nativeSessionId,
@@ -1507,6 +1532,54 @@ describe("local driver and control-plane routing", () => {
         String(seenClaude[3]?.input),
         "allowHandoff seeds legacy conversation via HarnessHandoff"
       ).toContain("User: legacy work prompt");
+
+      await legacySessions.createSession({ id: "s-legacy-close-reopen" });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy pre-close prompt", type: "text" }],
+        role: "user",
+        sessionId: "s-legacy-close-reopen",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "legacy pre-close answer", type: "text" }],
+        role: "assistant",
+        sessionId: "s-legacy-close-reopen",
+      });
+      await legacySessions.appendMessage({
+        parts: [
+          {
+            harness: "claude-code",
+            nativeSessionId: "legacy-close-reopen-native-id",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+        sessionId: "s-legacy-close-reopen",
+      });
+
+      const openedWithoutGenerate = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: {
+          id: "s-legacy-close-reopen",
+          instance: "claude-inst-1",
+          model: "opus",
+          provider: "claude-code",
+        },
+      });
+      const publishedDestinationRef = openedWithoutGenerate.ref;
+      await openedWithoutGenerate.harness.close?.();
+
+      const reopenedImplicitly = await manager.session(claudeAgent, {
+        session: publishedDestinationRef,
+      });
+      await reopenedImplicitly.generate("first turn after close and reopen");
+      expect(
+        seenClaude[4]?.nativeSessionId,
+        "implicit reopen from destination ref after close never adopts previous account legacy native id"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[4]?.input),
+        "implicit reopen after close seeds durable transcript via HarnessHandoff"
+      ).toContain("User: legacy pre-close prompt");
     } finally {
       await manager.close();
     }

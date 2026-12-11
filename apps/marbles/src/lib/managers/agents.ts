@@ -23,6 +23,7 @@ import {
 } from "@foundry/agents/mcp";
 import type {
   SessionMessage,
+  SessionPart,
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
@@ -985,6 +986,92 @@ async function openUnentered<OUTPUT extends Output.Output>(
   }
 }
 
+function findUnscopedHarnessBinding(
+  messages: readonly SessionMessage[],
+  harness: string
+): Extract<SessionPart, { type: "harness_session" }> | undefined {
+  let latestUnscoped:
+    | Extract<SessionPart, { type: "harness_session" }>
+    | undefined;
+  for (const message of messages) {
+    if (message.role !== "system" || message.summarized) {
+      continue;
+    }
+    for (const part of message.parts) {
+      if (part.type !== "harness_session" || part.harness !== harness) {
+        continue;
+      }
+      if (part.providerInstanceId !== undefined) {
+        return undefined;
+      }
+      latestUnscoped = part;
+    }
+  }
+  return latestUnscoped;
+}
+
+function selectLegacyBindingOwner(
+  sessionId: string,
+  pinned: SessionRef,
+  destinationInstanceId: string | undefined
+): string {
+  if (
+    pinned.instance !== undefined &&
+    pinned.instance !== destinationInstanceId
+  ) {
+    return pinned.instance;
+  }
+  if (
+    pinned.provider !== undefined &&
+    pinned.provider !== destinationInstanceId
+  ) {
+    return pinned.provider;
+  }
+  return `legacy-handoff:${encodeURIComponent(sessionId)}`;
+}
+
+async function scopeLegacyHarnessBinding(
+  store: SessionStore,
+  sessionId: string,
+  harness: string,
+  pinned: SessionRef | undefined,
+  allowHandoff: boolean | undefined,
+  destinationInstanceId: string | undefined
+): Promise<void> {
+  if (!(allowHandoff === true && pinned !== undefined)) {
+    return;
+  }
+  if ((await store.getSession(sessionId)) === null) {
+    return;
+  }
+  const latestUnscoped = findUnscopedHarnessBinding(
+    await store.listMessages(sessionId),
+    harness
+  );
+  if (latestUnscoped === undefined) {
+    return;
+  }
+  await new Sessions({ store }).appendMessage({
+    parts: [
+      {
+        harness,
+        nativeSessionId: latestUnscoped.nativeSessionId,
+        providerInstanceId: selectLegacyBindingOwner(
+          sessionId,
+          pinned,
+          destinationInstanceId
+        ),
+        ...(latestUnscoped.throughMessageId === undefined
+          ? {}
+          : { throughMessageId: latestUnscoped.throughMessageId }),
+        type: "harness_session",
+      },
+    ],
+    role: "system",
+    sessionId,
+  });
+}
+
 async function openBuilt<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
@@ -1071,6 +1158,14 @@ async function openBuilt<OUTPUT extends Output.Output>(
         await startedSandbox(options.sandbox)
       )
     : await openLocalSession(deps, opening, meter);
+  await scopeLegacyHarnessBinding(
+    deps.sessions,
+    id,
+    executor.harness,
+    pinned,
+    options.allowHandoff,
+    opening.providerInstanceId
+  );
   return retainSession(
     harness,
     id,

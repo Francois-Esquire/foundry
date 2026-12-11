@@ -124,15 +124,13 @@ function renderPart(
 ): string | undefined {
   switch (part.type) {
     case "text": {
-      const trimmed = escapeTranscriptFence(part.text.trim());
-      return trimmed.length > 0 ? trimmed : undefined;
+      const trimmed = part.text.trim();
+      return trimmed.length > 0 ? redactSecrets(trimmed) : undefined;
     }
     case "image":
       return part.mediaType ? `[image (${part.mediaType})]` : "[image]";
     case "error": {
-      const message = escapeTranscriptFence(
-        redactSecrets(collapseWhitespace(part.message))
-      );
+      const message = redactSecrets(collapseWhitespace(part.message));
       return message.length > 0 ? `[error: ${message}]` : undefined;
     }
     case "tool_call": {
@@ -195,7 +193,7 @@ function renderMessage(
   if (chunks.length === 0) {
     return undefined;
   }
-  return `${label}: ${chunks.join("\n")}`;
+  return escapeTranscriptFence(`${label}: ${chunks.join("\n")}`);
 }
 
 function collectToolNames(
