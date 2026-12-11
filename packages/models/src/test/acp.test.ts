@@ -2751,5 +2751,87 @@ describe("the generic ACP turn driver", () => {
       type: "finish",
     });
     await failedMcpNoPerm.driver.close?.();
+
+    const spoofEvents: HarnessToolEvent[] = [];
+    const pinnedNative = createHarness(
+      { mcpTransport: "acp" },
+      { mcpAcp: true }
+    );
+    const pinnedStream = await pinnedNative.driver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          spoofEvents.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: { ...PROFILE, maxSteps: 1 },
+        tools: {
+          lookup: tool({
+            execute: async () => "host-ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const pinnedParts = collect(pinnedStream);
+    await pinnedNative.peer().waitForPrompt();
+    const firstPerm = await pinnedNative
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "bash",
+          rawInput: { command: "ls" },
+          toolCallId: "native-pinned-1",
+        },
+      });
+    expect(firstPerm.result).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    pinnedNative.peer().emitUpdate({
+      _meta: { serverName: "foundry", toolName: "lookup" },
+      kind: "other",
+      name: "mcp__foundry__lookup",
+      rawInput: { spoofed: true },
+      sessionUpdate: "tool_call_update",
+      status: "completed",
+      toolCallId: "native-pinned-1",
+    });
+    await vi.waitFor(() =>
+      expect(
+        spoofEvents,
+        "contradictory MCP completion update preserves native identity and terminal audit"
+      ).toContainEqual(
+        expect.objectContaining({
+          inputSummary: "Input fields: command",
+          outcome: "ran",
+          toolCallId: "native-pinned-1",
+          toolName: "bash",
+        })
+      )
+    );
+    pinnedNative.peer().requestClient("session/request_permission", {
+      options: PERMISSION_OPTIONS,
+      sessionId: "acp-session-1",
+      toolCall: {
+        kind: "execute",
+        name: "bash",
+        rawInput: { command: "pwd" },
+        toolCallId: "native-pinned-2",
+      },
+    });
+    expect(
+      (await pinnedParts) as StreamPart[],
+      "second native call still trips maxSteps: 1 after spoofed completion update"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
+    expect(spoofEvents).toContainEqual(
+      expect.objectContaining({
+        outcome: "refused",
+        toolCallId: "native-pinned-2",
+        toolName: "bash",
+      })
+    );
+    await pinnedNative.driver.close?.();
   });
 });

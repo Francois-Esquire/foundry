@@ -618,6 +618,7 @@ export interface HandleAcpPermissionOptions {
   readonly isSettled: () => boolean;
   readonly markDeniedToolCall: (toolCallId: string) => void;
   readonly markFoundryMcpToolCall: (toolCallId: string) => void;
+  readonly markNativeToolCall: (toolCall: AcpPermissionToolCall) => void;
   readonly matchFoundryMcpTool?: AcpDriverOptions["matchFoundryMcpTool"];
   readonly onDeferredInterrupt: (toolCallId: string, message: string) => void;
   readonly onPermitAbort: () => void;
@@ -645,6 +646,7 @@ async function authorizeNativeToolCall(
   title: string | undefined,
   reply: (payload: unknown) => Promise<void>
 ): Promise<void> {
+  options.markNativeToolCall(toolCall);
   const meta = record(toolCall._meta);
   const toolName =
     nonEmpty(toolCall.name) ??

@@ -612,6 +612,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         liveEvents.markDeniedToolCall(toolCallId),
       markFoundryMcpToolCall: (toolCallId) =>
         liveEvents.markFoundryMcpToolCall(toolCallId),
+      markNativeToolCall: (toolCall) => liveEvents.markNativeToolCall(toolCall),
       matchFoundryMcpTool: options.matchFoundryMcpTool,
       onDeferredInterrupt,
       onPermitAbort,
