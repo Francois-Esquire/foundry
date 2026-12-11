@@ -260,7 +260,8 @@ state, and their callers pass it in:
 - Another harness: swap `claudeCode` from
   `@foundry.sh/marbles/providers/claude-code` for `codex` from
   `@foundry.sh/marbles/providers/codex` or `pi` from
-  `@foundry.sh/marbles/providers/pi`.
+  `@foundry.sh/marbles/providers/pi`, and update `PROVIDER`, `MODELS`, and
+  provider `settings` in `src/harness.ts` to match.
 - Keep the work: give the engine a `state` directory and a `JsonArtifactStore`.
   See [Embedding the engine](../../apps/documentation/marbles/reference/embedding/engine.md).
 - Limit the worker: its prompt tells it not to edit files, which is an

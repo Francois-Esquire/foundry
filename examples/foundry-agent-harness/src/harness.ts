@@ -198,6 +198,15 @@ function opened<Session>(open: () => Promise<Session>): () => Promise<Session> {
   };
 }
 
+const WORKER_ALLOWED_TOOLS = new Set<string>([
+  "list_skills",
+  "load_skill",
+  "Read",
+  "Glob",
+  "Grep",
+  ...backlog.tools.map((tool) => `${backlog.name}__${tool.name}`),
+]);
+
 function missionWith(loadout: Loadout) {
   const { engine, ready } = engineWith(loadout);
   return {
@@ -211,19 +220,29 @@ function missionWith(loadout: Loadout) {
       await ready();
       return await engine.agents.session(worker, {
         authority: {
-          approvalHook: () => ({ decision: "allow", lifetime: "session" }),
+          approvalHook: ({ capability, toolName }) => {
+            const allowedMcp =
+              capability.kind === "mcp.tool" &&
+              capability.serverId === backlog.name &&
+              backlog.tools.some((tool) => tool.name === capability.tool);
+            const allowedTool =
+              capability.kind !== "mcp.tool" &&
+              WORKER_ALLOWED_TOOLS.has(toolName);
+            return allowedMcp || allowedTool
+              ? { decision: "allow", lifetime: "session" }
+              : {
+                  decision: "deny",
+                  reason: `Tool "${toolName}" is not permitted for the example worker.`,
+                };
+          },
         },
         profile: {
-          allowedTools: [
-            "list_skills",
-            "load_skill",
-            ...backlog.tools.map((tool) => `${backlog.name}__${tool.name}`),
-          ],
+          allowedTools: [...WORKER_ALLOWED_TOOLS],
           disallowedTools: [],
           maxSteps: 20,
           mode: "attended",
-          runtimeMode: "full-access",
-          unresolved: "ask",
+          runtimeMode: "approval-required",
+          unresolved: "deny",
         },
       });
     }),

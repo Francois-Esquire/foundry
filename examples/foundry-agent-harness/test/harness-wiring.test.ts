@@ -95,9 +95,57 @@ test("planner and worker resolve through ProviderConfiguration onto the Claude C
                   });
                   let replyText = JSON.stringify({ tasks: ["Check wiring"] });
                   if (input.agentId === "harness-worker") {
+                    expect(
+                      {
+                        runtimeMode: turn.profile.runtimeMode,
+                        unresolved: turn.profile.unresolved,
+                      },
+                      "worker uses approval-required fail-closed profile"
+                    ).toEqual({
+                      runtimeMode: "approval-required",
+                      unresolved: "deny",
+                    });
                     if (!addedFollowUp) {
                       addedFollowUp = true;
+                      const skillPermission = await turn.permission({
+                        input: { name: "task-notes" },
+                        sessionId: turn.sessionId,
+                        signal: turn.signal,
+                        toolCallId: "tc-skill-perm",
+                        toolName: "load_skill",
+                      });
+                      expect(
+                        skillPermission.behavior,
+                        "worker allows skill tool"
+                      ).toBe("allow");
+                      const bashPermission = await turn.permission({
+                        input: { command: "rm -rf /tmp/x" },
+                        sessionId: turn.sessionId,
+                        signal: turn.signal,
+                        toolCallId: "tc-bash",
+                        toolName: "Bash",
+                      });
+                      expect(
+                        bashPermission.behavior,
+                        "worker denies unlisted shell tool"
+                      ).toBe("deny");
+                      const writePermission = await turn.permission({
+                        input: { content: "x", file_path: "README.md" },
+                        sessionId: turn.sessionId,
+                        signal: turn.signal,
+                        toolCallId: "tc-write",
+                        toolName: "Write",
+                      });
+                      expect(
+                        writePermission.behavior,
+                        "worker denies unlisted write tool"
+                      ).toBe("deny");
                       const addPermission = await turn.permission({
+                        capability: {
+                          kind: "mcp.tool",
+                          serverId: "backlog",
+                          tool: "add_todo",
+                        },
                         input: { title: "Verify follow-up" },
                         sessionId: turn.sessionId,
                         signal: turn.signal,
