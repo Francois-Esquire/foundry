@@ -46,14 +46,16 @@ export function withDefaultSkillTools(
 ): HarnessPermissionProfile {
   const disallowed = new Set(base.disallowedTools);
   const allowed = new Set(base.allowedTools);
+  let changed = false;
   for (const toolName of DEFAULT_ALLOWED_SKILL_TOOLS) {
-    if (!disallowed.has(toolName)) {
+    if (!(disallowed.has(toolName) || allowed.has(toolName))) {
       allowed.add(toolName);
+      changed = true;
     }
   }
   return {
     ...base,
-    allowedTools: [...allowed],
+    ...(changed ? { allowedTools: [...allowed] } : {}),
     ...(resolvedRuntimeMode === undefined
       ? {}
       : { runtimeMode: resolvedRuntimeMode }),

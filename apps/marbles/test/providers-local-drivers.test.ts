@@ -17,10 +17,12 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
+import { layout as foundryLayout } from "~/layout";
 import { guardExecution } from "~/lib/providers/account";
 import { ProviderConfiguration } from "~/lib/providers/index";
 import { configurableProvider } from "~/lib/providers/plugins";
 import { MemoryProviderStore } from "~/lib/providers/store";
+import { startDaemon } from "~/process/daemon";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { gateway } from "~/providers/gateway";
@@ -303,6 +305,56 @@ for await (const line of createInterface({ input: process.stdin })) {
       "Refusing to use group- or world-writable account directory"
     );
     expect(modeBits(groupWritableRoot)).toBe(0o770);
+
+    const daemonBase = tempDir("m-d-");
+    const freshDaemonRoot = join(daemonBase, "f");
+    const existingGroupRoot = join(daemonBase, "g");
+    mkdirSync(existingGroupRoot, { recursive: true });
+    chmodSync(existingGroupRoot, 0o750);
+    const previousUmask = process.umask(0o002);
+    let freshDaemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    let existingDaemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    try {
+      freshDaemon = await startDaemon({
+        layout: foundryLayout({ home: freshDaemonRoot }),
+      });
+      existingDaemon = await startDaemon({
+        layout: foundryLayout({ home: existingGroupRoot }),
+      });
+    } finally {
+      process.umask(previousUmask);
+      await freshDaemon?.close().catch(() => undefined);
+      await existingDaemon?.close().catch(() => undefined);
+    }
+    expect(
+      modeBits(freshDaemonRoot),
+      "fresh daemon root created under umask 0002 uses 0o700 so local keyed drivers accept it"
+    ).toBe(0o700);
+    expect(
+      modeBits(existingGroupRoot),
+      "pre-existing 0o750 FOUNDRY_ROOT preserves its group permissions across daemon startup"
+    ).toBe(0o750);
+    const freshKeyedDriver = await openCodexLocalDriver({
+      agentId: "agent-codex-fresh-umask",
+      cwd: root,
+      env: { ...codexExecution.env, FOUNDRY_ROOT: freshDaemonRoot },
+      instructions: "",
+      modelId: "gpt-6.1-sol",
+      sessionId: "sess-fresh-umask",
+      signal: new AbortController().signal,
+    });
+    await freshKeyedDriver.close?.();
+    const existingGroupDriver = await openCodexLocalDriver({
+      agentId: "agent-codex-existing-group",
+      cwd: root,
+      env: { ...codexExecution.env, FOUNDRY_ROOT: existingGroupRoot },
+      instructions: "",
+      modelId: "gpt-6.1-sol",
+      sessionId: "sess-existing-group",
+      signal: new AbortController().signal,
+    });
+    await existingGroupDriver.close?.();
+    expect(modeBits(existingGroupRoot)).toBe(0o750);
 
     const codexSubInstance = codex.create({
       env: {

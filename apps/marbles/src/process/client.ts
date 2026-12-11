@@ -234,7 +234,7 @@ interface SpawnedDaemon {
 
 function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
   const { layout } = options;
-  mkdirSync(dirname(layout.state), { recursive: true });
+  mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
   const logPath = join(layout.state, LOG_FILE);
   const logOffset = existsSync(logPath) ? statSync(logPath).size : 0;
