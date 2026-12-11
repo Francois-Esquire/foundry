@@ -1089,5 +1089,18 @@ describe("Anthropic OAuth usage", () => {
       }),
       "pre-aborted signal"
     ).rejects.toThrow("caller cancelled");
+
+    const syncAbort = new AbortController();
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: secret,
+        fetch: () => {
+          syncAbort.abort(new Error("aborted synchronously"));
+          return Promise.reject(new Error("late transport failure"));
+        },
+        signal: syncAbort.signal,
+      }),
+      "synchronously aborted transport leaves no unhandled rejection"
+    ).rejects.toThrow("aborted synchronously");
   });
 });

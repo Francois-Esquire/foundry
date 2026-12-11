@@ -369,6 +369,7 @@ const assertOAuthResponse = (response: Response): void => {
 
 const raceAbort = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {
   if (signal.aborted) {
+    work.catch(() => undefined);
     return Promise.reject(signal.reason);
   }
   return new Promise<T>((resolve, reject) => {
