@@ -22,6 +22,27 @@ import {
 } from "../authorization/authorization";
 
 const WILDCARD = /\*+/gu;
+const MAX_APPLIED_SESSIONS = 256;
+
+export const DEFAULT_ALLOWED_SKILL_TOOLS = [
+  "list_skills",
+  "load_skill",
+] as const;
+
+export function createDefaultHarnessProfile(
+  overrides: Partial<HarnessPermissionProfile> = {}
+): HarnessPermissionProfile {
+  const profile: HarnessPermissionProfile = {
+    allowedTools: [...DEFAULT_ALLOWED_SKILL_TOOLS],
+    disallowedTools: [],
+    maxSteps: 20,
+    mode: "attended",
+    unresolved: "ask",
+    ...overrides,
+  };
+  validateHarnessProfile(profile);
+  return profile;
+}
 
 export interface CompileHarnessProfileOptions {
   readonly agentGeneration?: number;
@@ -210,4 +231,72 @@ export async function applyHarnessProfile(
     options.includeGrants !== false
   );
   return { restrictionIds };
+}
+
+export function createProfileReconciler(settings: {
+  readonly agentGeneration?: number;
+  readonly agentId: string;
+  readonly authorization: Authorization;
+  readonly profile: HarnessPermissionProfile;
+  readonly skipProfileGrants?: boolean;
+}): (authoritySessionId: string) => Promise<void> {
+  validateHarnessProfile(settings.profile);
+  const appliedSessions = new Map<
+    string,
+    { readonly pending: Promise<void>; settled: boolean }
+  >();
+  return async (authoritySessionId) => {
+    let entry = appliedSessions.get(authoritySessionId);
+    if (entry === undefined) {
+      const created = {
+        pending: Promise.resolve(),
+        settled: false,
+      };
+      created.pending = applyHarnessProfile(
+        settings.authorization,
+        settings.profile,
+        {
+          agentGeneration: settings.agentGeneration,
+          agentId: settings.agentId,
+          includeGrants: settings.skipProfileGrants !== true,
+          sessionId: authoritySessionId,
+        }
+      ).then(
+        () => {
+          created.settled = true;
+          evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+        },
+        (error: unknown) => {
+          if (appliedSessions.get(authoritySessionId) === created) {
+            appliedSessions.delete(authoritySessionId);
+          }
+          throw error;
+        }
+      );
+      appliedSessions.set(authoritySessionId, created);
+      evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+      entry = created;
+    } else {
+      appliedSessions.delete(authoritySessionId);
+      appliedSessions.set(authoritySessionId, entry);
+    }
+    await entry.pending;
+  };
+}
+
+function evictSettledSessions(
+  cache: Map<string, { readonly pending: Promise<void>; settled: boolean }>,
+  limit: number
+): void {
+  if (cache.size <= limit) {
+    return;
+  }
+  for (const [key, value] of cache) {
+    if (cache.size <= limit) {
+      break;
+    }
+    if (value.settled) {
+      cache.delete(key);
+    }
+  }
 }

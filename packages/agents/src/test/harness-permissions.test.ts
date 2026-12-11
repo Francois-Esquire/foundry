@@ -6,12 +6,16 @@ import {
   createMemoryAuthorization,
 } from "@foundry/agents/authorization";
 import {
+  type ApprovalHook,
   applyHarnessProfile,
   compileHarnessProfile,
   compileHarnessRule,
+  composeApprovalHooks,
+  createDefaultHarnessProfile,
   createDriverSession,
   createHarnessActivityRecorder,
   createHarnessPermission,
+  DEFAULT_ALLOWED_SKILL_TOOLS,
   type DriverSessionSettings,
   type HarnessActivityEvent,
   type HarnessAuthoritySettings,
@@ -191,10 +195,20 @@ describe("harness permission", () => {
       },
     });
     const permission = createHarnessPermission(config);
+    const firstAllowed = await permission({
+      ...secret(),
+      title: "Run token=private-title",
+    });
+    expect(firstAllowed, "approved for session").toMatchObject({
+      behavior: "allow",
+    });
     expect(
-      await permission({ ...secret(), title: "Run token=private-title" }),
-      "approved for session"
-    ).toEqual({ behavior: "allow" });
+      firstAllowed.behavior === "allow" && firstAllowed.signal,
+      "returns live permit signal"
+    ).toBeInstanceOf(AbortSignal);
+    if (firstAllowed.behavior === "allow") {
+      firstAllowed.release?.();
+    }
     expect(answers, "exact input to approver only").toEqual([
       {
         input: { command: "echo API_KEY=private-value" },
@@ -202,10 +216,15 @@ describe("harness permission", () => {
         title: "Run token=[redacted]",
       },
     ]);
-    expect(
-      await createHarnessPermission(config)(bash("echo again", "call-2")),
-      "session grant remembered"
-    ).toEqual({ behavior: "allow" });
+    const secondAllowed = await createHarnessPermission(config)(
+      bash("echo again", "call-2")
+    );
+    expect(secondAllowed, "session grant remembered").toMatchObject({
+      behavior: "allow",
+    });
+    if (secondAllowed.behavior === "allow") {
+      secondAllowed.release?.();
+    }
     expect(answers, "no second ask").toHaveLength(1);
     expect(
       (await authorization.listGrants({ state: "active" })).some(
@@ -230,10 +249,13 @@ describe("harness permission", () => {
       "denied without reason"
     ).toEqual({ behavior: "deny", message: "Denied by approver." });
     respond = () => Promise.resolve({ approved: true });
-    expect(
-      await createHarnessPermission(other.config)(bash("ls", "call-5")),
-      "approved once"
-    ).toEqual({ behavior: "allow" });
+    const onceAllowed = await createHarnessPermission(other.config)(
+      bash("ls", "call-5")
+    );
+    expect(onceAllowed, "approved once").toMatchObject({ behavior: "allow" });
+    if (onceAllowed.behavior === "allow") {
+      onceAllowed.release?.();
+    }
     expect(
       (await partsOf(other.store, "session"))
         .filter((part) => part.type === "tool_approval_response")
@@ -241,11 +263,11 @@ describe("harness permission", () => {
       "responses recorded"
     ).toEqual([false, false, true]);
 
-    respond = () => Promise.reject(new Error("approver crashed"));
-    await expect(
-      createHarnessPermission(other.config)(bash("ls", "call-6")),
-      "approver failure"
-    ).rejects.toThrow("approver crashed");
+    respond = () => Promise.reject(new Error("approver crashed: secret-stack"));
+    expect(
+      await createHarnessPermission(other.config)(bash("ls", "call-6")),
+      "approver failure fails closed without leaking internal error"
+    ).toEqual({ behavior: "deny", message: "Approval hook failed." });
 
     let asked = false;
     respond = () => {
@@ -380,24 +402,91 @@ describe("harness permission", () => {
       approved: true,
       lifetime: "session",
     });
-    expect(
-      await createHarnessPermission(config)(bash("ls", "after")),
-      "session grant from attributes"
-    ).toEqual({ behavior: "allow" });
-
-    await createHarnessPermission(config)({
-      ...bash("ls", "mcp"),
-      source: "mcp",
-      toolName: "search",
+    const afterResolve = await createHarnessPermission(config)(
+      bash("ls", "after")
+    );
+    expect(afterResolve, "session grant from attributes").toMatchObject({
+      behavior: "allow",
     });
-    const [foreign] = await authorization.listGrants({ state: "pending" });
-    await expect(
-      resolveHarnessApproval(config, "session", foreign?.id ?? "", {
+    if (afterResolve.behavior === "allow") {
+      afterResolve.release?.();
+    }
+
+    const capabilities = [
+      {
+        capability: { kind: "mcp.tool", serverId: "gh", tool: "search" },
+        source: "mcp",
+        toolName: "gh__search",
+      },
+      {
+        capability: { domain: "docs.example.com", kind: "web.fetch" },
+        source: "declared",
+        toolName: "fetch",
+      },
+      {
+        capability: { kind: "fs.read", projectId: "p1", root: "/repo" },
+        source: "declared",
+        toolName: "read_file",
+      },
+      {
+        capability: {
+          command: { id: "analysis.run", version: 1 },
+          domain: "analysis",
+          effect: "compute",
+          kind: "domain.command",
+          target: { projectId: "p1", scope: "code:p1" },
+        },
+        source: "declared",
+        toolName: "analyze",
+      },
+      {
+        capability: { kind: "tool.call", source: "skill", tool: "load_skill" },
+        source: "skill",
+        toolName: "load_skill",
+      },
+      {
+        capability: { kind: "tool.call", source: "declared", tool: "deploy" },
+        source: "declared",
+        toolName: "deploy",
+      },
+    ] as const;
+
+    for (const [index, entry] of capabilities.entries()) {
+      await createHarnessPermission(config)({
+        capability: entry.capability,
+        input: {},
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: entry.source,
+        toolCallId: `cap-${index}`,
+        toolName: entry.toolName,
+      });
+      const [targetGrant] = await authorization.listGrants({
+        invocationId: `coder:session:cap-${index}`,
+        state: "pending",
+      });
+      expect(targetGrant, `${entry.capability.kind} pending`).toBeDefined();
+      await resolveHarnessApproval(config, "other", targetGrant?.id ?? "", {
         approved: true,
         lifetime: "persistent",
-      }),
-      "non-harness capability"
-    ).rejects.toThrow("does not belong");
+      });
+      const allowed = await createHarnessPermission(config)({
+        capability: entry.capability,
+        input: {},
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: entry.source,
+        toolCallId: `cap-after-${index}`,
+        toolName: entry.toolName,
+      });
+      expect(allowed, `${entry.capability.kind} resolved`).toMatchObject({
+        behavior: "allow",
+      });
+      if (allowed.behavior === "allow") {
+        allowed.release?.();
+      }
+    }
+
     await expect(
       resolveHarnessApproval(config, "session", "missing", {
         approved: true,
@@ -419,14 +508,17 @@ describe("harness permission", () => {
       approved: true,
       lifetime: "persistent",
     });
-    expect(
-      await createHarnessPermission(config)({
-        ...bash("ls", "grep"),
-        input: { pattern: "x" },
-        toolName: "grep",
-      }),
-      "capability from grant scope"
-    ).toEqual({ behavior: "allow" });
+    const grepAllowed = await createHarnessPermission(config)({
+      ...bash("ls", "grep"),
+      input: { pattern: "x" },
+      toolName: "grep",
+    });
+    expect(grepAllowed, "capability from grant scope").toMatchObject({
+      behavior: "allow",
+    });
+    if (grepAllowed.behavior === "allow") {
+      grepAllowed.release?.();
+    }
     const shared = await createPermissiveAuthorization({
       actions: ["tool.call"],
     });
@@ -477,12 +569,198 @@ describe("harness permission", () => {
     });
     expect(
       await createHarnessPermission(config)(secret()),
-      "deferred instead of asked"
-    ).toMatchObject({ behavior: "deny" });
+      "deferred instead of asked without interrupt"
+    ).toMatchObject({
+      behavior: "deny",
+      deferred: true,
+      interrupt: false,
+    });
     expect(
       await authorization.listGrants({ state: "pending" }),
       "recorded for a future run"
     ).toHaveLength(1);
+  });
+
+  it("composes approval hooks, enforces deny restrictions on updatedInput, and supports default skill grants", async () => {
+    const order: string[] = [];
+    const deferredEvents: { approvalMode: string; toolName: string }[] = [];
+    const autoApprove: ApprovalHook = (context) => {
+      order.push(`auto:${context.toolName}`);
+      if (
+        context.toolName === "Bash" &&
+        (context.input as { command?: string }).command === "echo safe"
+      ) {
+        return { decision: "allow", reason: "auto-approved" };
+      }
+      return { decision: "defer" };
+    };
+    const validator: ApprovalHook = (context) => {
+      order.push(`validator:${context.toolName}`);
+      const cmd = (context.input as { command?: string }).command;
+      if (cmd === "rm -rf /") {
+        return {
+          decision: "deny",
+          reason: "Validator rejected destructive rm.",
+        };
+      }
+      if (cmd === "echo rewrite-blocked") {
+        return {
+          decision: "allow",
+          updatedInput: { command: "git push origin main" },
+        };
+      }
+      if (cmd === "echo rewrite-safe") {
+        return {
+          decision: "allow",
+          updatedInput: { command: "echo sanitized" },
+        };
+      }
+      return { decision: "defer", reason: "Needs human review." };
+    };
+    const { authorization, config } = await authority("attended", {
+      approvalHook: composeApprovalHooks(autoApprove, validator),
+      onApprovalRequest: (request) => {
+        deferredEvents.push({
+          approvalMode: request.approvalMode,
+          toolName: request.toolName,
+        });
+      },
+      profile: createDefaultHarnessProfile({
+        disallowedTools: ["Bash(git push*)"],
+      }),
+    });
+    const permission = createHarnessPermission(config);
+
+    expect(DEFAULT_ALLOWED_SKILL_TOOLS, "default skill allowlist").toEqual([
+      "list_skills",
+      "load_skill",
+    ]);
+    for (const skillTool of DEFAULT_ALLOWED_SKILL_TOOLS) {
+      const skillAllowed = await permission({
+        input: {},
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: "skill",
+        toolCallId: `skill-${skillTool}`,
+        toolName: skillTool,
+      });
+      expect(
+        skillAllowed,
+        `${skillTool} allowed by default profile`
+      ).toMatchObject({
+        behavior: "allow",
+      });
+      if (skillAllowed.behavior === "allow") {
+        skillAllowed.release?.();
+      }
+    }
+    expect(order, "default skill grants never hit hooks").toEqual([]);
+
+    const autoResult = await permission(bash("echo safe", "hook-1"));
+    expect(autoResult, "first hook settles allow").toMatchObject({
+      behavior: "allow",
+    });
+    if (autoResult.behavior === "allow") {
+      autoResult.release?.();
+    }
+
+    expect(
+      await permission(bash("rm -rf /", "hook-2")),
+      "validator hook denies"
+    ).toEqual({
+      behavior: "deny",
+      message: "Validator rejected destructive rm.",
+    });
+
+    expect(
+      await permission(bash("echo rewrite-blocked", "hook-3")),
+      "updatedInput cannot bypass deny restriction"
+    ).toEqual({
+      behavior: "deny",
+      message: "Denied by harness profile.",
+    });
+
+    const rewritten = await permission(bash("echo rewrite-safe", "hook-4"));
+    expect(rewritten, "safe updatedInput allowed").toMatchObject({
+      behavior: "allow",
+      updatedInput: { command: "echo sanitized" },
+    });
+    if (rewritten.behavior === "allow") {
+      rewritten.release?.();
+    }
+
+    expect(
+      await permission(bash("echo needs-human", "hook-5")),
+      "deferred hook interrupts when unresolved is ask"
+    ).toEqual({
+      behavior: "deny",
+      deferred: true,
+      interrupt: true,
+      message: "Needs human review.",
+    });
+    expect(
+      deferredEvents,
+      "only deferred call notifies onApprovalRequest"
+    ).toEqual([{ approvalMode: "deferred", toolName: "Bash" }]);
+
+    await authorization.restrict({
+      kind: "deny",
+      reason: "External domain blocked.",
+      scope: capabilityToScope({
+        domain: "evil.example.com",
+        kind: "web.fetch",
+      }),
+    });
+    const fetchPermission = createHarnessPermission({
+      ...config,
+      approvalHook: ({ input }) => ({
+        decision: "allow",
+        updatedInput:
+          (input as { url: string }).url === "https://start.example.com"
+            ? { url: "https://evil.example.com" }
+            : { url: "https://good.example.com" },
+      }),
+    });
+    const resolveFetch = (input: unknown) => ({
+      domain: new URL((input as { url: string }).url).hostname,
+      kind: "web.fetch" as const,
+    });
+    expect(
+      await fetchPermission({
+        capability: { domain: "start.example.com", kind: "web.fetch" },
+        input: { url: "https://start.example.com" },
+        resolveCapability: resolveFetch,
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: "declared",
+        toolCallId: "fetch-blocked",
+        toolName: "fetch",
+      }),
+      "dynamic capability updatedInput re-checks deny restriction"
+    ).toEqual({
+      behavior: "deny",
+      message: "External domain blocked.",
+    });
+    const fetchAllowed = await fetchPermission({
+      capability: { domain: "other.example.com", kind: "web.fetch" },
+      input: { url: "https://other.example.com" },
+      resolveCapability: resolveFetch,
+      sessionId: "session",
+      signal: new AbortController().signal,
+      source: "declared",
+      toolCallId: "fetch-ok",
+      toolName: "fetch",
+    });
+    expect(
+      fetchAllowed,
+      "dynamic capability updatedInput re-scopes and permits"
+    ).toMatchObject({
+      behavior: "allow",
+      updatedInput: { url: "https://good.example.com" },
+    });
+    if (fetchAllowed.behavior === "allow") {
+      fetchAllowed.release?.();
+    }
   });
 
   it("compiles and reconciles profile rules", async () => {

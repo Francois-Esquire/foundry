@@ -126,7 +126,7 @@ export class SessionHarness {
     } = settings;
 
     const harness = new AgentHarness(
-      { ...harnessSettings, allowSystemInMessages: true },
+      { ...harnessSettings, allowSystemInMessages: true, store },
       context
     );
     this.#harness = harness;

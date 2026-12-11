@@ -2,11 +2,15 @@ import type { Authorization } from "@foundry/authorization";
 import type {
   AgentModel,
   HarnessPermissionCallback,
+  HarnessPermissionProfile,
   ModelRoute,
 } from "@foundry/core/agents";
 import { routeOf } from "@foundry/core/agents";
+import type { JsonValue } from "@foundry/lib/json";
 import type { GenerateTextResult, Output, StreamTextResult, ToolSet } from "ai";
 import { createMemoryAuthorization } from "../authorization/authorization";
+import type { SessionStore } from "../store";
+import type { HarnessAuthoritySettings } from "./harness-session";
 import type {
   LoopAgentCallParameters,
   LoopAgentSettings,
@@ -14,19 +18,44 @@ import type {
   TurnContext,
 } from "./loop-agent";
 import { LoopAgent } from "./loop-agent";
+import type { ApprovalHook } from "./permission";
+import { createHarnessPermission } from "./permission";
+import { createProfileReconciler } from "./permission-profile";
 import type { StreamPart } from "./stream-transform";
-import { compileTools, withToolCallRegistration } from "./tool-compiler";
+import {
+  attachTurnPermitState,
+  compileTools,
+  createTurnPermitState,
+  withToolCallRegistration,
+} from "./tool-compiler";
 
 const DEFAULT_AGENT_ID = "agent";
 
-export type AgentHarnessSettings = Omit<LoopAgentSettings, "toolsContext"> & {
-  toolsContext?: Record<string, unknown>;
+const DEFAULT_AGENT_PROFILE: HarnessPermissionProfile = {
+  allowedTools: [],
+  disallowedTools: [],
+  maxSteps: 20,
+  mode: "attended",
+  unresolved: "ask",
+};
+
+export type AgentHarnessSettings = Omit<
+  LoopAgentSettings,
+  "toolApproval" | "toolsContext"
+> & {
+  agentGeneration?: number;
   agentId?: string;
+  approvalHook?: ApprovalHook;
   authoritySessionId?: string;
   authorization?: Authorization;
-  agentGeneration?: number;
+  onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
   permission?: HarnessPermissionCallback;
+  principalAttributes?: Readonly<Record<string, JsonValue>>;
+  profile?: HarnessPermissionProfile;
   sessionId?: string;
+  skipProfileGrants?: boolean;
+  store?: SessionStore;
+  toolsContext?: Record<string, unknown>;
 };
 
 export interface AgentHarnessStream<OUTPUT extends Output.Output = never> {
@@ -43,6 +72,9 @@ export class AgentHarness {
   readonly agentGeneration?: number;
   readonly sessionId: string;
   readonly #registrationFor: ReturnType<typeof compileTools>["registrationFor"];
+  readonly #releasePendingPermits: ReturnType<
+    typeof compileTools
+  >["releasePendingPermits"];
   readonly #toolsContext: Record<string, unknown>;
 
   constructor(settings: AgentHarnessSettings, context?: TurnContext) {
@@ -52,7 +84,13 @@ export class AgentHarness {
       authoritySessionId,
       agentId,
       agentGeneration,
+      approvalHook,
+      onApprovalRequest,
+      principalAttributes,
+      profile,
       sessionId,
+      skipProfileGrants,
+      store,
       toolsContext,
       permission,
       ...rest
@@ -64,19 +102,43 @@ export class AgentHarness {
     this.agentId = agentId ?? DEFAULT_AGENT_ID;
     this.agentGeneration = agentGeneration;
     this.sessionId = sessionId || context?.sessionId || crypto.randomUUID();
+
+    const { ensureProfile, resolvedPermission } = resolveCheckpoint({
+      agentGeneration,
+      agentId: this.agentId,
+      approvalHook,
+      authoritySessionId,
+      authorization: this.authorization,
+      onApprovalRequest,
+      permission,
+      principalAttributes,
+      profile,
+      skipProfileGrants,
+      store,
+    });
+
     const compiled = compileTools(tools ?? {}, {
       agentGeneration,
       agentId: this.agentId,
       authoritySessionId,
       authorization: this.authorization,
-      permission,
+      ...(ensureProfile === undefined ? {} : { ensureProfile }),
+      ...(resolvedPermission === undefined
+        ? {}
+        : { permission: resolvedPermission }),
+      ...(principalAttributes === undefined ? {} : { principalAttributes }),
       sessionId: this.sessionId,
     });
     this.#registrationFor = compiled.registrationFor;
+    this.#releasePendingPermits = compiled.releasePendingPermits;
 
     this.#toolsContext = toolsContext ?? {};
 
-    const agentSettings: LoopAgentSettings = { ...rest, tools: compiled.tools };
+    const agentSettings: LoopAgentSettings = {
+      ...rest,
+      toolApproval: compiled.toolApproval,
+      tools: compiled.tools,
+    };
     (agentSettings as { toolsContext?: Record<string, unknown> }).toolsContext =
       Object.fromEntries(
         Object.keys(compiled.tools).map((name) => [name, this.#toolsContext])
@@ -88,19 +150,146 @@ export class AgentHarness {
   async stream<OUTPUT extends Output.Output = never>(
     opts: LoopAgentStreamParameters<OUTPUT>
   ): Promise<AgentHarnessStream<OUTPUT>> {
-    const result = await this.agent.stream(opts);
+    const turnState = createTurnPermitState(opts.abortSignal);
+    const releaseTurn = () => {
+      this.#releasePendingPermits(turnState.toolCallIds);
+      turnState.toolCallIds.clear();
+    };
+    opts.abortSignal?.addEventListener("abort", releaseTurn, { once: true });
+    const cleanup = () => {
+      opts.abortSignal?.removeEventListener("abort", releaseTurn);
+      releaseTurn();
+    };
+
+    let result: StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>;
+    try {
+      result = await this.agent.stream({
+        ...opts,
+        onEnd: async (event) => {
+          cleanup();
+          await opts.onEnd?.(event);
+        },
+        onStepEnd: async (event) => {
+          releaseTurn();
+          await opts.onStepEnd?.(event);
+        },
+        runtimeContext: attachTurnPermitState(opts.runtimeContext, turnState),
+      });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+
     return {
-      parts: withToolCallRegistration(result.stream, this.#registrationFor, {
-        experimentalContext: this.#toolsContext,
-        messages: opts.messages ?? [],
-      }),
+      parts: withStreamCleanup(
+        withToolCallRegistration(result.stream, this.#registrationFor, {
+          experimentalContext: this.#toolsContext,
+          messages: opts.messages ?? [],
+        }),
+        cleanup
+      ),
       result,
     };
   }
 
-  generate<OUTPUT extends Output.Output = never>(
+  async generate<OUTPUT extends Output.Output = never>(
     opts: LoopAgentCallParameters<OUTPUT>
   ): Promise<GenerateTextResult<ToolSet, Record<string, unknown>, OUTPUT>> {
-    return this.agent.generate(opts);
+    const turnState = createTurnPermitState(opts.abortSignal);
+    const releaseTurn = () => {
+      this.#releasePendingPermits(turnState.toolCallIds);
+      turnState.toolCallIds.clear();
+    };
+    opts.abortSignal?.addEventListener("abort", releaseTurn, { once: true });
+    try {
+      return await this.agent.generate({
+        ...opts,
+        onStepEnd: async (event) => {
+          releaseTurn();
+          await opts.onStepEnd?.(event);
+        },
+        runtimeContext: attachTurnPermitState(opts.runtimeContext, turnState),
+      });
+    } finally {
+      opts.abortSignal?.removeEventListener("abort", releaseTurn);
+      releaseTurn();
+    }
   }
+}
+
+async function* withStreamCleanup<T>(
+  source: AsyncIterable<T>,
+  cleanup: () => void
+): AsyncIterable<T> {
+  try {
+    for await (const item of source) {
+      yield item;
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+interface ResolveCheckpointInput {
+  readonly agentGeneration?: number;
+  readonly agentId: string;
+  readonly approvalHook?: ApprovalHook;
+  readonly authoritySessionId?: string;
+  readonly authorization: Authorization;
+  readonly onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
+  readonly permission?: HarnessPermissionCallback;
+  readonly principalAttributes?: Readonly<Record<string, JsonValue>>;
+  readonly profile?: HarnessPermissionProfile;
+  readonly skipProfileGrants?: boolean;
+  readonly store?: SessionStore;
+}
+
+function resolveCheckpoint(input: ResolveCheckpointInput): {
+  readonly ensureProfile?: (authoritySessionId: string) => Promise<void>;
+  readonly resolvedPermission?: HarnessPermissionCallback;
+} {
+  const needsCheckpoint =
+    input.permission === undefined &&
+    (input.profile !== undefined ||
+      input.approvalHook !== undefined ||
+      input.onApprovalRequest !== undefined ||
+      input.principalAttributes !== undefined ||
+      input.skipProfileGrants !== undefined);
+  const resolvedProfile =
+    input.profile ?? (needsCheckpoint ? DEFAULT_AGENT_PROFILE : undefined);
+  if (resolvedProfile === undefined) {
+    return { resolvedPermission: input.permission };
+  }
+  const ensureProfile = createProfileReconciler({
+    agentGeneration: input.agentGeneration,
+    agentId: input.agentId,
+    authorization: input.authorization,
+    profile: resolvedProfile,
+    skipProfileGrants: input.skipProfileGrants,
+  });
+  const resolvedPermission =
+    input.permission ??
+    createHarnessPermission({
+      agentGeneration: input.agentGeneration,
+      agentId: input.agentId,
+      ...(input.approvalHook === undefined
+        ? {}
+        : { approvalHook: input.approvalHook }),
+      ...(input.authoritySessionId === undefined
+        ? {}
+        : { authoritySessionId: input.authoritySessionId }),
+      authorization: input.authorization,
+      ...(input.onApprovalRequest === undefined
+        ? {}
+        : { onApprovalRequest: input.onApprovalRequest }),
+      ...(input.principalAttributes === undefined
+        ? {}
+        : { principalAttributes: input.principalAttributes }),
+      profile: resolvedProfile,
+      ...(input.skipProfileGrants === undefined
+        ? {}
+        : { skipProfileGrants: input.skipProfileGrants }),
+      ...(input.store === undefined ? {} : { store: input.store }),
+    });
+  return { ensureProfile, resolvedPermission };
 }

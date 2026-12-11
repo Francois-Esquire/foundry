@@ -88,7 +88,8 @@ export const runAuthoringAgent: AuthoringTurnRunner = async (run) => {
   for await (const event of stream) {
     run.onEvent(
       event,
-      event.type === "tool-result" && isPolicyDeniedOutput(event.output)
+      event.type === "tool-result" &&
+        (event.status === "denied" || isPolicyDeniedOutput(event.output))
     );
   }
   await stream.message;

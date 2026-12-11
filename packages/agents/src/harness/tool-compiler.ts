@@ -1,10 +1,9 @@
-import type {
-  AccessRequest,
-  Authorization,
-  Permit,
-} from "@foundry/authorization";
+import type { AccessRequest, Authorization } from "@foundry/authorization";
+import { AuthorizationDeniedError } from "@foundry/authorization";
 import type { HarnessPermissionCallback } from "@foundry/core/agents";
+import type { JsonValue } from "@foundry/lib/json";
 import type {
+  GenericToolApprovalFunction,
   ModelMessage,
   TextStreamPart,
   Tool,
@@ -33,10 +32,51 @@ import type {
 } from "./tool-registration";
 import { registrationsOf } from "./tool-registration";
 
+const TURN_PERMIT_STATE = Symbol("foundry.agents.turn-permit-state");
+
+export interface TurnPermitState {
+  readonly signal?: AbortSignal;
+  readonly toolCallIds: Set<string>;
+}
+
+export function createTurnPermitState(signal?: AbortSignal): TurnPermitState {
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    toolCallIds: new Set(),
+  };
+}
+
+export function attachTurnPermitState(
+  runtimeContext: unknown,
+  state: TurnPermitState
+): Record<PropertyKey, unknown> {
+  const base =
+    typeof runtimeContext === "object" && runtimeContext !== null
+      ? (runtimeContext as Record<PropertyKey, unknown>)
+      : {};
+  return {
+    ...base,
+    [TURN_PERMIT_STATE]: state,
+  };
+}
+
+function readTurnPermitState(
+  runtimeContext: unknown
+): TurnPermitState | undefined {
+  if (typeof runtimeContext !== "object" || runtimeContext === null) {
+    return undefined;
+  }
+  return (runtimeContext as Record<PropertyKey, unknown>)[TURN_PERMIT_STATE] as
+    | TurnPermitState
+    | undefined;
+}
+
 export interface ToolCompilerDeps extends AgentIdentity {
   authoritySessionId?: string;
   authorization: Authorization;
+  ensureProfile?: (authoritySessionId: string) => Promise<void>;
   permission?: HarnessPermissionCallback;
+  principalAttributes?: Readonly<Record<string, JsonValue>>;
 }
 
 type ToolCallContext = Omit<AgentInvocationContext, keyof AgentIdentity>;
@@ -47,6 +87,12 @@ export interface CompiledTools {
     input: unknown,
     call: ToolCallContext
   ) => RegisteredToolCall | undefined;
+  releasePendingPermits: (toolCallIds?: ReadonlySet<string>) => void;
+  toolApproval: GenericToolApprovalFunction<
+    ToolSet,
+    Record<string, unknown>,
+    unknown
+  >;
   tools: ToolSet;
 }
 
@@ -54,6 +100,24 @@ interface PolicyDeniedOutput {
   approved: false;
   reason: string;
 }
+
+interface StashedPermit {
+  readonly hasUpdatedInput: boolean;
+  readonly release: () => void;
+  readonly signal: AbortSignal;
+  readonly updatedInput?: unknown;
+}
+
+type CheckpointOutcome =
+  | {
+      readonly hasUpdatedInput: boolean;
+      readonly kind: "allow";
+      readonly release: () => void;
+      readonly signal: AbortSignal;
+      readonly updatedInput?: unknown;
+    }
+  | { readonly kind: "ask"; readonly reason?: string }
+  | { readonly kind: "deny"; readonly reason: string };
 
 const policyDenials = new WeakSet<object>();
 
@@ -124,6 +188,7 @@ export interface ToolAccessRequestArgs extends AgentIdentity {
   readonly authoritySessionId?: string;
   readonly capability: Capability;
   readonly input: unknown;
+  readonly principalAttributes?: Readonly<Record<string, JsonValue>>;
   readonly tool: { readonly name: string; readonly source: ToolSource };
   readonly toolCallId: string;
 }
@@ -135,17 +200,22 @@ export function toolAccessRequest(args: ToolAccessRequestArgs): AccessRequest {
     capability: args.capability,
     input: args.input,
     invocationId: deriveInvocationId(args, args.toolCallId),
+    ...(args.principalAttributes === undefined
+      ? {}
+      : { principalAttributes: args.principalAttributes }),
     sessionId: args.authoritySessionId ?? args.sessionId,
   });
 }
 
 function requestFor(
   call: RegisteredToolCall,
-  authoritySessionId?: string
+  authoritySessionId?: string,
+  principalAttributes?: Readonly<Record<string, JsonValue>>
 ): AccessRequest {
   return toolAccessRequest({
     ...call,
     ...(authoritySessionId === undefined ? {} : { authoritySessionId }),
+    ...(principalAttributes === undefined ? {} : { principalAttributes }),
     tool: { name: call.toolName, source: call.source },
   });
 }
@@ -166,21 +236,6 @@ async function resolveOriginalNeedsApproval(
     return needsApproval;
   }
   return await needsApproval(input, options);
-}
-
-function wasApprovalRequestedFor(
-  toolCallId: string,
-  messages: readonly ModelMessage[]
-): boolean {
-  return messages.some((message) => {
-    if (message.role !== "assistant" || !Array.isArray(message.content)) {
-      return false;
-    }
-    return message.content.some(
-      (part: { type?: string; toolCallId?: string }) =>
-        part.type === "tool-approval-request" && part.toolCallId === toolCallId
-    );
-  });
 }
 
 function wasApprovalGrantedFor(
@@ -217,132 +272,317 @@ function wasApprovalGrantedFor(
   );
 }
 
-type ToolAuthResult =
-  | { readonly denied: PolicyDeniedOutput; readonly permit?: undefined }
-  | { readonly denied?: undefined; readonly permit?: Permit };
-
-interface ToolAuthorization {
-  authorize(
-    call: RegisteredToolCall,
-    options: ToolExecutionOptions<unknown>
-  ): Promise<ToolAuthResult>;
-  requiresApproval(call: RegisteredToolCall): Promise<boolean>;
-}
-
-function standardAuthorization(
-  authorization: Authorization,
-  authoritySessionId?: string
-): ToolAuthorization {
-  return {
-    async authorize(call, options) {
-      const request = requestFor(call, authoritySessionId);
-      const decision = await authorization.check(request);
-      if (decision.kind === "deny") {
-        return { denied: deniedOutput(decision.reason) };
-      }
-      if (decision.kind === "ask") {
-        if (!wasApprovalGrantedFor(options.toolCallId, options.messages)) {
-          return {
-            denied: deniedOutput("Approval required but not yet resolved."),
-          };
-        }
-        const pending = await authorization.request({
+async function authorizeResumedCall(
+  call: RegisteredToolCall,
+  accessRequest: AccessRequest,
+  authoritySessionId: string,
+  signal: AbortSignal | undefined,
+  deps: ToolCompilerDeps
+): Promise<CheckpointOutcome> {
+  if (deps.ensureProfile !== undefined) {
+    await deps.ensureProfile(authoritySessionId);
+  }
+  const decision = await deps.authorization.check(accessRequest);
+  if (decision.kind === "deny") {
+    return { kind: "deny", reason: decision.reason };
+  }
+  if (decision.kind === "ask") {
+    try {
+      const [existingPending] = await deps.authorization.listGrants({
+        invocationId: call.invocationId,
+        state: "pending",
+      });
+      if (existingPending === undefined) {
+        const pending = await deps.authorization.request({
           holder: agentPrincipalMatcher(call.agentId, call.agentGeneration),
           invocationId: call.invocationId,
           requestedBy: agentPrincipal(call.agentId, call.agentGeneration),
           scope: capabilityToScope(call.capability),
-          sessionId: authoritySessionId ?? call.sessionId,
+          sessionId: authoritySessionId,
           usesRemaining: 1,
         });
-        await authorization.approve(pending.id, {
+        await deps.authorization.approve(pending.id, {
           approver: HOST_APPROVER,
           rootAuthority: true,
         });
+      } else {
+        await deps.authorization.approve(existingPending.id, {
+          approver: HOST_APPROVER,
+          rootAuthority: true,
+          usesRemaining: 1,
+        });
       }
+    } catch (error) {
+      if (error instanceof AuthorizationDeniedError) {
+        return { kind: "deny", reason: error.message };
+      }
+      throw error;
+    }
+  }
 
-      const outcome = await authorization.authorize(
-        request,
-        call.invocationId,
-        {
-          openPending: false,
-          ...(options.abortSignal === undefined
-            ? {}
-            : { signal: options.abortSignal }),
-        }
-      );
-      if (outcome.kind === "permitted") {
-        return { permit: outcome.permit };
-      }
-      return {
-        denied: deniedOutput(
-          outcome.kind === "denied"
-            ? outcome.reason
-            : "Approval required but not yet resolved."
-        ),
-      };
-    },
-    async requiresApproval(call) {
-      const decision = await authorization.check(
-        requestFor(call, authoritySessionId)
-      );
-      return decision.kind === "ask";
-    },
+  const outcome = await deps.authorization.authorize(
+    accessRequest,
+    call.invocationId,
+    {
+      openPending: false,
+      ...(signal === undefined ? {} : { signal }),
+    }
+  );
+  if (outcome.kind === "permitted") {
+    return {
+      hasUpdatedInput: false,
+      kind: "allow",
+      release: () => outcome.permit.release(),
+      signal: outcome.permit.signal,
+    };
+  }
+  return {
+    kind: "deny",
+    reason:
+      outcome.kind === "denied"
+        ? outcome.reason
+        : "Approval required but not yet resolved.",
   };
 }
 
-function liveAuthorization(
-  permission: HarnessPermissionCallback,
-  authorization: Authorization,
-  authoritySessionId?: string
-): ToolAuthorization {
-  return {
-    async authorize(call, options) {
-      const request = requestFor(call, authoritySessionId);
-      const current = await authorization.check(request);
-      if (current.kind === "deny") {
-        return { denied: deniedOutput(current.reason) };
-      }
-      const result = await permission({
-        capability: call.capability,
-        input: call.input,
-        sessionId: call.sessionId,
-        signal: options.abortSignal ?? new AbortController().signal,
-        source: call.source,
+async function authorizeViaPermission(
+  registration: HarnessToolRegistration,
+  call: RegisteredToolCall,
+  accessRequest: AccessRequest,
+  options: {
+    readonly context: unknown;
+    readonly messages: ModelMessage[];
+    readonly signal?: AbortSignal;
+  },
+  deps: ToolCompilerDeps,
+  permission: HarnessPermissionCallback
+): Promise<CheckpointOutcome> {
+  const precheck = await deps.authorization.check(accessRequest);
+  if (precheck.kind === "deny") {
+    return { kind: "deny", reason: precheck.reason };
+  }
+
+  const resolveCapability = (updatedInput: unknown) =>
+    registration.capability(updatedInput, {
+      ...identityOf(deps),
+      experimentalContext: options.context,
+      messages: options.messages,
+      toolCallId: call.toolCallId,
+    });
+
+  const result = await permission({
+    capability: call.capability,
+    input: call.input,
+    resolveCapability,
+    sessionId: call.sessionId,
+    signal: options.signal ?? new AbortController().signal,
+    source: call.source,
+    toolCallId: call.toolCallId,
+    toolName: call.toolName,
+  });
+  if (result.behavior !== "allow") {
+    if (result.deferred === true && result.interrupt === true) {
+      return { kind: "ask", reason: result.message };
+    }
+    return { kind: "deny", reason: result.message };
+  }
+
+  const hasUpdatedInput = result.updatedInput !== undefined;
+  const effectiveInput = hasUpdatedInput ? result.updatedInput : call.input;
+  const permit = await ensurePermitForPermission({
+    call,
+    deps,
+    effectiveInput,
+    hasUpdatedInput,
+    resolveCapability,
+    result,
+    signal: options.signal,
+  });
+  if ("reason" in permit) {
+    return { kind: "deny", reason: permit.reason };
+  }
+
+  if (
+    await resolveOriginalNeedsApproval(
+      registration.tool.needsApproval,
+      effectiveInput,
+      {
+        context: options.context,
+        messages: options.messages,
         toolCallId: call.toolCallId,
-        toolName: call.toolName,
-      });
-      if (result.behavior !== "allow") {
-        return { denied: deniedOutput(result.message) };
       }
-      const outcome = await authorization.authorize(
-        request,
-        call.invocationId,
-        {
-          idempotent: true,
-          openPending: false,
-          ...(options.abortSignal === undefined
-            ? {}
-            : { signal: options.abortSignal }),
-        }
-      );
-      if (outcome.kind === "permitted") {
-        return { permit: outcome.permit };
-      }
-      return {
-        denied: deniedOutput(
-          outcome.kind === "denied"
-            ? outcome.reason
-            : "Approval required but not yet resolved."
-        ),
-      };
-    },
-    requiresApproval: () => Promise.resolve(false),
+    )
+  ) {
+    permit.release();
+    return { kind: "ask" };
+  }
+
+  return {
+    hasUpdatedInput,
+    kind: "allow",
+    release: permit.release,
+    signal: permit.signal,
+    ...(hasUpdatedInput ? { updatedInput: result.updatedInput } : {}),
   };
+}
+
+async function ensurePermitForPermission(args: {
+  readonly call: RegisteredToolCall;
+  readonly deps: ToolCompilerDeps;
+  readonly effectiveInput: unknown;
+  readonly hasUpdatedInput: boolean;
+  readonly resolveCapability: (updatedInput: unknown) => Capability;
+  readonly result: {
+    readonly release?: () => void;
+    readonly signal?: AbortSignal;
+  };
+  readonly signal?: AbortSignal;
+}): Promise<
+  | { readonly release: () => void; readonly signal: AbortSignal }
+  | { readonly reason: string }
+> {
+  const { release, signal: permitSignal } = args.result;
+  if (release !== undefined && permitSignal !== undefined) {
+    return { release, signal: permitSignal };
+  }
+  const effectiveCapability = args.hasUpdatedInput
+    ? args.resolveCapability(args.effectiveInput)
+    : args.call.capability;
+  const effectiveRequest = toolAccessRequest({
+    ...args.call,
+    ...(args.deps.authoritySessionId === undefined
+      ? {}
+      : { authoritySessionId: args.deps.authoritySessionId }),
+    capability: effectiveCapability,
+    input: args.effectiveInput,
+    ...(args.deps.principalAttributes === undefined
+      ? {}
+      : { principalAttributes: args.deps.principalAttributes }),
+    tool: { name: args.call.toolName, source: args.call.source },
+  });
+  const outcome = await args.deps.authorization.authorize(
+    effectiveRequest,
+    args.call.invocationId,
+    {
+      idempotent: true,
+      openPending: false,
+      ...(args.signal === undefined ? {} : { signal: args.signal }),
+    }
+  );
+  if (outcome.kind !== "permitted") {
+    return {
+      reason:
+        outcome.kind === "denied"
+          ? outcome.reason
+          : "Approval required but not yet resolved.",
+    };
+  }
+  return {
+    release: () => outcome.permit.release(),
+    signal: outcome.permit.signal,
+  };
+}
+
+async function authorizeCall(
+  registration: HarnessToolRegistration,
+  call: RegisteredToolCall,
+  options: {
+    readonly context: unknown;
+    readonly messages: ModelMessage[];
+    readonly signal?: AbortSignal;
+  },
+  deps: ToolCompilerDeps
+): Promise<CheckpointOutcome> {
+  const authoritySessionId = deps.authoritySessionId ?? call.sessionId;
+  const accessRequest = requestFor(
+    call,
+    deps.authoritySessionId,
+    deps.principalAttributes
+  );
+
+  if (wasApprovalGrantedFor(call.toolCallId, options.messages)) {
+    return await authorizeResumedCall(
+      call,
+      accessRequest,
+      authoritySessionId,
+      options.signal,
+      deps
+    );
+  }
+
+  if (deps.permission !== undefined) {
+    return await authorizeViaPermission(
+      registration,
+      call,
+      accessRequest,
+      options,
+      deps,
+      deps.permission
+    );
+  }
+
+  if (deps.ensureProfile !== undefined) {
+    await deps.ensureProfile(authoritySessionId);
+  }
+  const decision = await deps.authorization.check(accessRequest);
+  if (decision.kind === "deny") {
+    return { kind: "deny", reason: decision.reason };
+  }
+  if (decision.kind === "ask") {
+    return { kind: "ask" };
+  }
+  if (
+    await resolveOriginalNeedsApproval(
+      registration.tool.needsApproval,
+      call.input,
+      {
+        context: options.context,
+        messages: options.messages,
+        toolCallId: call.toolCallId,
+      }
+    )
+  ) {
+    return { kind: "ask" };
+  }
+
+  const outcome = await deps.authorization.authorize(
+    accessRequest,
+    call.invocationId,
+    {
+      openPending: false,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    }
+  );
+  if (outcome.kind === "permitted") {
+    return {
+      hasUpdatedInput: false,
+      kind: "allow",
+      release: () => outcome.permit.release(),
+      signal: outcome.permit.signal,
+    };
+  }
+  return {
+    kind: "deny",
+    reason:
+      outcome.kind === "denied"
+        ? outcome.reason
+        : "Approval required but not yet resolved.",
+  };
+}
+
+function combineAbortSignals(
+  executionSignal: AbortSignal | undefined,
+  permitSignal: AbortSignal
+): AbortSignal {
+  return executionSignal === undefined
+    ? permitSignal
+    : AbortSignal.any([executionSignal, permitSignal]);
 }
 
 function compileTool(
   registration: HarnessToolRegistration,
-  deps: ToolCompilerDeps
+  deps: ToolCompilerDeps,
+  stashedPermits: Map<string, StashedPermit>
 ): Tool {
   const original = registration.tool;
   const originalExecute = original.execute;
@@ -350,14 +590,6 @@ function compileTool(
     return original;
   }
 
-  const originalNeedsApproval = original.needsApproval;
-  const authorization = deps.permission
-    ? liveAuthorization(
-        deps.permission,
-        deps.authorization,
-        deps.authoritySessionId
-      )
-    : standardAuthorization(deps.authorization, deps.authoritySessionId);
   const callFor = (
     input: unknown,
     options: { toolCallId: string; messages: ModelMessage[]; context: unknown }
@@ -368,48 +600,69 @@ function compileTool(
       toolCallId: options.toolCallId,
     });
 
-  const needsApproval = async (
+  const acquireForExecution = async (
     input: unknown,
-    options: {
-      toolCallId: string;
-      messages: ModelMessage[];
-      context: unknown;
+    options: ToolExecutionOptions<unknown>
+  ): Promise<
+    | { readonly denied: PolicyDeniedOutput }
+    | { readonly stashed: StashedPermit }
+  > => {
+    const existing = stashedPermits.get(options.toolCallId);
+    if (existing !== undefined) {
+      stashedPermits.delete(options.toolCallId);
+      return { stashed: existing };
     }
-  ): Promise<boolean> => {
-    if (wasApprovalRequestedFor(options.toolCallId, options.messages)) {
-      return true;
+    const call = callFor(input, options);
+    const outcome = await authorizeCall(
+      registration,
+      call,
+      {
+        context: options.context,
+        messages: options.messages,
+        ...(options.abortSignal === undefined
+          ? {}
+          : { signal: options.abortSignal }),
+      },
+      deps
+    );
+    if (outcome.kind !== "allow") {
+      return {
+        denied: deniedOutput(
+          outcome.reason ?? "Approval required but not yet resolved."
+        ),
+      };
     }
-
-    if (
-      await resolveOriginalNeedsApproval(originalNeedsApproval, input, options)
-    ) {
-      return true;
-    }
-
-    return authorization.requiresApproval(callFor(input, options));
+    return { stashed: outcome };
   };
 
   const execute = async (
     input: unknown,
     options: ToolExecutionOptions<unknown>
   ): Promise<unknown> => {
-    const call = callFor(input, options);
-    const { denied, permit } = await authorization.authorize(call, options);
-    if (denied) {
-      return denied;
+    const acquired = await acquireForExecution(input, options);
+    if ("denied" in acquired) {
+      return acquired.denied;
     }
+    const { stashed } = acquired;
+    const effectiveInput = stashed.hasUpdatedInput
+      ? stashed.updatedInput
+      : input;
+    const abortSignal = combineAbortSignals(
+      options.abortSignal,
+      stashed.signal
+    );
     try {
-      if (permit?.signal.aborted) {
-        throw permit.signal.reason;
+      if (abortSignal.aborted) {
+        throw abortSignal.reason;
       }
-      const output = await originalExecute(
-        input,
-        permit ? { ...options, abortSignal: permit.signal } : options
-      );
+      const output = await originalExecute(effectiveInput, {
+        ...options,
+        abortSignal,
+      });
       keepToolOutput(output, registration.name, options.toolCallId);
       return output;
     } finally {
-      permit?.release();
+      stashed.release();
     }
   };
 
@@ -417,22 +670,29 @@ function compileTool(
     input: unknown,
     options: ToolExecutionOptions<unknown>
   ): AsyncGenerator<unknown, void, undefined> {
-    const call = callFor(input, options);
-    const { denied, permit } = await authorization.authorize(call, options);
-    if (denied) {
-      yield denied;
+    const acquired = await acquireForExecution(input, options);
+    if ("denied" in acquired) {
+      yield acquired.denied;
       return;
     }
+    const { stashed } = acquired;
+    const effectiveInput = stashed.hasUpdatedInput
+      ? stashed.updatedInput
+      : input;
+    const abortSignal = combineAbortSignals(
+      options.abortSignal,
+      stashed.signal
+    );
     try {
-      if (permit?.signal.aborted) {
-        throw permit.signal.reason;
+      if (abortSignal.aborted) {
+        throw abortSignal.reason;
       }
       let lastOutput: unknown;
       let yielded = false;
-      for await (const output of originalExecute(
-        input,
-        permit ? { ...options, abortSignal: permit.signal } : options
-      ) as AsyncIterable<unknown>) {
+      for await (const output of originalExecute(effectiveInput, {
+        ...options,
+        abortSignal,
+      }) as AsyncIterable<unknown>) {
         lastOutput = output;
         yielded = true;
         yield output;
@@ -441,17 +701,17 @@ function compileTool(
         keepToolOutput(lastOutput, registration.name, options.toolCallId);
       }
     } finally {
-      permit?.release();
+      stashed.release();
     }
   };
 
   const streaming = isAsyncGeneratorFunction(originalExecute);
+  const { needsApproval: _needsApproval, ...toolRest } = original;
 
   return {
-    ...original,
+    ...toolRest,
     contextSchema: original.contextSchema ?? z.custom<unknown>(),
     execute: streaming ? streamingExecute : execute,
-    needsApproval,
   };
 }
 
@@ -473,10 +733,101 @@ function compileRegistrations(
   deps: ToolCompilerDeps
 ): CompiledTools {
   const byName = new Map(registrations.map((r) => [r.name, r]));
+  const stashedPermits = new Map<string, StashedPermit>();
   const tools: ToolSet = {};
   for (const registration of registrations) {
-    tools[registration.name] = compileTool(registration, deps);
+    tools[registration.name] = compileTool(registration, deps, stashedPermits);
   }
+
+  const stashPermit = (
+    toolCallId: string,
+    permit: StashedPermit,
+    turnState?: TurnPermitState
+  ) => {
+    const previous = stashedPermits.get(toolCallId);
+    if (previous !== undefined) {
+      previous.release();
+    }
+    stashedPermits.set(toolCallId, permit);
+    turnState?.toolCallIds.add(toolCallId);
+  };
+
+  const releasePendingPermits: CompiledTools["releasePendingPermits"] = (
+    toolCallIds
+  ) => {
+    if (toolCallIds === undefined) {
+      for (const stashed of stashedPermits.values()) {
+        stashed.release();
+      }
+      stashedPermits.clear();
+      return;
+    }
+    for (const toolCallId of toolCallIds) {
+      const stashed = stashedPermits.get(toolCallId);
+      if (stashed !== undefined) {
+        stashedPermits.delete(toolCallId);
+        stashed.release();
+      }
+    }
+  };
+
+  const toolApproval: CompiledTools["toolApproval"] = async ({
+    messages,
+    runtimeContext,
+    toolCall,
+    toolsContext,
+  }) => {
+    const registration = byName.get(toolCall.toolName);
+    if (
+      registration === undefined ||
+      isHarnessQuestionTool(registration.tool)
+    ) {
+      return { type: "not-applicable" };
+    }
+    const toolContext = toolsContext?.[registration.name];
+    if (!registration.tool.execute) {
+      const needs = await resolveOriginalNeedsApproval(
+        registration.tool.needsApproval,
+        toolCall.input,
+        {
+          context: toolContext,
+          messages,
+          toolCallId: toolCall.toolCallId,
+        }
+      );
+      return needs ? { type: "user-approval" } : { type: "not-applicable" };
+    }
+
+    const turnState = readTurnPermitState(runtimeContext);
+    const call = registeredCallFor(registration, toolCall.input, deps, {
+      experimentalContext: toolContext,
+      messages,
+      toolCallId: toolCall.toolCallId,
+    });
+    const outcome = await authorizeCall(
+      registration,
+      call,
+      {
+        context: toolContext,
+        messages,
+        ...(turnState?.signal === undefined
+          ? {}
+          : { signal: turnState.signal }),
+      },
+      deps
+    );
+    if (outcome.kind === "deny") {
+      return { reason: outcome.reason, type: "denied" };
+    }
+    if (outcome.kind === "ask") {
+      return outcome.reason === undefined
+        ? { type: "user-approval" }
+        : { reason: outcome.reason, type: "user-approval" };
+    }
+    stashPermit(toolCall.toolCallId, outcome, turnState);
+    return { type: "not-applicable" };
+  };
+
   const registrationFor: CompiledTools["registrationFor"] = (
     toolName,
     input,
@@ -488,7 +839,13 @@ function compileRegistrations(
     }
     return registeredCallFor(registration, input, deps, call);
   };
-  return { registrationFor, tools };
+
+  return {
+    registrationFor,
+    releasePendingPermits,
+    toolApproval,
+    tools,
+  };
 }
 
 export function withToolCallRegistration(

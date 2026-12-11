@@ -454,7 +454,10 @@ describe("a harness's identity", () => {
     const harness = new AgentHarness({
       authorization,
       instructions: "x",
-      model: scripted([reply([call("c1", "bash", { command: "ls" })])]),
+      model: scripted([
+        reply([call("c1", "bash", { command: "ls" })]),
+        reply([say("cannot run bash")]),
+      ]),
       permission: () => {
         asked = true;
         return Promise.resolve({ behavior: "allow" });
@@ -469,16 +472,32 @@ describe("a harness's identity", () => {
         }),
       },
     });
+    const denied: { reason?: string; toolCallId: string }[] = [];
     const outputs: unknown[] = [];
+    const reasons = new Map<string, string>();
     for await (const part of (await harness.stream({ prompt: "go" })).parts) {
       if (part.type === "tool-result") {
         outputs.push(part.output);
       }
+      if (
+        part.type === "tool-approval-response" &&
+        !part.approved &&
+        part.reason !== undefined
+      ) {
+        reasons.set(part.toolCall.toolCallId, part.reason);
+      }
+      if (part.type === "tool-output-denied") {
+        denied.push({
+          reason: reasons.get(part.toolCallId),
+          toolCallId: part.toolCallId,
+        });
+      }
     }
     expect(asked).toBe(false);
     expect(ran).toEqual([]);
-    expect(outputs).toEqual([
-      { approved: false, reason: "Denied by capability kind policy." },
+    expect(outputs).toEqual([]);
+    expect(denied).toEqual([
+      { reason: "Denied by capability kind policy.", toolCallId: "c1" },
     ]);
   });
 });

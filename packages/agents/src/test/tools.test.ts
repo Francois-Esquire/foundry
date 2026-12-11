@@ -1,4 +1,9 @@
-import { AgentHarness } from "@foundry/agents";
+import {
+  AgentHarness,
+  composeApprovalHooks,
+  createDefaultHarnessProfile,
+  SessionHarness,
+} from "@foundry/agents";
 import {
   AGENT_SUBJECT_NAMESPACE,
   agentPrincipal,
@@ -20,6 +25,7 @@ import {
 } from "@foundry/agents/authorization";
 import {
   compileTools,
+  composeTools,
   deriveInvocationId,
   isPolicyDeniedOutput,
   metaOf,
@@ -35,6 +41,7 @@ import {
   parseFrontmatter,
   parseYamlBlock,
 } from "@foundry/agents/skills";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -125,27 +132,29 @@ describe("tools compiled under a host's authorization", () => {
       messages: unknown[] = []
     ) =>
       compiled.tools[name]?.execute?.(input, callOptions(toolCallId, messages));
-    const needs = (
+    const approve = (
       name: string,
       input: unknown,
       toolCallId: string,
       messages: unknown[] = []
     ) =>
-      (
-        (compiled.tools[name]?.needsApproval ?? false) as (
-          i: unknown,
-          o: unknown
-        ) => Promise<boolean>
-      )(input, callOptions(toolCallId, messages));
+      compiled.toolApproval({
+        messages: messages as never,
+        runtimeContext: {},
+        toolCall: { input, toolCallId, toolName: name } as never,
+        tools: compiled.tools,
+        toolsContext: {},
+      });
 
     expect(
       compiled.tools.client,
       "a host-run tool passes through"
     ).toBeDefined();
     expect(compiled.tools.client?.execute, "nothing to gate").toBeUndefined();
-    expect(await needs("double", { x: 1 }, "c1"), "asks without a grant").toBe(
-      true
-    );
+    expect(
+      await approve("double", { x: 1 }, "c1"),
+      "asks without a grant"
+    ).toEqual({ type: "user-approval" });
     const unanswered = await run("double", { x: 1 }, "c1");
     expect(unanswered, "denied until answered").toEqual({
       approved: false,
@@ -175,18 +184,18 @@ describe("tools compiled under a host's authorization", () => {
       },
     ];
     expect(
-      await needs("double", { x: 1 }, "c2", replay),
-      "a requested approval stays asked"
-    ).toBe(true);
+      await approve("double", { x: 2 }, "c2", replay),
+      "approved replay permits and stashes permit"
+    ).toEqual({ type: "not-applicable" });
     expect(
       await run("double", { x: 2 }, "c2", replay),
       "approved replay runs"
     ).toBe(4);
     expect(
-      await run("double", { x: 2 }, "c2", replay),
+      await approve("double", { x: 2 }, "c2", replay),
       "the same invocation runs once"
     ).toMatchObject({
-      approved: false,
+      type: "denied",
     });
 
     const grant = await grantCapability(
@@ -210,9 +219,10 @@ describe("tools compiled under a host's authorization", () => {
       );
     }
     expect(
-      await needs("double", { x: 1 }, "c3"),
+      await approve("double", { x: 1 }, "c3"),
       "granted needs no approval"
-    ).toBe(false);
+    ).toEqual({ type: "not-applicable" });
+    compiled.releasePendingPermits();
     const streamed: unknown[] = [];
     for await (const item of (await run(
       "stream",
@@ -229,8 +239,8 @@ describe("tools compiled under a host's authorization", () => {
     expect(await holdingRun, "revocation aborts the running tool").toBe(
       "aborted"
     );
-    expect(await run("hold", {}, "c6"), "revoked tool denied").toMatchObject({
-      approved: false,
+    expect(await approve("hold", {}, "c6"), "revoked tool asks again").toEqual({
+      type: "user-approval",
     });
 
     await authorization.restrict({
@@ -238,6 +248,10 @@ describe("tools compiled under a host's authorization", () => {
       reason: "nope",
       scope: { action: "tool.call", target: { kind: "any" } },
     });
+    expect(
+      await approve("stream", {}, "c7"),
+      "denied via toolApproval"
+    ).toEqual({ reason: "nope", type: "denied" });
     const denied: unknown[] = [];
     for await (const item of (await run(
       "stream",
@@ -409,15 +423,429 @@ describe("tools compiled under a host's authorization", () => {
       tools: { guarded: probe, probe },
     });
     const outputs: Record<string, unknown> = {};
+    const denied: Record<string, string | undefined> = {};
+    const reasons = new Map<string, string>();
     for await (const part of (await live.stream({ prompt: "go" })).parts) {
       if (part.type === "tool-result") {
         outputs[part.toolCallId] = part.output;
       }
+      if (
+        part.type === "tool-approval-response" &&
+        !part.approved &&
+        part.reason !== undefined
+      ) {
+        reasons.set(part.toolCall.toolCallId, part.reason);
+      }
+      if (part.type === "tool-output-denied") {
+        denied[part.toolCallId] = reasons.get(part.toolCallId);
+      }
     }
     expect(asked.sort(), "live permission asked").toEqual(["guarded", "probe"]);
-    expect(outputs, "live permission decides").toEqual({
-      c3: "ok",
-      c4: { approved: false, reason: "not this one" },
+    expect(outputs, "allowed tool executes").toEqual({ c3: "ok" });
+    expect(denied, "denied tool emits tool-output-denied").toEqual({
+      c4: "not this one",
+    });
+  });
+
+  it("runs universal authorization across skills, MCP, built-in, and declared tools with hooks, resume, and live permit revocation", async () => {
+    const registry = createSkillRegistry([
+      {
+        description: "Check style.",
+        instructions: "Be concise.",
+        name: "lint",
+      },
+    ]);
+    const executed: { input: unknown; name: string }[] = [];
+    const builtInRead = tagTool(
+      tool({
+        execute: (input: { path: string }) => {
+          executed.push({ input, name: "read" });
+          return `content:${input.path}`;
+        },
+        inputSchema: z.object({ path: z.string() }),
+      }),
+      { source: "builtin" }
+    );
+    const mcpSearch = tagTool(
+      tool({
+        execute: (input: { q: string }) => {
+          executed.push({ input, name: "gh__search" });
+          return `hits:${input.q}`;
+        },
+        inputSchema: z.object({ q: z.string() }),
+      }),
+      {
+        capability: () => ({
+          kind: "mcp.tool",
+          serverId: "gh",
+          tool: "search",
+        }),
+        source: "mcp",
+      }
+    );
+    const deploy = tool({
+      execute: (input: { target: string }) => {
+        executed.push({ input, name: "deploy" });
+        return `deployed:${input.target}`;
+      },
+      inputSchema: z.object({ target: z.string() }),
+    });
+    const tools = composeTools(registry.tools, {
+      deploy,
+      gh__search: mcpSearch,
+      read: builtInRead,
+    });
+
+    const hookCalls: string[] = [];
+    const authorization = createMemoryAuthorization();
+    const store = new MemorySessionStore();
+    const session = new SessionHarness({
+      agentId: "coder",
+      approvalHook: composeApprovalHooks(
+        (context) => {
+          hookCalls.push(`auto:${context.toolName}`);
+          if (context.toolName === "gh__search") {
+            return {
+              decision: "allow",
+              updatedInput: { q: "sanitized" },
+            };
+          }
+          return { decision: "defer" };
+        },
+        (context) => {
+          hookCalls.push(`validator:${context.toolName}`);
+          if (
+            context.toolName === "deploy" &&
+            (context.input as { target: string }).target === "danger"
+          ) {
+            return { decision: "deny", reason: "Validator blocked danger." };
+          }
+          return { decision: "defer" };
+        }
+      ),
+      authorization,
+      instructions: "Work safely.",
+      model: scriptedModel(
+        [
+          reply([
+            call("c-list", "list_skills", {}),
+            call("c-load", "load_skill", { name: "lint" }),
+            call("c-read", "read", { path: "a.ts" }),
+            call("c-mcp", "gh__search", { q: "raw" }),
+            call("c-deny", "deploy", { target: "danger" }),
+          ]),
+          reply([say("step one done")]),
+          reply([call("c-park", "deploy", { target: "staging" })]),
+          reply([say("staging deployed")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile({
+        allowedTools: ["list_skills", "load_skill", "read"],
+      }),
+      sessionId: "universal",
+      store,
+      tools,
+    });
+
+    const first = await session.generate("run tools");
+    expect(first.parts, "denied deploy recorded durably").toContainEqual({
+      reason: "Validator blocked danger.",
+      status: "denied",
+      toolCallId: "c-deny",
+      type: "tool_result",
+    });
+    expect(executed, "mcp tool received updatedInput").toEqual([
+      { input: { path: "a.ts" }, name: "read" },
+      { input: { q: "sanitized" }, name: "gh__search" },
+    ]);
+
+    const parked = session.stream("deploy staging");
+    await Array.fromAsync(parked);
+    expect(await parked.outcome, "deferred hook pauses cleanly").toBe(
+      "awaiting-approval"
+    );
+    const streamResult = await parked.result;
+    expect(await streamResult?.stoppedBy, "AI SDK stoppedBy approval").toBe(
+      "approval"
+    );
+    const pendingPart = (await parked.message).parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    if (pendingPart?.type !== "tool_approval_request") {
+      throw new Error("Expected pending approval request.");
+    }
+    const callsBeforeResume = [...hookCalls];
+    const resumed = await session.generate({
+      parts: [
+        {
+          approvalId: pendingPart.approvalId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(hookCalls, "approvalHook is not double-invoked on resume").toEqual(
+      callsBeforeResume
+    );
+    expect(resumed.parts, "resumed deploy ran").toContainEqual({
+      output: "deployed:staging",
+      status: "complete",
+      toolCallId: "c-park",
+      type: "tool_result",
+    });
+
+    const bareAuth = createMemoryAuthorization();
+    const bareSkillSession = new SessionHarness({
+      agentId: "bare",
+      authorization: bareAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [reply([call("c-skill-ask", "list_skills", {})])],
+        []
+      ) as never,
+      sessionId: "bare-skill",
+      tools: registry.tools,
+    });
+    const skillAsk = bareSkillSession.stream("list");
+    await Array.fromAsync(skillAsk);
+    expect(
+      await skillAsk.outcome,
+      "skills ask without a grant (no bypass)"
+    ).toBe("awaiting-approval");
+
+    const blockedSkills = new SessionHarness({
+      agentId: "blocked-skills",
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-skill-deny", "load_skill", { name: "lint" })]),
+          reply([say("cannot load skill")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile({
+        disallowedTools: ["load_skill"],
+      }),
+      sessionId: "blocked-skill",
+      tools: registry.tools,
+    });
+    const deniedSkill = await blockedSkills.generate("load lint");
+    expect(
+      deniedSkill.parts,
+      "deny restriction blocks skill even in default profile"
+    ).toContainEqual({
+      reason: "Denied by harness profile.",
+      status: "denied",
+      toolCallId: "c-skill-deny",
+      type: "tool_result",
+    });
+
+    const headless = new SessionHarness({
+      agentId: "headless",
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-headless", "deploy", { target: "prod" })]),
+          reply([say("adapted without deploy")]),
+        ],
+        []
+      ) as never,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "scheduled",
+        unresolved: "deny",
+      },
+      sessionId: "headless-session",
+      tools: { deploy },
+    });
+    const headlessTurn = headless.stream("try deploy");
+    await Array.fromAsync(headlessTurn);
+    expect(
+      await headlessTurn.outcome,
+      "headless unresolved deny completes without interrupting"
+    ).toBe("complete");
+    expect(
+      (await headlessTurn.message).parts,
+      "headless denial persisted with status denied"
+    ).toContainEqual({
+      reason:
+        "Needs approval: deploy. The request was recorded for a future run.",
+      status: "denied",
+      toolCallId: "c-headless",
+      type: "tool_result",
+    });
+
+    const liveAuth = createMemoryAuthorization();
+    let releaseRun!: () => void;
+    let started = false;
+    let observedSignal: AbortSignal | undefined;
+    const waitTool = tool({
+      execute: async (_input: Record<string, never>, options) => {
+        started = true;
+        observedSignal = options.abortSignal;
+        await new Promise<void>((resolve) => {
+          releaseRun = resolve;
+        });
+        return observedSignal?.aborted ? "permit-aborted" : "finished";
+      },
+      inputSchema: z.object({}),
+    });
+    const liveHarness = new AgentHarness({
+      agentId: "live-revoke",
+      authorization: liveAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [reply([call("c-wait", "wait", {})]), reply([say("done")])],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile({
+        allowedTools: ["wait"],
+      }),
+      sessionId: "live-revoke-session",
+      tools: { wait: waitTool },
+    });
+    const liveStream = await liveHarness.stream({ prompt: "wait" });
+    const drainParts = Array.fromAsync(liveStream.parts);
+    await vi.waitFor(() => expect(started, "wait tool started").toBe(true));
+    expect(observedSignal?.aborted, "active before restriction").toBe(false);
+    await liveAuth.restrict({
+      kind: "deny",
+      reason: "Emergency stop.",
+      scope: { action: "tool.call", target: { kind: "exact", value: "wait" } },
+    });
+    expect(
+      observedSignal?.aborted,
+      "new deny restriction aborts running tool permit mid-execution"
+    ).toBe(true);
+    releaseRun();
+    const parts = await drainParts;
+    expect(
+      parts.find(
+        (part) => part.type === "tool-result" && part.toolCallId === "c-wait"
+      ),
+      "tool observed aborted permit signal"
+    ).toMatchObject({ output: "permit-aborted" });
+
+    let releasedSkipped = 0;
+    const skippedStream = new AgentHarness({
+      agentId: "skip-release",
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          {
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({
+                  input: JSON.stringify({ target: "prod" }),
+                  toolCallId: "c-skip",
+                  toolName: "deploy",
+                  type: "tool-call",
+                });
+                controller.enqueue({
+                  finishReason: { raw: "length", unified: "length" },
+                  type: "finish",
+                  usage: {
+                    inputTokens: {
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      noCache: 1,
+                      total: 1,
+                    },
+                    outputTokens: { reasoning: 0, text: 1, total: 1 },
+                  },
+                });
+                controller.close();
+              },
+            }),
+          },
+        ],
+        []
+      ) as never,
+      permission: () =>
+        Promise.resolve({
+          behavior: "allow",
+          release: () => {
+            releasedSkipped += 1;
+          },
+          signal: new AbortController().signal,
+        }),
+      sessionId: "skip-session",
+      tools: { deploy },
+    });
+    await Array.fromAsync((await skippedStream.stream({ prompt: "go" })).parts);
+    expect(
+      releasedSkipped,
+      "unconsumed stashed permit is released when execution is skipped"
+    ).toBe(1);
+
+    const denyOnResumeStore = new MemorySessionStore();
+    const denyOnResumeAuth = createMemoryAuthorization();
+    const denyOnResumeFirst = new SessionHarness({
+      agentId: "resume-deny",
+      authorization: denyOnResumeAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [reply([call("c-res-deny", "deploy", { target: "prod" })])],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "resume-deny-session",
+      store: denyOnResumeStore,
+      tools: { deploy },
+    });
+    const parkedForDeny = denyOnResumeFirst.stream("deploy");
+    await Array.fromAsync(parkedForDeny);
+    const parkedReq = (await parkedForDeny.message).parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    if (parkedReq?.type !== "tool_approval_request") {
+      throw new Error("Expected approval request before resume deny.");
+    }
+    const executedAfterDeny: string[] = [];
+    const denyOnResumeSecond = new SessionHarness({
+      agentId: "resume-deny",
+      authorization: denyOnResumeAuth,
+      instructions: "x",
+      model: scriptedModel([reply([say("blocked on resume")])], []) as never,
+      profile: createDefaultHarnessProfile({ disallowedTools: ["deploy"] }),
+      sessionId: "resume-deny-session",
+      store: denyOnResumeStore,
+      tools: {
+        deploy: tool({
+          execute: ({ target }: { target: string }) => {
+            executedAfterDeny.push(target);
+            return target;
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const resumedBlocked = await denyOnResumeSecond.generate({
+      parts: [
+        {
+          approvalId: parkedReq.approvalId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(
+      executedAfterDeny,
+      "deny restriction blocks resumed approval"
+    ).toEqual([]);
+    expect(
+      resumedBlocked.parts,
+      "resumed denial persisted with status denied"
+    ).toContainEqual({
+      status: "denied",
+      toolCallId: "c-res-deny",
+      type: "tool_result",
     });
   });
 });

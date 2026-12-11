@@ -306,8 +306,8 @@ describe("built-in sandbox session factory", () => {
     const reply = await harness.generate("publish");
     expect(fake.exec).not.toHaveBeenCalled();
     expect(reply.parts).toContainEqual({
-      output: { approved: false, reason: "Denied by harness profile." },
-      status: "complete",
+      reason: "Denied by harness profile.",
+      status: "denied",
       toolCallId: "call-1",
       type: "tool_result",
     });
@@ -389,12 +389,9 @@ describe("built-in sandbox session factory", () => {
     const reply = await turn.message;
     expect(await turn.outcome).toBe("complete");
     expect(reply.parts).toContainEqual({
-      output: {
-        approved: false,
-        reason:
-          "Needs approval: bash. The request was recorded for a future run.",
-      },
-      status: "complete",
+      reason:
+        "Needs approval: bash. The request was recorded for a future run.",
+      status: "denied",
       toolCallId: "call-1",
       type: "tool_result",
     });
