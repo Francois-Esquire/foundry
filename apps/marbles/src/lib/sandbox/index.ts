@@ -10,13 +10,11 @@ import type {
   RuntimeMode,
 } from "@foundry/agents/harness";
 import {
-  composeApprovalHooks,
   createBuiltinCodingHarness,
   createDriverSession,
   createHarnessPermission,
   createHarnessQuestionTool,
   DEFAULT_ALLOWED_SKILL_TOOLS,
-  resolveRuntimeMode,
 } from "@foundry/agents/harness";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Container } from "@foundry/sandbox";
@@ -31,6 +29,12 @@ import {
   type GuestAuthOptions,
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
+import {
+  composeSessionApprovalHook,
+  PLAIN_API_SUPPORTED_RUNTIME_MODES,
+  resolveSessionRuntimeMode,
+  withDefaultSkillTools,
+} from "~/lib/managers/session-controls";
 import { resolveCompaction } from "~/lib/managers/session-options";
 import type { Execution } from "~/lib/providers/plugins";
 import { createCodingTools } from "~/lib/sandbox/coding-tools";
@@ -73,14 +77,6 @@ export interface SandboxGuestSetup {
   readonly guestAuth?: SandboxGuestAuth;
   readonly prepareGuest?: SandboxPrepareGuest;
 }
-
-const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
-  "approval-required",
-  "auto-accept-edits",
-  "full-access",
-];
-
-const DEFER_AUTO_APPROVAL_HOOK: ApprovalHook = () => ({ decision: "defer" });
 
 const SCHEDULED_PROFILE: HarnessPermissionProfile = {
   allowedTools: ["Read", "Glob", "Grep", ...DEFAULT_ALLOWED_SKILL_TOOLS],
@@ -160,44 +156,6 @@ interface SessionShared {
   readonly hostTools: ToolSet;
 }
 
-function uniqueTools(tools: readonly string[]): readonly string[] {
-  return [...new Set(tools)];
-}
-
-function effectiveSandboxProfile(
-  base: HarnessPermissionProfile,
-  resolvedRuntimeMode: RuntimeMode | undefined
-): HarnessPermissionProfile {
-  return {
-    ...base,
-    allowedTools: uniqueTools([
-      ...DEFAULT_ALLOWED_SKILL_TOOLS,
-      ...base.allowedTools,
-    ]),
-    ...(resolvedRuntimeMode === undefined
-      ? {}
-      : { runtimeMode: resolvedRuntimeMode }),
-  };
-}
-
-function composeSessionApprovalHook(options: {
-  readonly autoApprovalHook?: ApprovalHook;
-  readonly callerHook?: ApprovalHook;
-  readonly nativeAutoReview: boolean;
-  readonly requestedRuntimeMode?: RuntimeMode;
-}): ApprovalHook | undefined {
-  const gapFiller =
-    options.requestedRuntimeMode === "auto" && !options.nativeAutoReview
-      ? (options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK)
-      : undefined;
-  if (gapFiller === undefined) {
-    return options.callerHook;
-  }
-  return options.callerHook === undefined
-    ? gapFiller
-    : composeApprovalHooks(gapFiller, options.callerHook);
-}
-
 export async function createSandboxSession(
   settings: SandboxSessionSettings
 ): Promise<HarnessSession> {
@@ -248,17 +206,12 @@ function builtinSession(
   }
   const requestedRuntimeMode =
     options.runtimeMode ?? options.profile?.runtimeMode;
-  const resolvedRuntimeMode =
-    requestedRuntimeMode === undefined
-      ? undefined
-      : resolveRuntimeMode({
-          ...(settings.runtimeModeCeiling === undefined
-            ? {}
-            : { ceiling: settings.runtimeModeCeiling }),
-          requested: requestedRuntimeMode,
-          supported: PLAIN_API_SUPPORTED_RUNTIME_MODES,
-        });
-  const profile = effectiveSandboxProfile(
+  const resolvedRuntimeMode = resolveSessionRuntimeMode(
+    requestedRuntimeMode,
+    settings.runtimeModeCeiling,
+    PLAIN_API_SUPPORTED_RUNTIME_MODES
+  );
+  const profile = withDefaultSkillTools(
     options.profile ?? BUILTIN_SCHEDULED_PROFILE,
     resolvedRuntimeMode
   );
@@ -343,6 +296,11 @@ async function prepareGuestForDriver(
 ): Promise<{ auth: GuestAuth; guest: PreparedGuest }> {
   const { container, execution, options } = settings;
   if (!isCliHarness(harness)) {
+    if (options.oauthToken !== undefined) {
+      throw new Error(
+        `Sandbox oauthToken override is not supported for harness "${harness}".`
+      );
+    }
     if (!options.apiKey) {
       await execution?.assertAccount?.(modelId, { signal: settings.signal });
     }
@@ -352,7 +310,7 @@ async function prepareGuestForDriver(
         kind: "apiKey",
       },
       guest: {
-        environment: execution?.env ?? {},
+        environment: {},
         executable: execution?.bin ?? harness,
       },
     };
@@ -398,21 +356,6 @@ function usesHostCodingToolsFor(
     : false;
 }
 
-function resolveSessionRuntimeMode(
-  requested: RuntimeMode | undefined,
-  ceiling: RuntimeMode | undefined,
-  supported?: readonly RuntimeMode[]
-): RuntimeMode | undefined {
-  if (requested === undefined) {
-    return undefined;
-  }
-  return resolveRuntimeMode({
-    ...(ceiling === undefined ? {} : { ceiling }),
-    requested,
-    ...(supported === undefined ? {} : { supported }),
-  });
-}
-
 async function cliSession(
   settings: SandboxSessionSettings,
   harness: string,
@@ -455,29 +398,31 @@ async function cliSession(
     harness,
     modelId
   );
+  settings.signal.throwIfAborted();
   const driver = await createDriver({
     auth,
     guest,
     settings: { ...settings, modelId },
   });
-  const resolvedRuntimeMode = resolveSessionRuntimeMode(
-    requestedRuntimeMode,
-    settings.runtimeModeCeiling,
-    driver.capabilities?.supportedRuntimeModes
-  );
-  const profile = effectiveSandboxProfile(
-    options.profile ?? SCHEDULED_PROFILE,
-    resolvedRuntimeMode
-  );
-  const approvalHook = composeSessionApprovalHook({
-    autoApprovalHook: settings.autoApprovalHook,
-    callerHook: approvals.approvalHook,
-    nativeAutoReview: driver.capabilities?.nativeAutoReview === true,
-    requestedRuntimeMode,
-  });
-  const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
-  const delegated = (settings.delegation?.depth ?? 0) > 0;
   try {
+    settings.signal.throwIfAborted();
+    const resolvedRuntimeMode = resolveSessionRuntimeMode(
+      requestedRuntimeMode,
+      settings.runtimeModeCeiling,
+      driver.capabilities?.supportedRuntimeModes
+    );
+    const profile = withDefaultSkillTools(
+      options.profile ?? SCHEDULED_PROFILE,
+      resolvedRuntimeMode
+    );
+    const approvalHook = composeSessionApprovalHook({
+      autoApprovalHook: settings.autoApprovalHook,
+      callerHook: approvals.approvalHook,
+      nativeAutoReview: driver.capabilities?.nativeAutoReview === true,
+      requestedRuntimeMode,
+    });
+    const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
+    const delegated = (settings.delegation?.depth ?? 0) > 0;
     return createDriverSession(
       {
         agentId: settings.agentId,
@@ -509,7 +454,9 @@ async function cliSession(
         tools: {
           ...hostTools,
           ...(usesHostCodingTools ? createCodingTools(container) : {}),
-          ask_user: askUser,
+          ...(driver.capabilities?.nativeQuestions
+            ? {}
+            : { ask_user: askUser }),
         },
       },
       driver

@@ -81,34 +81,30 @@ export function resolution<K extends ModelKind>(
     request.modelId === undefined
       ? { ...request, modelId: definition.modelId }
       : request;
+  const withCallLease = async <T>(call: () => Promise<T>): Promise<T> => {
+    if (!leases.take(provider)) {
+      throw modelErrors.ROUTE_STALE(route);
+    }
+    try {
+      return await call();
+    } finally {
+      leases.give(provider);
+    }
+  };
   const textGenerator: TextGenerator | undefined =
     kind === "text" && provider.textGenerator !== undefined
       ? {
-          generate: async (request) => {
+          generate: (request) => {
             const generator = provider.textGenerator as TextGenerator;
-            const wasHeld = held;
-            hold();
-            try {
-              return await generator.generate(withDefaultModel(request));
-            } catch (error) {
-              if (!wasHeld) {
-                release();
-              }
-              throw error;
-            }
+            return withCallLease(() =>
+              generator.generate(withDefaultModel(request))
+            );
           },
-          generateObject: async (request) => {
+          generateObject: (request) => {
             const generator = provider.textGenerator as TextGenerator;
-            const wasHeld = held;
-            hold();
-            try {
-              return await generator.generateObject(withDefaultModel(request));
-            } catch (error) {
-              if (!wasHeld) {
-                release();
-              }
-              throw error;
-            }
+            return withCallLease(() =>
+              generator.generateObject(withDefaultModel(request))
+            );
           },
         }
       : undefined;

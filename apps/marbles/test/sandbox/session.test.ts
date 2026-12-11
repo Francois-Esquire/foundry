@@ -628,20 +628,31 @@ describe("built-in sandbox session factory", () => {
 
     const host = testEngine();
     const customDriverInstructions: string[] = [];
-    const customDriverToolResults: unknown[] = [];
+    const customDriverEnvs: Readonly<Record<string, string>>[] = [];
+    const customDriverSeenTools: string[][] = [];
+    const customDriverClose = vi.fn();
+    let customNativeQuestions = false;
+    let customDriverToolResults: unknown[] = [];
     const customDriver: HarnessTurnDriver = {
-      capabilities: {
-        deferredApprovals: true,
-        interruption: true,
-        nativeAutoReview: false,
-        nativeCodingTools: true,
-        nativeQuestions: false,
-        resume: true,
-        steering: false,
-        supportedRuntimeModes: ["approval-required", "auto-accept-edits"],
+      get capabilities() {
+        return {
+          deferredApprovals: true,
+          interruption: true,
+          nativeAutoReview: false,
+          nativeCodingTools: true,
+          nativeQuestions: customNativeQuestions,
+          resume: true,
+          steering: false,
+          supportedRuntimeModes: [
+            "approval-required",
+            "auto-accept-edits",
+          ] as const,
+        };
       },
+      close: customDriverClose,
       id: "hermes",
       async run(run) {
+        customDriverSeenTools.push(Object.keys(run.tools ?? {}).sort());
         const listPermit = await run.permission({
           input: {},
           sessionId: run.sessionId,
@@ -672,18 +683,16 @@ describe("built-in sandbox session factory", () => {
           toolCallId: "h-mcp",
           toolName: "hostmcp__lookup",
         });
-        expect(
-          mcpPermit.behavior,
-          "sandbox CLI auto gap-filler allows MCP"
-        ).toBe("allow");
-        customDriverToolResults.push(
-          await run.tools?.hostmcp__lookup?.execute?.(
-            { key: "from-hermes" },
-            { context: {}, messages: [], toolCallId: "h-mcp" }
-          )
-        );
         if (mcpPermit.behavior === "allow") {
+          customDriverToolResults.push(
+            await run.tools?.hostmcp__lookup?.execute?.(
+              { key: "from-hermes" },
+              { context: {}, messages: [], toolCallId: "h-mcp" }
+            )
+          );
           mcpPermit.release?.();
+        } else {
+          customDriverToolResults.push(mcpPermit);
         }
 
         const loadPermit = await run.permission({
@@ -730,11 +739,12 @@ describe("built-in sandbox session factory", () => {
     };
 
     const hermesExecution: Execution = {
-      driver: ({ settings }) => {
+      driver: ({ guest: preparedGuest, settings }) => {
         customDriverInstructions.push(settings.instructions);
+        customDriverEnvs.push(preparedGuest.environment);
         return customDriver;
       },
-      env: { HERMES_ENV: "1" },
+      env: { HERMES_HOST_SECRET: "must-not-leak" },
       harness: "hermes",
     };
 
@@ -832,6 +842,14 @@ describe("built-in sandbox session factory", () => {
       const hermesReply = await hermesSandbox.generate("Run hermes");
       expect(hermesReply.text).toBe("hermes-sandbox-done");
       expect(
+        customDriverEnvs[0],
+        "open-harness sandbox does not leak host execution.env into guest"
+      ).toEqual({});
+      expect(
+        customDriverSeenTools[0],
+        "non-nativeQuestions sandbox driver injects ask_user"
+      ).toContain("ask_user");
+      expect(
         customDriverInstructions[0],
         "sandbox CLI instructions include skill catalog, not raw body"
       ).toContain("safety-audit");
@@ -847,6 +865,54 @@ describe("built-in sandbox session factory", () => {
         message: "load_skill restricted in sandbox",
       });
       expect(fake.exec).not.toHaveBeenCalled();
+
+      await expect(
+        manager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { oauthToken: "tok", sandbox }
+        ),
+        "open-harness sandbox rejects unsupported oauthToken override"
+      ).rejects.toThrow("oauthToken override is not supported");
+
+      await expect(
+        manager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { runtimeMode: "bogus" as never, sandbox }
+        ),
+        "invalid runtimeMode after driver creation rejects cleanly"
+      ).rejects.toThrow();
+      expect(
+        customDriverClose,
+        "driver created before post-create validation failure is closed"
+      ).toHaveBeenCalledOnce();
+
+      customNativeQuestions = true;
+      customDriverToolResults = [];
+      const callerDeniedSandbox = await manager.session(
+        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        {
+          authority: {
+            approvalHook: () => ({
+              decision: "deny",
+              reason: "caller denied sandbox mcp",
+            }),
+          },
+          runtimeMode: "auto",
+          sandbox,
+        }
+      );
+      await callerDeniedSandbox.generate("Run with nativeQuestions + deny");
+      expect(
+        customDriverSeenTools.at(-1),
+        "nativeQuestions sandbox driver omits duplicate ask_user"
+      ).not.toContain("ask_user");
+      expect(
+        customDriverToolResults[1],
+        "caller approvalHook deny overrides sandbox autoApprovalHook allow"
+      ).toEqual({
+        behavior: "deny",
+        message: "caller denied sandbox mcp",
+      });
 
       const skillTools = createSkillRegistry([skill]).tools;
       expect(Object.keys(skillTools).sort()).toEqual([

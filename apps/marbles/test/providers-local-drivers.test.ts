@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { Models } from "@foundry/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { guardExecution } from "~/lib/providers/account";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { gateway } from "~/providers/gateway";
@@ -381,6 +382,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     } finally {
       await claudeDriver.close?.();
     }
+
+    let liveKey = "initial-key";
+    const guarded = guardExecution(
+      "claude-ambient",
+      claudeExecution,
+      ["ANTHROPIC_API_KEY"],
+      { ANTHROPIC_API_KEY: "initial-key" },
+      () => ({ ANTHROPIC_API_KEY: liveKey })
+    );
+    liveKey = "drifted-key";
+    await expect(
+      guarded.localDriver?.({
+        agentId: "agent-claude",
+        cwd: root,
+        env: guarded.env,
+        instructions: "",
+        modelId: "sonnet",
+        sessionId: "sess-drift",
+        signal: new AbortController().signal,
+      }),
+      "local driver refuses when ambient account environment drifted"
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
   });
 
   it("wires TextGenerator on Claude Code, Codex, Vercel, and Gateway plugins and Models resolutions", async () => {
@@ -521,6 +544,73 @@ else process.stdout.write(payload);`
       leak: "clean",
       model: "gpt-6.1-sol",
     });
+
+    const aliasClaude = claudeCode.create({
+      env: { CLAUDE_KEY: "claude-scoped-key", HOME: root, PATH: root },
+      id: "claude-alias",
+      models: [
+        { id: "fast", kind: "text", modelId: "sonnet" },
+        { id: "sonnet", kind: "text", modelId: "claude-sonnet-latest" },
+      ],
+      scope: "machine",
+      settings: { apiKey: "CLAUDE_KEY", binPath: fakeClaudeBin },
+    });
+    const aliasModels = new Models({ providers: [aliasClaude.provider] });
+    using fastRoute = aliasModels.resolve("text", "claude-alias/fast");
+    const fastRes = await fastRoute.textGenerator?.generate({ prompt: "ping" });
+    expect(
+      fastRes?.text,
+      "Resolution.textGenerator translates catalog alias exactly once"
+    ).toBe("claude:sonnet:claude-scoped-key:clean");
+    await aliasModels.dispose();
+
+    let rejectFirst: ((error: Error) => void) | undefined;
+    let resolveSecond: ((value: { text: string }) => void) | undefined;
+    let callNumber = 0;
+    const disposed = vi.fn();
+    const concurrentModels = new Models({
+      providers: [
+        {
+          available: true,
+          dispose: disposed,
+          id: "concurrent",
+          models: [{ id: "m1", kind: "text", modelId: "m1" }],
+          textGenerator: {
+            generate: () => {
+              callNumber += 1;
+              if (callNumber === 1) {
+                return new Promise((_, reject) => {
+                  rejectFirst = reject;
+                });
+              }
+              return new Promise((resolve) => {
+                resolveSecond = resolve;
+              });
+            },
+            generateObject: () =>
+              Promise.reject(new Error("unused in concurrent test")),
+          },
+        },
+      ],
+    });
+    const route = concurrentModels.resolve("text", "concurrent/m1");
+    const firstCall = route.textGenerator?.generate({ prompt: "one" });
+    const secondCall = route.textGenerator?.generate({ prompt: "two" });
+    concurrentModels.setProviders([]);
+    rejectFirst?.(new Error("first failed"));
+    await expect(firstCall).rejects.toThrow("first failed");
+    expect(
+      disposed,
+      "failing first call does not release lease while second call is in flight"
+    ).not.toHaveBeenCalled();
+    resolveSecond?.({ text: "second-ok" });
+    await expect(secondCall).resolves.toEqual({ text: "second-ok" });
+    expect(
+      disposed,
+      "provider disposes once final in-flight textGenerator call settles"
+    ).toHaveBeenCalledOnce();
+    await concurrentModels.dispose();
+
     await models.dispose();
   });
 });

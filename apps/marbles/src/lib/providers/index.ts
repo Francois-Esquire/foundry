@@ -13,6 +13,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   accountPatterns,
   ambientProblem,
+  guardExecution,
   identityMaterial,
   type LiveEnvironment,
   refusingWhenChanged,
@@ -1179,7 +1180,8 @@ export class ProviderConfiguration {
       this.#owned.discard([created]);
       return `"${entry.plugin}" built an instance named "${created.provider.id}"`;
     }
-    const served = usesAmbient(plugin, built.settings)
+    const ambient = usesAmbient(plugin, built.settings);
+    const served = ambient
       ? refusingWhenChanged(
           created.provider,
           patterns,
@@ -1187,9 +1189,20 @@ export class ProviderConfiguration {
           this.#options.liveEnv
         )
       : created.provider;
+    const execution =
+      ambient && created.execution !== undefined
+        ? guardExecution(
+            created.provider.id,
+            created.execution,
+            patterns,
+            env,
+            this.#options.liveEnv
+          )
+        : created.execution;
     const textGenerator = served.textGenerator ?? created.textGenerator;
     return {
       ...created,
+      ...(execution === undefined ? {} : { execution }),
       provider: served,
       ...(textGenerator === undefined ? {} : { textGenerator }),
     };

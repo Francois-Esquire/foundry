@@ -10,13 +10,10 @@ import type {
   TurnOptions,
 } from "@foundry/agents/harness";
 import {
-  composeApprovalHooks,
   createDefaultHarnessProfile,
   createDriverSession,
   createHarnessPermission,
   createHarnessQuestionTool,
-  DEFAULT_ALLOWED_SKILL_TOOLS,
-  resolveRuntimeMode,
 } from "@foundry/agents/harness";
 import {
   McpClient,
@@ -75,6 +72,12 @@ import {
 } from "~/lib/executions/observations";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
+import {
+  composeSessionApprovalHook,
+  PLAIN_API_SUPPORTED_RUNTIME_MODES,
+  resolveSessionRuntimeMode,
+  withDefaultSkillTools,
+} from "~/lib/managers/session-controls";
 import type { Execution } from "~/lib/providers/plugins";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
@@ -624,14 +627,6 @@ async function drillSessionOptions(
     sandbox: box,
   } as SessionOptions;
 }
-
-const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
-  "approval-required",
-  "auto-accept-edits",
-  "full-access",
-];
-
-const DEFER_AUTO_APPROVAL_HOOK: ApprovalHook = () => ({ decision: "defer" });
 
 function validateSessionOptions(options: SessionOptions): void {
   if (options.sandbox && options.cwd !== undefined) {
@@ -1265,40 +1260,18 @@ function resolveLocalProfile(
 ): HarnessPermissionProfile {
   const maxStepsPatch =
     limit?.kind === "native" ? { maxSteps: limit.turns } : {};
-  const modePatch =
-    resolvedRuntimeMode === undefined
-      ? {}
-      : { runtimeMode: resolvedRuntimeMode };
   if (options.profile !== undefined) {
-    return {
-      ...options.profile,
-      allowedTools: [
-        ...new Set([
-          ...DEFAULT_ALLOWED_SKILL_TOOLS,
-          ...options.profile.allowedTools,
-        ]),
-      ],
-      ...maxStepsPatch,
-      ...modePatch,
-    };
+    return withDefaultSkillTools(
+      { ...options.profile, ...maxStepsPatch },
+      resolvedRuntimeMode
+    );
   }
-  return createDefaultHarnessProfile({ ...maxStepsPatch, ...modePatch });
-}
-
-function composeLocalApprovalHook(options: {
-  readonly autoApprovalHook?: ApprovalHook;
-  readonly callerHook?: ApprovalHook;
-  readonly nativeAutoReview: boolean;
-  readonly requestedRuntimeMode?: RuntimeMode;
-}): ApprovalHook | undefined {
-  if (options.requestedRuntimeMode !== "auto" || options.nativeAutoReview) {
-    return options.callerHook;
-  }
-  const autoHook = options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK;
-  if (options.callerHook === undefined) {
-    return autoHook;
-  }
-  return composeApprovalHooks(autoHook, options.callerHook);
+  return createDefaultHarnessProfile({
+    ...maxStepsPatch,
+    ...(resolvedRuntimeMode === undefined
+      ? {}
+      : { runtimeMode: resolvedRuntimeMode }),
+  });
 }
 
 function buildLocalControls(
@@ -1314,18 +1287,11 @@ function buildLocalControls(
 ) {
   const requestedRuntimeMode =
     options.runtimeMode ?? options.profile?.runtimeMode;
-  const resolvedRuntimeMode =
-    requestedRuntimeMode === undefined
-      ? undefined
-      : resolveRuntimeMode({
-          ...(deps.runtimeModeCeiling === undefined
-            ? {}
-            : { ceiling: deps.runtimeModeCeiling }),
-          requested: requestedRuntimeMode,
-          ...(capabilities.supportedRuntimeModes === undefined
-            ? {}
-            : { supported: capabilities.supportedRuntimeModes }),
-        });
+  const resolvedRuntimeMode = resolveSessionRuntimeMode(
+    requestedRuntimeMode,
+    deps.runtimeModeCeiling,
+    capabilities.supportedRuntimeModes
+  );
   const profile = resolveLocalProfile(options, limit, resolvedRuntimeMode);
   const legacyAuthorization = options.sandbox
     ? undefined
@@ -1337,7 +1303,7 @@ function buildLocalControls(
       legacyAuthorization ??
       deps.authorization,
   });
-  const approvalHook = composeLocalApprovalHook({
+  const approvalHook = composeSessionApprovalHook({
     autoApprovalHook: deps.autoApprovalHook,
     callerHook: resolvedAuthority.approvalHook,
     nativeAutoReview: capabilities.nativeAutoReview,
@@ -1409,18 +1375,15 @@ async function openLocalDriverSession(
   }
   const requestedRuntimeMode =
     options.runtimeMode ?? options.profile?.runtimeMode;
-  if (
-    requestedRuntimeMode !== undefined &&
-    deps.runtimeModeCeiling !== undefined
-  ) {
-    resolveRuntimeMode({
-      ceiling: deps.runtimeModeCeiling,
-      requested: requestedRuntimeMode,
-    });
+  if (deps.runtimeModeCeiling !== undefined) {
+    resolveSessionRuntimeMode(requestedRuntimeMode, deps.runtimeModeCeiling);
   }
+  const signal = site.signal();
+  signal.throwIfAborted();
   const cwd = options.cwd ?? workingDirectory(site.cwd);
   const wireModelId = resolution.definition.modelId;
-  await execution.assertAccount?.(wireModelId, { cwd, signal: site.signal() });
+  await execution.assertAccount?.(wireModelId, { cwd, signal });
+  signal.throwIfAborted();
   const skillRegistry =
     skills.length > 0 ? createSkillRegistry(skills) : undefined;
   const instructions = [prompt, skillRegistry?.instructions]
@@ -1442,8 +1405,9 @@ async function openLocalDriverSession(
       instructions,
       modelId: wireModelId,
       sessionId: id,
-      signal: site.signal(),
+      signal,
     });
+    signal.throwIfAborted();
     const controls = buildLocalControls(deps, site, id, options, limit, {
       nativeAutoReview: driver.capabilities.nativeAutoReview === true,
       supportedRuntimeModes: driver.capabilities.supportedRuntimeModes,
@@ -1594,16 +1558,12 @@ async function openLocalSession(
         : { principalAttributes: controls.principalAttributes }),
       profile: controls.profile,
     },
-    ...(options.question === undefined
-      ? {}
-      : {
-          tools: {
-            ask_user: createHarnessQuestionTool({
-              question: controls.question,
-              sessionId: id,
-            }),
-          },
-        }),
+    tools: {
+      ask_user: createHarnessQuestionTool({
+        question: controls.question,
+        sessionId: id,
+      }),
+    },
   });
 }
 

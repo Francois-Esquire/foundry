@@ -58,6 +58,11 @@ export function createCatalogTextGenerator(
 ): TextGenerator {
   const resolveModelId = (requested?: string): string | undefined => {
     if (requested !== undefined) {
+      if (
+        models.some((row) => row.kind === "text" && row.modelId === requested)
+      ) {
+        return requested;
+      }
       const entry = models.find(
         (row) => row.kind === "text" && row.id === requested
       );
