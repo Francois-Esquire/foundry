@@ -383,6 +383,7 @@ describe("buildHarnessHandoff", () => {
     const start = performance.now();
     const longAlpha = "a".repeat(100_000);
     const longDashes = "-".repeat(100_000);
+    const longPlusSchemes = "a+".repeat(50_000);
     expect(
       redactHarnessDetail(longAlpha, Number.POSITIVE_INFINITY),
       "100k non-matching alpha string preserved"
@@ -390,6 +391,10 @@ describe("buildHarnessHandoff", () => {
     expect(
       redactHarnessDetail(longDashes, Number.POSITIVE_INFINITY),
       "100k dashes preserved"
+    ).toHaveLength(100_000);
+    expect(
+      redactHarnessDetail(longPlusSchemes, Number.POSITIVE_INFINITY),
+      "100k alternating scheme chars preserved"
     ).toHaveLength(100_000);
     expect(
       redactHarnessDetail(
@@ -402,6 +407,103 @@ describe("buildHarnessHandoff", () => {
       performance.now() - start,
       "linear-time redaction on 100k non-matching inputs"
     ).toBeLessThan(1000);
+
+    const diffHandoff = buildHarnessHandoff([
+      msg("m-diff", "assistant", [
+        {
+          input: { command: "git diff" },
+          name: "bash",
+          toolCallId: "tc-diff",
+          type: "tool_call",
+        },
+        {
+          output: [
+            "@@ -1,2 +1,2 @@",
+            "-https://old-user:old-pass-111@registry.example.com/pkg",
+            "+https://new-user:new-pass-222@registry.example.com/pkg",
+          ].join("\n"),
+          status: "complete",
+          toolCallId: "tc-diff",
+          type: "tool_result",
+        },
+        {
+          text: [
+            "Diff summary:",
+            "-https://removed-token-333@github.com/org/repo.git",
+            "+https://added-token-444@github.com/org/repo.git",
+          ].join("\n"),
+          type: "text",
+        },
+      ]),
+    ]);
+    expect(diffHandoff, "diff handoff built").toBeDefined();
+    for (const secret of [
+      "old-pass-111",
+      "new-pass-222",
+      "removed-token-333",
+      "added-token-444",
+    ]) {
+      expect(
+        diffHandoff,
+        `unified diff URL credential ${secret} redacted`
+      ).not.toContain(secret);
+    }
+    expect(
+      diffHandoff,
+      "added diff URL preserves host with redacted credentials"
+    ).toContain("+https://[redacted]@registry.example.com/pkg");
+    expect(
+      diffHandoff,
+      "removed diff URL preserves host with redacted credentials"
+    ).toContain("-https://[redacted]@github.com/org/repo.git");
+
+    const oversizedSummaryPrefix =
+      "Key decision: migrated auth to @foundry/authorization with api_key=sk-summary-secret-555.";
+    const oversizedSummary = `${oversizedSummaryPrefix} ${"context ".repeat(2000)}token=cutoff-secret-666`;
+    const oversizedSummaryHandoff = buildHarnessHandoff(
+      [
+        msg("m-folded", "user", [{ text: "folded turn", type: "text" }], {
+          summarized: true,
+        }),
+        msg("m-big-sum", "summary", [{ text: oversizedSummary, type: "text" }]),
+        msg("m-recent", "user", [{ text: "next step", type: "text" }]),
+      ],
+      { maxBytes: 1024 }
+    );
+    expect(
+      oversizedSummaryHandoff,
+      "oversized summary handoff built"
+    ).toBeDefined();
+    expect(
+      bytesOf(oversizedSummaryHandoff ?? ""),
+      "oversized summary handoff respects maxBytes"
+    ).toBeLessThanOrEqual(1024);
+    expect(
+      oversizedSummaryHandoff,
+      "oversized compaction summary preserves redacted excerpt instead of omission marker"
+    ).toContain(
+      "Summary: Key decision: migrated auth to @foundry/authorization"
+    );
+    expect(
+      oversizedSummaryHandoff,
+      "oversized summary does not fall back to omission marker"
+    ).not.toContain("[omitted oversized text part]");
+    expect(
+      oversizedSummaryHandoff,
+      "secret in oversized summary prefix redacted"
+    ).not.toContain("sk-summary-secret-555");
+    expect(
+      oversizedSummaryHandoff,
+      "secret past oversized summary cutoff never leaked"
+    ).not.toContain("cutoff-secret-666");
+    expect(
+      oversizedSummaryHandoff,
+      "redaction marker present in summary excerpt"
+    ).toContain("api_key=[redacted]");
+    expect(
+      oversizedSummaryHandoff,
+      "recent turn preserved alongside summary excerpt"
+    ).toContain("User: next step");
 
     const oversizedSecret = `${"x".repeat(80_000)} password=oversized-secret-999`;
     const oversizedHandoff = buildHarnessHandoff(

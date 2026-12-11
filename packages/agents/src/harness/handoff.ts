@@ -404,15 +404,77 @@ function renderBoundedTurnLines(
   return { lines: reversed, omittedOlder };
 }
 
+function lastWhitespaceIndex(text: string): number {
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code === 0x20 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x0c ||
+      code === 0x0b
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function renderSummaryTextExcerpt(
+  text: string,
+  maxScanChars: number
+): string | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (trimmed.length <= maxScanChars) {
+    return redactSecrets(trimmed);
+  }
+  let cut = maxScanChars;
+  if (
+    cut > 0 &&
+    cut < trimmed.length &&
+    isHighSurrogate(trimmed.charCodeAt(cut - 1)) &&
+    isLowSurrogate(trimmed.charCodeAt(cut))
+  ) {
+    cut -= 1;
+  }
+  const lastSpace = lastWhitespaceIndex(trimmed.slice(0, cut));
+  if (lastSpace <= 0) {
+    return OVERSIZED_TEXT_PLACEHOLDER;
+  }
+  const safePrefix = trimmed.slice(0, lastSpace).trimEnd();
+  if (safePrefix.length === 0) {
+    return OVERSIZED_TEXT_PLACEHOLDER;
+  }
+  return `${redactSecrets(safePrefix)}${ELLIPSIS}`;
+}
+
 function renderSummaryLine(
   active: readonly SessionMessage[],
   toolNames: ReadonlyMap<string, string>,
   maxScanChars: number
 ): string | undefined {
   const summary = latestSummaryMessage(active);
-  return summary === undefined
-    ? undefined
-    : renderMessage(summary, toolNames, maxScanChars);
+  if (summary === undefined) {
+    return undefined;
+  }
+  const chunks: string[] = [];
+  for (const part of summary.parts) {
+    const rendered =
+      part.type === "text"
+        ? renderSummaryTextExcerpt(part.text, maxScanChars)
+        : renderPart(part, toolNames, maxScanChars);
+    if (rendered !== undefined) {
+      chunks.push(rendered);
+    }
+  }
+  if (chunks.length === 0) {
+    return undefined;
+  }
+  return escapeTranscriptFence(`Summary: ${chunks.join("\n")}`);
 }
 
 export function buildHarnessHandoff(

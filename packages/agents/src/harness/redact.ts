@@ -40,7 +40,7 @@ const COOKIE_FLAG = new RegExp(
   "g"
 );
 const URL_WITH_AUTHORITY =
-  /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"`]+)/g;
+  /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)([^\s/?#'"`]+)/g;
 const USER_PASSWORD_FLAG = new RegExp(
   `(^|[\\s;|&(])(-u|--user)(\\s+|=)(${FLAG_SHELL_WORD})`,
   "gi"
