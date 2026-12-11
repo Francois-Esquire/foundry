@@ -505,6 +505,40 @@ describe("buildHarnessHandoff", () => {
       "recent turn preserved alongside summary excerpt"
     ).toContain("User: next step");
 
+    const unterminatedAuthSummary = `Safe context before header. Header: "Authorization: Negotiate synthetic-negotiate-secret-888 ${"padding ".repeat(1500)}"`;
+    const unterminatedAuthHandoff = buildHarnessHandoff(
+      [
+        msg("m-unterm-sum", "summary", [
+          { text: unterminatedAuthSummary, type: "text" },
+        ]),
+        msg("m-unterm-user", "user", [{ text: "continue", type: "text" }]),
+      ],
+      { maxBytes: 1024 }
+    );
+    expect(
+      unterminatedAuthHandoff,
+      "handoff with unterminated quoted authorization header built"
+    ).toBeDefined();
+    expect(
+      unterminatedAuthHandoff,
+      "surrounding safe context preserved before unterminated header"
+    ).toContain("Summary: Safe context before header.");
+    expect(
+      unterminatedAuthHandoff,
+      "unterminated quoted Negotiate secret redacted at scan cutoff"
+    ).not.toContain("synthetic-negotiate-secret-888");
+    expect(
+      unterminatedAuthHandoff,
+      "redaction marker emitted for unterminated quoted header"
+    ).toContain('"Authorization: [redacted]');
+    expect(
+      redactHarnessDetail(
+        `ctx 'Cookie: sid=unterm-cookie-secret-999; pref=dark`,
+        Number.POSITIVE_INFINITY
+      ),
+      "unterminated quoted Cookie header redacted"
+    ).toBe("ctx 'Cookie: [redacted]");
+
     const oversizedSecret = `${"x".repeat(80_000)} password=oversized-secret-999`;
     const oversizedHandoff = buildHarnessHandoff(
       [
