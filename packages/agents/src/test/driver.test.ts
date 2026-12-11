@@ -1238,10 +1238,11 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
         .flatMap((m) => m.parts)
         .filter((p) => p.type === "harness_session")
         .at(-1),
-      "fresh native id recorded"
+      "fresh native id recorded with watermark"
     ).toEqual({
       harness: "remote",
       nativeSessionId: "fresh-native-2",
+      throughMessageId: reply.id,
       type: "harness_session",
     });
 
@@ -1434,5 +1435,439 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       "finish",
     ]);
     expect(toolEvents, "no denied tool event emitted").toEqual([]);
+  });
+
+  it("isolates composite providerInstanceId bindings, falls back for legacy bindings, and advances throughMessageId", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    await sessions.createSession({ id: "s-composite" });
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "codex",
+          nativeSessionId: "legacy-thread",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-composite",
+    });
+
+    const received: {
+      input: unknown;
+      instance: string;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    const makeDriver = (
+      instance: string,
+      freshId: string
+    ): HarnessTurnDriver => ({
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "codex",
+      async run(options) {
+        received.push({
+          input: options.input,
+          instance,
+          nativeSessionId: options.nativeSessionId,
+        });
+        await options.onSessionId(options.nativeSessionId ?? freshId);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`reply-from-${instance}`);
+          },
+        };
+      },
+    });
+
+    const baseProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 10,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const work = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "codex", id: "gpt-5.5", provider: "work-codex" },
+        profile: baseProfile,
+        providerInstanceId: "work-codex",
+        sessionId: "s-composite",
+        store,
+      },
+      makeDriver("work-codex", "work-fresh")
+    );
+    const workReply1 = await work.generate("work turn 1");
+    expect(received[0], "work adopts legacy binding").toEqual({
+      input: "work turn 1",
+      instance: "work-codex",
+      nativeSessionId: "legacy-thread",
+    });
+
+    const personal = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "codex", id: "gpt-5.5", provider: "personal-codex" },
+        profile: baseProfile,
+        providerInstanceId: "personal-codex",
+        sessionId: "s-composite",
+        store,
+      },
+      makeDriver("personal-codex", "personal-thread")
+    );
+    const personalReply = await personal.generate("personal turn 1");
+    expect(
+      received[1]?.nativeSessionId,
+      "distinct providerInstanceId never collides with work or legacy binding"
+    ).toBeUndefined();
+    expect(
+      String(received[1]?.input),
+      "personal receives full handoff of work turn"
+    ).toContain("User: work turn 1");
+    expect(
+      String(received[1]?.input),
+      "personal receives work reply"
+    ).toContain("Assistant: reply-from-work-codex");
+
+    await work.generate("work turn 2");
+    expect(
+      received[2]?.nativeSessionId,
+      "work resumes its own native session"
+    ).toBe("legacy-thread");
+    expect(
+      String(received[2]?.input),
+      "work receives only delta from personal turn"
+    ).toContain("User: personal turn 1");
+    expect(
+      String(received[2]?.input),
+      "work delta excludes its own earlier turn"
+    ).not.toContain("User: work turn 1");
+
+    const bindings = (await store.listMessages("s-composite"))
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "harness_session");
+    expect(bindings, "work watermark persisted").toContainEqual({
+      harness: "codex",
+      nativeSessionId: "legacy-thread",
+      providerInstanceId: "work-codex",
+      throughMessageId: workReply1.id,
+      type: "harness_session",
+    });
+    expect(bindings, "personal watermark persisted").toContainEqual({
+      harness: "codex",
+      nativeSessionId: "personal-thread",
+      providerInstanceId: "personal-codex",
+      throughMessageId: personalReply.id,
+      type: "harness_session",
+    });
+  });
+
+  it("sends delta-only handoffs on ping-pong across harnesses and zero preamble on consecutive same-harness turns", async () => {
+    const store = new MemorySessionStore();
+    const seenA: { input: unknown; nativeSessionId: string | undefined }[] = [];
+    const seenB: { input: unknown; nativeSessionId: string | undefined }[] = [];
+
+    const driverA: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "harness-a",
+      async run(options) {
+        seenA.push({
+          input: options.input,
+          nativeSessionId: options.nativeSessionId,
+        });
+        await options.onSessionId(options.nativeSessionId ?? "native-a1");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta(`A:${seenA.length}`);
+          },
+        };
+      },
+    };
+
+    const driverB: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "harness-b",
+      async run(options) {
+        seenB.push({
+          input: options.input,
+          nativeSessionId: options.nativeSessionId,
+        });
+        await options.onSessionId(options.nativeSessionId ?? "native-b1");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield {
+              input: { command: "rm -rf /" },
+              toolCallId: "tc-deny",
+              toolName: "bash",
+              type: "tool-call" as const,
+            };
+            yield {
+              approvalId: "ap-deny",
+              approved: false,
+              reason: "Blocked destructive command.",
+              toolCall: {
+                input: { command: "rm -rf /" },
+                toolCallId: "tc-deny",
+                toolName: "bash",
+                type: "tool-call" as const,
+              },
+              type: "tool-approval-response" as const,
+            };
+            yield {
+              toolCallId: "tc-deny",
+              toolName: "bash",
+              type: "tool-output-denied" as const,
+            };
+            yield textDelta("B:1");
+          },
+        };
+      },
+    };
+
+    const baseProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 10,
+      mode: "scheduled" as const,
+      unresolved: "deny" as const,
+    };
+
+    const sessionA = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "harness-a", id: "model-a" },
+        profile: baseProfile,
+        providerInstanceId: "inst-a",
+        sessionId: "s-ping-pong",
+        store,
+      },
+      driverA
+    );
+    const sessionB = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "harness-b", id: "model-b" },
+        profile: baseProfile,
+        providerInstanceId: "inst-b",
+        sessionId: "s-ping-pong",
+        store,
+      },
+      driverB
+    );
+
+    await sessionA.generate("A turn 1");
+    await sessionA.generate("A turn 2");
+    expect(seenA[0], "first turn has no handoff").toEqual({
+      input: "A turn 1",
+      nativeSessionId: undefined,
+    });
+    expect(seenA[1], "consecutive turn has zero preamble").toEqual({
+      input: "A turn 2",
+      nativeSessionId: "native-a1",
+    });
+
+    await sessionB.generate("B turn 1");
+    expect(seenB[0]?.nativeSessionId, "harness B starts fresh").toBeUndefined();
+    expect(String(seenB[0]?.input), "harness B gets full history").toContain(
+      "User: A turn 1"
+    );
+    expect(String(seenB[0]?.input), "harness B gets turn 2").toContain(
+      "Assistant: A:2"
+    );
+
+    await sessionA.generate("A turn 3");
+    expect(seenA[2]?.nativeSessionId, "harness A resumes native-a1").toBe(
+      "native-a1"
+    );
+    expect(
+      String(seenA[2]?.input),
+      "harness A receives delta header"
+    ).toContain("Conversation updates since your last turn:");
+    expect(
+      String(seenA[2]?.input),
+      "harness A receives only B's delta"
+    ).toContain("User: B turn 1");
+    expect(
+      String(seenA[2]?.input),
+      "harness A receives B's denied tool result and reason"
+    ).toContain(
+      "[tool_result bash status=denied reason=Blocked destructive command.]"
+    );
+    expect(String(seenA[2]?.input), "harness A receives B's reply").toContain(
+      "B:1"
+    );
+    expect(
+      String(seenA[2]?.input),
+      "harness A delta omits already-seen turns"
+    ).not.toContain("A turn 1");
+    expect(
+      String(seenA[2]?.input),
+      "harness A delta omits turn 2"
+    ).not.toContain("A turn 2");
+
+    await sessionA.generate("A turn 4");
+    expect(seenA[3], "consecutive turn after delta has zero preamble").toEqual({
+      input: "A turn 4",
+      nativeSessionId: "native-a1",
+    });
+  });
+
+  it("re-seeds full durable history on SessionExpiredError without onSessionExpired and supersedes the expired binding", async () => {
+    const store = new MemorySessionStore();
+    const sessions = new Sessions({ store });
+    await sessions.createSession({ id: "s-expire-full" });
+    await sessions.appendMessage({
+      parts: [{ text: "initial secret context", type: "text" }],
+      role: "user",
+      sessionId: "s-expire-full",
+    });
+    const firstReply = await sessions.appendMessage({
+      parts: [
+        { text: "acknowledged secret", type: "text" },
+        {
+          reason: "Denied by policy.",
+          status: "denied",
+          toolCallId: "tc-1",
+          type: "tool_result",
+        },
+      ],
+      role: "assistant",
+      sessionId: "s-expire-full",
+    });
+    await sessions.appendMessage({
+      parts: [
+        {
+          harness: "remote",
+          nativeSessionId: "expired-native-1",
+          providerInstanceId: "inst-remote",
+          throughMessageId: firstReply.id,
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "s-expire-full",
+    });
+    await sessions.appendMessage({
+      parts: [{ text: "intervening other harness turn", type: "text" }],
+      role: "user",
+      sessionId: "s-expire-full",
+    });
+    await sessions.appendMessage({
+      parts: [{ text: "other harness answer", type: "text" }],
+      role: "assistant",
+      sessionId: "s-expire-full",
+    });
+
+    const attempts: {
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    const driver: HarnessTurnDriver = {
+      capabilities: {
+        detach: true,
+        interruption: true,
+        resume: true,
+        steering: false,
+      },
+      id: "remote",
+      async run(options) {
+        attempts.push({
+          input: options.input,
+          nativeSessionId: options.nativeSessionId,
+        });
+        if (options.nativeSessionId === "expired-native-1") {
+          throw new SessionExpiredError("expired-native-1");
+        }
+        await options.onSessionId(options.nativeSessionId ?? "fresh-native-2");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("recovered-ok");
+          },
+        };
+      },
+    };
+
+    const session = createDriverSession(
+      {
+        agentId: "coder",
+        authorization: createMemoryAuthorization(),
+        model: { harness: "remote", id: "model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        providerInstanceId: "inst-remote",
+        sessionId: "s-expire-full",
+        store,
+      },
+      driver
+    );
+
+    const recovered = await session.generate("continue now");
+    expect(recovered.status, "recovered cleanly").toBe("complete");
+    expect(attempts, "two attempts on expiry").toHaveLength(2);
+    expect(attempts[0]?.nativeSessionId, "first attempt tried expired id").toBe(
+      "expired-native-1"
+    );
+    expect(
+      String(attempts[0]?.input),
+      "first attempt only sent delta"
+    ).not.toContain("initial secret context");
+    expect(
+      attempts[1]?.nativeSessionId,
+      "second attempt cleared expired id"
+    ).toBeUndefined();
+    expect(
+      String(attempts[1]?.input),
+      "second attempt re-seeded full history including earlier turn"
+    ).toContain("User: initial secret context");
+    expect(
+      String(attempts[1]?.input),
+      "second attempt included denied tool result"
+    ).toContain("status=denied reason=Denied by policy.");
+    expect(
+      String(attempts[1]?.input),
+      "second attempt included intervening turn"
+    ).toContain("User: intervening other harness turn");
+    expect(
+      String(attempts[1]?.input),
+      "second attempt did not double-prepend delta header"
+    ).not.toContain("Conversation updates since your last turn:");
+    expect(
+      String(attempts[1]?.input),
+      "second attempt ended with current user input"
+    ).toContain("Current user message:\ncontinue now");
+
+    await session.generate("follow up");
+    expect(
+      attempts[2],
+      "next turn resumes superseded fresh native id with zero preamble"
+    ).toEqual({
+      input: "follow up",
+      nativeSessionId: "fresh-native-2",
+    });
   });
 });

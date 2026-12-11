@@ -60,6 +60,12 @@ export { composeTools } from "./compose-tools";
 export { createDriverSession } from "./driver-session";
 export type { EventQueue, EventQueueOptions } from "./event-queue";
 export { createEventQueue } from "./event-queue";
+export type { HarnessHandoffOptions } from "./handoff";
+export {
+  buildHarnessHandoff,
+  DEFAULT_HANDOFF_MAX_BYTES,
+  prependHandoffToInput,
+} from "./handoff";
 export type {
   DriverSessionSettings,
   HarnessAuthoritySettings,

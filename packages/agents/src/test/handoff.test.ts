@@ -1,0 +1,271 @@
+import type { SessionMessage } from "@foundry/agents";
+import {
+  buildHarnessHandoff,
+  DEFAULT_HANDOFF_MAX_BYTES,
+  prependHandoffToInput,
+} from "@foundry/agents/harness";
+import { describe, expect, it } from "vitest";
+
+const encoder = new TextEncoder();
+
+function bytesOf(text: string): number {
+  return encoder.encode(text).byteLength;
+}
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd8_00 && code <= 0xdb_ff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc_00 && next <= 0xdf_ff)) {
+        return true;
+      }
+      i += 1;
+    } else if (code >= 0xdc_00 && code <= 0xdf_ff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function msg(
+  id: string,
+  role: SessionMessage["role"],
+  parts: SessionMessage["parts"],
+  options: { summarized?: boolean } = {}
+): SessionMessage {
+  return {
+    createdAt: 1,
+    id,
+    parts,
+    role,
+    sessionId: "s-handoff",
+    status: "complete",
+    ...(options.summarized === undefined
+      ? {}
+      : { summarized: options.summarized }),
+    updatedAt: 1,
+  };
+}
+
+describe("buildHarnessHandoff", () => {
+  it("renders compaction summary, conversation turns, tool calls, and denied tool results while hiding internal system parts", () => {
+    const messages: SessionMessage[] = [
+      msg("m-old", "user", [{ text: "already compacted", type: "text" }], {
+        summarized: true,
+      }),
+      msg("m-sys", "system", [
+        {
+          harness: "codex",
+          nativeSessionId: "native-1",
+          type: "harness_session",
+        },
+      ]),
+      msg("m-u1", "user", [
+        { mediaType: "image/png", type: "image", url: "data:image/png;base64" },
+        { text: "Deploy the fix.", type: "text" },
+      ]),
+      msg("m-a1", "assistant", [
+        { text: "private chain of thought", type: "reasoning" },
+        { text: "Attempting deploy.", type: "text" },
+        {
+          input: { command: "git push origin main" },
+          name: "bash",
+          toolCallId: "tc-1",
+          type: "tool_call",
+        },
+        {
+          reason: "Denied by harness profile.",
+          status: "denied",
+          toolCallId: "tc-1",
+          type: "tool_result",
+        },
+        {
+          input: { path: "README.md" },
+          name: "read",
+          toolCallId: "tc-2",
+          type: "tool_call",
+        },
+        {
+          output: "contents of readme",
+          status: "complete",
+          toolCallId: "tc-2",
+          type: "tool_result",
+        },
+      ]),
+      msg("m-sum", "summary", [
+        {
+          text: "Earlier we migrated auth to @foundry/authorization.",
+          type: "text",
+        },
+      ]),
+    ];
+
+    const handoff = buildHarnessHandoff(messages);
+    expect(handoff, "handoff built").toBeDefined();
+    expect(handoff, "full handoff header").toContain(
+      "Continue this existing conversation. Prior transcript:"
+    );
+    expect(handoff, "compaction summary placed before turns").toContain(
+      "Summary: Earlier we migrated auth to @foundry/authorization."
+    );
+    expect(
+      (handoff ?? "").indexOf("Summary:"),
+      "summary precedes turns even when appended later in store"
+    ).toBeLessThan((handoff ?? "").indexOf("User:"));
+    expect(handoff, "summarized turns excluded").not.toContain(
+      "already compacted"
+    );
+    expect(handoff, "reasoning hidden").not.toContain(
+      "private chain of thought"
+    );
+    expect(handoff, "image rendered without raw URL").toContain(
+      "[image (image/png)]"
+    );
+    expect(handoff, "base64 URL omitted").not.toContain("data:image/png");
+    expect(handoff, "tool_call rendered").toContain(
+      '[tool_call bash({"command":"git push origin main"})]'
+    );
+    expect(handoff, "denied tool_result includes status and reason").toContain(
+      "[tool_result bash status=denied reason=Denied by harness profile.]"
+    );
+    expect(handoff, "complete tool_result rendered").toContain(
+      "[tool_result read status=complete: contents of readme]"
+    );
+    expect(
+      bytesOf(handoff ?? ""),
+      "within default byte budget"
+    ).toBeLessThanOrEqual(DEFAULT_HANDOFF_MAX_BYTES);
+  });
+
+  it("enforces UTF-8 byte budgets with newest-biased selection, truncation marker, and surrogate-pair safety", () => {
+    const messages: SessionMessage[] = [
+      msg("m-sum", "summary", [
+        { text: "Pinned summary context.", type: "text" },
+      ]),
+      msg("m-1", "user", [
+        { text: `Turn 1 oldest ${"A".repeat(120)}`, type: "text" },
+      ]),
+      msg("m-2", "assistant", [
+        { text: `Turn 2 middle ${"é".repeat(80)}`, type: "text" },
+      ]),
+      msg("m-3", "user", [
+        { text: `Turn 3 recent ${"中".repeat(40)}`, type: "text" },
+      ]),
+      msg("m-4", "assistant", [
+        { text: `Turn 4 newest ${"🚀".repeat(15)}`, type: "text" },
+      ]),
+    ];
+
+    const budget = 360;
+    const handoff = buildHarnessHandoff(messages, { maxBytes: budget });
+    expect(handoff, "bounded handoff built").toBeDefined();
+    expect(
+      bytesOf(handoff ?? ""),
+      "never exceeds maxBytes"
+    ).toBeLessThanOrEqual(budget);
+    expect(hasLoneSurrogate(handoff ?? ""), "no split surrogate pairs").toBe(
+      false
+    );
+    expect(handoff, "preserves compaction summary").toContain(
+      "Summary: Pinned summary context."
+    );
+    expect(handoff, "includes truncation marker").toContain(
+      "[Earlier turns omitted to fit handoff byte budget]"
+    );
+    expect(handoff, "keeps newest turn").toContain("Turn 4 newest");
+    expect(handoff, "drops oldest turn").not.toContain("Turn 1 oldest");
+
+    for (const tinyBudget of [1, 2, 3, 4, 5, 11, 25, 64, 100]) {
+      const tiny = buildHarnessHandoff(
+        [msg("m-emoji", "user", [{ text: "🚀🚀🚀🚀🚀", type: "text" }])],
+        { maxBytes: tinyBudget }
+      );
+      if (tiny !== undefined) {
+        expect(
+          bytesOf(tiny),
+          `tiny budget ${tinyBudget} respected`
+        ).toBeLessThanOrEqual(tinyBudget);
+        expect(
+          hasLoneSurrogate(tiny),
+          `tiny budget ${tinyBudget} has no split surrogate`
+        ).toBe(false);
+      }
+    }
+
+    expect(
+      buildHarnessHandoff(messages, { maxBytes: 0 }),
+      "zero byte budget yields undefined"
+    ).toBeUndefined();
+    expect(
+      () => buildHarnessHandoff(messages, { maxBytes: -1 }),
+      "negative budget rejected"
+    ).toThrow(RangeError);
+  });
+
+  it("renders delta-only turns after afterMessageId, returns undefined when up to date, and falls back when compacted away", () => {
+    const messages: SessionMessage[] = [
+      msg("m-sum", "summary", [
+        { text: "Compacted earlier history.", type: "text" },
+      ]),
+      msg("m-u1", "user", [{ text: "turn-1 user", type: "text" }]),
+      msg("m-a1", "assistant", [{ text: "turn-1 assistant", type: "text" }]),
+      msg("m-sys", "system", [
+        {
+          harness: "alpha",
+          nativeSessionId: "n-a",
+          throughMessageId: "m-a1",
+          type: "harness_session",
+        },
+      ]),
+      msg("m-u2", "user", [{ text: "turn-2 on beta", type: "text" }]),
+      msg("m-a2", "assistant", [{ text: "beta reply", type: "text" }]),
+    ];
+
+    expect(
+      buildHarnessHandoff(messages, { afterMessageId: "m-a2" }),
+      "no newer turns after watermark yields undefined"
+    ).toBeUndefined();
+
+    const delta = buildHarnessHandoff(messages, { afterMessageId: "m-a1" });
+    expect(delta, "delta header").toContain(
+      "Conversation updates since your last turn:"
+    );
+    expect(delta, "includes delta user turn").toContain("User: turn-2 on beta");
+    expect(delta, "includes delta assistant turn").toContain(
+      "Assistant: beta reply"
+    );
+    expect(delta, "excludes already-seen turn").not.toContain("turn-1");
+    expect(delta, "excludes older summary in delta mode").not.toContain(
+      "Compacted earlier history."
+    );
+
+    const fallback = buildHarnessHandoff(messages, {
+      afterMessageId: "m-compacted-away",
+    });
+    expect(fallback, "falls back to full handoff header").toContain(
+      "Continue this existing conversation. Prior transcript:"
+    );
+    expect(fallback, "fallback includes compaction summary").toContain(
+      "Summary: Compacted earlier history."
+    );
+    expect(fallback, "fallback includes active history").toContain(
+      "User: turn-1 user"
+    );
+  });
+
+  it("prepends handoff cleanly to both string and structured inputs", () => {
+    expect(prependHandoffToInput(undefined, "hello")).toBe("hello");
+    expect(prependHandoffToInput("PREAMBLE", "hello")).toBe("PREAMBLE\nhello");
+    expect(
+      prependHandoffToInput("PREAMBLE", {
+        parts: [{ text: "structured", type: "text" }],
+      })
+    ).toEqual({
+      parts: [
+        { text: "PREAMBLE", type: "text" },
+        { text: "structured", type: "text" },
+      ],
+    });
+  });
+});

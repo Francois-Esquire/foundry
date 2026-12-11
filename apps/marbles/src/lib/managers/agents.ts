@@ -913,6 +913,7 @@ interface Opening {
   readonly mcp: readonly McpClient[];
   readonly options: SessionOptions;
   readonly prompt: string;
+  readonly providerInstanceId: string | undefined;
   readonly resolution: Resolution<"text">;
   readonly site: SessionSite;
   readonly skills: Skill[];
@@ -956,7 +957,7 @@ async function openUnentered<OUTPUT extends Output.Output>(
   options: SessionOptions,
   agentId: string
 ): Promise<Session<OUTPUT>> {
-  const recordedOn = site.recorded?.provider;
+  const recordedOn = options.allowHandoff ? undefined : site.recorded?.provider;
   const input = sessionInput(
     agent,
     site.recorded ?? (options.session ? refOf(options.session) : undefined),
@@ -994,9 +995,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
   deps.requireProviders?.();
   const pinned =
     site.recorded ?? (options.session ? refOf(options.session) : undefined);
-  const route = pinned
-    ? await keptRoute(deps, definition, pinned)
-    : freshRoute(deps, definition);
+  const route =
+    pinned && !options.allowHandoff
+      ? await keptRoute(deps, definition, pinned)
+      : freshRoute(deps, definition);
   const id = pinned?.id ?? crypto.randomUUID();
   if (pinned === undefined) {
     await fileSession(deps.sessions, site.parent, id);
@@ -1008,7 +1010,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     implementation: deps.implementationOf?.(resolution.provider),
     instance: deps.instanceOf?.(resolution.provider),
   };
-  if (ran && stamp.instance !== pinned?.instance) {
+  if (!options.allowHandoff && ran && stamp.instance !== pinned?.instance) {
     throw new SessionRouteError(
       "SESSION_ROUTE_CONFLICT",
       `session ${pinned.id} ran on another configuration of provider ${resolution.provider} (its scope, settings, or account environment differ, or the instance it ran on is gone); start a new session`
@@ -1046,6 +1048,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     prompt: definition[AGENT_PROMPT]
       ? compile(definition[AGENT_PROMPT])
       : definition.prompt,
+    providerInstanceId: stamp.instance ?? resolution.provider,
     resolution,
     site,
     skills: resolvedSkills,
@@ -1150,6 +1153,7 @@ async function openSandboxSession(
     mcp,
     options,
     prompt,
+    providerInstanceId,
     resolution,
     site,
     skills,
@@ -1246,6 +1250,7 @@ async function openSandboxSession(
       ? { prepareGuest: deps.sandboxGuest.prepareGuest }
       : {}),
     provider: executor.provider,
+    ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
     ...(deps.runtimeModeCeiling === undefined
       ? {}
       : { runtimeModeCeiling: deps.runtimeModeCeiling }),
@@ -1376,6 +1381,7 @@ async function openLocalDriverSession(
     mcp,
     options,
     prompt,
+    providerInstanceId,
     resolution,
     site,
     skills,
@@ -1478,6 +1484,7 @@ async function openLocalDriverSession(
           ? {}
           : { principalAttributes: controls.principalAttributes }),
         profile: controls.profile,
+        ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
         question: controls.question,
         sessionId: id,
         store: deps.sessions,

@@ -139,6 +139,7 @@ export interface SandboxSessionSettings {
   parentActivityId?: string;
   prepareGuest?: SandboxPrepareGuest;
   provider: string;
+  providerInstanceId?: string;
   record?: RecordObservation;
   runtimeModeCeiling?: RuntimeMode;
   sessionId: string;
@@ -357,6 +358,13 @@ function usesHostCodingToolsFor(
     : false;
 }
 
+function sandboxProviderInstanceId(
+  providerInstanceId: string,
+  containerId: string
+): string {
+  return `sandbox:${encodeURIComponent(containerId)}:${encodeURIComponent(providerInstanceId)}`;
+}
+
 async function cliSession(
   settings: SandboxSessionSettings,
   harness: string,
@@ -451,6 +459,10 @@ async function cliSession(
           ? {}
           : { principalAttributes: options.authority.principalAttributes }),
         profile,
+        providerInstanceId: sandboxProviderInstanceId(
+          settings.providerInstanceId ?? settings.provider,
+          nativeId
+        ),
         sessionId: settings.sessionId,
         ...(delegated ? { skipProfileGrants: true } : {}),
         store: settings.store,

@@ -1244,4 +1244,228 @@ describe("local driver and control-plane routing", () => {
       await manager.close();
     }
   });
+
+  it("hands off seamlessly across plain API, different local CLI harnesses, and different provider instances when allowHandoff is enabled", async () => {
+    const store = new MemorySessionStore();
+    const seenClaude: {
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    const seenCodex: {
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    let claudeInstance = "claude-inst-1";
+    let claudeNativeCounter = 0;
+
+    const claudeExecution: Execution = {
+      env: {},
+      harness: "claude-code",
+      localDriver: () =>
+        scriptedDriver({
+          id: "claude-code",
+          nativeAutoReview: true,
+          nativeQuestions: true,
+          onRun: async (run) => {
+            seenClaude.push({
+              input: run.input,
+              nativeSessionId: run.nativeSessionId,
+            });
+            if (run.nativeSessionId === undefined) {
+              claudeNativeCounter += 1;
+            }
+            await run.onSessionId(
+              run.nativeSessionId ?? `claude-native-${claudeNativeCounter}`
+            );
+          },
+          supportedRuntimeModes: ["approval-required"],
+        }),
+    };
+
+    const codexExecution: Execution = {
+      env: {},
+      harness: "codex",
+      localDriver: () =>
+        scriptedDriver({
+          id: "codex",
+          nativeAutoReview: true,
+          nativeQuestions: true,
+          onRun: async (run) => {
+            seenCodex.push({
+              input: run.input,
+              nativeSessionId: run.nativeSessionId,
+            });
+            await run.onSessionId(run.nativeSessionId ?? "codex-native-1");
+          },
+          supportedRuntimeModes: ["approval-required"],
+        }),
+    };
+
+    const plainPrompts: string[] = [];
+    const plainModel = new MockLanguageModelV4({
+      doStream: async ({ prompt }) => {
+        plainPrompts.push(JSON.stringify(prompt));
+        return {
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              { id: "p", type: "text-start" },
+              { delta: "plain-reply", id: "p", type: "text-delta" },
+              { id: "p", type: "text-end" },
+              {
+                finishReason: { raw: undefined, unified: "stop" },
+                type: "finish",
+                usage: {
+                  inputTokens: {
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    noCache: 1,
+                    total: 1,
+                  },
+                  outputTokens: { reasoning: 0, text: 1, total: 1 },
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const models = new Models({
+      providers: [
+        {
+          available: true,
+          id: "gateway",
+          languageModel: () => plainModel,
+          models: [
+            { id: "gateway-model", kind: "text", modelId: "gateway-model" },
+          ],
+        },
+        {
+          available: true,
+          id: "claude-code",
+          languageModel: () => {
+            throw new Error("local claude driver expected");
+          },
+          models: [{ id: "opus", kind: "text", modelId: "opus" }],
+        },
+        {
+          available: true,
+          id: "codex",
+          languageModel: () => {
+            throw new Error("local codex driver expected");
+          },
+          models: [{ id: "gpt-5.5", kind: "text", modelId: "gpt-5.5" }],
+        },
+      ],
+    });
+
+    const manager = new AgentsManager({
+      ...baseDeps(),
+      executionOf: (provider) => {
+        if (provider === "claude-code") {
+          return claudeExecution;
+        }
+        if (provider === "codex") {
+          return codexExecution;
+        }
+        return null;
+      },
+      implementationOf: (provider) => provider,
+      instanceOf: (provider) =>
+        provider === "claude-code" ? claudeInstance : `inst-${provider}`,
+      models,
+      sessions: store,
+    });
+
+    const plainAgent: AgentDefinition = {
+      id: "handoff-agent",
+      kind: "agent",
+      model: "gateway-model",
+      prompt: "Assist.",
+      provider: "gateway",
+    };
+    const claudeAgent: AgentDefinition = {
+      ...plainAgent,
+      model: "opus",
+      provider: "claude-code",
+    };
+    const codexAgent: AgentDefinition = {
+      ...plainAgent,
+      model: "gpt-5.5",
+      provider: "codex",
+    };
+
+    try {
+      const plainSession = await manager.session(plainAgent);
+      await plainSession.generate("Turn 1 on plain API");
+
+      await expect(
+        manager.session(claudeAgent, { session: plainSession.ref }),
+        "implicit cross-harness reopen still throws SESSION_ROUTE_CONFLICT"
+      ).rejects.toMatchObject({ code: "SESSION_ROUTE_CONFLICT" });
+
+      const claudeSession = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: plainSession.ref,
+      });
+      await claudeSession.generate("Turn 2 on claude-code");
+      expect(seenClaude[0]?.nativeSessionId).toBeUndefined();
+      expect(String(seenClaude[0]?.input)).toContain(
+        "User: Turn 1 on plain API"
+      );
+      expect(String(seenClaude[0]?.input)).toContain("Assistant: plain-reply");
+
+      const codexSession = await manager.session(codexAgent, {
+        allowHandoff: true,
+        session: claudeSession.ref,
+      });
+      await codexSession.generate("Turn 3 on codex");
+      expect(seenCodex[0]?.nativeSessionId).toBeUndefined();
+      expect(String(seenCodex[0]?.input)).toContain(
+        "User: Turn 2 on claude-code"
+      );
+      expect(String(seenCodex[0]?.input)).toContain(
+        "Assistant: ran:claude-code"
+      );
+
+      const claudeReturned = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: codexSession.ref,
+      });
+      await claudeReturned.generate("Turn 4 back on claude-code");
+      expect(seenClaude[1]?.nativeSessionId).toBe("claude-native-1");
+      expect(String(seenClaude[1]?.input)).toContain(
+        "Conversation updates since your last turn:"
+      );
+      expect(String(seenClaude[1]?.input)).toContain("User: Turn 3 on codex");
+      expect(String(seenClaude[1]?.input)).not.toContain("Turn 1 on plain API");
+
+      claudeInstance = "claude-inst-2";
+      await expect(
+        manager.session(claudeAgent, { session: claudeReturned.ref }),
+        "implicit instance change throws SESSION_ROUTE_CONFLICT"
+      ).rejects.toMatchObject({ code: "SESSION_ROUTE_CONFLICT" });
+
+      const claudeNewInstance = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: claudeReturned.ref,
+      });
+      expect(claudeNewInstance.ref.instance).toBe("claude-inst-2");
+      await claudeNewInstance.generate("Turn 5 on new claude instance");
+      expect(
+        seenClaude[2]?.nativeSessionId,
+        "new provider instance starts fresh native session instead of colliding"
+      ).toBeUndefined();
+      expect(
+        String(seenClaude[2]?.input),
+        "new provider instance receives full handoff"
+      ).toContain("User: Turn 1 on plain API");
+      expect(
+        String(seenClaude[2]?.input),
+        "new provider instance includes latest turn"
+      ).toContain("User: Turn 4 back on claude-code");
+    } finally {
+      await manager.close();
+    }
+  });
 });
