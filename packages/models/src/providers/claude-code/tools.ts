@@ -114,6 +114,33 @@ export function createClaudeTools({
     });
   };
 
+  const activePermits = new Map<string, () => void>();
+  const trackPermit = (toolCallId: string, release?: () => void) => {
+    if (release === undefined) {
+      return;
+    }
+    activePermits.get(toolCallId)?.();
+    activePermits.set(toolCallId, release);
+  };
+  const releasePermit = (toolCallId: string) => {
+    const release = activePermits.get(toolCallId);
+    if (release !== undefined) {
+      activePermits.delete(toolCallId);
+      release();
+    }
+  };
+  const releaseAllPermits = () => {
+    for (const release of activePermits.values()) {
+      release();
+    }
+    activePermits.clear();
+  };
+  signal.addEventListener("abort", releaseAllPermits, { once: true });
+  const cleanup = () => {
+    signal.removeEventListener("abort", releaseAllPermits);
+    releaseAllPermits();
+  };
+
   const preToolUse = async (call: ToolCall, hookOptions: unknown) => {
     const result = await permission({
       activityId: toolActivities.get(call.toolCallId),
@@ -133,6 +160,7 @@ export function createClaudeTools({
         },
       };
     }
+    trackPermit(call.toolCallId, result.release);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -167,7 +195,11 @@ export function createClaudeTools({
         outcome,
         ...(outcome === "failed" ? { reason: "CLI tool failed" } : {}),
       });
-      return outcome === "started" ? await preToolUse(call, args[2]) : {};
+      if (outcome !== "started") {
+        releasePermit(call.toolCallId);
+        return {};
+      }
+      return await preToolUse(call, args[2]);
     };
 
   const canUseTool: CanUseTool = async (toolName, input, context) => {
@@ -194,6 +226,7 @@ export function createClaudeTools({
       });
       return result;
     }
+    trackPermit(context.toolUseID, result.release);
     return {
       behavior: "allow",
       updatedInput: record(result.updatedInput ?? input),
@@ -206,7 +239,7 @@ export function createClaudeTools({
     PreToolUse: [{ hooks: [hook("started")] }],
   };
 
-  return { canUseTool, hooks, report };
+  return { canUseTool, cleanup, hooks, report };
 }
 
 function hookSignal(value: unknown, parent: AbortSignal): AbortSignal {

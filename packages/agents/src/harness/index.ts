@@ -79,7 +79,14 @@ export type {
   PartPolicy,
   ToolSessionPart,
 } from "./part-policy";
+export type {
+  ApprovalContext,
+  ApprovalHook,
+  ApprovalHookResult,
+  HarnessPermissionSettings,
+} from "./permission";
 export {
+  composeApprovalHooks,
   createHarnessPermission,
   redactHarnessDetail,
   redactHarnessSummary,
@@ -94,6 +101,8 @@ export {
   applyHarnessProfile,
   compileHarnessProfile,
   compileHarnessRule,
+  createDefaultHarnessProfile,
+  DEFAULT_ALLOWED_SKILL_TOOLS,
 } from "./permission-profile";
 export type {
   HarnessQuestionToolSettings,
@@ -118,7 +127,7 @@ export type {
   TransformOptions,
 } from "./stream-transform";
 export { transformStream } from "./stream-transform";
-export type { ToolAccessRequestArgs } from "./tool-compiler";
+export type { CompiledTools, ToolAccessRequestArgs } from "./tool-compiler";
 export {
   compileTools,
   deriveInvocationId,

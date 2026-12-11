@@ -103,6 +103,13 @@ export function createDriverSession(
     const lease = createTurnLeaseScope(settings.turnLease, clock, (error) => {
       consumerAbort.abort(error);
     });
+    const turnPermits = new Set<() => void>();
+    const releaseTurnPermits = () => {
+      for (const release of turnPermits) {
+        release();
+      }
+      turnPermits.clear();
+    };
     const queue = createEventQueue<DriverQueuePart>({
       ...(maxBuffer === undefined ? {} : { maxBuffer }),
       onCancel: () => {
@@ -165,18 +172,21 @@ export function createDriverSession(
         },
         onToolEvent: recordTool,
         permission: withParentActivity(
-          createHarnessPermission({
-            ...settings,
-            onApprovalRequest: async (request) => {
-              progress.emitted = true;
-              await settings.onApprovalRequest?.(request);
-              const { sessionId: _sessionId, ...approval } = request;
-              await queue.enqueue({
-                ...approval,
-                type: "harness-approval-request",
-              });
-            },
-          }),
+          trackTurnPermits(
+            createHarnessPermission({
+              ...settings,
+              onApprovalRequest: async (request) => {
+                progress.emitted = true;
+                await settings.onApprovalRequest?.(request);
+                const { sessionId: _sessionId, ...approval } = request;
+                await queue.enqueue({
+                  ...approval,
+                  type: "harness-approval-request",
+                });
+              },
+            }),
+            turnPermits
+          ),
           settings.parentActivityId
         ),
         profile: settings.profile,
@@ -308,6 +318,7 @@ export function createDriverSession(
           await queue.enqueue({ error, type: "driver-error" });
         }
       } finally {
+        releaseTurnPermits();
         resolveStartup();
         queue.close();
       }
@@ -564,4 +575,23 @@ function withParentActivity<Request extends { activityId?: string }, Result>(
         ? { activityId: parentActivityId }
         : {}),
     });
+}
+
+function trackTurnPermits(
+  callback: ReturnType<typeof createHarnessPermission>,
+  turnPermits: Set<() => void>
+): ReturnType<typeof createHarnessPermission> {
+  return async (request) => {
+    const result = await callback(request);
+    if (result.behavior !== "allow" || result.release === undefined) {
+      return result;
+    }
+    const { release } = result;
+    const trackedRelease = () => {
+      turnPermits.delete(trackedRelease);
+      release();
+    };
+    turnPermits.add(trackedRelease);
+    return { ...result, release: trackedRelease };
+  };
 }

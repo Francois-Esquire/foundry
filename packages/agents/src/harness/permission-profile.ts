@@ -22,6 +22,35 @@ import {
 } from "../authorization/authorization";
 
 const WILDCARD = /\*+/gu;
+const MAX_APPLIED_SESSIONS = 256;
+const defaultSkillToolLists = new WeakSet<readonly string[]>();
+
+export const DEFAULT_ALLOWED_SKILL_TOOLS = [
+  "list_skills",
+  "load_skill",
+] as const;
+
+export function createDefaultHarnessProfile(
+  overrides: Partial<HarnessPermissionProfile> = {}
+): HarnessPermissionProfile {
+  const allowedTools =
+    overrides.allowedTools === undefined
+      ? Object.freeze([...DEFAULT_ALLOWED_SKILL_TOOLS])
+      : overrides.allowedTools;
+  if (overrides.allowedTools === undefined) {
+    defaultSkillToolLists.add(allowedTools);
+  }
+  const profile: HarnessPermissionProfile = {
+    disallowedTools: [],
+    maxSteps: 20,
+    mode: "attended",
+    unresolved: "ask",
+    ...overrides,
+    allowedTools,
+  };
+  validateHarnessProfile(profile);
+  return profile;
+}
 
 export interface CompileHarnessProfileOptions {
   readonly agentGeneration?: number;
@@ -103,16 +132,29 @@ export function compileHarnessProfile(
     })
   );
 
-  const grants: IssueGrantInput[] = profile.allowedTools.map((rule, index) => ({
-    canDelegate: true,
-    holder,
-    issuanceKey: `${keyPrefix}:allow:${index}:${rule}`,
-    issuer: HOST_APPROVER,
-    reason: `Allowed by harness profile rule "${rule}".`,
-    requestedBy,
-    scope: compileHarnessRule(rule),
-    sessionId: options.sessionId,
-  }));
+  const scopedSkillDefaults = defaultSkillToolLists.has(profile.allowedTools);
+  const grants: IssueGrantInput[] = profile.allowedTools.map((rule, index) => {
+    const baseScope = compileHarnessRule(rule);
+    const scope: Scope = scopedSkillDefaults
+      ? {
+          ...baseScope,
+          constraints: {
+            ...baseScope.constraints,
+            source: { op: "eq", value: "skill" },
+          },
+        }
+      : baseScope;
+    return {
+      canDelegate: true,
+      holder,
+      issuanceKey: `${keyPrefix}:allow:${scopedSkillDefaults ? "skill:" : ""}${index}:${rule}`,
+      issuer: HOST_APPROVER,
+      reason: `Allowed by harness profile rule "${rule}".`,
+      requestedBy,
+      scope,
+      sessionId: options.sessionId,
+    };
+  });
 
   return { grants, restrictions };
 }
@@ -210,4 +252,72 @@ export async function applyHarnessProfile(
     options.includeGrants !== false
   );
   return { restrictionIds };
+}
+
+export function createProfileReconciler(settings: {
+  readonly agentGeneration?: number;
+  readonly agentId: string;
+  readonly authorization: Authorization;
+  readonly profile: HarnessPermissionProfile;
+  readonly skipProfileGrants?: boolean;
+}): (authoritySessionId: string) => Promise<void> {
+  validateHarnessProfile(settings.profile);
+  const appliedSessions = new Map<
+    string,
+    { readonly pending: Promise<void>; settled: boolean }
+  >();
+  return async (authoritySessionId) => {
+    let entry = appliedSessions.get(authoritySessionId);
+    if (entry === undefined) {
+      const created = {
+        pending: Promise.resolve(),
+        settled: false,
+      };
+      created.pending = applyHarnessProfile(
+        settings.authorization,
+        settings.profile,
+        {
+          agentGeneration: settings.agentGeneration,
+          agentId: settings.agentId,
+          includeGrants: settings.skipProfileGrants !== true,
+          sessionId: authoritySessionId,
+        }
+      ).then(
+        () => {
+          created.settled = true;
+          evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+        },
+        (error: unknown) => {
+          if (appliedSessions.get(authoritySessionId) === created) {
+            appliedSessions.delete(authoritySessionId);
+          }
+          throw error;
+        }
+      );
+      appliedSessions.set(authoritySessionId, created);
+      evictSettledSessions(appliedSessions, MAX_APPLIED_SESSIONS);
+      entry = created;
+    } else {
+      appliedSessions.delete(authoritySessionId);
+      appliedSessions.set(authoritySessionId, entry);
+    }
+    await entry.pending;
+  };
+}
+
+function evictSettledSessions(
+  cache: Map<string, { readonly pending: Promise<void>; settled: boolean }>,
+  limit: number
+): void {
+  if (cache.size <= limit) {
+    return;
+  }
+  for (const [key, value] of cache) {
+    if (cache.size <= limit) {
+      break;
+    }
+    if (value.settled) {
+      cache.delete(key);
+    }
+  }
 }

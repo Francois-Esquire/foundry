@@ -110,8 +110,16 @@ it("keeps an attended permission pending, validates answers, and scopes a rememb
     "offered"
   );
   await f.bridge.answer(entry.id, "Allow for this session");
-  expect(await pending).toEqual({ behavior: "allow" });
-  expect(await f.permission()()).toEqual({ behavior: "allow" });
+  const firstAllowed = await pending;
+  expect(firstAllowed).toMatchObject({ behavior: "allow" });
+  if (firstAllowed.behavior === "allow") {
+    firstAllowed.release?.();
+  }
+  const secondAllowed = await f.permission()();
+  expect(secondAllowed).toMatchObject({ behavior: "allow" });
+  if (secondAllowed.behavior === "allow") {
+    secondAllowed.release?.();
+  }
   expect(await f.bridge.answer(entry.id, "Deny")).toBe(false);
   await new Sessions({ store: f.sessions }).createSession({ id: "session-2" });
   const other = f.permission(true, "session-2")();
@@ -145,7 +153,11 @@ it("restores a scheduled refusal from durable pending grants without replaying i
       .flatMap((message) => message.parts)
       .filter((part) => part.type === "tool_approval_response")
   ).toHaveLength(1);
-  expect(await f.permission(false)()).toEqual({ behavior: "allow" });
+  const restoredAllowed = await f.permission(false)();
+  expect(restoredAllowed).toMatchObject({ behavior: "allow" });
+  if (restoredAllowed.behavior === "allow") {
+    restoredAllowed.release?.();
+  }
   await restored.close();
 });
 
@@ -406,13 +418,15 @@ it("remembers a deferred grant after reopening both session and authorization st
     profile,
     store: third.sessions,
   });
-  expect(
-    await allowed({
-      ...request,
-      sessionId: "next-run",
-      toolCallId: "attempt-2",
-    })
-  ).toEqual({ behavior: "allow" });
+  const reopenedAllowed = await allowed({
+    ...request,
+    sessionId: "next-run",
+    toolCallId: "attempt-2",
+  });
+  expect(reopenedAllowed).toMatchObject({ behavior: "allow" });
+  if (reopenedAllowed.behavior === "allow") {
+    reopenedAllowed.release?.();
+  }
   const unrelated = createHarnessPermission({
     agentId: "different-agent",
     authorization: third.authorization,

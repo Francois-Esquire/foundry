@@ -98,6 +98,7 @@ export function createPiEvents(options: PiEventOptions) {
       });
       return { success: false, text: permission.message };
     }
+    permission.release?.();
     if (permission.updatedInput !== undefined) {
       await options.report({
         ...call,

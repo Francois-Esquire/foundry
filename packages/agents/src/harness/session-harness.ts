@@ -8,6 +8,7 @@ import type {
   ToolSet,
 } from "ai";
 import { stepCountIs } from "ai";
+import { HOST_APPROVER } from "../authorization/authorization";
 import { effectiveLimit, resolveBudget } from "../contexts/budget";
 import { cacheDirectivesFor, mergeProviderOptions } from "../contexts/cache";
 import { estimatingCounter } from "../contexts/counter";
@@ -41,9 +42,11 @@ import {
   mergePartPolicy,
   resolveTurnDeadline,
 } from "./part-policy";
+import { grantBelongsToAgent } from "./permission";
 import { isDeferredQuestionResult, isHarnessQuestionTool } from "./question";
 import type { StreamSource } from "./stream-transform";
 import { transformStream } from "./stream-transform";
+import { deriveInvocationId } from "./tool-compiler";
 import type { TurnLease } from "./turn-gate";
 import { createTurnLeaseScope } from "./turn-gate";
 
@@ -126,7 +129,7 @@ export class SessionHarness {
     } = settings;
 
     const harness = new AgentHarness(
-      { ...harnessSettings, allowSystemInMessages: true },
+      { ...harnessSettings, allowSystemInMessages: true, store },
       context
     );
     this.#harness = harness;
@@ -442,6 +445,7 @@ export class SessionHarness {
     const active = await listActiveMessages(this.store, this.sessionId);
     let full: SessionMessage[] | undefined;
     for (const response of responses) {
+      let source = active;
       try {
         validateApprovalResponse(active, response);
       } catch (error) {
@@ -451,9 +455,53 @@ export class SessionHarness {
         ) {
           full ??= await this.store.listMessages(this.sessionId);
           validateApprovalResponse(full, response);
-          continue;
+          source = full;
+        } else {
+          throw error;
         }
-        throw error;
+      }
+      if (!response.approved) {
+        await this.#settleDeniedApprovalGrant(source, response);
+      }
+    }
+  }
+
+  async #settleDeniedApprovalGrant(
+    history: SessionMessage[],
+    response: Extract<SessionPart, { type: "tool_approval_response" }>
+  ): Promise<void> {
+    const request = history
+      .flatMap((message) => message.parts)
+      .find(
+        (
+          part
+        ): part is Extract<SessionPart, { type: "tool_approval_request" }> =>
+          part.type === "tool_approval_request" &&
+          part.approvalId === response.approvalId
+      );
+    if (request === undefined) {
+      return;
+    }
+    const invocationId = deriveInvocationId(
+      {
+        agentGeneration: this.agentGeneration,
+        agentId: this.agentId,
+        sessionId: this.sessionId,
+      },
+      request.toolCallId
+    );
+    const pendingGrants = await this.authorization.listGrants({
+      invocationId,
+      state: "pending",
+    });
+    for (const grant of pendingGrants) {
+      if (grantBelongsToAgent(grant, this.agentId, this.agentGeneration)) {
+        await this.authorization
+          .deny(grant.id, {
+            approver: HOST_APPROVER,
+            reason: response.reason?.trim() || "Denied by approver.",
+          })
+          .catch(() => undefined);
       }
     }
   }

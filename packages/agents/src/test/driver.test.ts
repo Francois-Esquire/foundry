@@ -572,9 +572,14 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     expect(second.received[2], "latest recorded native session").toMatchObject({
       nativeSessionId: "native-2",
     });
-    expect(secondDecisions, "remembered grant").toEqual([
+    expect(secondDecisions, "remembered grant").toMatchObject([
       { behavior: "allow" },
     ]);
+    for (const decision of secondDecisions) {
+      if (decision.behavior === "allow") {
+        decision.release?.();
+      }
+    }
     expect(
       (await activitiesOf(store, "host")).map((event) => [
         event.id,

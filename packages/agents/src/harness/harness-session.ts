@@ -20,6 +20,7 @@ import type {
 } from "../session/events";
 import type { SessionStore } from "../store";
 import type { PartPolicy } from "./part-policy";
+import type { ApprovalHook } from "./permission";
 import type { TurnOptions } from "./session-harness";
 import type { TurnLease } from "./turn-gate";
 
@@ -56,6 +57,7 @@ export interface SessionExpiredContext {
 export interface HarnessAuthoritySettings {
   agentGeneration?: number;
   agentId: string;
+  approvalHook?: ApprovalHook;
   approve?: (
     request: AgentApprovalRequest & {
       inputSummary?: string;

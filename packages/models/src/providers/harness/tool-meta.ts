@@ -28,7 +28,10 @@ export function toolPermissionMeta(
     sessionId: string;
     toolCallId: string;
   }
-): Pick<HarnessPermissionRequest, "capability" | "source"> {
+): Pick<
+  HarnessPermissionRequest,
+  "capability" | "resolveCapability" | "source"
+> {
   if (!tool) {
     return {};
   }
@@ -36,17 +39,21 @@ export function toolPermissionMeta(
   if (!meta) {
     return {};
   }
-  const capability =
-    typeof meta.capability === "function"
-      ? meta.capability(context.input, {
+  const capabilityFn =
+    typeof meta.capability === "function" ? meta.capability : undefined;
+  const resolveCapability = capabilityFn
+    ? (updatedInput: unknown) =>
+        capabilityFn(updatedInput, {
           agentId: context.agentId,
           messages: [],
           sessionId: context.sessionId,
           toolCallId: context.toolCallId,
         })
-      : undefined;
+    : undefined;
+  const capability = resolveCapability?.(context.input);
   return {
     ...(capability ? { capability } : {}),
+    ...(resolveCapability ? { resolveCapability } : {}),
     ...(meta.source ? { source: meta.source } : {}),
   };
 }

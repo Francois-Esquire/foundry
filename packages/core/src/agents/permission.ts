@@ -70,6 +70,7 @@ export interface HarnessPermissionRequest {
   activityId?: string;
   capability?: Capability;
   input: unknown;
+  resolveCapability?: (input: unknown) => Capability;
   sessionId: string;
   signal: AbortSignal;
   source?: ToolSource;
