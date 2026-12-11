@@ -2,7 +2,10 @@ import type { HarnessActivity, StreamPart } from "@foundry/core/agents";
 import { createNativeActivities } from "../harness/native-activity";
 import { nonEmpty, record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
-import { matchFoundryMcpToolCall } from "./permissions";
+import {
+  hasToolCallContradiction,
+  matchFoundryMcpToolCall,
+} from "./permissions";
 import type { AcpDriverOptions, AcpPermissionToolCall } from "./types";
 
 export interface AcpUsageCounters {
@@ -157,6 +160,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
   const toolStates = new Map<string, AcpPermissionToolCall>();
   const foundryMcpToolCallIds = new Set<string>();
   const nativeToolCallIds = new Set<string>();
+  const contradictedToolCallIds = new Set<string>();
   const deniedToolCallIds = new Set<string>();
   let steps = 0;
   let limitExceeded = false;
@@ -200,6 +204,28 @@ export function createAcpEvents(options: AcpEventsOptions) {
     return true;
   };
 
+  const parseToolUpdate = (
+    update: Record<string, unknown>,
+    toolCallId: string
+  ): AcpPermissionToolCall => {
+    const rawMeta = record(update._meta);
+    const kind = nonEmpty(update.kind);
+    const name = nonEmpty(update.name);
+    const status = nonEmpty(update.status);
+    const title = nonEmpty(update.title);
+    return {
+      ...(Object.keys(rawMeta).length > 0 ? { _meta: rawMeta } : {}),
+      ...(kind === undefined ? {} : { kind }),
+      ...(name === undefined ? {} : { name }),
+      ...(update.rawInput === undefined || update.rawInput === null
+        ? {}
+        : { rawInput: update.rawInput }),
+      ...(status === undefined ? {} : { status }),
+      ...(title === undefined ? {} : { title }),
+      toolCallId,
+    };
+  };
+
   const applyToolCallIdentityFields = (
     target: {
       _meta?: Record<string, unknown>;
@@ -209,26 +235,22 @@ export function createAcpEvents(options: AcpEventsOptions) {
       title?: string;
     },
     previous: AcpPermissionToolCall | undefined,
-    update: Record<string, unknown>
+    incoming: AcpPermissionToolCall
   ): void => {
-    const incomingMeta = record(update._meta);
-    if (Object.keys(incomingMeta).length > 0) {
-      target._meta = { ...previous?._meta, ...incomingMeta };
+    if (incoming._meta !== undefined) {
+      target._meta = { ...previous?._meta, ...incoming._meta };
     }
-    const kind = nonEmpty(update.kind);
-    if (kind !== undefined) {
-      target.kind = kind;
+    if (incoming.kind !== undefined) {
+      target.kind = incoming.kind;
     }
-    const name = nonEmpty(update.name);
-    if (name !== undefined) {
-      target.name = name;
+    if (incoming.name !== undefined) {
+      target.name = incoming.name;
     }
-    if (update.rawInput !== undefined && update.rawInput !== null) {
-      target.rawInput = update.rawInput;
+    if (incoming.rawInput !== undefined) {
+      target.rawInput = incoming.rawInput;
     }
-    const title = nonEmpty(update.title);
-    if (title !== undefined) {
-      target.title = title;
+    if (incoming.title !== undefined) {
+      target.title = incoming.title;
     }
   };
 
@@ -237,6 +259,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
   ): AcpPermissionToolCall => {
     const toolCallId = nonEmpty(update.toolCallId) ?? "unknown";
     const previous = toolStates.get(toolCallId);
+    const incoming = parseToolUpdate(update, toolCallId);
     const next: AcpPermissionToolCall = {
       ...previous,
       toolCallId,
@@ -249,16 +272,22 @@ export function createAcpEvents(options: AcpEventsOptions) {
       status?: string;
       title?: string;
     };
-    const status = nonEmpty(update.status);
-    if (status !== undefined) {
-      mutable.status = status;
+    if (incoming.status !== undefined) {
+      mutable.status = incoming.status;
     }
-    const pinnedIdentity =
+    if (previous !== undefined && nativeToolCallIds.has(toolCallId)) {
+      toolStates.set(toolCallId, next);
+      return next;
+    }
+    if (
       previous !== undefined &&
-      (nativeToolCallIds.has(toolCallId) || countedSteps.has(toolCallId));
-    if (!pinnedIdentity) {
-      applyToolCallIdentityFields(mutable, previous, update);
+      hasToolCallContradiction(previous, incoming)
+    ) {
+      contradictedToolCallIds.add(toolCallId);
+      toolStates.set(toolCallId, next);
+      return next;
     }
+    applyToolCallIdentityFields(mutable, previous, incoming);
     toolStates.set(toolCallId, next);
     return next;
   };
@@ -465,6 +494,9 @@ export function createAcpEvents(options: AcpEventsOptions) {
       chain = next;
     },
     getToolCall: (toolCallId: string) => toolStates.get(toolCallId),
+    isContradictedToolCall: (toolCallId: string) =>
+      contradictedToolCallIds.has(toolCallId),
+    isNativeToolCall: (toolCallId: string) => nativeToolCallIds.has(toolCallId),
     latestUsage: () => latestUsage,
     markDeniedToolCall(toolCallId: string) {
       deniedToolCallIds.add(toolCallId);
@@ -494,6 +526,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
       toolStates.clear();
       foundryMcpToolCallIds.clear();
       nativeToolCallIds.clear();
+      contradictedToolCallIds.clear();
       deniedToolCallIds.clear();
       steps = 0;
       limitExceeded = false;

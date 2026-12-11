@@ -606,6 +606,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       drainUpdates: () => liveEvents.drain(),
       getTrackedToolCall: (toolCallId) => liveEvents.getToolCall(toolCallId),
       id,
+      isContradictedToolCall: (toolCallId) =>
+        liveEvents.isContradictedToolCall(toolCallId),
+      isNativeToolCall: (toolCallId) => liveEvents.isNativeToolCall(toolCallId),
       isSettled: () =>
         !running || cancelRequested || turnToken !== expectedToken,
       markDeniedToolCall: (toolCallId) =>

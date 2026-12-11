@@ -459,7 +459,7 @@ function hasAssertedServerConflict(
   );
 }
 
-function hasToolCallContradiction(
+export function hasToolCallContradiction(
   tracked: AcpPermissionToolCall,
   incoming: AcpPermissionToolCall
 ): boolean {
@@ -615,6 +615,8 @@ export interface HandleAcpPermissionOptions {
     toolCallId: string
   ) => AcpPermissionToolCall | undefined;
   readonly id: JsonRpcId;
+  readonly isContradictedToolCall: (toolCallId: string) => boolean;
+  readonly isNativeToolCall: (toolCallId: string) => boolean;
   readonly isSettled: () => boolean;
   readonly markDeniedToolCall: (toolCallId: string) => void;
   readonly markFoundryMcpToolCall: (toolCallId: string) => void;
@@ -757,6 +759,61 @@ async function authorizeNativeToolCall(
   );
 }
 
+function addsServerProvenance(
+  tracked: AcpPermissionToolCall | undefined,
+  incoming: AcpPermissionToolCall
+): boolean {
+  const trackedServers = new Set(
+    (tracked ? assertedServerCandidates(tracked) : [])
+      .filter((entry): entry is string => entry !== undefined)
+      .map(normalizeServerToken)
+  );
+  if (
+    assertedServerCandidates(incoming).some(
+      (candidate) =>
+        candidate !== undefined &&
+        !trackedServers.has(normalizeServerToken(candidate))
+    )
+  ) {
+    return true;
+  }
+  const trackedMeta = record(tracked?._meta);
+  const incomingMeta = record(incoming._meta);
+  return (
+    nonEmpty(incomingMeta.server) !== undefined &&
+    trackedMeta.server !== incomingMeta.server
+  );
+}
+
+function resolveToolAuditName(toolCall: AcpPermissionToolCall): string {
+  const trackedMeta = record(toolCall._meta);
+  return (
+    nonEmpty(toolCall.name) ??
+    nonEmpty(trackedMeta.toolName) ??
+    nonEmpty(toolCall.title) ??
+    nonEmpty(toolCall.kind) ??
+    "unknown"
+  );
+}
+
+async function reportDeniedPermission(
+  options: HandleAcpPermissionOptions,
+  toolCall: AcpPermissionToolCall,
+  reason: string,
+  reply: (payload: unknown) => Promise<void>,
+  payload: unknown
+): Promise<void> {
+  options.markDeniedToolCall(toolCall.toolCallId);
+  await options.report({
+    input: toolCall.rawInput ?? {},
+    outcome: "denied",
+    reason,
+    toolCallId: toolCall.toolCallId,
+    toolName: resolveToolAuditName(toolCall),
+  });
+  await reply(payload);
+}
+
 export async function handleAcpPermissionRequest(
   options: HandleAcpPermissionOptions
 ): Promise<void> {
@@ -773,27 +830,27 @@ export async function handleAcpPermissionRequest(
   }
 
   const parsed = parseAcpPermissionRequest(options.params, options.id);
-  const merged = mergePermissionToolCall(
-    options.getTrackedToolCall(parsed.toolCall.toolCallId),
-    parsed.toolCall
-  );
+  const tracked = options.getTrackedToolCall(parsed.toolCall.toolCallId);
+  if (options.isContradictedToolCall(parsed.toolCall.toolCallId)) {
+    await reportDeniedPermission(
+      options,
+      tracked ?? parsed.toolCall,
+      "ACP tool call contradicted earlier updates.",
+      reply,
+      permissionOutcomeCancelled()
+    );
+    return;
+  }
+
+  const merged = mergePermissionToolCall(tracked, parsed.toolCall);
   if (merged.conflicted) {
-    const trackedMeta = record(merged.toolCall._meta);
-    const conflictToolName =
-      nonEmpty(merged.toolCall.name) ??
-      nonEmpty(trackedMeta.toolName) ??
-      nonEmpty(merged.toolCall.title) ??
-      nonEmpty(merged.toolCall.kind) ??
-      "unknown";
-    options.markDeniedToolCall(parsed.toolCall.toolCallId);
-    await options.report({
-      input: merged.toolCall.rawInput ?? {},
-      outcome: "denied",
-      reason: "ACP permission request contradicted tracked tool call.",
-      toolCallId: parsed.toolCall.toolCallId,
-      toolName: conflictToolName,
-    });
-    await reply(pickDenyOutcome(parsed.options));
+    await reportDeniedPermission(
+      options,
+      merged.toolCall,
+      "ACP permission request contradicted tracked tool call.",
+      reply,
+      pickDenyOutcome(parsed.options)
+    );
     return;
   }
   const { toolCall } = merged;
@@ -806,6 +863,29 @@ export async function handleAcpPermissionRequest(
     registeredTools,
     options.matchFoundryMcpTool
   );
+  if (options.isNativeToolCall(toolCall.toolCallId)) {
+    if (
+      matchedHostTool !== undefined ||
+      addsServerProvenance(tracked, parsed.toolCall)
+    ) {
+      await reportDeniedPermission(
+        options,
+        tracked ?? toolCall,
+        "ACP permission request attempted to reclassify native tool call.",
+        reply,
+        permissionOutcomeCancelled()
+      );
+      return;
+    }
+    await authorizeNativeToolCall(
+      options,
+      tracked ?? toolCall,
+      parsed.options,
+      title,
+      reply
+    );
+    return;
+  }
   if (matchedHostTool !== undefined) {
     options.markFoundryMcpToolCall(toolCall.toolCallId);
     await reply(pickFoundryHopAllowOutcome(parsed.options));

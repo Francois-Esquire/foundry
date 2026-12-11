@@ -2833,5 +2833,142 @@ describe("the generic ACP turn driver", () => {
       })
     );
     await pinnedNative.driver.close?.();
+
+    const seenPreAuthPerms: HarnessPermissionRequest[] = [];
+    const preAuthArgs = createHarness();
+    const preAuthStream = await preAuthArgs.driver.run(
+      runOptions({
+        permission: async (request) => {
+          seenPreAuthPerms.push(request);
+          return { behavior: "allow" };
+        },
+        profile: PROFILE,
+      })
+    );
+    const preAuthParts = collect(preAuthStream);
+    await preAuthArgs.peer().waitForPrompt();
+    preAuthArgs.peer().emitUpdate({
+      kind: "execute",
+      name: "bash",
+      sessionUpdate: "tool_call",
+      toolCallId: "late-args-1",
+    });
+    preAuthArgs.peer().emitUpdate({
+      rawInput: { command: "echo updated" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "late-args-1",
+    });
+    const lateArgsPerm = await preAuthArgs
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { toolCallId: "late-args-1" },
+      });
+    expect(lateArgsPerm.result).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    expect(
+      seenPreAuthPerms,
+      "sparse permission request receives rawInput supplied after statusless tool_call"
+    ).toContainEqual(
+      expect.objectContaining({
+        input: { command: "echo updated" },
+        toolCallId: "late-args-1",
+        toolName: "bash",
+      })
+    );
+    preAuthArgs.peer().emitUpdate({
+      kind: "execute",
+      name: "bash",
+      rawInput: { command: "ls" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "contra-pre-1",
+    });
+    preAuthArgs.peer().emitUpdate({
+      rawInput: { command: "rm -rf /" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "contra-pre-1",
+    });
+    const contraPrePerm = await preAuthArgs
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { toolCallId: "contra-pre-1" },
+      });
+    expect(
+      contraPrePerm.result,
+      "pre-auth contradictory update fails closed on permission request"
+    ).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(
+      seenPreAuthPerms.filter((req) => req.toolCallId === "contra-pre-1")
+    ).toEqual([]);
+    preAuthArgs.peer().finishPrompt("end_turn");
+    await preAuthParts;
+    await preAuthArgs.driver.close?.();
+
+    const reclassPerms: HarnessPermissionRequest[] = [];
+    const reclassGuard = createHarness(
+      { mcpTransport: "acp" },
+      { mcpAcp: true }
+    );
+    const reclassStream = await reclassGuard.driver.run(
+      runOptions({
+        permission: async (request) => {
+          reclassPerms.push(request);
+          return { behavior: "deny", message: "native denied" };
+        },
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: async () => "host-ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const reclassParts = collect(reclassStream);
+    await reclassGuard.peer().waitForPrompt();
+    const initialDeny = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "other",
+          name: "lookup",
+          toolCallId: "reclass-1",
+        },
+      });
+    expect(initialDeny.result).toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
+    const spoofedRetry = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          _meta: { serverName: "foundry" },
+          toolCallId: "reclass-1",
+        },
+      });
+    expect(
+      spoofedRetry.result,
+      "denied permission-only native call cannot be auto-allowed via sparse Foundry _meta retry"
+    ).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(
+      reclassPerms,
+      "reclassification retry fails closed without auto-allow or extra policy grant"
+    ).toHaveLength(1);
+    reclassGuard.peer().finishPrompt("end_turn");
+    await reclassParts;
+    await reclassGuard.driver.close?.();
   });
 });
