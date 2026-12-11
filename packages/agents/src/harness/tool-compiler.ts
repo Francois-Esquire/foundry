@@ -18,6 +18,7 @@ import type {
   ToolSet,
   TypedToolCall,
 } from "ai";
+import { isDeepEqualData } from "ai";
 import { z } from "zod";
 import {
   agentPrincipal,
@@ -43,12 +44,14 @@ import { registrationsOf } from "./tool-registration";
 const TURN_PERMIT_STATE = Symbol("foundry.agents.turn-permit-state");
 
 export interface TurnPermitState {
+  ended: boolean;
   readonly signal?: AbortSignal;
   readonly toolCallIds: Set<string>;
 }
 
 export function createTurnPermitState(signal?: AbortSignal): TurnPermitState {
   return {
+    ended: false,
     ...(signal === undefined ? {} : { signal }),
     toolCallIds: new Set(),
   };
@@ -111,8 +114,10 @@ interface PolicyDeniedOutput {
 
 interface StashedPermit {
   readonly hasUpdatedInput: boolean;
+  readonly inputSnapshot?: unknown;
   readonly release: () => void;
   readonly signal: AbortSignal;
+  readonly toolName?: string;
   readonly updatedInput?: unknown;
 }
 
@@ -281,6 +286,65 @@ function wasApprovalGrantedFor(
   );
 }
 
+async function ensureResumedGrant(
+  call: RegisteredToolCall,
+  accessRequest: AccessRequest,
+  authoritySessionId: string,
+  deps: ToolCompilerDeps
+): Promise<string | undefined> {
+  try {
+    const invocationGrants = (
+      await deps.authorization.listGrants({
+        invocationId: call.invocationId,
+      })
+    ).filter((grant) =>
+      grantBelongsToAgent(grant, call.agentId, call.agentGeneration)
+    );
+    const existingPending = invocationGrants.find(
+      (grant) => grant.state === "pending"
+    );
+    if (existingPending !== undefined) {
+      if (!covers(existingPending.scope, accessRequest, "allow")) {
+        return "Pending approval scope does not match this tool call.";
+      }
+      await deps.authorization.approve(existingPending.id, {
+        approver: HOST_APPROVER,
+        rootAuthority: true,
+        usesRemaining: 1,
+      });
+      return undefined;
+    }
+    if (
+      invocationGrants.some(
+        (grant) =>
+          grant.state === "denied" ||
+          grant.state === "revoked" ||
+          grant.state === "exhausted"
+      )
+    ) {
+      return "Approval was denied or revoked.";
+    }
+    const pending = await deps.authorization.request({
+      holder: agentPrincipalMatcher(call.agentId, call.agentGeneration),
+      invocationId: call.invocationId,
+      requestedBy: agentPrincipal(call.agentId, call.agentGeneration),
+      scope: capabilityToScope(call.capability),
+      sessionId: authoritySessionId,
+      usesRemaining: 1,
+    });
+    await deps.authorization.approve(pending.id, {
+      approver: HOST_APPROVER,
+      rootAuthority: true,
+    });
+    return undefined;
+  } catch (error) {
+    if (error instanceof AuthorizationDeniedError) {
+      return error.message;
+    }
+    throw error;
+  }
+}
+
 async function authorizeResumedCall(
   call: RegisteredToolCall,
   accessRequest: AccessRequest,
@@ -293,41 +357,14 @@ async function authorizeResumedCall(
     return { kind: "deny", reason: decision.reason };
   }
   if (decision.kind === "ask") {
-    try {
-      const pendingGrants = await deps.authorization.listGrants({
-        invocationId: call.invocationId,
-        state: "pending",
-      });
-      const existingPending = pendingGrants.find(
-        (grant) =>
-          grantBelongsToAgent(grant, call.agentId, call.agentGeneration) &&
-          covers(grant.scope, accessRequest, "allow")
-      );
-      if (existingPending === undefined) {
-        const pending = await deps.authorization.request({
-          holder: agentPrincipalMatcher(call.agentId, call.agentGeneration),
-          invocationId: call.invocationId,
-          requestedBy: agentPrincipal(call.agentId, call.agentGeneration),
-          scope: capabilityToScope(call.capability),
-          sessionId: authoritySessionId,
-          usesRemaining: 1,
-        });
-        await deps.authorization.approve(pending.id, {
-          approver: HOST_APPROVER,
-          rootAuthority: true,
-        });
-      } else {
-        await deps.authorization.approve(existingPending.id, {
-          approver: HOST_APPROVER,
-          rootAuthority: true,
-          usesRemaining: 1,
-        });
-      }
-    } catch (error) {
-      if (error instanceof AuthorizationDeniedError) {
-        return { kind: "deny", reason: error.message };
-      }
-      throw error;
+    const grantError = await ensureResumedGrant(
+      call,
+      accessRequest,
+      authoritySessionId,
+      deps
+    );
+    if (grantError !== undefined) {
+      return { kind: "deny", reason: grantError };
     }
   }
 
@@ -408,13 +445,9 @@ async function authorizeViaPermission(
     return { kind: "deny", reason: result.message };
   }
 
-  const hasUpdatedInput = result.updatedInput !== undefined;
-  const effectiveInput = hasUpdatedInput ? result.updatedInput : call.input;
   const permit = await ensurePermitForPermission({
     call,
     deps,
-    effectiveInput,
-    hasUpdatedInput,
     resolveCapability,
     result,
     signal: options.signal,
@@ -423,8 +456,12 @@ async function authorizeViaPermission(
     return { kind: "deny", reason: permit.reason };
   }
 
+  const effectiveInput = permit.hasUpdatedInput
+    ? permit.updatedInput
+    : call.input;
+
   if (
-    hasUpdatedInput &&
+    permit.hasUpdatedInput &&
     typeof registration.tool.needsApproval === "function"
   ) {
     let needsAfterUpdate = false;
@@ -444,29 +481,35 @@ async function authorizeViaPermission(
     }
     if (needsAfterUpdate) {
       permit.release();
-      return { kind: "ask" };
+      return {
+        kind: "deny",
+        reason: "Rewritten tool input requires explicit approval.",
+      };
     }
   }
 
   return {
-    hasUpdatedInput,
+    hasUpdatedInput: permit.hasUpdatedInput,
     kind: "allow",
     release: permit.release,
     signal: permit.signal,
-    ...(hasUpdatedInput ? { updatedInput: result.updatedInput } : {}),
+    ...(permit.hasUpdatedInput ? { updatedInput: permit.updatedInput } : {}),
   };
 }
 
 async function ensurePermitForPermission(args: {
   readonly call: RegisteredToolCall;
   readonly deps: ToolCompilerDeps;
-  readonly effectiveInput: unknown;
-  readonly hasUpdatedInput: boolean;
   readonly resolveCapability: (updatedInput: unknown) => Capability;
   readonly result: Extract<HarnessPermissionResult, { behavior: "allow" }>;
   readonly signal?: AbortSignal;
 }): Promise<
-  | { readonly release: () => void; readonly signal: AbortSignal }
+  | {
+      readonly hasUpdatedInput: boolean;
+      readonly release: () => void;
+      readonly signal: AbortSignal;
+      readonly updatedInput?: unknown;
+    }
   | { readonly reason: string }
 > {
   const authentic = verifyAuthenticPermit(
@@ -476,13 +519,21 @@ async function ensurePermitForPermission(args: {
   );
   if (authentic !== undefined) {
     return {
-      release: () => authentic.release(),
-      signal: authentic.signal,
+      hasUpdatedInput: authentic.hasUpdatedInput,
+      release: () => authentic.permit.release(),
+      signal: authentic.permit.signal,
+      ...(authentic.hasUpdatedInput
+        ? { updatedInput: authentic.updatedInput }
+        : {}),
     };
   }
 
-  const effectiveCapability = args.hasUpdatedInput
-    ? args.resolveCapability(args.effectiveInput)
+  const hasUpdatedInput = args.result.updatedInput !== undefined;
+  const effectiveInput = hasUpdatedInput
+    ? args.result.updatedInput
+    : args.call.input;
+  const effectiveCapability = hasUpdatedInput
+    ? args.resolveCapability(effectiveInput)
     : args.call.capability;
   const effectiveRequest = toolAccessRequest({
     ...args.call,
@@ -490,7 +541,7 @@ async function ensurePermitForPermission(args: {
       ? {}
       : { authoritySessionId: args.deps.authoritySessionId }),
     capability: effectiveCapability,
-    input: args.effectiveInput,
+    input: effectiveInput,
     ...(args.deps.principalAttributes === undefined
       ? {}
       : { principalAttributes: args.deps.principalAttributes }),
@@ -512,6 +563,7 @@ async function ensurePermitForPermission(args: {
   const customRelease = args.result.release;
   const customSignal = args.result.signal;
   return {
+    hasUpdatedInput,
     release: () => {
       outcome.permit.release();
       customRelease?.();
@@ -520,6 +572,7 @@ async function ensurePermitForPermission(args: {
       customSignal === undefined
         ? outcome.permit.signal
         : AbortSignal.any([outcome.permit.signal, customSignal]),
+    ...(hasUpdatedInput ? { updatedInput: effectiveInput } : {}),
   };
 }
 
@@ -661,7 +714,13 @@ function compileTool(
     const existing = stashedPermits.get(options.toolCallId);
     if (existing !== undefined) {
       stashedPermits.delete(options.toolCallId);
-      return { stashed: existing };
+      if (
+        existing.toolName === registration.name &&
+        isDeepEqualData(existing.inputSnapshot, input)
+      ) {
+        return { stashed: existing };
+      }
+      existing.release();
     }
     const call = callFor(input, options);
     const outcome = await authorizeCall(
@@ -871,7 +930,19 @@ function compileRegistrations(
         ? { type: "user-approval" }
         : { reason: outcome.reason, type: "user-approval" };
     }
-    stashPermit(toolCall.toolCallId, outcome, turnState);
+    if (turnState?.ended === true || turnState?.signal?.aborted === true) {
+      outcome.release();
+      return { reason: "Turn ended before tool execution.", type: "denied" };
+    }
+    stashPermit(
+      toolCall.toolCallId,
+      {
+        ...outcome,
+        inputSnapshot: toolCall.input,
+        toolName: registration.name,
+      },
+      turnState
+    );
     return { type: "not-applicable" };
   };
 

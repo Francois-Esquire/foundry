@@ -879,6 +879,57 @@ describe("harness permission", () => {
       deferredGrant?.requestedBy.attributes?.approvalMode,
       "deferred grant carries approvalMode deferred"
     ).toBe("deferred");
+
+    const frozenAuth = await authority("attended", {
+      approvalHook: () => ({
+        decision: "allow",
+        updatedInput: { command: "echo immutable" },
+      }),
+    });
+    const frozenRes = await createHarnessPermission(frozenAuth.config)(
+      bash("echo init", "freeze-check")
+    );
+    expect(Object.isFrozen(frozenRes), "authentic allow result is frozen").toBe(
+      true
+    );
+    if (frozenRes.behavior === "allow") {
+      frozenRes.release?.();
+    }
+
+    const persistFailAuth = await authority("attended", {
+      approvalHook: () => ({ decision: "deny", reason: "nope" }),
+    });
+    vi.spyOn(persistFailAuth.store, "transaction").mockRejectedValueOnce(
+      new Error("disk full")
+    );
+    await expect(
+      createHarnessPermission(persistFailAuth.config)(
+        bash("echo persist-fail", "persist-fail")
+      ),
+      "store persistence failure propagates"
+    ).rejects.toThrow("disk full");
+    expect(
+      await persistFailAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked on persistence failure"
+    ).toHaveLength(0);
+
+    const nonCloneAuth = await authority("attended", {
+      approvalHook: () => ({ decision: "allow" }),
+    });
+    expect(
+      await createHarnessPermission(nonCloneAuth.config)({
+        ...bash("echo fn", "non-clone"),
+        input: { fn: () => "x" },
+      }),
+      "non-cloneable input fails closed"
+    ).toEqual({
+      behavior: "deny",
+      message: "Approval hook failed.",
+    });
+    expect(
+      await nonCloneAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked on non-cloneable input"
+    ).toHaveLength(0);
   });
 
   it("compiles and reconciles profile rules", async () => {

@@ -129,16 +129,17 @@ export function createClaudeTools({
       release();
     }
   };
-  signal.addEventListener(
-    "abort",
-    () => {
-      for (const release of activePermits.values()) {
-        release();
-      }
-      activePermits.clear();
-    },
-    { once: true }
-  );
+  const releaseAllPermits = () => {
+    for (const release of activePermits.values()) {
+      release();
+    }
+    activePermits.clear();
+  };
+  signal.addEventListener("abort", releaseAllPermits, { once: true });
+  const cleanup = () => {
+    signal.removeEventListener("abort", releaseAllPermits);
+    releaseAllPermits();
+  };
 
   const preToolUse = async (call: ToolCall, hookOptions: unknown) => {
     const result = await permission({
@@ -238,7 +239,7 @@ export function createClaudeTools({
     PreToolUse: [{ hooks: [hook("started")] }],
   };
 
-  return { canUseTool, hooks, report };
+  return { canUseTool, cleanup, hooks, report };
 }
 
 function hookSignal(value: unknown, parent: AbortSignal): AbortSignal {

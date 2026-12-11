@@ -1000,6 +1000,209 @@ describe("tools compiled under a host's authorization", () => {
       toolCallId: "c-res-deny",
       type: "tool_result",
     });
+
+    const revokedResumeStore = new MemorySessionStore();
+    const revokedResumeAuth = createMemoryAuthorization();
+    const revokedRan: string[] = [];
+    const revokedFirst = new SessionHarness({
+      agentId: "revoked-resume",
+      authorization: revokedResumeAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [reply([call("c-rev", "deploy", { target: "prod" })])],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "revoked-session",
+      store: revokedResumeStore,
+      tools: {
+        deploy: tool({
+          execute: ({ target }: { target: string }) => {
+            revokedRan.push(target);
+            return target;
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const parkedRevoked = revokedFirst.stream("deploy");
+    await Array.fromAsync(parkedRevoked);
+    const parkedRevReq = (await parkedRevoked.message).parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    if (parkedRevReq?.type !== "tool_approval_request") {
+      throw new Error("Expected approval request for revoked resume test.");
+    }
+    const [pendingRevGrant] = await revokedResumeAuth.listGrants({
+      invocationId: "revoked-resume:revoked-session:c-rev",
+      state: "pending",
+    });
+    expect(pendingRevGrant, "pending grant opened").toBeDefined();
+    await revokedResumeAuth.revoke(
+      { grantId: pendingRevGrant?.id ?? ("" as never), kind: "grant" },
+      "Revoked before resume."
+    );
+    const revokedSecond = new SessionHarness({
+      agentId: "revoked-resume",
+      authorization: revokedResumeAuth,
+      instructions: "x",
+      model: scriptedModel([reply([say("cannot run revoked")])], []) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "revoked-session",
+      store: revokedResumeStore,
+      tools: {
+        deploy: tool({
+          execute: ({ target }: { target: string }) => {
+            revokedRan.push(target);
+            return target;
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    await revokedSecond.generate({
+      parts: [
+        {
+          approvalId: parkedRevReq.approvalId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(
+      revokedRan,
+      "revoked deferred grant cannot be bypassed on resume"
+    ).toEqual([]);
+
+    const deniedSdkStore = new MemorySessionStore();
+    const deniedSdkAuth = createMemoryAuthorization();
+    const deniedSdkSession = new SessionHarness({
+      agentId: "sdk-deny",
+      authorization: deniedSdkAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-sdk-deny", "deploy", { target: "prod" })]),
+          reply([say("understood")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "sdk-deny-session",
+      store: deniedSdkStore,
+      tools: { deploy },
+    });
+    const parkedSdkDeny = deniedSdkSession.stream("deploy");
+    await Array.fromAsync(parkedSdkDeny);
+    const sdkDenyReq = (await parkedSdkDeny.message).parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    if (sdkDenyReq?.type !== "tool_approval_request") {
+      throw new Error("Expected approval request for SDK deny test.");
+    }
+    await deniedSdkSession.generate({
+      parts: [
+        {
+          approvalId: sdkDenyReq.approvalId,
+          approved: false,
+          reason: "User declined.",
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(
+      await deniedSdkAuth.listGrants({
+        invocationId: "sdk-deny:sdk-deny-session:c-sdk-deny",
+        state: "pending",
+      }),
+      "SDK denial settles pending authorization grant"
+    ).toHaveLength(0);
+
+    const dynamicNeedsRan: string[] = [];
+    const dynamicNeedsSession = new SessionHarness({
+      agentId: "dyn-needs",
+      approvalHook: () => ({
+        decision: "allow",
+        updatedInput: { target: "prod" },
+      }),
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-dyn-needs", "deploy", { target: "dev" })]),
+          reply([say("rewritten needs approval denied")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "dyn-needs-session",
+      tools: {
+        deploy: tool({
+          execute: ({ target }: { target: string }) => {
+            dynamicNeedsRan.push(target);
+            return target;
+          },
+          inputSchema: z.object({ target: z.string() }),
+          needsApproval: ({ target }: { target: string }) => target === "prod",
+        }),
+      },
+    });
+    const dynNeedsMsg = await dynamicNeedsSession.generate("deploy dev");
+    expect(dynamicNeedsRan, "rewritten needsApproval tool did not run").toEqual(
+      []
+    );
+    expect(
+      dynNeedsMsg.parts,
+      "rewritten input triggering needsApproval fails closed"
+    ).toContainEqual({
+      reason: "Rewritten tool input requires explicit approval.",
+      status: "denied",
+      toolCallId: "c-dyn-needs",
+      type: "tool_result",
+    });
+
+    const mismatchAuth = createMemoryAuthorization();
+    await grantCapability(mismatchAuth, "mismatch", {
+      kind: "tool.call",
+      source: "declared",
+      tool: "first",
+    });
+    const mismatchCompiled = compileTools(
+      {
+        first: tool({
+          execute: ({ x }: { x: number }) => x,
+          inputSchema: z.object({ x: z.number() }),
+        }),
+        second: tool({
+          execute: ({ x }: { x: number }) => x,
+          inputSchema: z.object({ x: z.number() }),
+        }),
+      },
+      { agentId: "mismatch", authorization: mismatchAuth, sessionId: "m1" }
+    );
+    expect(
+      await mismatchCompiled.toolApproval({
+        messages: [],
+        runtimeContext: {},
+        toolCall: {
+          input: { x: 1 },
+          toolCallId: "shared-id",
+          toolName: "first",
+        } as never,
+        tools: mismatchCompiled.tools,
+        toolsContext: {},
+      }),
+      "first tool stashes permit"
+    ).toEqual({ type: "not-applicable" });
+    const mismatched = await mismatchCompiled.tools.second?.execute?.(
+      { x: 1 },
+      { context: undefined, messages: [], toolCallId: "shared-id" } as never
+    );
+    expect(
+      isPolicyDeniedOutput(mismatched),
+      "second tool cannot reuse first tool's stashed permit"
+    ).toBe(true);
+    mismatchCompiled.releasePendingPermits();
   });
 });
 

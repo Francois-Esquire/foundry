@@ -161,6 +161,7 @@ export class AgentHarness {
     };
     turnSignal.addEventListener("abort", releaseTurn, { once: true });
     const cleanup = () => {
+      turnState.ended = true;
       turnSignal.removeEventListener("abort", releaseTurn);
       releaseTurn();
     };
@@ -219,6 +220,7 @@ export class AgentHarness {
         runtimeContext: attachTurnPermitState(opts.runtimeContext, turnState),
       });
     } finally {
+      turnState.ended = true;
       opts.abortSignal?.removeEventListener("abort", releaseTurn);
       releaseTurn();
     }

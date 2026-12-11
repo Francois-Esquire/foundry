@@ -44,8 +44,10 @@ const TRUNCATION_MARKER = "… [truncated]";
 
 interface AuthenticPermitRecord {
   readonly authorization: Authorization;
+  readonly hasUpdatedInput: boolean;
   readonly invocationId: string;
   readonly permit: Permit;
+  readonly updatedInput?: unknown;
 }
 
 const authenticPermits = new WeakMap<object, AuthenticPermitRecord>();
@@ -56,13 +58,21 @@ function createAuthenticAllowResult(
   permit: Permit,
   updatedInput?: { readonly value: unknown }
 ): Extract<HarnessPermissionResult, { behavior: "allow" }> {
-  const result: Extract<HarnessPermissionResult, { behavior: "allow" }> = {
-    behavior: "allow",
-    release: () => permit.release(),
-    signal: permit.signal,
-    ...(updatedInput === undefined ? {} : { updatedInput: updatedInput.value }),
-  };
-  authenticPermits.set(result, { authorization, invocationId, permit });
+  const hasUpdatedInput = updatedInput !== undefined;
+  const result: Extract<HarnessPermissionResult, { behavior: "allow" }> =
+    Object.freeze({
+      behavior: "allow",
+      release: () => permit.release(),
+      signal: permit.signal,
+      ...(hasUpdatedInput ? { updatedInput: updatedInput.value } : {}),
+    });
+  authenticPermits.set(result, {
+    authorization,
+    hasUpdatedInput,
+    invocationId,
+    permit,
+    ...(hasUpdatedInput ? { updatedInput: updatedInput.value } : {}),
+  });
   return result;
 }
 
@@ -70,7 +80,13 @@ export function verifyAuthenticPermit(
   result: Extract<HarnessPermissionResult, { behavior: "allow" }>,
   authorization: Authorization,
   invocationId: string
-): Permit | undefined {
+):
+  | {
+      readonly hasUpdatedInput: boolean;
+      readonly permit: Permit;
+      readonly updatedInput?: unknown;
+    }
+  | undefined {
   const record = authenticPermits.get(result);
   if (
     record === undefined ||
@@ -79,7 +95,11 @@ export function verifyAuthenticPermit(
   ) {
     return undefined;
   }
-  return record.permit;
+  return {
+    hasUpdatedInput: record.hasUpdatedInput,
+    permit: record.permit,
+    ...(record.hasUpdatedInput ? { updatedInput: record.updatedInput } : {}),
+  };
 }
 
 export interface ApprovalContext extends AgentApprovalRequest {
@@ -144,14 +164,6 @@ export type HarnessPermissionSettings = Omit<
 > & {
   store?: SessionStore;
 };
-
-function cloneInput<T>(value: T): T {
-  try {
-    return structuredClone(value);
-  } catch {
-    return value;
-  }
-}
 
 export function summarizeHarnessInput(input: unknown): string {
   if (typeof input === "string") {
@@ -556,24 +568,23 @@ async function evaluateApprovalHook(args: {
     settings,
   } = args;
 
-  const context: ApprovalContext = {
-    ...approval,
-    accessRequest: cloneInput(accessRequest),
-    input: cloneInput(request.input),
-    inputSummary: summarizeHarnessInput(request.input),
-    sessionId: request.sessionId,
-    signal: request.signal,
-    source: request.source ?? "harness",
-    ...(request.suggestions === undefined
-      ? {}
-      : { suggestions: request.suggestions }),
-    ...(request.title === undefined
-      ? {}
-      : { title: redactHarnessSummary(request.title) }),
-  };
-
   let hookResult: ApprovalHookResult;
   try {
+    const context: ApprovalContext = {
+      ...approval,
+      accessRequest: structuredClone(accessRequest),
+      input: structuredClone(request.input),
+      inputSummary: summarizeHarnessInput(request.input),
+      sessionId: request.sessionId,
+      signal: request.signal,
+      source: request.source ?? "harness",
+      ...(request.suggestions === undefined
+        ? {}
+        : { suggestions: request.suggestions }),
+      ...(request.title === undefined
+        ? {}
+        : { title: redactHarnessSummary(request.title) }),
+    };
     hookResult = await withAbort(
       Promise.resolve().then(() => hook(context)),
       request.signal
@@ -610,7 +621,17 @@ async function evaluateApprovalHook(args: {
     );
   }
 
-  await ensureLivePersisted();
+  try {
+    await ensureLivePersisted();
+  } catch (error) {
+    await settings.authorization
+      .revoke(
+        { grantId: pendingGrant.id, kind: "grant" },
+        "Approval persistence failed."
+      )
+      .catch(() => undefined);
+    throw error;
+  }
 
   if (hookResult.decision === "deny") {
     await applyGrantResolution(
@@ -734,9 +755,20 @@ async function settleAllowedHook(args: {
   } = args;
 
   const hasUpdatedInput = hookResult.updatedInput !== undefined;
-  const effectiveInput = hasUpdatedInput
-    ? cloneInput(hookResult.updatedInput)
-    : request.input;
+  let effectiveInput = request.input;
+  if (hasUpdatedInput) {
+    try {
+      effectiveInput = structuredClone(hookResult.updatedInput);
+    } catch {
+      await settings.authorization
+        .revoke(
+          { grantId: pendingGrant.id, kind: "grant" },
+          "Live approval cancelled"
+        )
+        .catch(() => undefined);
+      return { behavior: "deny", message: "Approval hook failed." };
+    }
+  }
 
   let effectiveCapability = capability;
   let effectiveAccessRequest = accessRequest;

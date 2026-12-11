@@ -68,6 +68,7 @@ export function createClaudeCodeDriver(
         signal: abort.signal,
       });
       const finish = async () => {
+        tools.cleanup();
         await runActivities.endTurn();
         run.signal.removeEventListener("abort", forwardAbort);
         active = undefined;

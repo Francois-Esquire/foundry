@@ -83,12 +83,7 @@ export async function answerRequest(
       toolName,
     });
     if (!withinLimit) {
-      connection.respond(
-        id,
-        method === "item/permissions/requestApproval"
-          ? { permissions: {}, scope: "turn" }
-          : { decision: "decline" }
-      );
+      connection.respond(id, approvalRpcResponse(method, params, false));
       return;
     }
     const result = await run.permission({
@@ -98,25 +93,24 @@ export async function answerRequest(
       toolCallId,
       toolName,
     });
-    if (result.behavior === "deny") {
+    const allowed =
+      result.behavior === "allow" && result.updatedInput === undefined;
+    if (result.behavior === "allow") {
+      result.release?.();
+    }
+    if (!allowed) {
       await report({
         input: params,
         outcome: "refused",
-        reason: result.message,
+        reason:
+          result.behavior === "deny"
+            ? result.message
+            : "Native Codex tools cannot replace approved input.",
         toolCallId,
         toolName,
       });
-    } else {
-      result.release?.();
     }
-    const response =
-      method === "item/permissions/requestApproval"
-        ? {
-            permissions: result.behavior === "allow" ? params.permissions : {},
-            scope: "turn",
-          }
-        : { decision: result.behavior === "allow" ? "accept" : "decline" };
-    connection.respond(id, response);
+    connection.respond(id, approvalRpcResponse(method, params, allowed));
     return;
   }
   if (method === "item/tool/requestUserInput") {
@@ -128,6 +122,20 @@ export async function answerRequest(
     return;
   }
   connection.reject(id);
+}
+
+function approvalRpcResponse(
+  method: string,
+  params: Record<string, unknown>,
+  allowed: boolean
+): Record<string, unknown> {
+  if (method === "item/permissions/requestApproval") {
+    return {
+      permissions: allowed ? params.permissions : {},
+      scope: "turn",
+    };
+  }
+  return { decision: allowed ? "accept" : "decline" };
 }
 
 async function answerUserQuestion(
