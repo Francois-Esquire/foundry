@@ -15,7 +15,6 @@ import {
   guestOf,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
-import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = BIN.extend({
   agentDir: z
@@ -110,7 +109,7 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
             ...(assertAccount ? { assertAccount } : {}),
             ...(key ? { apiKey: key } : {}),
             ...(agentDir ? { defaultSettings: { agentDir } } : {}),
-            available: path !== null && providerInstalled("ai-sdk-provider-pi"),
+            available: path !== null,
           },
           id,
           models: [...models],
@@ -118,12 +117,8 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
         }),
       };
     },
-    detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-pi") && cli("pi", {}, env) !== null
-        ? {}
-        : null,
-    diagnose: ({ env }) =>
-      cliUnavailableReason("pi", "ai-sdk-provider-pi", env),
+    detect: ({ env }) => (cli("pi", {}, env) === null ? null : {}),
+    diagnose: ({ env }) => cliUnavailableReason("pi", undefined, env),
     id: "pi",
     label: "Pi",
     secrets: ["apiKey"],

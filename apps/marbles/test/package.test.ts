@@ -366,19 +366,13 @@ function undeclaredPackages(
 const OPTIONAL_PROVIDER_SDKS = [
   "@anthropic-ai/claude-agent-sdk",
   "@anthropic-ai/sdk",
-  "ai-sdk-provider-claude-code",
-  "ai-sdk-provider-codex-cli",
-  "ai-sdk-provider-pi",
 ];
 
-test("the documented Claude override shares one Agent SDK with the adapter", async () => {
+test("the direct Claude Agent SDK installs cleanly at the tested version", async () => {
   const consumer = mkdtempSync(join(tmpdir(), "marbles-claude-sdk-"));
   try {
     const { dependencies, devDependencies } = JSON.parse(
       readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")
-    );
-    const { overrides } = JSON.parse(
-      readFileSync(resolve(PACKAGE_ROOT, "../../package.json"), "utf8")
     );
     writeFileSync(
       join(consumer, "package.json"),
@@ -388,14 +382,9 @@ test("the documented Claude override shares one Agent SDK with the adapter", asy
             "@anthropic-ai/claude-agent-sdk",
             "@anthropic-ai/sdk",
             "@modelcontextprotocol/sdk",
-            "ai-sdk-provider-claude-code",
             "zod",
           ].map((name) => [name, devDependencies[name] ?? dependencies[name]])
         ),
-        overrides: {
-          "ai-sdk-provider-claude-code@4.4.1":
-            overrides["ai-sdk-provider-claude-code@4.4.1"],
-        },
         private: true,
         type: "module",
       })
@@ -408,17 +397,13 @@ test("the documented Claude override shares one Agent SDK with the adapter", asy
           "-e",
           `import { createRequire } from "node:module";
           const require = createRequire(import.meta.dir + "/package.json");
-          const adapter = require.resolve("ai-sdk-provider-claude-code");
-          console.log(JSON.stringify({
-            adapterSdk: createRequire(adapter).resolve("@anthropic-ai/claude-agent-sdk"),
-            directSdk: require.resolve("@anthropic-ai/claude-agent-sdk"),
-          }));
-          await import("ai-sdk-provider-claude-code");`,
+          const directSdk = require.resolve("@anthropic-ai/claude-agent-sdk");
+          console.log(JSON.stringify({ directSdk }));
+          await import("@anthropic-ai/claude-agent-sdk");`,
         ],
         consumer
       )
     );
-    expect(resolved.adapterSdk).toBe(resolved.directSdk);
     expect(
       JSON.parse(
         readFileSync(join(dirname(resolved.directSdk), "package.json"), "utf8")

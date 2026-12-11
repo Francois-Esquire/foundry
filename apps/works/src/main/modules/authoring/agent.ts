@@ -1,4 +1,3 @@
-import { isPolicyDeniedOutput } from "@foundry/agents/harness";
 import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
 import type { Container } from "@foundry/sandbox";
 import type {
@@ -57,7 +56,7 @@ interface AuthoringTurnRun {
   readonly container: Container;
   readonly context: TaskContext;
   readonly maxSteps: number;
-  readonly onEvent: (event: SessionEvent, policyDenied?: boolean) => void;
+  readonly onEvent: (event: SessionEvent) => void;
   readonly prompt: string;
   readonly question: AuthoringQuestionHandler;
   readonly route: AuthoringRoute;
@@ -86,11 +85,7 @@ export const runAuthoringAgent: AuthoringTurnRunner = async (run) => {
   );
   const stream = session.stream(run.prompt, { signal: run.signal });
   for await (const event of stream) {
-    run.onEvent(
-      event,
-      event.type === "tool-result" &&
-        (event.status === "denied" || isPolicyDeniedOutput(event.output))
-    );
+    run.onEvent(event);
   }
   await stream.message;
 };

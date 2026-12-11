@@ -18,6 +18,7 @@ import { selectExecutor } from "~/lib/managers/executor";
 import { ProviderConfiguration } from "~/lib/providers";
 import { codex as codexPlugin } from "~/providers/codex";
 import { fakeCodex } from "./helpers/codex";
+import { testEngine } from "./helpers/engine";
 import { homedCli } from "./helpers/homed-cli";
 import { pluginOf } from "./helpers/plugins";
 
@@ -72,6 +73,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
     store,
     workspace: { dir: workspaceHome, id: "ws", root },
   });
+  const host = testEngine({ models, providers: config, root });
   try {
     expect(models.available("codex/machine-default")).toBe(false);
     expect(await config.refresh()).toEqual([
@@ -110,12 +112,14 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(
       readFileSync(join(workspaceHome, "active-config"), "utf8")
     ).toContain('cli_auth_credentials_store = "ephemeral"');
-    using keyed = models.resolve("text", "codex:work/workspace-default");
-    await expect(
-      keyed.open().doGenerate({
-        prompt: [{ content: [{ text: "test", type: "text" }], role: "user" }],
-      })
-    ).rejects.toThrow();
+    const keyedSession = await host.agents.session({
+      id: "keyed",
+      kind: "agent",
+      model: "workspace-default",
+      prompt: "Test.",
+      provider: "codex:work",
+    });
+    expect((await keyedSession.generate("test")).status).toBe("error");
     expect(readFileSync(join(workspaceHome, "turn-login"), "utf8")).toBe(
       "team-key"
     );
@@ -158,7 +162,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
       tokens: { accessToken: "subscription-b", chatgptAccountId: "b" },
     });
     using held = models.resolve("text", "codex/sol");
-    expect(held.open().modelId).toBe("gpt-6.2-sol");
+    expect(held.definition.modelId).toBe("gpt-6.2-sol");
     listing(machineHome, [
       { id: "gpt-6.10-sol" },
       { id: "gpt-6.2-sol" },
@@ -166,8 +170,8 @@ it("loads the configured Codex accounts independently and honors model defaults"
     ]);
     expect(await config.refresh()).toEqual([]);
     using newer = models.resolve("text", "codex/sol");
-    expect(newer.open().modelId).toBe("gpt-6.10-sol");
-    expect(held.open().modelId).toBe("gpt-6.2-sol");
+    expect(newer.definition.modelId).toBe("gpt-6.10-sol");
+    expect(held.definition.modelId).toBe("gpt-6.2-sol");
     expect(selectExecutor(models).model).toBe("machine-default");
     expect(models.resolve("text", { provider: "work" }).model).toBe(
       "workspace-preferred"
@@ -200,7 +204,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
     });
     expect(models.available("work/workspace-default")).toBe(false);
   } finally {
-    await config.dispose();
+    await host.dispose();
     await models.dispose();
     db.close();
     rmSync(root, { force: true, recursive: true });

@@ -19,7 +19,6 @@ import {
   withoutVariables,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
-import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   codexHome: z
@@ -71,10 +70,7 @@ export const codex = configurableProvider<CodexSettings>(
       const provider = Object.assign(
         codexProvider({
           config: {
-            available:
-              path !== null &&
-              models.length > 0 &&
-              providerInstalled("ai-sdk-provider-codex-cli"),
+            available: path !== null && models.length > 0,
             subscription,
             ...(path === null ? {} : { binPath: path }),
           },
@@ -105,18 +101,15 @@ export const codex = configurableProvider<CodexSettings>(
     },
     detect: ({ env }) => {
       const path = cli("codex", {}, env);
-      return path === null || !providerInstalled("ai-sdk-provider-codex-cli")
-        ? null
-        : { binPath: path };
+      return path === null ? null : { binPath: path };
     },
-    diagnose: ({ env }) =>
-      cliUnavailableReason("codex", "ai-sdk-provider-codex-cli", env),
+    diagnose: ({ env }) => cliUnavailableReason("codex", undefined, env),
     id: "codex",
     label: "Codex",
     list: async ({ env: host, settings, signal }) => {
       const env = codexEnvironment(host, settings);
       const binPath = cli("codex", settings, env);
-      return binPath === null || !providerInstalled("ai-sdk-provider-codex-cli")
+      return binPath === null
         ? []
         : await codexModels({
             binPath,

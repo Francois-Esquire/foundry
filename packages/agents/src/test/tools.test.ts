@@ -27,7 +27,6 @@ import {
   compileTools,
   composeTools,
   deriveInvocationId,
-  isPolicyDeniedOutput,
   metaOf,
   registerToolCall,
   TOOL_META,
@@ -160,11 +159,6 @@ describe("tools compiled under a host's authorization", () => {
       approved: false,
       reason: "Approval required but not yet resolved.",
     });
-    expect(isPolicyDeniedOutput(unanswered), "a policy denial").toBe(true);
-    expect(
-      isPolicyDeniedOutput(structuredClone(unanswered)),
-      "a copy is not"
-    ).toBe(false);
     const replay = [
       {
         content: [
@@ -1199,9 +1193,12 @@ describe("tools compiled under a host's authorization", () => {
       { context: undefined, messages: [], toolCallId: "shared-id" } as never
     );
     expect(
-      isPolicyDeniedOutput(mismatched),
+      mismatched,
       "second tool cannot reuse first tool's stashed permit"
-    ).toBe(true);
+    ).toEqual({
+      approved: false,
+      reason: "Approval required but not yet resolved.",
+    });
 
     const mutatedInput = { x: 1 };
     expect(
@@ -1228,9 +1225,12 @@ describe("tools compiled under a host's authorization", () => {
       } as never
     );
     expect(
-      isPolicyDeniedOutput(mutatedResult),
+      mutatedResult,
       "in-place mutation after toolApproval cannot reuse stashed permit"
-    ).toBe(true);
+    ).toEqual({
+      approved: false,
+      reason: "Invocation mismatch:m1:mutated-id has already been claimed",
+    });
     const mutatedNeedsRan: unknown[] = [];
     const mutatedNeedsSession = new SessionHarness({
       agentId: "mutate-needs",

@@ -131,7 +131,6 @@ export type { CompiledTools, ToolAccessRequestArgs } from "./tool-compiler";
 export {
   compileTools,
   deriveInvocationId,
-  isPolicyDeniedOutput,
   registerToolCall,
   toolAccessRequest,
 } from "./tool-compiler";

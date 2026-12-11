@@ -141,7 +141,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             available:
               path !== null &&
               models.length > 0 &&
-              providerInstalled("ai-sdk-provider-claude-code"),
+              providerInstalled("@anthropic-ai/claude-agent-sdk"),
             ...(path
               ? {
                   defaultSettings: {
@@ -184,12 +184,12 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       };
     },
     detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-claude-code") &&
+      providerInstalled("@anthropic-ai/claude-agent-sdk") &&
       cli("claude", {}, env) !== null
         ? {}
         : null,
     diagnose: ({ env }) =>
-      cliUnavailableReason("claude", "ai-sdk-provider-claude-code", env),
+      cliUnavailableReason("claude", "@anthropic-ai/claude-agent-sdk", env),
     id: "claude-code",
     label: "Claude Code",
     list: async ({ env: host, settings, signal }) => {
@@ -197,7 +197,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       const binPath = cli("claude", settings, env);
       if (
         binPath === null ||
-        !providerInstalled("ai-sdk-provider-claude-code")
+        !providerInstalled("@anthropic-ai/claude-agent-sdk")
       ) {
         return [];
       }

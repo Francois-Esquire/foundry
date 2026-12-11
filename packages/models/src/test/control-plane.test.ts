@@ -2,10 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  LanguageModelV4,
-  LanguageModelV4StreamPart,
-} from "@ai-sdk/provider";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type {
   HarnessPermissionProfile,
   HarnessPermissionResult,
@@ -28,16 +25,16 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { jsonSchema, tool } from "ai";
-import {
-  type ClaudeCodeSettings,
-  createClaudeCodeQueryController,
-} from "ai-sdk-provider-claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { sanitizeCodexOutputSchema } from "../providers/codex/driver";
 import { createMcpToolServer } from "../providers/harness/mcp-tool-server";
 import { toolReporter } from "../providers/harness/tool-report";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
+import {
+  createFakeClaudeQuery,
+  createScriptedClaudeQuery,
+} from "./helpers/fake-claude-query";
 import { FakePi } from "./helpers/fake-pi";
 
 const tempDirs: string[] = [];
@@ -430,93 +427,77 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
     await codexParts;
     await codexPermitDriver.close?.();
 
-    const claudeCases: readonly [
-      HarnessPermissionProfile,
-      Partial<ClaudeCodeSettings>,
-    ][] = [
+    const claudeCases: readonly [HarnessPermissionProfile, Partial<Options>][] =
       [
-        {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 4,
-          mode: "attended",
-          runtimeMode: "approval-required",
-          unresolved: "ask",
-        },
-        { permissionMode: "default" },
-      ],
-      [
-        {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 4,
-          mode: "attended",
-          runtimeMode: "approval-required",
-          unresolved: "deny",
-        },
-        { permissionMode: "dontAsk" },
-      ],
-      [
-        {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 4,
-          mode: "attended",
-          runtimeMode: "auto-accept-edits",
-          unresolved: "ask",
-        },
-        { permissionMode: "acceptEdits" },
-      ],
-      [
-        {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 4,
-          mode: "attended",
-          runtimeMode: "auto",
-          unresolved: "ask",
-        },
-        { permissionMode: "auto" },
-      ],
-      [
-        {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 4,
-          mode: "attended",
-          runtimeMode: "full-access",
-          unresolved: "ask",
-        },
-        {
-          allowDangerouslySkipPermissions: true,
-          permissionMode: "bypassPermissions",
-        },
-      ],
-    ];
+        [
+          {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 4,
+            mode: "attended",
+            runtimeMode: "approval-required",
+            unresolved: "ask",
+          },
+          { permissionMode: "default" },
+        ],
+        [
+          {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 4,
+            mode: "attended",
+            runtimeMode: "approval-required",
+            unresolved: "deny",
+          },
+          { permissionMode: "dontAsk" },
+        ],
+        [
+          {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 4,
+            mode: "attended",
+            runtimeMode: "auto-accept-edits",
+            unresolved: "ask",
+          },
+          { permissionMode: "acceptEdits" },
+        ],
+        [
+          {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 4,
+            mode: "attended",
+            runtimeMode: "auto",
+            unresolved: "ask",
+          },
+          { permissionMode: "auto" },
+        ],
+        [
+          {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 4,
+            mode: "attended",
+            runtimeMode: "full-access",
+            unresolved: "ask",
+          },
+          {
+            allowDangerouslySkipPermissions: true,
+            permissionMode: "bypassPermissions",
+          },
+        ],
+      ];
 
     for (const [profile, expectedSettings] of claudeCases) {
-      let seenSettings: ClaudeCodeSettings | undefined;
+      let seenSettings: Options | undefined;
       const claudeDriver = createClaudeCodeDriver({
         agentId: "agent-claude",
-        createModel: (modelId, settings) => {
-          seenSettings = settings;
-          const model: LanguageModelV4 = {
-            doGenerate: () => Promise.reject(new Error("unused")),
-            async doStream() {
-              return {
-                stream: new ReadableStream<LanguageModelV4StreamPart>({
-                  start(controller) {
-                    controller.close();
-                  },
-                }),
-              };
-            },
-            modelId,
-            provider: "claude-code",
-            specificationVersion: "v4",
-            supportedUrls: {},
-          };
-          return model;
+        createQuery: ({ options }) => {
+          seenSettings = options;
+          const fake = createFakeClaudeQuery();
+          fake.close();
+          return fake.query;
         },
         cwd: "/workspace",
         modelId: "sonnet",
@@ -562,19 +543,10 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
     const claudeHookReplies: unknown[] = [];
     const claudeBuiltInDriver = createClaudeCodeDriver({
       agentId: "agent-claude-permit",
-      createModel: (modelId, settings) => {
-        const model: LanguageModelV4 = {
-          doGenerate: () => Promise.reject(new Error("unused")),
-          async doStream() {
-            settings.onQueryControllerCreated?.(
-              createClaudeCodeQueryController({
-                interrupt: async () => {
-                  claudeInterrupted += 1;
-                },
-                stopTask: async () => undefined,
-              } as never)
-            );
-            const preHook = settings.hooks?.PreToolUse?.[0]?.hooks[0] as (
+      createQuery: ({ options }) =>
+        createScriptedClaudeQuery(
+          async () => {
+            const preHook = options?.hooks?.PreToolUse?.[0]?.hooks[0] as (
               ...args: unknown[]
             ) => Promise<unknown>;
             await preHook({
@@ -602,31 +574,21 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
               })
             );
             claudeHookReplies.push(
-              await settings.canUseTool?.("Write", { path: "a.txt" }, {
+              await options?.canUseTool?.("Write", { path: "a.txt" }, {
                 requestId: "r-defer",
                 signal: new AbortController().signal,
                 toolUseID: "write-defer",
               } as never)
             );
-            return {
-              stream: new ReadableStream<LanguageModelV4StreamPart>({
-                start(controller) {
-                  controller.enqueue({
-                    error: new Error("interrupted after defer"),
-                    type: "error",
-                  });
-                  controller.close();
-                },
-              }),
-            };
+            throw new Error("interrupted after defer");
           },
-          modelId,
-          provider: "claude-code",
-          specificationVersion: "v4",
-          supportedUrls: {},
-        };
-        return model;
-      },
+          {
+            interrupt: async () => {
+              claudeInterrupted += 1;
+            },
+            stopTask: async () => undefined,
+          }
+        ).query,
       cwd: "/workspace",
       modelId: "sonnet",
       spawnClaudeCodeProcess: () => {
@@ -1206,30 +1168,16 @@ await new Promise(() => undefined);
     let releasedA = 0;
     let releasedB = 0;
     const executedInputs: string[] = [];
-    let claudeSettings: ClaudeCodeSettings | undefined;
+    let claudeSettings: Options | undefined;
     let claudeCloseStream: (() => void) | undefined;
 
     const concurrentDriver = createClaudeCodeDriver({
       agentId: "agent-concurrent",
-      createModel: (modelId, settings) => {
-        claudeSettings = settings;
-        const model: LanguageModelV4 = {
-          doGenerate: () => Promise.reject(new Error("unused")),
-          async doStream() {
-            return {
-              stream: new ReadableStream<LanguageModelV4StreamPart>({
-                start(controller) {
-                  claudeCloseStream = () => controller.close();
-                },
-              }),
-            };
-          },
-          modelId,
-          provider: "claude-code",
-          specificationVersion: "v4",
-          supportedUrls: {},
-        };
-        return model;
+      createQuery: ({ options }) => {
+        claudeSettings = options;
+        const fake = createFakeClaudeQuery();
+        claudeCloseStream = () => fake.close();
+        return fake.query;
       },
       cwd: "/workspace",
       modelId: "sonnet",
@@ -1379,12 +1327,9 @@ process.stdout.write(JSON.stringify({ result: "persisted" }));
 
     const crashAfterDeferDriver = createClaudeCodeDriver({
       agentId: "agent-crash-defer",
-      createModel: (modelId, settings) => ({
-        doGenerate: async () => {
-          throw new Error("unused");
-        },
-        doStream: async () => {
-          const pre = settings.hooks?.PreToolUse?.[0]?.hooks[0] as (
+      createQuery: ({ options }) =>
+        createScriptedClaudeQuery(async () => {
+          const pre = options?.hooks?.PreToolUse?.[0]?.hooks[0] as (
             ...args: unknown[]
           ) => Promise<unknown>;
           await pre({
@@ -1392,23 +1337,8 @@ process.stdout.write(JSON.stringify({ result: "persisted" }));
             tool_name: "Bash",
             tool_use_id: "defer-then-crash",
           });
-          return {
-            stream: new ReadableStream<LanguageModelV4StreamPart>({
-              start(controller) {
-                controller.enqueue({
-                  error: new Error("upstream 500 crash"),
-                  type: "error",
-                });
-                controller.close();
-              },
-            }),
-          };
-        },
-        modelId,
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      }),
+          throw new Error("upstream 500 crash");
+        }).query,
       cwd: "/workspace",
       modelId: "sonnet",
       spawnClaudeCodeProcess: () => {

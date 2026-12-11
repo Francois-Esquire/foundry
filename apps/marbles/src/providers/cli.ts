@@ -94,11 +94,11 @@ export function createCatalogTextGenerator(
 
 export function cliUnavailableReason(
   bin: string,
-  packageName: string,
+  packageName: string | undefined,
   env: Readonly<Record<string, string>>
 ): string | undefined {
   const missing: string[] = [];
-  if (!providerInstalled(packageName)) {
+  if (packageName !== undefined && !providerInstalled(packageName)) {
     missing.push(`${packageName} not installed`);
   }
   if (which(bin, env.PATH || "") === null) {

@@ -1,4 +1,8 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type {
+  Options,
+  Query,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import {
   type HarnessPermissionProfile,
   type HarnessTurnDriver,
@@ -6,15 +10,15 @@ import {
   resolveRuntimeMode,
 } from "@foundry/core/agents";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type {
-  ClaudeCodeQueryController,
-  ClaudeCodeSettings,
-  MessageInjector,
-} from "ai-sdk-provider-claude-code";
 import { createMcpToolServer } from "../harness/mcp-tool-server";
 import { inputText } from "../harness/payload";
 import { type ClaudeActivities, createClaudeActivities } from "./activities";
-import { claudeActivityHooks, claudeMessages, consume } from "./events";
+import {
+  claudeActivityHooks,
+  claudeMessages,
+  consume,
+  safeClose,
+} from "./events";
 import { createClaudeTools } from "./tools";
 
 const CLAUDE_CODE_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
@@ -24,28 +28,132 @@ const CLAUDE_CODE_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "full-access",
 ];
 
+export type ClaudeCodeQueryFactory = (params: {
+  prompt: string | AsyncIterable<SDKUserMessage>;
+  options?: Options;
+}) => Query;
+
 export interface ClaudeCodeDriverOptions {
   agentId: string;
-  createModel?: (
-    modelId: string,
-    settings: ClaudeCodeSettings
-  ) => LanguageModelV4;
+  createQuery?: ClaudeCodeQueryFactory;
   cwd: string;
   modelId: string;
-  settings?: ClaudeCodeSettings;
-  spawnClaudeCodeProcess: NonNullable<
-    ClaudeCodeSettings["spawnClaudeCodeProcess"]
-  >;
+  settings?: Partial<Options>;
+  spawnClaudeCodeProcess: NonNullable<Options["spawnClaudeCodeProcess"]>;
+}
+
+interface QueuedSteer {
+  readonly content: string;
+  readonly reject: (error: Error) => void;
+  readonly resolve: () => void;
+}
+
+interface PromptQueue {
+  close(): void;
+  readonly iterable: AsyncIterable<SDKUserMessage>;
+  push(content: string): Promise<void>;
+}
+
+function createPromptQueue(
+  initialText: string,
+  sessionId: string
+): PromptQueue {
+  const pending: QueuedSteer[] = [];
+  let closed = false;
+  let wake: (() => void) | undefined;
+
+  const userMessage = (text: string): SDKUserMessage => ({
+    message: {
+      content: [{ text, type: "text" }],
+      role: "user",
+    },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+    type: "user",
+  });
+
+  const drainRejected = () => {
+    const error = new Error(
+      "Claude Code turn ended before steering was delivered."
+    );
+    while (pending.length > 0) {
+      pending.shift()?.reject(error);
+    }
+  };
+
+  const close = () => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    const notify = wake;
+    wake = undefined;
+    notify?.();
+    drainRejected();
+  };
+
+  const iterable: AsyncIterable<SDKUserMessage> = {
+    async *[Symbol.asyncIterator]() {
+      try {
+        yield userMessage(initialText);
+        for (;;) {
+          const next = pending.shift();
+          if (next !== undefined) {
+            next.resolve();
+            yield userMessage(next.content);
+            continue;
+          }
+          if (closed) {
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      } finally {
+        closed = true;
+        drainRejected();
+      }
+    },
+  };
+
+  return {
+    close,
+    iterable,
+    push(content) {
+      if (closed) {
+        return Promise.reject(
+          new Error("Claude Code turn ended before steering was delivered.")
+        );
+      }
+      return new Promise<void>((resolve, reject) => {
+        pending.push({ content, reject, resolve });
+        const notify = wake;
+        wake = undefined;
+        notify?.();
+      });
+    },
+  };
+}
+
+function resumesNothing(settings: Partial<Options> | undefined): boolean {
+  if (!settings) {
+    return true;
+  }
+  return (
+    settings.resume === undefined &&
+    settings.continue !== true &&
+    settings.sessionId === undefined &&
+    settings.extraArgs === undefined
+  );
 }
 
 function claudePermissionSettings(
   profile: HarnessPermissionProfile
-): Pick<
-  ClaudeCodeSettings,
-  "allowDangerouslySkipPermissions" | "permissionMode"
-> {
+): Pick<Options, "allowDangerouslySkipPermissions" | "permissionMode"> {
   if (profile.runtimeMode === undefined) {
     return {
+      allowDangerouslySkipPermissions: undefined,
       permissionMode:
         profile.unresolved === "ask" && profile.mode === "attended"
           ? "default"
@@ -59,12 +167,19 @@ function claudePermissionSettings(
   switch (mode) {
     case "approval-required":
       return {
+        allowDangerouslySkipPermissions: undefined,
         permissionMode: profile.unresolved === "deny" ? "dontAsk" : "default",
       };
     case "auto-accept-edits":
-      return { permissionMode: "acceptEdits" };
+      return {
+        allowDangerouslySkipPermissions: undefined,
+        permissionMode: "acceptEdits",
+      };
     case "auto":
-      return { permissionMode: "auto" };
+      return {
+        allowDangerouslySkipPermissions: undefined,
+        permissionMode: "auto",
+      };
     case "full-access":
       return {
         allowDangerouslySkipPermissions: true,
@@ -80,11 +195,12 @@ function claudePermissionSettings(
 export function createClaudeCodeDriver(
   options: ClaudeCodeDriverOptions
 ): HarnessTurnDriver {
-  let controller: ClaudeCodeQueryController | undefined;
-  let injector: MessageInjector | undefined;
+  let activeQuery: Query | undefined;
+  let promptQueue: PromptQueue | undefined;
   let active: AbortController | undefined;
   let activities: ClaudeActivities | undefined;
   let activitiesSessionId: string | undefined;
+  let started = false;
   return {
     capabilities: {
       deferredApprovals: true,
@@ -98,13 +214,18 @@ export function createClaudeCodeDriver(
       supportedRuntimeModes: CLAUDE_CODE_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
+      promptQueue?.close();
       active?.abort();
+      if (activeQuery) {
+        safeClose(activeQuery);
+      }
       await activities?.close();
     },
     id: "claude-code",
     async interrupt() {
+      promptQueue?.close();
       active?.abort();
-      await controller?.interrupt();
+      await activeQuery?.interrupt();
     },
     async run(run) {
       if (active) {
@@ -112,7 +233,10 @@ export function createClaudeCodeDriver(
       }
       const abort = new AbortController();
       active = abort;
-      const forwardAbort = () => abort.abort(run.signal.reason);
+      const forwardAbort = () => {
+        promptQueue?.close();
+        abort.abort(run.signal.reason);
+      };
       if (run.signal.aborted) {
         forwardAbort();
       }
@@ -128,23 +252,25 @@ export function createClaudeCodeDriver(
         activities: runActivities,
         agentId: options.agentId,
         onBuiltinPermitAbort: () => {
-          controller?.interrupt().catch(() => undefined);
+          activeQuery?.interrupt().catch(() => undefined);
         },
         run,
         signal: abort.signal,
       });
       let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
       const finish = async () => {
+        promptQueue?.close();
         tools.cleanup();
         await mcpServer?.close().catch(() => undefined);
         await runActivities.endTurn();
         run.signal.removeEventListener("abort", forwardAbort);
         active = undefined;
-        controller = undefined;
-        injector = undefined;
+        activeQuery = undefined;
+        promptQueue = undefined;
       };
       try {
         abort.signal.throwIfAborted();
+        const text = inputText(run.input);
         const permissionSettings = claudePermissionSettings(run.profile);
         mcpServer = run.tools
           ? createMcpToolServer({
@@ -152,7 +278,7 @@ export function createClaudeCodeDriver(
               claimPermit: tools.claimPermit,
               onDeferredInterrupt: () => {
                 tools.markDeferredInterrupt();
-                controller?.interrupt().catch(() => undefined);
+                activeQuery?.interrupt().catch(() => undefined);
               },
               report: tools.report,
               run: { ...run, signal: abort.signal },
@@ -161,34 +287,35 @@ export function createClaudeCodeDriver(
                 "Streaming host tools are not supported by Claude Code.",
             })
           : undefined;
-        const settings: ClaudeCodeSettings = {
+        const queue = createPromptQueue(text, run.nativeSessionId ?? "");
+        promptQueue = queue;
+        const sdkOptions: Options = {
           ...options.settings,
+          abortController: abort,
           allowedTools: [...run.profile.allowedTools],
           canUseTool: tools.canUseTool,
           continue: false,
           cwd: options.cwd,
           disallowedTools: [...run.profile.disallowedTools],
           hooks: { ...tools.hooks, ...claudeActivityHooks(runActivities) },
-          logger: false,
+          includePartialMessages: true,
           maxTurns: run.profile.maxSteps,
-          onQueryControllerCreated: (value) => {
-            controller = value;
-          },
-          onSdkMessage: claudeMessages(run, runActivities, tools.report, {
-            isDeferredToolCall: tools.isDeferredToolCall,
-            normalizeToolName: tools.normalizeToolName,
-          }),
-          onStreamStart: (value) => {
-            injector = value;
-          },
+          model: options.modelId,
           ...permissionSettings,
-          resume: run.nativeSessionId,
-          sdkOptions: undefined,
+          ...(run.responseFormat?.schema
+            ? {
+                outputFormat: {
+                  schema: run.responseFormat.schema as Record<string, unknown>,
+                  type: "json_schema" as const,
+                },
+              }
+            : {}),
+          ...(run.nativeSessionId === undefined
+            ? {}
+            : { resume: run.nativeSessionId }),
           sessionId: undefined,
-          sessionStore: undefined,
           settingSources: [],
           spawnClaudeCodeProcess: options.spawnClaudeCodeProcess,
-          streamingInput: "always",
           ...(mcpServer
             ? {
                 mcpServers: {
@@ -201,49 +328,51 @@ export function createClaudeCodeDriver(
               }
             : {}),
         };
-        const model = options.createModel
-          ? options.createModel(options.modelId, settings)
-          : (await import("ai-sdk-provider-claude-code"))
-              .createClaudeCode()
-              .languageModel(options.modelId, settings);
-        const result = await model.doStream({
-          abortSignal: abort.signal,
-          ...(run.responseFormat ? { responseFormat: run.responseFormat } : {}),
-          prompt: [
-            {
-              content: [{ text: inputText(run.input), type: "text" }],
-              role: "user",
-            },
-          ],
+        const runQuery =
+          options.createQuery ??
+          (await import("@anthropic-ai/claude-agent-sdk")).query;
+        const freshTurn =
+          !started &&
+          run.nativeSessionId === undefined &&
+          resumesNothing(options.settings);
+        started = true;
+        const liveQuery = runQuery({
+          options: sdkOptions,
+          prompt: queue.iterable,
         });
-        return consume(result.stream, finish, tools.isDeferredInterrupt);
+        activeQuery = liveQuery;
+        const onMessage = claudeMessages(run, runActivities, tools.report, {
+          isDeferredToolCall: tools.isDeferredToolCall,
+          normalizeToolName: tools.normalizeToolName,
+        });
+        return consume(liveQuery, {
+          closePrompt: () => queue.close(),
+          finish,
+          freshTurn,
+          isDeferredInterrupt: tools.isDeferredInterrupt,
+          onMessage,
+          ...(run.responseFormat === undefined
+            ? {}
+            : { responseFormat: run.responseFormat }),
+          signal: abort.signal,
+        });
       } catch (error) {
         await finish();
         throw error;
       }
     },
     steer(input) {
-      if (!injector) {
+      if (!promptQueue) {
         throw new Error("Claude Code has no active turn to steer.");
       }
-      return new Promise<void>((resolve, reject) => {
-        injector?.inject(input, (delivered) =>
-          delivered
-            ? resolve()
-            : reject(
-                new Error(
-                  "Claude Code turn ended before steering was delivered."
-                )
-              )
-        );
-      });
+      return promptQueue.push(input);
     },
     async stopActivity(id) {
       const taskId = activities?.taskId(id);
-      if (!(taskId && controller)) {
+      if (!(taskId && activeQuery)) {
         throw new Error("Claude Code task is no longer controllable.");
       }
-      await controller.stopTask(taskId);
+      await activeQuery.stopTask(taskId);
     },
   };
 }

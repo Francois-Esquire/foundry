@@ -43,6 +43,8 @@ type RegisteredApprovalRequestPart = Extract<
   { type: "tool-approval-request" }
 >;
 
+type FinishPart = Extract<StreamPart, { type: "finish" }>;
+
 export type StreamSource =
   | AsyncIterable<StreamPart>
   | Promise<AsyncIterable<StreamPart>>;
@@ -208,7 +210,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let textBuf = "";
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
-    let finish: Extract<SdkStreamPart, { type: "finish" }> | undefined;
+    let finish: FinishPart | undefined;
     const deniedReasons = new Map<string, string>();
     let hasApprovalRequest = false;
     let hasDeferredQuestion = false;
@@ -267,7 +269,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       error?: Error
     ): Promise<SessionMessage> => {
       await flushOpen(status === "error");
-      const metadata = buildMetadata(options.model, usageAcc, startedAt, clock);
+      const metadata = buildMetadata(
+        options.model,
+        usageAcc,
+        startedAt,
+        clock,
+        finish?.providerMetadata
+      );
       const assembled = assembleMessage(
         parts,
         status,
@@ -958,7 +966,8 @@ function buildMetadata(
   model: ModelRoute | undefined,
   usage: SessionUsage,
   startedAt: number,
-  clock: () => number
+  clock: () => number,
+  providerMetadata?: Record<string, Record<string, unknown>>
 ): MessageMetadata {
   const completedAt = clock();
   return {
@@ -967,6 +976,9 @@ function buildMetadata(
           model: { id: model.id, provider: model.provider },
         }
       : {}),
+    ...(providerMetadata === undefined
+      ? {}
+      : { providerOptions: providerMetadata }),
     timing: { completedAt, durationMs: completedAt - startedAt, startedAt },
     usage,
   };

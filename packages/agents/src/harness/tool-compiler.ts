@@ -126,18 +126,8 @@ type CheckpointOutcome =
   | { readonly kind: "ask"; readonly reason?: string }
   | { readonly kind: "deny"; readonly reason: string };
 
-const policyDenials = new WeakSet<object>();
-
-export function isPolicyDeniedOutput(value: unknown): boolean {
-  return (
-    typeof value === "object" && value !== null && policyDenials.has(value)
-  );
-}
-
 function deniedOutput(reason: string): PolicyDeniedOutput {
-  const output: PolicyDeniedOutput = { approved: false, reason };
-  policyDenials.add(output);
-  return output;
+  return { approved: false, reason };
 }
 
 function deniedReasonOf(

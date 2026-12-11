@@ -192,15 +192,20 @@ it("leaves a saved Claude subscription refreshable on the host and refuses an AP
     models,
     plugins: [claudeCodePlugin],
   });
+  const host = testEngine({ models, providers: config, root });
   try {
     expect(await config.refresh()).toEqual([]);
-    using route = models.resolve("text", "claude-code:saved/sonnet");
-    const model = route.open();
-    const ask = () =>
-      model.doGenerate({
-        prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
+    const ask = async () => {
+      const session = await host.agents.session({
+        id: "saved-check",
+        kind: "agent",
+        model: "sonnet",
+        prompt: "Hi.",
+        provider: "claude-code:saved",
       });
-    await expect(ask()).rejects.toThrow();
+      return await session.generate("hi");
+    };
+    expect((await ask()).status).toBe("error");
     expect(readFileSync(join(root, "local-accounts"), "utf8").trim()).toBe(
       "undefined"
     );
@@ -209,7 +214,7 @@ it("leaves a saved Claude subscription refreshable on the host and refuses an AP
       "requires a signed-in Claude subscription"
     );
   } finally {
-    await config.dispose();
+    await host.dispose();
     rmSync(root, { force: true, recursive: true });
   }
 });
@@ -298,12 +303,14 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
       }).success
     ).toBe(false);
     const local = async (provider: string) => {
-      using selected = models.resolve("text", { model: "sonnet", provider });
-      await expect(
-        selected.open().doGenerate({
-          prompt: [{ content: [{ text: "test", type: "text" }], role: "user" }],
-        })
-      ).rejects.toThrow();
+      const session = await host.agents.session({
+        id: `local-${provider.replaceAll(":", "-")}`,
+        kind: "agent",
+        model: "sonnet",
+        prompt: "Test.",
+        provider,
+      });
+      expect((await session.generate("test")).status).toBe("error");
     };
     await local("claude-code:office");
     await local("claude-code:team");
