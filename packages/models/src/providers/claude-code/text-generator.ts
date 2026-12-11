@@ -9,7 +9,6 @@ import type {
   TextGenerationResult,
   TextGenerator,
 } from "../../text-generator";
-import { liveEnvironmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { record } from "../harness/payload";
 import { validateFlexibleSchema } from "../harness/tool-exec";
@@ -117,6 +116,8 @@ function buildArgs(options: {
       : ["--system-prompt", options.system]),
     "--tools",
     "",
+    "--setting-sources",
+    "",
     "--strict-mcp-config",
     "--settings",
     CLAUDE_SETTINGS_JSON,
@@ -141,10 +142,8 @@ export function createClaudeCodeTextGenerator(
       config.cwd === undefined
         ? await mkdtemp(join(tmpdir(), "foundry-claude-text-"))
         : undefined;
-    const cwd = config.cwd ?? (ephemeralCwd as string);
-    const env = config.env
-      ? liveEnvironmentOverlay(config.env, undefined)
-      : process.env;
+    const cwd = config.cwd ?? ephemeralCwd ?? tmpdir();
+    const env = config.env ?? process.env;
     const modelId = request.modelId ?? config.modelId;
 
     const runAttempt = (noSessionPersistence: boolean) =>

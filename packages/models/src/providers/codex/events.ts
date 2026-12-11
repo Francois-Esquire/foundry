@@ -141,7 +141,10 @@ export function createCodexEvents(options: EventOptions) {
         "thread/tokenUsage/updated": () => push(usagePart(params)),
         "turn/completed": async () => {
           const turn = record(params.turn);
-          if (turn.status !== "completed" && !options.isDeferredInterrupt?.()) {
+          const suppressedDeferred =
+            turn.status === "interrupted" &&
+            options.isDeferredInterrupt?.() === true;
+          if (turn.status !== "completed" && !suppressedDeferred) {
             push({
               error: new Error(
                 `Codex turn ${String(turn.status ?? "failed")}.`

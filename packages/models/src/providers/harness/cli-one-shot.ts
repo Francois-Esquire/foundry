@@ -4,6 +4,7 @@ import { recordChild } from "@foundry/lib/node/spawn-record";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const KILL_GRACE_MS = 1000;
+const TERMINATION_WAIT_MS = 1500;
 const ignore = (): void => undefined;
 
 export interface CliOneShotOptions {
@@ -40,6 +41,27 @@ function appendBounded(
   chunks.push(chunk);
 }
 
+function signalProcessTree(
+  pid: number | undefined,
+  detached: boolean,
+  signal: NodeJS.Signals,
+  fallback: () => void
+): void {
+  if (detached && pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      ignore();
+    }
+  }
+  try {
+    fallback();
+  } catch {
+    ignore();
+  }
+}
+
 export async function runCliOneShot(
   options: CliOneShotOptions
 ): Promise<CliOneShotResult> {
@@ -53,8 +75,10 @@ export async function runCliOneShot(
   options.signal?.throwIfAborted();
 
   return await new Promise<CliOneShotResult>((resolve, reject) => {
+    const detached = process.platform !== "win32";
     const child = spawn(options.binPath, [...options.args], {
       cwd: options.cwd,
+      detached,
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -65,11 +89,12 @@ export async function runCliOneShot(
     const stdoutBytes = { bytes: 0 };
     const stderrBytes = { bytes: 0 };
     let settled = false;
-    let timedOut = false;
-    let overflowed = false;
-    let aborted = false;
+    let failing = false;
+    let exited = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let terminationTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingFailure: Error | undefined;
 
     const clearTimers = () => {
       if (timeoutTimer !== undefined) {
@@ -80,42 +105,67 @@ export async function runCliOneShot(
         clearTimeout(killTimer);
         killTimer = undefined;
       }
+      if (terminationTimer !== undefined) {
+        clearTimeout(terminationTimer);
+        terminationTimer = undefined;
+      }
       options.signal?.removeEventListener("abort", onAbort);
     };
 
-    const terminateChild = () => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        return;
-      }
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        return;
-      }
-      killTimer ??= setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            ignore();
-          }
-        }
-      }, KILL_GRACE_MS);
-      killTimer.unref();
-    };
-
-    const fail = (error: Error) => {
+    const finishReject = (error: Error) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimers();
-      terminateChild();
       reject(error);
     };
 
+    const terminateChild = () => {
+      if (exited || child.exitCode !== null || child.signalCode !== null) {
+        return;
+      }
+      signalProcessTree(child.pid, detached, "SIGTERM", () =>
+        child.kill("SIGTERM")
+      );
+      killTimer ??= setTimeout(() => {
+        if (!exited && child.exitCode === null && child.signalCode === null) {
+          signalProcessTree(child.pid, detached, "SIGKILL", () =>
+            child.kill("SIGKILL")
+          );
+        }
+      }, KILL_GRACE_MS);
+      killTimer.unref();
+    };
+
+    const fail = (error: Error, waitForExit = true) => {
+      if (settled || failing) {
+        return;
+      }
+      failing = true;
+      pendingFailure = error;
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      options.signal?.removeEventListener("abort", onAbort);
+      terminateChild();
+      if (
+        !waitForExit ||
+        exited ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      ) {
+        finishReject(error);
+        return;
+      }
+      terminationTimer = setTimeout(() => {
+        finishReject(error);
+      }, TERMINATION_WAIT_MS);
+      terminationTimer.unref();
+    };
+
     const onAbort = () => {
-      aborted = true;
       const reason = options.signal?.reason;
       fail(
         reason instanceof Error
@@ -131,14 +181,12 @@ export async function runCliOneShot(
     }
 
     timeoutTimer = setTimeout(() => {
-      timedOut = true;
       fail(new Error(`${options.label} request timed out.`));
     }, timeoutMs);
     timeoutTimer.unref();
 
     child.stdout.on("data", (chunk: Buffer) => {
       appendBounded(stdoutChunks, stdoutBytes, chunk, maxOutputBytes, () => {
-        overflowed = true;
         fail(new Error(`${options.label} output exceeded size limit.`));
       });
     });
@@ -150,31 +198,25 @@ export async function runCliOneShot(
       });
     });
 
-    child.stdin.on("error", () => undefined);
+    child.stdin.on("error", ignore);
     child.stdin.end(options.stdin, "utf8");
 
     child.once("error", () => {
-      fail(new Error(`Failed to spawn ${options.label} process.`));
+      exited = true;
+      fail(new Error(`Failed to spawn ${options.label} process.`), false);
     });
 
     child.once("close", (exitCode, signal) => {
+      exited = true;
+      if (pendingFailure !== undefined) {
+        finishReject(pendingFailure);
+        return;
+      }
       if (settled) {
         return;
       }
       settled = true;
       clearTimers();
-      if (aborted) {
-        reject(new Error(`${options.label} request canceled.`));
-        return;
-      }
-      if (timedOut) {
-        reject(new Error(`${options.label} request timed out.`));
-        return;
-      }
-      if (overflowed) {
-        reject(new Error(`${options.label} output exceeded size limit.`));
-        return;
-      }
       resolve({
         exitCode,
         signal,

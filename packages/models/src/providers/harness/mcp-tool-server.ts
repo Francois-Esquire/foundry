@@ -50,6 +50,7 @@ function mcpInputSchema(raw: unknown): {
 function metaToolCallId(meta: unknown): string | undefined {
   const data = record(meta);
   return (
+    nonEmpty(data["claudecode/toolUseId"]) ??
     nonEmpty(data.toolUseId) ??
     nonEmpty(data.tool_use_id) ??
     nonEmpty(data.toolCallId)
@@ -96,24 +97,31 @@ export function createMcpToolServer(options: McpToolServerOptions): Server {
     const claimed = options.claimPermit?.(toolName, requestedId);
     const toolCallId =
       claimed?.toolCallId ?? requestedId ?? crypto.randomUUID();
-    const result = await executeAuthorizedTool({
-      activityId: claimed?.activityId,
-      agentId: options.agentId,
-      input: request.params.arguments ?? {},
-      onDeferredInterrupt: options.onDeferredInterrupt,
-      preauthorized: claimed?.permit,
-      recordStep: options.recordStep,
-      report: options.report,
-      run: options.run,
-      signal: extra.signal,
-      streamingUnsupportedMessage: options.streamingUnsupportedMessage,
-      toolCallId,
-      toolName,
-    });
-    return {
-      content: [{ text: result.text, type: "text" }],
-      ...(result.success ? {} : { isError: true }),
-    };
+    try {
+      const result = await executeAuthorizedTool({
+        activityId: claimed?.activityId,
+        agentId: options.agentId,
+        input: request.params.arguments ?? {},
+        onDeferredInterrupt: options.onDeferredInterrupt,
+        preauthorized: claimed?.permit,
+        recordStep: options.recordStep,
+        report: options.report,
+        run: options.run,
+        signal: extra.signal,
+        streamingUnsupportedMessage: options.streamingUnsupportedMessage,
+        toolCallId,
+        toolName,
+      });
+      return {
+        content: [{ text: result.text, type: "text" }],
+        ...(result.success ? {} : { isError: true }),
+      };
+    } catch {
+      return {
+        content: [{ text: "Host tool failed", type: "text" }],
+        isError: true,
+      };
+    }
   });
 
   return server;

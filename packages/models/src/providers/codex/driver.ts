@@ -62,6 +62,7 @@ export function createCodexDriver(
   let running = false;
   let acceptingEvents = false;
   let deferredInterrupt = false;
+  let turnToken = 0;
   let removeTurnAbort: (() => void) | undefined;
   const deferredToolCallIds = new Set<string>();
   const heldPermits = new Map<string, HeldPermit>();
@@ -133,9 +134,16 @@ export function createCodexDriver(
       Extract<HarnessPermissionResult, { behavior: "allow" }>,
       "release" | "signal"
     >,
+    expectedToken: number,
+    requestSignal: AbortSignal,
     targetThreadId?: string
   ): boolean => {
-    if (permit.signal?.aborted) {
+    if (
+      !running ||
+      turnToken !== expectedToken ||
+      requestSignal.aborted ||
+      permit.signal?.aborted
+    ) {
       permit.release?.();
       return false;
     }
@@ -161,6 +169,7 @@ export function createCodexDriver(
     running = false;
     acceptingEvents = false;
     deferredInterrupt = false;
+    turnToken += 1;
     deferredToolCallIds.clear();
     turnId = undefined;
     releaseAllPermits();
@@ -211,6 +220,10 @@ export function createCodexDriver(
     const signal = running
       ? AbortSignal.any([run.signal, processAbort.signal])
       : processAbort.signal;
+    const requestSignal = childTurn
+      ? AbortSignal.any([signal, childTurn.abort.signal])
+      : signal;
+    const expectedToken = turnToken;
     try {
       await answerRequest(
         liveConnection,
@@ -221,16 +234,20 @@ export function createCodexDriver(
           ...run,
           permission: (request) => run.permission({ ...request, activityId }),
           question: (request) => run.question({ ...request, activityId }),
-          signal: childTurn
-            ? AbortSignal.any([signal, childTurn.abort.signal])
-            : signal,
+          signal: requestSignal,
         },
         (report) => liveEvents.report({ ...report, activityId }),
         {
           activityId,
           agentId: options.agentId,
           holdPermit: (toolCallId, permit) =>
-            holdPermit(toolCallId, permit, targetThreadId),
+            holdPermit(
+              toolCallId,
+              permit,
+              expectedToken,
+              requestSignal,
+              targetThreadId
+            ),
           onDeferredInterrupt: (toolCallId) => {
             deferredInterrupt = true;
             deferredToolCallIds.add(toolCallId);
@@ -339,7 +356,7 @@ export function createCodexDriver(
         childTurns.clear();
         finishedTurns.clear();
         parentThreadId = undefined;
-        if (running && !deferredInterrupt) {
+        if (running) {
           queue?.push({ error, type: "error" });
         }
         finishTurn();
@@ -397,6 +414,7 @@ export function createCodexDriver(
       const text = inputText(run.input);
       running = true;
       deferredInterrupt = false;
+      turnToken += 1;
       deferredToolCallIds.clear();
       currentRun = run;
       queue = eventStream<StreamPart>();
@@ -524,7 +542,13 @@ export function sanitizeCodexOutputSchema(value: unknown): unknown {
   }
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (key === "properties" && typeof entry === "object" && entry !== null) {
+    if (key === "const" || key === "enum") {
+      result[key] = entry;
+    } else if (
+      key === "properties" &&
+      typeof entry === "object" &&
+      entry !== null
+    ) {
       result[key] = Object.fromEntries(
         Object.entries(entry).map(([name, schema]) => [
           name,

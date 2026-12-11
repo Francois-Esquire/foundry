@@ -312,6 +312,7 @@ describeTurnDriverContract("Claude Code", () => {
         return;
       }
       const response = await currentClient?.callTool({
+        _meta: { "claudecode/toolUseId": toolCallId },
         arguments: input as Record<string, unknown>,
         name: toolName,
       });

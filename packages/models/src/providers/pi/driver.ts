@@ -56,7 +56,13 @@ const NATIVE_TOOLS = new Set([
 ]);
 
 export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
-  let active: { rpc?: PiRpc; abort: AbortController } | undefined;
+  let active:
+    | {
+        abort: AbortController;
+        cleanup: () => Promise<void>;
+        rpc?: PiRpc;
+      }
+    | undefined;
   return {
     capabilities: {
       deferredApprovals: true,
@@ -69,8 +75,15 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       supportedRuntimeModes: PI_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
-      active?.abort.abort();
-      active?.rpc?.close();
+      const current = active;
+      current?.abort.abort();
+      current?.rpc?.close();
+      if (current) {
+        await current.cleanup();
+        if (active === current) {
+          active = undefined;
+        }
+      }
     },
     id: "pi",
     async interrupt() {
@@ -88,14 +101,6 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       if (active) {
         throw new Error("Pi driver already has an active turn.");
       }
-      const state = {
-        abort: new AbortController(),
-        rpc: undefined as PiRpc | undefined,
-      };
-      active = state;
-      const signal = AbortSignal.any([run.signal, state.abort.signal]);
-      const queue = eventStream<StreamPart>();
-      let finished = false;
       let extensionCleanup: (() => Promise<void> | void) | undefined;
       let cleanedUpExtension = false;
       const cleanupExtension = async () => {
@@ -109,6 +114,15 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           ignore();
         }
       };
+      const state = {
+        abort: new AbortController(),
+        cleanup: cleanupExtension,
+        rpc: undefined as PiRpc | undefined,
+      };
+      active = state;
+      const signal = AbortSignal.any([run.signal, state.abort.signal]);
+      const queue = eventStream<StreamPart>();
+      let finished = false;
       const reporter = toolReporter(options.agentId, "pi", () => ({
         ...run,
         signal,
@@ -120,7 +134,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         }
         finished = true;
         events.releaseAll();
-        if (error && !events.isDeferredInterrupt()) {
+        if (error) {
           queue.push(
             signal.aborted
               ? { reason: "Pi turn interrupted.", type: "abort" }

@@ -33,6 +33,7 @@ export function createPiEvents(options: PiEventOptions) {
   let cacheWrite = 0;
   let failed = false;
   let deferredInterrupt = false;
+  let closed = false;
   let stopReason = "stop";
   const nativeCalls = new Map<string, HeldNativeCall>();
 
@@ -50,6 +51,7 @@ export function createPiEvents(options: PiEventOptions) {
   };
 
   const releaseAll = () => {
+    closed = true;
     for (const toolCallId of [...nativeCalls.keys()]) {
       releaseNativeCall(toolCallId);
     }
@@ -135,6 +137,10 @@ export function createPiEvents(options: PiEventOptions) {
       });
       return { success: false, text: permission.message };
     }
+    if (closed || options.run.signal.aborted) {
+      permission.release?.();
+      return { success: false, text: "Host permission canceled" };
+    }
     if (permission.updatedInput !== undefined) {
       permission.release?.();
       await options.report({
@@ -211,10 +217,6 @@ export function createPiEvents(options: PiEventOptions) {
 
   const settle = (aborted: boolean) => {
     releaseAll();
-    if (deferredInterrupt) {
-      options.finish();
-      return;
-    }
     if (failed) {
       options.finish(
         new Error("Pi turn failed; raw provider diagnostics are withheld.")
@@ -222,8 +224,10 @@ export function createPiEvents(options: PiEventOptions) {
       return;
     }
     if (aborted || stopReason === "aborted") {
-      options.push({ reason: "Pi turn interrupted.", type: "abort" });
-    } else {
+      if (!deferredInterrupt) {
+        options.push({ reason: "Pi turn interrupted.", type: "abort" });
+      }
+    } else if (!deferredInterrupt) {
       options.push({
         finishReason: stopReason === "length" ? "length" : "stop",
         rawFinishReason: stopReason,
@@ -248,7 +252,6 @@ export function createPiEvents(options: PiEventOptions) {
   };
 
   return {
-    isDeferredInterrupt: () => deferredInterrupt,
     async receive(event: Record<string, unknown>) {
       switch (event.type) {
         case "extension_ui_request":

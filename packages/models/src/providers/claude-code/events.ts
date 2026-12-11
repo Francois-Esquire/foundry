@@ -81,6 +81,7 @@ export async function* consume(
   isDeferredInterrupt?: () => boolean
 ): AsyncGenerator<StreamPart> {
   const reader = stream.getReader();
+  let suppressedDeferredError = false;
   try {
     let item = await reader.read();
     while (!item.done) {
@@ -90,7 +91,9 @@ export async function* consume(
       } else if (part.type === "text-end" || part.type === "reasoning-end") {
         yield { id: part.id, type: part.type };
       } else if (part.type === "error") {
-        if (!isDeferredInterrupt?.()) {
+        if (isDeferredInterrupt?.() && !suppressedDeferredError) {
+          suppressedDeferredError = true;
+        } else {
           yield {
             error: new Error(
               "Claude Code turn failed; raw CLI diagnostics are withheld."

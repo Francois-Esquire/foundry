@@ -129,6 +129,16 @@ function formatToolOutput(output: unknown): string {
     : (JSON.stringify(output) ?? "null");
 }
 
+async function reportSafely(
+  report: ReportTool | undefined,
+  event: Parameters<ReportTool>[0]
+): Promise<void> {
+  if (!report) {
+    return;
+  }
+  await report(event).catch(() => undefined);
+}
+
 export async function executeAuthorizedTool(
   options: ExecuteAuthorizedToolOptions
 ): Promise<ExecuteAuthorizedToolResult> {
@@ -151,61 +161,66 @@ export async function executeAuthorizedTool(
     toolCallId,
     toolName,
   };
-  await report?.({ ...call, outcome: "started" });
+  const callerSignal = composeSignals(run.signal, signal);
+  let activeRelease = preauthorized?.release;
 
-  if (recordStep && !(await recordStep(call))) {
-    preauthorized?.release?.();
-    return {
-      outcome: "limit",
-      success: false,
-      text: "Harness tool step limit exceeded",
-    };
-  }
+  try {
+    await report?.({ ...call, outcome: "started" });
 
-  const tool =
-    run.tools && Object.hasOwn(run.tools, toolName)
-      ? run.tools[toolName]
-      : undefined;
-
-  if (!tool?.execute) {
-    preauthorized?.release?.();
-    await report?.({
-      ...call,
-      outcome: "failed",
-      reason: "Unknown host tool",
-    });
-    return {
-      outcome: "failed",
-      success: false,
-      text: "Unknown host tool",
-    };
-  }
-
-  const permission = await resolveToolPermission(options, tool);
-
-  if (permission.behavior === "deny") {
-    if (permission.deferred === true && permission.interrupt === true) {
-      await onDeferredInterrupt?.(permission.message);
+    if (recordStep && !(await recordStep(call))) {
       return {
-        outcome: "deferred",
+        outcome: "limit",
+        success: false,
+        text: "Harness tool step limit exceeded",
+      };
+    }
+
+    const tool =
+      run.tools && Object.hasOwn(run.tools, toolName)
+        ? run.tools[toolName]
+        : undefined;
+
+    if (!tool?.execute) {
+      await report?.({
+        ...call,
+        outcome: "failed",
+        reason: "Unknown host tool",
+      });
+      return {
+        outcome: "failed",
+        success: false,
+        text: "Unknown host tool",
+      };
+    }
+
+    const permission = await resolveToolPermission(options, tool);
+    if (permission.behavior === "deny") {
+      if (permission.deferred === true && permission.interrupt === true) {
+        await onDeferredInterrupt?.(permission.message);
+        return {
+          outcome: "deferred",
+          success: false,
+          text: permission.message,
+        };
+      }
+      await report?.({
+        ...call,
+        outcome: "denied",
+        reason: permission.message,
+      });
+      return {
+        outcome: "denied",
         success: false,
         text: permission.message,
       };
     }
-    await report?.({
-      ...call,
-      outcome: "denied",
-      reason: permission.message,
-    });
-    return {
-      outcome: "denied",
-      success: false,
-      text: permission.message,
-    };
-  }
 
-  const executionSignal = composeSignals(run.signal, signal, permission.signal);
-  try {
+    activeRelease = permission.release;
+    const executionSignal = composeSignals(
+      run.signal,
+      signal,
+      permission.signal
+    );
     const validated = await validateToolInput(
       tool,
       permission.updatedInput ?? input
@@ -232,14 +247,21 @@ export async function executeAuthorizedTool(
       success: true,
       text: formatToolOutput(output),
     };
-  } catch {
-    await report?.({ ...call, outcome: "failed", reason: "Host tool failed" });
+  } catch (error) {
+    await reportSafely(report, {
+      ...call,
+      outcome: "failed",
+      reason: "Host tool failed",
+    });
+    if (callerSignal.aborted) {
+      throw error;
+    }
     return {
       outcome: "failed",
       success: false,
       text: "Host tool failed",
     };
   } finally {
-    permission.release?.();
+    activeRelease?.();
   }
 }

@@ -9,7 +9,6 @@ import type {
   TextGenerationResult,
   TextGenerator,
 } from "../../text-generator";
-import { environmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { validateFlexibleSchema } from "../harness/tool-exec";
 import { sanitizeCodexOutputSchema } from "./driver";
@@ -20,13 +19,9 @@ const CODEX_ISOLATION_ARGS = [
   "-s",
   "read-only",
   "--config",
-  "features.connectors=false",
-  "--config",
   "features.plugins=false",
   "--config",
   "features.apps=false",
-  "--config",
-  "features.codex_hooks=false",
   "--config",
   "features.hooks=false",
   "--config",
@@ -51,15 +46,8 @@ async function readOutputMessage(
   outputPath: string,
   stdout: string
 ): Promise<string> {
-  try {
-    const fileText = await readFile(outputPath, "utf8");
-    if (fileText.length > 0) {
-      return fileText;
-    }
-  } catch {
-    return stdout.trim();
-  }
-  return stdout.trim();
+  const fileText = await readFile(outputPath, "utf8").catch(() => "");
+  return fileText.length > 0 ? fileText : stdout.trim();
 }
 
 export function createCodexTextGenerator(
@@ -77,7 +65,7 @@ export function createCodexTextGenerator(
     const schemaPath =
       schema === undefined ? undefined : join(scratchDir, "schema.json");
     const cwd = config.cwd ?? scratchDir;
-    const env = config.env ? environmentOverlay(config.env, "") : process.env;
+    const env = config.env ?? process.env;
     const modelId = request.modelId ?? config.modelId;
 
     try {

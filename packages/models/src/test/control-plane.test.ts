@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import type {
 } from "@ai-sdk/provider";
 import type {
   HarnessPermissionProfile,
+  HarnessPermissionResult,
   HarnessToolEvent,
   RuntimeMode,
 } from "@foundry/core/agents";
@@ -25,6 +26,7 @@ import {
 } from "@foundry/models/providers/pi";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { jsonSchema, tool } from "ai";
 import {
   type ClaudeCodeSettings,
@@ -32,6 +34,7 @@ import {
 } from "ai-sdk-provider-claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { sanitizeCodexOutputSchema } from "../providers/codex/driver";
 import { createMcpToolServer } from "../providers/harness/mcp-tool-server";
 import { toolReporter } from "../providers/harness/tool-report";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
@@ -1009,5 +1012,373 @@ if (outPath) {
     await expect(abortedCodex, "Codex honors AbortSignal").rejects.toThrow(
       "caller aborted"
     );
+  });
+
+  it("preserves explicit env, isolates concurrent MCP permits, redacts throwing permission errors, cleans up process trees, and releases late permits", async () => {
+    const envBin = await writeFakeCli(
+      "fake-env-cli",
+      `
+const args = process.argv.slice(2);
+const payload = JSON.stringify({
+  hasHome: Boolean(process.env.HOME),
+  hasPath: Boolean(process.env.PATH),
+  marker: process.env.FOUNDRY_TEXT_GEN_ENV ?? "",
+  settingSources: args.includes("--setting-sources") ? args[args.indexOf("--setting-sources") + 1] : null
+});
+const outIdx = args.indexOf("--output-last-message");
+if (outIdx !== -1) {
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(args[outIdx + 1], payload, "utf8");
+} else {
+  process.stdout.write(JSON.stringify({ result: payload, type: "result" }));
+}
+`
+    );
+    const fullEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) {
+        fullEnv[k] = v;
+      }
+    }
+    fullEnv.FOUNDRY_TEXT_GEN_ENV = "present";
+
+    const claudeEnvRes = JSON.parse(
+      (
+        await createClaudeCodeTextGenerator({
+          binPath: envBin,
+          env: fullEnv,
+        }).generate({ prompt: "env" })
+      ).text
+    );
+    expect(
+      claudeEnvRes,
+      "Claude text generator preserves full env and isolates settings"
+    ).toEqual({
+      hasHome: true,
+      hasPath: true,
+      marker: "present",
+      settingSources: "",
+    });
+
+    const codexEnvRes = JSON.parse(
+      (
+        await createCodexTextGenerator({
+          binPath: envBin,
+          env: fullEnv,
+        }).generate({ prompt: "env" })
+      ).text
+    );
+    expect(
+      codexEnvRes,
+      "Codex text generator preserves full env"
+    ).toMatchObject({
+      hasHome: true,
+      hasPath: true,
+      marker: "present",
+    });
+
+    expect(
+      sanitizeCodexOutputSchema({
+        properties: {
+          literal: { const: { format: "json", title: "keep" } },
+          mode: { enum: [{ format: "raw" }] },
+          url: { format: "uri", type: "string" },
+        },
+        type: "object",
+      }),
+      "Codex schema sanitizer preserves const/enum literals while stripping schema keywords"
+    ).toEqual({
+      properties: {
+        literal: { const: { format: "json", title: "keep" } },
+        mode: { enum: [{ format: "raw" }] },
+        url: { type: "string" },
+      },
+      type: "object",
+    });
+
+    if (process.platform !== "win32") {
+      const pidDir = await mkdtemp(join(tmpdir(), "foundry-pgroup-"));
+      tempDirs.push(pidDir);
+      const pidFile = join(pidDir, "grandchild.pid");
+      const treeBin = await writeFakeCli(
+        "fake-tree-cli",
+        `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(pidFile)}, String(grand.pid), "utf8");
+await new Promise(() => undefined);
+`
+      );
+      const treeAbort = new AbortController();
+      const treeRun = createClaudeCodeTextGenerator({
+        binPath: treeBin,
+        timeoutMs: 5000,
+      }).generate({ prompt: "tree", signal: treeAbort.signal });
+      await vi.waitFor(() => {
+        expect(
+          existsSync(pidFile) &&
+            readFileSync(pidFile, "utf8").trim().length > 0,
+          "grandchild pid written"
+        ).toBe(true);
+      });
+      const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
+      treeAbort.abort(new Error("cancel tree"));
+      await expect(treeRun, "process-tree abort rejects").rejects.toThrow(
+        "cancel tree"
+      );
+      await vi.waitFor(() => {
+        let alive = true;
+        try {
+          process.kill(grandchildPid, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive, "grandchild process terminated with process group").toBe(
+          false
+        );
+      });
+    }
+
+    const throwingServer = createMcpToolServer({
+      agentId: "agent-secret",
+      run: runOptions({
+        permission: async () => {
+          throw new Error("Authorization: Bearer top-secret-permission-leak");
+        },
+        tools: {
+          probe: tool({
+            execute: async () => "never",
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      serverName: "foundry",
+    });
+    const [secClientT, secServerT] = InMemoryTransport.createLinkedPair();
+    await throwingServer.connect(secServerT);
+    const secClient = new Client({ name: "sec", version: "1.0.0" });
+    await secClient.connect(secClientT);
+    const secReply = await secClient.callTool({
+      arguments: {},
+      name: "probe",
+    });
+    expect(secReply, "MCP sanitizes throwing permission errors").toEqual({
+      content: [{ text: "Host tool failed", type: "text" }],
+      isError: true,
+    });
+    expect(JSON.stringify(secReply)).not.toContain(
+      "top-secret-permission-leak"
+    );
+    await secClient.close();
+    await throwingServer.close();
+
+    const abortA = new AbortController();
+    const abortB = new AbortController();
+    const startedB = Promise.withResolvers<void>();
+    let releasedA = 0;
+    let releasedB = 0;
+    const executedInputs: string[] = [];
+    let claudeSettings: ClaudeCodeSettings | undefined;
+    let claudeCloseStream: (() => void) | undefined;
+
+    const concurrentDriver = createClaudeCodeDriver({
+      agentId: "agent-concurrent",
+      createModel: (modelId, settings) => {
+        claudeSettings = settings;
+        const model: LanguageModelV4 = {
+          doGenerate: () => Promise.reject(new Error("unused")),
+          async doStream() {
+            return {
+              stream: new ReadableStream<LanguageModelV4StreamPart>({
+                start(controller) {
+                  claudeCloseStream = () => controller.close();
+                },
+              }),
+            };
+          },
+          modelId,
+          provider: "claude-code",
+          specificationVersion: "v4",
+          supportedUrls: {},
+        };
+        return model;
+      },
+      cwd: "/workspace",
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+
+    const concurrentTurn = await concurrentDriver.run(
+      runOptions({
+        permission: async (request) => {
+          if (request.toolCallId === "call-A") {
+            return {
+              behavior: "allow",
+              release: () => {
+                releasedA += 1;
+              },
+              signal: abortA.signal,
+              updatedInput: { tag: "approved-A" },
+            };
+          }
+          return {
+            behavior: "allow",
+            release: () => {
+              releasedB += 1;
+            },
+            signal: abortB.signal,
+            updatedInput: { tag: "approved-B" },
+          };
+        },
+        tools: {
+          shared: tool({
+            execute: async ({ tag }: { tag: string }, { abortSignal }) => {
+              executedInputs.push(tag);
+              if (tag === "approved-B") {
+                startedB.resolve();
+                await new Promise<void>((resolve, reject) => {
+                  abortSignal?.addEventListener(
+                    "abort",
+                    () => reject(new Error("aborted-B")),
+                    { once: true }
+                  );
+                  setTimeout(resolve, 60);
+                });
+              }
+              return tag;
+            },
+            inputSchema: z.object({ tag: z.string() }),
+          }),
+        },
+      })
+    );
+    const concurrentParts = collect(concurrentTurn);
+    const preHook = claudeSettings?.hooks?.PreToolUse?.[0]?.hooks[0] as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    await preHook({
+      mcp_server: { name: "foundry", source: "sdk" },
+      tool_input: { tag: "raw-A" },
+      tool_name: "mcp__foundry__shared",
+      tool_use_id: "call-A",
+    });
+    await preHook({
+      mcp_server: { name: "foundry", source: "sdk" },
+      tool_input: { tag: "raw-B" },
+      tool_name: "mcp__foundry__shared",
+      tool_use_id: "call-B",
+    });
+
+    const sdkServer = (
+      claudeSettings?.mcpServers?.foundry as { instance?: Server } | undefined
+    )?.instance;
+    expect(sdkServer, "Claude MCP server created").toBeDefined();
+    const [mcpClientT, mcpServerT] = InMemoryTransport.createLinkedPair();
+    await sdkServer?.connect(mcpServerT);
+    const mcpClient = new Client({ name: "concurrent", version: "1.0.0" });
+    await mcpClient.connect(mcpClientT);
+
+    const callBPromise = mcpClient.callTool({
+      _meta: { "claudecode/toolUseId": "call-B" },
+      arguments: { tag: "raw-B" },
+      name: "shared",
+    });
+    await startedB.promise;
+    abortA.abort(new Error("revoke A only"));
+    const callBResult = await callBPromise;
+    expect(
+      callBResult,
+      "revoking A does not abort B and B gets approved-B"
+    ).toEqual({
+      content: [{ text: "approved-B", type: "text" }],
+    });
+    expect(releasedB, "permit B released after B completes").toBe(1);
+    expect(releasedA, "permit A not prematurely released by B").toBe(0);
+    claudeCloseStream?.();
+    await concurrentParts;
+    expect(releasedA, "unused permit A released on turn finish").toBe(1);
+    expect(executedInputs, "B ran with its own approved input").toEqual([
+      "approved-B",
+    ]);
+    await mcpClient.close();
+
+    const lateCodexChild = new FakeAppServer();
+    const lateCodexPerm = Promise.withResolvers<HarnessPermissionResult>();
+    let lateCodexReleased = 0;
+    const lateCodexDriver = createCodexDriver({
+      agentId: "agent-late",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => lateCodexChild,
+    });
+    const lateCodexStream = await lateCodexDriver.run(
+      runOptions({
+        permission: () => lateCodexPerm.promise,
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+      })
+    );
+    const lateCodexParts = collect(lateCodexStream);
+    lateCodexChild.send({
+      id: "late-rpc",
+      method: "item/commandExecution/requestApproval",
+      params: { command: "echo hi", itemId: "cmd-late" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await lateCodexDriver.close?.();
+    await lateCodexParts;
+    lateCodexPerm.resolve({
+      behavior: "allow",
+      release: () => {
+        lateCodexReleased += 1;
+      },
+    });
+    await vi.waitFor(() =>
+      expect(lateCodexReleased, "late Codex permit released immediately").toBe(
+        1
+      )
+    );
+
+    const unconsumedPiChild = new FakePi();
+    let unconsumedExtPath = "";
+    const piWriter = createLocalPiExtensionWriter();
+    const unconsumedPiDriver = createPiDriver({
+      agentId: "agent-unconsumed",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: async () => unconsumedPiChild,
+      writeExtension: async (source) => {
+        const handle = await piWriter(source);
+        unconsumedExtPath = handle.path;
+        return handle;
+      },
+    });
+    await unconsumedPiDriver.run(
+      runOptions({
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+      })
+    );
+    expect(existsSync(unconsumedExtPath), "Pi extension written").toBe(true);
+    await unconsumedPiDriver.close?.();
+    expect(
+      existsSync(unconsumedExtPath),
+      "Pi close() cleans up extension even when stream was never consumed"
+    ).toBe(false);
   });
 });
