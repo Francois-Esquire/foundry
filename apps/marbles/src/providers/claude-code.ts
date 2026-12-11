@@ -2,16 +2,19 @@ import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import {
   claudeCodeModels,
   claudeCodeProvider,
+  createClaudeCodeTextGenerator,
 } from "@foundry/models/providers/claude-code";
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
+import { createLocalClaudeCodeDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
   cli,
   cliUnavailableReason,
+  createCatalogTextGenerator,
   credentialReference,
   guestOf,
   withoutVariables,
@@ -121,11 +124,19 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
     create: ({ defaults, env: host, id, models, settings }) => {
       const env = accountEnvironment(host, settings);
       const path = cli("claude", settings, env);
-      return {
-        dialect: claudeCodeDialect,
-        execution: guestOf("claude-code", env, path),
-        provider: claudeCodeProvider({
-          assertAccount: subscriptionCheck(settings, env, path),
+      const assertAccount = subscriptionCheck(settings, env, path);
+      const textGenerator = createCatalogTextGenerator(
+        createClaudeCodeTextGenerator({
+          ...(path === null ? {} : { binPath: path }),
+          env,
+        }),
+        models,
+        defaults?.text,
+        assertAccount ? (signal) => assertAccount(undefined, signal) : undefined
+      );
+      const provider = Object.assign(
+        claudeCodeProvider({
+          assertAccount,
           config: {
             available:
               path !== null &&
@@ -144,6 +155,26 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
           models: [...models],
           ...(defaults ? { defaults } : {}),
         }),
+        { textGenerator }
+      );
+      return {
+        dialect: claudeCodeDialect,
+        execution: {
+          ...guestOf(
+            "claude-code",
+            env,
+            path,
+            createLocalClaudeCodeDriver({ binPath: path })
+          ),
+          ...(assertAccount
+            ? {
+                assertAccount: (_modelId, context) =>
+                  assertAccount(context?.cwd, context?.signal),
+              }
+            : {}),
+        },
+        provider,
+        textGenerator,
         usage: anthropic({
           auth: "env",
           ...(path === null ? {} : { binPath: path }),

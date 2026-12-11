@@ -10,8 +10,9 @@ import {
 } from "@foundry/core/agents";
 import { withAbort } from "@foundry/lib/abort";
 import type { Output } from "ai";
+import type { SessionMessage } from "../schema";
 import type { SessionInput, SessionStream } from "../session/events";
-import { listActiveRoleMessages } from "../session/queries";
+import { listActiveMessages, listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import {
   createHarnessActivityRecorder,
@@ -237,6 +238,7 @@ export function createDriverSession(
     };
 
     const executeWithRecovery = async (
+      driverInput: SessionInput,
       nativeSessionId: string | undefined,
       responseFormat:
         | Extract<Awaited<Output.Output["responseFormat"]>, { type: "json" }>
@@ -245,7 +247,7 @@ export function createDriverSession(
       const progress: TurnProgress = { emitted: false };
       try {
         const source = await runDriverAttempt(
-          input,
+          driverInput,
           nativeSessionId,
           responseFormat,
           progress
@@ -269,7 +271,7 @@ export function createDriverSession(
         signal.throwIfAborted();
         const freshProgress: TurnProgress = { emitted: false };
         const freshSource = await runDriverAttempt(
-          replacement ?? input,
+          replacement ?? driverInput,
           undefined,
           responseFormat,
           freshProgress
@@ -297,6 +299,12 @@ export function createDriverSession(
           sessionId,
           driver.id
         );
+        const driverInput = await prepareDriverInput(
+          settings.store,
+          sessionId,
+          nativeSessionId,
+          input
+        );
         lease.assertActive();
         await sessions.appendMessage({
           parts:
@@ -311,7 +319,7 @@ export function createDriverSession(
         const rawFormat = await options.output?.responseFormat;
         const responseFormat =
           rawFormat?.type === "json" ? rawFormat : undefined;
-        await executeWithRecovery(nativeSessionId, responseFormat);
+        await executeWithRecovery(driverInput, nativeSessionId, responseFormat);
       } catch (error) {
         resolveStartup();
         if (!queue.cancelled) {
@@ -545,6 +553,63 @@ async function pumpDriverParts(
       }
     }
   }
+}
+
+function messageTranscriptText(message: SessionMessage): string {
+  const chunks: string[] = [];
+  for (const part of message.parts) {
+    if (part.type === "text" && part.text.trim().length > 0) {
+      chunks.push(part.text);
+    }
+  }
+  return chunks.join("\n").trim();
+}
+
+async function prepareDriverInput(
+  store: DriverSessionSettings["store"],
+  sessionId: string,
+  nativeSessionId: string | undefined,
+  input: SessionInput
+): Promise<SessionInput> {
+  if (nativeSessionId !== undefined) {
+    return input;
+  }
+  const priorMessages = await listActiveMessages(store, sessionId);
+  return priorMessages.length > 0
+    ? seedUnmappedInput(priorMessages, input)
+    : input;
+}
+
+function seedUnmappedInput(
+  priorMessages: readonly SessionMessage[],
+  input: SessionInput
+): SessionInput {
+  const lines: string[] = [];
+  for (const message of priorMessages) {
+    if (message.role !== "user" && message.role !== "assistant") {
+      continue;
+    }
+    const text = messageTranscriptText(message);
+    if (text.length > 0) {
+      lines.push(`${message.role === "user" ? "User" : "Assistant"}: ${text}`);
+    }
+  }
+  if (lines.length === 0) {
+    return input;
+  }
+  const preamble = [
+    "Continue this existing conversation. Prior transcript:",
+    ...lines,
+    "",
+    "Current user message:",
+  ].join("\n");
+  if (typeof input === "string") {
+    return `${preamble}\n${input}`;
+  }
+  return {
+    ...input,
+    parts: [{ text: preamble, type: "text" }, ...input.parts],
+  };
 }
 
 async function latestNativeSessionId(

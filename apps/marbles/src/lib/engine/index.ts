@@ -1,3 +1,4 @@
+import type { ApprovalHook, RuntimeMode } from "@foundry/agents/harness";
 import type { Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { ArtifactSubstrate } from "@foundry/artifacts";
@@ -120,6 +121,7 @@ export interface EngineOptions {
   readonly askable?: boolean;
   readonly authorization?: Authorization;
   readonly authorizationStore?: AuthorizationStore;
+  readonly autoApprovalHook?: ApprovalHook;
   readonly automationStore?: AutomationStore;
   readonly catalog?: CatalogIdentity;
   readonly changeRetention?: number;
@@ -157,6 +159,7 @@ export interface EngineOptions {
   readonly resolveFeedMedia?: (path: string, root: string) => string;
   readonly root: string;
   readonly runs?: RunStore;
+  readonly runtimeModeCeiling?: RuntimeMode;
   readonly sandboxGuest?: SandboxGuestSetup;
   readonly sessions: SessionStore;
   readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;

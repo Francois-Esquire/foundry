@@ -295,7 +295,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const { layout } = options;
   const print = options.print ?? (() => undefined);
   const script = options.generationEntry ?? generationEntry();
-  mkdirSync(dirname(layout.state), { recursive: true });
+  mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
   chmodSync(layout.state, STATE_MODE);
   const claim: ProcessInstance = claimProcess(layout.state, {

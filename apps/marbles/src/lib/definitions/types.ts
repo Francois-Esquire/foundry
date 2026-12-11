@@ -4,6 +4,7 @@ import type {
   HarnessPermissionProfile,
   HarnessQuestionCallback,
   HarnessSession,
+  RuntimeMode,
   SessionHarness,
   TurnCallSettings,
   TurnOptions,
@@ -210,37 +211,40 @@ export interface SessionRef {
   readonly provider?: string;
 }
 
+type SessionAuthorityOverride = Partial<
+  Pick<
+    HarnessAuthoritySettings,
+    | "approvalHook"
+    | "approve"
+    | "authorization"
+    | "onApprovalRequest"
+    | "principalAttributes"
+  >
+>;
+
 interface SharedSessionOptions {
+  readonly authority?: SessionAuthorityOverride;
   readonly compaction?: boolean | Partial<CompactionSettings>;
+  readonly profile?: HarnessPermissionProfile;
+  readonly question?: HarnessQuestionCallback;
+  readonly runtimeMode?: RuntimeMode;
   readonly session?: SessionRef | Session<Output.Output>;
 }
 
 interface HostSessionOptions extends SharedSessionOptions {
   readonly apiKey?: never;
-  readonly authority?: never;
   readonly authorization?: Authorization;
   readonly cwd?: string;
   readonly maxTurns?: number;
   readonly oauthToken?: never;
-  readonly profile?: never;
-  readonly question?: never;
   readonly sandbox?: false;
 }
 
 export interface SandboxAgentOptions extends SharedSessionOptions {
   readonly apiKey?: string;
-  readonly authority?: Partial<
-    Pick<
-      HarnessAuthoritySettings,
-      "approve" | "authorization" | "onApprovalRequest" | "principalAttributes"
-    >
-  >;
   readonly cwd?: never;
   readonly maxTurns?: never;
-
   readonly oauthToken?: string;
-  readonly profile?: HarnessPermissionProfile;
-  readonly question?: HarnessQuestionCallback;
   readonly sandbox: SandboxHandle | SandboxInstance;
 }
 

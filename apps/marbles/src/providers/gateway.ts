@@ -20,9 +20,8 @@ function gatewayConfig(baseURL: string, apiKey?: string) {
 
 export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
   catalog: () => [],
-  create: ({ defaults, env, id, models, settings }) => ({
-    dialect: direct,
-    provider: gatewayProvider({
+  create: ({ defaults, env, id, models, settings }) => {
+    const provider = gatewayProvider({
       config: gatewayConfig(
         settings.baseURL,
         settings.apiKey && optionalCredential(env, settings.apiKey)
@@ -30,9 +29,16 @@ export const gateway = configurableProvider<z.infer<typeof GATEWAY>>({
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
-    }),
-    usage: meteredAccount({ name: id }),
-  }),
+    });
+    return {
+      dialect: direct,
+      provider,
+      ...(provider.textGenerator
+        ? { textGenerator: provider.textGenerator }
+        : {}),
+      usage: meteredAccount({ name: id }),
+    };
+  },
   id: "gateway",
   label: "OpenAI-compatible gateway",
   list: async ({ env, settings, signal }) =>

@@ -7,22 +7,36 @@ import {
   createMemoryAuthorization,
   HOST_APPROVER,
 } from "@foundry/agents/authorization";
-import { resolveHarnessApproval } from "@foundry/agents/harness";
+import {
+  type ApprovalHook,
+  type HarnessTurnDriver,
+  resolveHarnessApproval,
+} from "@foundry/agents/harness";
+import type { McpClient } from "@foundry/agents/mcp";
 import { Sessions } from "@foundry/agents/session";
+import { createSkillRegistry, defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { Models } from "@foundry/models";
 import type { Container } from "@foundry/sandbox";
-import { simulateReadableStream } from "ai";
+import { tool as defineTool, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxHandle } from "~/lib/definitions/types";
+import { z } from "zod";
+import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import { runTurnObserver } from "~/lib/executions/observations";
+import { AgentsManager } from "~/lib/managers/agents";
+import type { Execution } from "~/lib/providers/plugins";
 import type { SandboxSessionOptions } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import { wrapAgentSession } from "../../src/lib/managers/agent-turns";
+import { testEngine } from "../helpers/engine";
 
 const binding: { container: Container | undefined } = { container: undefined };
-vi.mock("@foundry/models/providers/claude-code", () => ({
+vi.mock("@foundry/models/providers/claude-code", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@foundry/models/providers/claude-code")
+  >()),
   createClaudeCodeDriver: () => {
     throw new Error("CLI not expected");
   },
@@ -560,6 +574,523 @@ describe("built-in sandbox session factory", () => {
     const text = JSON.stringify(recorded);
     for (const secret of ["sk-123", "token@", "PRIVATE PROMPT", "a.ts"]) {
       expect(text).not.toContain(secret);
+    }
+  });
+
+  it("bridges host MCP tools and skill tools into sandboxed plain-API and custom CLI driver sessions with authorization", async () => {
+    const fake = guest();
+    const containerWithRow = {
+      ...binding.container,
+      env: {},
+      row: { nativeId: "guest-sandbox-1" },
+    } as unknown as Container;
+    binding.container = containerWithRow;
+
+    const skill = defineSkill({
+      manifest: [
+        "---",
+        "name: safety-audit",
+        "description: Audit workspace safety",
+        "---",
+        "Never expose private tokens.",
+      ].join("\n"),
+    });
+    const mcpCalls: string[] = [];
+    const fakeMcp = (id: string): McpClient =>
+      ({
+        close: vi.fn(async () => undefined),
+        connect: vi.fn(async () => undefined),
+        id,
+        status: "connected",
+        tools: () => ({
+          [`${id}__lookup`]: defineTool({
+            description: "Lookup value on host",
+            execute: async ({ key }: { key: string }) => {
+              mcpCalls.push(key);
+              return `found:${key}`;
+            },
+            inputSchema: z.object({ key: z.string() }),
+          }),
+        }),
+      }) as unknown as McpClient;
+
+    const authorization = createMemoryAuthorization();
+    const autoCalls: string[] = [];
+    const autoApprovalHook: ApprovalHook = (ctx) => {
+      autoCalls.push(ctx.toolName);
+      return { decision: "allow", lifetime: "once" };
+    };
+    const plainModel = model([
+      { input: {}, name: "list_skills" },
+      { input: { name: "safety-audit" }, name: "load_skill" },
+      { input: { key: "release-id" }, name: "hostmcp__lookup" },
+    ]);
+
+    const host = testEngine();
+    const customDriverInstructions: string[] = [];
+    const customDriverEnvs: Readonly<Record<string, string>>[] = [];
+    const customDriverSeenTools: string[][] = [];
+    const customDriverModes: (string | undefined)[] = [];
+    const customDriverClose = vi.fn();
+    let customNativeQuestions = false;
+    let customDriverToolResults: unknown[] = [];
+    const customDriver: HarnessTurnDriver = {
+      get capabilities() {
+        return {
+          deferredApprovals: true,
+          interruption: true,
+          nativeAutoReview: false,
+          nativeCodingTools: true,
+          nativeQuestions: customNativeQuestions,
+          resume: true,
+          steering: false,
+          supportedRuntimeModes: [
+            "approval-required",
+            "auto-accept-edits",
+          ] as const,
+        };
+      },
+      close: customDriverClose,
+      id: "hermes",
+      async run(run) {
+        customDriverSeenTools.push(Object.keys(run.tools ?? {}).sort());
+        customDriverModes.push(run.profile.runtimeMode);
+        const listPermit = await run.permission({
+          input: {},
+          sessionId: run.sessionId,
+          signal: run.signal,
+          source: "skill",
+          toolCallId: "h-list",
+          toolName: "list_skills",
+        });
+        expect(
+          listPermit.behavior,
+          "sandbox CLI default grant allows list_skills"
+        ).toBe("allow");
+        customDriverToolResults.push(
+          await run.tools?.list_skills?.execute?.(
+            {},
+            { context: {}, messages: [], toolCallId: "h-list" }
+          )
+        );
+        if (listPermit.behavior === "allow") {
+          listPermit.release?.();
+        }
+
+        const mcpPermit = await run.permission({
+          input: { key: "from-hermes" },
+          sessionId: run.sessionId,
+          signal: run.signal,
+          source: "mcp",
+          toolCallId: "h-mcp",
+          toolName: "hostmcp__lookup",
+        });
+        if (mcpPermit.behavior === "allow") {
+          customDriverToolResults.push(
+            await run.tools?.hostmcp__lookup?.execute?.(
+              { key: "from-hermes" },
+              { context: {}, messages: [], toolCallId: "h-mcp" }
+            )
+          );
+          mcpPermit.release?.();
+        } else {
+          customDriverToolResults.push(mcpPermit);
+        }
+
+        const loadPermit = await run.permission({
+          input: { name: "safety-audit" },
+          sessionId: run.sessionId,
+          signal: run.signal,
+          source: "skill",
+          toolCallId: "h-load-denied",
+          toolName: "load_skill",
+        });
+        customDriverToolResults.push(loadPermit);
+
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { id: "h1", type: "text-start" as const };
+            yield {
+              id: "h1",
+              text: "hermes-sandbox-done",
+              type: "text-delta" as const,
+            };
+            yield { id: "h1", type: "text-end" as const };
+            yield {
+              finishReason: "stop" as const,
+              rawFinishReason: "stop",
+              totalUsage: {
+                inputTokenDetails: {
+                  cacheReadTokens: undefined,
+                  cacheWriteTokens: undefined,
+                  noCacheTokens: undefined,
+                },
+                inputTokens: 1,
+                outputTokenDetails: {
+                  reasoningTokens: undefined,
+                  textTokens: undefined,
+                },
+                outputTokens: 1,
+                totalTokens: 2,
+              },
+              type: "finish" as const,
+            };
+          },
+        };
+      },
+    };
+
+    const hermesExecution: Execution = {
+      driver: ({ guest: preparedGuest, settings }) => {
+        customDriverInstructions.push(settings.instructions);
+        customDriverEnvs.push(preparedGuest.environment);
+        return customDriver;
+      },
+      env: { HERMES_HOST_SECRET: "must-not-leak" },
+      harness: "hermes",
+    };
+
+    const models = new Models({
+      providers: [
+        {
+          available: true,
+          id: "gateway",
+          languageModel: () => plainModel,
+          models: [
+            { id: "gateway-model", kind: "text", modelId: "gateway-model" },
+          ],
+        },
+        {
+          available: true,
+          id: "hermes",
+          languageModel: () => {
+            throw new Error(
+              "custom sandbox driver should not open LanguageModelV4"
+            );
+          },
+          models: [{ id: "hermes-1", kind: "text", modelId: "hermes-1" }],
+        },
+      ],
+    });
+    const manager = new AgentsManager({
+      activities: host.activities,
+      authorization,
+      autoApprovalHook,
+      automations: host.automations,
+      containerOf: () => containerWithRow,
+      createMcpClient: (def) => fakeMcp(def.id),
+      cwd: process.cwd(),
+      defaultExecutor: () => ({
+        harness: "direct",
+        model: "gateway-model",
+        provider: "gateway",
+      }),
+      executionOf: (provider) =>
+        provider === "hermes" ? hermesExecution : null,
+      interactions: host.interactions,
+      models,
+      sessions: new MemorySessionStore(),
+      skills: () => Promise.resolve([skill]),
+      warn: () => undefined,
+    });
+    const mcpAgent: AgentDefinition = {
+      id: "sandbox-coder",
+      kind: "agent",
+      mcp: [{ id: "hostmcp", transport: { command: "noop", kind: "stdio" } }],
+      model: "gateway-model",
+      prompt: "Audit and lookup.",
+      provider: "gateway",
+    };
+
+    try {
+      const plainSandbox = await manager.session(mcpAgent, {
+        runtimeMode: "auto",
+        sandbox,
+      });
+      const plainReply = await plainSandbox.generate("Run audit");
+      expect(plainReply.status).toBe("complete");
+      expect(mcpCalls, "plain sandbox invoked host MCP tool").toEqual([
+        "release-id",
+      ]);
+      expect(
+        autoCalls,
+        "skills used default grant; MCP went through autoApprovalHook"
+      ).toEqual(["hostmcp__lookup"]);
+      const skillResults = plainReply.parts.filter(
+        (part) => part.type === "tool_result"
+      );
+      expect(skillResults).toHaveLength(3);
+      expect(
+        JSON.stringify(plainModel.doStreamCalls[0]?.prompt),
+        "sandbox plain API prompt has skill catalog, not raw body"
+      ).toContain("safety-audit");
+      expect(JSON.stringify(plainModel.doStreamCalls[0]?.prompt)).not.toContain(
+        "Never expose private tokens."
+      );
+
+      await authorization.restrict({
+        holder: agentPrincipalMatcher("sandbox-coder"),
+        kind: "deny",
+        reason: "load_skill restricted in sandbox",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "load_skill" },
+        },
+      });
+      const hermesSandbox = await manager.session(
+        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        { runtimeMode: "auto", sandbox }
+      );
+      const hermesReply = await hermesSandbox.generate("Run hermes");
+      expect(hermesReply.text).toBe("hermes-sandbox-done");
+      expect(
+        customDriverEnvs[0],
+        "open-harness sandbox does not leak host execution.env into guest"
+      ).toEqual({});
+      expect(
+        customDriverSeenTools[0],
+        "non-nativeQuestions sandbox driver injects ask_user"
+      ).toContain("ask_user");
+      expect(
+        customDriverInstructions[0],
+        "sandbox CLI instructions include skill catalog, not raw body"
+      ).toContain("safety-audit");
+      expect(customDriverInstructions[0]).not.toContain(
+        "Never expose private tokens."
+      );
+      expect(customDriverToolResults[0]).toEqual([
+        { description: "Audit workspace safety", name: "safety-audit" },
+      ]);
+      expect(customDriverToolResults[1]).toBe("found:from-hermes");
+      expect(customDriverToolResults[2]).toEqual({
+        behavior: "deny",
+        message: "load_skill restricted in sandbox",
+      });
+      expect(fake.exec).not.toHaveBeenCalled();
+
+      await expect(
+        manager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { oauthToken: "tok", sandbox }
+        ),
+        "open-harness sandbox rejects unsupported oauthToken override"
+      ).rejects.toThrow("oauthToken override is not supported");
+
+      await expect(
+        manager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { runtimeMode: "bogus" as never, sandbox }
+        ),
+        "invalid runtimeMode after driver creation rejects cleanly"
+      ).rejects.toThrow();
+      expect(
+        customDriverClose,
+        "driver created before post-create validation failure is closed"
+      ).toHaveBeenCalledOnce();
+
+      customNativeQuestions = true;
+      customDriverToolResults = [];
+      const callerDeniedSandbox = await manager.session(
+        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        {
+          authority: {
+            approvalHook: () => ({
+              decision: "deny",
+              reason: "caller denied sandbox mcp",
+            }),
+          },
+          runtimeMode: "auto",
+          sandbox,
+        }
+      );
+      await callerDeniedSandbox.generate("Run with nativeQuestions + deny");
+      expect(
+        customDriverSeenTools.at(-1),
+        "nativeQuestions sandbox driver omits duplicate ask_user"
+      ).not.toContain("ask_user");
+      expect(
+        customDriverToolResults[1],
+        "caller approvalHook deny overrides sandbox autoApprovalHook allow"
+      ).toEqual({
+        behavior: "deny",
+        message: "caller denied sandbox mcp",
+      });
+
+      const ceilingSandboxManager = new AgentsManager({
+        activities: host.activities,
+        authorization,
+        autoApprovalHook,
+        automations: host.automations,
+        containerOf: () => containerWithRow,
+        createMcpClient: (def) => fakeMcp(def.id),
+        cwd: process.cwd(),
+        defaultExecutor: () => ({
+          harness: "direct",
+          model: "gateway-model",
+          provider: "gateway",
+        }),
+        executionOf: (provider) =>
+          provider === "hermes" ? hermesExecution : null,
+        interactions: host.interactions,
+        models,
+        runtimeModeCeiling: "approval-required",
+        sessions: new MemorySessionStore(),
+        skills: () => Promise.resolve([skill]),
+        warn: () => undefined,
+      });
+      try {
+        const ceilingHermes = await ceilingSandboxManager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { sandbox }
+        );
+        await ceilingHermes.generate("Omitted mode with ceiling");
+        expect(
+          customDriverModes.at(-1),
+          "sandbox session applies concrete runtimeMode bounded by runtimeModeCeiling when omitted"
+        ).toBe("approval-required");
+      } finally {
+        await ceilingSandboxManager.close();
+      }
+
+      const codexSandboxClose = vi.fn(async () => undefined);
+      const codexSandboxDriver: HarnessTurnDriver = Object.freeze({
+        capabilities: {
+          deferredApprovals: true,
+          interruption: true,
+          nativeAutoReview: true,
+          nativeCodingTools: true,
+          nativeQuestions: true,
+          resume: true,
+          steering: true,
+          supportedRuntimeModes: [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+          ] as const,
+        },
+        close: codexSandboxClose,
+        id: "codex",
+        run: () =>
+          Promise.resolve({
+            [Symbol.asyncIterator]: () => ({
+              next: () =>
+                Promise.resolve({ done: true as const, value: undefined }),
+            }),
+          }),
+      });
+      await expect(
+        createSandboxSession({
+          agentId: "sandbox-codex",
+          container: containerWithRow,
+          drivers: { codex: () => codexSandboxDriver },
+          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+          harness: "codex",
+          hostCwd: process.cwd(),
+          instructions: "Work.",
+          modelId: "gpt-5.5",
+          options: {
+            authority: {
+              approvalHook: () => ({ decision: "deny", reason: "no" }),
+              authorization,
+            },
+            runtimeMode: "auto",
+            sandbox,
+          },
+          prepareGuest: async () => ({
+            environment: {},
+            executable: "codex",
+          }),
+          provider: "codex",
+          sessionId: "sb-codex-auto-hook",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        }),
+        "sandbox Codex auto mode with caller approvalHook fails closed and closes driver"
+      ).rejects.toThrow("cannot enforce a caller approvalHook");
+      expect(codexSandboxClose).toHaveBeenCalledOnce();
+
+      const allowedCodexSandbox = await createSandboxSession({
+        agentId: "sandbox-codex",
+        container: containerWithRow,
+        drivers: { codex: () => codexSandboxDriver },
+        guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+        harness: "codex",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "gpt-5.5",
+        options: {
+          authority: { authorization },
+          runtimeMode: "auto",
+          sandbox,
+        },
+        prepareGuest: async () => ({
+          environment: {},
+          executable: "codex",
+        }),
+        provider: "codex",
+        sessionId: "sb-codex-auto-ok",
+        signal: new AbortController().signal,
+        store: new MemorySessionStore(),
+        write: () => undefined,
+      });
+      await allowedCodexSandbox.close?.();
+
+      const sandboxScopedDeny = await authorization.restrict({
+        holder: {
+          attributes: {
+            agentId: { op: "eq", value: "sandbox-codex" },
+            sessionId: { op: "eq", value: "sb-authority-blocked" },
+          },
+          kind: "match",
+          principalKind: "agent",
+        },
+        kind: "deny",
+        reason: "Session-scoped sandbox bash deny",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "bash" },
+        },
+      });
+      await expect(
+        createSandboxSession({
+          agentId: "sandbox-codex",
+          authoritySessionId: "sb-authority-blocked",
+          container: containerWithRow,
+          drivers: { codex: () => codexSandboxDriver },
+          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+          harness: "codex",
+          hostCwd: process.cwd(),
+          instructions: "Work.",
+          modelId: "gpt-5.5",
+          options: {
+            authority: { authorization },
+            runtimeMode: "auto",
+            sandbox,
+          },
+          prepareGuest: async () => ({
+            environment: {},
+            executable: "codex",
+          }),
+          provider: "codex",
+          sessionId: "sb-child-session",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        }),
+        "sandbox Codex session enforces authoritySessionId-scoped deny restriction"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      await authorization.liftRestriction(sandboxScopedDeny.id);
+
+      const skillTools = createSkillRegistry([skill]).tools;
+      expect(Object.keys(skillTools).sort()).toEqual([
+        "list_skills",
+        "load_skill",
+      ]);
+    } finally {
+      await manager.close();
+      await host.dispose();
     }
   });
 });

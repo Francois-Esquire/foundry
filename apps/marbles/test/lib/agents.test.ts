@@ -1,4 +1,3 @@
-import { createMemoryAuthorization } from "@foundry/agents/authorization";
 import type { SessionEvent } from "@foundry/agents/session";
 import { Sessions } from "@foundry/agents/session";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -63,26 +62,15 @@ const reviewer: AgentDefinition = {
 };
 
 describe("agents.session", () => {
-  it("rejects sandbox-only permission and credential options on a host session", async () => {
+  it("rejects sandbox-only credential options on a host session", async () => {
     const agents = new AgentsManager(deps()).scoped(args());
-    const authority = { authorization: createMemoryAuthorization() };
     for (const options of [
-      { authority },
       { apiKey: "explicit-key" },
       { oauthToken: "explicit-token" },
-      {
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 8,
-          mode: "attended" as const,
-          unresolved: "ask" as const,
-        },
-      },
     ]) {
       // @ts-expect-error Exercise invalid JavaScript callers at the boundary.
       await expect(agents.session(reviewer, options)).rejects.toThrow(
-        "require a sandbox session"
+        "Explicit credentials require a sandbox session."
       );
     }
   });

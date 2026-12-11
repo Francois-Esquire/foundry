@@ -1,17 +1,20 @@
 import type { ObserveTurn } from "@foundry/agents";
 import type {
   AgentModel,
+  ApprovalHook,
   HarnessActivityEvent,
   HarnessAuthoritySettings,
   HarnessPermissionProfile,
   HarnessSession,
   HarnessTurnDriver,
+  RuntimeMode,
 } from "@foundry/agents/harness";
 import {
   createBuiltinCodingHarness,
   createDriverSession,
   createHarnessPermission,
   createHarnessQuestionTool,
+  DEFAULT_ALLOWED_SKILL_TOOLS,
 } from "@foundry/agents/harness";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Container } from "@foundry/sandbox";
@@ -26,6 +29,13 @@ import {
   type GuestAuthOptions,
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
+import {
+  composeSessionApprovalHook,
+  guardCodexDriverPolicy,
+  PLAIN_API_SUPPORTED_RUNTIME_MODES,
+  resolveSessionRuntimeMode,
+  withDefaultSkillTools,
+} from "~/lib/managers/session-controls";
 import { resolveCompaction } from "~/lib/managers/session-options";
 import type { Execution } from "~/lib/providers/plugins";
 import { createCodingTools } from "~/lib/sandbox/coding-tools";
@@ -64,13 +74,13 @@ type SandboxPrepareGuest = (
 ) => Promise<PreparedGuest>;
 
 export interface SandboxGuestSetup {
-  readonly drivers?: Partial<Readonly<Record<CliHarness, GuestDriver>>>;
+  readonly drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
   readonly guestAuth?: SandboxGuestAuth;
   readonly prepareGuest?: SandboxPrepareGuest;
 }
 
 const SCHEDULED_PROFILE: HarnessPermissionProfile = {
-  allowedTools: ["Read", "Glob", "Grep"],
+  allowedTools: ["Read", "Glob", "Grep", ...DEFAULT_ALLOWED_SKILL_TOOLS],
   disallowedTools: [],
   maxSteps: 20,
   mode: "scheduled",
@@ -78,7 +88,7 @@ const SCHEDULED_PROFILE: HarnessPermissionProfile = {
 };
 
 const BUILTIN_SCHEDULED_PROFILE: HarnessPermissionProfile = {
-  allowedTools: ["read", "glob", "grep"],
+  allowedTools: ["read", "glob", "grep", ...DEFAULT_ALLOWED_SKILL_TOOLS],
   disallowedTools: [],
   maxSteps: 30,
   mode: "scheduled",
@@ -87,7 +97,11 @@ const BUILTIN_SCHEDULED_PROFILE: HarnessPermissionProfile = {
 
 export type SandboxAuthority = Pick<
   HarnessAuthoritySettings,
-  "approve" | "authorization" | "onApprovalRequest" | "principalAttributes"
+  | "approvalHook"
+  | "approve"
+  | "authorization"
+  | "onApprovalRequest"
+  | "principalAttributes"
 >;
 
 export interface SandboxSessionOptions extends SandboxAgentOptions {
@@ -102,9 +116,10 @@ interface ChildSessionInfo {
 export interface SandboxSessionSettings {
   agentId: string;
   authoritySessionId?: string;
+  autoApprovalHook?: ApprovalHook;
   container: Container;
   delegation?: DelegationScope;
-  drivers?: Partial<Readonly<Record<CliHarness, GuestDriver>>>;
+  drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
   execution?: Execution;
   guestAuth?: SandboxGuestAuth;
   harness: string;
@@ -125,6 +140,7 @@ export interface SandboxSessionSettings {
   prepareGuest?: SandboxPrepareGuest;
   provider: string;
   record?: RecordObservation;
+  runtimeModeCeiling?: RuntimeMode;
   sessionId: string;
   signal: AbortSignal;
   store: SessionStore;
@@ -133,7 +149,10 @@ export interface SandboxSessionSettings {
 }
 
 interface SessionShared {
-  readonly approvals: Pick<SandboxAuthority, "approve" | "onApprovalRequest">;
+  readonly approvals: Pick<
+    SandboxAuthority,
+    "approvalHook" | "approve" | "onApprovalRequest"
+  >;
   readonly askUser: Tool;
   readonly hostTools: ToolSet;
 }
@@ -148,6 +167,9 @@ export async function createSandboxSession(
   const { authority } = options;
   const shared: SessionShared = {
     approvals: {
+      ...(authority.approvalHook
+        ? { approvalHook: authority.approvalHook }
+        : {}),
       ...(authority.approve ? { approve: authority.approve } : {}),
       async onApprovalRequest(request) {
         settings.write({ request, type: "harness-approval" });
@@ -163,8 +185,9 @@ export async function createSandboxSession(
       delegate: delegationTool(settings, createSandboxSession),
     },
   };
-  if (isCliHarness(harness)) {
-    const session = await cliSession(settings, harness, shared);
+  const guestDriver = settings.execution?.driver ?? settings.drivers?.[harness];
+  if (guestDriver !== undefined || isCliHarness(harness)) {
+    const session = await cliSession(settings, harness, guestDriver, shared);
     return settings.record
       ? observedSession(session, settings.record, { tools: false, turns: true })
       : session;
@@ -182,7 +205,23 @@ function builtinSession(
       "A registered network model is required for built-in coding."
     );
   }
-  const profile = options.profile ?? BUILTIN_SCHEDULED_PROFILE;
+  const requestedRuntimeMode =
+    options.runtimeMode ?? options.profile?.runtimeMode;
+  const resolvedRuntimeMode = resolveSessionRuntimeMode(
+    requestedRuntimeMode,
+    settings.runtimeModeCeiling,
+    PLAIN_API_SUPPORTED_RUNTIME_MODES
+  );
+  const profile = withDefaultSkillTools(
+    options.profile ?? BUILTIN_SCHEDULED_PROFILE,
+    resolvedRuntimeMode
+  );
+  const approvalHook = composeSessionApprovalHook({
+    autoApprovalHook: settings.autoApprovalHook,
+    callerHook: approvals.approvalHook,
+    nativeAutoReview: false,
+    requestedRuntimeMode,
+  });
   const { authorization, principalAttributes } = options.authority;
   const delegated = (settings.delegation?.depth ?? 0) > 0;
   const permission = createHarnessPermission({
@@ -196,6 +235,7 @@ function builtinSession(
     ...(delegated ? { skipProfileGrants: true } : {}),
     store: settings.store,
     ...approvals,
+    ...(approvalHook === undefined ? {} : { approvalHook }),
   });
   return createBuiltinCodingHarness(
     {
@@ -231,13 +271,14 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution | undefined,
-  resolveAuth: SandboxGuestAuth
+  resolveAuth: SandboxGuestAuth,
+  signal: AbortSignal
 ): Promise<GuestAuth<H>> {
   const overridesAccount = Boolean(
     options.apiKey || (harness === "claude-code" && options.oauthToken)
   );
   if (!overridesAccount) {
-    execution?.assertAccount?.(modelId);
+    await execution?.assertAccount?.(modelId, { signal });
   }
   const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
   return await resolveAuth(harness, {
@@ -249,30 +290,32 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
   });
 }
 
-async function cliSession(
+async function prepareGuestForDriver(
   settings: SandboxSessionSettings,
-  harness: CliHarness,
-  { approvals, askUser, hostTools }: SessionShared
-): Promise<HarnessSession> {
+  harness: string,
+  modelId: string
+): Promise<{ auth: GuestAuth; guest: PreparedGuest }> {
   const { container, execution, options } = settings;
-  if (options.compaction !== undefined) {
-    throw new Error(
-      "Native CLI sessions manage their own compaction; compaction settings require a network model."
-    );
+  if (!isCliHarness(harness)) {
+    if (options.oauthToken !== undefined) {
+      throw new Error(
+        `Sandbox oauthToken override is not supported for harness "${harness}".`
+      );
+    }
+    if (!options.apiKey) {
+      await execution?.assertAccount?.(modelId, { signal: settings.signal });
+    }
+    return {
+      auth: {
+        apiKey: options.apiKey ?? execution?.apiKey ?? "",
+        kind: "apiKey",
+      },
+      guest: {
+        environment: {},
+        executable: execution?.bin ?? harness,
+      },
+    };
   }
-  const profile = options.profile ?? SCHEDULED_PROFILE;
-  assertSafeContainerEnvironment(harness, container.env, execution?.guest);
-  const { nativeId } = container.row;
-  if (!nativeId) {
-    throw new Error("Sandbox has no active guest instance.");
-  }
-  await assertGuestSessionState(
-    settings.store,
-    settings.sessionId,
-    harness,
-    nativeId
-  );
-  const modelId = settings.wireModelId ?? settings.modelId;
   const resolveAuth = settings.guestAuth;
   if (resolveAuth === undefined) {
     throw new Error(
@@ -285,18 +328,13 @@ async function cliSession(
       `CLI harness "${harness}" requires prepareGuest to be configured.`
     );
   }
-  const createDriver = execution?.driver ?? settings.drivers?.[harness];
-  if (createDriver === undefined) {
-    throw new Error(
-      `CLI harness "${harness}" requires a guest driver to be configured.`
-    );
-  }
   const auth = await resolveGuestSessionAuth(
     harness,
     modelId,
     options,
     execution,
-    resolveAuth
+    resolveAuth,
+    settings.signal
   );
   const guest = await prepare(container, {
     auth,
@@ -304,47 +342,138 @@ async function cliSession(
     sessionId: settings.sessionId,
     signal: settings.signal,
   });
+  return { auth, guest };
+}
+
+function usesHostCodingToolsFor(
+  harness: string,
+  execution: Execution | undefined
+): boolean {
+  if (execution?.guest?.usesHostCodingTools !== undefined) {
+    return execution.guest.usesHostCodingTools;
+  }
+  return isCliHarness(harness)
+    ? (CLI_HARNESSES[harness].usesHostCodingTools ?? false)
+    : false;
+}
+
+async function cliSession(
+  settings: SandboxSessionSettings,
+  harness: string,
+  createDriver: GuestDriver | undefined,
+  { approvals, askUser, hostTools }: SessionShared
+): Promise<HarnessSession> {
+  const { container, execution, options } = settings;
+  if (options.compaction !== undefined) {
+    throw new Error(
+      "Native CLI sessions manage their own compaction; compaction settings require a network model."
+    );
+  }
+  const requestedRuntimeMode =
+    options.runtimeMode ?? options.profile?.runtimeMode;
+  if (settings.runtimeModeCeiling !== undefined) {
+    resolveSessionRuntimeMode(
+      requestedRuntimeMode,
+      settings.runtimeModeCeiling
+    );
+  }
+  assertSafeContainerEnvironment(harness, container.env, execution?.guest);
+  const { nativeId } = container.row;
+  if (!nativeId) {
+    throw new Error("Sandbox has no active guest instance.");
+  }
+  await assertGuestSessionState(
+    settings.store,
+    settings.sessionId,
+    harness,
+    nativeId
+  );
+  if (createDriver === undefined) {
+    throw new Error(
+      `CLI harness "${harness}" requires a guest driver to be configured.`
+    );
+  }
+  const modelId = settings.wireModelId ?? settings.modelId;
+  const { auth, guest } = await prepareGuestForDriver(
+    settings,
+    harness,
+    modelId
+  );
+  settings.signal.throwIfAborted();
   const driver = await createDriver({
     auth,
     guest,
     settings: { ...settings, modelId },
   });
-  const delegated = (settings.delegation?.depth ?? 0) > 0;
-  return createDriverSession(
-    {
+  try {
+    settings.signal.throwIfAborted();
+    const resolvedRuntimeMode = resolveSessionRuntimeMode(
+      requestedRuntimeMode,
+      settings.runtimeModeCeiling,
+      driver.capabilities?.supportedRuntimeModes
+    );
+    const profile = withDefaultSkillTools(
+      options.profile ?? SCHEDULED_PROFILE,
+      resolvedRuntimeMode
+    );
+    const approvalHook = composeSessionApprovalHook({
+      autoApprovalHook: settings.autoApprovalHook,
+      callerHook: approvals.approvalHook,
+      nativeAutoReview: driver.capabilities?.nativeAutoReview === true,
+      requestedRuntimeMode,
+    });
+    const enforcedDriver = await guardCodexDriverPolicy(harness, driver, {
       agentId: settings.agentId,
-      ...(settings.authoritySessionId === undefined
-        ? {}
-        : { authoritySessionId: settings.authoritySessionId }),
       authorization: options.authority.authorization,
-      model: {
-        harness,
-        id: settings.modelId,
-        provider: settings.provider,
-      },
-      parentActivityId: settings.parentActivityId,
+      hasCallerApprovalHook: approvals.approvalHook !== undefined,
       ...(options.authority.principalAttributes === undefined
         ? {}
         : { principalAttributes: options.authority.principalAttributes }),
       profile,
-      sessionId: settings.sessionId,
-      ...(delegated ? { skipProfileGrants: true } : {}),
-      store: settings.store,
-      ...approvals,
-      onActivity: async (event) => {
-        settings.write({ event, type: "harness-activity" });
-        await settings.onActivity?.(event);
+      sessionId: settings.authoritySessionId ?? settings.sessionId,
+    });
+    const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
+    const delegated = (settings.delegation?.depth ?? 0) > 0;
+    return createDriverSession(
+      {
+        agentId: settings.agentId,
+        ...(settings.authoritySessionId === undefined
+          ? {}
+          : { authoritySessionId: settings.authoritySessionId }),
+        authorization: options.authority.authorization,
+        model: {
+          harness,
+          id: settings.modelId,
+          provider: settings.provider,
+        },
+        parentActivityId: settings.parentActivityId,
+        ...(options.authority.principalAttributes === undefined
+          ? {}
+          : { principalAttributes: options.authority.principalAttributes }),
+        profile,
+        sessionId: settings.sessionId,
+        ...(delegated ? { skipProfileGrants: true } : {}),
+        store: settings.store,
+        ...approvals,
+        ...(approvalHook === undefined ? {} : { approvalHook }),
+        onActivity: async (event) => {
+          settings.write({ event, type: "harness-activity" });
+          await settings.onActivity?.(event);
+        },
+        onToolEvent: (event) => settings.write({ event, type: "harness-tool" }),
+        question: options.question,
+        tools: {
+          ...hostTools,
+          ...(usesHostCodingTools ? createCodingTools(container) : {}),
+          ...(driver.capabilities?.nativeQuestions
+            ? {}
+            : { ask_user: askUser }),
+        },
       },
-      onToolEvent: (event) => settings.write({ event, type: "harness-tool" }),
-      question: options.question,
-      tools: {
-        ...hostTools,
-        ...((execution?.guest ?? CLI_HARNESSES[harness]).usesHostCodingTools
-          ? createCodingTools(container)
-          : {}),
-        ask_user: askUser,
-      },
-    },
-    driver
-  );
+      enforcedDriver
+    );
+  } catch (error) {
+    await driver.close?.().catch(() => undefined);
+    throw error;
+  }
 }

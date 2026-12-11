@@ -3,6 +3,7 @@ import type {
   Models,
   Provider,
   ProviderModelDefinition,
+  TextGenerator,
 } from "@foundry/models";
 import type { Dialect } from "@foundry/prompts";
 import { createUsage, type Usage } from "@foundry/usage";
@@ -12,6 +13,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   accountPatterns,
   ambientProblem,
+  guardExecution,
   identityMaterial,
   type LiveEnvironment,
   refusingWhenChanged,
@@ -568,6 +570,11 @@ export class ProviderConfiguration {
       return undefined;
     }
     return this.#instances.get(id)?.execution ?? null;
+  }
+
+  textGeneratorOf(id: string): TextGenerator | undefined {
+    const instance = this.#instances.get(id);
+    return instance?.textGenerator ?? instance?.provider.textGenerator;
   }
 
   propose(): readonly Proposal[] {
@@ -1173,15 +1180,37 @@ export class ProviderConfiguration {
       this.#owned.discard([created]);
       return `"${entry.plugin}" built an instance named "${created.provider.id}"`;
     }
-    const served = usesAmbient(plugin, built.settings)
+    const ambient = usesAmbient(plugin, built.settings);
+    const normalizedProvider =
+      created.textGenerator !== undefined &&
+      created.provider.textGenerator === undefined
+        ? withProviderTextGenerator(created.provider, created.textGenerator)
+        : created.provider;
+    const served = ambient
       ? refusingWhenChanged(
-          created.provider,
+          normalizedProvider,
           patterns,
           env,
           this.#options.liveEnv
         )
-      : created.provider;
-    return { ...created, provider: served };
+      : normalizedProvider;
+    const execution =
+      ambient && created.execution !== undefined
+        ? guardExecution(
+            created.provider.id,
+            created.execution,
+            patterns,
+            env,
+            this.#options.liveEnv
+          )
+        : created.execution;
+    const { textGenerator } = served;
+    return {
+      ...created,
+      ...(execution === undefined ? {} : { execution }),
+      provider: served,
+      ...(textGenerator === undefined ? {} : { textGenerator }),
+    };
   }
 
   #create(
@@ -1511,5 +1540,45 @@ export function proposeProviders(
           : {}),
       },
     ];
+  });
+}
+
+function withProviderTextGenerator(
+  provider: Provider,
+  textGenerator: TextGenerator
+): Provider {
+  const methods = new Map<PropertyKey, unknown>();
+  return new Proxy(Object.create(null) as Provider, {
+    get: (_, name) => {
+      if (name === "textGenerator") {
+        return textGenerator;
+      }
+      const value = Reflect.get(provider, name, provider);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (!methods.has(name)) {
+        methods.set(name, value.bind(provider));
+      }
+      return methods.get(name);
+    },
+    getOwnPropertyDescriptor: (_, name) => {
+      if (name === "textGenerator") {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: textGenerator,
+          writable: false,
+        };
+      }
+      const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
+      return descriptor ? { ...descriptor, configurable: true } : undefined;
+    },
+    getPrototypeOf: () => Reflect.getPrototypeOf(provider),
+    has: (_, name) => name === "textGenerator" || Reflect.has(provider, name),
+    ownKeys: () => [
+      ...new Set([...Reflect.ownKeys(provider), "textGenerator"]),
+    ],
+    set: (_, name, value) => Reflect.set(provider, name, value, provider),
   });
 }

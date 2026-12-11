@@ -265,11 +265,16 @@ export function isGuestArchitecture(name: string): name is GuestArchitecture {
 }
 
 export function assertSafeContainerEnvironment(
-  harness: CliHarness,
+  harness: string,
   containerEnv: Readonly<Record<string, string>>,
   guest?: Pick<CliHarnessDescriptor<CliHarness>, "reservedEnvironment">
 ): void {
-  const { reservedEnvironment } = guest ?? CLI_HARNESSES[harness];
+  const descriptor =
+    guest ?? (isCliHarness(harness) ? CLI_HARNESSES[harness] : undefined);
+  if (descriptor === undefined) {
+    return;
+  }
+  const { reservedEnvironment } = descriptor;
   const conflicts = reservedEnvironment.filter(
     (key) => Object.hasOwn(containerEnv, key) && containerEnv[key] !== undefined
   );

@@ -1,5 +1,10 @@
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import type { Provider } from "@foundry/models";
-import type { ProviderPlugin, ProviderScope } from "~/lib/providers/plugins";
+import type {
+  Execution,
+  ProviderPlugin,
+  ProviderScope,
+} from "~/lib/providers/plugins";
 import type { ProviderEntryRecord } from "~/lib/providers/store";
 import { ConfigurationError } from "~/lib/providers/store";
 
@@ -55,21 +60,100 @@ export function ambientProblem(
   return undefined;
 }
 
+function environmentAdmitter(
+  providerId: string,
+  patterns: readonly string[],
+  env: Environment,
+  liveEnv?: LiveEnvironment
+): () => void {
+  return () => {
+    const differing = liveDifference(patterns, env, liveEnv);
+    if (differing.length > 0) {
+      throw new ConfigurationError(
+        "PROVIDER_ENVIRONMENT_CHANGED",
+        `"${providerId}" reads the process environment, which changed in ${differing.join(", ")} after it was configured`
+      );
+    }
+  };
+}
+
+function guardDriver(
+  driver: HarnessTurnDriver,
+  admit: () => void
+): HarnessTurnDriver {
+  const methods = new Map<PropertyKey, unknown>();
+  const guardedRun: HarnessTurnDriver["run"] = (run) => {
+    admit();
+    return driver.run(run);
+  };
+  return new Proxy(Object.create(null) as HarnessTurnDriver, {
+    get: (_, name) => {
+      if (name === "run") {
+        return guardedRun;
+      }
+      const value = Reflect.get(driver, name, driver);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (!methods.has(name)) {
+        methods.set(name, value.bind(driver));
+      }
+      return methods.get(name);
+    },
+    getOwnPropertyDescriptor: (_, name) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(driver, name);
+      if (!descriptor) {
+        return;
+      }
+      if (name === "run") {
+        return { ...descriptor, configurable: true, value: guardedRun };
+      }
+      return { ...descriptor, configurable: true };
+    },
+    getPrototypeOf: () => Reflect.getPrototypeOf(driver),
+    has: (_, name) => Reflect.has(driver, name),
+    ownKeys: () => Reflect.ownKeys(driver),
+    set: (_, name, value) => Reflect.set(driver, name, value, driver),
+  });
+}
+
+export function guardExecution(
+  providerId: string,
+  execution: Execution,
+  patterns: readonly string[],
+  env: Environment,
+  liveEnv?: LiveEnvironment
+): Execution {
+  const admit = environmentAdmitter(providerId, patterns, env, liveEnv);
+  const { assertAccount, localDriver } = execution;
+  return {
+    ...execution,
+    ...(assertAccount === undefined
+      ? {}
+      : {
+          assertAccount: (modelId, options) => {
+            admit();
+            return assertAccount(modelId, options);
+          },
+        }),
+    ...(localDriver === undefined
+      ? {}
+      : {
+          localDriver: async (input) => {
+            admit();
+            return guardDriver(await localDriver(input), admit);
+          },
+        }),
+  };
+}
+
 export function refusingWhenChanged(
   provider: Provider,
   patterns: readonly string[],
   env: Environment,
   liveEnv?: LiveEnvironment
 ): Provider {
-  const admit = () => {
-    const differing = liveDifference(patterns, env, liveEnv);
-    if (differing.length > 0) {
-      throw new ConfigurationError(
-        "PROVIDER_ENVIRONMENT_CHANGED",
-        `"${provider.id}" reads the process environment, which changed in ${differing.join(", ")} after it was configured`
-      );
-    }
-  };
+  const admit = environmentAdmitter(provider.id, patterns, env, liveEnv);
   const guardedLanguageModel = (): Provider["languageModel"] => {
     const raw = Reflect.get(provider, "languageModel", provider);
     if (typeof raw !== "function") {

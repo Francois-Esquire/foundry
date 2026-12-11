@@ -174,6 +174,9 @@ export function agentsOf(
       ? {}
       : { declaredAgents: parts.declaredAgents }),
     authorization: parts.authorization,
+    ...(options.autoApprovalHook === undefined
+      ? {}
+      : { autoApprovalHook: options.autoApprovalHook }),
     automations: parts.automations,
     billingOf: (provider) => providers?.instance(provider)?.usage?.billing,
     ...(parts.catalog === undefined ? {} : { catalog: parts.catalog }),
@@ -206,6 +209,9 @@ export function agentsOf(
       ? {}
       : { promptSources: options.promptSources }),
     requireProviders: () => providers?.require(),
+    ...(options.runtimeModeCeiling === undefined
+      ? {}
+      : { runtimeModeCeiling: options.runtimeModeCeiling }),
     ...(options.sandboxGuest === undefined
       ? {}
       : { sandboxGuest: options.sandboxGuest }),

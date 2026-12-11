@@ -1,7 +1,9 @@
+import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import type {
   ModelKind,
   Provider,
   ProviderModelDefinition,
+  TextGenerator,
 } from "@foundry/models";
 import type { Dialect } from "@foundry/prompts";
 import type { Account } from "@foundry/usage";
@@ -34,20 +36,39 @@ export interface ProviderSetup<S> {
   readonly workspace?: ProviderWorkspace;
 }
 
+export interface LocalDriverInput {
+  readonly agentId: string;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly instructions: string;
+  readonly modelId: string;
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+}
+
+export type LocalDriver = (
+  input: LocalDriverInput
+) => HarnessTurnDriver | Promise<HarnessTurnDriver>;
+
 export interface Execution {
   readonly apiKey?: string;
-  readonly assertAccount?: (modelId: string) => void;
+  readonly assertAccount?: (
+    modelId: string,
+    context?: { readonly cwd?: string; readonly signal?: AbortSignal }
+  ) => void | Promise<void>;
   readonly bin?: string;
-  readonly driver: GuestDriver;
+  readonly driver?: GuestDriver;
   readonly env: Readonly<Record<string, string>>;
-  readonly guest: CliHarnessDescriptor<CliHarness>;
-  readonly harness: CliHarness;
+  readonly guest?: CliHarnessDescriptor<CliHarness>;
+  readonly harness: string;
+  readonly localDriver?: LocalDriver;
 }
 
 export interface ProviderInstance {
   readonly dialect?: Dialect;
   readonly execution?: Execution;
   readonly provider: Provider;
+  readonly textGenerator?: TextGenerator;
   readonly usage?: Account;
 }
 
