@@ -708,6 +708,49 @@ describe("harness permission", () => {
       target: { kind: "exact", value: "load_skill" },
     });
 
+    const reconcileAuth = await createMemoryAuthorization();
+    await applyHarnessProfile(
+      reconcileAuth,
+      profile({ allowedTools: ["skill:list_skills"] }),
+      { agentId: "coder", sessionId: "reconcile-skill-session" }
+    );
+    await applyHarnessProfile(reconcileAuth, createDefaultHarnessProfile(), {
+      agentId: "coder",
+      sessionId: "reconcile-skill-session",
+    });
+    const activeAfterSwitch = await reconcileAuth.listGrants({
+      sessionId: "reconcile-skill-session",
+      state: "active",
+    });
+    expect(
+      activeAfterSwitch.map((grant) => grant.scope),
+      "switching from explicit skill:list_skills to default profile replaces unrestricted grant with source-scoped defaults"
+    ).toEqual([
+      {
+        action: "tool.call",
+        constraints: { source: { op: "eq", value: "skill" } },
+        target: { kind: "exact", value: "list_skills" },
+      },
+      {
+        action: "tool.call",
+        constraints: { source: { op: "eq", value: "skill" } },
+        target: { kind: "exact", value: "load_skill" },
+      },
+    ]);
+    const revokedAfterSwitch = await reconcileAuth.listGrants({
+      sessionId: "reconcile-skill-session",
+      state: "revoked",
+    });
+    expect(
+      revokedAfterSwitch.map((grant) => grant.scope),
+      "explicit skill:list_skills grant is revoked during reconciliation"
+    ).toEqual([
+      {
+        action: "tool.call",
+        target: { kind: "exact", value: "skill:list_skills" },
+      },
+    ]);
+
     const autoResult = await permission(bash("echo safe", "hook-1"));
     expect(autoResult, "first hook settles allow").toMatchObject({
       behavior: "allow",

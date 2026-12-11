@@ -147,7 +147,7 @@ export function compileHarnessProfile(
     return {
       canDelegate: true,
       holder,
-      issuanceKey: `${keyPrefix}:allow:${index}:${scopedSkillDefaults ? "skill:" : ""}${rule}`,
+      issuanceKey: `${keyPrefix}:allow:${scopedSkillDefaults ? "skill:" : ""}${index}:${rule}`,
       issuer: HOST_APPROVER,
       reason: `Allowed by harness profile rule "${rule}".`,
       requestedBy,
