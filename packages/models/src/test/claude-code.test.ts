@@ -1069,7 +1069,9 @@ describe("Claude Code driver scenarios", () => {
       {},
       {
         interrupt: async () => {
-          interrupted.push("interrupt");
+          interrupted.push(
+            signal?.aborted ? "aborted-before-interrupt" : "interrupt"
+          );
         },
       }
     );
@@ -1086,6 +1088,139 @@ describe("Claude Code driver scenarios", () => {
     await driver.close?.();
     await driver.interrupt?.();
     expect(interrupted, "nothing left to interrupt").toEqual(["interrupt"]);
+  });
+
+  it("accumulates steered multi-result text and usage, preserves failed-turn cost, and surfaces non-interrupt errors after deferral", async () => {
+    const steered = scripted(async (_settings, { emit }) => {
+      await emit({
+        is_error: false,
+        queued_turn_count: 1,
+        result: "one",
+        stop_reason: "end_turn",
+        subtype: "success",
+        total_cost_usd: 0.08,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 1,
+          cache_read_input_tokens: 2,
+          input_tokens: 10,
+          output_tokens: 10,
+        },
+      } as never);
+      await emit({
+        is_error: false,
+        queued_turn_count: 0,
+        result: "two",
+        stop_reason: "end_turn",
+        subtype: "success",
+        total_cost_usd: 0.14,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 3,
+          input_tokens: 5,
+          output_tokens: 4,
+        },
+      } as never);
+    });
+    const steeredParts = await collect(await steered.driver.run(runOptions()));
+    expect(
+      steeredParts.filter(
+        (part) => (part as { type: string }).type === "text-delta"
+      ),
+      "both result-only steered turns emit text"
+    ).toEqual([
+      expect.objectContaining({ text: "one", type: "text-delta" }),
+      expect.objectContaining({ text: "two", type: "text-delta" }),
+    ]);
+    const finishes = steeredParts.filter(
+      (part) => (part as { type: string }).type === "finish"
+    );
+    expect(finishes, "single aggregated finish across queued turns").toEqual([
+      expect.objectContaining({
+        finishReason: "stop",
+        providerMetadata: {
+          "claude-code": { costUsd: 0.14 },
+          foundry: { claudeCodeFresh: true },
+        },
+        totalUsage: expect.objectContaining({
+          inputTokens: 21,
+          outputTokens: 14,
+          totalTokens: 35,
+        }),
+        type: "finish",
+      }),
+    ]);
+
+    const failedWithCost = scripted(async (_settings, { emit }) => {
+      await emit({
+        errors: ["upstream 500"],
+        is_error: true,
+        subtype: "error_during_execution",
+        total_cost_usd: 0.2,
+        type: "result",
+        usage: {
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          input_tokens: 40,
+          output_tokens: 20,
+        },
+      } as never);
+    });
+    const failedParts = await collect(
+      await failedWithCost.driver.run(runOptions())
+    );
+    expect(failedParts, "preserves usage and cost before error part").toEqual([
+      expect.objectContaining({
+        finishReason: "error",
+        providerMetadata: {
+          "claude-code": { costUsd: 0.2 },
+          foundry: { claudeCodeFresh: true },
+        },
+        totalUsage: expect.objectContaining({
+          inputTokens: 40,
+          outputTokens: 20,
+          totalTokens: 60,
+        }),
+        type: "finish",
+      }),
+      {
+        error: new Error(
+          "Claude Code turn failed; raw CLI diagnostics are withheld."
+        ),
+        type: "error",
+      },
+    ]);
+
+    const deferredThen500 = scripted(async (settings, { emit }) => {
+      await hook(settings, "PreToolUse", {
+        tool_input: { command: "deploy" },
+        tool_name: "Bash",
+        tool_use_id: "defer-500",
+      });
+      await emit({
+        errors: ["upstream 500"],
+        is_error: true,
+        subtype: "error_during_execution",
+        type: "result",
+      } as never);
+    });
+    const deferredParts = await collect(
+      await deferredThen500.driver.run(
+        runOptions({
+          permission: async () => ({
+            behavior: "deny",
+            deferred: true,
+            interrupt: true,
+            message: "Needs approval",
+          }),
+        })
+      )
+    );
+    expect(
+      deferredParts,
+      "non-interrupt error result after deferral is not suppressed"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
   });
 
   it("runs a real turn through the Claude Code SDK and CLI", async () => {

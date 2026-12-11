@@ -98,10 +98,12 @@ interface StreamTracker {
   readonly openReasoning: Map<number, string>;
   readonly openText: Map<number, string>;
   partSeq: number;
+  pendingFinish: StreamPart | undefined;
   streamedText: boolean;
   streamedThinkingThisAssistant: boolean;
   streamedThisAssistant: boolean;
   suppressedDeferredError: boolean;
+  usageAcc: LanguageModelUsage | undefined;
 }
 
 export async function* consume(
@@ -113,10 +115,12 @@ export async function* consume(
     openReasoning: new Map(),
     openText: new Map(),
     partSeq: 0,
+    pendingFinish: undefined,
     streamedText: false,
     streamedThinkingThisAssistant: false,
     streamedThisAssistant: false,
     suppressedDeferredError: false,
+    usageAcc: undefined,
   };
   const structuredMode = options.responseFormat?.type === "json";
   try {
@@ -128,6 +132,10 @@ export async function* consume(
         break;
       }
       if (step.kind === "done") {
+        if (tracker.pendingFinish !== undefined) {
+          yield tracker.pendingFinish;
+          tracker.pendingFinish = undefined;
+        }
         break;
       }
       if (step.kind === "error") {
@@ -330,6 +338,71 @@ function* closeOpenBlocks(tracker: StreamTracker): Generator<StreamPart> {
   tracker.openText.clear();
 }
 
+function resetTurnStreamState(tracker: StreamTracker): void {
+  tracker.streamedText = false;
+  tracker.streamedThisAssistant = false;
+  tracker.streamedThinkingThisAssistant = false;
+}
+
+function* handleErrorResult(
+  message: SDKResultMessage,
+  tracker: StreamTracker,
+  options: ConsumeClaudeQueryOptions,
+  providerMetadata: Record<string, Record<string, unknown>> | undefined,
+  rawFinishReason: string | undefined
+): Generator<StreamPart> {
+  resetTurnStreamState(tracker);
+  tracker.pendingFinish = undefined;
+  if (
+    options.isDeferredInterrupt?.() &&
+    !tracker.suppressedDeferredError &&
+    isDeferredInterruptResult(message)
+  ) {
+    tracker.suppressedDeferredError = true;
+    return;
+  }
+  if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
+    yield {
+      finishReason: "error",
+      ...(providerMetadata === undefined ? {} : { providerMetadata }),
+      rawFinishReason,
+      totalUsage: tracker.usageAcc ?? claudeUsage(undefined),
+      type: "finish",
+    };
+  }
+  yield { error: new Error(WITHHELD_ERROR), type: "error" };
+}
+
+function* emitResultText(
+  message: SDKResultMessage,
+  tracker: StreamTracker,
+  structuredMode: boolean
+): Generator<StreamPart> {
+  const structuredOutput =
+    "structured_output" in message ? message.structured_output : undefined;
+  if (structuredMode && structuredOutput !== undefined) {
+    tracker.partSeq += 1;
+    const id = `text-${tracker.partSeq}`;
+    yield { id, text: JSON.stringify(structuredOutput), type: "text-delta" };
+    yield { id, type: "text-end" };
+    return;
+  }
+  const resultText =
+    "result" in message && typeof message.result === "string"
+      ? message.result
+      : undefined;
+  if (
+    !tracker.streamedText &&
+    resultText !== undefined &&
+    resultText.length > 0
+  ) {
+    tracker.partSeq += 1;
+    const id = `text-${tracker.partSeq}`;
+    yield { id, text: resultText, type: "text-delta" };
+    yield { id, type: "text-end" };
+  }
+}
+
 function* handleResultMessage(
   message: SDKResultMessage,
   tracker: StreamTracker,
@@ -337,62 +410,53 @@ function* handleResultMessage(
   structuredMode: boolean
 ): Generator<StreamPart> {
   yield* closeOpenBlocks(tracker);
-  if ((message.queued_turn_count ?? 0) === 0) {
+  const queuedTurns = message.queued_turn_count ?? 0;
+  if (queuedTurns === 0) {
     options.closePrompt();
   }
-  const isError =
-    message.is_error === true ||
-    message.subtype === "error_max_structured_output_retries";
-  if (isError) {
-    if (options.isDeferredInterrupt?.() && !tracker.suppressedDeferredError) {
-      tracker.suppressedDeferredError = true;
-      return;
-    }
-    yield { error: new Error(WITHHELD_ERROR), type: "error" };
-    return;
+  if (message.usage !== undefined) {
+    tracker.usageAcc = accumulateUsage(tracker.usageAcc, message.usage);
   }
-  const structuredOutput =
-    "structured_output" in message ? message.structured_output : undefined;
-  const resultText =
-    "result" in message && typeof message.result === "string"
-      ? message.result
-      : undefined;
-  if (structuredMode && structuredOutput !== undefined) {
-    tracker.partSeq += 1;
-    const id = `text-${tracker.partSeq}`;
-    tracker.streamedText = true;
-    yield { id, text: JSON.stringify(structuredOutput), type: "text-delta" };
-    yield { id, type: "text-end" };
-  } else if (
-    !tracker.streamedText &&
-    resultText !== undefined &&
-    resultText.length > 0
-  ) {
-    tracker.partSeq += 1;
-    const id = `text-${tracker.partSeq}`;
-    tracker.streamedText = true;
-    yield { id, text: resultText, type: "text-delta" };
-    yield { id, type: "text-end" };
-  }
-  const mapped = mapFinishReason(
-    message.subtype,
-    message.stop_reason ?? undefined
-  );
-  const finishReason: FinishReason =
-    structuredOutput !== undefined && mapped.unified === "tool-calls"
-      ? "stop"
-      : mapped.unified;
   const providerMetadata = resultProviderMetadata(
     message.total_cost_usd,
     options.freshTurn
   );
-  yield {
+  const mapped = mapFinishReason(
+    message.subtype,
+    message.stop_reason ?? undefined
+  );
+  if (
+    message.is_error === true ||
+    message.subtype === "error_max_structured_output_retries"
+  ) {
+    yield* handleErrorResult(
+      message,
+      tracker,
+      options,
+      providerMetadata,
+      mapped.raw
+    );
+    return;
+  }
+  yield* emitResultText(message, tracker, structuredMode);
+  resetTurnStreamState(tracker);
+  const hasStructured =
+    "structured_output" in message && message.structured_output !== undefined;
+  const finishReason: FinishReason =
+    hasStructured && mapped.unified === "tool-calls" ? "stop" : mapped.unified;
+  const finishPart: StreamPart = {
     finishReason,
     ...(providerMetadata === undefined ? {} : { providerMetadata }),
     rawFinishReason: mapped.raw,
-    totalUsage: claudeUsage(message.usage),
+    totalUsage: tracker.usageAcc ?? claudeUsage(message.usage),
     type: "finish",
   };
+  if (queuedTurns > 0) {
+    tracker.pendingFinish = finishPart;
+    return;
+  }
+  tracker.pendingFinish = undefined;
+  yield finishPart;
 }
 
 function resultProviderMetadata(
@@ -481,6 +545,89 @@ function claudeUsage(value: unknown): LanguageModelUsage {
   };
 }
 
+function sumOptional(
+  left: number | undefined,
+  right: number | undefined
+): number | undefined {
+  if (left === undefined && right === undefined) {
+    return undefined;
+  }
+  return (left ?? 0) + (right ?? 0);
+}
+
+function hasKnownUsage(usage: LanguageModelUsage | undefined): boolean {
+  return (
+    usage !== undefined &&
+    (usage.inputTokens !== undefined ||
+      usage.outputTokens !== undefined ||
+      usage.totalTokens !== undefined)
+  );
+}
+
+function accumulateUsage(
+  previous: LanguageModelUsage | undefined,
+  nextValue: unknown
+): LanguageModelUsage {
+  const current = claudeUsage(nextValue);
+  if (previous === undefined || !hasKnownUsage(previous)) {
+    return current;
+  }
+  if (!hasKnownUsage(current)) {
+    return previous;
+  }
+  const noCacheTokens = sumOptional(
+    previous.inputTokenDetails.noCacheTokens,
+    current.inputTokenDetails.noCacheTokens
+  );
+  const cacheReadTokens = sumOptional(
+    previous.inputTokenDetails.cacheReadTokens,
+    current.inputTokenDetails.cacheReadTokens
+  );
+  const cacheWriteTokens = sumOptional(
+    previous.inputTokenDetails.cacheWriteTokens,
+    current.inputTokenDetails.cacheWriteTokens
+  );
+  const inputTokens = sumOptional(previous.inputTokens, current.inputTokens);
+  const outputTokens = sumOptional(previous.outputTokens, current.outputTokens);
+  const textTokens = sumOptional(
+    previous.outputTokenDetails.textTokens,
+    current.outputTokenDetails.textTokens
+  );
+  const reasoningTokens = sumOptional(
+    previous.outputTokenDetails.reasoningTokens,
+    current.outputTokenDetails.reasoningTokens
+  );
+  const totalTokens =
+    inputTokens === undefined && outputTokens === undefined
+      ? undefined
+      : (inputTokens ?? 0) + (outputTokens ?? 0);
+  const raw: JSONObject = {
+    ...(cacheWriteTokens === undefined
+      ? {}
+      : { cache_creation_input_tokens: cacheWriteTokens }),
+    ...(cacheReadTokens === undefined
+      ? {}
+      : { cache_read_input_tokens: cacheReadTokens }),
+    ...(noCacheTokens === undefined ? {} : { input_tokens: noCacheTokens }),
+    ...(outputTokens === undefined ? {} : { output_tokens: outputTokens }),
+  };
+  return {
+    inputTokenDetails: {
+      cacheReadTokens,
+      cacheWriteTokens,
+      noCacheTokens,
+    },
+    inputTokens,
+    outputTokenDetails: {
+      reasoningTokens,
+      textTokens,
+    },
+    outputTokens,
+    raw,
+    totalTokens,
+  };
+}
+
 function numberField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
     ? value
@@ -551,4 +698,22 @@ function isDeferredInterruptError(error: unknown): boolean {
   return (
     error.name === "AbortError" || INTERRUPT_ERROR_PATTERN.test(error.message)
   );
+}
+
+function isDeferredInterruptResult(message: SDKResultMessage): boolean {
+  const errors =
+    "errors" in message && Array.isArray(message.errors)
+      ? message.errors.filter(
+          (entry): entry is string => typeof entry === "string"
+        )
+      : [];
+  if (errors.length > 0) {
+    return errors.some((entry) => INTERRUPT_ERROR_PATTERN.test(entry));
+  }
+  const stopReason =
+    typeof message.stop_reason === "string" ? message.stop_reason : undefined;
+  if (stopReason !== undefined && INTERRUPT_ERROR_PATTERN.test(stopReason)) {
+    return true;
+  }
+  return message.subtype === "error_during_execution";
 }

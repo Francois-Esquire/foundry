@@ -209,23 +209,24 @@ Local and sandboxed Pi turns communicate directly with the Pi CLI over RPC (`pi 
 
 ```ts
 import { Models } from "@foundry/models";
-import { piProvider } from "@foundry/models/providers/pi";
+import { createPiDriver, piProvider } from "@foundry/models/providers/pi";
 
-const provider = piProvider({
-  config: { available: true, defaultSettings: { tools: "readOnly" } },
-});
+const provider = piProvider({ config: { available: true } });
 const models = new Models({ providers: [provider] });
 const route = models.resolve("text", "pi/anthropic/claude-sonnet-4-5");
-const model = route.open({ workingDirectory: "/path/to/project" });
+const driver = createPiDriver({
+  agentId: "agent-1",
+  binPath: "pi",
+  cwd: "/path/to/project",
+  modelId: route.definition.modelId,
+  spawn,
+});
 ```
 
-Model calls use the community provider's Pi sessions, authentication, tool
-execution, streaming, images, and usage reporting. `defaultSettings` accepts
-its `PiSettings`, including `agentDir`, `thinkingLevel`, and session options.
-The default tool set is `readOnly` and logging is disabled. The default model
-is included in the provider's pinned catalog; custom models can be configured
-in Pi's `models.json`. Structured JSON output uses prompt guidance rather than
-provider-enforced schemas. Call `dispose()` when the host stops using a provider.
+`piProvider` exposes catalog metadata for Pi without a `LanguageModelV4` shim.
+The default model is included in the provider's pinned catalog; custom models
+can be configured in Pi's `models.json`. Structured JSON output uses prompt
+guidance rather than provider-enforced schemas.
 
 The native driver accepts an injected process launcher and an extension writer,
 so a sandbox host controls where every process and tool runs. It supports
@@ -236,7 +237,6 @@ skills, templates, and context files. Tool observations retain input field
 names rather than arguments or results.
 
 `PI_BIN=/path/to/pi bun run test:pi` runs the actual Pi executable against a
-local fixture model. It exercises tool execution, session persistence, and the
-AI SDK provider through `generateText` and `streamText` without vendor
-credentials. The default unit suite tests protocol failures and permission
-handling without requiring Pi to be installed.
+local fixture model. It exercises tool execution and native session persistence
+without vendor credentials. The default unit suite tests protocol failures and
+permission handling without requiring Pi to be installed.

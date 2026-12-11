@@ -224,8 +224,10 @@ export function createClaudeCodeDriver(
     id: "claude-code",
     async interrupt() {
       promptQueue?.close();
-      active?.abort();
-      await activeQuery?.interrupt();
+      const liveQuery = activeQuery;
+      const liveAbort = active;
+      await liveQuery?.interrupt().catch(() => undefined);
+      liveAbort?.abort();
     },
     async run(run) {
       if (active) {
