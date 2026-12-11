@@ -1,14 +1,28 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { HarnessTurnDriver } from "@foundry/core/agents";
+import {
+  type HarnessPermissionProfile,
+  type HarnessTurnDriver,
+  type RuntimeMode,
+  resolveRuntimeMode,
+} from "@foundry/core/agents";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {
   ClaudeCodeQueryController,
   ClaudeCodeSettings,
   MessageInjector,
 } from "ai-sdk-provider-claude-code";
+import { createMcpToolServer } from "../harness/mcp-tool-server";
 import { inputText } from "../harness/payload";
 import { type ClaudeActivities, createClaudeActivities } from "./activities";
 import { claudeActivityHooks, claudeMessages, consume } from "./events";
 import { createClaudeTools } from "./tools";
+
+const CLAUDE_CODE_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+];
 
 export interface ClaudeCodeDriverOptions {
   agentId: string;
@@ -24,6 +38,45 @@ export interface ClaudeCodeDriverOptions {
   >;
 }
 
+function claudePermissionSettings(
+  profile: HarnessPermissionProfile
+): Pick<
+  ClaudeCodeSettings,
+  "allowDangerouslySkipPermissions" | "permissionMode"
+> {
+  if (profile.runtimeMode === undefined) {
+    return {
+      permissionMode:
+        profile.unresolved === "ask" && profile.mode === "attended"
+          ? "default"
+          : "dontAsk",
+    };
+  }
+  const mode = resolveRuntimeMode({
+    requested: profile.runtimeMode,
+    supported: CLAUDE_CODE_SUPPORTED_RUNTIME_MODES,
+  });
+  switch (mode) {
+    case "approval-required":
+      return {
+        permissionMode: profile.unresolved === "deny" ? "dontAsk" : "default",
+      };
+    case "auto-accept-edits":
+      return { permissionMode: "acceptEdits" };
+    case "auto":
+      return { permissionMode: "auto" };
+    case "full-access":
+      return {
+        allowDangerouslySkipPermissions: true,
+        permissionMode: "bypassPermissions",
+      };
+    default:
+      throw new RangeError(
+        `Unknown Claude Code runtime mode "${String(mode)}".`
+      );
+  }
+}
+
 export function createClaudeCodeDriver(
   options: ClaudeCodeDriverOptions
 ): HarnessTurnDriver {
@@ -33,7 +86,17 @@ export function createClaudeCodeDriver(
   let activities: ClaudeActivities | undefined;
   let activitiesSessionId: string | undefined;
   return {
-    capabilities: { interruption: true, steering: true },
+    capabilities: {
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: true,
+      nativeCodingTools: true,
+      nativeQuestions: true,
+      resume: true,
+      steering: true,
+      structuredOutput: true,
+      supportedRuntimeModes: CLAUDE_CODE_SUPPORTED_RUNTIME_MODES,
+    },
     async close() {
       active?.abort();
       await activities?.close();
@@ -64,11 +127,16 @@ export function createClaudeCodeDriver(
       const tools = createClaudeTools({
         activities: runActivities,
         agentId: options.agentId,
+        onBuiltinPermitAbort: () => {
+          controller?.interrupt().catch(() => undefined);
+        },
         run,
         signal: abort.signal,
       });
+      let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
       const finish = async () => {
         tools.cleanup();
+        await mcpServer?.close().catch(() => undefined);
         await runActivities.endTurn();
         run.signal.removeEventListener("abort", forwardAbort);
         active = undefined;
@@ -76,10 +144,23 @@ export function createClaudeCodeDriver(
         injector = undefined;
       };
       try {
-        const { createAiSdkMcpServer, createClaudeCode } = await import(
-          "ai-sdk-provider-claude-code"
-        );
         abort.signal.throwIfAborted();
+        const permissionSettings = claudePermissionSettings(run.profile);
+        mcpServer = run.tools
+          ? createMcpToolServer({
+              agentId: options.agentId,
+              claimPermit: tools.claimPermit,
+              onDeferredInterrupt: () => {
+                tools.markDeferredInterrupt();
+                controller?.interrupt().catch(() => undefined);
+              },
+              report: tools.report,
+              run: { ...run, signal: abort.signal },
+              serverName: "foundry",
+              streamingUnsupportedMessage:
+                "Streaming host tools are not supported by Claude Code.",
+            })
+          : undefined;
         const settings: ClaudeCodeSettings = {
           ...options.settings,
           allowedTools: [...run.profile.allowedTools],
@@ -93,14 +174,14 @@ export function createClaudeCodeDriver(
           onQueryControllerCreated: (value) => {
             controller = value;
           },
-          onSdkMessage: claudeMessages(run, runActivities, tools.report),
+          onSdkMessage: claudeMessages(run, runActivities, tools.report, {
+            isDeferredToolCall: tools.isDeferredToolCall,
+            normalizeToolName: tools.normalizeToolName,
+          }),
           onStreamStart: (value) => {
             injector = value;
           },
-          permissionMode:
-            run.profile.unresolved === "ask" && run.profile.mode === "attended"
-              ? "default"
-              : "dontAsk",
+          ...permissionSettings,
           resume: run.nativeSessionId,
           sdkOptions: undefined,
           sessionId: undefined,
@@ -108,17 +189,23 @@ export function createClaudeCodeDriver(
           settingSources: [],
           spawnClaudeCodeProcess: options.spawnClaudeCodeProcess,
           streamingInput: "always",
-          ...(run.tools
+          ...(mcpServer
             ? {
                 mcpServers: {
-                  foundry: createAiSdkMcpServer("foundry", run.tools),
+                  foundry: {
+                    instance: mcpServer as unknown as McpServer,
+                    name: "foundry",
+                    type: "sdk",
+                  },
                 },
               }
             : {}),
         };
         const model = options.createModel
           ? options.createModel(options.modelId, settings)
-          : createClaudeCode().languageModel(options.modelId, settings);
+          : (await import("ai-sdk-provider-claude-code"))
+              .createClaudeCode()
+              .languageModel(options.modelId, settings);
         const result = await model.doStream({
           abortSignal: abort.signal,
           ...(run.responseFormat ? { responseFormat: run.responseFormat } : {}),
@@ -129,7 +216,7 @@ export function createClaudeCodeDriver(
             },
           ],
         });
-        return consume(result.stream, finish);
+        return consume(result.stream, finish, tools.isDeferredInterrupt);
       } catch (error) {
         await finish();
         throw error;

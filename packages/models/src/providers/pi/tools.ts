@@ -1,7 +1,5 @@
-import { isHarnessQuestionTool } from "@foundry/core/agents";
-import { asSchema, type Tool } from "ai";
-import { z } from "zod";
-import { toolPermissionMeta } from "../harness/tool-meta";
+import { asSchema } from "ai";
+import { executeAuthorizedTool } from "../harness/tool-exec";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 
 const TOOL_NAME = /^[a-zA-Z0-9_.-]+$/;
@@ -35,92 +33,21 @@ export async function executePiTool(
   run: DriverRun,
   report: ReportTool,
   request: { input: unknown; toolCallId: string; toolName: string },
-  agentId = ""
+  agentId = "",
+  onDeferredInterrupt?: (message: string) => void | Promise<void>
 ): Promise<{ success: boolean; text: string }> {
-  const tool =
-    run.tools && Object.hasOwn(run.tools, request.toolName)
-      ? run.tools[request.toolName]
-      : undefined;
-  await report({ ...request, outcome: "started" });
-  try {
-    run.signal.throwIfAborted();
-    if (!tool?.execute) {
-      throw new Error("Unknown host tool");
-    }
-    let releasePermit: (() => void) | undefined;
-    try {
-      const permission = isHarnessQuestionTool(tool)
-        ? { behavior: "allow" as const }
-        : await run.permission({
-            ...request,
-            ...toolPermissionMeta(tool, {
-              agentId,
-              input: request.input,
-              sessionId: run.sessionId,
-              toolCallId: request.toolCallId,
-            }),
-            sessionId: run.sessionId,
-            signal: run.signal,
-          });
-      if (permission.behavior === "deny") {
-        await report({
-          ...request,
-          outcome: "refused",
-          reason: permission.message,
-        });
-        return { success: false, text: permission.message };
-      }
-      releasePermit = permission.release;
-      const executionSignal =
-        permission.signal === undefined
-          ? run.signal
-          : AbortSignal.any([run.signal, permission.signal]);
-      const input = permission.updatedInput ?? request.input;
-      const validated = await validateToolInput(tool, input);
-      executionSignal.throwIfAborted();
-      const output = await tool.execute(validated, {
-        abortSignal: executionSignal,
-        context: {},
-        messages: [],
-        toolCallId: request.toolCallId,
-      });
-      if (
-        typeof output === "object" &&
-        output !== null &&
-        Symbol.asyncIterator in output
-      ) {
-        throw new Error("Streaming host tools are not supported by Pi.");
-      }
-      await report({ ...request, outcome: "ran" });
-      return {
-        success: true,
-        text:
-          typeof output === "string"
-            ? output
-            : (JSON.stringify(output) ?? "null"),
-      };
-    } finally {
-      releasePermit?.();
-    }
-  } catch {
-    await report({ ...request, outcome: "failed", reason: "Host tool failed" });
-    return { success: false, text: "Host tool failed" };
-  }
-}
-
-async function validateToolInput(tool: Tool, input: unknown): Promise<unknown> {
-  const schema = asSchema(tool.inputSchema);
-  if (!schema.validate) {
-    const json = (await schema.jsonSchema) as Parameters<
-      typeof z.fromJSONSchema
-    >[0];
-    return z.fromJSONSchema(json).parse(input);
-  }
-  const validated = await schema.validate(input);
-  if (!validated.success) {
-    throw new Error("Invalid host tool arguments");
-  }
-  return validated.value;
+  const result = await executeAuthorizedTool({
+    agentId,
+    input: request.input,
+    onDeferredInterrupt,
+    report,
+    run,
+    streamingUnsupportedMessage:
+      "Streaming host tools are not supported by Pi.",
+    toolCallId: request.toolCallId,
+    toolName: request.toolName,
+  });
+  return { success: result.success, text: result.text };
 }
 
 export function piExtension(

@@ -231,7 +231,7 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
           })
         )
       );
-      expect(refused).toEqual(["started", "refused"]);
+      expect(refused).toEqual(["started", "denied"]);
       expect(JSON.stringify(requests)).toContain("Fixture refusal");
     } finally {
       await denied.close?.();

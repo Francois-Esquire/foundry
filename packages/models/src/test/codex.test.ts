@@ -403,9 +403,9 @@ describe("the Codex native driver", () => {
     ).toEqual([
       "cmd-1 Bash started",
       "cmd-1 Bash ran",
-      "edit-1 Edit refused No Edit",
+      "edit-1 Edit denied No Edit",
       "edit-2 Edit failed CLI tool failed",
-      "edit-3 Edit refused CLI tool refused",
+      "edit-3 Edit denied CLI tool denied",
       "mcp-1 docs__search failed CLI tool failed",
       "unknown webSearch ran",
       "call-ok host_probe started",
@@ -419,8 +419,9 @@ describe("the Codex native driver", () => {
       "call-stream host_stream started",
       "call-stream host_stream failed Host tool failed",
       "call-missing nope started",
+      "call-missing nope failed Unknown host tool",
       "call-denied host_secret started",
-      "call-denied host_secret refused No host_secret",
+      "call-denied host_secret denied No host_secret",
       "call-question ask_user started",
       "call-question ask_user ran",
       "no-call-id host_json started",
@@ -462,7 +463,6 @@ describe("the Codex native driver", () => {
       { toolCallId: "call-json", toolName: "host_json" },
       { toolCallId: "call-null", toolName: "host_null" },
       { toolCallId: "call-stream", toolName: "host_stream" },
-      { toolCallId: "call-missing", toolName: "nope" },
       { toolCallId: "call-denied", toolName: "host_secret" },
       { toolCallId: "no-call-id", toolName: "host_json" },
     ]);
@@ -534,10 +534,10 @@ describe("the Codex native driver", () => {
       string,
     ][] = [
       [
-        "deny rule",
+        "deny restriction",
         {},
         { profile: { ...PROFILE, disallowedTools: ["Bash(git push*)"] } },
-        "Codex cannot enforce deny rule Bash(git push*) through app-server. Remove this rule or use Claude Code; unsupported deny rules fail before launch.",
+        "Codex cannot enforce deny restriction Bash(git push*) through app-server. Remove this restriction or use Claude Code; unsupported deny restrictions fail before launch.",
       ],
       [
         "step limit",

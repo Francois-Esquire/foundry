@@ -4,7 +4,7 @@ import {
   OpenAICompatibleImageModel,
 } from "@ai-sdk/openai-compatible";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
-import type { Provider } from "../provider";
+import { type Provider, providerTextGenerator } from "../provider";
 import {
   composeAbortSignal,
   fetchWithHeaders,
@@ -107,6 +107,9 @@ export function gatewayProvider(options: GatewayProviderOptions): Provider {
     url,
   });
 
+  const languageModel = (modelId: string) =>
+    new OpenAICompatibleChatLanguageModel(modelId, settings());
+
   return {
     get available() {
       if (!config.baseURL.trim()) {
@@ -125,8 +128,11 @@ export function gatewayProvider(options: GatewayProviderOptions): Provider {
     id,
     imageModel: (modelId) =>
       new OpenAICompatibleImageModel(modelId, settings()),
-    languageModel: (modelId) =>
-      new OpenAICompatibleChatLanguageModel(modelId, settings()),
+    languageModel,
     models: options.models,
+    textGenerator: providerTextGenerator(
+      { defaults: options.defaults, id, models: options.models },
+      languageModel
+    ),
   };
 }

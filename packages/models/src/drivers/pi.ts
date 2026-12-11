@@ -4,4 +4,5 @@ export {
   createPiDriver,
   PI_DEFAULT_MODEL,
   type PiDriverOptions,
+  type PiExtensionFile,
 } from "../providers/pi/driver";

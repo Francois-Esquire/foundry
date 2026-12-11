@@ -941,7 +941,7 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
         { toolCallId: "c-bare", toolName: "bash", type: "tool-output-denied" },
         {
           approvalId: "ap-harness",
-          approvalMode: "deferred",
+          approvalMode: "live",
           capability: { kind: "tool.call", source: "harness", tool: "Bash" },
           input: { token: "sk-secret" },
           toolCallId: "c-harness",
@@ -960,9 +960,10 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
     );
     const events = await drain(stream);
     const msg = await stream.message;
-    expect(await stream.outcome, "automatic approvals do not suspend").toBe(
-      "complete"
-    );
+    expect(
+      await stream.outcome,
+      "automatic and live approvals do not suspend"
+    ).toBe("complete");
     expect(
       msg.parts.filter((part) => part.type === "tool_approval_request"),
       "automatic approvals not persisted"
@@ -994,11 +995,31 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
     expect(seenApprovals, "harness approval preserves approvalMode").toEqual([
       expect.objectContaining({
         approvalId: "ap-harness",
-        approvalMode: "deferred",
+        approvalMode: "live",
         input: { token: "[redacted]" },
         toolCallId: "c-harness",
       }),
     ]);
+
+    const deferredStream = transformStream(
+      from([
+        {
+          approvalId: "ap-harness-deferred",
+          approvalMode: "deferred",
+          capability: { kind: "tool.call", source: "harness", tool: "Bash" },
+          input: { token: "sk-secret" },
+          toolCallId: "c-harness-deferred",
+          toolName: "Bash",
+          type: "harness-approval-request",
+        },
+      ]),
+      { partPolicy: { redactToolPart } }
+    );
+    await drain(deferredStream);
+    expect(
+      await deferredStream.outcome,
+      "deferred harness approval suspends turn"
+    ).toBe("awaiting-approval");
 
     const truncated = transformStream(
       from([

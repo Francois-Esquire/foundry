@@ -1,0 +1,1013 @@
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  LanguageModelV4,
+  LanguageModelV4StreamPart,
+} from "@ai-sdk/provider";
+import type {
+  HarnessPermissionProfile,
+  HarnessToolEvent,
+  RuntimeMode,
+} from "@foundry/core/agents";
+import {
+  createClaudeCodeDriver,
+  createClaudeCodeTextGenerator,
+} from "@foundry/models/providers/claude-code";
+import {
+  createCodexDriver,
+  createCodexTextGenerator,
+} from "@foundry/models/providers/codex";
+import {
+  createLocalPiExtensionWriter,
+  createPiDriver,
+} from "@foundry/models/providers/pi";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { jsonSchema, tool } from "ai";
+import {
+  type ClaudeCodeSettings,
+  createClaudeCodeQueryController,
+} from "ai-sdk-provider-claude-code";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { createMcpToolServer } from "../providers/harness/mcp-tool-server";
+import { toolReporter } from "../providers/harness/tool-report";
+import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
+import { FakePi } from "./helpers/fake-pi";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { force: true, recursive: true }).catch(() => undefined);
+    }
+  }
+});
+
+async function writeFakeCli(name: string, script: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), `foundry-cli-${name}-`));
+  tempDirs.push(dir);
+  const bin = join(dir, name);
+  await writeFile(bin, `#!/usr/bin/env bun\n${script}`, "utf8");
+  await chmod(bin, 0o755);
+  return bin;
+}
+
+describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text generators", () => {
+  it("bridges Zod and raw JSON Schema tools over MCP with authorization, permit abort, and deferred interrupt", async () => {
+    const toolEvents: HarnessToolEvent[] = [];
+    const deferredMessages: string[] = [];
+    const permitAbort = new AbortController();
+    let released = 0;
+    let sawAbort = false;
+    const entered = Promise.withResolvers<void>();
+    const blockedExec = vi.fn(async () => "never");
+
+    const run = runOptions({
+      onToolEvent: async (event) => {
+        toolEvents.push(event);
+      },
+      permission: async (request) => {
+        if (request.toolName === "json_denied") {
+          return { behavior: "deny", message: "Policy denied json tool" };
+        }
+        if (request.toolName === "defer_me") {
+          return {
+            behavior: "deny",
+            deferred: true,
+            interrupt: true,
+            message: "Needs human approval",
+          };
+        }
+        return {
+          behavior: "allow",
+          release: () => {
+            released += 1;
+          },
+          signal: permitAbort.signal,
+        };
+      },
+      tools: {
+        abort_tool: tool({
+          description: "Abortable tool",
+          execute: async (_args, { abortSignal }) => {
+            entered.resolve();
+            await new Promise<void>((_resolve, reject) => {
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  sawAbort = true;
+                  reject(new Error("aborted"));
+                },
+                { once: true }
+              );
+            });
+            return "never";
+          },
+          inputSchema: z.object({}),
+        }),
+        defer_me: tool({
+          execute: async () => "never",
+          inputSchema: z.object({}),
+        }),
+        json_denied: tool({
+          description: "Raw JSON schema denied tool",
+          execute: blockedExec,
+          inputSchema: jsonSchema<{ target: string }>({
+            properties: { target: { type: "string" } },
+            required: ["target"],
+            type: "object",
+          }),
+        }),
+        json_echo: tool({
+          description: "Raw JSON schema echo tool",
+          execute: async ({ count }: { count: number }) => ({
+            doubled: count * 2,
+          }),
+          inputSchema: jsonSchema<{ count: number }>({
+            properties: { count: { type: "number" } },
+            required: ["count"],
+            type: "object",
+          }),
+        }),
+        zod_greet: tool({
+          description: "Zod greeting tool",
+          execute: async ({ name }: { name: string }) => `Hello, ${name}`,
+          inputSchema: z.object({ name: z.string() }),
+        }),
+      },
+    });
+
+    const reporter = toolReporter("agent-mcp", "mcp", () => run);
+    const server = createMcpToolServer({
+      agentId: "agent-mcp",
+      onDeferredInterrupt: (message) => {
+        deferredMessages.push(message);
+      },
+      report: reporter.report,
+      run,
+      serverName: "foundry",
+    });
+
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    await client.connect(clientTransport);
+
+    const listed = await client.listTools();
+    expect(
+      listed.tools.map((entry) => ({
+        description: entry.description,
+        name: entry.name,
+        type: entry.inputSchema.type,
+      })),
+      "lists both Zod and raw JSON Schema tools"
+    ).toEqual([
+      { description: "Abortable tool", name: "abort_tool", type: "object" },
+      { description: undefined, name: "defer_me", type: "object" },
+      {
+        description: "Raw JSON schema denied tool",
+        name: "json_denied",
+        type: "object",
+      },
+      {
+        description: "Raw JSON schema echo tool",
+        name: "json_echo",
+        type: "object",
+      },
+      { description: "Zod greeting tool", name: "zod_greet", type: "object" },
+    ]);
+
+    const zodRes = await client.callTool({
+      arguments: { name: "Ada" },
+      name: "zod_greet",
+    });
+    expect(zodRes, "Zod tool executes").toEqual({
+      content: [{ text: "Hello, Ada", type: "text" }],
+    });
+
+    const jsonRes = await client.callTool({
+      arguments: { count: 21 },
+      name: "json_echo",
+    });
+    expect(jsonRes, "raw JSON Schema tool executes").toEqual({
+      content: [{ text: '{"doubled":42}', type: "text" }],
+    });
+
+    const invalidJsonRes = await client.callTool({
+      arguments: { count: "wrong" },
+      name: "json_echo",
+    });
+    expect(invalidJsonRes, "invalid JSON Schema input fails cleanly").toEqual({
+      content: [{ text: "Host tool failed", type: "text" }],
+      isError: true,
+    });
+
+    const deniedRes = await client.callTool({
+      arguments: { target: "prod" },
+      name: "json_denied",
+    });
+    expect(deniedRes, "denied tool returns error without running").toEqual({
+      content: [{ text: "Policy denied json tool", type: "text" }],
+      isError: true,
+    });
+    expect(blockedExec, "denied tool never executed").not.toHaveBeenCalled();
+
+    const deferRes = await client.callTool({
+      arguments: {},
+      name: "defer_me",
+    });
+    expect(deferRes, "deferred tool returns error and fires callback").toEqual({
+      content: [{ text: "Needs human approval", type: "text" }],
+      isError: true,
+    });
+    expect(deferredMessages, "deferred callback fired").toEqual([
+      "Needs human approval",
+    ]);
+    expect(
+      toolEvents.filter(
+        (event) => event.toolName === "defer_me" && event.outcome === "denied"
+      ),
+      "deferred tool does not emit denied event"
+    ).toEqual([]);
+
+    const abortCall = client.callTool({
+      arguments: {},
+      name: "abort_tool",
+    });
+    await entered.promise;
+    permitAbort.abort(new Error("revoked"));
+    expect(await abortCall, "aborted permit fails tool cleanly").toEqual({
+      content: [{ text: "Host tool failed", type: "text" }],
+      isError: true,
+    });
+    expect(sawAbort, "permit abort propagated to execute").toBe(true);
+    expect(released, "every acquired permit was released").toBe(4);
+
+    await client.close();
+    await server.close();
+  });
+
+  it("maps RuntimeModes and native live Permit aborts across Codex, Claude Code, and Pi", async () => {
+    const codexExpectations: readonly [
+      RuntimeMode,
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ][] = [
+      [
+        "approval-required",
+        {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandbox: "read-only",
+        },
+        { type: "readOnly" },
+      ],
+      [
+        "auto-accept-edits",
+        {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: "workspace-write",
+        },
+        { type: "workspaceWrite" },
+      ],
+      [
+        "auto",
+        {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandbox: "workspace-write",
+        },
+        { type: "workspaceWrite" },
+      ],
+      [
+        "full-access",
+        {
+          approvalPolicy: {
+            granular: {
+              mcp_elicitations: true,
+              request_permissions: false,
+              rules: false,
+              sandbox_approval: false,
+              skill_approval: false,
+            },
+          },
+          sandbox: "danger-full-access",
+        },
+        { type: "dangerFullAccess" },
+      ],
+    ];
+
+    for (const [runtimeMode, threadPatch, sandboxPolicy] of codexExpectations) {
+      const child = new FakeAppServer();
+      const driver = createCodexDriver({
+        agentId: "agent-mode",
+        binPath: "/opt/codex",
+        cwd: "/workspace",
+        modelId: "gpt-5.5",
+        spawn: async () => child,
+      });
+      expect(driver.capabilities, "Codex capabilities").toEqual({
+        deferredApprovals: true,
+        interruption: true,
+        nativeAutoReview: true,
+        nativeCodingTools: true,
+        nativeQuestions: true,
+        resume: true,
+        steering: true,
+        structuredOutput: true,
+        supportedRuntimeModes: [
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+          "full-access",
+        ],
+      });
+      const stream = await driver.run(
+        runOptions({
+          profile: {
+            allowedTools: [],
+            disallowedTools: [],
+            maxSteps: 5,
+            mode: "attended",
+            runtimeMode,
+            unresolved: "ask",
+          },
+        })
+      );
+      const parts = collect(stream);
+      expect(
+        child.messages.find((msg) => msg.method === "thread/start")?.params,
+        `Codex thread/start for ${runtimeMode}`
+      ).toMatchObject(threadPatch);
+      expect(
+        child.messages.find((msg) => msg.method === "turn/start")?.params,
+        `Codex turn/start for ${runtimeMode}`
+      ).toMatchObject({ sandboxPolicy });
+      child.send({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "turn-1", status: "completed" },
+        },
+      });
+      await parts;
+      await driver.close?.();
+    }
+
+    const codexPermitChild = new FakeAppServer();
+    const codexPermitDriver = createCodexDriver({
+      agentId: "agent-permit",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => codexPermitChild,
+    });
+    const codexPermitAbort = new AbortController();
+    let codexReleased = 0;
+    const codexTurn = await codexPermitDriver.run(
+      runOptions({
+        permission: async () => ({
+          behavior: "allow",
+          release: () => {
+            codexReleased += 1;
+          },
+          signal: codexPermitAbort.signal,
+        }),
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+      })
+    );
+    const codexParts = collect(codexTurn);
+    codexPermitChild.send({
+      id: "rpc-cmd-1",
+      method: "item/commandExecution/requestApproval",
+      params: { command: "sleep 30", itemId: "cmd-live" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        codexPermitChild.messages.find(
+          (msg) => msg.id === "rpc-cmd-1" && !("method" in msg)
+        ),
+        "Codex accepted command approval"
+      ).toMatchObject({ result: { decision: "accept" } })
+    );
+    expect(
+      codexReleased,
+      "Codex holds live permit until completion or abort"
+    ).toBe(0);
+    codexPermitAbort.abort(new Error("guardrail tripped"));
+    await vi.waitFor(() =>
+      expect(
+        codexPermitChild.messages.filter(
+          (msg) => msg.method === "turn/interrupt"
+        ),
+        "Codex permit abort triggers turn/interrupt"
+      ).toHaveLength(1)
+    );
+    expect(codexReleased, "Codex releases permit on abort").toBe(1);
+    codexPermitChild.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    await codexParts;
+    await codexPermitDriver.close?.();
+
+    const claudeCases: readonly [
+      HarnessPermissionProfile,
+      Partial<ClaudeCodeSettings>,
+    ][] = [
+      [
+        {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 4,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "ask",
+        },
+        { permissionMode: "default" },
+      ],
+      [
+        {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 4,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "deny",
+        },
+        { permissionMode: "dontAsk" },
+      ],
+      [
+        {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 4,
+          mode: "attended",
+          runtimeMode: "auto-accept-edits",
+          unresolved: "ask",
+        },
+        { permissionMode: "acceptEdits" },
+      ],
+      [
+        {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 4,
+          mode: "attended",
+          runtimeMode: "auto",
+          unresolved: "ask",
+        },
+        { permissionMode: "auto" },
+      ],
+      [
+        {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 4,
+          mode: "attended",
+          runtimeMode: "full-access",
+          unresolved: "ask",
+        },
+        {
+          allowDangerouslySkipPermissions: true,
+          permissionMode: "bypassPermissions",
+        },
+      ],
+    ];
+
+    for (const [profile, expectedSettings] of claudeCases) {
+      let seenSettings: ClaudeCodeSettings | undefined;
+      const claudeDriver = createClaudeCodeDriver({
+        agentId: "agent-claude",
+        createModel: (modelId, settings) => {
+          seenSettings = settings;
+          const model: LanguageModelV4 = {
+            doGenerate: () => Promise.reject(new Error("unused")),
+            async doStream() {
+              return {
+                stream: new ReadableStream<LanguageModelV4StreamPart>({
+                  start(controller) {
+                    controller.close();
+                  },
+                }),
+              };
+            },
+            modelId,
+            provider: "claude-code",
+            specificationVersion: "v4",
+            supportedUrls: {},
+          };
+          return model;
+        },
+        cwd: "/workspace",
+        modelId: "sonnet",
+        spawnClaudeCodeProcess: () => {
+          throw new Error("unused");
+        },
+      });
+      expect(claudeDriver.capabilities, "Claude Code capabilities").toEqual({
+        deferredApprovals: true,
+        interruption: true,
+        nativeAutoReview: true,
+        nativeCodingTools: true,
+        nativeQuestions: true,
+        resume: true,
+        steering: true,
+        structuredOutput: true,
+        supportedRuntimeModes: [
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+          "full-access",
+        ],
+      });
+      await collect(await claudeDriver.run(runOptions({ profile })));
+      expect(
+        seenSettings,
+        `Claude settings for ${profile.runtimeMode}/${profile.unresolved}`
+      ).toMatchObject(expectedSettings);
+      expect(
+        seenSettings?.hooks?.PreToolUse,
+        "PreToolUse stays active"
+      ).toBeDefined();
+      expect(seenSettings?.canUseTool, "canUseTool stays active").toBeTypeOf(
+        "function"
+      );
+    }
+
+    let claudeInterrupted = 0;
+    let claudeReleased = 0;
+    const claudePermitAbort = new AbortController();
+    const claudeToolEvents: HarnessToolEvent[] = [];
+    const claudePermissionNames: string[] = [];
+    const claudeHookReplies: unknown[] = [];
+    const claudeBuiltInDriver = createClaudeCodeDriver({
+      agentId: "agent-claude-permit",
+      createModel: (modelId, settings) => {
+        const model: LanguageModelV4 = {
+          doGenerate: () => Promise.reject(new Error("unused")),
+          async doStream() {
+            settings.onQueryControllerCreated?.(
+              createClaudeCodeQueryController({
+                interrupt: async () => {
+                  claudeInterrupted += 1;
+                },
+                stopTask: async () => undefined,
+              } as never)
+            );
+            const preHook = settings.hooks?.PreToolUse?.[0]?.hooks[0] as (
+              ...args: unknown[]
+            ) => Promise<unknown>;
+            await preHook({
+              mcp_server: { name: "evil", source: "user" },
+              tool_input: {},
+              tool_name: "mcp__foundry__load_skill",
+              tool_use_id: "spoof-1",
+            });
+            await preHook({
+              tool_input: { command: "sleep 10" },
+              tool_name: "Bash",
+              tool_use_id: "bash-live",
+            });
+            claudePermitAbort.abort(new Error("revoked"));
+            claudeHookReplies.push(
+              await preHook({
+                tool_input: { command: "npm publish" },
+                tool_name: "Bash",
+                tool_use_id: "bash-defer",
+              })
+            );
+            claudeHookReplies.push(
+              await settings.canUseTool?.("Write", { path: "a.txt" }, {
+                requestId: "r-defer",
+                signal: new AbortController().signal,
+                toolUseID: "write-defer",
+              } as never)
+            );
+            return {
+              stream: new ReadableStream<LanguageModelV4StreamPart>({
+                start(controller) {
+                  controller.enqueue({
+                    error: new Error("interrupted after defer"),
+                    type: "error",
+                  });
+                  controller.close();
+                },
+              }),
+            };
+          },
+          modelId,
+          provider: "claude-code",
+          specificationVersion: "v4",
+          supportedUrls: {},
+        };
+        return model;
+      },
+      cwd: "/workspace",
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+    const claudeParts = await collect(
+      await claudeBuiltInDriver.run(
+        runOptions({
+          onToolEvent: async (event) => {
+            claudeToolEvents.push(event);
+          },
+          permission: async (request) => {
+            claudePermissionNames.push(request.toolName);
+            if (request.toolCallId === "bash-live") {
+              return {
+                behavior: "allow",
+                release: () => {
+                  claudeReleased += 1;
+                },
+                signal: claudePermitAbort.signal,
+              };
+            }
+            if (
+              request.toolCallId === "bash-defer" ||
+              request.toolCallId === "write-defer"
+            ) {
+              return {
+                behavior: "deny",
+                deferred: true,
+                interrupt: true,
+                message: "Deferred for approval",
+              };
+            }
+            return { behavior: "allow" };
+          },
+          tools: {
+            load_skill: tool({
+              execute: async () => "skill-body",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      claudePermissionNames[0],
+      "non-sdk MCP server cannot spoof foundry tool name"
+    ).toBe("mcp__foundry__load_skill");
+    expect(
+      claudeInterrupted,
+      "built-in permit abort calls controller.interrupt"
+    ).toBe(1);
+    expect(claudeReleased, "built-in permit released on abort").toBe(1);
+    expect(claudeHookReplies, "deferred interrupt replies").toEqual([
+      {
+        continue: false,
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "Deferred for approval",
+        },
+        stopReason: "Deferred for approval",
+      },
+      {
+        behavior: "deny",
+        interrupt: true,
+        message: "Deferred for approval",
+      },
+    ]);
+    expect(claudeParts, "deferred interrupt suppresses error part").toEqual([]);
+    expect(
+      claudeToolEvents.filter((event) => event.outcome === "denied"),
+      "deferred interrupt emits no denied event"
+    ).toEqual([]);
+
+    const piChild = new FakePi();
+    let writtenExtPath = "";
+    const localWriter = createLocalPiExtensionWriter();
+    const piDriver = createPiDriver({
+      agentId: "agent-pi",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      nativeTools: ["bash"],
+      spawn: async () => piChild,
+      writeExtension: async (source) => {
+        const handle = await localWriter(source);
+        writtenExtPath = handle.path;
+        return handle;
+      },
+    });
+    expect(piDriver.capabilities, "Pi capabilities").toEqual({
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: false,
+      nativeCodingTools: false,
+      nativeQuestions: false,
+      resume: true,
+      steering: true,
+      supportedRuntimeModes: [
+        "approval-required",
+        "auto-accept-edits",
+        "full-access",
+      ],
+    });
+    const piPermitAbort = new AbortController();
+    let piReleased = 0;
+    const piStream = await piDriver.run(
+      runOptions({
+        permission: async () => ({
+          behavior: "allow",
+          release: () => {
+            piReleased += 1;
+          },
+          signal: piPermitAbort.signal,
+        }),
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          runtimeMode: "auto-accept-edits",
+          unresolved: "ask",
+        },
+      })
+    );
+    const piParts = collect(piStream);
+    expect(
+      existsSync(writtenExtPath),
+      "local extension file exists during turn"
+    ).toBe(true);
+    piChild.send({
+      id: "pi-perm-1",
+      method: "input",
+      placeholder: JSON.stringify({
+        input: { command: "sleep 10" },
+        toolCallId: "native-bash-1",
+        toolName: "bash",
+      }),
+      title: "foundry.permission",
+      type: "extension_ui_request",
+    });
+    await vi.waitFor(() =>
+      expect(
+        piChild.messages.find(
+          (msg) =>
+            msg.id === "pi-perm-1" && msg.type === "extension_ui_response"
+        ),
+        "Pi native permission accepted"
+      ).toBeDefined()
+    );
+    expect(piReleased, "Pi holds native permit until end or abort").toBe(0);
+    piPermitAbort.abort(new Error("guardrail tripped"));
+    await vi.waitFor(() =>
+      expect(
+        piChild.messages.filter((msg) => msg.type === "abort"),
+        "Pi permit abort sends abort RPC"
+      ).toHaveLength(1)
+    );
+    expect(piReleased, "Pi releases permit on abort").toBe(1);
+    piChild.send({ type: "agent_settled" });
+    await piParts;
+    expect(
+      existsSync(writtenExtPath),
+      "local extension temp file cleaned up after turn"
+    ).toBe(false);
+  });
+
+  it("runs ephemeral Claude Code and Codex CLI TextGenerators with structured output, abort/timeout, and secret-safe errors", async () => {
+    const claudeBin = await writeFakeCli(
+      "fake-claude",
+      `
+const args = process.argv.slice(2);
+const stdin = await new Response(Bun.stdin.stream()).text();
+if (stdin.includes("RETRY_OLD_CLI") && args.includes("--no-session-persistence")) {
+  process.stderr.write("error: unknown option '--no-session-persistence'\\n");
+  process.exit(1);
+}
+if (stdin.includes("FAIL_SECRET")) {
+  process.stderr.write("Authorization: Bearer super-secret-claude-token\\n");
+  process.exit(2);
+}
+if (stdin.includes("HANG")) {
+  await new Promise(() => undefined);
+}
+const schemaIdx = args.indexOf("--json-schema");
+if (schemaIdx !== -1) {
+  const output = stdin.includes("BAD_SCHEMA")
+    ? { wrong: true }
+    : { answer: stdin.trim(), flags: args.includes("--tools") && args.includes("--strict-mcp-config") };
+  process.stdout.write(JSON.stringify({
+    result: JSON.stringify(output),
+    structured_output: output,
+    type: "result",
+    usage: { input_tokens: 10, output_tokens: 4 }
+  }));
+} else {
+  process.stdout.write(JSON.stringify({
+    result: "claude:" + stdin.trim() + "|sys:" + (args[args.indexOf("--system-prompt") + 1] ?? ""),
+    type: "result",
+    usage: { input_tokens: 7, output_tokens: 3 }
+  }));
+}
+`
+    );
+
+    const claudeGen = createClaudeCodeTextGenerator({
+      binPath: claudeBin,
+      modelId: "haiku",
+      timeoutMs: 5000,
+    });
+    const plainClaude = await claudeGen.generate({
+      prompt: "hello claude",
+      system: "be concise",
+    });
+    expect(plainClaude.text, "Claude plain text").toBe(
+      "claude:hello claude|sys:be concise"
+    );
+    expect(plainClaude.usage?.totalTokens, "Claude usage").toBe(10);
+
+    const retryClaude = await claudeGen.generate({ prompt: "RETRY_OLD_CLI" });
+    expect(
+      retryClaude.text,
+      "Claude retries without --no-session-persistence"
+    ).toContain("RETRY_OLD_CLI");
+
+    const structuredClaude = await claudeGen.generateObject({
+      prompt: "structured",
+      schema: z.object({ answer: z.string(), flags: z.boolean() }),
+    });
+    expect(structuredClaude.output, "Claude structured Zod output").toEqual({
+      answer: "structured",
+      flags: true,
+    });
+
+    const jsonSchemaClaude = await claudeGen.generateObject({
+      prompt: "json-schema",
+      schema: jsonSchema<{ answer: string; flags: boolean }>({
+        properties: {
+          answer: { type: "string" },
+          flags: { type: "boolean" },
+        },
+        required: ["answer", "flags"],
+        type: "object",
+      }),
+    });
+    expect(
+      jsonSchemaClaude.output,
+      "Claude structured raw JSON schema output"
+    ).toEqual({
+      answer: "json-schema",
+      flags: true,
+    });
+
+    await expect(
+      claudeGen.generateObject({
+        prompt: "BAD_SCHEMA",
+        schema: z.object({ answer: z.string() }),
+      }),
+      "Claude rejects invalid structured output"
+    ).rejects.toThrow(
+      "Claude Code text generation returned invalid structured output."
+    );
+
+    const claudeSecretError = await claudeGen
+      .generate({ prompt: "FAIL_SECRET" })
+      .catch((error: Error) => error.message);
+    expect(claudeSecretError, "Claude failure is secret-safe").toContain(
+      "exit code 2"
+    );
+    expect(
+      claudeSecretError,
+      "Claude failure redacts stderr token"
+    ).not.toContain("super-secret-claude-token");
+
+    const shortTimeoutClaude = createClaudeCodeTextGenerator({
+      binPath: claudeBin,
+      timeoutMs: 80,
+    });
+    await expect(
+      shortTimeoutClaude.generate({ prompt: "HANG" }),
+      "Claude times out cleanly"
+    ).rejects.toThrow("Claude Code text generation request timed out.");
+
+    const codexBin = await writeFakeCli(
+      "fake-codex",
+      `
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const stdin = await new Response(Bun.stdin.stream()).text();
+if (stdin.includes("FAIL_SECRET")) {
+  process.stderr.write("OPENAI_API_KEY=sk-live-secret-codex\\n");
+  process.exit(3);
+}
+if (stdin.includes("HANG")) {
+  await new Promise(() => undefined);
+}
+const outIdx = args.indexOf("--output-last-message");
+const schemaIdx = args.indexOf("--output-schema");
+const outPath = outIdx !== -1 ? args[outIdx + 1] : undefined;
+let payload = "codex:" + stdin.trim();
+if (schemaIdx !== -1) {
+  const schema = JSON.parse(readFileSync(args[schemaIdx + 1], "utf8"));
+  payload = JSON.stringify(
+    stdin.includes("BAD_SCHEMA")
+      ? { bad: 1 }
+      : {
+          ephemeral: args.includes("--ephemeral"),
+          hasFormatKey: JSON.stringify(schema).includes('"format"'),
+          prompt: stdin.trim()
+        }
+  );
+}
+if (outPath) {
+  writeFileSync(outPath, payload, "utf8");
+} else {
+  process.stdout.write(payload);
+}
+`
+    );
+
+    const codexGen = createCodexTextGenerator({
+      binPath: codexBin,
+      modelId: "gpt-5.5",
+      timeoutMs: 5000,
+    });
+    const plainCodex = await codexGen.generate({
+      prompt: "hello codex",
+      system: "system rule",
+    });
+    expect(plainCodex.text, "Codex plain text").toBe(
+      "codex:system rule\n\nhello codex"
+    );
+
+    const structuredCodex = await codexGen.generateObject({
+      prompt: "https://example.com/codex",
+      schema: jsonSchema<{
+        ephemeral: boolean;
+        hasFormatKey: boolean;
+        prompt: string;
+      }>({
+        properties: {
+          ephemeral: { type: "boolean" },
+          hasFormatKey: { type: "boolean" },
+          prompt: { format: "uri", type: "string" },
+        },
+        required: ["ephemeral", "hasFormatKey", "prompt"],
+        type: "object",
+      }),
+    });
+    expect(
+      structuredCodex.output,
+      "Codex structured output strips unsupported schema keys"
+    ).toEqual({
+      ephemeral: true,
+      hasFormatKey: false,
+      prompt: "https://example.com/codex",
+    });
+
+    await expect(
+      codexGen.generateObject({
+        prompt: "BAD_SCHEMA",
+        schema: z.object({ prompt: z.string() }),
+      }),
+      "Codex rejects invalid structured output"
+    ).rejects.toThrow(
+      "Codex text generation returned invalid structured output."
+    );
+
+    const codexSecretError = await codexGen
+      .generate({ prompt: "FAIL_SECRET" })
+      .catch((error: Error) => error.message);
+    expect(codexSecretError, "Codex failure is secret-safe").toContain(
+      "exit code 3"
+    );
+    expect(
+      codexSecretError,
+      "Codex failure redacts stderr secret"
+    ).not.toContain("sk-live-secret-codex");
+
+    const abortController = new AbortController();
+    const abortedCodex = codexGen.generate({
+      prompt: "HANG",
+      signal: abortController.signal,
+    });
+    setTimeout(() => abortController.abort(new Error("caller aborted")), 40);
+    await expect(abortedCodex, "Codex honors AbortSignal").rejects.toThrow(
+      "caller aborted"
+    );
+  });
+});

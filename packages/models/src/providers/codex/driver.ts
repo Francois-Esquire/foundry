@@ -1,4 +1,5 @@
 import {
+  type HarnessPermissionResult,
   type HarnessTurnDriver,
   type StreamPart,
   validateHarnessProfile,
@@ -10,8 +11,9 @@ import type { DriverRun } from "../harness/tool-report";
 import { AppServerConnection } from "./app-server";
 import {
   authenticate,
-  codexSandbox,
+  CODEX_SUPPORTED_RUNTIME_MODES,
   refreshSubscription,
+  resolveCodexPosture,
 } from "./authorization";
 import { createCodexEvents } from "./events";
 import { answerRequest, dynamicTools } from "./tools";
@@ -41,6 +43,12 @@ export interface CodexSubscriptionTokens {
   chatgptPlanType?: string;
 }
 
+interface HeldPermit {
+  readonly cleanup: () => void;
+  readonly release: () => void;
+  readonly threadId?: string;
+}
+
 export function createCodexDriver(
   options: CodexDriverOptions
 ): HarnessTurnDriver {
@@ -53,19 +61,98 @@ export function createCodexDriver(
   let turnId: string | undefined;
   let running = false;
   let acceptingEvents = false;
+  let deferredInterrupt = false;
   let removeTurnAbort: (() => void) | undefined;
+  const deferredToolCallIds = new Set<string>();
+  const heldPermits = new Map<string, HeldPermit>();
   const childTurns = new Map<
     string,
     { turnId: string; abort: AbortController }
   >();
   const subscribedChildren = new Set<string>();
   const finishedTurns = new Set<string>();
-  const turnDefaults = {
-    approvalPolicy: "untrusted",
-    approvalsReviewer: "user",
-    cwd: options.cwd,
-    model: options.modelId,
-  } as const;
+
+  const releasePermit = (toolCallId: string) => {
+    const held = heldPermits.get(toolCallId);
+    if (!held) {
+      return;
+    }
+    heldPermits.delete(toolCallId);
+    held.cleanup();
+    held.release();
+  };
+
+  const releaseThreadPermits = (threadId: string) => {
+    for (const [toolCallId, held] of heldPermits) {
+      if (held.threadId === threadId) {
+        releasePermit(toolCallId);
+      }
+    }
+  };
+
+  const releaseAllPermits = () => {
+    for (const toolCallId of [...heldPermits.keys()]) {
+      releasePermit(toolCallId);
+    }
+  };
+
+  const interruptTurn = (targetThreadId?: string) => {
+    const liveConnection = connection;
+    if (!liveConnection) {
+      return;
+    }
+    if (
+      targetThreadId !== undefined &&
+      targetThreadId !== parentThreadId &&
+      childTurns.has(targetThreadId)
+    ) {
+      const childTurn = childTurns.get(targetThreadId);
+      if (childTurn) {
+        liveConnection
+          .request("turn/interrupt", {
+            threadId: targetThreadId,
+            turnId: childTurn.turnId,
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+    if (parentThreadId && turnId) {
+      liveConnection
+        .request("turn/interrupt", {
+          threadId: parentThreadId,
+          turnId,
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  const holdPermit = (
+    toolCallId: string,
+    permit: Pick<
+      Extract<HarnessPermissionResult, { behavior: "allow" }>,
+      "release" | "signal"
+    >,
+    targetThreadId?: string
+  ): boolean => {
+    if (permit.signal?.aborted) {
+      permit.release?.();
+      return false;
+    }
+    releasePermit(toolCallId);
+    const onAbort = () => {
+      releasePermit(toolCallId);
+      interruptTurn(targetThreadId);
+    };
+    permit.signal?.addEventListener("abort", onAbort, { once: true });
+    heldPermits.set(toolCallId, {
+      cleanup: () => permit.signal?.removeEventListener("abort", onAbort),
+      release: () => permit.release?.(),
+      ...(targetThreadId === undefined ? {} : { threadId: targetThreadId }),
+    });
+    return true;
+  };
+
   const finishTurn = (completedTurnId?: string) => {
     const endedTurnId = completedTurnId ?? turnId;
     if (endedTurnId) {
@@ -73,11 +160,15 @@ export function createCodexDriver(
     }
     running = false;
     acceptingEvents = false;
+    deferredInterrupt = false;
+    deferredToolCallIds.clear();
     turnId = undefined;
+    releaseAllPermits();
     removeTurnAbort?.();
     removeTurnAbort = undefined;
     queue?.close();
   };
+
   const updateTurn = (params: Record<string, unknown>) => {
     const turn = record(params.turn);
     if (running && typeof turn.id === "string") {
@@ -85,6 +176,7 @@ export function createCodexDriver(
       finishedTurns.delete(turn.id);
     }
   };
+
   const receive = async (
     method: string,
     params: Record<string, unknown>,
@@ -110,11 +202,12 @@ export function createCodexDriver(
       );
       return;
     }
-    const activityId = liveEvents.activityId(params.threadId);
-    const childTurn =
-      typeof params.threadId === "string"
-        ? childTurns.get(params.threadId)
-        : undefined;
+    const targetThreadId =
+      typeof params.threadId === "string" ? params.threadId : undefined;
+    const activityId = liveEvents.activityId(targetThreadId);
+    const childTurn = targetThreadId
+      ? childTurns.get(targetThreadId)
+      : undefined;
     const signal = running
       ? AbortSignal.any([run.signal, processAbort.signal])
       : processAbort.signal;
@@ -136,6 +229,16 @@ export function createCodexDriver(
         {
           activityId,
           agentId: options.agentId,
+          holdPermit: (toolCallId, permit) =>
+            holdPermit(toolCallId, permit, targetThreadId),
+          onDeferredInterrupt: (toolCallId) => {
+            deferredInterrupt = true;
+            deferredToolCallIds.add(toolCallId);
+            if (targetThreadId && targetThreadId !== parentThreadId) {
+              interruptTurn(targetThreadId);
+            }
+            interruptTurn(parentThreadId);
+          },
           recordStep: (call) => liveEvents.recordStep({ ...call, activityId }),
         }
       );
@@ -146,6 +249,7 @@ export function createCodexDriver(
       liveConnection.respondError(id, "Codex subagent turn interrupted.");
     }
   };
+
   const startProcess = async (run: DriverRun) => {
     processAbort = new AbortController();
     const initializingAbort = processAbort;
@@ -167,12 +271,15 @@ export function createCodexDriver(
       isActiveParentTurn: (eventTurnId) =>
         acceptingEvents &&
         (eventTurnId === undefined || !finishedTurns.has(eventTurnId)),
+      isDeferredInterrupt: () => deferredInterrupt,
+      isDeferredToolCall: (toolCallId) => deferredToolCallIds.has(toolCallId),
       isParentThread: (threadId) =>
         threadId === undefined || threadId === parentThreadId,
       onChildTurn: (threadId, turn) => {
         if (typeof turn.id === "string" && turn.status === "inProgress") {
           if (childTurns.get(threadId)?.turnId !== turn.id) {
             childTurns.get(threadId)?.abort.abort();
+            releaseThreadPermits(threadId);
             childTurns.set(threadId, {
               abort: new AbortController(),
               turnId: turn.id,
@@ -181,9 +288,11 @@ export function createCodexDriver(
         } else {
           childTurns.get(threadId)?.abort.abort();
           childTurns.delete(threadId);
+          releaseThreadPermits(threadId);
         }
       },
       onComplete: finishTurn,
+      onItemCompleted: releasePermit,
       onTurn: updateTurn,
       push: (part) => {
         if (acceptingEvents) {
@@ -230,7 +339,7 @@ export function createCodexDriver(
         childTurns.clear();
         finishedTurns.clear();
         parentThreadId = undefined;
-        if (running) {
+        if (running && !deferredInterrupt) {
           queue?.push({ error, type: "error" });
         }
         finishTurn();
@@ -244,10 +353,22 @@ export function createCodexDriver(
     connection.notify("initialized");
     await authenticate(connection, options);
   };
+
   return {
-    capabilities: { interruption: true, steering: true },
+    capabilities: {
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: true,
+      nativeCodingTools: true,
+      nativeQuestions: true,
+      resume: true,
+      steering: true,
+      structuredOutput: true,
+      supportedRuntimeModes: CODEX_SUPPORTED_RUNTIME_MODES,
+    },
     async close() {
       const liveEvents = events;
+      releaseAllPermits();
       connection?.close();
       processAbort?.abort();
       await liveEvents?.close();
@@ -268,11 +389,25 @@ export function createCodexDriver(
         throw new Error("Codex driver already has an active turn.");
       }
       run.signal.throwIfAborted();
-      const sandbox = codexSandbox(run.profile, options.sandboxPolicy);
+      const posture = resolveCodexPosture(run.profile, {
+        cwd: options.cwd,
+        networkAccess: options.networkAccess,
+        sandboxPolicy: options.sandboxPolicy,
+      });
       const text = inputText(run.input);
       running = true;
+      deferredInterrupt = false;
+      deferredToolCallIds.clear();
       currentRun = run;
       queue = eventStream<StreamPart>();
+      const turnConfig = {
+        approvalPolicy: posture.approvalPolicy,
+        ...(posture.approvalsReviewer === undefined
+          ? {}
+          : { approvalsReviewer: posture.approvalsReviewer }),
+        cwd: options.cwd,
+        model: options.modelId,
+      };
       try {
         if (!connection) {
           await startProcess(run);
@@ -296,9 +431,9 @@ export function createCodexDriver(
           await liveConnection.request(
             resumeId ? "thread/resume" : "thread/start",
             {
-              ...turnDefaults,
+              ...turnConfig,
               developerInstructions: options.instructions ?? "",
-              sandbox,
+              sandbox: posture.sandbox,
               ...threadIdentity,
             }
           )
@@ -312,19 +447,10 @@ export function createCodexDriver(
         acceptingEvents = true;
         const turn = record(
           await liveConnection.request("turn/start", {
-            ...turnDefaults,
+            ...turnConfig,
             input: [{ text, text_elements: [], type: "text" }],
             ...structuredOutput(run),
-            sandboxPolicy:
-              sandbox === "read-only"
-                ? { type: "readOnly" }
-                : {
-                    excludeSlashTmp: true,
-                    excludeTmpdirEnvVar: true,
-                    networkAccess: options.networkAccess ?? false,
-                    type: "workspaceWrite",
-                    writableRoots: [options.cwd],
-                  },
+            sandboxPolicy: posture.sandboxPolicy,
             threadId,
           })
         );
@@ -373,7 +499,7 @@ async function threadParameters(run: DriverRun, resumeId?: string) {
 
 function structuredOutput(run: DriverRun) {
   const schema = run.responseFormat?.schema;
-  return schema ? { outputSchema: outputSchema(schema) } : {};
+  return schema ? { outputSchema: sanitizeCodexOutputSchema(schema) } : {};
 }
 
 const UNSUPPORTED_SCHEMA_KEYS = new Set([
@@ -389,9 +515,9 @@ const UNSUPPORTED_SCHEMA_KEYS = new Set([
   "title",
 ]);
 
-function outputSchema(value: unknown): unknown {
+export function sanitizeCodexOutputSchema(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map(outputSchema);
+    return value.map(sanitizeCodexOutputSchema);
   }
   if (typeof value !== "object" || value === null) {
     return value;
@@ -402,11 +528,11 @@ function outputSchema(value: unknown): unknown {
       result[key] = Object.fromEntries(
         Object.entries(entry).map(([name, schema]) => [
           name,
-          outputSchema(schema),
+          sanitizeCodexOutputSchema(schema),
         ])
       );
     } else if (!UNSUPPORTED_SCHEMA_KEYS.has(key)) {
-      result[key] = outputSchema(entry);
+      result[key] = sanitizeCodexOutputSchema(entry);
     }
   }
   return result;
