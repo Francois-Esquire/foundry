@@ -3,7 +3,7 @@ import { createNativeActivities } from "../harness/native-activity";
 import { nonEmpty, record } from "../harness/payload";
 import { type DriverRun, toolReporter } from "../harness/tool-report";
 import {
-  hasToolCallContradiction,
+  hasToolCallIdentityContradiction,
   matchFoundryMcpToolCall,
 } from "./permissions";
 import type { AcpDriverOptions, AcpPermissionToolCall } from "./types";
@@ -281,7 +281,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
     }
     if (
       previous !== undefined &&
-      hasToolCallContradiction(previous, incoming)
+      hasToolCallIdentityContradiction(previous, incoming)
     ) {
       contradictedToolCallIds.add(toolCallId);
       toolStates.set(toolCallId, next);

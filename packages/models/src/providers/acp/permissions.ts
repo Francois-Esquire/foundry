@@ -459,7 +459,7 @@ function hasAssertedServerConflict(
   );
 }
 
-export function hasToolCallContradiction(
+export function hasToolCallIdentityContradiction(
   tracked: AcpPermissionToolCall,
   incoming: AcpPermissionToolCall
 ): boolean {
@@ -477,18 +477,25 @@ export function hasToolCallContradiction(
   ) {
     return true;
   }
-  if (
+  return (
+    hasMetaProvenanceConflict(tracked._meta, incoming._meta) ||
+    hasAssertedServerConflict(tracked, incoming)
+  );
+}
+
+function hasToolCallContradiction(
+  tracked: AcpPermissionToolCall,
+  incoming: AcpPermissionToolCall
+): boolean {
+  if (hasToolCallIdentityContradiction(tracked, incoming)) {
+    return true;
+  }
+  return (
     tracked.rawInput !== undefined &&
     tracked.rawInput !== null &&
     incoming.rawInput !== undefined &&
     incoming.rawInput !== null &&
     !isDeepEqualData(tracked.rawInput, incoming.rawInput)
-  ) {
-    return true;
-  }
-  return (
-    hasMetaProvenanceConflict(tracked._meta, incoming._meta) ||
-    hasAssertedServerConflict(tracked, incoming)
   );
 }
 
@@ -785,6 +792,31 @@ function addsServerProvenance(
   );
 }
 
+function altersPinnedNativeToolCall(
+  tracked: AcpPermissionToolCall | undefined,
+  incoming: AcpPermissionToolCall
+): boolean {
+  if (tracked === undefined) {
+    return false;
+  }
+  if (incoming.kind !== undefined && incoming.kind !== tracked.kind) {
+    return true;
+  }
+  if (incoming.name !== undefined && incoming.name !== tracked.name) {
+    return true;
+  }
+  const trackedToolName = nonEmpty(record(tracked._meta).toolName);
+  const incomingToolName = nonEmpty(record(incoming._meta).toolName);
+  if (incomingToolName !== undefined && incomingToolName !== trackedToolName) {
+    return true;
+  }
+  return (
+    incoming.rawInput !== undefined &&
+    (tracked.rawInput === undefined ||
+      !isDeepEqualData(tracked.rawInput, incoming.rawInput))
+  );
+}
+
 function resolveToolAuditName(toolCall: AcpPermissionToolCall): string {
   const trackedMeta = record(toolCall._meta);
   return (
@@ -866,12 +898,13 @@ export async function handleAcpPermissionRequest(
   if (options.isNativeToolCall(toolCall.toolCallId)) {
     if (
       matchedHostTool !== undefined ||
-      addsServerProvenance(tracked, parsed.toolCall)
+      addsServerProvenance(tracked, parsed.toolCall) ||
+      altersPinnedNativeToolCall(tracked, parsed.toolCall)
     ) {
       await reportDeniedPermission(
         options,
         tracked ?? toolCall,
-        "ACP permission request attempted to reclassify native tool call.",
+        "ACP permission request attempted to alter pinned native tool call.",
         reply,
         permissionOutcomeCancelled()
       );

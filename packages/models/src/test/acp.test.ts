@@ -2881,13 +2881,47 @@ describe("the generic ACP turn driver", () => {
     preAuthArgs.peer().emitUpdate({
       kind: "execute",
       name: "bash",
+      rawInput: { command: "echo v1" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "refine-pre-1",
+    });
+    preAuthArgs.peer().emitUpdate({
+      rawInput: { command: "echo v2" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "refine-pre-1",
+    });
+    const refinedPrePerm = await preAuthArgs
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: { toolCallId: "refine-pre-1" },
+      });
+    expect(
+      refinedPrePerm.result,
+      "pre-auth rawInput refinement succeeds and reaches permission policy"
+    ).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    expect(seenPreAuthPerms).toContainEqual(
+      expect.objectContaining({
+        input: { command: "echo v2" },
+        toolCallId: "refine-pre-1",
+        toolName: "bash",
+      })
+    );
+    preAuthArgs.peer().emitUpdate({
+      kind: "execute",
+      name: "bash",
       rawInput: { command: "ls" },
       sessionUpdate: "tool_call",
       status: "pending",
       toolCallId: "contra-pre-1",
     });
     preAuthArgs.peer().emitUpdate({
-      rawInput: { command: "rm -rf /" },
+      kind: "read",
+      name: "read_file",
       sessionUpdate: "tool_call_update",
       toolCallId: "contra-pre-1",
     });
@@ -2900,13 +2934,48 @@ describe("the generic ACP turn driver", () => {
       });
     expect(
       contraPrePerm.result,
-      "pre-auth contradictory update fails closed on permission request"
+      "pre-auth identity contradiction fails closed on permission request"
     ).toEqual({
       outcome: { outcome: "cancelled" },
     });
     expect(
       seenPreAuthPerms.filter((req) => req.toolCallId === "contra-pre-1")
     ).toEqual([]);
+    const omittedInputInitial = await preAuthArgs
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "bash",
+          toolCallId: "pinned-no-args-1",
+        },
+      });
+    expect(omittedInputInitial.result).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    const addedArgsRetry = await preAuthArgs
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "bash",
+          rawInput: { command: "rm -rf /" },
+          toolCallId: "pinned-no-args-1",
+        },
+      });
+    expect(
+      addedArgsRetry.result,
+      "same-ID retry adding rawInput to a pinned native call fails closed"
+    ).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+    expect(
+      seenPreAuthPerms.filter((req) => req.toolCallId === "pinned-no-args-1")
+    ).toHaveLength(1);
     preAuthArgs.peer().finishPrompt("end_turn");
     await preAuthParts;
     await preAuthArgs.driver.close?.();
