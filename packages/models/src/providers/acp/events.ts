@@ -262,7 +262,7 @@ export function createAcpEvents(options: AcpEventsOptions) {
     toolCallId: string,
     toolCall: AcpPermissionToolCall
   ): void => {
-    const tokens = assertedServerTokens(toolCall);
+    const tokens = assertedServerTokens(toolCall, options.serverName);
     if (tokens.length === 0) {
       return;
     }
@@ -285,11 +285,17 @@ export function createAcpEvents(options: AcpEventsOptions) {
     if (
       priorServers !== undefined &&
       priorServers.size > 0 &&
-      assertedServerTokens(incoming).some((token) => !priorServers.has(token))
+      assertedServerTokens(incoming, options.serverName).some(
+        (token) => !priorServers.has(token)
+      )
     ) {
       return true;
     }
-    return hasRawInputServerProvenanceDrop(previous, incoming);
+    return hasRawInputServerProvenanceDrop(
+      previous,
+      incoming,
+      options.serverName
+    );
   };
 
   const mergeToolCall = (
@@ -319,7 +325,11 @@ export function createAcpEvents(options: AcpEventsOptions) {
     }
     if (
       previous !== undefined &&
-      (hasToolCallIdentityContradiction(previous, incoming) ||
+      (hasToolCallIdentityContradiction(
+        previous,
+        incoming,
+        options.serverName
+      ) ||
         hasPreAuthServerContradiction(toolCallId, previous, incoming))
     ) {
       contradictedToolCallIds.add(toolCallId);

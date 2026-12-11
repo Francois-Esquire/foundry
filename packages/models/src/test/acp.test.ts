@@ -3095,6 +3095,50 @@ describe("the generic ACP turn driver", () => {
     ).toEqual({
       outcome: { outcome: "cancelled" },
     });
+    reclassGuard.peer().emitUpdate({
+      name: "mcp__editor_foundry_a1b2c3d4__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hermes-foundry-1",
+    });
+    const hermesFoundryPerm = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "mcp__editor_foundry_a1b2c3d4__lookup",
+          toolCallId: "hermes-foundry-1",
+        },
+      });
+    expect(
+      hermesFoundryPerm.result,
+      "Hermes alias for Foundry server canonicalizes cleanly across update and permission hop"
+    ).toEqual({
+      outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+    reclassGuard.peer().emitUpdate({
+      name: "mcp__editor_other_a1b2c3d4__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hermes-foreign-1",
+    });
+    const hermesForeignClaim = await reclassGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          _meta: { serverName: "foundry" },
+          toolCallId: "hermes-foreign-1",
+        },
+      });
+    expect(
+      hermesForeignClaim.result,
+      "foreign Hermes alias stays distinct and fails closed on Foundry claim"
+    ).toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
     reclassGuard.peer().finishPrompt("end_turn");
     await reclassParts;
     await reclassGuard.driver.close?.();

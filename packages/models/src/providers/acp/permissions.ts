@@ -246,6 +246,15 @@ function matchesFoundryServer(candidate: string, serverName: string): boolean {
   );
 }
 
+function canonicalizeServerToken(
+  candidate: string,
+  serverName: string
+): string {
+  return matchesFoundryServer(candidate, serverName)
+    ? normalizeServerToken(serverName)
+    : normalizeServerToken(candidate);
+}
+
 function extractMcpQualifiedParts(
   candidate: string | undefined
 ): { readonly server: string; readonly tool: string } | undefined {
@@ -283,16 +292,18 @@ function assertedServerCandidates(
 }
 
 export function assertedServerTokens(
-  toolCall: AcpPermissionToolCall
+  toolCall: AcpPermissionToolCall,
+  serverName: string
 ): readonly string[] {
   return assertedServerCandidates(toolCall)
     .filter((entry): entry is string => entry !== undefined)
-    .map(normalizeServerToken);
+    .map((candidate) => canonicalizeServerToken(candidate, serverName));
 }
 
 function rawInputServerTokens(
   rawInput: unknown,
-  meta: Record<string, unknown> | undefined
+  meta: Record<string, unknown> | undefined,
+  serverName: string
 ): readonly string[] {
   const inputRecord = record(rawInput);
   const metaRecord = record(meta);
@@ -303,19 +314,21 @@ function rawInputServerTokens(
       : []),
   ]
     .filter((entry): entry is string => entry !== undefined)
-    .map(normalizeServerToken);
+    .map((candidate) => canonicalizeServerToken(candidate, serverName));
 }
 
 export function hasRawInputServerProvenanceDrop(
   previous: AcpPermissionToolCall,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
   if (incoming.rawInput === undefined) {
     return false;
   }
   const previousTokens = rawInputServerTokens(
     previous.rawInput,
-    previous._meta
+    previous._meta,
+    serverName
   );
   if (previousTokens.length === 0) {
     return false;
@@ -325,7 +338,7 @@ export function hasRawInputServerProvenanceDrop(
       ? { ...previous._meta, ...incoming._meta }
       : undefined;
   const incomingTokens = new Set(
-    rawInputServerTokens(incoming.rawInput, effectiveMeta)
+    rawInputServerTokens(incoming.rawInput, effectiveMeta, serverName)
   );
   return previousTokens.some((token) => !incomingTokens.has(token));
 }
@@ -339,7 +352,7 @@ export function hasForeignServerToken(
   }
   const expected = normalizeServerToken(serverName);
   for (const token of tokens) {
-    if (token !== expected) {
+    if (canonicalizeServerToken(token, serverName) !== expected) {
       return true;
     }
   }
@@ -508,26 +521,22 @@ function hasMetaProvenanceConflict(
 
 function hasAssertedServerConflict(
   tracked: AcpPermissionToolCall,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
-  const trackedServers = assertedServerCandidates(tracked).filter(
-    (entry): entry is string => entry !== undefined
-  );
-  const incomingServers = assertedServerCandidates(incoming).filter(
-    (entry): entry is string => entry !== undefined
-  );
+  const trackedServers = assertedServerTokens(tracked, serverName);
+  const incomingServers = assertedServerTokens(incoming, serverName);
   if (trackedServers.length === 0 || incomingServers.length === 0) {
     return false;
   }
-  const trackedNormalized = new Set(trackedServers.map(normalizeServerToken));
-  return incomingServers.some(
-    (candidate) => !trackedNormalized.has(normalizeServerToken(candidate))
-  );
+  const trackedCanonical = new Set(trackedServers);
+  return incomingServers.some((candidate) => !trackedCanonical.has(candidate));
 }
 
 export function hasToolCallIdentityContradiction(
   tracked: AcpPermissionToolCall,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
   if (
     tracked.kind !== undefined &&
@@ -545,15 +554,16 @@ export function hasToolCallIdentityContradiction(
   }
   return (
     hasMetaProvenanceConflict(tracked._meta, incoming._meta) ||
-    hasAssertedServerConflict(tracked, incoming)
+    hasAssertedServerConflict(tracked, incoming, serverName)
   );
 }
 
 function hasToolCallContradiction(
   tracked: AcpPermissionToolCall,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
-  if (hasToolCallIdentityContradiction(tracked, incoming)) {
+  if (hasToolCallIdentityContradiction(tracked, incoming, serverName)) {
     return true;
   }
   return (
@@ -567,14 +577,15 @@ function hasToolCallContradiction(
 
 function mergePermissionToolCall(
   tracked: AcpPermissionToolCall | undefined,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ):
   | { readonly conflicted: true; readonly toolCall: AcpPermissionToolCall }
   | { readonly conflicted: false; readonly toolCall: AcpPermissionToolCall } {
   if (tracked === undefined) {
     return { conflicted: false, toolCall: incoming };
   }
-  if (hasToolCallContradiction(tracked, incoming)) {
+  if (hasToolCallContradiction(tracked, incoming, serverName)) {
     return { conflicted: true, toolCall: tracked };
   }
   const mergedMeta =
@@ -837,27 +848,14 @@ async function authorizeNativeToolCall(
 
 function addsServerProvenance(
   tracked: AcpPermissionToolCall | undefined,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
   const trackedServers = new Set(
-    (tracked ? assertedServerCandidates(tracked) : [])
-      .filter((entry): entry is string => entry !== undefined)
-      .map(normalizeServerToken)
+    tracked ? assertedServerTokens(tracked, serverName) : []
   );
-  if (
-    assertedServerCandidates(incoming).some(
-      (candidate) =>
-        candidate !== undefined &&
-        !trackedServers.has(normalizeServerToken(candidate))
-    )
-  ) {
-    return true;
-  }
-  const trackedMeta = record(tracked?._meta);
-  const incomingMeta = record(incoming._meta);
-  return (
-    nonEmpty(incomingMeta.server) !== undefined &&
-    trackedMeta.server !== incomingMeta.server
+  return assertedServerTokens(incoming, serverName).some(
+    (token) => !trackedServers.has(token)
   );
 }
 
@@ -917,12 +915,13 @@ async function reportDeniedPermission(
 
 function hasLatchedServerConflict(
   priorServers: ReadonlySet<string> | undefined,
-  incoming: AcpPermissionToolCall
+  incoming: AcpPermissionToolCall,
+  serverName: string
 ): boolean {
   if (priorServers === undefined || priorServers.size === 0) {
     return false;
   }
-  return assertedServerTokens(incoming).some(
+  return assertedServerTokens(incoming, serverName).some(
     (token) => !priorServers.has(token)
   );
 }
@@ -956,7 +955,11 @@ export async function handleAcpPermissionRequest(
     return;
   }
 
-  const merged = mergePermissionToolCall(tracked, parsed.toolCall);
+  const merged = mergePermissionToolCall(
+    tracked,
+    parsed.toolCall,
+    options.serverName
+  );
   if (merged.conflicted) {
     await reportDeniedPermission(
       options,
@@ -967,7 +970,9 @@ export async function handleAcpPermissionRequest(
     );
     return;
   }
-  if (hasLatchedServerConflict(priorServers, parsed.toolCall)) {
+  if (
+    hasLatchedServerConflict(priorServers, parsed.toolCall, options.serverName)
+  ) {
     await reportDeniedPermission(
       options,
       tracked ?? parsed.toolCall,
@@ -990,7 +995,7 @@ export async function handleAcpPermissionRequest(
   if (options.isNativeToolCall(toolCall.toolCallId)) {
     if (
       matchedHostTool !== undefined ||
-      addsServerProvenance(tracked, parsed.toolCall) ||
+      addsServerProvenance(tracked, parsed.toolCall, options.serverName) ||
       altersPinnedNativeToolCall(tracked, parsed.toolCall)
     ) {
       await reportDeniedPermission(
