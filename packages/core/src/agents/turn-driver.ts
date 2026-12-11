@@ -9,6 +9,7 @@ import type {
 import type {
   HarnessPermissionCallback,
   HarnessPermissionProfile,
+  RuntimeMode,
 } from "./permission";
 import type {
   DeferredQuestionRequest,
@@ -25,9 +26,13 @@ export interface HarnessCapabilities {
   deferredQuestions?: boolean;
   detach?: boolean;
   interruption: boolean;
+  nativeAutoReview?: boolean;
+  nativeCodingTools?: boolean;
+  nativeQuestions?: boolean;
   resume?: boolean;
   steering: boolean;
   structuredOutput?: boolean;
+  supportedRuntimeModes?: readonly RuntimeMode[];
 }
 
 export type HarnessResponseFormat = Extract<

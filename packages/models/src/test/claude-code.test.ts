@@ -31,6 +31,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { type FakeCli, fakeClaudeCli } from "./helpers/fake-cli";
+import { openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1282,7 +1283,9 @@ describe("the Claude Code provider", () => {
         },
         env: machine(fake),
       });
-      const result = await provider.languageModel("sonnet").doGenerate(CALL);
+      const result = await openLanguageModel(provider, "sonnet").doGenerate(
+        CALL
+      );
       costs.push(claudeCodeCallCost(result.providerMetadata));
     }
     expect(costs).toEqual(rows.map(() => undefined));
@@ -1298,7 +1301,7 @@ describe("the Claude Code provider", () => {
       env: machine(fake),
     });
     const generated = Promise.resolve(
-      provider.languageModel("sonnet").doGenerate(CALL)
+      openLanguageModel(provider, "sonnet").doGenerate(CALL)
     );
     generated.catch(() => undefined);
     await vi.waitFor(
@@ -1311,7 +1314,7 @@ describe("the Claude Code provider", () => {
     );
     expect(fake.records(), "forgotten after exit").toEqual([]);
 
-    const streamed = await provider.languageModel("sonnet").doStream(CALL);
+    const streamed = await openLanguageModel(provider, "sonnet").doStream(CALL);
     const errors: string[] = [];
     for await (const part of streamed.stream as unknown as AsyncIterable<{
       type: string;
@@ -1367,7 +1370,7 @@ describe("the Claude Code provider", () => {
     expect(
       limits.map((nativeMaxTurns) =>
         attempt(() =>
-          claudeCodeProvider({ env: {} }).languageModel("sonnet", {
+          openLanguageModel(claudeCodeProvider({ env: {} }), "sonnet", {
             nativeMaxTurns,
           })
         )
@@ -1381,7 +1384,7 @@ describe("the Claude Code provider", () => {
     expect(
       [1, 100].map((nativeMaxTurns) =>
         attempt(() =>
-          claudeCodeProvider({ env: {} }).languageModel("sonnet", {
+          openLanguageModel(claudeCodeProvider({ env: {} }), "sonnet", {
             nativeMaxTurns,
           })
         )

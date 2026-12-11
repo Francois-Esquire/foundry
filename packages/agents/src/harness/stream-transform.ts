@@ -165,9 +165,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         break;
       case "tool-result":
         handlers?.onToolResult?.({
-          isError: event.isError,
+          ...(event.isError === undefined ? {} : { isError: event.isError }),
           output: event.output,
-          preliminary: event.preliminary,
+          ...(event.preliminary === undefined
+            ? {}
+            : { preliminary: event.preliminary }),
+          ...(event.reason === undefined ? {} : { reason: event.reason }),
+          ...(event.status === undefined ? {} : { status: event.status }),
           toolCallId: event.toolCallId,
         });
         break;
@@ -205,6 +209,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
     let finish: Extract<SdkStreamPart, { type: "finish" }> | undefined;
+    const deniedReasons = new Map<string, string>();
     let hasApprovalRequest = false;
     let hasDeferredQuestion = false;
     let yielded = false;
@@ -326,6 +331,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
 
     const approvalRequest = async (part: RegisteredApprovalRequestPart) => {
+      if (part.isAutomatic === true) {
+        return;
+      }
       const { approvalId, capability, signature, toolCall: call } = part;
       if (!capability) {
         throw new Error(
@@ -376,13 +384,35 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const stored = await append({
         isError: true,
         output,
+        status: "failed",
         toolCallId,
         type: "tool_result",
       });
       await emit({
         isError: true,
         output: stored.output,
+        status: "failed",
         toolCallId,
+        type: "tool-result",
+      });
+    };
+
+    const toolOutputDenied = async (
+      part: Extract<SdkStreamPart, { type: "tool-output-denied" }>
+    ) => {
+      const reason = deniedReasons.get(part.toolCallId);
+      deniedReasons.delete(part.toolCallId);
+      const stored = await append({
+        ...(reason === undefined ? {} : { reason }),
+        status: "denied",
+        toolCallId: part.toolCallId,
+        type: "tool_result",
+      });
+      await emit({
+        output: undefined,
+        ...(stored.reason === undefined ? {} : { reason: stored.reason }),
+        status: "denied",
+        toolCallId: part.toolCallId,
         type: "tool-result",
       });
     };
@@ -451,11 +481,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           ? {
               isError: true,
               output: emittedOutput,
+              status: "failed",
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
           : {
               output: emittedOutput,
+              status: "complete",
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
@@ -470,6 +502,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         const processed = await applyPartPolicy(
           {
             approvalId: part.approvalId,
+            ...(part.approvalMode === undefined
+              ? {}
+              : { approvalMode: part.approvalMode }),
             capability: part.capability,
             input: part.input,
             name: part.toolName,
@@ -531,6 +566,14 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           break;
         case "tool-approval-request":
           await approvalRequest(part);
+          break;
+        case "tool-approval-response":
+          if (!part.approved && part.reason !== undefined) {
+            deniedReasons.set(part.toolCall.toolCallId, part.reason);
+          }
+          break;
+        case "tool-output-denied":
+          await toolOutputDenied(part);
           break;
         case "harness-approval-request":
           await harnessApprovalRequest(part);
@@ -785,6 +828,7 @@ function keptToolResult(
   try {
     return {
       output: keepToolOutput(output, toolName, toolCallId),
+      status: "complete",
       toolCallId,
       type: "tool_result",
     };
@@ -794,6 +838,7 @@ function keptToolResult(
     return {
       isError: true,
       output: error.message,
+      status: "failed",
       toolCallId,
       type: "tool_result",
     };

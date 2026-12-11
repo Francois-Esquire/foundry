@@ -152,12 +152,18 @@ describe("a driver's stream, transformed into a turn", () => {
             toolCallId: "call-1",
             type: "tool_call",
           },
-          { output: { hits: 2 }, toolCallId: "call-1", type: "tool_result" },
+          {
+            output: { hits: 2 },
+            status: "complete",
+            toolCallId: "call-1",
+            type: "tool_result",
+          },
           { text: "middle", type: "text" },
           { input: {}, name: "fetch", toolCallId: "call-2", type: "tool_call" },
           {
             isError: true,
             output: "fetch failed",
+            status: "failed",
             toolCallId: "call-2",
             type: "tool_result",
           },
@@ -259,6 +265,7 @@ describe("a driver's stream, transformed into a turn", () => {
             isError: true,
             output:
               'Tool "tool" (call call-9) returned a value with no JSON form, so the session cannot keep it: value.n has no JSON form: Do not know how to serialize a BigInt',
+            status: "failed",
             toolCallId: "call-9",
             type: "tool_result",
           },
@@ -768,9 +775,19 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       }
       return {
         ...part,
-        output: JSON.parse(
-          JSON.stringify(part.output).replaceAll("sk-secret", "[redacted]")
-        ),
+        ...(part.output === undefined
+          ? {}
+          : {
+              output: JSON.parse(
+                JSON.stringify(part.output).replaceAll(
+                  "sk-secret",
+                  "[redacted]"
+                )
+              ),
+            }),
+        ...(part.reason === undefined
+          ? {}
+          : { reason: part.reason.replaceAll("sk-secret", "[redacted]") }),
       };
     };
     const redactedStream = transformStream(
@@ -858,6 +875,244 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
     expect(unshrinkableMsg.parts, "mentions maxPartBytes").toContainEqual(
       expect.objectContaining({
         message: expect.stringContaining("maxPartBytes"),
+        type: "error",
+      })
+    );
+  });
+
+  it("handles automatic approvals, denied tool outputs, approvalMode, and denied truncation", async () => {
+    const encoder = new TextEncoder();
+    const seenToolResults: unknown[] = [];
+    const seenApprovals: unknown[] = [];
+    const flatUsage = usage({
+      inputTokens: 1,
+      outputTokens: 1,
+      totalTokens: 2,
+    });
+    const redactToolPart = (
+      part: Extract<SessionPart, { type: "tool_call" | "tool_result" }>
+    ) =>
+      part.type === "tool_call"
+        ? {
+            ...part,
+            input: JSON.parse(
+              JSON.stringify(part.input).replaceAll("sk-secret", "[redacted]")
+            ),
+          }
+        : {
+            ...part,
+            ...(part.reason === undefined
+              ? {}
+              : { reason: part.reason.replaceAll("sk-secret", "[redacted]") }),
+          };
+
+    const stream = transformStream(
+      from([
+        toolCall("c-allow", "read", { path: "a.ts" }),
+        {
+          approvalId: "ap-allow",
+          isAutomatic: true,
+          toolCall: toolCall("c-allow", "read", { path: "a.ts" }),
+          type: "tool-approval-request",
+        },
+        {
+          approvalId: "ap-allow",
+          approved: true,
+          toolCall: toolCall("c-allow", "read", { path: "a.ts" }),
+          type: "tool-approval-response",
+        },
+        toolResult("c-allow", { ok: true }),
+        toolCall("c-deny", "bash", { cmd: "rm -rf /" }),
+        {
+          approvalId: "ap-deny",
+          isAutomatic: true,
+          toolCall: toolCall("c-deny", "bash", { cmd: "rm -rf /" }),
+          type: "tool-approval-request",
+        },
+        {
+          approvalId: "ap-deny",
+          approved: false,
+          reason: "blocked by deny restriction sk-secret",
+          toolCall: toolCall("c-deny", "bash", { cmd: "rm -rf /" }),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "c-deny", toolName: "bash", type: "tool-output-denied" },
+        toolCall("c-bare", "bash", { cmd: "sudo" }),
+        { toolCallId: "c-bare", toolName: "bash", type: "tool-output-denied" },
+        {
+          approvalId: "ap-harness",
+          approvalMode: "deferred",
+          capability: { kind: "tool.call", source: "harness", tool: "Bash" },
+          input: { token: "sk-secret" },
+          toolCallId: "c-harness",
+          toolName: "Bash",
+          type: "harness-approval-request",
+        },
+        finish(flatUsage),
+      ]),
+      {
+        handlers: {
+          onApprovalRequest: (event) => seenApprovals.push(event),
+          onToolResult: (event) => seenToolResults.push(event),
+        },
+        partPolicy: { redactToolPart },
+      }
+    );
+    const events = await drain(stream);
+    const msg = await stream.message;
+    expect(await stream.outcome, "automatic approvals do not suspend").toBe(
+      "complete"
+    );
+    expect(
+      msg.parts.filter((part) => part.type === "tool_approval_request"),
+      "automatic approvals not persisted"
+    ).toEqual([]);
+    const expectedResults = [
+      { output: { ok: true }, status: "complete", toolCallId: "c-allow" },
+      {
+        reason: "blocked by deny restriction [redacted]",
+        status: "denied",
+        toolCallId: "c-deny",
+      },
+      { status: "denied", toolCallId: "c-bare" },
+    ];
+    expect(
+      msg.parts.filter((part) => part.type === "tool_result"),
+      "persisted tool results"
+    ).toEqual(
+      expectedResults.map((item) => ({ ...item, type: "tool_result" }))
+    );
+    const expectedEvents = expectedResults.map((item) => ({
+      output: undefined,
+      ...item,
+    }));
+    expect(seenToolResults, "onToolResult payloads").toEqual(expectedEvents);
+    expect(
+      events.filter((event) => event.type === "tool-result"),
+      "emitted tool-result events"
+    ).toEqual(expectedEvents.map((item) => ({ ...item, type: "tool-result" })));
+    expect(seenApprovals, "harness approval preserves approvalMode").toEqual([
+      expect.objectContaining({
+        approvalId: "ap-harness",
+        approvalMode: "deferred",
+        input: { token: "[redacted]" },
+        toolCallId: "c-harness",
+      }),
+    ]);
+
+    const truncated = transformStream(
+      from([
+        {
+          approvalId: "ap-long",
+          approved: false,
+          reason: "denied because ".repeat(40),
+          toolCall: toolCall("tc-d", "bash", {}),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "tc-d", toolName: "bash", type: "tool-output-denied" },
+        toolResult("tc-ok", "v".repeat(400)),
+        finish(flatUsage),
+      ]),
+      { partPolicy: { maxPartBytes: 128 } }
+    );
+    const truncEvents = await drain(truncated);
+    const truncMsg = await truncated.message;
+    const deniedPart = truncMsg.parts.find(
+      (part) => part.type === "tool_result" && part.toolCallId === "tc-d"
+    );
+    expect(deniedPart, "denied truncation preserves status").toEqual({
+      reason: expect.stringContaining("...[truncated]"),
+      status: "denied",
+      toolCallId: "tc-d",
+      type: "tool_result",
+    });
+    expect(
+      encoder.encode(JSON.stringify(deniedPart)).byteLength,
+      "truncated denied part fits maxPartBytes"
+    ).toBeLessThanOrEqual(128);
+    expect(
+      truncEvents,
+      "emitted denied carries truncated reason"
+    ).toContainEqual({
+      output: undefined,
+      reason:
+        deniedPart?.type === "tool_result" ? deniedPart.reason : undefined,
+      status: "denied",
+      toolCallId: "tc-d",
+      type: "tool-result",
+    });
+    expect(
+      truncMsg.parts.find(
+        (part) => part.type === "tool_result" && part.toolCallId === "tc-ok"
+      ),
+      "truncated complete preserves status"
+    ).toEqual({
+      output: { originalBytes: expect.any(Number), truncated: true },
+      status: "complete",
+      toolCallId: "tc-ok",
+      type: "tool_result",
+    });
+
+    const tightDenied = transformStream(
+      from([
+        {
+          approvalId: "ap-tight",
+          approved: false,
+          reason: "x".repeat(120),
+          toolCall: toolCall("c1", "bash", {}),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "c1", toolName: "bash", type: "tool-output-denied" },
+        finish(flatUsage),
+      ]),
+      { partPolicy: { maxPartBytes: 64 } }
+    );
+    await drain(tightDenied);
+    const tightMsg = await tightDenied.message;
+    expect(
+      tightMsg.status,
+      "tight denied part drops reason instead of failing"
+    ).toBe("complete");
+    expect(tightMsg.parts, "tight denied part keeps status").toEqual([
+      { status: "denied", toolCallId: "c1", type: "tool_result" },
+    ]);
+
+    const badExternalizeDenied = transformStream(
+      from([
+        {
+          approvalId: "ap-ext",
+          approved: false,
+          reason: "x".repeat(200),
+          toolCall: toolCall("c2", "bash", {}),
+          type: "tool-approval-response",
+        },
+        { toolCallId: "c2", toolName: "bash", type: "tool-output-denied" },
+        finish(flatUsage),
+      ]),
+      {
+        partPolicy: {
+          externalizePart: ({ part }) =>
+            part.type === "tool_result"
+              ? {
+                  output: { ref: "blob://d" },
+                  toolCallId: part.toolCallId,
+                  type: "tool_result",
+                }
+              : part,
+          maxPartBytes: 80,
+        },
+      }
+    );
+    await drain(badExternalizeDenied);
+    const badExtMsg = await badExternalizeDenied.message;
+    expect(badExtMsg.status, "externalizer dropping denied status fails").toBe(
+      "error"
+    );
+    expect(badExtMsg.parts, "names missing tool_result status").toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'preserve tool_result status "denied"'
+        ),
         type: "error",
       })
     );

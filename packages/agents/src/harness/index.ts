@@ -18,13 +18,20 @@ export type {
   HarnessQuestionResult,
   HarnessResponseFormat,
   HarnessToolEvent,
+  HarnessToolOutcome,
   HarnessTurnDriver,
   ModelLimits,
   ModelRoute,
   ObserveTurn,
+  ResolveRuntimeModeOptions,
+  RuntimeMode,
+  ToolResultSessionPart,
+  ToolResultStatus,
   TurnObservation,
 } from "@foundry/core/agents";
 export {
+  RUNTIME_MODES,
+  resolveRuntimeMode,
   SessionExpiredError,
   validateHarnessProfile,
 } from "@foundry/core/agents";
@@ -32,6 +39,7 @@ export {
   harnessActivityEventSchema,
   harnessActivitySchema,
   harnessActivityStopSchema,
+  toolResultStatus,
 } from "../schema";
 export type {
   HarnessActivityRecorder,

@@ -18,6 +18,7 @@ function settledTools(items: readonly ThreadItem[]): readonly Wanted[] {
   return items.flatMap((item) =>
     item.type === "thread-tool" &&
     item.status !== "running" &&
+    item.status !== "denied" &&
     item.session !== undefined &&
     item.call !== undefined
       ? [{ call: item.call, id: item.id, session: item.session }]

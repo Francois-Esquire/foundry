@@ -170,11 +170,7 @@ export function createDriverSession(
             onApprovalRequest: async (request) => {
               progress.emitted = true;
               await settings.onApprovalRequest?.(request);
-              const {
-                approvalMode: _approvalMode,
-                sessionId: _sessionId,
-                ...approval
-              } = request;
+              const { sessionId: _sessionId, ...approval } = request;
               await queue.enqueue({
                 ...approval,
                 type: "harness-approval-request",

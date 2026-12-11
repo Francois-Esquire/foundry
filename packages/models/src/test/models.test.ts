@@ -7,9 +7,11 @@ import {
   formatSelection,
   fromSdk,
   isModelObservabilityEnabled,
+  languageModelTextGenerator,
   type ModelKind,
   type ModelSelection,
   Models,
+  modelErrors,
   observeAgentTurn,
   type Provider,
   type ProviderModelDefinition,
@@ -29,6 +31,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { z } from "zod";
 import { fakeProvider } from "./helpers/fake-provider";
 import {
   type Answer,
@@ -797,4 +800,117 @@ it("reads the cost of a fresh Claude Code call and nothing else", () => {
   expect(rows.map(([metadata]) => claudeCodeCallCost(metadata))).toEqual(
     rows.map(([, cost]) => cost)
   );
+});
+
+describe("TextGenerator and optional languageModel providers", () => {
+  const usage: LanguageModelV4Usage = {
+    inputTokens: {
+      cacheRead: 0,
+      cacheWrite: 0,
+      noCache: 12,
+      total: 12,
+    },
+    outputTokens: {
+      reasoning: 0,
+      text: 6,
+      total: 6,
+    },
+  };
+
+  it("generates plain text and schema-validated JSON via languageModelTextGenerator", async () => {
+    const requestedIds: (string | undefined)[] = [];
+    const replies = ["Short title", '{"label":"bug","priority":2}'];
+    const calls: unknown[] = [];
+
+    const makeModel = (modelId: string) =>
+      new MockLanguageModelV4({
+        doGenerate: (options) => {
+          calls.push(options);
+          const text = replies.shift() ?? "";
+          return Promise.resolve({
+            content: [{ text, type: "text" }],
+            finishReason: { raw: undefined, unified: "stop" },
+            usage,
+            warnings: [],
+          });
+        },
+        modelId,
+      });
+
+    const controller = new AbortController();
+    const direct = languageModelTextGenerator(makeModel("direct-model"));
+    const plain = await direct.generate({
+      maxOutputTokens: 32,
+      prompt: "Summarize",
+      signal: controller.signal,
+      system: "Be brief",
+      temperature: 0.2,
+    });
+    expect(plain.text, "plain text").toBe("Short title");
+    expect(plain.usage?.totalTokens, "plain usage").toBe(18);
+    expect(calls[0], "forwarded call options").toMatchObject({
+      abortSignal: controller.signal,
+      maxOutputTokens: 32,
+      temperature: 0.2,
+    });
+
+    const resolved = languageModelTextGenerator((modelId) => {
+      requestedIds.push(modelId);
+      return makeModel(modelId ?? "default-model");
+    });
+    const structured = await resolved.generateObject({
+      modelId: "fast-model",
+      prompt: "Classify",
+      schema: z.object({
+        label: z.enum(["bug", "feature"]),
+        priority: z.number().int(),
+      }),
+    });
+    expect(requestedIds, "modelId passed to resolver").toEqual(["fast-model"]);
+    expect(structured.output, "validated structured output").toEqual({
+      label: "bug",
+      priority: 2,
+    });
+    expect(structured.text, "raw json text").toBe(
+      '{"label":"bug","priority":2}'
+    );
+    expect(structured.usage?.totalTokens, "structured usage").toBe(18);
+  });
+
+  it("rejects open() for text on a provider without languageModel and releases its lease", async () => {
+    let disposed = 0;
+    const provider: Provider = {
+      available: true,
+      dispose: () => {
+        disposed += 1;
+        return Promise.resolve();
+      },
+      id: "driver-only",
+      models: [{ id: "m1", kind: "text", modelId: "m1" }],
+      textGenerator: {
+        generate: () => Promise.resolve({ text: "ok" }),
+        generateObject: () =>
+          Promise.resolve({ output: {} as never, text: "{}" }),
+      },
+    };
+    const models = new Models({ providers: [provider] });
+    const route = models.resolve("text", "driver-only/m1");
+    expect(() => route.open(), "open without languageModel").toThrow(
+      'Provider "driver-only" does not support language models.'
+    );
+    try {
+      route.open();
+    } catch (error) {
+      expect(error, "capability error code").toMatchObject({
+        code: modelErrors.CAPABILITY_UNSUPPORTED.code,
+      });
+    }
+
+    const retired = new Promise<Provider>((resolve) => {
+      models.events.once("provider-retired", resolve);
+    });
+    models.setProviders([]);
+    expect(await retired, "lease was released on failed open").toBe(provider);
+    expect(disposed, "provider disposed cleanly").toBe(1);
+  });
 });

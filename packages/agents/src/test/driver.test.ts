@@ -287,8 +287,12 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     const session = createDriverSession(config, first.driver);
     const turn = session.stream("first");
     const events: string[] = [];
+    const approvalModes: (string | undefined)[] = [];
     for await (const event of turn) {
       events.push(event.type);
+      if (event.type === "tool-approval-request") {
+        approvalModes.push(event.approvalMode);
+      }
     }
     expect((await turn.message).status, "first turn").toBe("complete");
     expect(events, "first turn events").toEqual(
@@ -298,6 +302,10 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
         "tool-approval-request",
       ])
     );
+    expect(approvalModes, "emitted approval preserves approvalMode").toEqual(
+      published.map(({ approvalMode }) => approvalMode)
+    );
+    expect(approvalModes.length, "approval modes emitted").toBeGreaterThan(0);
     expect(first.received[0], "first turn driver input").toMatchObject({
       input: "first",
       nativeSessionId: undefined,

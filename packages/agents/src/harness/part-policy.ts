@@ -1,4 +1,5 @@
 import type { SessionPart } from "../schema";
+import { toolResultStatus } from "../schema";
 import { isDeferredQuestionResult } from "./question";
 
 export type ToolSessionPart = Extract<
@@ -185,6 +186,15 @@ function assertPreservedPartIdentity(
       `${source} must preserve approvalId "${original.approvalId}".`
     );
   }
+  if (
+    original.type === "tool_result" &&
+    replacement.type === "tool_result" &&
+    toolResultStatus(replacement) !== toolResultStatus(original)
+  ) {
+    throw new TypeError(
+      `${source} must preserve tool_result status "${toolResultStatus(original)}".`
+    );
+  }
 }
 
 function truncatePart(
@@ -213,23 +223,47 @@ function truncatePart(
         type: "error",
       };
     case "tool_result": {
-      const output = isDeferredQuestionResult(part.output)
-        ? {
-            deferred: true,
-            originalBytes,
-            outcome: "declined",
-            questionId: part.output.questionId,
-            reason: "",
-            truncated: true,
-          }
-        : { originalBytes, truncated: true };
-      const compact: Extract<SessionPart, { type: "tool_result" }> = {
+      let output: unknown;
+      if (part.output !== undefined) {
+        output = isDeferredQuestionResult(part.output)
+          ? {
+              deferred: true,
+              originalBytes,
+              outcome: "declined",
+              questionId: part.output.questionId,
+              reason: "",
+              truncated: true,
+            }
+          : { originalBytes, truncated: true };
+      }
+      const base: Extract<SessionPart, { type: "tool_result" }> = {
         ...(part.isError === undefined ? {} : { isError: part.isError }),
-        output,
+        ...(output === undefined ? {} : { output }),
+        ...(part.status === undefined ? {} : { status: part.status }),
         toolCallId: part.toolCallId,
         type: "tool_result",
       };
-      return compact;
+      if (part.reason === undefined) {
+        return base;
+      }
+      const withReason: Extract<SessionPart, { type: "tool_result" }> = {
+        ...base,
+        reason: part.reason,
+      };
+      if (serializedPartBytes(withReason) <= maxPartBytes) {
+        return withReason;
+      }
+      if (serializedPartBytes({ ...base, reason: "" }) > maxPartBytes) {
+        return base;
+      }
+      return {
+        ...base,
+        reason: truncateJsonStringField(
+          (candidate) => ({ ...base, reason: candidate }),
+          part.reason,
+          maxPartBytes
+        ),
+      };
     }
     case "tool_call": {
       const compact: Extract<SessionPart, { type: "tool_call" }> = {

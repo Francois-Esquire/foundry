@@ -1660,11 +1660,49 @@ describe("an instance that reads the process environment", () => {
     const view = refusingWhenChanged(original, [], {});
     expect(view.available).toBe(true);
     expect(view.id).toBe("private");
-    await expect(view.languageModel("model").doGenerate(CALL)).resolves.toBe(
+    await expect(view.languageModel?.("model").doGenerate(CALL)).resolves.toBe(
       "ran"
     );
     await expect(view.dispose?.()).resolves.toBeUndefined();
     expect(Object.keys(view)).toEqual(Object.keys(original));
+
+    let currentEnv = { ACCOUNT_TOKEN: "initial" };
+    const textGenOnly = refusingWhenChanged(
+      {
+        available: true,
+        id: "gen-only",
+        models: [],
+        textGenerator: {
+          generate: () => Promise.resolve({ text: "ok" }),
+          generateObject: () =>
+            Promise.resolve({
+              output: { ok: true } as never,
+              text: '{"ok":true}',
+            }),
+        },
+      },
+      ["ACCOUNT_TOKEN"],
+      { ACCOUNT_TOKEN: "initial" },
+      () => currentEnv
+    );
+    expect(textGenOnly.languageModel).toBeUndefined();
+    await expect(
+      textGenOnly.textGenerator?.generate({ prompt: "hi" })
+    ).resolves.toEqual({ text: "ok" });
+    currentEnv = { ACCOUNT_TOKEN: "changed" };
+    await expect(
+      textGenOnly.textGenerator?.generate({ prompt: "hi" })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
+    await expect(
+      textGenOnly.textGenerator?.generateObject({
+        prompt: "hi",
+        schema: z.object({ ok: z.boolean() }),
+      })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
+    const desc = Object.getOwnPropertyDescriptor(textGenOnly, "textGenerator");
+    await expect(
+      (desc?.value as Provider["textGenerator"])?.generate({ prompt: "hi" })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
   });
   const AMBIENT = [
     pluginOf(

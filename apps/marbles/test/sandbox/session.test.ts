@@ -307,6 +307,7 @@ describe("built-in sandbox session factory", () => {
     expect(fake.exec).not.toHaveBeenCalled();
     expect(reply.parts).toContainEqual({
       output: { approved: false, reason: "Denied by harness profile." },
+      status: "complete",
       toolCallId: "call-1",
       type: "tool_result",
     });
@@ -393,6 +394,7 @@ describe("built-in sandbox session factory", () => {
         reason:
           "Needs approval: bash. The request was recorded for a future run.",
       },
+      status: "complete",
       toolCallId: "call-1",
       type: "tool_result",
     });
@@ -464,6 +466,7 @@ describe("built-in sandbox session factory", () => {
     );
     expect((await harness.generate("inspect")).parts).toContainEqual({
       output: "     1\tconst x = 1;",
+      status: "complete",
       toolCallId: "call-1",
       type: "tool_result",
     });

@@ -70,22 +70,47 @@ export function refusingWhenChanged(
       );
     }
   };
-  const languageModel: Provider["languageModel"] = (modelId, options) => {
-    const model = provider.languageModel(modelId, options);
+  const guardedLanguageModel = (): Provider["languageModel"] => {
+    const raw = Reflect.get(provider, "languageModel", provider);
+    if (typeof raw !== "function") {
+      return undefined;
+    }
+    const bound = raw.bind(provider) as NonNullable<Provider["languageModel"]>;
+    return (modelId, options) => {
+      const model = bound(modelId, options);
+      return {
+        doGenerate: async (call) => {
+          admit();
+          return await model.doGenerate(call);
+        },
+        doStream: async (call) => {
+          admit();
+          return await model.doStream(call);
+        },
+        modelId: model.modelId,
+        provider: model.provider,
+        specificationVersion: model.specificationVersion,
+        get supportedUrls() {
+          return model.supportedUrls;
+        },
+      };
+    };
+  };
+  const guardedTextGenerator = (): Provider["textGenerator"] => {
+    const raw = Reflect.get(provider, "textGenerator", provider) as
+      | Provider["textGenerator"]
+      | undefined;
+    if (raw === undefined) {
+      return undefined;
+    }
     return {
-      doGenerate: async (call) => {
+      generate: async (options) => {
         admit();
-        return await model.doGenerate(call);
+        return await raw.generate(options);
       },
-      doStream: async (call) => {
+      generateObject: async (options) => {
         admit();
-        return await model.doStream(call);
-      },
-      modelId: model.modelId,
-      provider: model.provider,
-      specificationVersion: model.specificationVersion,
-      get supportedUrls() {
-        return model.supportedUrls;
+        return await raw.generateObject(options);
       },
     };
   };
@@ -93,7 +118,10 @@ export function refusingWhenChanged(
   return new Proxy(Object.create(null) as Provider, {
     get: (_, name) => {
       if (name === "languageModel") {
-        return languageModel;
+        return guardedLanguageModel();
+      }
+      if (name === "textGenerator") {
+        return guardedTextGenerator();
       }
       const value = Reflect.get(provider, name, provider);
       if (typeof value !== "function") {
@@ -106,7 +134,19 @@ export function refusingWhenChanged(
     },
     getOwnPropertyDescriptor: (_, name) => {
       const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
+      if (!descriptor) {
+        return;
+      }
+      if (name === "languageModel" || name === "textGenerator") {
+        const guarded =
+          name === "languageModel"
+            ? guardedLanguageModel
+            : guardedTextGenerator;
+        return "value" in descriptor
+          ? { ...descriptor, configurable: true, value: guarded() }
+          : { ...descriptor, configurable: true, get: guarded };
+      }
+      return { ...descriptor, configurable: true };
     },
     getPrototypeOf: () => Reflect.getPrototypeOf(provider),
     has: (_, name) => Reflect.has(provider, name),

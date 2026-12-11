@@ -29,6 +29,7 @@ import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { PiRpc } from "../providers/pi/rpc";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
+import { openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1230,7 +1231,7 @@ describe("the Pi provider", () => {
       );
     });
     try {
-      const model = provider.languageModel(PI_DEFAULT_MODEL, {
+      const model = openLanguageModel(provider, PI_DEFAULT_MODEL, {
         workingDirectory: home,
       });
       const ask = () =>
@@ -1245,13 +1246,13 @@ describe("the Pi provider", () => {
       await ask();
       expect(seen).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
       await expect(
-        provider
-          .languageModel("openai/gpt-4o", { workingDirectory: home })
-          .doGenerate({
-            prompt: [
-              { content: [{ text: "hello", type: "text" }], role: "user" },
-            ],
-          })
+        openLanguageModel(provider, "openai/gpt-4o", {
+          workingDirectory: home,
+        }).doGenerate({
+          prompt: [
+            { content: [{ text: "hello", type: "text" }], role: "user" },
+          ],
+        })
       ).rejects.toThrow('not configured for vendor "openai"');
     } finally {
       await provider.dispose?.();
@@ -1285,7 +1286,7 @@ describe("the Pi provider", () => {
       {},
     ]);
     expect(
-      await provider.languageModel("anthropic/other").supportedUrls,
+      await openLanguageModel(provider, "anthropic/other").supportedUrls,
       "without a working directory"
     ).toEqual({});
     route.release();
