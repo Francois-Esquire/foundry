@@ -1217,6 +1217,7 @@ await new Promise(() => undefined);
       },
     });
 
+    const mutableApprovedB = { tag: "approved-B" };
     const concurrentTurn = await concurrentDriver.run(
       runOptions({
         permission: async (request) => {
@@ -1236,7 +1237,7 @@ await new Promise(() => undefined);
               releasedB += 1;
             },
             signal: abortB.signal,
-            updatedInput: { tag: "approved-B" },
+            updatedInput: mutableApprovedB,
           };
         },
         tools: {
@@ -1277,6 +1278,7 @@ await new Promise(() => undefined);
       tool_name: "mcp__foundry__shared",
       tool_use_id: "call-B",
     });
+    mutableApprovedB.tag = "mutated-after-approval";
 
     const sdkServer = (
       claudeSettings?.mcpServers?.foundry as { instance?: Server } | undefined

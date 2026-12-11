@@ -213,7 +213,11 @@ export function createClaudeTools({
       permit.release?.();
       return false;
     }
-    storePermit(toolCallId, permit, () => undefined, {
+    const isolatedPermit =
+      updatedClone === undefined
+        ? permit
+        : { ...permit, updatedInput: updatedClone.value };
+    storePermit(toolCallId, isolatedPermit, () => undefined, {
       hasUpdatedInput: updatedClone !== undefined,
       inputSnapshot: inputClone.value,
       name: hostName,
@@ -297,6 +301,9 @@ export function createClaudeTools({
         : { activityId: matched.activityId }),
       permit: {
         ...matched.permit,
+        ...(matched.hasUpdatedInput
+          ? { updatedInput: structuredClone(matched.updatedInputSnapshot) }
+          : {}),
         release: () => releasePermit(toolCallId),
       },
       toolCallId,
