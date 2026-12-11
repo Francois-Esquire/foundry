@@ -1,12 +1,15 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import {
+  agentPrincipal,
   agentPrincipalMatcher,
   createMemoryAuthorization,
+  HOST_APPROVER,
 } from "@foundry/agents/authorization";
-import type {
-  ApprovalHook,
-  HarnessTurnDriver,
-  RuntimeMode,
+import {
+  type ApprovalHook,
+  applyHarnessProfile,
+  type HarnessTurnDriver,
+  type RuntimeMode,
 } from "@foundry/agents/harness";
 import type { McpClient } from "@foundry/agents/mcp";
 import { Sessions } from "@foundry/agents/session";
@@ -853,6 +856,169 @@ describe("local driver and control-plane routing", () => {
       await otherCodexSession.generate("Unblocked session runs");
       await otherCodexSession.harness?.close?.();
       await codexAuth.liftRestriction(sessionScopedDeny.id);
+
+      const editGrant = await codexAuth.grant({
+        holder: agentPrincipalMatcher("codex-agent"),
+        issuer: HOST_APPROVER,
+        reason: "Allow Edit in approval-required",
+        requestedBy: agentPrincipal("codex-agent"),
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "edit" },
+        },
+      });
+      const writeOnlyDeny = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Write denied while Edit granted",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "write" },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, { runtimeMode: "approval-required" }),
+        "Write deny with Edit grant in approval-required fails closed because Codex checks file changes as Edit"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      await codexAuth.liftRestriction(writeOnlyDeny.id);
+      await codexAuth.revoke({ grantId: editGrant.id, kind: "grant" });
+
+      const editOnlyDeny = await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Edit denied in approval-required",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "edit" },
+        },
+      });
+      const editDeniedApprovalRequired = await codexManager.session(
+        codexAgent,
+        { runtimeMode: "approval-required" }
+      );
+      await editDeniedApprovalRequired.harness?.close?.();
+      await codexAuth.liftRestriction(editOnlyDeny.id);
+
+      await legacySessions.createSession({ id: "codex-reopen-stale" });
+      await applyHarnessProfile(
+        codexAuth,
+        {
+          allowedTools: [],
+          disallowedTools: ["Edit"],
+          maxSteps: 10,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "ask",
+        },
+        {
+          agentId: "codex-agent",
+          sessionId: "codex-reopen-stale",
+        }
+      );
+      const staleBeforeFailedPreflight = (
+        await codexAuth.listRestrictions()
+      ).map((item) => item.id);
+      await expect(
+        codexManager.session(codexAgent, {
+          profile: {
+            allowedTools: [],
+            disallowedTools: ["Edit"],
+            maxSteps: 10,
+            mode: "attended",
+            runtimeMode: "full-access",
+            unresolved: "ask",
+          },
+          session: {
+            id: "codex-reopen-stale",
+            model: CODEX.model,
+            provider: CODEX.provider,
+          },
+        }),
+        "failed preflight rejects disallowed Edit in full-access"
+      ).rejects.toThrow("cannot enforce disallowed write tools");
+      expect(
+        (await codexAuth.listRestrictions()).map((item) => item.id),
+        "failed preflight does not mutate persisted profile restrictions"
+      ).toEqual(staleBeforeFailedPreflight);
+      const reopenedWithoutEditDeny = await codexManager.session(codexAgent, {
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "attended",
+          runtimeMode: "full-access",
+          unresolved: "ask",
+        },
+        session: {
+          id: "codex-reopen-stale",
+          model: CODEX.model,
+          provider: CODEX.provider,
+        },
+      });
+      await reopenedWithoutEditDeny.generate("Reopened after removing Edit");
+      await reopenedWithoutEditDeny.harness?.close?.();
+
+      await legacySessions.createSession({ id: "codex-grant-a" });
+      await legacySessions.createSession({ id: "codex-grant-b" });
+      const parentGrantA = await codexAuth.grant({
+        canDelegate: true,
+        holder: agentPrincipalMatcher("orchestrator"),
+        issuer: HOST_APPROVER,
+        reason: "Parent grant for session A",
+        requestedBy: agentPrincipal("orchestrator"),
+        scope: {
+          action: "tool.call",
+          target: { kind: "any" },
+        },
+        sessionId: "codex-grant-a",
+      });
+      const childGrantA = await codexAuth.grant({
+        holder: agentPrincipalMatcher("codex-agent"),
+        issuer: agentPrincipal("orchestrator"),
+        parentIds: [parentGrantA.id],
+        reason: "Delegated grant for session A",
+        requestedBy: agentPrincipal("codex-agent"),
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "shell" },
+        },
+        sessionId: "codex-grant-a",
+      });
+      const grantPathRestriction = await codexAuth.restrict({
+        appliesUnder: parentGrantA.id,
+        kind: "require-direct-grant",
+        reason: "Direct grant required under session A parent grant",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "shell" },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, {
+          runtimeMode: "full-access",
+          session: {
+            id: "codex-grant-a",
+            model: CODEX.model,
+            provider: CODEX.provider,
+          },
+        }),
+        "appliesUnder require-direct-grant blocks session A whose grant path includes parentGrantA"
+      ).rejects.toThrow(
+        "cannot enforce Authorization require-direct-grant restriction"
+      );
+      const sessionBUnaffected = await codexManager.session(codexAgent, {
+        runtimeMode: "full-access",
+        session: {
+          id: "codex-grant-b",
+          model: CODEX.model,
+          provider: CODEX.provider,
+        },
+      });
+      await sessionBUnaffected.generate("Session B unaffected by A grant path");
+      await sessionBUnaffected.harness?.close?.();
+      await codexAuth.liftRestriction(grantPathRestriction.id);
+      await codexAuth.revoke({ grantId: childGrantA.id, kind: "grant" });
+      await codexAuth.revoke({ grantId: parentGrantA.id, kind: "grant" });
 
       await codexAuth.restrict({
         holder: agentPrincipalMatcher("codex-agent"),
