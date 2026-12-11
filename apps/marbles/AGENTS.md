@@ -28,16 +28,15 @@ removing one, inspect the build and run
 `bun run test:package` from this directory; the package test installs the
 tarball in an isolated consumer and exercises the CLI.
 
-The CLI provider adapters and Anthropic SDKs are optional peer dependencies,
-with development dependencies for builds and tests. Never put them in
-`optionalDependencies`: package managers install those by default.
-Users install adapters alongside Marbles. Discovery checks adapter resolution
-and the CLI before offering Claude Code, Codex or Pi; execution loads SDKs
-on demand. Local patches move the Claude adapter's Agent SDK and Pi AI's
-Anthropic SDK dependencies to optional peers. The root version-scoped
-overrides align Bun's dependency resolution with those patches, sharing the
-workspace SDKs instead of installing Pi's older Anthropic SDK. These local
-patches do not propagate to standalone consumers.
+The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk`)
+is an optional peer dependency, with development dependencies for builds and
+tests. Never put optional SDKs in `optionalDependencies`: package managers
+install those by default. Users enabling Claude Code install the Agent SDK
+alongside Marbles; Codex and Pi talk directly to their CLIs on `PATH` with no
+extra npm packages. Discovery checks `@anthropic-ai/claude-agent-sdk` resolution
+and `claude` on `PATH` before offering Claude Code, and checks the CLI binary
+directly for Codex and Pi; execution loads `@anthropic-ai/claude-agent-sdk` on
+demand.
 `@modelcontextprotocol/sdk` is a runtime dependency: `marbles mcp` serves
 MCP over STDIO with it, and it also satisfies a required Claude Agent SDK
 peer.
@@ -48,11 +47,8 @@ The `@ai-sdk/mcp` exception covers the bundled agents MCP client, which
 connects the MCP servers an agent's definition names; its version follows
 `packages/agents`.
 The bundled Usage package loads `@anthropic-ai/claude-agent-sdk` when reading
-Claude login limits. Keep its version aligned with `@foundry/usage` and the
-Claude Code adapter's dependency to avoid duplicate native binaries. Adapter
-4.4.1 pins SDK 0.3.283; the root version-scoped override selects 0.3.330.
-Standalone consumers enabling Claude Code need the same override in their
-installing root manifest. It does not propagate from this repository.
+Claude login limits. Keep its version aligned across `@foundry/usage`,
+`@foundry/models`, and `@foundry.sh/marbles` to avoid duplicate native binaries.
 The `@ai-sdk/provider` exception covers model types referenced by the published
 declarations; those generated imports are absent in a fresh checkout.
 The `@foundry/core` development dependency supplies transitive pagination types

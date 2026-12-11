@@ -7,6 +7,7 @@ import {
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
+import { createClaudeCodeGuestDriver } from "~/host/guest/drivers";
 import { createLocalClaudeCodeDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
@@ -24,6 +25,7 @@ import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   baseURL: z.httpUrl().optional(),
+  effort: z.enum(["low", "medium", "high", "max"]).optional(),
   oauthToken: credentialReference.optional(),
 }).refine(
   (s) => !((s.auth || s.oauthToken) && (s.apiKey || s.baseURL)),
@@ -128,6 +130,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       const textGenerator = createCatalogTextGenerator(
         createClaudeCodeTextGenerator({
           ...(path === null ? {} : { binPath: path }),
+          ...(settings.effort ? { effort: settings.effort } : {}),
           env,
         }),
         models,
@@ -141,11 +144,12 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             available:
               path !== null &&
               models.length > 0 &&
-              providerInstalled("ai-sdk-provider-claude-code"),
-            ...(path
+              providerInstalled("@anthropic-ai/claude-agent-sdk"),
+            ...(path || settings.effort
               ? {
                   defaultSettings: {
-                    pathToClaudeCodeExecutable: path,
+                    ...(settings.effort ? { effort: settings.effort } : {}),
+                    ...(path ? { pathToClaudeCodeExecutable: path } : {}),
                   },
                 }
               : {}),
@@ -164,7 +168,13 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             "claude-code",
             env,
             path,
-            createLocalClaudeCodeDriver({ binPath: path })
+            createLocalClaudeCodeDriver({
+              binPath: path,
+              ...(settings.effort ? { effort: settings.effort } : {}),
+            })
+          ),
+          driver: createClaudeCodeGuestDriver(
+            settings.effort ? { effort: settings.effort } : undefined
           ),
           ...(assertAccount
             ? {
@@ -184,12 +194,12 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       };
     },
     detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-claude-code") &&
+      providerInstalled("@anthropic-ai/claude-agent-sdk") &&
       cli("claude", {}, env) !== null
         ? {}
         : null,
     diagnose: ({ env }) =>
-      cliUnavailableReason("claude", "ai-sdk-provider-claude-code", env),
+      cliUnavailableReason("claude", "@anthropic-ai/claude-agent-sdk", env),
     id: "claude-code",
     label: "Claude Code",
     list: async ({ env: host, settings, signal }) => {
@@ -197,7 +207,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       const binPath = cli("claude", settings, env);
       if (
         binPath === null ||
-        !providerInstalled("ai-sdk-provider-claude-code")
+        !providerInstalled("@anthropic-ai/claude-agent-sdk")
       ) {
         return [];
       }

@@ -36,6 +36,28 @@ import { transformStream } from "./stream-transform";
 import type { GatedTurn } from "./turn-gate";
 import { createTurnGate, createTurnLeaseScope } from "./turn-gate";
 
+const DRIVER_INTERRUPT_TIMEOUT_MS = 5000;
+
+async function interruptDriverGracefully(
+  interrupt: () => Promise<void>
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve()
+        .then(interrupt)
+        .catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, DRIVER_INTERRUPT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 type DriverQueuePart = StreamPart | { type: "driver-error"; error: unknown };
 
 export function createDriverSession(
@@ -486,8 +508,13 @@ export function createDriverSession(
       if (!driver.capabilities.interruption) {
         throw new Error(`${driver.id} does not support interruption.`);
       }
-      gate.interrupt();
-      await driver.interrupt?.();
+      const abortCapturedTurn = gate.captureInterrupt();
+      if (abortCapturedTurn && driver.interrupt) {
+        await interruptDriverGracefully(
+          () => driver.interrupt?.() ?? Promise.resolve()
+        );
+      }
+      abortCapturedTurn?.();
     },
     route: settings.model,
     sessionId,

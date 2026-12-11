@@ -14,12 +14,11 @@ import {
   codexProvider,
   createCodexDriver,
 } from "@foundry/models/providers/codex";
-import { generateText, streamText, tool } from "ai";
+import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
-import { openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -499,10 +498,51 @@ describe("the Codex native driver", () => {
       { error: new Error("Codex turn failed."), type: "error" },
     ]);
 
-    const fourth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    const lateTurn = await codex.driver.run(runOptions({ profile: PROFILE }));
     await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(4));
+    const heldReply = codex.child().holdNextInterrupt();
+    const lateInterrupt = codex.driver.interrupt?.();
+    const releaseInterrupt = await heldReply;
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    await collect(lateTurn);
+    const replacement = await codex.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(5));
+    expect(
+      codex.children,
+      "replacement turn reuses the live app-server connection"
+    ).toHaveLength(1);
+    releaseInterrupt();
+    await lateInterrupt;
+    expect(
+      codex.child().killed,
+      "late interrupt reply does not close the reused connection"
+    ).toBe(false);
+    codex.notify("item/agentMessage/delta", {
+      delta: "survived",
+      threadId: "thread-1",
+    });
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    expect(
+      await collect(replacement),
+      "replacement turn completes cleanly after late interrupt resolves"
+    ).toContainEqual({
+      id: expect.any(String),
+      text: "survived",
+      type: "text-delta",
+    });
+
+    const fourth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(6));
     await codex.driver.interrupt?.();
-    expect(codex.sent("turn/interrupt")[0]?.params, "interrupted").toEqual({
+    expect(codex.sent("turn/interrupt").at(-1)?.params, "interrupted").toEqual({
       threadId: "thread-1",
       turnId: "turn-1",
     });
@@ -1584,7 +1624,6 @@ describe("the Codex provider", () => {
       expect(fake.pids().filter(alive), "listing closed").toEqual([])
     );
 
-    vi.stubEnv("FOUNDRY_ROOT", fake.root);
     const provider = codexProvider({
       config: { available: true, binPath: fake.bin },
       env: account(fake),
@@ -1595,95 +1634,22 @@ describe("the Codex provider", () => {
       [
         provider.id,
         provider.turnLimit,
+        provider.languageModel,
+        typeof provider.textGenerator?.generate,
         models.resolve("text").model,
         models.resolve("text", "codex/sol").definition.modelId,
       ],
       "registered"
-    ).toEqual(["codex", "unsupported", "gpt-5.6-sol", "gpt-6.10-sol"]);
-    const generated = await generateText({
-      model: models
-        .resolve("text", "sol")
-        .open({ workingDirectory: fake.root }),
-      prompt: "hi",
-    });
-    const streamed = streamText({
-      model: models.resolve("text", "sol").open(),
-      prompt: "hi",
-    });
-    expect(
-      [generated.text, generated.usage.inputTokens, await streamed.text],
-      "answered"
-    ).toEqual(["hello from codex", 5, "hello from codex"]);
-    expect(fake.records().sort(), "each app-server is recorded").toEqual(
-      fake
-        .pids()
-        .filter(alive)
-        .map((pid) => `${pid}.json`)
-        .sort()
-    );
-
-    fake.configure({ hang: true });
-    const hanging = Promise.resolve(
-      openLanguageModel(provider, "gpt-5.5").doGenerate({ prompt: [] })
-    );
-    hanging.catch(() => undefined);
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
-    const drifted = Promise.resolve(
-      openLanguageModel(provider, "gpt-5.5").doGenerate({ prompt: [] })
-    );
-    drifted.catch(() => undefined);
-    await vi.waitFor(() =>
-      expect(
-        fake.pids().filter(alive),
-        "a second app-server for the new environment"
-      ).toHaveLength(2)
-    );
-    await models.dispose();
-    await expect(hanging, "dispose ends calls in flight").rejects.toThrow();
-    expect(fake.pids().filter(alive), "every app-server stopped").toEqual([]);
-    expect(fake.records(), "and forgotten").toEqual([]);
-    await expect(
-      openLanguageModel(provider, "gpt-5.5").doStream({ prompt: [] }),
-      "refused once disposed"
-    ).rejects.toThrow('Provider "codex" is disposed and takes no calls');
-  }, 30_000);
-
-  it("releases its app-server however a call ends", async () => {
-    const fake = cli();
-    const provider = codexProvider({
-      config: { available: true, binPath: fake.bin },
-      env: account(fake),
-    });
-    const model = openLanguageModel(provider, "gpt-5.5");
-    const { stream } = await model.doStream({ prompt: [] });
-    await stream.cancel();
-    const [first = 0] = fake.pids();
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
-    await model.doGenerate({ prompt: [] });
-    await vi.waitFor(() =>
-      expect(
-        alive(first),
-        "an idle app-server retires when the environment changes"
-      ).toBe(false)
-    );
-    fake.configure({ exitAtOnce: true });
-    vi.stubEnv("MARBLES_CODEX_DRIFT", undefined);
-    const failures = await Promise.all(
-      [model.doStream({ prompt: [] }), model.doGenerate({ prompt: [] })].map(
-        (call) =>
-          call.then(
-            () => "answered",
-            () => "failed"
-          )
-      )
-    );
-    expect(failures, "an app-server that dies at start").toEqual([
-      "failed",
-      "failed",
+    ).toEqual([
+      "codex",
+      "unsupported",
+      undefined,
+      "function",
+      "gpt-5.6-sol",
+      "gpt-6.10-sol",
     ]);
-    await provider.dispose?.();
-    expect(fake.pids().filter(alive), "nothing left running").toEqual([]);
-  }, 20_000);
+    await models.dispose();
+  }, 30_000);
 
   it("refuses discovery it cannot do safely", async () => {
     const fake = cli({ listError: "secret in CLI stderr" });

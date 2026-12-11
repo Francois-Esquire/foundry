@@ -21,11 +21,12 @@ import { LoopAgent } from "./loop-agent";
 import type { ApprovalHook } from "./permission";
 import { createHarnessPermission } from "./permission";
 import { createProfileReconciler } from "./permission-profile";
-import type { StreamPart } from "./stream-transform";
+import { bindDeniedReasonReader, type StreamPart } from "./stream-transform";
 import {
   attachTurnPermitState,
   compileTools,
   createTurnPermitState,
+  readDeniedOutputReason,
   withToolCallRegistration,
 } from "./tool-compiler";
 
@@ -162,6 +163,7 @@ export class AgentHarness {
     turnSignal.addEventListener("abort", releaseTurn, { once: true });
     const cleanup = () => {
       turnState.ended = true;
+      turnState.deniedCalls.clear();
       turnSignal.removeEventListener("abort", releaseTurn);
       releaseTurn();
     };
@@ -186,8 +188,8 @@ export class AgentHarness {
       throw error;
     }
 
-    return {
-      parts: withStreamCleanup(
+    const parts = bindDeniedReasonReader(
+      withStreamCleanup(
         withToolCallRegistration(result.stream, this.#registrationFor, {
           experimentalContext: this.#toolsContext,
           messages: opts.messages ?? [],
@@ -197,6 +199,22 @@ export class AgentHarness {
         },
         cleanup
       ),
+      (toolCallId, output) => {
+        const fromOutput = readDeniedOutputReason(output);
+        if (fromOutput !== undefined) {
+          turnState.deniedCalls.delete(toolCallId);
+          return fromOutput;
+        }
+        const reason = turnState.deniedCalls.get(toolCallId);
+        if (reason !== undefined) {
+          turnState.deniedCalls.delete(toolCallId);
+        }
+        return reason;
+      }
+    );
+
+    return {
+      parts,
       result,
     };
   }

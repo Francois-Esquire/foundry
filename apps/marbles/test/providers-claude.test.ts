@@ -8,9 +8,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { recordPath } from "@foundry/lib/node/spawn-record";
 import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { initializeDatabase } from "~/database/open";
@@ -192,15 +194,20 @@ it("leaves a saved Claude subscription refreshable on the host and refuses an AP
     models,
     plugins: [claudeCodePlugin],
   });
+  const host = testEngine({ models, providers: config, root });
   try {
     expect(await config.refresh()).toEqual([]);
-    using route = models.resolve("text", "claude-code:saved/sonnet");
-    const model = route.open();
-    const ask = () =>
-      model.doGenerate({
-        prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
+    const ask = async () => {
+      const session = await host.agents.session({
+        id: "saved-check",
+        kind: "agent",
+        model: "sonnet",
+        prompt: "Hi.",
+        provider: "claude-code:saved",
       });
-    await expect(ask()).rejects.toThrow();
+      return await session.generate("hi");
+    };
+    expect((await ask()).status).toBe("error");
     expect(readFileSync(join(root, "local-accounts"), "utf8").trim()).toBe(
       "undefined"
     );
@@ -209,7 +216,7 @@ it("leaves a saved Claude subscription refreshable on the host and refuses an AP
       "requires a signed-in Claude subscription"
     );
   } finally {
-    await config.dispose();
+    await host.dispose();
     rmSync(root, { force: true, recursive: true });
   }
 });
@@ -298,12 +305,14 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
       }).success
     ).toBe(false);
     const local = async (provider: string) => {
-      using selected = models.resolve("text", { model: "sonnet", provider });
-      await expect(
-        selected.open().doGenerate({
-          prompt: [{ content: [{ text: "test", type: "text" }], role: "user" }],
-        })
-      ).rejects.toThrow();
+      const session = await host.agents.session({
+        id: `local-${provider.replaceAll(":", "-")}`,
+        kind: "agent",
+        model: "sonnet",
+        prompt: "Test.",
+        provider,
+      });
+      expect((await session.generate("test")).status).toBe("error");
     };
     await local("claude-code:office");
     await local("claude-code:team");
@@ -398,6 +407,259 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
     ).toEqual(original.ref);
   } finally {
     await host.dispose();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+it("forwards configured effort consistently to textGenerator, localDriver, and guest driver, omitting it when unset", async () => {
+  const root = mkdtempSync(join(tmpdir(), "claude-effort-"));
+  try {
+    const argvFile = join(root, "local-argv.json");
+    const binPath = join(root, "claude");
+    writeFileSync(
+      binPath,
+      `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("-p")) {
+  const effIdx = args.indexOf("--effort");
+  const payload = {
+    effort: effIdx >= 0 ? args[effIdx + 1] : null,
+    hasEffortFlag: effIdx >= 0,
+  };
+  process.stdout.write(
+    JSON.stringify(
+      args.includes("--json-schema")
+        ? { is_error: false, structured_output: payload, type: "result" }
+        : { is_error: false, result: JSON.stringify(payload), type: "result" }
+    )
+  );
+  process.exit(0);
+}
+writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args), "utf8");
+for await (const line of createInterface({ input: process.stdin })) {
+  const req = JSON.parse(line);
+  if (req.type === "control_request") {
+    console.log(
+      JSON.stringify({
+        response: {
+          request_id: req.request_id,
+          response: { commands: [], models: [] },
+          subtype: "success",
+        },
+        type: "control_response",
+      })
+    );
+  } else if (req.type === "user") {
+    console.log(
+      JSON.stringify({
+        is_error: false,
+        result: "ok",
+        stop_reason: "end_turn",
+        subtype: "success",
+        type: "result",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      })
+    );
+    process.exit(0);
+  }
+}
+`,
+      { mode: 0o755 }
+    );
+
+    const runArgv = async (effort?: "low" | "medium" | "high" | "max") => {
+      const instance = claudeCodePlugin.create({
+        env: { HOME: root, PATH: process.env.PATH ?? "" },
+        id: "claude-code",
+        models: [{ id: "sonnet", kind: "text", modelId: "sonnet" }],
+        scope: "machine",
+        settings: { binPath, ...(effort ? { effort } : {}) },
+      });
+      const textPayload = JSON.parse(
+        (await instance.textGenerator?.generate({ prompt: "hi" }))?.text ?? "{}"
+      );
+      const objectPayload = (
+        await instance.textGenerator?.generateObject({
+          prompt: "hi",
+          schema: z.object({
+            effort: z.string().nullable(),
+            hasEffortFlag: z.boolean(),
+          }),
+        })
+      )?.output;
+
+      const controller = new AbortController();
+      const baseRun = {
+        input: "hello",
+        onActivity: async () => undefined,
+        onSessionId: async () => undefined,
+        onToolEvent: async () => undefined,
+        permission: async () => ({ behavior: "deny" as const, message: "no" }),
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 2,
+          mode: "attended" as const,
+          unresolved: "deny" as const,
+        },
+        question: async () => ({
+          outcome: "declined" as const,
+          reason: "none",
+        }),
+        sessionId: "sess-effort",
+        signal: controller.signal,
+      };
+
+      const { execution } = instance;
+      if (!(execution?.localDriver && execution.driver)) {
+        throw new Error("expected Claude Code execution drivers");
+      }
+      const localDriver = await execution.localDriver({
+        agentId: "agent-effort",
+        cwd: root,
+        env: execution.env,
+        instructions: "",
+        modelId: "sonnet",
+        sessionId: "sess-effort",
+        signal: controller.signal,
+      });
+      await Array.fromAsync(await localDriver.run(baseRun));
+      await localDriver.close?.();
+      const localArgs = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+
+      const guestSpawnedArgv: string[][] = [];
+      const guestDriver = await execution.driver({
+        auth: { apiKey: "test", kind: "apiKey" },
+        guest: { environment: {}, executable: "/usr/local/bin/claude" },
+        settings: {
+          agentId: "agent-effort",
+          container: {
+            env: {},
+            processes: {
+              spawn: async (argv: readonly string[]) => {
+                guestSpawnedArgv.push([...argv]);
+                const stdin = new PassThrough();
+                const stdout = new PassThrough();
+                const stderr = new PassThrough();
+                let exitedResolve: (value: { exitCode: number }) => void = () =>
+                  undefined;
+                const exited = new Promise<{ exitCode: number }>((resolve) => {
+                  exitedResolve = resolve;
+                });
+                const handlers = new Map<
+                  string,
+                  ((...args: unknown[]) => void)[]
+                >();
+                const emit = (event: string, ...args: unknown[]) => {
+                  for (const fn of handlers.get(event) ?? []) {
+                    fn(...args);
+                  }
+                };
+                let buffer = "";
+                stdin.on("data", (chunk: Buffer) => {
+                  buffer += chunk.toString("utf8");
+                  const lines = buffer.split("\n");
+                  buffer = lines.pop() ?? "";
+                  for (const line of lines) {
+                    if (!line.trim()) {
+                      continue;
+                    }
+                    const req = JSON.parse(line);
+                    if (req.type === "control_request") {
+                      stdout.write(
+                        `${JSON.stringify({
+                          response: {
+                            request_id: req.request_id,
+                            response: { commands: [], models: [] },
+                            subtype: "success",
+                          },
+                          type: "control_response",
+                        })}\n`
+                      );
+                    } else if (req.type === "user") {
+                      stdout.write(
+                        `${JSON.stringify({
+                          is_error: false,
+                          result: "ok",
+                          stop_reason: "end_turn",
+                          subtype: "success",
+                          type: "result",
+                          usage: { input_tokens: 1, output_tokens: 1 },
+                        })}\n`
+                      );
+                      stdout.end();
+                      stderr.end();
+                      exitedResolve({ exitCode: 0 });
+                      emit("exit", 0, null);
+                    }
+                  }
+                });
+                return {
+                  exited,
+                  kill: () => {
+                    stdout.end();
+                    stderr.end();
+                    exitedResolve({ exitCode: 0 });
+                    emit("exit", 0, null);
+                  },
+                  off: (event: string, fn: (...args: unknown[]) => void) => {
+                    handlers.set(
+                      event,
+                      (handlers.get(event) ?? []).filter((h) => h !== fn)
+                    );
+                  },
+                  once: (event: string, fn: (...args: unknown[]) => void) => {
+                    handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+                  },
+                  stderr,
+                  stdin,
+                  stdout,
+                };
+              },
+            },
+          },
+          execution: instance.execution,
+          harness: "claude-code",
+          hostCwd: root,
+          instructions: "",
+          modelId: "sonnet",
+          signal: controller.signal,
+        } as never,
+      });
+      await Array.fromAsync(await guestDriver.run(baseRun));
+      await guestDriver.close?.();
+      const guestArgs = guestSpawnedArgv[0]?.slice(1) ?? [];
+      const effortFlag = (args: readonly string[]) => {
+        const inline = args.find((arg) => arg.startsWith("--effort="));
+        if (inline !== undefined) {
+          return inline.slice("--effort=".length);
+        }
+        const idx = args.indexOf("--effort");
+        return idx >= 0 ? args[idx + 1] : undefined;
+      };
+      return {
+        guestEffort: effortFlag(guestArgs),
+        localEffort: effortFlag(localArgs),
+        objectPayload,
+        textPayload,
+      };
+    };
+
+    expect(await runArgv("high"), "configured effort").toEqual({
+      guestEffort: "high",
+      localEffort: "high",
+      objectPayload: { effort: "high", hasEffortFlag: true },
+      textPayload: { effort: "high", hasEffortFlag: true },
+    });
+    expect(await runArgv(), "unset effort").toEqual({
+      guestEffort: undefined,
+      localEffort: undefined,
+      objectPayload: { effort: null, hasEffortFlag: false },
+      textPayload: { effort: null, hasEffortFlag: false },
+    });
+  } finally {
     rmSync(root, { force: true, recursive: true });
   }
 });

@@ -393,13 +393,24 @@ export function createCodexDriver(
     },
     id: "codex",
     async interrupt() {
-      if (connection && turnId && parentThreadId) {
-        await connection.request("turn/interrupt", {
+      if (!running) {
+        return;
+      }
+      const targetConnection = connection;
+      const targetTurnToken = turnToken;
+      if (targetConnection && turnId && parentThreadId) {
+        await targetConnection.request("turn/interrupt", {
           threadId: parentThreadId,
           turnId,
         });
       }
-      connection?.close(new Error("Codex turn interrupted."));
+      if (
+        targetConnection &&
+        connection === targetConnection &&
+        turnToken === targetTurnToken
+      ) {
+        targetConnection.close(new Error("Codex turn interrupted."));
+      }
     },
     async run(run) {
       validateHarnessProfile(run.profile);

@@ -204,31 +204,29 @@ The model catalog is application data, not a dependency version catalog.
 
 ## Pi harness
 
-`@foundry/models/providers/pi` exports `piProvider` and `createPiDriver`. Model calls use
-[`ai-sdk-provider-pi`](https://github.com/ben-vargas/ai-sdk-provider-pi) 0.1.0,
-with AI SDK's `wrapLanguageModel` adapting its V3 model to the V4 contract.
-The provider embeds Pi 0.52.12. Sandbox sessions use the separately pinned
-Pi 1.3.0 CLI over RPC. Marbles bundles Models as a private workspace package.
+`@foundry/models/providers/pi` exports `piProvider`, `PI_DEFAULT_MODELS`, `createPiDriver`, and `createLocalPiExtensionWriter`.
+Local and sandboxed Pi turns communicate directly with the Pi CLI over RPC (`pi --mode rpc`). Marbles bundles Models as a private workspace package.
 
 ```ts
 import { Models } from "@foundry/models";
-import { piProvider } from "@foundry/models/providers/pi";
+import { createPiDriver, piProvider } from "@foundry/models/providers/pi";
 
-const provider = piProvider({
-  config: { available: true, defaultSettings: { tools: "readOnly" } },
-});
+const provider = piProvider({ config: { available: true } });
 const models = new Models({ providers: [provider] });
 const route = models.resolve("text", "pi/anthropic/claude-sonnet-4-5");
-const model = route.open({ workingDirectory: "/path/to/project" });
+const driver = createPiDriver({
+  agentId: "agent-1",
+  binPath: "pi",
+  cwd: "/path/to/project",
+  modelId: route.definition.modelId,
+  spawn,
+});
 ```
 
-Model calls use the community provider's Pi sessions, authentication, tool
-execution, streaming, images, and usage reporting. `defaultSettings` accepts
-its `PiSettings`, including `agentDir`, `thinkingLevel`, and session options.
-The default tool set is `readOnly` and logging is disabled. The default model
-is included in the provider's pinned catalog; custom models can be configured
-in Pi's `models.json`. Structured JSON output uses prompt guidance rather than
-provider-enforced schemas. Call `dispose()` when the host stops using a provider.
+`piProvider` exposes catalog metadata for Pi without a `LanguageModelV4` shim.
+The default model is included in the provider's pinned catalog; custom models
+can be configured in Pi's `models.json`. Structured JSON output uses prompt
+guidance rather than provider-enforced schemas.
 
 The native driver accepts an injected process launcher and an extension writer,
 so a sandbox host controls where every process and tool runs. It supports
@@ -239,7 +237,6 @@ skills, templates, and context files. Tool observations retain input field
 names rather than arguments or results.
 
 `PI_BIN=/path/to/pi bun run test:pi` runs the actual Pi executable against a
-local fixture model. It exercises tool execution, session persistence, and the
-AI SDK provider through `generateText` and `streamText` without vendor
-credentials. The default unit suite tests protocol failures and permission
-handling without requiring Pi to be installed.
+local fixture model. It exercises tool execution and native session persistence
+without vendor credentials. The default unit suite tests protocol failures and
+permission handling without requiring Pi to be installed.

@@ -16,11 +16,15 @@ import { validateFlexibleSchema } from "../harness/tool-exec";
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 const CLAUDE_SETTINGS_JSON = '{"disableAllHooks":true}';
 
+export type ClaudeCodeEffort = "low" | "medium" | "high" | "max";
+
 export interface ClaudeCodeTextGeneratorOptions {
   readonly binPath?: string;
   readonly cwd?: string;
+  readonly effort?: ClaudeCodeEffort;
   readonly env?: Readonly<Record<string, string>>;
   readonly modelId?: string;
+  readonly system?: string;
   readonly timeoutMs?: number;
 }
 
@@ -97,6 +101,7 @@ function parseUsage(value: unknown): LanguageModelUsage | undefined {
 }
 
 function buildArgs(options: {
+  readonly effort?: ClaudeCodeEffort;
   readonly modelId?: string;
   readonly schemaJson?: string;
   readonly system?: string;
@@ -109,6 +114,7 @@ function buildArgs(options: {
       ? []
       : ["--json-schema", options.schemaJson]),
     ...(options.modelId ? ["--model", options.modelId] : []),
+    ...(options.effort ? ["--effort", options.effort] : []),
     ...(options.system === undefined
       ? []
       : ["--system-prompt", options.system]),
@@ -147,9 +153,10 @@ export function createClaudeCodeTextGenerator(
     try {
       const result = await runCliOneShot({
         args: buildArgs({
+          effort: config.effort,
           modelId,
           schemaJson,
-          system: request.system,
+          system: request.system ?? config.system,
         }),
         binPath,
         cwd,

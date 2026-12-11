@@ -1,19 +1,11 @@
 import { spawn } from "node:child_process";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
-import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessPermissionRequest } from "@foundry/core/agents";
 import { Models, ModelsEventEmitter } from "@foundry/models";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
-import {
-  codexProvider,
-  createCodexDriver,
-} from "@foundry/models/providers/codex";
+import { createCodexDriver } from "@foundry/models/providers/codex";
 import { createPiDriver } from "@foundry/models/providers/pi";
-import { MockLanguageModelV4 } from "ai/test";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { deferredLanguageModel } from "../deferred-language-model";
+import { describe, expect, it, vi } from "vitest";
 import {
   CliLineChannel,
   type CliLineChannelCloseReason,
@@ -22,9 +14,9 @@ import {
 } from "../providers/harness/cli-process";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
-import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
 import { FakePi } from "./helpers/fake-pi";
-import { fakeProvider, openLanguageModel } from "./helpers/fake-provider";
+import { fakeProvider } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const PROFILE = {
@@ -35,27 +27,11 @@ const PROFILE = {
   unresolved: "ask",
 } as const;
 
-function claudeDriver(
-  exercise: (settings: ClaudeCodeSettings) => Promise<void>
-) {
+function claudeDriver(exercise: (settings: Options) => Promise<void>) {
   return createClaudeCodeDriver({
     agentId: "agent-1",
-    createModel: (_, settings) =>
-      ({
-        doGenerate: () => Promise.reject(new Error("unused")),
-        async doStream() {
-          await exercise(settings);
-          return {
-            stream: new ReadableStream({
-              start: (controller) => controller.close(),
-            }),
-          };
-        },
-        modelId: "sonnet",
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      }) satisfies LanguageModelV4,
+    createQuery: ({ options }) =>
+      createScriptedClaudeQuery(() => exercise(options ?? {})).query,
     cwd: "/workspace",
     modelId: "sonnet",
     spawnClaudeCodeProcess: () => {
@@ -64,10 +40,7 @@ function claudeDriver(
   });
 }
 
-const preToolUse = (
-  settings: ClaudeCodeSettings,
-  data: Record<string, unknown>
-) =>
+const preToolUse = (settings: Options, data: Record<string, unknown>) =>
   (
     (settings.hooks?.PreToolUse?.[0]?.hooks[0] ?? unregistered) as (
       data: unknown
@@ -191,14 +164,19 @@ describe("native questions", () => {
   it("aborts a pending Claude question even when the host ignores cancellation", async () => {
     const abort = new AbortController();
     let started = false;
+    let hookOutcome: Promise<unknown> | undefined;
     const driver = claudeDriver(async (settings) => {
-      await preToolUse(settings, {
-        tool_input: { questions: [{ question: "Continue?" }] },
-        tool_name: "AskUserQuestion",
-        tool_use_id: "ask-1",
-      });
+      const pending = Promise.resolve(
+        preToolUse(settings, {
+          tool_input: { questions: [{ question: "Continue?" }] },
+          tool_name: "AskUserQuestion",
+          tool_use_id: "ask-1",
+        })
+      );
+      hookOutcome = pending;
+      await pending.catch(() => undefined);
     });
-    const turn = driver.run(
+    const stream = await driver.run(
       runOptions({
         question: () => {
           started = true;
@@ -207,9 +185,11 @@ describe("native questions", () => {
         signal: abort.signal,
       })
     );
+    const consumed = collect(stream);
     await vi.waitFor(() => expect(started).toBe(true));
     abort.abort();
-    await expect(turn).rejects.toMatchObject({ name: "AbortError" });
+    await expect(hookOutcome).rejects.toMatchObject({ name: "AbortError" });
+    await expect(consumed).resolves.toContainEqual({ type: "abort" });
   });
 
   it("trusts host question tools by identity in Claude, never by name", async () => {
@@ -363,164 +343,6 @@ it("waits for Pi to settle after agent_end before finishing the turn", async () 
   });
   child.send({ type: "agent_settled" });
   expect(await parts).toMatchObject([{ type: "finish" }]);
-});
-
-describe("Codex app-servers", () => {
-  const made: FakeCli[] = [];
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    for (const fake of made.splice(0)) {
-      fake.remove();
-    }
-  });
-  const CALL = { prompt: [] };
-
-  function provider() {
-    const fake = fakeCodexCli({ hang: true });
-    made.push(fake);
-    return {
-      codex: codexProvider({
-        config: { available: true, binPath: fake.bin },
-        env: { CODEX_HOME: fake.root, PATH: process.env.PATH ?? "" },
-      }),
-      fake,
-    };
-  }
-
-  function hang(call: PromiseLike<unknown>) {
-    const pending = Promise.resolve(call);
-    pending.catch(() => undefined);
-    return pending;
-  }
-
-  it("still stops an app-server superseded when its environment comes back", async () => {
-    const { codex, fake } = provider();
-    const model = openLanguageModel(codex, "gpt-5.5");
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
-    hang(model.doGenerate(CALL));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(
-      fake.pids(),
-      "one app-server while the environment holds"
-    ).toHaveLength(1);
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "b");
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
-    vi.stubEnv("MARBLES_CODEX_DRIFT", undefined);
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(3));
-    expect(
-      fake.pids().filter(alive),
-      "superseded servers wait for their calls"
-    ).toHaveLength(3);
-    await codex.dispose?.();
-    expect(fake.pids().filter(alive), "all stopped").toEqual([]);
-  }, 20_000);
-
-  it("releases a stream dropped unread once it is collected", async () => {
-    setFlagsFromString("--expose-gc");
-    const gc = runInNewContext("gc") as () => void;
-    const { codex, fake } = provider();
-    await (async () => {
-      await openLanguageModel(codex, "gpt-5.5").doStream(CALL);
-    })();
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
-    hang(openLanguageModel(codex, "gpt-5.5").doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
-    const [dropped = 0] = fake.pids();
-    await vi.waitFor(
-      async () => {
-        gc();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(alive(dropped), "the dropped stream's app-server stops").toBe(
-          false
-        );
-      },
-      { interval: 20, timeout: 8000 }
-    );
-    await codex.dispose?.();
-  }, 20_000);
-
-  it("refuses every call once disposed, even on a model opened before", async () => {
-    const { codex, fake } = provider();
-    const model = openLanguageModel(codex, "gpt-5.5");
-    await codex.dispose?.();
-    await expect(model.doGenerate(CALL)).rejects.toThrow(
-      'Provider "codex" is disposed and takes no calls'
-    );
-    expect(fake.pids()).toEqual([]);
-  });
-});
-
-describe("deferred language models", () => {
-  const usage: LanguageModelV4Usage = {
-    inputTokens: {
-      cacheRead: undefined,
-      cacheWrite: undefined,
-      noCache: 1,
-      total: 1,
-    },
-    outputTokens: { reasoning: undefined, text: 1, total: 1 },
-  };
-  const mockModel = (modelId: string): LanguageModelV4 =>
-    new MockLanguageModelV4({
-      doGenerate: () =>
-        Promise.resolve({
-          content: [{ text: "ok", type: "text" }],
-          finishReason: { raw: undefined, unified: "stop" },
-          usage,
-          warnings: [],
-        }),
-      modelId,
-    });
-
-  it("retries after async or synchronous open() failures and caches once opened", async () => {
-    let asyncAttempts = 0;
-    const underlying = mockModel("deferred/m");
-    const asyncDeferred = deferredLanguageModel(
-      "test",
-      "deferred/m",
-      async () => {
-        asyncAttempts += 1;
-        if (asyncAttempts === 1) {
-          throw new Error("transient init failure");
-        }
-        return underlying;
-      }
-    );
-
-    await expect(
-      asyncDeferred.doGenerate({ prompt: [] }),
-      "first async open fails"
-    ).rejects.toThrow("transient init failure");
-    const retried = await asyncDeferred.doGenerate({ prompt: [] });
-    expect(retried.content, "second async open succeeds").toEqual([
-      { text: "ok", type: "text" },
-    ]);
-    await asyncDeferred.doGenerate({ prompt: [] });
-    expect(asyncAttempts, "resolved model is cached").toBe(2);
-
-    let syncAttempts = 0;
-    const syncDeferred = deferredLanguageModel("test", "deferred/sync", () => {
-      syncAttempts += 1;
-      if (syncAttempts === 1) {
-        throw new Error("sync boom");
-      }
-      return Promise.resolve(mockModel("deferred/sync"));
-    });
-
-    await expect(
-      syncDeferred.doGenerate({ prompt: [] }),
-      "sync throw surfaces"
-    ).rejects.toThrow("sync boom");
-    await expect(
-      syncDeferred.doGenerate({ prompt: [] }),
-      "recovers after sync throw"
-    ).resolves.toMatchObject({ content: [{ text: "ok", type: "text" }] });
-    expect(syncAttempts, "retried once").toBe(2);
-  });
 });
 
 describe("CLI line transport", () => {

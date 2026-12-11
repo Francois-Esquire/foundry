@@ -54,6 +54,10 @@ type RegisteredApprovalRequestPart = Extract<
     Pick<AgentApprovalRequest, "agentGeneration" | "agentId" | "capability">
   >;
 
+type FinishPart = Extract<SdkStreamPart, { type: "finish" }> & {
+  providerMetadata?: Record<string, Record<string, unknown>>;
+};
+
 export type HarnessStreamPart =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
@@ -61,7 +65,11 @@ export type HarnessStreamPart =
   | ({ type: "harness-question-request" } & DeferredQuestionRequest);
 
 export type StreamPart =
-  | Exclude<SdkStreamPart, { type: "tool-call" | "tool-approval-request" }>
+  | Exclude<
+      SdkStreamPart,
+      { type: "finish" | "tool-call" | "tool-approval-request" }
+    >
+  | FinishPart
   | RegisteredToolCallPart
   | RegisteredApprovalRequestPart
   | HarnessStreamPart;

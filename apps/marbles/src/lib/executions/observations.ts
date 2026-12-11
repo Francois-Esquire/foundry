@@ -8,7 +8,6 @@ import type { ObserveTurn, TurnObservation } from "@foundry/agents";
 import {
   type HarnessToolEvent,
   type HarnessToolOutcome,
-  isPolicyDeniedOutput,
   toolResultStatus,
 } from "@foundry/agents/harness";
 import type {
@@ -394,7 +393,7 @@ export function toolObserver(
       } else if (event.type === "tool-result" && !event.preliminary) {
         const id = `${sessionId}:${event.toolCallId}`;
         const status = toolResultStatus(event);
-        if (status === "denied" || isPolicyDeniedOutput(event.output)) {
+        if (status === "denied") {
           finish(id, "denied", "denied");
         } else if (status === "failed") {
           finish(id, "failed", "tool_error");

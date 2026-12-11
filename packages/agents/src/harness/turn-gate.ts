@@ -175,6 +175,17 @@ export function createTurnGate(label: string) {
     get active() {
       return active !== undefined;
     },
+    captureInterrupt(): (() => void) | undefined {
+      const current = active;
+      if (!current) {
+        return undefined;
+      }
+      return () => {
+        if (active === current) {
+          current.controller.abort(new Error(`${label} turn interrupted.`));
+        }
+      };
+    },
     close(): Promise<unknown> {
       closed = true;
       const terminal = active?.message ?? Promise.resolve();

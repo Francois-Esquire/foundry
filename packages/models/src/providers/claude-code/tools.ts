@@ -1,13 +1,14 @@
+import type {
+  CanUseTool,
+  HookCallback,
+  Options,
+} from "@anthropic-ai/claude-agent-sdk";
 import {
   type HarnessPermissionRequest,
   type HarnessPermissionResult,
   isHarnessQuestionTool,
 } from "@foundry/core/agents";
 import { isDeepEqualData } from "ai";
-import type {
-  CanUseTool,
-  ClaudeCodeSettings,
-} from "ai-sdk-provider-claude-code";
 import type { ClaimedToolPermit } from "../harness/mcp-tool-server";
 import { record } from "../harness/payload";
 import { answerClaudeQuestion } from "../harness/questions";
@@ -343,8 +344,8 @@ export function createClaudeTools({
         return {
           continue: false,
           hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
+            hookEventName: "PreToolUse" as const,
+            permissionDecision: "deny" as const,
             permissionDecisionReason: result.message,
           },
           stopReason: result.message,
@@ -353,8 +354,8 @@ export function createClaudeTools({
       await report({ ...call, outcome: "denied", reason: result.message });
       return {
         hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "deny" as const,
           permissionDecisionReason: result.message,
         },
       };
@@ -364,25 +365,25 @@ export function createClaudeTools({
     ) {
       return {
         hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "deny" as const,
           permissionDecisionReason: "Tool permit was revoked.",
         },
       };
     }
     return {
       hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "allow",
+        hookEventName: "PreToolUse" as const,
+        permissionDecision: "allow" as const,
         ...(result.updatedInput === undefined
           ? {}
-          : { updatedInput: result.updatedInput }),
+          : { updatedInput: record(result.updatedInput) }),
       },
     };
   };
 
   const hook =
-    (outcome: "started" | "ran" | "failed") =>
+    (outcome: "started" | "ran" | "failed"): HookCallback =>
     async (...args: unknown[]) => {
       const data = record(args[0]);
       if (
@@ -467,7 +468,7 @@ export function createClaudeTools({
     };
   };
 
-  const hooks: ClaudeCodeSettings["hooks"] = {
+  const hooks: Options["hooks"] = {
     PostToolUse: [{ hooks: [hook("ran")] }],
     PostToolUseFailure: [{ hooks: [hook("failed")] }],
     PreToolUse: [{ hooks: [hook("started")] }],

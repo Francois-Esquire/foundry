@@ -668,7 +668,12 @@ describe("turns through a native driver", () => {
       );
       throw new Error("unexpected permission result");
     };
-    const { driver } = nativeDriver([blocked, blocked]);
+    const interruptBeforeSignalAbort: boolean[] = [];
+    const { driver, received } = nativeDriver([blocked, blocked], {
+      interrupt: async () => {
+        interruptBeforeSignalAbort.push(received[0]?.signal.aborted === false);
+      },
+    });
     const session = createDriverSession(config, driver);
     expect(session.activity, "idle before turn").toBe("idle");
 
@@ -679,6 +684,10 @@ describe("turns through a native driver", () => {
     );
     await vi.waitFor(() => expect(approvals, "asked").toEqual(["Bash"]));
     await session.interrupt();
+    expect(
+      interruptBeforeSignalAbort,
+      "driver.interrupt runs before turn signal is aborted"
+    ).toEqual([true]);
     expect(await interrupted, "interrupted turn").toMatchObject({
       parts: expect.arrayContaining([
         { message: "Harness turn interrupted.", type: "error" },
@@ -686,6 +695,73 @@ describe("turns through a native driver", () => {
       status: "error",
     });
     expect(session.activity, "idle after interrupt").toBe("idle");
+
+    let finishFirstTurn!: () => void;
+    let finishSecondTurn!: () => void;
+    let releaseDelayedInterrupt!: () => void;
+    let delayedInterruptEntered!: () => void;
+    const interruptEntered = new Promise<void>((resolve) => {
+      delayedInterruptEntered = resolve;
+    });
+    const delayedRace = nativeDriver(
+      [
+        async () => {
+          await new Promise<void>((resolve) => {
+            finishFirstTurn = resolve;
+          });
+          return [{ id: "t1", text: "first", type: "text-delta" }];
+        },
+        async (options) => {
+          await new Promise<void>((resolve) => {
+            finishSecondTurn = resolve;
+          });
+          return [
+            {
+              id: "t2",
+              text: options.signal.aborted ? "aborted" : "second",
+              type: "text-delta",
+            },
+          ];
+        },
+      ],
+      {
+        interrupt: async () => {
+          delayedInterruptEntered();
+          await new Promise<void>((resolve) => {
+            releaseDelayedInterrupt = resolve;
+          });
+        },
+      }
+    );
+    const racedSession = createDriverSession(config, delayedRace.driver);
+    const firstTurn = racedSession.generate("one");
+    await vi.waitFor(() =>
+      expect(delayedRace.received, "first turn started").toHaveLength(1)
+    );
+    const pendingInterrupt = racedSession.interrupt();
+    await interruptEntered;
+    finishFirstTurn();
+    await expect(firstTurn, "first turn completes").resolves.toMatchObject({
+      status: "complete",
+    });
+    const secondTurn = racedSession.generate("two");
+    await vi.waitFor(() =>
+      expect(delayedRace.received, "second turn started").toHaveLength(2)
+    );
+    releaseDelayedInterrupt();
+    await pendingInterrupt;
+    expect(
+      delayedRace.received[1]?.signal.aborted,
+      "delayed interrupt from first turn does not abort replacement turn"
+    ).toBe(false);
+    finishSecondTurn();
+    await expect(
+      secondTurn,
+      "replacement turn completes normally"
+    ).resolves.toMatchObject({
+      parts: expect.arrayContaining([{ text: "second", type: "text" }]),
+      status: "complete",
+    });
     let unblock!: () => void;
     const second = new Promise<void>((resolve) => {
       unblock = resolve;

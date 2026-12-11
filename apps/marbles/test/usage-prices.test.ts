@@ -1,9 +1,12 @@
+import type {
+  Options,
+  Query,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { SessionMessage } from "@foundry/agents/session";
 import type { Provider, ProviderModelDefinition } from "@foundry/models";
 import { Models } from "@foundry/models";
-import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const PAYLOAD = {
@@ -175,53 +178,15 @@ it("an engine holds the models.dev load while it runs, and disposing it aborts a
   expect(signal(0)?.aborted).toBe(true);
 });
 
-async function claudeCode(
+async function claudeCodeSetup(
   costs: readonly number[],
-  defaultSettings: ClaudeCodeSettings = {}
-): Promise<Models> {
-  let call = 0;
-  vi.doMock("ai-sdk-provider-claude-code", async (original) => ({
-    ...(await original<object>()),
-    createClaudeCode: () => ({
-      languageModel: (_id: string, settings: ClaudeCodeSettings) =>
-        Object.assign(
-          new MockLanguageModelV4({
-            doStream: () => {
-              const costUsd = costs[call] ?? 0;
-              call += 1;
-              return Promise.resolve({
-                stream: simulateReadableStream({
-                  chunks: [
-                    { id: "t", type: "text-start" },
-                    { delta: "ok", id: "t", type: "text-delta" },
-                    { id: "t", type: "text-end" },
-                    {
-                      finishReason: { raw: undefined, unified: "stop" },
-                      providerMetadata: { "claude-code": { costUsd } },
-                      type: "finish",
-                      usage: {
-                        inputTokens: {
-                          cacheRead: 0,
-                          cacheWrite: 0,
-                          noCache: 10,
-                          total: 10,
-                        },
-                        outputTokens: { reasoning: 0, text: 2, total: 2 },
-                      },
-                    },
-                  ],
-                }),
-              });
-            },
-          }),
-          { settings: { ...defaultSettings, ...settings } }
-        ),
-    }),
-  }));
-  const { claudeCodeProvider } = await import(
+  defaultSettings: Partial<Options> = {}
+) {
+  const { claudeCodeProvider, createClaudeCodeDriver } = await import(
     "@foundry/models/providers/claude-code"
   );
-  return new Models({
+  let call = 0;
+  const models = new Models({
     providers: [
       claudeCodeProvider({
         config: { available: true },
@@ -238,12 +203,94 @@ async function claudeCode(
       }),
     ],
   });
+  const executionOf = (provider: string) =>
+    provider === "claude-code"
+      ? {
+          env: {},
+          harness: "claude-code" as const,
+          localDriver: async (input: {
+            readonly agentId: string;
+            readonly cwd: string;
+            readonly modelId: string;
+          }) =>
+            createClaudeCodeDriver({
+              agentId: input.agentId,
+              createQuery: () => {
+                const costUsd = costs[call] ?? 0;
+                call += 1;
+                const messages: SDKMessage[] = [
+                  {
+                    event: {
+                      delta: { text: "ok", type: "text_delta" },
+                      index: 0,
+                      type: "content_block_delta",
+                    },
+                    parent_tool_use_id: null,
+                    session_id: "native-1",
+                    type: "stream_event",
+                  } as unknown as SDKMessage,
+                  {
+                    duration_api_ms: 1,
+                    duration_ms: 1,
+                    is_error: false,
+                    modelUsage: {},
+                    num_turns: 1,
+                    permission_denials: [],
+                    result: "ok",
+                    session_id: "native-1",
+                    stop_reason: "end_turn",
+                    subtype: "success",
+                    total_cost_usd: costUsd,
+                    type: "result",
+                    usage: {
+                      cache_creation_input_tokens: 0,
+                      cache_read_input_tokens: 0,
+                      input_tokens: 10,
+                      output_tokens: 2,
+                    },
+                    uuid: "00000000-0000-4000-8000-000000000001",
+                  } as unknown as SDKMessage,
+                ];
+                let index = 0;
+                const iterator = {
+                  [Symbol.asyncIterator]() {
+                    return this;
+                  },
+                  close: () => undefined,
+                  interrupt: async () => undefined,
+                  async next() {
+                    if (index >= messages.length) {
+                      return { done: true, value: undefined };
+                    }
+                    const value = messages[index];
+                    index += 1;
+                    return { done: false, value };
+                  },
+                  stopTask: async () => undefined,
+                };
+                return iterator as unknown as Query;
+              },
+              cwd: input.cwd,
+              modelId: input.modelId,
+              settings: defaultSettings,
+              spawnClaudeCodeProcess: () => {
+                throw new Error("unused");
+              },
+            }),
+        }
+      : undefined;
+  return { executionOf, models };
 }
 
-async function twoTurns(models: () => Promise<Models>) {
+async function twoTurns(
+  setup: () => Promise<{
+    readonly executionOf: (provider: string) => unknown;
+    readonly models: Models;
+  }>
+) {
   vi.stubEnv("FOUNDRY_MODELS_DEV_URL", "");
   vi.resetModules();
-  const built = await models();
+  const { executionOf, models } = await setup();
   const { agent } = await import("~/authoring/resources");
   const { step } = await import("~/authoring/builder");
   const { startEngine } = await import("./helpers/engine");
@@ -258,8 +305,20 @@ async function twoTurns(models: () => Promise<Models>) {
   });
   const engine = await startEngine({
     collect: [reviewer, review],
-    models: built,
+    models,
     print: () => undefined,
+    providers: {
+      dialectOf: () => undefined,
+      dialects: () => [],
+      dispose: async () => undefined,
+      executionOf,
+      identityOf: () => undefined,
+      instance: () => undefined,
+      list: () => [],
+      require: () => undefined,
+      undefinedProvider: () => undefined,
+      watch: () => () => undefined,
+    } as never,
   });
   try {
     await (await engine.launch("review", {})).result;
@@ -272,12 +331,11 @@ async function twoTurns(models: () => Promise<Models>) {
     };
   } finally {
     await engine.dispose();
-    vi.doUnmock("ai-sdk-provider-claude-code");
   }
 }
 
 it("records Claude Code's own estimate for a turn that resumed no session, and none for a turn that resumed one", async () => {
-  const { cell, costs } = await twoTurns(() => claudeCode([0.12, 0.3]));
+  const { cell, costs } = await twoTurns(() => claudeCodeSetup([0.12, 0.3]));
   expect(costs).toEqual([
     {
       amount: 0.12,
@@ -293,7 +351,7 @@ it("records Claude Code's own estimate for a turn that resumed no session, and n
 
 it("records no Claude Code cost when the settings resume a session", async () => {
   const { costs } = await twoTurns(() =>
-    claudeCode([0.12, 0.3], { resume: "earlier" })
+    claudeCodeSetup([0.12, 0.3], { resume: "earlier" })
   );
   expect(costs).toEqual([
     { kind: "unknown", reason: "no list price for claude-code/sonnet" },

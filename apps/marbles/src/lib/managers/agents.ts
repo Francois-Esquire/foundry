@@ -1,3 +1,4 @@
+import type { SharedV4ProviderMetadata } from "@ai-sdk/provider";
 import type { AgentSpec } from "@foundry/agents";
 import { composeTools, createAgentPreset } from "@foundry/agents";
 import type {
@@ -30,7 +31,12 @@ import { createSkillRegistry, type Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
 import { canonicalizeJson } from "@foundry/lib/json";
-import type { ModelSelection, Models, Resolution } from "@foundry/models";
+import type {
+  ModelSelection,
+  Models,
+  Provider,
+  Resolution,
+} from "@foundry/models";
 import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
 import { direct, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
@@ -1066,7 +1072,12 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ...definition.settings,
       ...(limit?.kind === "steps" ? { stopWhen: limit.stopWhen } : {}),
     },
-    { ...stamp, input, meter }
+    {
+      ...stamp,
+      input,
+      meter,
+      reportedCallCost: resolution.reportedCallCost,
+    }
   );
 }
 
@@ -1582,6 +1593,26 @@ async function openLocalSession(
   });
 }
 
+function readReportedCost(
+  read: Provider["reportedCallCost"],
+  metadata: SessionMessage["metadata"]
+): ReportedCost | undefined {
+  if (!(read && metadata?.providerOptions)) {
+    return undefined;
+  }
+  try {
+    const cost = read(metadata.providerOptions as SharedV4ProviderMetadata);
+    return cost &&
+      Number.isFinite(cost.amount) &&
+      cost.amount >= 0 &&
+      cost.reference.trim()
+      ? cost
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function retainSession<OUTPUT extends Output.Output>(
   harness: SessionHarness | HarnessSession,
   id: string,
@@ -1592,11 +1623,13 @@ function retainSession<OUTPUT extends Output.Output>(
     input,
     instance,
     meter,
+    reportedCallCost,
   }: {
     readonly implementation: string | undefined;
     readonly input: KeptInput;
     readonly instance: string | undefined;
     readonly meter: CostMeter | undefined;
+    readonly reportedCallCost: Provider["reportedCallCost"];
   }
 ): Session<OUTPUT> {
   const close =
@@ -1645,7 +1678,14 @@ function retainSession<OUTPUT extends Output.Output>(
       ...(consume
         ? {
             consumed: (message, usage) =>
-              consume(message, usage, ref, meter?.take()),
+              consume(
+                message,
+                usage,
+                ref,
+                meter === undefined
+                  ? readReportedCost(reportedCallCost, message.metadata)
+                  : meter.take()
+              ),
           }
         : {}),
       ...(tracked === undefined ? {} : { initialStats: tracked.stats }),

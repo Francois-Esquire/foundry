@@ -1,7 +1,4 @@
-import type {
-  LanguageModelV4,
-  LanguageModelV4StreamPart,
-} from "@ai-sdk/provider";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type {
   HarnessPermissionProfile,
   StreamPart,
@@ -12,9 +9,12 @@ import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { describe, expect, it } from "vitest";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
+import {
+  createFakeClaudeQuery,
+  type FakeClaudeQuery,
+} from "./helpers/fake-claude-query";
 import { FakePi } from "./helpers/fake-pi";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
@@ -186,78 +186,56 @@ describeTurnDriverContract("Pi", () => {
 });
 
 describeTurnDriverContract("Claude Code", () => {
-  let controller:
-    | ReadableStreamDefaultController<LanguageModelV4StreamPart>
-    | undefined;
-  let currentSettings: ClaudeCodeSettings | undefined;
+  let fakeQuery: FakeClaudeQuery | undefined;
+  let currentSettings: Options | undefined;
   let currentClient: Client | undefined;
+  let clientReady: Promise<void> = Promise.resolve();
   let killed = false;
-  let streamClosed = false;
-
-  const closeStream = () => {
-    if (streamClosed || !controller) {
-      return;
-    }
-    streamClosed = true;
-    controller.close();
-  };
 
   const driver = createClaudeCodeDriver({
     agentId: "agent-contract",
-    createModel: (modelId, settings) => {
-      currentSettings = settings;
-      const model: LanguageModelV4 = {
-        doGenerate: () => Promise.reject(new Error("unused")),
-        async doStream(callOptions) {
-          streamClosed = false;
-          killed = false;
-          await settings.onSdkMessage?.({
-            session_id: "claude-native-1",
-            subtype: "init",
-            type: "system",
-          } as never);
-          const sdkServer = settings.mcpServers?.foundry as
-            | { instance?: Server }
-            | undefined;
-          if (sdkServer?.instance) {
-            const [clientTransport, serverTransport] =
-              InMemoryTransport.createLinkedPair();
-            await sdkServer.instance.connect(serverTransport);
-            currentClient = new Client({
-              name: "contract-test",
-              version: "1.0.0",
-            });
-            await currentClient.connect(clientTransport);
-          } else {
-            currentClient = undefined;
-          }
-          const stream = new ReadableStream<LanguageModelV4StreamPart>({
-            start(streamController) {
-              controller = streamController;
-              callOptions.abortSignal?.addEventListener(
-                "abort",
-                () => {
-                  killed = true;
-                  if (!streamClosed) {
-                    streamController.enqueue({
-                      error: new Error("aborted"),
-                      type: "error",
-                    });
-                    closeStream();
-                  }
-                },
-                { once: true }
-              );
-            },
-          });
-          return { stream };
+    createQuery: ({ options }) => {
+      currentSettings = options;
+      killed = false;
+      const fake = createFakeClaudeQuery({
+        onClose: () => {
+          killed = true;
         },
-        modelId,
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      };
-      return model;
+      });
+      fakeQuery = fake;
+      fake.push({
+        session_id: "claude-native-1",
+        subtype: "init",
+        type: "system",
+      } as never);
+      const sdkServer = options?.mcpServers?.foundry as
+        | { instance?: Server }
+        | undefined;
+      if (sdkServer?.instance) {
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        const server = sdkServer.instance;
+        clientReady = (async () => {
+          await server.connect(serverTransport);
+          currentClient = new Client({
+            name: "contract-test",
+            version: "1.0.0",
+          });
+          await currentClient.connect(clientTransport);
+        })();
+      } else {
+        currentClient = undefined;
+        clientReady = Promise.resolve();
+      }
+      options?.abortController?.signal.addEventListener(
+        "abort",
+        () => {
+          killed = true;
+          fake.close();
+        },
+        { once: true }
+      );
+      return fake.query;
     },
     cwd: "/workspace",
     modelId: "sonnet",
@@ -269,26 +247,39 @@ describeTurnDriverContract("Claude Code", () => {
   return {
     driver,
     emitLatePartAfterFinish: (text) => {
-      if (!streamClosed) {
-        controller?.enqueue({ delta: text, id: "late", type: "text-delta" });
-      }
+      fakeQuery?.push({
+        event: {
+          delta: { text, type: "text_delta" },
+          index: 0,
+          type: "content_block_delta",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
     },
     emitStderr: () => undefined,
     emitTextAndFinish: (text) => {
-      controller?.enqueue({ delta: text, id: "t-1", type: "text-delta" });
-      closeStream();
+      fakeQuery?.push({
+        event: {
+          delta: { text, type: "text_delta" },
+          index: 0,
+          type: "content_block_delta",
+        },
+        parent_tool_use_id: null,
+        type: "stream_event",
+      } as never);
+      fakeQuery?.close();
     },
     failProcess: () => {
-      controller?.enqueue({
-        error: new Error("Authorization: Bearer synthetic-review-secret"),
-        type: "error",
-      });
-      closeStream();
+      fakeQuery?.fail(
+        new Error("Authorization: Bearer synthetic-review-secret")
+      );
     },
     finishDeferredTurn: () => {
-      closeStream();
+      fakeQuery?.close();
     },
     invokeHostTool: async ({ input, toolCallId, toolName }) => {
+      await clientReady;
       const preHook = currentSettings?.hooks?.PreToolUse?.[0]?.hooks[0] as
         | ((...args: unknown[]) => Promise<Record<string, unknown>>)
         | undefined;

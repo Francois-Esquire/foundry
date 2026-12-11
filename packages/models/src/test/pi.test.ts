@@ -1,8 +1,5 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type {
   Capability,
   HarnessPermissionRequest,
@@ -29,7 +26,6 @@ import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { PiRpc } from "../providers/pi/rpc";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
-import { openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1208,87 +1204,28 @@ describe("the Pi native driver", () => {
 });
 
 describe("the Pi provider", () => {
-  it("uses the supplied Pi credential literally across host requests", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-account-test-"));
-    const key = "!selected-test-credential";
-    const provider = piProvider({
-      config: { apiKey: key, available: true },
-    });
-    const seen: string[] = [];
-    vi.stubEnv("HOME", home);
-    vi.stubEnv(key, "other-credential");
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-api03-other");
-    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined)
-      );
-      seen.push(headers.get("x-api-key") ?? headers.get("authorization") ?? "");
-      return Promise.resolve(
-        new Response("{}", {
-          headers: { "content-type": "application/json" },
-          status: 401,
-        })
-      );
-    });
-    try {
-      const model = openLanguageModel(provider, PI_DEFAULT_MODEL, {
-        workingDirectory: home,
-      });
-      const ask = () =>
-        model.doGenerate({
-          prompt: [
-            { content: [{ text: "hello", type: "text" }], role: "user" },
-          ],
-        });
-      await ask();
-      expect(seen).toHaveLength(1);
-      expect(seen[0]).toContain(key);
-      await ask();
-      expect(seen).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
-      await expect(
-        openLanguageModel(provider, "openai/gpt-4o", {
-          workingDirectory: home,
-        }).doGenerate({
-          prompt: [
-            { content: [{ text: "hello", type: "text" }], role: "user" },
-          ],
-        })
-      ).rejects.toThrow('not configured for vendor "openai"');
-    } finally {
-      await provider.dispose?.();
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-      rmSync(home, { force: true, recursive: true });
-    }
-  });
-
-  it("serves Pi models through the registry and loads the SDK only when used", async () => {
+  it("serves Pi models through the registry without a LanguageModelV4 shim", async () => {
     const provider = piProvider({
       config: { available: true, defaultSettings: { thinkingLevel: "low" } },
     });
     const models = new Models({ providers: [provider] });
     const route = models.resolve("text");
-    const model = route.open({ workingDirectory: "/repo" });
     expect(
       [
         route.model,
         route.turnLimit,
         PI_DEFAULT_MODELS.map(({ id }) => id),
-        model.modelId,
-        await model.supportedUrls,
+        provider.languageModel,
+        provider.textGenerator,
       ],
       "resolved"
     ).toEqual([
       PI_DEFAULT_MODEL,
       "unsupported",
       [PI_DEFAULT_MODEL],
-      PI_DEFAULT_MODEL,
-      {},
+      undefined,
+      undefined,
     ]);
-    expect(
-      await openLanguageModel(provider, "anthropic/other").supportedUrls,
-      "without a working directory"
-    ).toEqual({});
     route.release();
     await models.dispose();
 

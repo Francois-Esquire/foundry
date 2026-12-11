@@ -27,13 +27,13 @@ import {
   compileTools,
   composeTools,
   deriveInvocationId,
-  isPolicyDeniedOutput,
   metaOf,
   registerToolCall,
   TOOL_META,
   tagTool,
   tagTools,
   toolAccessRequest,
+  transformStream,
 } from "@foundry/agents/harness";
 import {
   createSkillRegistry,
@@ -46,6 +46,8 @@ import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { LoopAgent } from "../harness/loop-agent";
+import { bindDeniedReasonReader } from "../harness/stream-transform";
 import { grantCapability } from "./helpers/authorizer";
 import {
   call,
@@ -160,11 +162,6 @@ describe("tools compiled under a host's authorization", () => {
       approved: false,
       reason: "Approval required but not yet resolved.",
     });
-    expect(isPolicyDeniedOutput(unanswered), "a policy denial").toBe(true);
-    expect(
-      isPolicyDeniedOutput(structuredClone(unanswered)),
-      "a copy is not"
-    ).toBe(false);
     const replay = [
       {
         content: [
@@ -996,6 +993,7 @@ describe("tools compiled under a host's authorization", () => {
       resumedBlocked.parts,
       "resumed denial persisted with status denied"
     ).toContainEqual({
+      reason: "Denied by harness profile.",
       status: "denied",
       toolCallId: "c-res-deny",
       type: "tool_result",
@@ -1199,9 +1197,12 @@ describe("tools compiled under a host's authorization", () => {
       { context: undefined, messages: [], toolCallId: "shared-id" } as never
     );
     expect(
-      isPolicyDeniedOutput(mismatched),
+      mismatched,
       "second tool cannot reuse first tool's stashed permit"
-    ).toBe(true);
+    ).toEqual({
+      approved: false,
+      reason: "Approval required but not yet resolved.",
+    });
 
     const mutatedInput = { x: 1 };
     expect(
@@ -1228,9 +1229,12 @@ describe("tools compiled under a host's authorization", () => {
       } as never
     );
     expect(
-      isPolicyDeniedOutput(mutatedResult),
+      mutatedResult,
       "in-place mutation after toolApproval cannot reuse stashed permit"
-    ).toBe(true);
+    ).toEqual({
+      approved: false,
+      reason: "Invocation mismatch:m1:mutated-id has already been claimed",
+    });
     const mutatedNeedsRan: unknown[] = [];
     const mutatedNeedsSession = new SessionHarness({
       agentId: "mutate-needs",
@@ -1268,7 +1272,351 @@ describe("tools compiled under a host's authorization", () => {
       mutatedNeedsRan,
       "needsApproval mutation cannot alter authorized updatedInput"
     ).toEqual([{ target: "safe" }]);
+
+    const execDeniedStore = new MemorySessionStore();
+    const execDeniedAuth = createMemoryAuthorization();
+    const execDeniedEvents: unknown[] = [];
+    const execDeniedSession = new SessionHarness({
+      agentId: "exec-denied",
+      authorization: execDeniedAuth,
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-exec-deny", "deploy", { target: "prod" })]),
+          reply([say("done")]),
+        ],
+        []
+      ) as never,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 4,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "exec-denied-session",
+      store: execDeniedStore,
+      tools: {
+        deploy: tool({
+          execute: () => "must-not-run",
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const firstTurn = await execDeniedSession.generate("deploy");
+    const approvalReq = firstTurn.parts.find(
+      (part) => part.type === "tool_approval_request"
+    );
+    expect(approvalReq, "pauses for approval").toBeDefined();
+    await execDeniedAuth.restrict({
+      kind: "deny",
+      reason: "Deployment frozen by policy.",
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "declared",
+        tool: "deploy",
+      }),
+    });
+    const execDeniedStream = execDeniedSession.stream({
+      parts: [
+        {
+          approvalId:
+            approvalReq?.type === "tool_approval_request"
+              ? approvalReq.approvalId
+              : "",
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    for await (const event of execDeniedStream) {
+      if (event.type === "tool-result") {
+        execDeniedEvents.push(event);
+      }
+    }
+    const execDeniedMessage = await execDeniedStream.message;
+    expect(
+      execDeniedEvents,
+      "execute-time permit denial emits denied stream tool-result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        reason: "Deployment frozen by policy.",
+        status: "denied",
+        toolCallId: "c-exec-deny",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      execDeniedMessage.parts.filter((part) => part.type === "tool_result"),
+      "execute-time permit denial persists durable denied tool_result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        reason: "Deployment frozen by policy.",
+        status: "denied",
+        toolCallId: "c-exec-deny",
+        type: "tool_result",
+      }),
+    ]);
+
+    const directDeniedCalls = new Map<string, string>();
+    const directCompiled = compileTools(
+      {
+        deploy: tool({
+          execute: () => "must-not-run",
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+      {
+        agentId: "direct-exec-denied",
+        authorization: createMemoryAuthorization(),
+        onDenied: (toolCallId, reason) => {
+          directDeniedCalls.set(toolCallId, reason);
+        },
+        sessionId: "direct-exec-session",
+      }
+    );
+    const directAgent = new LoopAgent(
+      {
+        instructions: "x",
+        model: scriptedModel(
+          [
+            reply([call("c-direct-deny", "deploy", { target: "prod" })]),
+            reply([say("done")]),
+          ],
+          []
+        ) as never,
+        tools: directCompiled.tools,
+      },
+      { sessionId: "direct-exec-session" }
+    );
+    const directResult = await directAgent.stream({ prompt: "deploy" });
+    const directStream = transformStream(
+      bindDeniedReasonReader(directResult.stream as never, (toolCallId) => {
+        const reason = directDeniedCalls.get(toolCallId);
+        if (reason !== undefined) {
+          directDeniedCalls.delete(toolCallId);
+        }
+        return reason;
+      })
+    );
+    const directEvents: unknown[] = [];
+    for await (const event of directStream) {
+      if (event.type === "tool-result") {
+        directEvents.push(event);
+      }
+    }
+    const directMessage = await directStream.message;
+    expect(
+      directEvents,
+      "direct execute deniedOutput emits denied stream tool-result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        output: {
+          approved: false,
+          reason: "Approval required but not yet resolved.",
+        },
+        reason: "Approval required but not yet resolved.",
+        status: "denied",
+        toolCallId: "c-direct-deny",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      directMessage.parts.filter((part) => part.type === "tool_result"),
+      "direct execute deniedOutput persists durable denied tool_result with reason"
+    ).toEqual([
+      expect.objectContaining({
+        output: {
+          approved: false,
+          reason: "Approval required but not yet resolved.",
+        },
+        reason: "Approval required but not yet resolved.",
+        status: "denied",
+        toolCallId: "c-direct-deny",
+        type: "tool_result",
+      }),
+    ]);
     mismatchCompiled.releasePendingPermits();
+
+    const genReplies = [
+      {
+        ...textGenerateResult(""),
+        content: [
+          {
+            input: JSON.stringify({ target: "prod" }),
+            toolCallId: "reused-call",
+            toolName: "deploy",
+            type: "tool-call" as const,
+          },
+        ],
+        finishReason: { raw: undefined, unified: "tool-calls" as const },
+      },
+      textGenerateResult("denied-gen"),
+    ];
+    const followStreams = [
+      reply([call("reused-call", "deploy", { target: "staging" })]),
+      reply([say("allowed-stream")]),
+    ];
+    let generateDeniedSeen = false;
+    const isolatedHarness = new AgentHarness({
+      agentId: "isolated-denials",
+      approvalHook: (request) => {
+        const { target } = request.input as { target?: string };
+        if (target === "prod") {
+          generateDeniedSeen = true;
+          return { decision: "deny", reason: "Denied in earlier generate." };
+        }
+        return { decision: "allow" };
+      },
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: new MockLanguageModelV4({
+        doGenerate: () => {
+          const next = genReplies.shift();
+          if (next === undefined) {
+            throw new Error("no generation scripted");
+          }
+          return Promise.resolve(next);
+        },
+        doStream: () => {
+          const next = followStreams.shift();
+          if (next === undefined) {
+            throw new Error("no stream scripted");
+          }
+          return Promise.resolve(next);
+        },
+      }) as never,
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "isolated-denials-session",
+      tools: {
+        deploy: tool({
+          execute: ({ target }) => ({ deployed: target }),
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    await isolatedHarness.generate({ prompt: "first" });
+    expect(
+      generateDeniedSeen,
+      "generate() actually triggered denial on reused-call"
+    ).toBe(true);
+    const followStream = await isolatedHarness.stream({ prompt: "second" });
+    const followSession = transformStream(followStream.parts);
+    const followToolEvents: unknown[] = [];
+    for await (const event of followSession) {
+      if (event.type === "tool-result") {
+        followToolEvents.push(event);
+      }
+    }
+    expect(
+      followToolEvents,
+      "denied generate() does not taint a later stream() reusing the same toolCallId"
+    ).toEqual([
+      expect.objectContaining({
+        output: { deployed: "staging" },
+        status: "complete",
+        toolCallId: "reused-call",
+        type: "tool-result",
+      }),
+    ]);
+
+    let releaseDeniedOverlap!: () => void;
+    let releaseAllowedOverlap!: () => void;
+    const overlapHarness = new AgentHarness({
+      agentId: "overlap-denials",
+      approvalHook: async () => {
+        await new Promise<void>((resolve) => {
+          releaseDeniedOverlap = resolve;
+        });
+        return { decision: "deny", reason: "Overlap deny." };
+      },
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("overlap-id", "deploy", { target: "deny" })]),
+          reply([call("overlap-id", "inspect", { target: "allow" })]),
+          reply([say("overlap-a")]),
+          reply([say("overlap-b")]),
+        ],
+        []
+      ) as never,
+      profile: {
+        allowedTools: ["inspect"],
+        disallowedTools: [],
+        maxSteps: 5,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "overlap-denials-session",
+      tools: {
+        deploy: tool({
+          execute: ({ target }) => ({ deployed: target }),
+          inputSchema: z.object({ target: z.string() }),
+        }),
+        inspect: tool({
+          execute: async ({ target }) => {
+            await new Promise<void>((resolve) => {
+              releaseAllowedOverlap = resolve;
+            });
+            return { inspected: target };
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const [overlapA, overlapB] = await Promise.all([
+      overlapHarness.stream({ prompt: "a" }),
+      overlapHarness.stream({ prompt: "b" }),
+    ]);
+    const streamA = transformStream(overlapA.parts);
+    const streamB = transformStream(overlapB.parts);
+    const collectResults = async (stream: typeof streamA) => {
+      const results: unknown[] = [];
+      for await (const event of stream) {
+        if (event.type === "tool-result") {
+          results.push(event);
+        }
+      }
+      return results;
+    };
+    const resultsAPromise = collectResults(streamA);
+    const resultsBPromise = collectResults(streamB);
+    await vi.waitFor(() => {
+      expect(releaseDeniedOverlap, "stream A entered approval").toBeDefined();
+      expect(releaseAllowedOverlap, "stream B entered execute").toBeDefined();
+    });
+    releaseDeniedOverlap();
+    releaseAllowedOverlap();
+    const [resultsA, resultsB] = await Promise.all([
+      resultsAPromise,
+      resultsBPromise,
+    ]);
+    expect(resultsA, "overlapping stream A keeps its own denial").toEqual([
+      expect.objectContaining({
+        reason: "Overlap deny.",
+        status: "denied",
+        toolCallId: "overlap-id",
+        type: "tool-result",
+      }),
+    ]);
+    expect(
+      resultsB,
+      "overlapping stream B is not tainted by stream A's denial of the same toolCallId"
+    ).toEqual([
+      expect.objectContaining({
+        output: { inspected: "allow" },
+        status: "complete",
+        toolCallId: "overlap-id",
+        type: "tool-result",
+      }),
+    ]);
   });
 });
 

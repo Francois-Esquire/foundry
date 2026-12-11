@@ -41,6 +41,7 @@ export class FakeAppServer implements CliProcess {
   stderrCanceled = false;
   private buffer = "";
   private nextWriteError: Error | undefined;
+  private holdInterrupt: ((reply: () => void) => void) | undefined;
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private stderrController!: ReadableStreamDefaultController<Uint8Array>;
@@ -89,10 +90,20 @@ export class FakeAppServer implements CliProcess {
     switch (message.method) {
       case "initialize":
       case "account/login/start":
-      case "turn/interrupt":
       case "turn/steer":
         this.send({ id: message.id, result: {} });
         break;
+      case "turn/interrupt": {
+        const reply = () => this.send({ id: message.id, result: {} });
+        if (this.holdInterrupt) {
+          const release = this.holdInterrupt;
+          this.holdInterrupt = undefined;
+          release(reply);
+        } else {
+          reply();
+        }
+        break;
+      }
       case "thread/start":
       case "thread/resume":
         this.send({ id: message.id, result: this.threadResult(message) });
@@ -106,6 +117,12 @@ export class FakeAppServer implements CliProcess {
       default:
         break;
     }
+  }
+
+  holdNextInterrupt(): Promise<() => void> {
+    return new Promise<() => void>((resolve) => {
+      this.holdInterrupt = resolve;
+    });
   }
 
   emitExit(exitCode: number | null = 0, signal: string | null = null): void {

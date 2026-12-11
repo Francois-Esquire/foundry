@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asSchema } from "ai";
@@ -9,8 +9,10 @@ import type {
   TextGenerationResult,
   TextGenerator,
 } from "../../text-generator";
+import { environmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { validateFlexibleSchema } from "../harness/tool-exec";
+import { openCodexAppServer } from "./account";
 import { sanitizeCodexOutputSchema } from "./driver";
 
 const CODEX_ISOLATION_ARGS = [
@@ -33,15 +35,94 @@ export interface CodexTextGeneratorOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly modelId?: string;
+  readonly subscription?: boolean;
   readonly timeoutMs?: number;
 }
 
+function selectedCodexApiKey(
+  env: Readonly<Record<string, string | undefined>>
+): string | undefined {
+  return env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() || undefined;
+}
+
+async function verifyCodexSubscription(
+  binPath: string,
+  env: Readonly<Record<string, string>>,
+  signal?: AbortSignal
+): Promise<void> {
+  const server = await openCodexAppServer({
+    binPath,
+    env,
+    ...(signal === undefined ? {} : { signal }),
+    subscription: true,
+  });
+  await server.close();
+}
+
+function definedEnv(
+  env: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
 async function readOutputMessage(
   outputPath: string,
   stdout: string
 ): Promise<string> {
   const fileText = await readFile(outputPath, "utf8").catch(() => "");
   return fileText.length > 0 ? fileText : stdout.trim();
+}
+
+function subscriptionEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (
+      value !== undefined &&
+      key !== "CODEX_API_KEY" &&
+      key !== "OPENAI_API_KEY"
+    ) {
+      cleaned[key] = value;
+    }
+  }
+  return {
+    ...environmentOverlay(cleaned, ""),
+    ...cleaned,
+    CODEX_API_KEY: "",
+    OPENAI_API_KEY: "",
+  };
+}
+
+async function prepareCodexExecEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  scratchDir: string,
+  subscription?: boolean
+): Promise<Readonly<Record<string, string | undefined>>> {
+  if (subscription === true) {
+    return subscriptionEnv(baseEnv);
+  }
+  const apiKey = selectedCodexApiKey(baseEnv);
+  if (apiKey === undefined) {
+    return baseEnv;
+  }
+  const isolatedHome = join(scratchDir, "codex-home");
+  await mkdir(isolatedHome, { mode: 0o700 });
+  await writeFile(
+    join(isolatedHome, "config.toml"),
+    'cli_auth_credentials_store = "ephemeral"\n',
+    { encoding: "utf8", mode: 0o600 }
+  );
+  return {
+    ...baseEnv,
+    CODEX_API_KEY: apiKey,
+    CODEX_HOME: isolatedHome,
+  };
 }
 
 export function createCodexTextGenerator(
@@ -59,10 +140,18 @@ export function createCodexTextGenerator(
     const schemaPath =
       schema === undefined ? undefined : join(scratchDir, "schema.json");
     const cwd = config.cwd ?? scratchDir;
-    const env = config.env ?? process.env;
+    const baseEnv = config.env ?? process.env;
     const modelId = request.modelId ?? config.modelId;
 
     try {
+      const env = await prepareCodexExecEnv(
+        baseEnv,
+        scratchDir,
+        config.subscription
+      );
+      if (config.subscription === true) {
+        await verifyCodexSubscription(binPath, definedEnv(env), request.signal);
+      }
       if (schemaPath !== undefined) {
         await writeFile(
           schemaPath,

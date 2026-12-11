@@ -7,11 +7,14 @@ import {
 import {
   Artifacts,
   Engine,
+  McpClient,
   MemoryArtifactStore,
   MemorySessionStore,
   Models,
+  ProviderConfiguration,
+  type ProviderPlugin,
 } from "@foundry.sh/marbles/lib";
-import { claudeCodeProvider } from "@foundry.sh/marbles/providers/claude-code";
+import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { Output } from "ai";
 import { file, Glob } from "bun";
 import { initLogger } from "evlog";
@@ -40,7 +43,7 @@ const root = process.cwd();
 
 initLogger({ enabled: false });
 
-const skills = await Promise.all(
+const loadedSkills = await Promise.all(
   [
     ...new Glob(".claude/skills/*/SKILL.md").scanSync({
       cwd: root,
@@ -48,13 +51,17 @@ const skills = await Promise.all(
     }),
   ]
     .sort()
-    .map(async (path) => {
-      const { description, name } = marblesSkills.define({
+    .map(async (path) =>
+      marblesSkills.define({
         manifest: await file(`${root}/${path}`).text(),
-      });
-      return { description, name };
-    })
+      })
+    )
 );
+
+const skills = loadedSkills.map(({ description, name }) => ({
+  description,
+  name,
+}));
 
 export const context: Context = {
   limit: WINDOW,
@@ -108,8 +115,21 @@ const planner = agent({
 });
 
 const worker = agent({
+  mcp: [
+    {
+      description: backlog.description,
+      id: backlog.name,
+      name: backlog.name,
+      transport: {
+        kind: "remote",
+        protocol: "http",
+        url: served.url,
+      },
+    },
+  ],
   name: "harness-worker",
   prompt: `Do the one task you are given and reply with the finished work in Markdown. The goal comes with it so the work meets what was asked; do not do the goal's other tasks. Do not edit files. Load and follow these skills before you reply: ${skills.map((skill) => skill.name).join(", ") || "none"}. When the task shows necessary work the to-do list does not cover, add it with add_todo, at most once, and do not mention the list otherwise.`,
+  skills: marblesSkills.load(),
 });
 
 const notes = artifact({ name: "Agent harness notes", type: "text/markdown" });
@@ -123,37 +143,48 @@ function environment(): Record<string, string> {
   );
 }
 
-function engineWith({ effort, model }: Loadout): Engine {
-  return new Engine({
+const { list: _claudeList, ...claudeCodeBase } = claudeCode;
+
+function engineWith({ effort, model }: Loadout): {
+  readonly engine: Engine;
+  readonly ready: () => Promise<void>;
+} {
+  const models = new Models();
+  const plugin: ProviderPlugin<unknown> = {
+    ...claudeCodeBase,
+    catalog: () => [{ id: model, kind: "text", modelId: model }],
+  };
+  const providers = new ProviderConfiguration({
+    declared: [
+      {
+        enabled: true,
+        id: PROVIDER,
+        plugin: PROVIDER,
+        settings: { effort },
+      },
+    ],
+    environment: environment(),
+    models,
+    plugins: [plugin],
+  });
+  const ready = opened(async () => {
+    await providers.read();
+    providers.load();
+  });
+  const engine = new Engine({
     artifacts,
     askable: false,
     containers: () => Promise.reject(new Error("no sandbox runtime here")),
-    models: new Models({
-      providers: [
-        claudeCodeProvider({
-          config: {
-            available: true,
-            defaultSettings: {
-              allowedTools: backlog.tools.map(
-                (tool) => `mcp__${backlog.name}__${tool.name}`
-              ),
-              effort,
-              mcpServers: {
-                [backlog.name]: { type: "http", url: served.url },
-              },
-              settingSources: ["project"],
-              skills: skills.map((skill) => skill.name),
-            },
-          },
-          env: environment(),
-          models: [{ id: model, kind: "text", modelId: model }],
-        }),
-      ],
-    }),
+    createMcpClient: (server) =>
+      new McpClient(server, { allowPrivateHosts: true }),
+    models,
+    providers,
     root,
     sessions: new MemorySessionStore(),
+    skills: (set) => Promise.resolve(set ? loadedSkills : []),
     workspaceId: "foundry-agent-harness",
   });
+  return { engine, ready };
 }
 
 function opened<Session>(open: () => Promise<Session>): () => Promise<Session> {
@@ -167,13 +198,54 @@ function opened<Session>(open: () => Promise<Session>): () => Promise<Session> {
   };
 }
 
+const WORKER_ALLOWED_TOOLS = new Set<string>([
+  "list_skills",
+  "load_skill",
+  "Read",
+  "Glob",
+  "Grep",
+  ...backlog.tools.map((tool) => `${backlog.name}__${tool.name}`),
+]);
+
 function missionWith(loadout: Loadout) {
-  const engine = engineWith(loadout);
+  const { engine, ready } = engineWith(loadout);
   return {
     engine,
     loadout,
-    planning: opened(() => engine.agents.session(planner)),
-    working: opened(() => engine.agents.session(worker)),
+    planning: opened(async () => {
+      await ready();
+      return await engine.agents.session(planner);
+    }),
+    working: opened(async () => {
+      await ready();
+      return await engine.agents.session(worker, {
+        authority: {
+          approvalHook: ({ capability, toolName }) => {
+            const allowedMcp =
+              capability.kind === "mcp.tool" &&
+              capability.serverId === backlog.name &&
+              backlog.tools.some((tool) => tool.name === capability.tool);
+            const allowedTool =
+              capability.kind !== "mcp.tool" &&
+              WORKER_ALLOWED_TOOLS.has(toolName);
+            return allowedMcp || allowedTool
+              ? { decision: "allow", lifetime: "session" }
+              : {
+                  decision: "deny",
+                  reason: `Tool "${toolName}" is not permitted for the example worker.`,
+                };
+          },
+        },
+        profile: {
+          allowedTools: [...WORKER_ALLOWED_TOOLS],
+          disallowedTools: [],
+          maxSteps: 20,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "deny",
+        },
+      });
+    }),
   };
 }
 

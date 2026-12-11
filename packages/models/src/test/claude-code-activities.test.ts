@@ -1,8 +1,13 @@
 import type {
-  LanguageModelV4,
-  LanguageModelV4CallOptions,
-  LanguageModelV4StreamPart,
-} from "@ai-sdk/provider";
+  Options,
+  SDKMessage,
+  SDKTaskNotificationMessage,
+  SDKTaskProgressMessage,
+  SDKTaskStartedMessage,
+  SessionCronSummary,
+  StopHookInput,
+  SubagentStartHookInput,
+} from "@anthropic-ai/claude-agent-sdk";
 import type {
   BashInput,
   BashOutput,
@@ -23,19 +28,9 @@ import type {
   HarnessActivityPopulationSnapshot,
 } from "@foundry/core/agents";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
-import {
-  type ClaudeCodeSettings,
-  createClaudeCodeQueryController,
-  type SDKMessage,
-  type SDKTaskNotificationMessage,
-  type SDKTaskProgressMessage,
-  type SDKTaskStartedMessage,
-  type SessionCronSummary,
-  type StopHookInput,
-  type SubagentStartHookInput,
-} from "ai-sdk-provider-claude-code";
 import { describe, expect, it } from "vitest";
 import { collect, runOptions } from "./helpers/fake-app-server";
+import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
 
 type BackgroundTasksChangedMessage = Extract<
   SDKMessage,
@@ -46,39 +41,41 @@ type HookBackgroundTask = NonNullable<
 >[number];
 
 type Script = (
-  settings: ClaudeCodeSettings,
-  options: LanguageModelV4CallOptions
-) => Promise<LanguageModelV4StreamPart[] | undefined> | undefined;
+  settings: Options,
+  emit: (message: SDKMessage) => Promise<void>
+) =>
+  | Promise<
+      readonly { delta: string; id: string; type: "text-delta" }[] | undefined
+    >
+  | undefined;
 
 const UUID = "00000000-0000-4000-8000-000000000001" as const;
 const unregistered = () => Promise.reject(new Error("hook not registered"));
 
-function scripted(script: Script) {
+function scripted(
+  script: Script,
+  handlers: {
+    readonly interrupt?: () => Promise<void>;
+    readonly stopTask?: (taskId: string) => Promise<void>;
+  } = {}
+) {
   const driver = createClaudeCodeDriver({
     agentId: "agent-1",
-    createModel: (modelId, settings) => {
-      const model: LanguageModelV4 = {
-        doGenerate: () => Promise.reject(new Error("unused")),
-        async doStream(callOptions) {
-          const parts = (await script(settings, callOptions)) ?? [];
-          return {
-            stream: new ReadableStream({
-              start(controller) {
-                for (const part of parts) {
-                  controller.enqueue(part);
-                }
-                controller.close();
-              },
-            }),
-          };
-        },
-        modelId,
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      };
-      return model;
-    },
+    createQuery: ({ options }) =>
+      createScriptedClaudeQuery(async (emit) => {
+        const parts = (await script(options ?? {}, emit)) ?? [];
+        for (const part of parts) {
+          await emit({
+            event: {
+              delta: { text: part.delta, type: "text_delta" },
+              index: 0,
+              type: "content_block_delta",
+            },
+            parent_tool_use_id: null,
+            type: "stream_event",
+          } as never);
+        }
+      }, handlers).query,
     cwd: "/workspace",
     modelId: "sonnet",
     spawnClaudeCodeProcess: () => {
@@ -89,7 +86,7 @@ function scripted(script: Script) {
 }
 
 function invokeHook(
-  settings: ClaudeCodeSettings,
+  settings: Options,
   name: "PostToolUse" | "SubagentStart" | "SubagentStop" | "Stop",
   data: Record<string, unknown>
 ): Promise<unknown> {
@@ -101,7 +98,7 @@ function invokeHook(
 }
 
 function postToolUse<Input, Output>(
-  settings: ClaudeCodeSettings,
+  settings: Options,
   toolName: string,
   toolInput: Input,
   toolResponse: Output
@@ -127,255 +124,253 @@ describe("Claude Code native activities", () => {
     const snapshots: HarnessActivityPopulationSnapshot[] = [];
     const stoppedTasks: string[] = [];
     let turnNumber = 0;
-    const query = {
-      interrupt: async () => undefined,
-      stopTask: async (id: string) => {
-        stoppedTasks.push(id);
-      },
-    };
-    const { driver } = scripted(async (settings) => {
-      turnNumber += 1;
-      settings.onQueryControllerCreated?.(
-        createClaudeCodeQueryController(query as never)
-      );
-      const emit = (message: SDKMessage) => settings.onSdkMessage?.(message);
-      if (turnNumber === 1) {
-        const ambientStart: SDKTaskStartedMessage = {
-          ambient: true,
-          description: "Ambient helper",
-          session_id: "sdk-1",
-          subtype: "task_started",
-          task_id: "amb-1",
-          task_type: "local_bash",
-          type: "system",
-          uuid: UUID,
-        };
-        const ambientProgress: SDKTaskProgressMessage = {
-          description: "Still ambient",
-          session_id: "sdk-1",
-          subtype: "task_progress",
-          task_id: "amb-1",
-          type: "system",
-          usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
-          uuid: UUID,
-        };
-        const ambientDone: SDKTaskNotificationMessage = {
-          ambient: true,
-          output_file: "/tmp/amb-1",
-          session_id: "sdk-1",
-          status: "completed",
-          subtype: "task_notification",
-          summary: "Ambient done",
-          task_id: "amb-1",
-          type: "system",
-          uuid: UUID,
-        };
-        await emit(ambientStart);
-        await emit(ambientProgress);
-        await emit(ambientDone);
+    const { driver } = scripted(
+      async (settings, emit) => {
+        turnNumber += 1;
+        if (turnNumber === 1) {
+          const ambientStart: SDKTaskStartedMessage = {
+            ambient: true,
+            description: "Ambient helper",
+            session_id: "sdk-1",
+            subtype: "task_started",
+            task_id: "amb-1",
+            task_type: "local_bash",
+            type: "system",
+            uuid: UUID,
+          };
+          const ambientProgress: SDKTaskProgressMessage = {
+            description: "Still ambient",
+            session_id: "sdk-1",
+            subtype: "task_progress",
+            task_id: "amb-1",
+            type: "system",
+            usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
+            uuid: UUID,
+          };
+          const ambientDone: SDKTaskNotificationMessage = {
+            ambient: true,
+            output_file: "/tmp/amb-1",
+            session_id: "sdk-1",
+            status: "completed",
+            subtype: "task_notification",
+            summary: "Ambient done",
+            task_id: "amb-1",
+            type: "system",
+            uuid: UUID,
+          };
+          await emit(ambientStart);
+          await emit(ambientProgress);
+          await emit(ambientDone);
 
-        const fgStart: SDKTaskStartedMessage = {
-          description: "Foreground worker",
-          is_backgrounded: false,
-          prompt: "Inspect foreground files",
-          run_id: "run-001",
-          session_id: "sdk-1",
-          subtype: "task_started",
-          task_id: "fg-1",
-          task_type: "local_agent",
-          type: "system",
-          uuid: UUID,
-        };
-        const bgStart: SDKTaskStartedMessage = {
-          description: "Run test server",
-          is_backgrounded: true,
-          run_id: "run-001",
-          session_id: "sdk-1",
-          subtype: "task_started",
-          task_id: "bg-1",
-          task_type: "local_bash",
-          type: "system",
-          uuid: UUID,
-        };
-        await emit(fgStart);
-        await emit(bgStart);
+          const fgStart: SDKTaskStartedMessage = {
+            description: "Foreground worker",
+            is_backgrounded: false,
+            prompt: "Inspect foreground files",
+            run_id: "run-001",
+            session_id: "sdk-1",
+            subtype: "task_started",
+            task_id: "fg-1",
+            task_type: "local_agent",
+            type: "system",
+            uuid: UUID,
+          };
+          const bgStart: SDKTaskStartedMessage = {
+            description: "Run test server",
+            is_backgrounded: true,
+            run_id: "run-001",
+            session_id: "sdk-1",
+            subtype: "task_started",
+            task_id: "bg-1",
+            task_type: "local_bash",
+            type: "system",
+            uuid: UUID,
+          };
+          await emit(fgStart);
+          await emit(bgStart);
 
-        const bgSnapshot1: BackgroundTasksChangedMessage = {
-          session_id: "sdk-1",
-          subtype: "background_tasks_changed",
-          tasks: [
+          const bgSnapshot1: BackgroundTasksChangedMessage = {
+            session_id: "sdk-1",
+            subtype: "background_tasks_changed",
+            tasks: [
+              {
+                ambient: true,
+                description: "Ambient background task",
+                task_id: "amb-2",
+                task_type: "local_bash",
+              },
+              {
+                description: "Run test server",
+                run_id: "run-001",
+                task_id: "bg-1",
+                task_type: "local_bash",
+              },
+              {
+                description: "Tail logs",
+                run_id: "run-001",
+                task_id: "bg-2",
+                task_type: "monitor",
+              },
+            ],
+            type: "system",
+            uuid: UUID,
+          };
+          const bgSnapshot2: BackgroundTasksChangedMessage = {
+            session_id: "sdk-1",
+            subtype: "background_tasks_changed",
+            tasks: [
+              {
+                description: "Run test server",
+                run_id: "run-001",
+                task_id: "bg-1",
+                task_type: "local_bash",
+              },
+            ],
+            type: "system",
+            uuid: UUID,
+          };
+          await emit(bgSnapshot1);
+          await emit(bgSnapshot2);
+
+          const subagentStart: SubagentStartHookInput = {
+            agent_id: "sub-stop",
+            agent_type: "Explore",
+            cwd: "/workspace",
+            hook_event_name: "SubagentStart",
+            session_id: "sdk-1",
+            transcript_path: "/tmp/transcript.jsonl",
+          };
+          await invokeHook(settings, "SubagentStart", subagentStart);
+          await driver.stopActivity?.(
+            observations.findLast(
+              (item) => item.activity.nativeId === "sub-stop"
+            )?.activity.id ?? ""
+          );
+
+          await postToolUse<BashInput, BashOutput>(
+            settings,
+            "Bash",
             {
-              ambient: true,
-              description: "Ambient background task",
-              task_id: "amb-2",
-              task_type: "local_bash",
+              command: "bun run dev",
+              description: "Dev server",
+              run_in_background: true,
+              timeout: 45_000,
             },
             {
-              description: "Run test server",
-              run_id: "run-001",
-              task_id: "bg-1",
-              task_type: "local_bash",
+              backgroundTaskId: "bash-1",
+              interrupted: false,
+              stderr: "",
+              stdout: "",
+            }
+          );
+          await postToolUse<MonitorInput, MonitorOutput>(
+            settings,
+            "Monitor",
+            {
+              command: "tail -f app.log",
+              description: "App log monitor",
+              timeout_ms: 120_000,
+            },
+            { taskId: "mon-1", timeoutMs: 120_000 }
+          );
+          await postToolUse<MonitorInput, MonitorOutput>(
+            settings,
+            "Monitor",
+            {
+              command: "tail -f forever.log",
+              description: "Persistent monitor",
+              timeout_ms: 120_000,
+            },
+            { persistent: true, taskId: "mon-persist", timeoutMs: 0 }
+          );
+          await postToolUse<CronCreateInput, CronCreateOutput>(
+            settings,
+            "CronCreate",
+            {
+              cron: "*/10 * * * *",
+              durable: true,
+              prompt: "Check build health",
             },
             {
-              description: "Tail logs",
-              run_id: "run-001",
-              task_id: "bg-2",
-              task_type: "monitor",
-            },
-          ],
-          type: "system",
-          uuid: UUID,
-        };
-        const bgSnapshot2: BackgroundTasksChangedMessage = {
-          session_id: "sdk-1",
-          subtype: "background_tasks_changed",
-          tasks: [
+              durable: true,
+              humanSchedule: "Every 10 minutes",
+              id: "cron-durable",
+              nextFireAt: 1_900_000_000_000,
+              recurring: true,
+            }
+          );
+          await postToolUse<CronCreateInput, CronCreateOutput>(
+            settings,
+            "CronCreate",
             {
-              description: "Run test server",
-              run_id: "run-001",
-              task_id: "bg-1",
-              task_type: "local_bash",
+              cron: "*/5 * * * *",
+              durable: true,
+              prompt: "Fallback session heartbeat",
             },
-          ],
-          type: "system",
-          uuid: UUID,
-        };
-        await emit(bgSnapshot1);
-        await emit(bgSnapshot2);
+            {
+              durable: false,
+              humanSchedule: "Every 5 minutes",
+              id: "cron-session",
+              recurring: true,
+            }
+          );
 
-        const subagentStart: SubagentStartHookInput = {
-          agent_id: "sub-stop",
-          agent_type: "Explore",
-          cwd: "/workspace",
-          hook_event_name: "SubagentStart",
-          session_id: "sdk-1",
-          transcript_path: "/tmp/transcript.jsonl",
-        };
-        await invokeHook(settings, "SubagentStart", subagentStart);
-        await driver.stopActivity?.(
-          observations.findLast((item) => item.activity.nativeId === "sub-stop")
-            ?.activity.id ?? ""
-        );
-
-        await postToolUse<BashInput, BashOutput>(
-          settings,
-          "Bash",
-          {
+          const hookBackground: HookBackgroundTask = {
             command: "bun run dev",
             description: "Dev server",
-            run_in_background: true,
-            timeout: 45_000,
-          },
-          {
-            backgroundTaskId: "bash-1",
-            interrupted: false,
-            stderr: "",
-            stdout: "",
-          }
-        );
-        await postToolUse<MonitorInput, MonitorOutput>(
-          settings,
-          "Monitor",
-          {
-            command: "tail -f app.log",
-            description: "App log monitor",
-            timeout_ms: 120_000,
-          },
-          { taskId: "mon-1", timeoutMs: 120_000 }
-        );
-        await postToolUse<MonitorInput, MonitorOutput>(
-          settings,
-          "Monitor",
-          {
-            command: "tail -f forever.log",
-            description: "Persistent monitor",
-            timeout_ms: 120_000,
-          },
-          { persistent: true, taskId: "mon-persist", timeoutMs: 0 }
-        );
-        await postToolUse<CronCreateInput, CronCreateOutput>(
-          settings,
-          "CronCreate",
-          {
-            cron: "*/10 * * * *",
-            durable: true,
-            prompt: "Check build health",
-          },
-          {
-            durable: true,
-            humanSchedule: "Every 10 minutes",
+            id: "bash-1",
+            status: "running",
+            type: "shell",
+          };
+          const hookCron: SessionCronSummary = {
             id: "cron-durable",
-            nextFireAt: 1_900_000_000_000,
+            prompt: "Check build health",
             recurring: true,
-          }
-        );
-        await postToolUse<CronCreateInput, CronCreateOutput>(
-          settings,
-          "CronCreate",
-          {
-            cron: "*/5 * * * *",
-            durable: true,
-            prompt: "Fallback session heartbeat",
-          },
-          {
-            durable: false,
-            humanSchedule: "Every 5 minutes",
-            id: "cron-session",
-            recurring: true,
-          }
-        );
-
-        const hookBackground: HookBackgroundTask = {
-          command: "bun run dev",
-          description: "Dev server",
-          id: "bash-1",
-          status: "running",
-          type: "shell",
-        };
-        const hookCron: SessionCronSummary = {
-          id: "cron-durable",
-          prompt: "Check build health",
-          recurring: true,
-          schedule: "*/10 * * * *",
-        };
-        const stopHook: StopHookInput = {
-          background_tasks: [hookBackground],
-          cwd: "/workspace",
-          hook_event_name: "Stop",
-          session_crons: [hookCron],
-          session_id: "sdk-1",
-          stop_hook_active: false,
-          transcript_path: "/tmp/transcript.jsonl",
-        };
-        await invokeHook(settings, "Stop", stopHook);
-        return [{ delta: "turn 1", id: "t-1", type: "text-delta" }];
-      }
-
-      await postToolUse<TaskStopInput, TaskStopOutput>(
-        settings,
-        "TaskStop",
-        { task_id: "bg-1" },
-        {
-          command: "bun run test:watch",
-          message: "Stopped background task",
-          task_id: "bg-1",
-          task_type: "local_bash",
+            schedule: "*/10 * * * *",
+          };
+          const stopHook: StopHookInput = {
+            background_tasks: [hookBackground],
+            cwd: "/workspace",
+            hook_event_name: "Stop",
+            session_crons: [hookCron],
+            session_id: "sdk-1",
+            stop_hook_active: false,
+            transcript_path: "/tmp/transcript.jsonl",
+          };
+          await invokeHook(settings, "Stop", stopHook);
+          return [{ delta: "turn 1", id: "t-1", type: "text-delta" }];
         }
-      );
-      await postToolUse<CronDeleteInput, CronDeleteOutput>(
-        settings,
-        "CronDelete",
-        { id: "cron-durable" },
-        { id: "cron-durable" }
-      );
-      await postToolUse<CronDeleteInput, CronDeleteOutput>(
-        settings,
-        "CronDelete",
-        { id: "never-seen-cron" },
-        { id: "never-seen-cron" }
-      );
-      return [{ delta: "turn 2", id: "t-2", type: "text-delta" }];
-    });
+
+        await postToolUse<TaskStopInput, TaskStopOutput>(
+          settings,
+          "TaskStop",
+          { task_id: "bg-1" },
+          {
+            command: "bun run test:watch",
+            message: "Stopped background task",
+            task_id: "bg-1",
+            task_type: "local_bash",
+          }
+        );
+        await postToolUse<CronDeleteInput, CronDeleteOutput>(
+          settings,
+          "CronDelete",
+          { id: "cron-durable" },
+          { id: "cron-durable" }
+        );
+        await postToolUse<CronDeleteInput, CronDeleteOutput>(
+          settings,
+          "CronDelete",
+          { id: "never-seen-cron" },
+          { id: "never-seen-cron" }
+        );
+        return [{ delta: "turn 2", id: "t-2", type: "text-delta" }];
+      },
+      {
+        stopTask: async (id: string) => {
+          stoppedTasks.push(id);
+        },
+      }
+    );
 
     const firstOf = (nativeId: string) =>
       observations.find((item) => item.activity.nativeId === nativeId);
@@ -394,7 +389,7 @@ describe("Claude Code native activities", () => {
       })
     );
     expect(await collect(turn1), "turn 1 output").toEqual([
-      { id: "t-1", text: "turn 1", type: "text-delta" },
+      { id: "text-1", text: "turn 1", type: "text-delta" },
     ]);
 
     expect(
@@ -508,7 +503,7 @@ describe("Claude Code native activities", () => {
       })
     );
     expect(await collect(turn2), "turn 2 output").toEqual([
-      { id: "t-2", text: "turn 2", type: "text-delta" },
+      { id: "text-1", text: "turn 2", type: "text-delta" },
     ]);
 
     expect(
@@ -598,7 +593,7 @@ describe("Claude Code native activities", () => {
       })
     );
     expect(await collect(stream), "output").toEqual([
-      { id: "t-1", text: "done", type: "text-delta" },
+      { id: "text-1", text: "done", type: "text-delta" },
     ]);
 
     const ids = new Set(observations.map((entry) => entry.activity.id));
@@ -632,8 +627,7 @@ describe("Claude Code native activities", () => {
       readonly activity: HarnessActivity;
       readonly options?: HarnessActivityObservationOptions;
     }[] = [];
-    const { driver } = scripted(async (settings) => {
-      const emit = (message: SDKMessage) => settings.onSdkMessage?.(message);
+    const { driver } = scripted(async (_settings, emit) => {
       await emit({
         description: "Run 1",
         is_backgrounded: true,
@@ -743,7 +737,7 @@ describe("Claude Code native activities", () => {
       readonly options?: HarnessActivityObservationOptions;
     }[] = [];
     const snapshots: HarnessActivityPopulationSnapshot[] = [];
-    const { driver } = scripted(async (settings) => {
+    const { driver } = scripted(async (settings, emit) => {
       await invokeHook(settings, "SubagentStart", {
         agent_id: "fg-sub",
         agent_type: "Explore",
@@ -752,7 +746,7 @@ describe("Claude Code native activities", () => {
         session_id: "sdk-fg",
         transcript_path: "/tmp/transcript.jsonl",
       } satisfies SubagentStartHookInput);
-      await settings.onSdkMessage?.({
+      await emit({
         session_id: "sdk-fg",
         subtype: "background_tasks_changed",
         tasks: [
@@ -765,7 +759,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         description: "Foreground explore",
         is_backgrounded: false,
         run_id: "run-fg-1",
@@ -829,7 +823,7 @@ describe("Claude Code native activities", () => {
       readonly activity: HarnessActivity;
       readonly options?: HarnessActivityObservationOptions;
     }[] = [];
-    const { driver } = scripted(async (settings) => {
+    const { driver } = scripted(async (settings, emit) => {
       await postToolUse<BashInput, BashOutput>(
         settings,
         "Bash",
@@ -845,7 +839,7 @@ describe("Claude Code native activities", () => {
           stdout: "",
         }
       );
-      await settings.onSdkMessage?.({
+      await emit({
         output_file: "/tmp/shell-1",
         session_id: "sdk-shell",
         status: "completed",
@@ -855,7 +849,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         description: "Stale build progress",
         run_id: "run-001",
         session_id: "sdk-shell",
@@ -865,7 +859,7 @@ describe("Claude Code native activities", () => {
         usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         session_id: "sdk-shell",
         subtype: "background_tasks_changed",
         tasks: [
@@ -909,8 +903,8 @@ describe("Claude Code native activities", () => {
       readonly activity: HarnessActivity;
       readonly options?: HarnessActivityObservationOptions;
     }[] = [];
-    const { driver } = scripted(async (settings) => {
-      await settings.onSdkMessage?.({
+    const { driver } = scripted(async (_settings, emit) => {
+      await emit({
         description: "Background task turning ambient",
         is_backgrounded: true,
         run_id: "run-bg-1",
@@ -921,7 +915,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         session_id: "sdk-amb",
         subtype: "background_tasks_changed",
         tasks: [
@@ -936,7 +930,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         description: "Suppressed background progress",
         run_id: "run-bg-2",
         session_id: "sdk-amb",
@@ -947,7 +941,7 @@ describe("Claude Code native activities", () => {
         uuid: UUID,
       });
 
-      await settings.onSdkMessage?.({
+      await emit({
         description: "Foreground task turning ambient",
         is_backgrounded: false,
         run_id: "run-fg-1",
@@ -958,7 +952,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         ambient: true,
         output_file: "/tmp/fg-turn-amb",
         run_id: "run-fg-1",
@@ -970,7 +964,7 @@ describe("Claude Code native activities", () => {
         type: "system",
         uuid: UUID,
       });
-      await settings.onSdkMessage?.({
+      await emit({
         description: "Suppressed foreground progress",
         run_id: "run-fg-2",
         session_id: "sdk-amb",
@@ -1046,9 +1040,8 @@ describe("Claude Code native activities", () => {
     }[] = [];
     const snapshots: HarnessActivityPopulationSnapshot[] = [];
     let turnNumber = 0;
-    const { driver } = scripted(async (settings) => {
+    const { driver } = scripted(async (settings, emit) => {
       turnNumber += 1;
-      const emit = (message: SDKMessage) => settings.onSdkMessage?.(message);
       if (turnNumber === 1) {
         await emit({
           output_file: "/tmp/restarted-1",

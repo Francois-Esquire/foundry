@@ -11,14 +11,14 @@ OpenAI-compatible gateway without rewriting prompts or workflows.
 
 | Provider | Subpath | Auto-detected? | Requirements |
 | --- | --- | --- | --- |
-| Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `ai-sdk-provider-claude-code`, `@anthropic-ai/claude-agent-sdk` |
-| Codex (`codex`) | `@foundry.sh/marbles/providers/codex` | Yes | `codex` on `PATH`, `ai-sdk-provider-codex-cli` |
-| Pi (`pi`) | `@foundry.sh/marbles/providers/pi` | Yes | `pi` on `PATH`, `ai-sdk-provider-pi` |
+| Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `@anthropic-ai/claude-agent-sdk` |
+| Codex (`codex`) | `@foundry.sh/marbles/providers/codex` | Yes | `codex` on `PATH` |
+| Pi (`pi`) | `@foundry.sh/marbles/providers/pi` | Yes | `pi` on `PATH` |
 | Vercel AI Gateway (`vercel`) | `@foundry.sh/marbles/providers/vercel` | Opt-in | `AI_GATEWAY_API_KEY` in environment |
 | OpenAI-compatible gateway (`gateway`) | `@foundry.sh/marbles/providers/gateway` | Opt-in | Configured `baseURL` and optional API key env var |
 
-Claude Code, Codex, and Pi are detected automatically whenever their CLI and
-adapter package are installed. Authentication stays with each CLI (`claude`,
+Claude Code, Codex, and Pi are detected automatically whenever their CLI (and
+`@anthropic-ai/claude-agent-sdk` for Claude Code) is installed. Authentication stays with each CLI (`claude`,
 `codex`, or `pi auth`).
 
 ## Named provider instances

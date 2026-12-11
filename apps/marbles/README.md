@@ -28,42 +28,16 @@ In your project, install the same package for editor types:
 bun add --dev @foundry.sh/marbles
 ```
 
-The checkout build installs no CLI provider SDKs by default. Install only
-the adapters you use, alongside Marbles in the same project or global install:
+The checkout build installs no optional CLI SDKs by default. Codex and Pi talk directly to their CLIs on `PATH`; Claude Code requires the optional Agent SDK alongside Marbles in the same project or global install:
 
 ```sh
-# Codex
-bun add --global ai-sdk-provider-codex-cli@2.4.0
 # Claude Code
-bun add --global ai-sdk-provider-claude-code@4.4.1 @anthropic-ai/claude-agent-sdk@0.3.330 @anthropic-ai/sdk@1.12.0
-# Pi
-bun add --global ai-sdk-provider-pi@0.1.0
+bun add --global @anthropic-ai/claude-agent-sdk@0.3.330 @anthropic-ai/sdk@1.12.0
 ```
-
-Claude adapter 4.4.1 pins an older Agent SDK. Before installing Claude Code,
-add this override to the `package.json` at the installation root (your project,
-or Bun's global package directory for `--global`) to keep one SDK copy:
-
-```json
-{
-  "overrides": {
-    "ai-sdk-provider-claude-code@4.4.1": {
-      "@anthropic-ai/claude-agent-sdk": "0.3.330"
-    }
-  }
-}
-```
-
-SDK `0.3.330` is the tested example. If you choose another version compatible
-with Marbles' peer range, update the direct `@anthropic-ai/claude-agent-sdk`
-dependency and the adapter override to the same version, then run `bun install`
-in that installation root. Leaving the override at `0.3.330` while upgrading
-the direct dependency can install two SDK copies and their platform binaries.
-Without the override, the adapter also installs SDK `0.3.283`.
 
 Omit `--global` for a project installation. Codex needs CLI 0.156.0 or newer.
 Authenticate the corresponding CLI
-and put it on `PATH`. Marbles detects installed adapters with their CLIs during
+and put it on `PATH`. Marbles detects installed CLIs (and the Claude Agent SDK for Claude Code) during
 provider setup; after adding one, restart Marbles to review the newly detected provider.
 
 The [installation guide](https://francois-esquire.github.io/foundry/marbles/get-started/installation)

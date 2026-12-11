@@ -94,6 +94,7 @@ function scopedClaudeProcessEnv(
 
 export function createLocalClaudeCodeDriver(options: {
   readonly binPath: string | null;
+  readonly effort?: "low" | "medium" | "high" | "max";
 }): LocalDriver {
   return async (input) => {
     const { createClaudeCodeDriver, spawnRecordedCli } = await import(
@@ -104,6 +105,7 @@ export function createLocalClaudeCodeDriver(options: {
       cwd: input.cwd,
       modelId: input.modelId,
       settings: {
+        ...(options.effort === undefined ? {} : { effort: options.effort }),
         env: claudeEnvOverlay(input.env),
         ...(options.binPath === null
           ? {}

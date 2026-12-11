@@ -44,6 +44,7 @@ import { registrationsOf } from "./tool-registration";
 const TURN_PERMIT_STATE = Symbol("foundry.agents.turn-permit-state");
 
 export interface TurnPermitState {
+  readonly deniedCalls: Map<string, string>;
   ended: boolean;
   readonly signal?: AbortSignal;
   readonly toolCallIds: Set<string>;
@@ -51,6 +52,7 @@ export interface TurnPermitState {
 
 export function createTurnPermitState(signal?: AbortSignal): TurnPermitState {
   return {
+    deniedCalls: new Map(),
     ended: false,
     ...(signal === undefined ? {} : { signal }),
     toolCallIds: new Set(),
@@ -86,6 +88,7 @@ export interface ToolCompilerDeps extends AgentIdentity {
   authoritySessionId?: string;
   authorization: Authorization;
   ensureProfile?: (authoritySessionId: string) => Promise<void>;
+  onDenied?: (toolCallId: string, reason: string) => void;
   permission?: HarnessPermissionCallback;
   principalAttributes?: Readonly<Record<string, JsonValue>>;
 }
@@ -126,18 +129,19 @@ type CheckpointOutcome =
   | { readonly kind: "ask"; readonly reason?: string }
   | { readonly kind: "deny"; readonly reason: string };
 
-const policyDenials = new WeakSet<object>();
-
-export function isPolicyDeniedOutput(value: unknown): boolean {
-  return (
-    typeof value === "object" && value !== null && policyDenials.has(value)
-  );
-}
+const deniedOutputs = new WeakMap<object, string>();
 
 function deniedOutput(reason: string): PolicyDeniedOutput {
   const output: PolicyDeniedOutput = { approved: false, reason };
-  policyDenials.add(output);
+  deniedOutputs.set(output, reason);
   return output;
+}
+
+export function readDeniedOutputReason(output: unknown): string | undefined {
+  if (typeof output !== "object" || output === null) {
+    return undefined;
+  }
+  return deniedOutputs.get(output);
 }
 
 function deniedReasonOf(
@@ -736,10 +740,11 @@ function compileTool(
       deps
     );
     if (outcome.kind !== "allow") {
+      const reason =
+        outcome.reason ?? "Approval required but not yet resolved.";
+      deps.onDenied?.(options.toolCallId, reason);
       return {
-        denied: deniedOutput(
-          outcome.reason ?? "Approval required but not yet resolved."
-        ),
+        denied: deniedOutput(reason),
       };
     }
     return { stashed: outcome };
@@ -922,13 +927,18 @@ function compileRegistrations(
       },
       deps
     );
-    return settleToolApprovalOutcome({
+    const settled = settleToolApprovalOutcome({
       input: toolCall.input,
       outcome,
       stash: (permit) => stashPermit(toolCall.toolCallId, permit, turnState),
       toolName: registration.name,
       turnState,
     });
+    if (settled.type === "denied") {
+      turnState?.deniedCalls.set(toolCall.toolCallId, settled.reason);
+      deps.onDenied?.(toolCall.toolCallId, settled.reason);
+    }
+    return settled;
   };
 
   const registrationFor: CompiledTools["registrationFor"] = (

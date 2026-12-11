@@ -3,14 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateText, streamText, tool } from "ai";
+import { tool } from "ai";
 import { expect, it } from "vitest";
 import { z } from "zod";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
-import { piProvider } from "../providers/pi";
 import { createPiDriver } from "../providers/pi/driver";
 import { collect, runOptions } from "./helpers/fake-app-server";
-import { openLanguageModel } from "./helpers/fake-provider";
 
 it("runs Pi's real tool loop, persists native history, and serves the model API", async () => {
   const binPath = process.env.PI_BIN;
@@ -236,30 +234,6 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
     } finally {
       await denied.close?.();
     }
-    const model = piProvider({
-      config: { available: true, defaultSettings: { agentDir: root } },
-    });
-    const modelRequests = requests.length;
-    const result = await generateText({
-      model: openLanguageModel(model, "fixture/fixture", {
-        workingDirectory: root,
-      }),
-      prompt: "Read and update the marker",
-    });
-    expect(result.text).toBe("Pi runtime verified");
-    expect(JSON.stringify(requests.slice(modelRequests))).toContain("original");
-    const streamed = streamText({
-      model: openLanguageModel(model, "fixture/fixture", {
-        workingDirectory: root,
-      }),
-      prompt: "Confirm streaming model API",
-    });
-    let streamedText = "";
-    for await (const delta of streamed.textStream) {
-      streamedText += delta;
-    }
-    expect(streamedText).toBe("Pi runtime verified");
-    await model.dispose?.();
     expect(await readFile(join(root, "marker.txt"), "utf8")).toBe("original");
   } finally {
     await driver.close?.();
