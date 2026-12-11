@@ -4,12 +4,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { Models } from "@foundry/models";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
@@ -164,9 +166,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(codexLaunch.env.OPENAI_API_KEY).toBe("scoped-openai-key");
       expect(
         codexLaunch.env.CODEX_HOME,
-        "API-key Codex turn uses isolated CODEX_HOME, never host login dir"
+        "API-key Codex turn uses per-user Foundry state dir, never host login dir or shared /tmp parent"
       ).not.toBe(hostCodexHome);
-      expect(codexLaunch.env.CODEX_HOME).toContain("foundry-codex-accounts");
+      expect(codexLaunch.env.CODEX_HOME).toContain(
+        join(root, ".foundry", "marbles", "accounts", "codex")
+      );
       expect(codexLaunch.configToml).toContain(
         'cli_auth_credentials_store = "ephemeral"'
       );
@@ -182,6 +186,29 @@ for await (const line of createInterface({ input: process.stdin })) {
     } finally {
       await codexDriver.close?.();
     }
+
+    const symlinkHome = join(root, "symlink-home");
+    const symlinkDecoy = join(root, "decoy-target");
+    mkdirSync(join(symlinkHome, ".foundry", "marbles", "accounts"), {
+      recursive: true,
+    });
+    mkdirSync(symlinkDecoy, { recursive: true });
+    symlinkSync(
+      symlinkDecoy,
+      join(symlinkHome, ".foundry", "marbles", "accounts", "codex")
+    );
+    await expect(
+      codexExecution.localDriver({
+        agentId: "agent-codex-symlink",
+        cwd: root,
+        env: { ...codexExecution.env, HOME: symlinkHome },
+        instructions: "",
+        modelId: "gpt-6.1-sol",
+        sessionId: "sess-symlink",
+        signal: new AbortController().signal,
+      }),
+      "symlinked account directory is rejected before writing config or spawning CLI"
+    ).rejects.toThrow("Refusing to use unsafe account directory");
 
     const codexSubInstance = codex.create({
       env: {
@@ -405,9 +432,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(piLaunch.env.PI_TELEMETRY).toBe("0");
       expect(
         piLaunch.env.PI_CODING_AGENT_DIR,
-        "explicit API-key Pi uses isolated Foundry agent dir, not host dir"
+        "explicit API-key Pi uses per-user Foundry state dir, not host dir"
       ).not.toBe(hostPiDir);
-      expect(piLaunch.env.PI_CODING_AGENT_DIR).toContain("foundry-pi-accounts");
+      expect(piLaunch.env.PI_CODING_AGENT_DIR).toContain(
+        join(root, ".foundry", "marbles", "accounts", "pi")
+      );
       expect(piLaunch.extExists).toBe(true);
       expect(piLaunch.sessionDir).toBe(
         join(piLaunch.env.PI_CODING_AGENT_DIR ?? "", "sessions")
@@ -840,17 +869,84 @@ else process.stdout.write(payload);`
       "guardExecution preserves prototype close with receiver this"
     ).toBe(true);
 
+    const frozenPlainClose = vi.fn(async () => undefined);
+    const frozenPlainDriver: HarnessTurnDriver = Object.freeze({
+      capabilities: {
+        deferredApprovals: true,
+        interruption: true,
+        nativeAutoReview: false,
+        nativeCodingTools: true,
+        nativeQuestions: false,
+        resume: false,
+        steering: false,
+        supportedRuntimeModes: ["approval-required"] as const,
+      },
+      close: frozenPlainClose,
+      id: "frozen-plain",
+      run: () =>
+        Promise.resolve({
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              Promise.resolve({ done: true as const, value: undefined }),
+          }),
+        }),
+    });
+    const guardedFrozen = guardExecution(
+      "frozen-ambient",
+      {
+        env: {},
+        harness: "frozen-plain",
+        localDriver: () => frozenPlainDriver,
+      },
+      ["FROZEN_KEY"],
+      { FROZEN_KEY: "a" },
+      () => ({ FROZEN_KEY: "a" })
+    );
+    const wrappedFrozen = await guardedFrozen.localDriver?.({
+      agentId: "a",
+      cwd: root,
+      env: {},
+      instructions: "",
+      modelId: "m1",
+      sessionId: "s-frozen",
+      signal: new AbortController().signal,
+    });
+    expect(
+      wrappedFrozen?.capabilities.interruption,
+      "guardDriver wraps frozen plain driver without Proxy invariant TypeError"
+    ).toBe(true);
+    await wrappedFrozen?.run({
+      input: "hi",
+      onActivity: async () => undefined,
+      onSessionId: async () => undefined,
+      onToolEvent: async () => undefined,
+      permission: async () => ({ behavior: "deny", message: "unused" }),
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 1,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      question: async () => ({ outcome: "declined", reason: "unused" }),
+      sessionId: "s-frozen",
+      signal: new AbortController().signal,
+    });
+    await wrappedFrozen?.close?.();
+    expect(frozenPlainClose).toHaveBeenCalledOnce();
+
     let liveAmbientKey = "ambient-initial";
     const instanceOnlyPlugin = configurableProvider({
       accountEnv: ["INSTANCE_ONLY_KEY"],
       ambient: true,
       catalog: () => [{ id: "m1", kind: "text", modelId: "m1" }],
       create: ({ id, models: catalog }) => ({
-        provider: {
+        provider: Object.freeze({
           available: true,
           id,
+          languageModel: () => new MockLanguageModelV4(),
           models: [...catalog],
-        },
+        }),
         textGenerator: {
           generate: async ({ modelId }) => ({ text: `ok:${modelId}` }),
           generateObject: async () => ({ output: {} as never, text: "{}" }),
@@ -875,6 +971,10 @@ else process.stdout.write(payload);`
       { scope: "machine" }
     );
     using instRoute = configModels.resolve("text", "inst/m1");
+    expect(
+      instRoute.open(),
+      "frozen provider with own languageModel + instance-only textGenerator opens cleanly"
+    ).toBeDefined();
     expect(
       await config.textGeneratorOf("inst")?.generate({ prompt: "hi" })
     ).toEqual({

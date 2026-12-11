@@ -1,8 +1,21 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import {
+  FOUNDRY_ROOT_DIR,
+  FOUNDRY_ROOT_ENV,
+  resolveFoundryPaths,
+} from "@foundry/core/paths";
 import { recordGroup } from "@foundry/lib/node/spawn-record";
 import type { CliSpawn } from "@foundry/models";
 import { nodeCliProcess } from "@foundry/models/node";
@@ -104,22 +117,101 @@ export function createLocalClaudeCodeDriver(options: {
   };
 }
 
-function isolatedAccountDir(namespace: "codex" | "pi", secret: string): string {
+function assertOwnedDirectory(dir: string): void {
+  const stats = lstatSync(dir);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(
+      `Refusing to use unsafe account directory "${dir}": expected a real directory.`
+    );
+  }
+  if (typeof process.getuid === "function" && stats.uid !== process.getuid()) {
+    throw new Error(
+      `Refusing to use account directory "${dir}": owned by another user.`
+    );
+  }
+}
+
+function ensurePrivateDirectory(dir: string, recursive = false): void {
+  try {
+    assertOwnedDirectory(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw error;
+    }
+    mkdirSync(dir, { mode: 0o700, recursive });
+    assertOwnedDirectory(dir);
+  }
+  chmodSync(dir, 0o700);
+}
+
+function isolatedAccountDir(
+  namespace: "codex" | "pi",
+  secret: string,
+  env: Readonly<Record<string, string>>
+): string {
+  const foundryRoot = env[FOUNDRY_ROOT_ENV];
+  const home = env.HOME ? resolve(env.HOME) : homedir();
+  const base = foundryRoot
+    ? resolve(foundryRoot)
+    : join(home, FOUNDRY_ROOT_DIR);
+  ensurePrivateDirectory(base, true);
+  const { marbles: state } = resolveFoundryPaths(base, sep);
+  ensurePrivateDirectory(state);
+  const accountsRoot = join(state, "accounts");
+  ensurePrivateDirectory(accountsRoot);
+  const namespaceDir = join(accountsRoot, namespace);
+  ensurePrivateDirectory(namespaceDir);
   const digest = createHash("sha256")
     .update(`${namespace}:${secret}`)
     .digest("hex")
     .slice(0, 24);
-  const dir = join(tmpdir(), `foundry-${namespace}-accounts`, digest);
-  mkdirSync(dir, { mode: 0o700, recursive: true });
-  return dir;
+  const accountDir = join(namespaceDir, digest);
+  ensurePrivateDirectory(accountDir);
+  return accountDir;
 }
 
-function isolatedCodexHome(apiKey: string): string {
-  const dir = isolatedAccountDir("codex", apiKey);
-  writeFileSync(
+function writePrivateFileNoFollow(filePath: string, content: string): void {
+  try {
+    const stats = lstatSync(filePath);
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(
+        `Refusing to overwrite unsafe account file "${filePath}".`
+      );
+    }
+    if (
+      typeof process.getuid === "function" &&
+      stats.uid !== process.getuid()
+    ) {
+      throw new Error(
+        `Refusing to overwrite account file "${filePath}": owned by another user.`
+      );
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  const writeFlags =
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX openSync flags require bitwise OR.
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow;
+  const fd = openSync(filePath, writeFlags, 0o600);
+  try {
+    writeFileSync(fd, content, { encoding: "utf8" });
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(filePath, 0o600);
+}
+
+function isolatedCodexHome(
+  apiKey: string,
+  env: Readonly<Record<string, string>>
+): string {
+  const dir = isolatedAccountDir("codex", apiKey, env);
+  writePrivateFileNoFollow(
     join(dir, "config.toml"),
-    'cli_auth_credentials_store = "ephemeral"\n',
-    { mode: 0o600 }
+    'cli_auth_credentials_store = "ephemeral"\n'
   );
   return dir;
 }
@@ -135,7 +227,7 @@ export function createLocalCodexDriver(options: {
     ]);
     const apiKey = codexApiKey(input.env);
     const codexEnv = apiKey
-      ? { ...input.env, CODEX_HOME: isolatedCodexHome(apiKey) }
+      ? { ...input.env, CODEX_HOME: isolatedCodexHome(apiKey, input.env) }
       : input.env;
     return createCodexDriver({
       agentId: input.agentId,
@@ -165,7 +257,7 @@ function localPiEnvironment(
   scoped.PI_TELEMETRY ??= "0";
   if (apiKey !== undefined) {
     scoped.FOUNDRY_PI_API_KEY = apiKey;
-    scoped.PI_CODING_AGENT_DIR = isolatedAccountDir("pi", apiKey);
+    scoped.PI_CODING_AGENT_DIR = isolatedAccountDir("pi", apiKey, env);
   }
   return scoped;
 }

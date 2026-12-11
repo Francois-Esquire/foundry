@@ -952,6 +952,91 @@ describe("built-in sandbox session factory", () => {
         await ceilingSandboxManager.close();
       }
 
+      const codexSandboxClose = vi.fn(async () => undefined);
+      const codexSandboxDriver: HarnessTurnDriver = Object.freeze({
+        capabilities: {
+          deferredApprovals: true,
+          interruption: true,
+          nativeAutoReview: true,
+          nativeCodingTools: true,
+          nativeQuestions: true,
+          resume: true,
+          steering: true,
+          supportedRuntimeModes: [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+          ] as const,
+        },
+        close: codexSandboxClose,
+        id: "codex",
+        run: () =>
+          Promise.resolve({
+            [Symbol.asyncIterator]: () => ({
+              next: () =>
+                Promise.resolve({ done: true as const, value: undefined }),
+            }),
+          }),
+      });
+      await expect(
+        createSandboxSession({
+          agentId: "sandbox-codex",
+          container: containerWithRow,
+          drivers: { codex: () => codexSandboxDriver },
+          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+          harness: "codex",
+          hostCwd: process.cwd(),
+          instructions: "Work.",
+          modelId: "gpt-5.5",
+          options: {
+            authority: {
+              approvalHook: () => ({ decision: "deny", reason: "no" }),
+              authorization,
+            },
+            runtimeMode: "auto",
+            sandbox,
+          },
+          prepareGuest: async () => ({
+            environment: {},
+            executable: "codex",
+          }),
+          provider: "codex",
+          sessionId: "sb-codex-auto-hook",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        }),
+        "sandbox Codex auto mode with caller approvalHook fails closed and closes driver"
+      ).rejects.toThrow("cannot enforce a caller approvalHook");
+      expect(codexSandboxClose).toHaveBeenCalledOnce();
+
+      const allowedCodexSandbox = await createSandboxSession({
+        agentId: "sandbox-codex",
+        container: containerWithRow,
+        drivers: { codex: () => codexSandboxDriver },
+        guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+        harness: "codex",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "gpt-5.5",
+        options: {
+          authority: { authorization },
+          runtimeMode: "auto",
+          sandbox,
+        },
+        prepareGuest: async () => ({
+          environment: {},
+          executable: "codex",
+        }),
+        provider: "codex",
+        sessionId: "sb-codex-auto-ok",
+        signal: new AbortController().signal,
+        store: new MemorySessionStore(),
+        write: () => undefined,
+      });
+      await allowedCodexSandbox.close?.();
+
       const skillTools = createSkillRegistry([skill]).tools;
       expect(Object.keys(skillTools).sort()).toEqual([
         "list_skills",

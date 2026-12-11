@@ -107,11 +107,12 @@ async function assertCodexPolicyEnforceable(
   options: CodexPolicyCheckOptions
 ): Promise<void> {
   if (
-    options.profile.runtimeMode === "full-access" &&
+    (options.profile.runtimeMode === "full-access" ||
+      options.profile.runtimeMode === "auto") &&
     options.hasCallerApprovalHook
   ) {
     throw new Error(
-      'Codex runtime mode "full-access" disables built-in approval callbacks and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.'
+      `Codex runtime mode "${options.profile.runtimeMode}" routes built-in approvals natively and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.`
     );
   }
   const restrictions = await options.authorization.listRestrictions();
@@ -167,25 +168,40 @@ export async function guardCodexDriverPolicy(
   }
   await assertCodexPolicyEnforceable(options);
   const methods = new Map<PropertyKey, unknown>();
-  return new Proxy(driver, {
-    get: (target, name) => {
+  const guardedRun: HarnessTurnDriver["run"] = async (run) => {
+    await assertCodexPolicyEnforceable({
+      ...options,
+      profile: run.profile,
+    });
+    return await driver.run(run);
+  };
+  return new Proxy(Object.create(null) as HarnessTurnDriver, {
+    get: (_, name) => {
       if (name === "run") {
-        return async (run: Parameters<HarnessTurnDriver["run"]>[0]) => {
-          await assertCodexPolicyEnforceable({
-            ...options,
-            profile: run.profile,
-          });
-          return await target.run(run);
-        };
+        return guardedRun;
       }
-      const value = Reflect.get(target, name, target);
+      const value = Reflect.get(driver, name, driver);
       if (typeof value !== "function") {
         return value;
       }
       if (!methods.has(name)) {
-        methods.set(name, value.bind(target));
+        methods.set(name, value.bind(driver));
       }
       return methods.get(name);
     },
+    getOwnPropertyDescriptor: (_, name) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(driver, name);
+      if (!descriptor) {
+        return;
+      }
+      if (name === "run") {
+        return { ...descriptor, configurable: true, value: guardedRun };
+      }
+      return { ...descriptor, configurable: true };
+    },
+    getPrototypeOf: () => Reflect.getPrototypeOf(driver),
+    has: (_, name) => Reflect.has(driver, name),
+    ownKeys: () => Reflect.ownKeys(driver),
+    set: (_, name, value) => Reflect.set(driver, name, value, driver),
   });
 }

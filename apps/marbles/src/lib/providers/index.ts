@@ -1548,21 +1548,21 @@ function withProviderTextGenerator(
   textGenerator: TextGenerator
 ): Provider {
   const methods = new Map<PropertyKey, unknown>();
-  return new Proxy(provider, {
-    get: (target, name) => {
+  return new Proxy(Object.create(null) as Provider, {
+    get: (_, name) => {
       if (name === "textGenerator") {
         return textGenerator;
       }
-      const value = Reflect.get(target, name, target);
+      const value = Reflect.get(provider, name, provider);
       if (typeof value !== "function") {
         return value;
       }
       if (!methods.has(name)) {
-        methods.set(name, value.bind(target));
+        methods.set(name, value.bind(provider));
       }
       return methods.get(name);
     },
-    getOwnPropertyDescriptor: (target, name) => {
+    getOwnPropertyDescriptor: (_, name) => {
       if (name === "textGenerator") {
         return {
           configurable: true,
@@ -1571,12 +1571,14 @@ function withProviderTextGenerator(
           writable: false,
         };
       }
-      return Reflect.getOwnPropertyDescriptor(target, name);
+      const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
+      return descriptor ? { ...descriptor, configurable: true } : undefined;
     },
-    has: (target, name) =>
-      name === "textGenerator" || Reflect.has(target, name),
-    ownKeys: (target) => [
-      ...new Set([...Reflect.ownKeys(target), "textGenerator"]),
+    getPrototypeOf: () => Reflect.getPrototypeOf(provider),
+    has: (_, name) => name === "textGenerator" || Reflect.has(provider, name),
+    ownKeys: () => [
+      ...new Set([...Reflect.ownKeys(provider), "textGenerator"]),
     ],
+    set: (_, name, value) => Reflect.set(provider, name, value, provider),
   });
 }

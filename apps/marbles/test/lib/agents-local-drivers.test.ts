@@ -457,23 +457,38 @@ describe("local driver and control-plane routing", () => {
           ).toMatchObject({ behavior: "allow" });
         }
 
-        const callerDenySession = await manager.session(definition, {
-          authority: {
-            approvalHook: () => ({
-              decision: "deny",
-              reason: "caller policy denied bash",
+        if (executor.harness === "codex") {
+          await expect(
+            manager.session(definition, {
+              authority: {
+                approvalHook: () => ({
+                  decision: "deny",
+                  reason: "caller policy denied bash",
+                }),
+              },
+              runtimeMode: "auto",
             }),
-          },
-          runtimeMode: "auto",
-        });
-        await callerDenySession.generate("Caller deny overrides auto allow");
-        expect(
-          builtinDecision,
-          "caller approvalHook deny overrides autoApprovalHook allow"
-        ).toEqual({
-          behavior: "deny",
-          message: "caller policy denied bash",
-        });
+            "Codex auto mode with caller approvalHook fails closed"
+          ).rejects.toThrow("cannot enforce a caller approvalHook");
+        } else {
+          const callerDenySession = await manager.session(definition, {
+            authority: {
+              approvalHook: () => ({
+                decision: "deny",
+                reason: "caller policy denied bash",
+              }),
+            },
+            runtimeMode: "auto",
+          });
+          await callerDenySession.generate("Caller deny overrides auto allow");
+          expect(
+            builtinDecision,
+            "caller approvalHook deny overrides autoApprovalHook allow"
+          ).toEqual({
+            behavior: "deny",
+            message: "caller policy denied bash",
+          });
+        }
 
         allowAuto = false;
         turnAction = "defer-turn";
