@@ -55,12 +55,16 @@ export type {
   SessionPart,
   SessionRecord,
   SessionUsage,
+  ToolResultSessionPart,
+  ToolResultStatus,
 } from "./schema";
+export { toolResultStatus } from "./schema";
 export type {
   SessionEvent,
   SessionInput,
   SessionStream,
   SessionTurnOutcome,
+  ToolResultSessionEvent,
 } from "./session/events";
 export type { SessionsOptions } from "./session/sessions";
 export { Sessions } from "./session/sessions";

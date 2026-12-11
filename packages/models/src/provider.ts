@@ -7,6 +7,7 @@ import type {
 } from "@ai-sdk/provider";
 import { modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
+import type { TextGenerator } from "./text-generator";
 
 export type TurnLimit = "native" | "steps" | "unsupported";
 
@@ -30,7 +31,7 @@ export interface Provider {
   readonly id: string;
   imageModel?(modelId: string): ImageModelV4;
 
-  languageModel(
+  languageModel?(
     modelId: string,
     options?: LanguageModelOptions
   ): LanguageModelV4;
@@ -38,6 +39,7 @@ export interface Provider {
   reportedCallCost?(
     metadata: SharedV4ProviderMetadata | undefined
   ): ReportedCost | undefined;
+  readonly textGenerator?: TextGenerator;
   readonly turnLimit?: TurnLimit;
 }
 

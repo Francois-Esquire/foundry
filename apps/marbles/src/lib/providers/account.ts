@@ -70,30 +70,51 @@ export function refusingWhenChanged(
       );
     }
   };
-  const languageModel: Provider["languageModel"] = (modelId, options) => {
-    const model = provider.languageModel(modelId, options);
-    return {
-      doGenerate: async (call) => {
-        admit();
-        return await model.doGenerate(call);
-      },
-      doStream: async (call) => {
-        admit();
-        return await model.doStream(call);
-      },
-      modelId: model.modelId,
-      provider: model.provider,
-      specificationVersion: model.specificationVersion,
-      get supportedUrls() {
-        return model.supportedUrls;
-      },
-    };
-  };
+  const rawLanguageModel = provider.languageModel?.bind(provider);
+  const languageModel: Provider["languageModel"] =
+    rawLanguageModel === undefined
+      ? undefined
+      : (modelId, options) => {
+          const model = rawLanguageModel(modelId, options);
+          return {
+            doGenerate: async (call) => {
+              admit();
+              return await model.doGenerate(call);
+            },
+            doStream: async (call) => {
+              admit();
+              return await model.doStream(call);
+            },
+            modelId: model.modelId,
+            provider: model.provider,
+            specificationVersion: model.specificationVersion,
+            get supportedUrls() {
+              return model.supportedUrls;
+            },
+          };
+        };
+  const rawTextGenerator = provider.textGenerator;
+  const textGenerator: Provider["textGenerator"] =
+    rawTextGenerator === undefined
+      ? undefined
+      : {
+          generate: async (options) => {
+            admit();
+            return await rawTextGenerator.generate(options);
+          },
+          generateObject: async (options) => {
+            admit();
+            return await rawTextGenerator.generateObject(options);
+          },
+        };
   const methods = new Map<PropertyKey, unknown>();
   return new Proxy(Object.create(null) as Provider, {
     get: (_, name) => {
       if (name === "languageModel") {
         return languageModel;
+      }
+      if (name === "textGenerator") {
+        return textGenerator;
       }
       const value = Reflect.get(provider, name, provider);
       if (typeof value !== "function") {

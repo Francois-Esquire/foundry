@@ -22,11 +22,23 @@ export interface AgentApprovalRequest {
   agentGeneration?: number;
   agentId?: string;
   approvalId: string;
+  approvalMode?: "live" | "deferred";
   capability: Capability;
   input: unknown;
   signature?: string;
   toolCallId: string;
   toolName: string;
+}
+
+export type ToolResultStatus = "complete" | "failed" | "denied";
+
+export interface ToolResultSessionPart {
+  isError?: boolean;
+  output?: unknown;
+  reason?: string;
+  status?: ToolResultStatus;
+  toolCallId: string;
+  type: "tool_result";
 }
 
 export type SessionPart =
@@ -82,12 +94,7 @@ export type SessionPart =
       toolCallId: string;
       type: "tool_call";
     }
-  | {
-      isError?: boolean;
-      output?: unknown;
-      toolCallId: string;
-      type: "tool_result";
-    }
+  | ToolResultSessionPart
   | {
       message: string;
       type: "error";

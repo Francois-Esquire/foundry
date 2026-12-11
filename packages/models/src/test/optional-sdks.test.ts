@@ -2,6 +2,7 @@ import { claudeCodeProvider } from "@foundry/models/providers/claude-code";
 import { codexProvider } from "@foundry/models/providers/codex";
 import { piProvider } from "@foundry/models/providers/pi";
 import { expect, it, vi } from "vitest";
+import { openLanguageModel } from "./helpers/fake-provider";
 
 vi.mock("ai-sdk-provider-claude-code", () => {
   throw new Error("Claude Code SDK unavailable");
@@ -20,7 +21,7 @@ it("constructs and disposes unused providers without their optional SDKs", async
     piProvider(),
   ];
   expect(
-    providers.map((provider) => provider.languageModel("example").modelId)
+    providers.map((provider) => openLanguageModel(provider, "example").modelId)
   ).toEqual(["example", "example", "example"]);
   await Promise.all(providers.map((provider) => provider.dispose?.()));
 });

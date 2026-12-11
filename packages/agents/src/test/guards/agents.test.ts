@@ -183,6 +183,7 @@ describe("approvals across turns", () => {
     expect(ran).toEqual(["prod"]);
     expect(done.parts).toContainEqual({
       output: "did prod",
+      status: "complete",
       toolCallId: "c1",
       type: "tool_result",
     });

@@ -324,6 +324,7 @@ export function composeObservers(
 }
 
 const CLI_TOOL_STATUS = {
+  denied: "denied",
   failed: "failed",
   ran: "complete",
   refused: "denied",

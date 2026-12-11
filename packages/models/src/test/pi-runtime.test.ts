@@ -10,6 +10,7 @@ import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { piProvider } from "../providers/pi";
 import { createPiDriver } from "../providers/pi/driver";
 import { collect, runOptions } from "./helpers/fake-app-server";
+import { openLanguageModel } from "./helpers/fake-provider";
 
 it("runs Pi's real tool loop, persists native history, and serves the model API", async () => {
   const binPath = process.env.PI_BIN;
@@ -240,13 +241,17 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
     });
     const modelRequests = requests.length;
     const result = await generateText({
-      model: model.languageModel("fixture/fixture", { workingDirectory: root }),
+      model: openLanguageModel(model, "fixture/fixture", {
+        workingDirectory: root,
+      }),
       prompt: "Read and update the marker",
     });
     expect(result.text).toBe("Pi runtime verified");
     expect(JSON.stringify(requests.slice(modelRequests))).toContain("original");
     const streamed = streamText({
-      model: model.languageModel("fixture/fixture", { workingDirectory: root }),
+      model: openLanguageModel(model, "fixture/fixture", {
+        workingDirectory: root,
+      }),
       prompt: "Confirm streaming model API",
     });
     let streamedText = "";

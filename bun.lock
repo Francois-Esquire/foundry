@@ -405,6 +405,7 @@
         "@types/bun": "1.4.5",
         "ai": "7.0.184",
         "typescript": "^6.0.3",
+        "vitest": "^5.1.2",
       },
       "peerDependencies": {
         "@ai-sdk/provider": "^4.0.39",

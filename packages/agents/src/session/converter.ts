@@ -2,6 +2,7 @@ import type { ModelMessage, ProviderMetadata, ToolSet, UIMessage } from "ai";
 
 import { convertToModelMessages } from "ai";
 import type { SessionMessage, SessionPart } from "../schema";
+import { toolResultStatus } from "../schema";
 import { stringifyValue } from "./serialize";
 
 type ToolResultPart = Extract<SessionPart, { type: "tool_result" }>;
@@ -102,9 +103,24 @@ function toToolPart(
     | undefined;
   const signature = request?.signature;
 
+  if (result !== undefined && toolResultStatus(result) === "denied") {
+    return {
+      approval: deniedApproval(
+        request?.approvalId ?? call.toolCallId,
+        result.reason ?? response?.reason,
+        signature
+      ),
+      callProviderMetadata,
+      input: call.input,
+      state: "output-denied",
+      toolCallId: call.toolCallId,
+      type,
+    };
+  }
+
   if (request && response && !response.approved) {
     return {
-      approval: rejectedApproval(request, response, signature),
+      approval: deniedApproval(request.approvalId, response.reason, signature),
       callProviderMetadata,
       input: call.input,
       state: "output-denied",
@@ -145,11 +161,11 @@ function toToolPart(
     };
   }
 
-  if (result.isError) {
+  if (toolResultStatus(result) === "failed") {
     return {
       approval,
       callProviderMetadata,
-      errorText: stringifyValue(result.output),
+      errorText: stringifyValue(result.output ?? result.reason),
       input: call.input,
       state: "output-error",
       toolCallId: call.toolCallId,
@@ -168,16 +184,16 @@ function toToolPart(
   };
 }
 
-function rejectedApproval(
-  request: ApprovalRequestPart,
-  response: ApprovalResponsePart,
+function deniedApproval(
+  id: string,
+  reason: string | undefined,
   signature: string | undefined
 ): { approved: false; id: string; reason?: string; signature?: string } {
   return {
     approved: false,
-    id: request.approvalId,
-    reason: response.reason,
-    signature,
+    id,
+    ...(reason === undefined ? {} : { reason }),
+    ...(signature === undefined ? {} : { signature }),
   };
 }
 

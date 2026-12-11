@@ -24,7 +24,7 @@ import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
 import { FakePi } from "./helpers/fake-pi";
-import { fakeProvider } from "./helpers/fake-provider";
+import { fakeProvider, openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const PROFILE = {
@@ -392,7 +392,7 @@ describe("Codex app-servers", () => {
 
   it("still stops an app-server superseded when its environment comes back", async () => {
     const { codex, fake } = provider();
-    const model = codex.languageModel("gpt-5.5");
+    const model = openLanguageModel(codex, "gpt-5.5");
     hang(model.doGenerate(CALL));
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
     hang(model.doGenerate(CALL));
@@ -420,11 +420,11 @@ describe("Codex app-servers", () => {
     const gc = runInNewContext("gc") as () => void;
     const { codex, fake } = provider();
     await (async () => {
-      await codex.languageModel("gpt-5.5").doStream(CALL);
+      await openLanguageModel(codex, "gpt-5.5").doStream(CALL);
     })();
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
     vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
-    hang(codex.languageModel("gpt-5.5").doGenerate(CALL));
+    hang(openLanguageModel(codex, "gpt-5.5").doGenerate(CALL));
     await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
     const [dropped = 0] = fake.pids();
     await vi.waitFor(
@@ -442,7 +442,7 @@ describe("Codex app-servers", () => {
 
   it("refuses every call once disposed, even on a model opened before", async () => {
     const { codex, fake } = provider();
-    const model = codex.languageModel("gpt-5.5");
+    const model = openLanguageModel(codex, "gpt-5.5");
     await codex.dispose?.();
     await expect(model.doGenerate(CALL)).rejects.toThrow(
       'Provider "codex" is disposed and takes no calls'

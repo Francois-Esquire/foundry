@@ -2,9 +2,12 @@ import type {
   HarnessActivity as CoreHarnessActivity,
   HarnessActivityEvent as CoreHarnessActivityEvent,
   HarnessToolEvent as CoreHarnessToolEvent,
+  HarnessToolOutcome as CoreHarnessToolOutcome,
   SessionPart as CoreSessionPart,
   ToolEffectLocation as CoreToolEffectLocation,
   ToolProvenance as CoreToolProvenance,
+  ToolResultSessionPart as CoreToolResultSessionPart,
+  ToolResultStatus as CoreToolResultStatus,
 } from "@foundry/core/agents";
 import { z } from "zod";
 
@@ -69,18 +72,30 @@ export const harnessActivityEventSchema = harnessActivitySchema.extend({
 });
 type HarnessActivityEvent = z.infer<typeof harnessActivityEventSchema>;
 
+const harnessToolOutcomeSchema = z.enum([
+  "started",
+  "ran",
+  "denied",
+  "failed",
+  "refused",
+]);
+export type HarnessToolOutcome = z.infer<typeof harnessToolOutcomeSchema>;
+
 const harnessToolEventSchema = z.object({
   activityId: z.string().optional(),
   agentId: z.string(),
   harness: z.string(),
   inputSummary: z.string(),
-  outcome: z.enum(["started", "ran", "refused", "failed"]),
+  outcome: harnessToolOutcomeSchema,
   reason: z.string().optional(),
   sessionId: recordId,
   toolCallId: z.string(),
   toolName: z.string(),
 });
 type HarnessToolEvent = z.infer<typeof harnessToolEventSchema>;
+
+const toolResultStatusSchema = z.enum(["complete", "failed", "denied"]);
+export type ToolResultStatus = z.infer<typeof toolResultStatusSchema>;
 
 const toolProvenanceSchema = z
   .object({
@@ -147,6 +162,8 @@ const sessionPartSchema = z.discriminatedUnion("type", [
   z.object({
     isError: z.boolean().optional(),
     output: z.unknown().optional(),
+    reason: z.string().optional(),
+    status: toolResultStatusSchema.optional(),
     toolCallId: z.string(),
     type: z.literal("tool_result"),
   }),
@@ -174,6 +191,16 @@ const sessionPartSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type SessionPart = z.infer<typeof sessionPartSchema>;
+export type ToolResultSessionPart = Extract<
+  SessionPart,
+  { type: "tool_result" }
+>;
+
+export function toolResultStatus(
+  part: Pick<ToolResultSessionPart, "isError" | "status">
+): ToolResultStatus {
+  return part.status ?? (part.isError === true ? "failed" : "complete");
+}
 
 const sessionRoleSchema = z.enum(SESSION_ROLES);
 export type SessionRole = z.infer<typeof sessionRoleSchema>;
@@ -277,8 +304,11 @@ type _CoreAgentContracts = AssertAllTrue<
     AssertEqual<ToolEffectLocation, CoreToolEffectLocation>,
     AssertEqual<HarnessActivity, CoreHarnessActivity>,
     AssertEqual<HarnessActivityEvent, CoreHarnessActivityEvent>,
+    AssertEqual<HarnessToolOutcome, CoreHarnessToolOutcome>,
     AssertEqual<HarnessToolEvent, CoreHarnessToolEvent>,
     AssertEqual<ToolProvenance, CoreToolProvenance>,
+    AssertEqual<ToolResultStatus, CoreToolResultStatus>,
+    AssertEqual<ToolResultSessionPart, CoreToolResultSessionPart>,
     AssertEqual<SessionPart, CoreSessionPart>,
   ]
 >;

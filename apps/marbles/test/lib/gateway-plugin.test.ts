@@ -98,8 +98,12 @@ describe("gatewayPlugin", () => {
       setup({ apiKey: "GW_KEY", baseURL }, { GW_KEY: "secret" })
     );
     const [row] = provider.models.filter((model) => model.kind === "text");
+    const { languageModel } = provider;
+    expect(languageModel).toBeDefined();
     const result = streamText({
-      model: provider.languageModel(row?.modelId ?? ""),
+      model: (languageModel as NonNullable<typeof languageModel>)(
+        row?.modelId ?? ""
+      ),
       prompt: "hello",
     });
     expect(await result.text).toBe("ok");

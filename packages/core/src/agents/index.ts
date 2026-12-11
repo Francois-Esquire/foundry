@@ -8,6 +8,7 @@ export type {
   HarnessActivityPopulationSnapshot,
   HarnessActivityStop,
   HarnessToolEvent,
+  HarnessToolOutcome,
 } from "./activity";
 export {
   ACTIVITY_ENDED_STOP_REASON,
@@ -63,8 +64,14 @@ export type {
   HarnessPermissionProfile,
   HarnessPermissionRequest,
   HarnessPermissionResult,
+  ResolveRuntimeModeOptions,
+  RuntimeMode,
 } from "./permission";
-export { validateHarnessProfile } from "./permission";
+export {
+  RUNTIME_MODES,
+  resolveRuntimeMode,
+  validateHarnessProfile,
+} from "./permission";
 export type {
   DeferredQuestionRequest,
   HarnessQuestion,
@@ -96,6 +103,8 @@ export type {
   SessionPart,
   ToolEffectLocation,
   ToolProvenance,
+  ToolResultSessionPart,
+  ToolResultStatus,
 } from "./session-part";
 export type { Skill, SkillFile } from "./skill";
 export type {

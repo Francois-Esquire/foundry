@@ -5,6 +5,7 @@ import {
 } from "@foundry/models/providers/gateway";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { fetchWithHeaders } from "../providers/http";
+import { openLanguageModel } from "./helpers/fake-provider";
 import { type FakeApi, fakeApi, openAiCompatible, reply } from "./helpers/http";
 
 const MODELS = [{ id: "m", kind: "text" as const, modelId: "m" }];
@@ -153,7 +154,7 @@ describe("gateway discovery", () => {
       },
       models: MODELS,
     });
-    await provider.languageModel("m").doGenerate({
+    await openLanguageModel(provider, "m").doGenerate({
       prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
     });
     expect(
@@ -186,7 +187,7 @@ describe("gateway discovery", () => {
       models: MODELS,
     });
     await expect(
-      timedOutProvider.languageModel("m").doGenerate({
+      openLanguageModel(timedOutProvider, "m").doGenerate({
         prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
       }),
       "hung generation headers abort within timeoutMs"

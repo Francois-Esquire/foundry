@@ -15,6 +15,7 @@ import {
   type SessionRole,
   selectMarker,
   toModelMessages,
+  toolResultStatus,
 } from "@foundry/agents/session";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { MockLanguageModelV4 } from "ai/test";
@@ -626,6 +627,166 @@ describe("history replayed to a model", () => {
         }),
       ])
     );
+
+    expect(
+      [
+        toolResultStatus({}),
+        toolResultStatus({ isError: false }),
+        toolResultStatus({ isError: true }),
+        toolResultStatus({ status: "complete" }),
+        toolResultStatus({ status: "failed" }),
+        toolResultStatus({ isError: false, status: "failed" }),
+        toolResultStatus({ isError: true, status: "denied" }),
+      ],
+      "toolResultStatus resolves explicit status before legacy isError"
+    ).toEqual([
+      "complete",
+      "complete",
+      "failed",
+      "complete",
+      "failed",
+      "failed",
+      "denied",
+    ]);
+
+    const deniedReplay = await toModelMessages([
+      stored("assistant", [
+        danger("c-denied"),
+        {
+          reason: "blocked by policy",
+          status: "denied",
+          toolCallId: "c-denied",
+          type: "tool_result",
+        },
+        danger("c-denied-with-req"),
+        requestFor("c-denied-with-req", "a-denied", { signature: "s-denied" }),
+        {
+          reason: "denied with request",
+          status: "denied",
+          toolCallId: "c-denied-with-req",
+          type: "tool_result",
+        },
+        danger("c-denied-bare"),
+        {
+          status: "denied",
+          toolCallId: "c-denied-bare",
+          type: "tool_result",
+        },
+        danger("c-failed-status"),
+        {
+          reason: "timed out",
+          status: "failed",
+          toolCallId: "c-failed-status",
+          type: "tool_result",
+        },
+        danger("c-legacy-payload"),
+        {
+          output: { approved: false, reason: "legacy wrapper" },
+          toolCallId: "c-legacy-payload",
+          type: "tool_result",
+        },
+      ]),
+    ]);
+    expect(
+      deniedReplay.map((m) => m.role),
+      "denied replay roles"
+    ).toEqual(["assistant", "tool"]);
+    const deniedToolContent = (deniedReplay[1]?.content ?? []) as object[];
+    expect(deniedToolContent, "denied and legacy replay parts").toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          approvalId: "c-denied",
+          approved: false,
+          reason: "blocked by policy",
+          type: "tool-approval-response",
+        }),
+        expect.objectContaining({
+          output: { type: "error-text", value: "blocked by policy" },
+          toolCallId: "c-denied",
+          type: "tool-result",
+        }),
+        expect.objectContaining({
+          approvalId: "a-denied",
+          approved: false,
+          reason: "denied with request",
+          type: "tool-approval-response",
+        }),
+        expect.objectContaining({
+          output: { type: "error-text", value: "denied with request" },
+          toolCallId: "c-denied-with-req",
+          type: "tool-result",
+        }),
+        expect.objectContaining({
+          output: {
+            type: "error-text",
+            value: "Tool call execution denied.",
+          },
+          toolCallId: "c-denied-bare",
+          type: "tool-result",
+        }),
+        expect.objectContaining({
+          output: { type: "error-text", value: "timed out" },
+          toolCallId: "c-failed-status",
+          type: "tool-result",
+        }),
+        expect.objectContaining({
+          output: {
+            type: "json",
+            value: { approved: false, reason: "legacy wrapper" },
+          },
+          toolCallId: "c-legacy-payload",
+          type: "tool-result",
+        }),
+      ])
+    );
+
+    const counterStore = new MemorySessionStore();
+    const counterSessions = new Sessions({ store: counterStore });
+    await counterSessions.createSession({ id: "count-reason" });
+    await counterSessions.appendMessage({
+      parts: [{ text: "run it", type: "text" }],
+      role: "user",
+      sessionId: "count-reason",
+    });
+    await counterSessions.appendMessage({
+      parts: [
+        danger("c-big-reason"),
+        {
+          reason: "restricted ".repeat(60),
+          status: "denied",
+          toolCallId: "c-big-reason",
+          type: "tool_result",
+        },
+      ],
+      role: "assistant",
+      sessionId: "count-reason",
+    });
+    const compactedReason: string[] = [];
+    const reasonHarness = new SessionHarness({
+      compaction: {
+        keepTokens: 1,
+        model: { contextWindow: 80, id: "tiny" },
+        summarizer: {
+          summarize: async (fold) => {
+            compactedReason.push(await renderTranscript(fold));
+            return "folded denied reason";
+          },
+        },
+        window: { highWaterRatio: 1, reservedOutput: 0, safetyMarginRatio: 0 },
+      },
+      instructions: "x",
+      model: scriptedModel([reply([say("after")])], []),
+      sessionId: "count-reason",
+      store: counterStore,
+    });
+    expect(
+      text(await reasonHarness.generate("next")),
+      "turn after counting reason"
+    ).toBe("after");
+    expect(
+      compactedReason[0],
+      "estimatingCounter counted tool_result reason and compacted it"
+    ).toContain("restricted");
   });
 });
 

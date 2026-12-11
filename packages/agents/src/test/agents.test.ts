@@ -394,6 +394,7 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
       "probe output kept as JSON"
     ).toEqual({
       output: { at: "1970-01-01T00:00:00.000Z", hits: 2 },
+      status: "complete",
       toolCallId: "c-probe",
       type: "tool_result",
     });
@@ -429,6 +430,7 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
     expect(text(approved), "deploy ran").toBe("Deployed");
     expect(approved.parts, "deploy result").toContainEqual({
       output: { deployed: "prod" },
+      status: "complete",
       toolCallId: "c-deploy",
       type: "tool_result",
     });
@@ -452,17 +454,20 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
       expect.arrayContaining([
         {
           output: { done: true, pct: 100 },
+          status: "complete",
           toolCallId: "c-progress",
           type: "tool_result",
         },
         {
           isError: true,
           output: "upstream timeout",
+          status: "failed",
           toolCallId: "c-flaky",
           type: "tool_result",
         },
         {
           output: { approved: false, reason: "Not in this project." },
+          status: "complete",
           toolCallId: "c-blocked",
           type: "tool_result",
         },

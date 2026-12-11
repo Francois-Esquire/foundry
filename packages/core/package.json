@@ -48,8 +48,9 @@
     "!**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist .cache .turbo coverage",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -57,7 +58,8 @@
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "ai": "7.0.184",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@ai-sdk/provider": "^4.0.39",

@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import { openLanguageModel } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1623,12 +1624,12 @@ describe("the Codex provider", () => {
 
     fake.configure({ hang: true });
     const hanging = Promise.resolve(
-      provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
+      openLanguageModel(provider, "gpt-5.5").doGenerate({ prompt: [] })
     );
     hanging.catch(() => undefined);
     vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
     const drifted = Promise.resolve(
-      provider.languageModel("gpt-5.5").doGenerate({ prompt: [] })
+      openLanguageModel(provider, "gpt-5.5").doGenerate({ prompt: [] })
     );
     drifted.catch(() => undefined);
     await vi.waitFor(() =>
@@ -1642,7 +1643,7 @@ describe("the Codex provider", () => {
     expect(fake.pids().filter(alive), "every app-server stopped").toEqual([]);
     expect(fake.records(), "and forgotten").toEqual([]);
     await expect(
-      provider.languageModel("gpt-5.5").doStream({ prompt: [] }),
+      openLanguageModel(provider, "gpt-5.5").doStream({ prompt: [] }),
       "refused once disposed"
     ).rejects.toThrow('Provider "codex" is disposed and takes no calls');
   }, 30_000);
@@ -1653,7 +1654,7 @@ describe("the Codex provider", () => {
       config: { available: true, binPath: fake.bin },
       env: account(fake),
     });
-    const model = provider.languageModel("gpt-5.5");
+    const model = openLanguageModel(provider, "gpt-5.5");
     const { stream } = await model.doStream({ prompt: [] });
     await stream.cancel();
     const [first = 0] = fake.pids();

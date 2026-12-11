@@ -130,8 +130,11 @@ function build<K extends ModelKind>(
       }
       return provider.imageModel(modelId);
     },
-    text: () =>
-      agentModel(
+    text: () => {
+      if (!provider.languageModel) {
+        throw missing("language models");
+      }
+      return agentModel(
         provider.languageModel(modelId, {
           ...(options?.nativeMaxTurns === undefined
             ? {}
@@ -146,7 +149,8 @@ function build<K extends ModelKind>(
             ? { limits: windowLimits(definition.limits) }
             : {}),
         }
-      ),
+      );
+    },
   };
   return models[kind]();
 }

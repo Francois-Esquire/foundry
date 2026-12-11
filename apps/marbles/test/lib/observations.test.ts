@@ -157,7 +157,7 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
   const { latest, record } = recorder();
   const tools = toolObserver(record, "s");
   const event = (
-    outcome: "started" | "ran" | "refused" | "failed",
+    outcome: "started" | "ran" | "denied" | "refused" | "failed",
     toolCallId: string
   ) =>
     tools.event({
@@ -175,6 +175,7 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
   event("started", "1");
   event("ran", "1");
   event("refused", "2");
+  event("denied", "2b");
   event("started", "3");
   event("failed", "3");
   tools.event({
@@ -206,6 +207,7 @@ it("records a CLI harness's own tool events, and closes calls a turn left open",
   ).toEqual([
     ["s:1", "complete", undefined, "shell"],
     ["s:2", "denied", "refused", "shell"],
+    ["s:2b", "denied", "denied", "shell"],
     ["s:3", "failed", "failed", "shell"],
     ["s:4", "failed", "tool_error", "read"],
     ["s:5", "cancelled", undefined, "bash"],

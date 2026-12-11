@@ -348,6 +348,7 @@ describe("harness questions", () => {
         outcome: "declined",
         reason: "No host question handler is configured.",
       },
+      status: "complete",
       toolCallId: "ask",
       type: "tool_result",
     });
@@ -371,6 +372,7 @@ describe("harness questions", () => {
       expect.arrayContaining([
         {
           output: { answers: { target: ["selected"] }, outcome: "answered" },
+          status: "complete",
           toolCallId: "ask",
           type: "tool_result",
         },
