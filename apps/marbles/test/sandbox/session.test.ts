@@ -630,6 +630,7 @@ describe("built-in sandbox session factory", () => {
     const customDriverInstructions: string[] = [];
     const customDriverEnvs: Readonly<Record<string, string>>[] = [];
     const customDriverSeenTools: string[][] = [];
+    const customDriverModes: (string | undefined)[] = [];
     const customDriverClose = vi.fn();
     let customNativeQuestions = false;
     let customDriverToolResults: unknown[] = [];
@@ -653,6 +654,7 @@ describe("built-in sandbox session factory", () => {
       id: "hermes",
       async run(run) {
         customDriverSeenTools.push(Object.keys(run.tools ?? {}).sort());
+        customDriverModes.push(run.profile.runtimeMode);
         const listPermit = await run.permission({
           input: {},
           sessionId: run.sessionId,
@@ -913,6 +915,42 @@ describe("built-in sandbox session factory", () => {
         behavior: "deny",
         message: "caller denied sandbox mcp",
       });
+
+      const ceilingSandboxManager = new AgentsManager({
+        activities: host.activities,
+        authorization,
+        autoApprovalHook,
+        automations: host.automations,
+        containerOf: () => containerWithRow,
+        createMcpClient: (def) => fakeMcp(def.id),
+        cwd: process.cwd(),
+        defaultExecutor: () => ({
+          harness: "direct",
+          model: "gateway-model",
+          provider: "gateway",
+        }),
+        executionOf: (provider) =>
+          provider === "hermes" ? hermesExecution : null,
+        interactions: host.interactions,
+        models,
+        runtimeModeCeiling: "approval-required",
+        sessions: new MemorySessionStore(),
+        skills: () => Promise.resolve([skill]),
+        warn: () => undefined,
+      });
+      try {
+        const ceilingHermes = await ceilingSandboxManager.session(
+          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { sandbox }
+        );
+        await ceilingHermes.generate("Omitted mode with ceiling");
+        expect(
+          customDriverModes.at(-1),
+          "sandbox session applies concrete runtimeMode bounded by runtimeModeCeiling when omitted"
+        ).toBe("approval-required");
+      } finally {
+        await ceilingSandboxManager.close();
+      }
 
       const skillTools = createSkillRegistry([skill]).tools;
       expect(Object.keys(skillTools).sort()).toEqual([

@@ -1181,14 +1181,19 @@ export class ProviderConfiguration {
       return `"${entry.plugin}" built an instance named "${created.provider.id}"`;
     }
     const ambient = usesAmbient(plugin, built.settings);
+    const normalizedProvider =
+      created.textGenerator !== undefined &&
+      created.provider.textGenerator === undefined
+        ? withProviderTextGenerator(created.provider, created.textGenerator)
+        : created.provider;
     const served = ambient
       ? refusingWhenChanged(
-          created.provider,
+          normalizedProvider,
           patterns,
           env,
           this.#options.liveEnv
         )
-      : created.provider;
+      : normalizedProvider;
     const execution =
       ambient && created.execution !== undefined
         ? guardExecution(
@@ -1199,7 +1204,7 @@ export class ProviderConfiguration {
             this.#options.liveEnv
           )
         : created.execution;
-    const textGenerator = served.textGenerator ?? created.textGenerator;
+    const { textGenerator } = served;
     return {
       ...created,
       ...(execution === undefined ? {} : { execution }),
@@ -1535,5 +1540,43 @@ export function proposeProviders(
           : {}),
       },
     ];
+  });
+}
+
+function withProviderTextGenerator(
+  provider: Provider,
+  textGenerator: TextGenerator
+): Provider {
+  const methods = new Map<PropertyKey, unknown>();
+  return new Proxy(provider, {
+    get: (target, name) => {
+      if (name === "textGenerator") {
+        return textGenerator;
+      }
+      const value = Reflect.get(target, name, target);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (!methods.has(name)) {
+        methods.set(name, value.bind(target));
+      }
+      return methods.get(name);
+    },
+    getOwnPropertyDescriptor: (target, name) => {
+      if (name === "textGenerator") {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: textGenerator,
+          writable: false,
+        };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, name);
+    },
+    has: (target, name) =>
+      name === "textGenerator" || Reflect.has(target, name),
+    ownKeys: (target) => [
+      ...new Set([...Reflect.ownKeys(target), "textGenerator"]),
+    ],
   });
 }

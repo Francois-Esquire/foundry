@@ -33,6 +33,7 @@ export interface CodexDriverOptions {
     previousAccountId?: string;
     signal: AbortSignal;
   }) => Promise<CodexSubscriptionTokens>;
+  requireSubscription?: boolean;
   sandboxPolicy?: "workspace-write" | "read-only";
   spawn: CliSpawn;
 }

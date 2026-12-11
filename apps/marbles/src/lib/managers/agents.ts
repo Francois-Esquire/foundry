@@ -74,6 +74,7 @@ import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
 import {
   composeSessionApprovalHook,
+  guardCodexDriverPolicy,
   PLAIN_API_SUPPORTED_RUNTIME_MODES,
   resolveSessionRuntimeMode,
   withDefaultSkillTools,
@@ -1412,6 +1413,19 @@ async function openLocalDriverSession(
       nativeAutoReview: driver.capabilities.nativeAutoReview === true,
       supportedRuntimeModes: driver.capabilities.supportedRuntimeModes,
     });
+    const enforcedDriver = await guardCodexDriverPolicy(
+      executor.harness,
+      driver,
+      {
+        agentId: definition.id,
+        authorization: controls.authorization,
+        hasCallerApprovalHook: options.authority?.approvalHook !== undefined,
+        ...(controls.principalAttributes === undefined
+          ? {}
+          : { principalAttributes: controls.principalAttributes }),
+        profile: controls.profile,
+      }
+    );
     const tools = composeTools(
       skillRegistry?.tools,
       mcpTools,
@@ -1457,7 +1471,7 @@ async function openLocalDriverSession(
         store: deps.sessions,
         ...(Object.keys(tools).length > 0 ? { tools } : {}),
       },
-      driver
+      enforcedDriver
     );
     site.retain({ close: () => resolution.release() });
     retained = true;

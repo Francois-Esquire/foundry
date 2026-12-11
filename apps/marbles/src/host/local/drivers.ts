@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordGroup } from "@foundry/lib/node/spawn-record";
 import type { CliSpawn } from "@foundry/models";
 import { nodeCliProcess } from "@foundry/models/node";
-import { codexSubscriptionTokens } from "~/host/guest/credentials";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
 const LOCAL_PI_NATIVE_TOOLS = [
@@ -102,6 +104,26 @@ export function createLocalClaudeCodeDriver(options: {
   };
 }
 
+function isolatedAccountDir(namespace: "codex" | "pi", secret: string): string {
+  const digest = createHash("sha256")
+    .update(`${namespace}:${secret}`)
+    .digest("hex")
+    .slice(0, 24);
+  const dir = join(tmpdir(), `foundry-${namespace}-accounts`, digest);
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  return dir;
+}
+
+function isolatedCodexHome(apiKey: string): string {
+  const dir = isolatedAccountDir("codex", apiKey);
+  writeFileSync(
+    join(dir, "config.toml"),
+    'cli_auth_credentials_store = "ephemeral"\n',
+    { mode: 0o600 }
+  );
+  return dir;
+}
+
 export function createLocalCodexDriver(options: {
   readonly binPath: string | null;
   readonly subscription?: boolean;
@@ -112,32 +134,19 @@ export function createLocalCodexDriver(options: {
       import("@foundry/models/providers/codex"),
     ]);
     const apiKey = codexApiKey(input.env);
-    let tokens:
-      | { readonly accessToken: string; readonly chatgptAccountId: string }
-      | undefined;
-    if (!apiKey) {
-      tokens = options.subscription
-        ? await codexSubscriptionTokens(input.env)
-        : await codexSubscriptionTokens(input.env).catch(() => undefined);
-    }
+    const codexEnv = apiKey
+      ? { ...input.env, CODEX_HOME: isolatedCodexHome(apiKey) }
+      : input.env;
     return createCodexDriver({
       agentId: input.agentId,
       ...(apiKey ? { apiKey } : {}),
       binPath: options.binPath ?? "codex",
-      ...(tokens
-        ? {
-            chatgptAuthTokens: {
-              accessToken: tokens.accessToken,
-              chatgptAccountId: tokens.chatgptAccountId,
-            },
-            refreshChatgptAuthTokens: () => codexSubscriptionTokens(input.env),
-          }
-        : {}),
       cwd: input.cwd,
-      env: input.env,
+      env: codexEnv,
       instructions: input.instructions,
       modelId: input.modelId,
-      spawn: localSpawn(input.env),
+      ...(!apiKey && options.subscription ? { requireSubscription: true } : {}),
+      spawn: localSpawn(codexEnv),
     });
   };
 }
@@ -156,6 +165,7 @@ function localPiEnvironment(
   scoped.PI_TELEMETRY ??= "0";
   if (apiKey !== undefined) {
     scoped.FOUNDRY_PI_API_KEY = apiKey;
+    scoped.PI_CODING_AGENT_DIR = isolatedAccountDir("pi", apiKey);
   }
   return scoped;
 }

@@ -1,3 +1,4 @@
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import type { Provider } from "@foundry/models";
 import type {
   Execution,
@@ -76,6 +77,31 @@ function environmentAdmitter(
   };
 }
 
+function guardDriver(
+  driver: HarnessTurnDriver,
+  admit: () => void
+): HarnessTurnDriver {
+  const methods = new Map<PropertyKey, unknown>();
+  return new Proxy(driver, {
+    get: (target, name) => {
+      if (name === "run") {
+        return (run: Parameters<HarnessTurnDriver["run"]>[0]) => {
+          admit();
+          return target.run(run);
+        };
+      }
+      const value = Reflect.get(target, name, target);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (!methods.has(name)) {
+        methods.set(name, value.bind(target));
+      }
+      return methods.get(name);
+    },
+  });
+}
+
 export function guardExecution(
   providerId: string,
   execution: Execution,
@@ -100,14 +126,7 @@ export function guardExecution(
       : {
           localDriver: async (input) => {
             admit();
-            const driver = await localDriver(input);
-            return {
-              ...driver,
-              run: (run) => {
-                admit();
-                return driver.run(run);
-              },
-            };
+            return guardDriver(await localDriver(input), admit);
           },
         }),
   };

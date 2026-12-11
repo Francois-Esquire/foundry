@@ -3,6 +3,7 @@ import {
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/core/agents";
+import { record } from "../harness/payload";
 import type { AppServerConnection } from "./app-server";
 import type { CodexDriverOptions } from "./driver";
 
@@ -72,6 +73,17 @@ export async function authenticate(
   const apiKey = options.apiKey ?? options.env?.OPENAI_API_KEY;
   if (apiKey) {
     await connection.request("account/login/start", { apiKey, type: "apiKey" });
+    return;
+  }
+  if (options.requireSubscription) {
+    const response = record(
+      await connection.request("account/read", { refreshToken: false })
+    );
+    if (record(response.account).type !== "chatgpt") {
+      throw new Error(
+        "The selected Codex home requires a signed-in ChatGPT subscription."
+      );
+    }
   }
 }
 

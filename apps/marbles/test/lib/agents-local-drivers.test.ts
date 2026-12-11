@@ -9,6 +9,7 @@ import type {
   RuntimeMode,
 } from "@foundry/agents/harness";
 import type { McpClient } from "@foundry/agents/mcp";
+import { Sessions } from "@foundry/agents/session";
 import { defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Models } from "@foundry/models";
@@ -527,11 +528,15 @@ describe("local driver and control-plane routing", () => {
       model: "hermes-1",
       provider: "hermes",
     };
+    const seenModes: (RuntimeMode | undefined)[] = [];
     const localDriver = vi.fn(() =>
       scriptedDriver({
         id: "hermes",
         nativeAutoReview: false,
         nativeQuestions: false,
+        onRun: (run) => {
+          seenModes.push(run.profile.runtimeMode);
+        },
         supportedRuntimeModes: ["approval-required", "auto-accept-edits"],
       })
     );
@@ -558,11 +563,19 @@ describe("local driver and control-plane routing", () => {
         "runtimeModeCeiling rejects higher requested mode"
       ).rejects.toThrow("exceeds ceiling");
 
+      const defaultBounded = await manager.session(hermesAgent);
+      await defaultBounded.generate("Default ceiling check");
+      expect(
+        seenModes[0],
+        "omitted runtimeMode resolves concrete mode bounded by runtimeModeCeiling"
+      ).toBe("approval-required");
+
       const session = await manager.session(hermesAgent, {
         runtimeMode: "auto-accept-edits",
       });
       const reply = await session.generate("Hello Hermes");
-      expect(localDriver).toHaveBeenCalledOnce();
+      expect(localDriver).toHaveBeenCalledTimes(2);
+      expect(seenModes[1]).toBe("auto-accept-edits");
       expect(reply.text).toBe("ran:hermes");
       expect(session.ref).toMatchObject({
         model: "hermes-1",
@@ -606,6 +619,148 @@ describe("local driver and control-plane routing", () => {
       lateClose,
       "late driver is closed instead of leaking past shutdown"
     ).toHaveBeenCalledOnce();
+
+    const codexAuth = createMemoryAuthorization();
+    const codexStore = new MemorySessionStore();
+    const codexRuns: {
+      readonly input: unknown;
+      readonly nativeSessionId?: string;
+    }[] = [];
+    const codexManager = new AgentsManager({
+      ...baseDeps(),
+      authorization: codexAuth,
+      executionOf: () => ({
+        env: {},
+        harness: "codex",
+        localDriver: () =>
+          scriptedDriver({
+            id: "codex",
+            nativeAutoReview: true,
+            nativeQuestions: true,
+            onRun: async (run) => {
+              codexRuns.push({
+                input: run.input,
+                ...(run.nativeSessionId === undefined
+                  ? {}
+                  : { nativeSessionId: run.nativeSessionId }),
+              });
+              await run.onSessionId("codex-native-1");
+            },
+            supportedRuntimeModes: [
+              "approval-required",
+              "auto-accept-edits",
+              "auto",
+              "full-access",
+            ],
+          }),
+      }),
+      models: mockModels([CODEX], () => "unused"),
+      sessions: codexStore,
+    });
+    const codexAgent: AgentDefinition = {
+      id: "codex-agent",
+      kind: "agent",
+      model: CODEX.model,
+      prompt: "Run Codex.",
+      provider: CODEX.provider,
+    };
+    try {
+      const legacySessions = new Sessions({ store: codexStore });
+      const legacy = await legacySessions.createSession({
+        id: "legacy-unmapped",
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "Remember secret code ALPHA-9.", type: "text" }],
+        role: "user",
+        sessionId: legacy.id,
+      });
+      await legacySessions.appendMessage({
+        parts: [{ text: "Understood, ALPHA-9 noted.", type: "text" }],
+        role: "assistant",
+        sessionId: legacy.id,
+      });
+      const reopened = await codexManager.session(codexAgent, {
+        runtimeMode: "full-access",
+        session: {
+          id: legacy.id,
+          model: CODEX.model,
+          provider: CODEX.provider,
+        },
+      });
+      await reopened.generate("What was the code?");
+      expect(
+        String(codexRuns[0]?.input),
+        "reopened legacy unmapped CLI session carries prior transcript into first native turn"
+      ).toContain("ALPHA-9");
+      expect(codexRuns[0]?.nativeSessionId).toBeUndefined();
+      await reopened.generate("Follow up");
+      expect(
+        codexRuns[1],
+        "subsequent turn resumes natively without re-seeding transcript"
+      ).toEqual({
+        input: "Follow up",
+        nativeSessionId: "codex-native-1",
+      });
+      const storedUserTexts = (await codexStore.listMessages(legacy.id))
+        .filter((msg) => msg.role === "user")
+        .flatMap((msg) =>
+          msg.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        );
+      expect(
+        storedUserTexts,
+        "durable session store persists raw follow-up input without duplicating transcript preamble"
+      ).toEqual([
+        "Remember secret code ALPHA-9.",
+        "What was the code?",
+        "Follow up",
+      ]);
+
+      await expect(
+        codexManager.session(codexAgent, {
+          authority: {
+            approvalHook: () => ({ decision: "deny", reason: "no bash" }),
+          },
+          runtimeMode: "full-access",
+        }),
+        "Codex full-access with caller approvalHook fails closed"
+      ).rejects.toThrow("cannot enforce a caller approvalHook");
+
+      await codexAuth.restrict({
+        holder: agentPrincipalMatcher("codex-agent"),
+        kind: "deny",
+        reason: "Bash denied by policy",
+        scope: {
+          action: "tool.call",
+          target: { kind: "exact", value: "Bash" },
+        },
+      });
+      await expect(
+        codexManager.session(codexAgent, { runtimeMode: "full-access" }),
+        "Codex session fails closed when Authorization denies built-in Bash"
+      ).rejects.toThrow("cannot enforce Authorization deny restriction");
+      const runsBeforeBlock = codexRuns.length;
+      const blockedReply = await reopened.generate(
+        "Run bash after restriction added"
+      );
+      expect(
+        blockedReply.status,
+        "already-open Codex session fails closed before next turn when Bash restriction is added"
+      ).toBe("error");
+      expect(blockedReply.parts).toContainEqual(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            "cannot enforce Authorization deny restriction"
+          ),
+          type: "error",
+        })
+      );
+      expect(
+        codexRuns.length,
+        "blocked Codex turn never invoked underlying driver.run"
+      ).toBe(runsBeforeBlock);
+    } finally {
+      await codexManager.close();
+    }
   });
 
   it("gives plain-API local sessions default skill grants, ask_user, deny enforcement, auto-mode gap-filler, and non-askable default deferral", async () => {
@@ -768,6 +923,28 @@ describe("local driver and control-plane routing", () => {
         pending.length,
         "non-askable default plain-API session records pending grant"
       ).toBeGreaterThan(0);
+
+      const ceilingManager = new AgentsManager({
+        ...baseDeps(),
+        authorization,
+        createMcpClient: (def) =>
+          fakeMcpClient(def.id, (text) => `echo:${text}`),
+        models,
+        runtimeModeCeiling: "approval-required",
+        sessions: store,
+      });
+      try {
+        await expect(
+          ceilingManager.session(plainAgent, { runtimeMode: "auto" }),
+          "plain-API rejects requested mode above ceiling"
+        ).rejects.toThrow("exceeds ceiling");
+        const boundedPlain = await ceilingManager.session(plainAgent);
+        stepIndex = steps.length;
+        const boundedReply = await boundedPlain.generate("Bounded plain turn");
+        expect(boundedReply.text).toBe("plain-complete");
+      } finally {
+        await ceilingManager.close();
+      }
     } finally {
       await manager.close();
     }

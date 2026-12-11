@@ -31,6 +31,7 @@ import {
 } from "~/lib/managers/cli-harnesses";
 import {
   composeSessionApprovalHook,
+  guardCodexDriverPolicy,
   PLAIN_API_SUPPORTED_RUNTIME_MODES,
   resolveSessionRuntimeMode,
   withDefaultSkillTools,
@@ -421,6 +422,15 @@ async function cliSession(
       nativeAutoReview: driver.capabilities?.nativeAutoReview === true,
       requestedRuntimeMode,
     });
+    const enforcedDriver = await guardCodexDriverPolicy(harness, driver, {
+      agentId: settings.agentId,
+      authorization: options.authority.authorization,
+      hasCallerApprovalHook: approvals.approvalHook !== undefined,
+      ...(options.authority.principalAttributes === undefined
+        ? {}
+        : { principalAttributes: options.authority.principalAttributes }),
+      profile,
+    });
     const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
     const delegated = (settings.delegation?.depth ?? 0) > 0;
     return createDriverSession(
@@ -459,7 +469,7 @@ async function cliSession(
             : { ask_user: askUser }),
         },
       },
-      driver
+      enforcedDriver
     );
   } catch (error) {
     await driver.close?.().catch(() => undefined);
