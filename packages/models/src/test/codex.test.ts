@@ -498,10 +498,51 @@ describe("the Codex native driver", () => {
       { error: new Error("Codex turn failed."), type: "error" },
     ]);
 
-    const fourth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    const lateTurn = await codex.driver.run(runOptions({ profile: PROFILE }));
     await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(4));
+    const heldReply = codex.child().holdNextInterrupt();
+    const lateInterrupt = codex.driver.interrupt?.();
+    const releaseInterrupt = await heldReply;
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    await collect(lateTurn);
+    const replacement = await codex.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(5));
+    expect(
+      codex.children,
+      "replacement turn reuses the live app-server connection"
+    ).toHaveLength(1);
+    releaseInterrupt();
+    await lateInterrupt;
+    expect(
+      codex.child().killed,
+      "late interrupt reply does not close the reused connection"
+    ).toBe(false);
+    codex.notify("item/agentMessage/delta", {
+      delta: "survived",
+      threadId: "thread-1",
+    });
+    codex.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    expect(
+      await collect(replacement),
+      "replacement turn completes cleanly after late interrupt resolves"
+    ).toContainEqual({
+      id: expect.any(String),
+      text: "survived",
+      type: "text-delta",
+    });
+
+    const fourth = await codex.driver.run(runOptions({ profile: PROFILE }));
+    await vi.waitFor(() => expect(codex.sent("turn/start")).toHaveLength(6));
     await codex.driver.interrupt?.();
-    expect(codex.sent("turn/interrupt")[0]?.params, "interrupted").toEqual({
+    expect(codex.sent("turn/interrupt").at(-1)?.params, "interrupted").toEqual({
       threadId: "thread-1",
       turnId: "turn-1",
     });

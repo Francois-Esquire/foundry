@@ -9,6 +9,7 @@ import type {
   TextGenerationResult,
   TextGenerator,
 } from "../../text-generator";
+import { environmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { validateFlexibleSchema } from "../harness/tool-exec";
 import { openCodexAppServer } from "./account";
@@ -77,13 +78,36 @@ async function readOutputMessage(
   return fileText.length > 0 ? fileText : stdout.trim();
 }
 
+function subscriptionEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (
+      value !== undefined &&
+      key !== "CODEX_API_KEY" &&
+      key !== "OPENAI_API_KEY"
+    ) {
+      cleaned[key] = value;
+    }
+  }
+  return {
+    ...environmentOverlay(cleaned, ""),
+    ...cleaned,
+    CODEX_API_KEY: "",
+    OPENAI_API_KEY: "",
+  };
+}
+
 async function prepareCodexExecEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
   scratchDir: string,
   subscription?: boolean
 ): Promise<Readonly<Record<string, string | undefined>>> {
-  const apiKey =
-    subscription === true ? undefined : selectedCodexApiKey(baseEnv);
+  if (subscription === true) {
+    return subscriptionEnv(baseEnv);
+  }
+  const apiKey = selectedCodexApiKey(baseEnv);
   if (apiKey === undefined) {
     return baseEnv;
   }
@@ -120,18 +144,14 @@ export function createCodexTextGenerator(
     const modelId = request.modelId ?? config.modelId;
 
     try {
-      if (config.subscription === true) {
-        await verifyCodexSubscription(
-          binPath,
-          definedEnv(baseEnv),
-          request.signal
-        );
-      }
       const env = await prepareCodexExecEnv(
         baseEnv,
         scratchDir,
         config.subscription
       );
+      if (config.subscription === true) {
+        await verifyCodexSubscription(binPath, definedEnv(env), request.signal);
+      }
       if (schemaPath !== undefined) {
         await writeFile(
           schemaPath,

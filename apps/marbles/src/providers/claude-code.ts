@@ -24,6 +24,7 @@ import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   baseURL: z.httpUrl().optional(),
+  effort: z.enum(["low", "medium", "high", "max"]).optional(),
   oauthToken: credentialReference.optional(),
 }).refine(
   (s) => !((s.auth || s.oauthToken) && (s.apiKey || s.baseURL)),
@@ -142,10 +143,11 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
               path !== null &&
               models.length > 0 &&
               providerInstalled("@anthropic-ai/claude-agent-sdk"),
-            ...(path
+            ...(path || settings.effort
               ? {
                   defaultSettings: {
-                    pathToClaudeCodeExecutable: path,
+                    ...(settings.effort ? { effort: settings.effort } : {}),
+                    ...(path ? { pathToClaudeCodeExecutable: path } : {}),
                   },
                 }
               : {}),
@@ -164,7 +166,10 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             "claude-code",
             env,
             path,
-            createLocalClaudeCodeDriver({ binPath: path })
+            createLocalClaudeCodeDriver({
+              binPath: path,
+              ...(settings.effort ? { effort: settings.effort } : {}),
+            })
           ),
           ...(assertAccount
             ? {

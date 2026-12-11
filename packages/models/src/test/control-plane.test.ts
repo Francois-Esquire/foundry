@@ -1011,6 +1011,7 @@ if (outPath) {
       "utf8"
     );
     const codexExecMarker = join(hostCodexHome, "codex-exec-ran");
+    const codexProbeEnvPath = join(hostCodexHome, "codex-probe-env.json");
     const codexAccountBin = join(hostCodexHome, "fake-codex-account");
     await writeFile(
       codexAccountBin,
@@ -1019,6 +1020,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 if (process.argv[2] === "app-server") {
+  writeFileSync(
+    ${JSON.stringify(codexProbeEnvPath)},
+    JSON.stringify({
+      codexApiKey: process.env.CODEX_API_KEY ?? "",
+      codexHome: process.env.CODEX_HOME ?? "",
+      openaiApiKey: process.env.OPENAI_API_KEY ?? "",
+    }),
+    "utf8"
+  );
   for await (const line of createInterface({ input: process.stdin })) {
     const req = JSON.parse(line);
     if (req.id === undefined) continue;
@@ -1038,10 +1048,11 @@ const outIdx = process.argv.indexOf("--output-last-message");
 const outPath = outIdx >= 0 ? process.argv[outIdx + 1] : "";
 const codexHome = process.env.CODEX_HOME || "";
 const codexApiKey = process.env.CODEX_API_KEY || "";
+const openaiApiKey = process.env.OPENAI_API_KEY || "";
 const configToml = existsSync(join(codexHome, "config.toml"))
   ? readFileSync(join(codexHome, "config.toml"), "utf8")
   : "";
-const payload = JSON.stringify({ codexApiKey, codexHome, configToml });
+const payload = JSON.stringify({ codexApiKey, codexHome, configToml, openaiApiKey });
 if (outPath) {
   writeFileSync(outPath, payload, "utf8");
 } else {
@@ -1051,13 +1062,19 @@ if (outPath) {
       "utf8"
     );
     await chmod(codexAccountBin, 0o755);
+    const subEnv = {
+      CODEX_API_KEY: "sk-caller-codex-key",
+      CODEX_HOME: hostCodexHome,
+      OPENAI_API_KEY: "sk-caller-openai-key",
+      PATH: process.env.PATH ?? "",
+    };
     const subProvider = codexProvider({
       config: {
         available: true,
         binPath: codexAccountBin,
         subscription: true,
       },
-      env: { CODEX_HOME: hostCodexHome, PATH: process.env.PATH ?? "" },
+      env: subEnv,
     });
     await expect(
       subProvider.textGenerator?.generate({ prompt: "hello" }),
@@ -1070,7 +1087,11 @@ if (outPath) {
 
     await writeFile(join(hostCodexHome, "subscription-ok"), "", "utf8");
     const previousCodexHome = process.env.CODEX_HOME;
+    const previousCodexKey = process.env.CODEX_API_KEY;
+    const previousOpenaiKey = process.env.OPENAI_API_KEY;
     process.env.CODEX_HOME = hostCodexHome;
+    process.env.CODEX_API_KEY = "sk-ambient-codex-key";
+    process.env.OPENAI_API_KEY = "sk-ambient-openai-key";
     let subOk: { readonly text: string } | undefined;
     try {
       subOk = await subProvider.textGenerator?.generate({
@@ -1082,11 +1103,37 @@ if (outPath) {
       } else {
         process.env.CODEX_HOME = previousCodexHome;
       }
+      if (previousCodexKey === undefined) {
+        delete process.env.CODEX_API_KEY;
+      } else {
+        process.env.CODEX_API_KEY = previousCodexKey;
+      }
+      if (previousOpenaiKey === undefined) {
+        delete process.env.OPENAI_API_KEY;
+      } else {
+        process.env.OPENAI_API_KEY = previousOpenaiKey;
+      }
     }
     expect(
+      JSON.parse(readFileSync(codexProbeEnvPath, "utf8")),
+      "subscription probe preserves CODEX_HOME and strips both API keys"
+    ).toEqual({
+      codexApiKey: "",
+      codexHome: hostCodexHome,
+      openaiApiKey: "",
+    });
+    expect(
       JSON.parse(subOk?.text ?? "{}"),
-      "subscription Codex TextGenerator keeps caller CODEX_HOME even when matching parent env"
-    ).toMatchObject({ codexHome: hostCodexHome });
+      "subscription Codex TextGenerator preserves CODEX_HOME and blanks both API keys"
+    ).toMatchObject({
+      codexApiKey: "",
+      codexHome: hostCodexHome,
+      openaiApiKey: "",
+    });
+    expect(
+      [subEnv.CODEX_API_KEY, subEnv.OPENAI_API_KEY],
+      "subscription Codex TextGenerator does not mutate caller env"
+    ).toEqual(["sk-caller-codex-key", "sk-caller-openai-key"]);
 
     const apiKeyResult = JSON.parse(
       (
