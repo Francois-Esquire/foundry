@@ -1,12 +1,16 @@
 import type { Models } from "@foundry/models";
-import type {
-  Balance,
-  Consumption,
-  CreditBalance,
-  Snapshot,
-  SpendCap,
-  Usage,
-  Window,
+import {
+  type Account,
+  type Balance,
+  type Consumption,
+  type CreditBalance,
+  type QueryAllOptions,
+  type QueryOptions,
+  type Snapshot,
+  type SpendCap,
+  type Usage,
+  UsageAccountNotFoundError,
+  type Window,
 } from "@foundry/usage";
 import {
   type CatalogPriceLookup,
@@ -238,7 +242,8 @@ function collectModelListPrices(
 function untrackedProviderSnapshots(
   models: Models,
   existing: readonly AccountUsageSnapshot[],
-  atIso: string
+  atIso: string,
+  unsupported = "This provider does not report account limits."
 ): readonly AccountUsageSnapshot[] {
   const tracked = new Set<string>();
   for (const account of existing) {
@@ -253,7 +258,7 @@ function untrackedProviderSnapshots(
       at: atIso,
       modelWindows: [],
       name: provider.id,
-      unsupported: "This provider does not report account limits.",
+      unsupported,
     }));
 }
 
@@ -263,12 +268,98 @@ function isUsageAccessAllowed(
   return typeof gate === "function" ? gate() : (gate ?? true);
 }
 
+function disabledSnapshotOf(account: Account, at: Date): Snapshot {
+  return {
+    at,
+    limits: [],
+    name: account.name,
+    ...(account.provider === undefined
+      ? {}
+      : { provider: account.provider.id }),
+    unsupported: USAGE_ACCESS_DISABLED_REASON,
+  };
+}
+
+export function gateUsage(
+  usage: Usage,
+  isAllowed: () => boolean,
+  clock: () => Date = () => new Date()
+): Usage {
+  const requireAccount = (name: string): Account => {
+    const found = usage.list().find((account) => account.name === name);
+    if (found === undefined) {
+      throw new UsageAccountNotFoundError(
+        name,
+        usage.list().map((account) => account.name)
+      );
+    }
+    return found;
+  };
+  const query = ((
+    nameOrOptions?: string | QueryAllOptions,
+    options?: QueryOptions
+  ): Promise<Snapshot | readonly Snapshot[]> => {
+    if (typeof nameOrOptions === "string") {
+      if (!isAllowed()) {
+        return Promise.resolve(
+          disabledSnapshotOf(requireAccount(nameOrOptions), clock())
+        );
+      }
+      return usage.query(nameOrOptions, options);
+    }
+    if (!isAllowed()) {
+      const at = clock();
+      const providerFilter = nameOrOptions?.provider;
+      const accounts =
+        providerFilter === undefined
+          ? usage.list()
+          : usage
+              .list()
+              .filter((account) => account.provider?.id === providerFilter);
+      return Promise.resolve(
+        accounts.map((account) => disabledSnapshotOf(account, at))
+      );
+    }
+    return usage.query(nameOrOptions);
+  }) as Usage["query"];
+
+  return {
+    add: (account) => usage.add(account),
+    budget: (name, options) => {
+      if (!isAllowed()) {
+        requireAccount(name);
+        return Promise.resolve(undefined);
+      }
+      return usage.budget(name, options);
+    },
+    has: (name) => usage.has(name),
+    initialize: () => {
+      if (!isAllowed()) {
+        return Promise.resolve([]);
+      }
+      return usage.initialize();
+    },
+    list: () => usage.list(),
+    query,
+    remove: (name) => usage.remove(name),
+    setAccounts: (accounts) => usage.setAccounts(accounts),
+    share: (name, span, options) => {
+      if (!isAllowed()) {
+        requireAccount(name);
+        return Promise.resolve(undefined);
+      }
+      return usage.share(name, span, options);
+    },
+    use: (provider) => usage.use(provider),
+  };
+}
+
 function disabledAccountSnapshots(
   usage: Usage,
   models: Models,
   atIso: string
 ): readonly AccountUsageSnapshot[] {
-  const accounts: AccountUsageSnapshot[] = usage.list().map((account) => ({
+  const listed: AccountUsageSnapshot[] = usage.list().map((account) => ({
     at: atIso,
     modelWindows: [],
     name: account.name,
@@ -277,24 +368,15 @@ function disabledAccountSnapshots(
       : { provider: account.provider.id }),
     unsupported: USAGE_ACCESS_DISABLED_REASON,
   }));
-  const seen = new Set<string>();
-  for (const account of accounts) {
-    seen.add(account.name);
-    if (account.provider !== undefined) {
-      seen.add(account.provider);
-    }
-  }
-  for (const provider of models.providers) {
-    if (!seen.has(provider.id)) {
-      accounts.push({
-        at: atIso,
-        modelWindows: [],
-        name: provider.id,
-        unsupported: USAGE_ACCESS_DISABLED_REASON,
-      });
-    }
-  }
-  return accounts;
+  return [
+    ...listed,
+    ...untrackedProviderSnapshots(
+      models,
+      listed,
+      atIso,
+      USAGE_ACCESS_DISABLED_REASON
+    ),
+  ];
 }
 
 export function createProviderUsageCache(
@@ -304,41 +386,69 @@ export function createProviderUsageCache(
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   let cached: ProviderUsageReport | undefined;
   let inFlight: Promise<ProviderUsageReport> | undefined;
+  let inFlightController: AbortController | undefined;
 
-  async function queryFresh(): Promise<ProviderUsageReport> {
-    const snapshots = await options.usage.query();
+  function disabledReport(): ProviderUsageReport {
     const fetchedAt = clock();
-    const serialized = snapshots.map(serializeAccountSnapshot);
-    const untracked = untrackedProviderSnapshots(
-      options.models,
-      serialized,
-      new Date(fetchedAt).toISOString()
-    );
-    const report: ProviderUsageReport = {
-      accounts: [...serialized, ...untracked],
+    return {
+      accounts: disabledAccountSnapshots(
+        options.usage,
+        options.models,
+        new Date(fetchedAt).toISOString()
+      ),
       fetchedAt,
       prices: collectModelListPrices(options.models, options.priceFeed),
     };
-    if (isUsageAccessAllowed(options.usageAccess)) {
+  }
+
+  async function queryFresh(
+    controller: AbortController
+  ): Promise<ProviderUsageReport> {
+    try {
+      const snapshots = await options.usage.query({
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        !isUsageAccessAllowed(options.usageAccess)
+      ) {
+        cached = undefined;
+        return disabledReport();
+      }
+      const fetchedAt = clock();
+      const serialized = snapshots.map(serializeAccountSnapshot);
+      const untracked = untrackedProviderSnapshots(
+        options.models,
+        serialized,
+        new Date(fetchedAt).toISOString()
+      );
+      const report: ProviderUsageReport = {
+        accounts: [...serialized, ...untracked],
+        fetchedAt,
+        prices: collectModelListPrices(options.models, options.priceFeed),
+      };
       cached = report;
+      return report;
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        !isUsageAccessAllowed(options.usageAccess)
+      ) {
+        cached = undefined;
+        return disabledReport();
+      }
+      throw error;
     }
-    return report;
   }
 
   return {
     read(request): Promise<ProviderUsageReport> {
       if (!isUsageAccessAllowed(options.usageAccess)) {
         cached = undefined;
-        const fetchedAt = clock();
-        return Promise.resolve({
-          accounts: disabledAccountSnapshots(
-            options.usage,
-            options.models,
-            new Date(fetchedAt).toISOString()
-          ),
-          fetchedAt,
-          prices: collectModelListPrices(options.models, options.priceFeed),
-        });
+        inFlightController?.abort();
+        inFlightController = undefined;
+        inFlight = undefined;
+        return Promise.resolve(disabledReport());
       }
       const force = request?.force === true;
       if (
@@ -354,9 +464,12 @@ export function createProviderUsageCache(
       if (inFlight !== undefined) {
         return inFlight;
       }
-      const pending = queryFresh().finally(() => {
+      const controller = new AbortController();
+      inFlightController = controller;
+      const pending = queryFresh(controller).finally(() => {
         if (inFlight === pending) {
           inFlight = undefined;
+          inFlightController = undefined;
         }
       });
       inFlight = pending;

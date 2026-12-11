@@ -22,6 +22,11 @@ export interface LoadedSettings {
   readonly path: string;
   readonly problem?: string;
   readonly settings: Settings;
+  readonly usageAccessBlocked?: true;
+}
+
+export function isUsageAccessAllowed(loaded: LoadedSettings): boolean {
+  return !loaded.usageAccessBlocked && isUsageAccessEnabled(loaded.settings);
 }
 
 export function settingsPath(stateRoot: string): string {
@@ -66,14 +71,17 @@ export function loadSettings(path: string): LoadedSettings {
       path,
       problem: `Settings file ${parsed.problem}; using defaults`,
       settings: DEFAULT_SETTINGS,
+      usageAccessBlocked: true,
     };
   }
   const { dismissedProviderOffers, providerSetupComplete, theme, usageAccess } =
     parsed.value;
   const problems: string[] = [];
-  if (usageAccess !== undefined && typeof usageAccess !== "boolean") {
+  const invalidUsageAccess =
+    usageAccess !== undefined && typeof usageAccess !== "boolean";
+  if (invalidUsageAccess) {
     problems.push(
-      `unknown usageAccess ${JSON.stringify(usageAccess)}; using true`
+      `unknown usageAccess ${JSON.stringify(usageAccess)}; disabling usageAccess`
     );
   }
   const setup = {
@@ -98,6 +106,7 @@ export function loadSettings(path: string): LoadedSettings {
     path,
     ...(problems.length > 0 ? { problem: problems.join("; ") } : {}),
     settings: { ...setup, theme: resolvedTheme },
+    ...(invalidUsageAccess ? { usageAccessBlocked: true as const } : {}),
   };
 }
 

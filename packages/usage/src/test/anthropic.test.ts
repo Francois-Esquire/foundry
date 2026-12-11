@@ -717,6 +717,18 @@ describe("Anthropic OAuth usage", () => {
                   type: "full",
                   usable_now: true,
                 },
+                {
+                  id: "grant_unknown_kind",
+                  resets_left: 2,
+                  type: "mystery",
+                  usable_now: true,
+                },
+                {
+                  id: "grant_zero_left",
+                  resets_left: 0,
+                  type: "weekly",
+                  usable_now: true,
+                },
               ],
               next_grant_id: "grant_hourly_1",
             },
@@ -853,12 +865,36 @@ describe("Anthropic OAuth usage", () => {
     ).rejects.toThrow("missing or invalid");
     await expect(
       readAnthropicOAuthUsage({
+        accessToken: `${secret} extra`,
+        fetch: fetchSpy,
+      }),
+      "space in token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
+        accessToken: `${secret}é`,
+        fetch: fetchSpy,
+      }),
+      "non-ASCII token"
+    ).rejects.toThrow("missing or invalid");
+    await expect(
+      readAnthropicOAuthUsage({
         accessToken: secret,
         fetch: fetchSpy,
         userAgent: "bad\nagent",
       }),
       "CRLF user-agent"
     ).rejects.toThrow("user-agent");
+    for (const badTimeout of [0, -5, Number.NaN]) {
+      await expect(
+        readAnthropicOAuthUsage({
+          accessToken: secret,
+          fetch: fetchSpy,
+          timeoutMs: badTimeout,
+        }),
+        `invalid timeout ${String(badTimeout)}`
+      ).rejects.toThrow("positive finite number");
+    }
     expect(
       fetchSpy,
       "invalid inputs never invoke fetch"
@@ -903,6 +939,83 @@ describe("Anthropic OAuth usage", () => {
       () => decodeAnthropicOAuthUsage({}, NOW),
       "empty response rejected"
     ).toThrow("no limits");
+
+    const rawScoped = decodeAnthropicOAuthUsage(
+      {
+        cedar_ember: {
+          eligible: true,
+          grants: [
+            {
+              clears: ["seven_day"],
+              id: "grant_weekly_only",
+              resets_left: 2,
+              usable_now: true,
+            },
+            {
+              id: "grant_used_up",
+              resets_left: 0,
+              type: "full",
+              usable_now: true,
+            },
+          ],
+          next_grant_id: "grant_used_up",
+        },
+        limits: [
+          {
+            percent: 45,
+            resets_at: "2026-11-04T00:00:00Z",
+            scope: { model: "Fable" },
+            type: "weekly_scoped",
+          },
+          {
+            percent: 70,
+            resets_at: "2026-11-04T00:00:00Z",
+            scope: { model: "Opus 4" },
+            type: "weekly_scoped",
+          },
+        ],
+        seven_day_oauth_apps: { utilization: 10 },
+        seven_day_opus: { utilization: 99 },
+      },
+      NOW
+    );
+    expect(
+      rawScoped,
+      "raw weekly_scoped limits and live grants without valid next"
+    ).toEqual({
+      details: {
+        anthropic: {
+          earlyResets: {
+            availableCount: 2,
+            options: [
+              {
+                availableCount: 2,
+                grantId: "grant_weekly_only",
+                kind: "weekly",
+              },
+            ],
+          },
+        },
+      },
+      limits: [
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Fable",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 45,
+        },
+        {
+          duration: 168 * HOUR,
+          kind: "window",
+          model: "Opus 4",
+          resetsAt: new Date("2026-11-04T00:00:00Z"),
+          span: "weekly",
+          usedPercent: 70,
+        },
+      ],
+    });
 
     await expect(
       readAnthropicOAuthUsage({

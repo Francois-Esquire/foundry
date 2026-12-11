@@ -1,6 +1,6 @@
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { finite, record, text } from "../payload";
+import { dateFrom, finite, record, text } from "../payload";
 import {
   type AnthropicDetails,
   type AnthropicEarlyResetKind,
@@ -15,6 +15,8 @@ import {
 const OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const DEFAULT_TIMEOUT_MS = 10_000;
+const TOKEN_PATTERN = /^[\x21-\x7e]+$/;
+const USER_AGENT_PATTERN = /^[\x20-\x7e]+$/;
 const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
 const COMPLETE_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -22,8 +24,6 @@ const COMPLETE_TIMESTAMP =
 const NAMED_WEEKLY_BUCKETS: readonly (readonly [string, string])[] = [
   ["seven_day_opus", "Opus"],
   ["seven_day_sonnet", "Sonnet"],
-  ["seven_day_oauth_apps", "OAuth apps"],
-  ["seven_day_cowork", "Cowork"],
 ];
 
 const EARLY_RESET_ORDER: readonly AnthropicEarlyResetKind[] = [
@@ -49,23 +49,11 @@ export interface AnthropicOAuthUsageOptions {
 }
 
 interface ParsedGrant {
-  readonly clears: readonly unknown[];
   readonly endsAt?: Date;
-  readonly givesBackWeekly: boolean;
   readonly id: string;
+  readonly kind: AnthropicEarlyResetKind;
   readonly resetsLeft: number;
-  readonly type: unknown;
 }
-
-const hasControlChar = (value: string): boolean => {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-};
 
 const parseFutureTimestamp = (
   value: unknown,
@@ -89,18 +77,44 @@ const parseFutureTimestamp = (
   return new Date(parsed);
 };
 
+const kindOfGrant = (
+  grant: Record<string, unknown>
+): AnthropicEarlyResetKind | undefined => {
+  if (grant.gives_back_weekly === true) {
+    return "fable";
+  }
+  if (grant.type === "session") {
+    return "hourly";
+  }
+  if (grant.type === "weekly" || grant.type === "full") {
+    return grant.type;
+  }
+  const clears = Array.isArray(grant.clears) ? grant.clears : [];
+  if (clears.length === 0) {
+    return;
+  }
+  const clearsHourly = clears.includes("five_hour");
+  const clearsOther = clears.some((entry) => entry !== "five_hour");
+  if (clearsHourly && !clearsOther) {
+    return "hourly";
+  }
+  if (clearsOther && !clearsHourly) {
+    return "weekly";
+  }
+  return "full";
+};
+
 const parseGrant = (value: unknown, nowMs: number): ParsedGrant | undefined => {
   const grant = record(value);
   const id = text(grant.id);
   const resetsLeft = grant.resets_left;
+  const kind = kindOfGrant(grant);
   if (
-    !(
-      id &&
-      GRANT_ID_PATTERN.test(id) &&
-      finite(resetsLeft) &&
-      Number.isInteger(resetsLeft)
-    ) ||
-    resetsLeft < 0 ||
+    !(id && GRANT_ID_PATTERN.test(id)) ||
+    kind === undefined ||
+    !finite(resetsLeft) ||
+    !Number.isInteger(resetsLeft) ||
+    resetsLeft <= 0 ||
     grant.paused === true ||
     grant.usable_now !== true
   ) {
@@ -114,34 +128,11 @@ const parseGrant = (value: unknown, nowMs: number): ParsedGrant | undefined => {
     }
   }
   return {
-    clears: Array.isArray(grant.clears) ? grant.clears : [],
     ...(endsAt ? { endsAt } : {}),
-    givesBackWeekly: grant.gives_back_weekly === true,
     id,
+    kind,
     resetsLeft,
-    type: grant.type,
   };
-};
-
-const kindOfGrant = (grant: ParsedGrant): AnthropicEarlyResetKind => {
-  if (grant.givesBackWeekly) {
-    return "fable";
-  }
-  if (grant.type === "session") {
-    return "hourly";
-  }
-  if (grant.type === "weekly" || grant.type === "full") {
-    return grant.type;
-  }
-  const clearsHourly = grant.clears.includes("five_hour");
-  const clearsOther = grant.clears.some((entry) => entry !== "five_hour");
-  if (clearsHourly && !clearsOther) {
-    return "hourly";
-  }
-  if (clearsOther && !clearsHourly) {
-    return "weekly";
-  }
-  return "full";
 };
 
 const groupEarlyResetOptions = (
@@ -149,15 +140,11 @@ const groupEarlyResetOptions = (
 ): readonly AnthropicEarlyResetOption[] => {
   const byKind = new Map<AnthropicEarlyResetKind, ParsedGrant[]>();
   for (const grant of live) {
-    if (grant.resetsLeft === 0) {
-      continue;
-    }
-    const kind = kindOfGrant(grant);
-    const list = byKind.get(kind);
+    const list = byKind.get(grant.kind);
     if (list) {
       list.push(grant);
     } else {
-      byKind.set(kind, [grant]);
+      byKind.set(grant.kind, [grant]);
     }
   }
   const options: AnthropicEarlyResetOption[] = [];
@@ -192,27 +179,65 @@ const earlyResetsOf = (
   const nextId = text(block.next_grant_id);
   const next = nextId ? live.find((grant) => grant.id === nextId) : undefined;
   return {
-    availableCount: next
-      ? live.reduce((sum, grant) => sum + grant.resetsLeft, 0)
-      : 0,
+    availableCount: live.reduce((sum, grant) => sum + grant.resetsLeft, 0),
     ...(next?.endsAt ? { nextExpiresAt: next.endsAt } : {}),
     ...(next ? { nextGrantId: next.id } : {}),
-    options: next ? groupEarlyResetOptions(live) : [],
+    options: groupEarlyResetOptions(live),
   };
+};
+
+const hasModel = (seen: ReadonlySet<string>, model: string): boolean => {
+  const normalized = model.toLowerCase();
+  for (const existing of seen) {
+    if (
+      existing === normalized ||
+      existing.startsWith(`${normalized} `) ||
+      normalized.startsWith(`${existing} `)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const rawScopedWindowsOf = (
+  rawLimits: unknown,
+  seen: Set<string>
+): ReportedLimit[] => {
+  const found: ReportedLimit[] = [];
+  for (const entry of (Array.isArray(rawLimits) ? rawLimits : []).map(record)) {
+    if (entry.type !== "weekly_scoped") {
+      continue;
+    }
+    const model = text(record(entry.scope).model);
+    let usedPercent: number | undefined;
+    if (finite(entry.percent)) {
+      usedPercent = entry.percent;
+    } else if (finite(entry.utilization)) {
+      usedPercent = entry.utilization;
+    }
+    if (!model || usedPercent === undefined || hasModel(seen, model)) {
+      continue;
+    }
+    seen.add(model.toLowerCase());
+    found.push(
+      window.weekly({
+        model,
+        resetsAt: dateFrom(entry.resets_at),
+        usedPercent,
+      })
+    );
+  }
+  return found;
 };
 
 const namedWeeklyWindowsOf = (
   payload: Record<string, unknown>,
-  existing: readonly ReportedLimit[]
+  seen: Set<string>
 ): ReportedLimit[] => {
-  const seen = new Set(
-    existing
-      .filter((limit) => limit.kind === "window" && limit.model !== undefined)
-      .map((limit) => (limit.kind === "window" ? limit.model : undefined))
-  );
   const found: ReportedLimit[] = [];
   for (const [key, model] of NAMED_WEEKLY_BUCKETS) {
-    if (seen.has(model)) {
+    if (hasModel(seen, model)) {
       continue;
     }
     const limit = windowOf(
@@ -220,7 +245,7 @@ const namedWeeklyWindowsOf = (
       payload[key]
     );
     if (limit) {
-      seen.add(model);
+      seen.add(model.toLowerCase());
       found.push(limit);
     }
   }
@@ -233,6 +258,14 @@ export const decodeAnthropicOAuthUsage = (
 ): Reading => {
   const payload = record(value);
   const scoped = modelWindowsOf(payload.model_scoped);
+  const seenModels = new Set(
+    scoped
+      .filter(
+        (limit): limit is ReportedLimit & { readonly kind: "window" } =>
+          limit.kind === "window" && limit.model !== undefined
+      )
+      .map((limit) => (limit.model as string).toLowerCase())
+  );
   const windows = [
     windowOf(
       (fields) => window.hourly({ ...fields, hours: 5 }),
@@ -240,7 +273,8 @@ export const decodeAnthropicOAuthUsage = (
     ),
     windowOf(window.weekly, payload.seven_day),
     ...scoped,
-    ...namedWeeklyWindowsOf(payload, scoped),
+    ...rawScopedWindowsOf(payload.limits, seenModels),
+    ...namedWeeklyWindowsOf(payload, seenModels),
   ].filter((limit): limit is ReportedLimit => limit !== undefined);
   const cap = capOf(payload);
   const limits = cap ? [...windows, cap] : windows;
@@ -262,11 +296,11 @@ const buildOAuthHeaders = (
   options: Pick<AnthropicOAuthUsageOptions, "accessToken" | "userAgent">
 ): Record<string, string> => {
   const token = options.accessToken.trim();
-  if (!token || hasControlChar(token)) {
+  if (!(token && TOKEN_PATTERN.test(token))) {
     throw new Error("Anthropic OAuth access token is missing or invalid.");
   }
   const userAgent = options.userAgent?.trim();
-  if (userAgent && hasControlChar(userAgent)) {
+  if (userAgent && !USER_AGENT_PATTERN.test(userAgent)) {
     throw new Error("Anthropic OAuth user-agent header is invalid.");
   }
   return {
@@ -303,11 +337,16 @@ export const readAnthropicOAuthUsage = async (
 ): Promise<Reading> => {
   options.signal?.throwIfAborted();
   const headers = buildOAuthHeaders(options);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(
+      "Anthropic OAuth usage timeoutMs must be a positive finite number."
+    );
+  }
   const url = new URL(OAUTH_USAGE_URL);
   if (options.includeEarlyResets) {
     url.searchParams.set("cedar_ember", "1");
   }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort(options.signal?.reason);

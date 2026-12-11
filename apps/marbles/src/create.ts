@@ -33,6 +33,11 @@ import {
   setDefaultRoot,
   setDefaultRuntime,
 } from "~/authoring/runtime";
+import {
+  isUsageAccessAllowed,
+  loadSettings,
+  settingsPath,
+} from "~/cli/settings";
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
@@ -94,6 +99,7 @@ import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
 import { defaultStateRoot } from "~/state/workspace";
+import { gateUsage } from "~/workspace/provider-usage";
 
 installNodeContextRuntime();
 
@@ -309,6 +315,15 @@ function modelsFor(
     modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
   );
   const fixed = options.providers;
+  const rawUsage = createUsage({ catalog: priceFeed.current });
+  const usage =
+    options.stateRoot === undefined
+      ? rawUsage
+      : gateUsage(rawUsage, () =>
+          isUsageAccessAllowed(
+            loadSettings(settingsPath(options.stateRoot as string))
+          )
+        );
   const providers = new ProviderConfiguration({
     environment,
     ...(fixed ? { fixed } : {}),
@@ -317,7 +332,7 @@ function modelsFor(
     models,
     plugins: pluginsFor(options),
     store: providerStoreFor(options, fallback),
-    usage: createUsage({ catalog: priceFeed.current }),
+    usage,
     ...(options.stateDir
       ? {
           workspace: {

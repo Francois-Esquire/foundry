@@ -3,7 +3,7 @@ import { basename } from "node:path";
 
 import { expectHost, releaseEngine } from "~/authoring/runtime";
 import {
-  isUsageAccessEnabled,
+  isUsageAccessAllowed,
   loadSettings,
   settingsPath,
 } from "~/cli/settings";
@@ -563,8 +563,7 @@ function hosted(
     models: engine.models,
     ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
     usage: engine.providerUsage,
-    usageAccess: () =>
-      isUsageAccessEnabled(loadSettings(settingsPath(state)).settings),
+    usageAccess: () => isUsageAccessAllowed(loadSettings(settingsPath(state))),
   });
 
   let closing: Promise<void> | undefined;
