@@ -930,6 +930,37 @@ describe("harness permission", () => {
       await nonCloneAuth.authorization.listGrants({ state: "pending" }),
       "pending grant revoked on non-cloneable input"
     ).toHaveLength(0);
+
+    const abortPersistController = new AbortController();
+    const abortPersistAuth = await authority("attended", {
+      approvalHook: () => ({ decision: "allow", lifetime: "persistent" }),
+    });
+    const realTransaction = abortPersistAuth.store.transaction.bind(
+      abortPersistAuth.store
+    );
+    vi.spyOn(abortPersistAuth.store, "transaction").mockImplementationOnce(
+      async (work) => {
+        const result = await realTransaction(work);
+        abortPersistController.abort(new Error("cancelled during persist"));
+        return result;
+      }
+    );
+    await expect(
+      createHarnessPermission(abortPersistAuth.config)(
+        bash("echo abort-persist", "abort-persist", {
+          signal: abortPersistController.signal,
+        })
+      ),
+      "abort during persistence cancels approval"
+    ).rejects.toThrow("cancelled during persist");
+    expect(
+      await abortPersistAuth.authorization.listGrants({ state: "active" }),
+      "no persistent grant created after abort during persistence"
+    ).toHaveLength(0);
+    expect(
+      await abortPersistAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked after abort during persistence"
+    ).toHaveLength(0);
   });
 
   it("compiles and reconciles profile rules", async () => {

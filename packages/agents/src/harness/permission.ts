@@ -623,6 +623,7 @@ async function evaluateApprovalHook(args: {
 
   try {
     await ensureLivePersisted();
+    request.signal.throwIfAborted();
   } catch (error) {
     await settings.authorization
       .revoke(

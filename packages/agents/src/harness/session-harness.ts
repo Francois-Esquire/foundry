@@ -499,7 +499,7 @@ export class SessionHarness {
         await this.authorization
           .deny(grant.id, {
             approver: HOST_APPROVER,
-            reason: response.reason ?? "Denied by approver.",
+            reason: response.reason?.trim() || "Denied by approver.",
           })
           .catch(() => undefined);
       }

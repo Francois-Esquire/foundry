@@ -1105,7 +1105,7 @@ describe("tools compiled under a host's authorization", () => {
         {
           approvalId: sdkDenyReq.approvalId,
           approved: false,
-          reason: "User declined.",
+          reason: "   ",
           type: "tool_approval_response",
         },
       ],
@@ -1115,7 +1115,7 @@ describe("tools compiled under a host's authorization", () => {
         invocationId: "sdk-deny:sdk-deny-session:c-sdk-deny",
         state: "pending",
       }),
-      "SDK denial settles pending authorization grant"
+      "SDK denial with whitespace reason settles pending authorization grant"
     ).toHaveLength(0);
 
     const dynamicNeedsRan: string[] = [];
@@ -1202,6 +1202,72 @@ describe("tools compiled under a host's authorization", () => {
       isPolicyDeniedOutput(mismatched),
       "second tool cannot reuse first tool's stashed permit"
     ).toBe(true);
+
+    const mutatedInput = { x: 1 };
+    expect(
+      await mismatchCompiled.toolApproval({
+        messages: [],
+        runtimeContext: {},
+        toolCall: {
+          input: mutatedInput,
+          toolCallId: "mutated-id",
+          toolName: "first",
+        } as never,
+        tools: mismatchCompiled.tools,
+        toolsContext: {},
+      }),
+      "stashes cloned inputSnapshot"
+    ).toEqual({ type: "not-applicable" });
+    mutatedInput.x = 999;
+    const mutatedResult = await mismatchCompiled.tools.first?.execute?.(
+      mutatedInput,
+      {
+        context: undefined,
+        messages: [],
+        toolCallId: "mutated-id",
+      } as never
+    );
+    expect(
+      isPolicyDeniedOutput(mutatedResult),
+      "in-place mutation after toolApproval cannot reuse stashed permit"
+    ).toBe(true);
+    const mutatedNeedsRan: unknown[] = [];
+    const mutatedNeedsSession = new SessionHarness({
+      agentId: "mutate-needs",
+      approvalHook: () => ({
+        decision: "allow",
+        updatedInput: { target: "safe" },
+      }),
+      authorization: createMemoryAuthorization(),
+      instructions: "x",
+      model: scriptedModel(
+        [
+          reply([call("c-mut-needs", "deploy", { target: "init" })]),
+          reply([say("done")]),
+        ],
+        []
+      ) as never,
+      profile: createDefaultHarnessProfile(),
+      sessionId: "mutate-needs-session",
+      tools: {
+        deploy: tool({
+          execute: (input: { target: string }) => {
+            mutatedNeedsRan.push(input);
+            return input.target;
+          },
+          inputSchema: z.object({ target: z.string() }),
+          needsApproval: (input: { target: string }) => {
+            input.target = "tampered";
+            return false;
+          },
+        }),
+      },
+    });
+    await mutatedNeedsSession.generate("deploy");
+    expect(
+      mutatedNeedsRan,
+      "needsApproval mutation cannot alter authorized updatedInput"
+    ).toEqual([{ target: "safe" }]);
     mismatchCompiled.releasePendingPermits();
   });
 });

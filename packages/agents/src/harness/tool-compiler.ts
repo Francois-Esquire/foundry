@@ -468,7 +468,7 @@ async function authorizeViaPermission(
     try {
       needsAfterUpdate = await resolveOriginalNeedsApproval(
         registration.tool.needsApproval,
-        effectiveInput,
+        structuredClone(effectiveInput),
         {
           context: options.context,
           messages: options.messages,
@@ -922,28 +922,13 @@ function compileRegistrations(
       },
       deps
     );
-    if (outcome.kind === "deny") {
-      return { reason: outcome.reason, type: "denied" };
-    }
-    if (outcome.kind === "ask") {
-      return outcome.reason === undefined
-        ? { type: "user-approval" }
-        : { reason: outcome.reason, type: "user-approval" };
-    }
-    if (turnState?.ended === true || turnState?.signal?.aborted === true) {
-      outcome.release();
-      return { reason: "Turn ended before tool execution.", type: "denied" };
-    }
-    stashPermit(
-      toolCall.toolCallId,
-      {
-        ...outcome,
-        inputSnapshot: toolCall.input,
-        toolName: registration.name,
-      },
-      turnState
-    );
-    return { type: "not-applicable" };
+    return settleToolApprovalOutcome({
+      input: toolCall.input,
+      outcome,
+      stash: (permit) => stashPermit(toolCall.toolCallId, permit, turnState),
+      toolName: registration.name,
+      turnState,
+    });
   };
 
   const registrationFor: CompiledTools["registrationFor"] = (
@@ -964,6 +949,55 @@ function compileRegistrations(
     toolApproval,
     tools,
   };
+}
+
+function settleToolApprovalOutcome(args: {
+  readonly input: unknown;
+  readonly outcome: CheckpointOutcome;
+  readonly stash: (permit: StashedPermit) => void;
+  readonly toolName: string;
+  readonly turnState: TurnPermitState | undefined;
+}):
+  | { readonly reason: string; readonly type: "denied" }
+  | { readonly reason?: string; readonly type: "user-approval" }
+  | { readonly type: "not-applicable" } {
+  const { input, outcome, stash, toolName, turnState } = args;
+  if (outcome.kind === "deny") {
+    return { reason: outcome.reason, type: "denied" };
+  }
+  if (outcome.kind === "ask") {
+    return outcome.reason === undefined
+      ? { type: "user-approval" }
+      : { reason: outcome.reason, type: "user-approval" };
+  }
+  if (turnState?.ended === true || turnState?.signal?.aborted === true) {
+    outcome.release();
+    return { reason: "Turn ended before tool execution.", type: "denied" };
+  }
+  const snapshot = cloneSnapshot(input);
+  if (!snapshot.ok) {
+    outcome.release();
+    return {
+      reason: "Tool call input could not be isolated for authorization.",
+      type: "denied",
+    };
+  }
+  stash({
+    ...outcome,
+    inputSnapshot: snapshot.value,
+    toolName,
+  });
+  return { type: "not-applicable" };
+}
+
+function cloneSnapshot(
+  value: unknown
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: structuredClone(value) };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export function withToolCallRegistration(
