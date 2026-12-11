@@ -656,6 +656,58 @@ describe("harness permission", () => {
     }
     expect(order, "default skill grants never hit hooks").toEqual([]);
 
+    const defaultSkillAuth = await authority("attended", {
+      profile: createDefaultHarnessProfile(),
+    });
+    const defaultSkillPerm = createHarnessPermission(defaultSkillAuth.config);
+    for (const skillTool of DEFAULT_ALLOWED_SKILL_TOOLS) {
+      const skillRes = await defaultSkillPerm({
+        input: {},
+        sessionId: "session",
+        signal: new AbortController().signal,
+        source: "skill",
+        toolCallId: `def-skill-${skillTool}`,
+        toolName: skillTool,
+      });
+      expect(
+        skillRes,
+        `default profile allows skill:${skillTool}`
+      ).toMatchObject({
+        behavior: "allow",
+      });
+      if (skillRes.behavior === "allow") {
+        skillRes.release?.();
+      }
+      for (const nonSkillSource of ["declared", "mcp"] as const) {
+        expect(
+          await defaultSkillPerm({
+            input: {},
+            sessionId: "session",
+            signal: new AbortController().signal,
+            source: nonSkillSource,
+            toolCallId: `def-${nonSkillSource}-${skillTool}`,
+            toolName: skillTool,
+          }),
+          `default profile asks for ${nonSkillSource}:${skillTool}`
+        ).toMatchObject({
+          behavior: "deny",
+          deferred: true,
+          interrupt: true,
+        });
+      }
+    }
+    const bareAllowCompiled = compileHarnessProfile(
+      profile({ allowedTools: ["load_skill"] }),
+      { agentId: "coder", sessionId: "session" }
+    );
+    expect(
+      bareAllowCompiled.grants[0]?.scope,
+      "user-authored bare rule keeps no source constraint"
+    ).toEqual({
+      action: "tool.call",
+      target: { kind: "exact", value: "load_skill" },
+    });
+
     const autoResult = await permission(bash("echo safe", "hook-1"));
     expect(autoResult, "first hook settles allow").toMatchObject({
       behavior: "allow",

@@ -23,6 +23,7 @@ import {
 
 const WILDCARD = /\*+/gu;
 const MAX_APPLIED_SESSIONS = 256;
+const defaultSkillToolLists = new WeakSet<readonly string[]>();
 
 export const DEFAULT_ALLOWED_SKILL_TOOLS = [
   "list_skills",
@@ -32,13 +33,20 @@ export const DEFAULT_ALLOWED_SKILL_TOOLS = [
 export function createDefaultHarnessProfile(
   overrides: Partial<HarnessPermissionProfile> = {}
 ): HarnessPermissionProfile {
+  const allowedTools =
+    overrides.allowedTools === undefined
+      ? Object.freeze([...DEFAULT_ALLOWED_SKILL_TOOLS])
+      : overrides.allowedTools;
+  if (overrides.allowedTools === undefined) {
+    defaultSkillToolLists.add(allowedTools);
+  }
   const profile: HarnessPermissionProfile = {
-    allowedTools: [...DEFAULT_ALLOWED_SKILL_TOOLS],
     disallowedTools: [],
     maxSteps: 20,
     mode: "attended",
     unresolved: "ask",
     ...overrides,
+    allowedTools,
   };
   validateHarnessProfile(profile);
   return profile;
@@ -124,16 +132,29 @@ export function compileHarnessProfile(
     })
   );
 
-  const grants: IssueGrantInput[] = profile.allowedTools.map((rule, index) => ({
-    canDelegate: true,
-    holder,
-    issuanceKey: `${keyPrefix}:allow:${index}:${rule}`,
-    issuer: HOST_APPROVER,
-    reason: `Allowed by harness profile rule "${rule}".`,
-    requestedBy,
-    scope: compileHarnessRule(rule),
-    sessionId: options.sessionId,
-  }));
+  const scopedSkillDefaults = defaultSkillToolLists.has(profile.allowedTools);
+  const grants: IssueGrantInput[] = profile.allowedTools.map((rule, index) => {
+    const baseScope = compileHarnessRule(rule);
+    const scope: Scope = scopedSkillDefaults
+      ? {
+          ...baseScope,
+          constraints: {
+            ...baseScope.constraints,
+            source: { op: "eq", value: "skill" },
+          },
+        }
+      : baseScope;
+    return {
+      canDelegate: true,
+      holder,
+      issuanceKey: `${keyPrefix}:allow:${index}:${scopedSkillDefaults ? "skill:" : ""}${rule}`,
+      issuer: HOST_APPROVER,
+      reason: `Allowed by harness profile rule "${rule}".`,
+      requestedBy,
+      scope,
+      sessionId: options.sessionId,
+    };
+  });
 
   return { grants, restrictions };
 }
