@@ -11,7 +11,7 @@ import type { DriverRun, ReportTool } from "./tool-report";
 
 export interface ClaimedToolPermit {
   readonly activityId?: string;
-  readonly permit: Extract<HarnessPermissionResult, { behavior: "allow" }>;
+  readonly permit: HarnessPermissionResult;
   readonly toolCallId: string;
 }
 
@@ -19,7 +19,8 @@ export interface McpToolServerOptions {
   readonly agentId: string;
   readonly claimPermit?: (
     toolName: string,
-    toolCallId?: string
+    toolCallId?: string,
+    input?: unknown
   ) => ClaimedToolPermit | undefined;
   readonly onDeferredInterrupt?: (message: string) => void | Promise<void>;
   readonly recordStep?: (call: {
@@ -93,15 +94,16 @@ export function createMcpToolServer(options: McpToolServerOptions): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const toolName = request.params.name;
+    const toolInput = request.params.arguments ?? {};
     const requestedId = metaToolCallId(request.params._meta);
-    const claimed = options.claimPermit?.(toolName, requestedId);
+    const claimed = options.claimPermit?.(toolName, requestedId, toolInput);
     const toolCallId =
       claimed?.toolCallId ?? requestedId ?? crypto.randomUUID();
     try {
       const result = await executeAuthorizedTool({
         activityId: claimed?.activityId,
         agentId: options.agentId,
-        input: request.params.arguments ?? {},
+        input: toolInput,
         onDeferredInterrupt: options.onDeferredInterrupt,
         preauthorized: claimed?.permit,
         recordStep: options.recordStep,

@@ -3,8 +3,8 @@ import { recordChild } from "@foundry/lib/node/spawn-record";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
-const KILL_GRACE_MS = 1000;
-const TERMINATION_WAIT_MS = 1500;
+const KILL_GRACE_MS = 500;
+const TERMINATION_WAIT_MS = 2000;
 const ignore = (): void => undefined;
 
 export interface CliOneShotOptions {
@@ -90,7 +90,7 @@ export async function runCliOneShot(
     const stderrBytes = { bytes: 0 };
     let settled = false;
     let failing = false;
-    let exited = false;
+    let closed = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     let terminationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -122,14 +122,14 @@ export async function runCliOneShot(
     };
 
     const terminateChild = () => {
-      if (exited || child.exitCode !== null || child.signalCode !== null) {
+      if (closed) {
         return;
       }
       signalProcessTree(child.pid, detached, "SIGTERM", () =>
         child.kill("SIGTERM")
       );
       killTimer ??= setTimeout(() => {
-        if (!exited && child.exitCode === null && child.signalCode === null) {
+        if (!closed) {
           signalProcessTree(child.pid, detached, "SIGKILL", () =>
             child.kill("SIGKILL")
           );
@@ -150,16 +150,16 @@ export async function runCliOneShot(
       }
       options.signal?.removeEventListener("abort", onAbort);
       terminateChild();
-      if (
-        !waitForExit ||
-        exited ||
-        child.exitCode !== null ||
-        child.signalCode !== null
-      ) {
+      if (!waitForExit || closed) {
         finishReject(error);
         return;
       }
       terminationTimer = setTimeout(() => {
+        if (!closed) {
+          signalProcessTree(child.pid, detached, "SIGKILL", () =>
+            child.kill("SIGKILL")
+          );
+        }
         finishReject(error);
       }, TERMINATION_WAIT_MS);
       terminationTimer.unref();
@@ -202,12 +202,12 @@ export async function runCliOneShot(
     child.stdin.end(options.stdin, "utf8");
 
     child.once("error", () => {
-      exited = true;
+      closed = true;
       fail(new Error(`Failed to spawn ${options.label} process.`), false);
     });
 
     child.once("close", (exitCode, signal) => {
-      exited = true;
+      closed = true;
       if (pendingFailure !== undefined) {
         finishReject(pendingFailure);
         return;

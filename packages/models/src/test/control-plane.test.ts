@@ -584,6 +584,11 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
               tool_use_id: "spoof-1",
             });
             await preHook({
+              tool_input: {},
+              tool_name: "mcp__foundry__load_skill",
+              tool_use_id: "spoof-missing-provenance",
+            });
+            await preHook({
               tool_input: { command: "sleep 10" },
               tool_name: "Bash",
               tool_use_id: "bash-live",
@@ -672,6 +677,10 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
       "non-sdk MCP server cannot spoof foundry tool name"
     ).toBe("mcp__foundry__load_skill");
     expect(
+      claudePermissionNames[1],
+      "missing mcp_server provenance cannot spoof foundry tool name"
+    ).toBe("mcp__foundry__load_skill");
+    expect(
       claudeInterrupted,
       "built-in permit abort calls controller.interrupt"
     ).toBe(1);
@@ -722,11 +731,7 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
       nativeQuestions: false,
       resume: true,
       steering: true,
-      supportedRuntimeModes: [
-        "approval-required",
-        "auto-accept-edits",
-        "full-access",
-      ],
+      supportedRuntimeModes: ["approval-required"],
     });
     const piPermitAbort = new AbortController();
     let piReleased = 0;
@@ -843,11 +848,12 @@ if (schemaIdx !== -1) {
     );
     expect(plainClaude.usage?.totalTokens, "Claude usage").toBe(10);
 
-    const retryClaude = await claudeGen.generate({ prompt: "RETRY_OLD_CLI" });
-    expect(
-      retryClaude.text,
-      "Claude retries without --no-session-persistence"
-    ).toContain("RETRY_OLD_CLI");
+    await expect(
+      claudeGen.generate({ prompt: "RETRY_OLD_CLI" }),
+      "Claude fails closed instead of retrying without --no-session-persistence"
+    ).rejects.toThrow(
+      "Claude Code CLI does not support --no-session-persistence."
+    );
 
     const structuredClaude = await claudeGen.generateObject({
       prompt: "structured",
@@ -1297,13 +1303,111 @@ await new Promise(() => undefined);
     });
     expect(releasedB, "permit B released after B completes").toBe(1);
     expect(releasedA, "permit A not prematurely released by B").toBe(0);
+    const tamperedA = await mcpClient.callTool({
+      _meta: { "claudecode/toolUseId": "call-A" },
+      arguments: { tag: "tampered-A" },
+      name: "shared",
+    });
+    expect(tamperedA, "tampered MCP input fails closed").toEqual({
+      content: [
+        {
+          text: "MCP tool arguments did not match the authorized permit.",
+          type: "text",
+        },
+      ],
+      isError: true,
+    });
+    expect(releasedA, "tampered permit A released immediately").toBe(1);
     claudeCloseStream?.();
     await concurrentParts;
-    expect(releasedA, "unused permit A released on turn finish").toBe(1);
-    expect(executedInputs, "B ran with its own approved input").toEqual([
+    expect(executedInputs, "only B ran; tampered A never executed").toEqual([
       "approved-B",
     ]);
     await mcpClient.close();
+
+    const oldClaudeDir = await mkdtemp(join(tmpdir(), "foundry-old-claude-"));
+    tempDirs.push(oldClaudeDir);
+    const oldClaudeCountFile = join(oldClaudeDir, "old-claude-spawns.txt");
+    const oldClaudeBin = await writeFakeCli(
+      "fake-old-claude",
+      `
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(oldClaudeCountFile)}, "1\\n");
+if (process.argv.includes("--no-session-persistence")) {
+  process.stderr.write("error: unknown option '--no-session-persistence'\\n");
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify({ result: "persisted" }));
+`
+    );
+    await expect(
+      createClaudeCodeTextGenerator({
+        binPath: oldClaudeBin,
+        timeoutMs: 5000,
+      }).generate({ prompt: "secret prompt" }),
+      "Claude text generator fails closed without retrying without --no-session-persistence"
+    ).rejects.toThrow(
+      "Claude Code CLI does not support --no-session-persistence."
+    );
+    expect(
+      readFileSync(oldClaudeCountFile, "utf8").trim().split("\n"),
+      "old Claude CLI spawned only once"
+    ).toHaveLength(1);
+
+    const crashAfterDeferDriver = createClaudeCodeDriver({
+      agentId: "agent-crash-defer",
+      createModel: (modelId, settings) => ({
+        doGenerate: async () => {
+          throw new Error("unused");
+        },
+        doStream: async () => {
+          const pre = settings.hooks?.PreToolUse?.[0]?.hooks[0] as (
+            ...args: unknown[]
+          ) => Promise<unknown>;
+          await pre({
+            tool_input: { command: "ls" },
+            tool_name: "Bash",
+            tool_use_id: "defer-then-crash",
+          });
+          return {
+            stream: new ReadableStream<LanguageModelV4StreamPart>({
+              start(controller) {
+                controller.enqueue({
+                  error: new Error("upstream 500 crash"),
+                  type: "error",
+                });
+                controller.close();
+              },
+            }),
+          };
+        },
+        modelId,
+        provider: "claude-code",
+        specificationVersion: "v4",
+        supportedUrls: {},
+      }),
+      cwd: "/workspace",
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+    const crashParts = await collect(
+      await crashAfterDeferDriver.run(
+        runOptions({
+          permission: async () => ({
+            behavior: "deny",
+            deferred: true,
+            interrupt: true,
+            message: "Deferred",
+          }),
+        })
+      )
+    );
+    expect(
+      crashParts,
+      "non-interrupt crash after deferred approval is not swallowed"
+    ).toContainEqual(expect.objectContaining({ type: "error" }));
 
     const lateCodexChild = new FakeAppServer();
     const lateCodexPerm = Promise.withResolvers<HarnessPermissionResult>();
@@ -1380,5 +1484,45 @@ await new Promise(() => undefined);
       existsSync(unconsumedExtPath),
       "Pi close() cleans up extension even when stream was never consumed"
     ).toBe(false);
+
+    const slowExtWrite = Promise.withResolvers<void>();
+    let midCloseCleaned = 0;
+    let piWriteCount = 0;
+    const secondPiChild = new FakePi();
+    const racePiDriver = createPiDriver({
+      agentId: "agent-pi-race",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: async () => secondPiChild,
+      writeExtension: async () => {
+        piWriteCount += 1;
+        if (piWriteCount === 1) {
+          await slowExtWrite.promise;
+          return {
+            cleanup: () => {
+              midCloseCleaned += 1;
+            },
+            path: "/tmp/late-pi-ext.mjs",
+          };
+        }
+        return "/tmp/second-pi-ext.mjs";
+      },
+    });
+    const firstRaceTurn = racePiDriver.run(runOptions());
+    await racePiDriver.close?.();
+    const secondRaceTurn = await racePiDriver.run(runOptions());
+    slowExtWrite.resolve();
+    await expect(firstRaceTurn).rejects.toThrow();
+    expect(
+      midCloseCleaned,
+      "late Pi extension handle cleaned up even when close() ran mid-prep"
+    ).toBe(1);
+    await expect(
+      racePiDriver.steer?.("keep active"),
+      "failed prior Pi turn does not untrack successor turn"
+    ).resolves.toBeUndefined();
+    secondPiChild.send({ aborted: false, type: "agent_settled" });
+    await collect(secondRaceTurn);
   });
 });

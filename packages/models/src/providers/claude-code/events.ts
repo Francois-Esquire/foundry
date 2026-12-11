@@ -11,6 +11,7 @@ import type { ClaudeActivities } from "./activities";
 import type { ReportClaudeTool } from "./tools";
 
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
+const INTERRUPT_ERROR_PATTERN = /abort|interrupt|cancel/i;
 
 export interface ClaudeMessageHooks {
   readonly isDeferredToolCall?: (toolCallId: string) => boolean;
@@ -91,7 +92,11 @@ export async function* consume(
       } else if (part.type === "text-end" || part.type === "reasoning-end") {
         yield { id: part.id, type: part.type };
       } else if (part.type === "error") {
-        if (isDeferredInterrupt?.() && !suppressedDeferredError) {
+        if (
+          isDeferredInterrupt?.() &&
+          !suppressedDeferredError &&
+          isDeferredInterruptError(part.error)
+        ) {
           suppressedDeferredError = true;
         } else {
           yield {
@@ -115,6 +120,15 @@ export async function* consume(
     reader.releaseLock();
     await finish();
   }
+}
+
+function isDeferredInterruptError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return (
+    error.name === "AbortError" || INTERRUPT_ERROR_PATTERN.test(error.message)
+  );
 }
 
 function languageModelUsage({

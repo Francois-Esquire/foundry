@@ -14,7 +14,6 @@ import { record } from "../harness/payload";
 import { validateFlexibleSchema } from "../harness/tool-exec";
 
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
-const NO_SESSION_PERSISTENCE_REJECTED = `unknown option '${NO_SESSION_PERSISTENCE}'`;
 const CLAUDE_SETTINGS_JSON = '{"disableAllHooks":true}';
 
 export interface ClaudeCodeTextGeneratorOptions {
@@ -99,7 +98,6 @@ function parseUsage(value: unknown): LanguageModelUsage | undefined {
 
 function buildArgs(options: {
   readonly modelId?: string;
-  readonly noSessionPersistence: boolean;
   readonly schemaJson?: string;
   readonly system?: string;
 }): string[] {
@@ -124,7 +122,7 @@ function buildArgs(options: {
     "--disable-slash-commands",
     "--permission-mode",
     "dontAsk",
-    ...(options.noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
+    NO_SESSION_PERSISTENCE,
   ];
 }
 
@@ -146,11 +144,10 @@ export function createClaudeCodeTextGenerator(
     const env = config.env ?? process.env;
     const modelId = request.modelId ?? config.modelId;
 
-    const runAttempt = (noSessionPersistence: boolean) =>
-      runCliOneShot({
+    try {
+      const result = await runCliOneShot({
         args: buildArgs({
           modelId,
-          noSessionPersistence,
           schemaJson,
           system: request.system,
         }),
@@ -162,16 +159,14 @@ export function createClaudeCodeTextGenerator(
         stdin: request.prompt,
         timeoutMs: config.timeoutMs,
       });
-
-    try {
-      let result = await runAttempt(true);
-      if (
-        result.exitCode !== 0 &&
-        result.stderr.includes(NO_SESSION_PERSISTENCE_REJECTED)
-      ) {
-        result = await runAttempt(false);
-      }
       if (result.exitCode !== 0) {
+        if (
+          result.stderr.includes(`unknown option '${NO_SESSION_PERSISTENCE}'`)
+        ) {
+          throw new Error(
+            `Claude Code CLI does not support ${NO_SESSION_PERSISTENCE}.`
+          );
+        }
         throw new Error(
           `Claude Code text generation failed with exit code ${String(result.exitCode ?? "unknown")}.`
         );

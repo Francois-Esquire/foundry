@@ -12,10 +12,7 @@ export interface ExecuteAuthorizedToolOptions {
   readonly agentId: string;
   readonly input: unknown;
   readonly onDeferredInterrupt?: (message: string) => void | Promise<void>;
-  readonly preauthorized?: Extract<
-    HarnessPermissionResult,
-    { behavior: "allow" }
-  >;
+  readonly preauthorized?: HarnessPermissionResult;
   readonly recordStep?: (call: {
     input: unknown;
     toolCallId: string;
@@ -162,7 +159,8 @@ export async function executeAuthorizedTool(
     toolName,
   };
   const callerSignal = composeSignals(run.signal, signal);
-  let activeRelease = preauthorized?.release;
+  let activeRelease =
+    preauthorized?.behavior === "allow" ? preauthorized.release : undefined;
 
   try {
     await report?.({ ...call, outcome: "started" });

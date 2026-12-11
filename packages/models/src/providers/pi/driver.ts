@@ -18,8 +18,6 @@ export const PI_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5";
 
 const PI_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
-  "auto-accept-edits",
-  "full-access",
 ];
 
 export type PiExtensionFile =
@@ -102,16 +100,32 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         throw new Error("Pi driver already has an active turn.");
       }
       let extensionCleanup: (() => Promise<void> | void) | undefined;
-      let cleanedUpExtension = false;
-      const cleanupExtension = async () => {
-        if (cleanedUpExtension) {
-          return;
-        }
-        cleanedUpExtension = true;
+      let extensionCleanupRequested = false;
+      const runCleanup = async (fn: () => Promise<void> | void) => {
         try {
-          await extensionCleanup?.();
+          await fn();
         } catch {
           ignore();
+        }
+      };
+      const registerExtensionCleanup = async (
+        fn: (() => Promise<void> | void) | undefined
+      ) => {
+        if (!fn) {
+          return;
+        }
+        if (extensionCleanupRequested) {
+          await runCleanup(fn);
+          return;
+        }
+        extensionCleanup = fn;
+      };
+      const cleanupExtension = async () => {
+        extensionCleanupRequested = true;
+        const fn = extensionCleanup;
+        extensionCleanup = undefined;
+        if (fn) {
+          await runCleanup(fn);
         }
       };
       const state = {
@@ -160,7 +174,8 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       });
       try {
         const prepared = await preparePiLaunch(options, run, signal);
-        extensionCleanup = prepared.cleanup;
+        await registerExtensionCleanup(prepared.cleanup);
+        signal.throwIfAborted();
         const child = await options.spawn(prepared.argv, {
           cwd: options.cwd,
           env: options.env ?? {},
@@ -181,7 +196,9 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
-        active = undefined;
+        if (active === state) {
+          active = undefined;
+        }
         await cleanupExtension();
         throw error;
       }

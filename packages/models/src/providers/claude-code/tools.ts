@@ -3,6 +3,7 @@ import {
   type HarnessPermissionResult,
   isHarnessQuestionTool,
 } from "@foundry/core/agents";
+import { isDeepEqualData } from "ai";
 import type {
   CanUseTool,
   ClaudeCodeSettings,
@@ -30,9 +31,12 @@ interface TrackedClaudePermit {
   readonly activityId?: string;
   claimed: boolean;
   readonly cleanup: () => void;
+  readonly hasUpdatedInput: boolean;
   readonly hostName?: string;
+  readonly inputSnapshot?: unknown;
   readonly permit: Extract<HarnessPermissionResult, { behavior: "allow" }>;
   readonly toolCallId: string;
+  readonly updatedInputSnapshot?: unknown;
 }
 
 export interface ClaudeToolsOptions {
@@ -169,31 +173,71 @@ export function createClaudeTools({
     toolCallId: string,
     permit: Extract<HarnessPermissionResult, { behavior: "allow" }>,
     detach: () => void,
-    hostName?: string
+    host?: {
+      readonly hasUpdatedInput: boolean;
+      readonly inputSnapshot: unknown;
+      readonly name: string;
+      readonly updatedInputSnapshot?: unknown;
+    }
   ) => {
     const activityId = toolActivities.get(toolCallId);
     activePermits.set(toolCallId, {
       ...(activityId === undefined ? {} : { activityId }),
       claimed: false,
       cleanup: detach,
-      ...(hostName === undefined ? {} : { hostName }),
+      hasUpdatedInput: host?.hasUpdatedInput ?? false,
+      ...(host === undefined
+        ? {}
+        : {
+            hostName: host.name,
+            inputSnapshot: host.inputSnapshot,
+            updatedInputSnapshot: host.updatedInputSnapshot,
+          }),
       permit,
       toolCallId,
     });
+  };
+
+  const trackHostPermit = (
+    toolCallId: string,
+    permit: Extract<HarnessPermissionResult, { behavior: "allow" }>,
+    hostName: string,
+    rawInput?: unknown
+  ): boolean => {
+    const inputClone = cloneSnapshot(rawInput ?? {});
+    const updatedClone =
+      permit.updatedInput === undefined
+        ? undefined
+        : cloneSnapshot(permit.updatedInput);
+    if (!(inputClone.ok && (updatedClone === undefined || updatedClone.ok))) {
+      permit.release?.();
+      return false;
+    }
+    storePermit(toolCallId, permit, () => undefined, {
+      hasUpdatedInput: updatedClone !== undefined,
+      inputSnapshot: inputClone.value,
+      name: hostName,
+      updatedInputSnapshot: updatedClone?.value,
+    });
+    return true;
   };
 
   const trackPermit = (
     toolCallId: string,
     permit: Extract<HarnessPermissionResult, { behavior: "allow" }>,
     hostName?: string,
-    requestSignal?: AbortSignal
+    requestSignal?: AbortSignal,
+    rawInput?: unknown
   ): boolean => {
     if (releasedAll || signal.aborted || requestSignal?.aborted) {
       permit.release?.();
       return false;
     }
     releasePermit(toolCallId);
-    if (hostName === undefined && permit.signal !== undefined) {
+    if (hostName !== undefined) {
+      return trackHostPermit(toolCallId, permit, hostName, rawInput);
+    }
+    if (permit.signal !== undefined) {
       if (permit.signal.aborted) {
         permit.release?.();
         onBuiltinPermitAbort?.();
@@ -209,26 +253,41 @@ export function createClaudeTools({
       );
       return true;
     }
-    if (
-      hostName !== undefined ||
-      permit.release !== undefined ||
-      permit.signal !== undefined
-    ) {
-      storePermit(toolCallId, permit, () => undefined, hostName);
+    if (permit.release !== undefined) {
+      storePermit(toolCallId, permit, () => undefined);
     }
     return true;
   };
 
   const claimPermit = (
     toolName: string,
-    requestedToolCallId?: string
+    requestedToolCallId?: string,
+    input?: unknown
   ): ClaimedToolPermit | undefined => {
     if (requestedToolCallId === undefined) {
       return undefined;
     }
     const matched = activePermits.get(requestedToolCallId);
-    if (!matched || matched.claimed || matched.hostName !== toolName) {
+    if (!matched || matched.claimed) {
       return undefined;
+    }
+    const normalizedInput = input ?? {};
+    const inputMatches =
+      isDeepEqualData(matched.inputSnapshot, normalizedInput) ||
+      (matched.hasUpdatedInput &&
+        isDeepEqualData(matched.updatedInputSnapshot, normalizedInput));
+    if (matched.hostName !== toolName || !inputMatches) {
+      releasePermit(requestedToolCallId);
+      return {
+        ...(matched.activityId === undefined
+          ? {}
+          : { activityId: matched.activityId }),
+        permit: {
+          behavior: "deny",
+          message: "MCP tool arguments did not match the authorized permit.",
+        },
+        toolCallId: matched.toolCallId,
+      };
     }
     matched.claimed = true;
     const { toolCallId } = matched;
@@ -293,7 +352,9 @@ export function createClaudeTools({
         },
       };
     }
-    if (!trackPermit(call.toolCallId, result, hostName, requestSignal)) {
+    if (
+      !trackPermit(call.toolCallId, result, hostName, requestSignal, call.input)
+    ) {
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -385,7 +446,9 @@ export function createClaudeTools({
         message: result.message,
       };
     }
-    if (!trackPermit(context.toolUseID, result, hostName, requestSignal)) {
+    if (
+      !trackPermit(context.toolUseID, result, hostName, requestSignal, input)
+    ) {
       return {
         behavior: "deny",
         message: "Tool permit was revoked.",
@@ -424,10 +487,17 @@ function hookSignal(value: unknown, parent: AbortSignal): AbortSignal {
     : parent;
 }
 
-function isTrustedFoundryMcpServer(mcpServer: unknown): boolean {
-  if (mcpServer === undefined || mcpServer === null) {
-    return true;
+function cloneSnapshot(
+  value: unknown
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: structuredClone(value) };
+  } catch {
+    return { ok: false };
   }
+}
+
+function isTrustedFoundryMcpServer(mcpServer: unknown): boolean {
   const provenance = record(mcpServer);
   return provenance.source === "sdk" && provenance.name === "foundry";
 }

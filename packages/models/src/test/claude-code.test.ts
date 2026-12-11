@@ -337,6 +337,7 @@ describe("the Claude Code native driver", () => {
         );
         replies.push(
           await hook(settings, "PreToolUse", {
+            mcp_server: { name: "foundry", source: "sdk" },
             tool_input: { questions: [] },
             tool_name: "mcp__foundry__question_alias",
             tool_use_id: "tool-4",
@@ -385,7 +386,10 @@ describe("the Claude Code native driver", () => {
             settings,
             "mcp__foundry__github__search",
             { q: "foundry" },
-            { toolUseID: "tool-9" }
+            {
+              mcpServer: { name: "foundry", source: "sdk" },
+              toolUseID: "tool-9",
+            }
           )
         );
         replies.push(
