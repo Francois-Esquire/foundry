@@ -1,0 +1,437 @@
+import type { HarnessActivity, StreamPart } from "@foundry/core/agents";
+import { createNativeActivities } from "../harness/native-activity";
+import { nonEmpty, record } from "../harness/payload";
+import { type DriverRun, toolReporter } from "../harness/tool-report";
+import { matchFoundryMcpToolCall } from "./permissions";
+import type { AcpDriverOptions, AcpPermissionToolCall } from "./types";
+
+interface TrackedToolCall {
+  readonly _meta?: Record<string, unknown>;
+  readonly kind?: string;
+  readonly name?: string;
+  readonly rawInput?: unknown;
+  readonly status?: string;
+  readonly title?: string;
+  readonly toolCallId: string;
+}
+
+export interface AcpUsageCounters {
+  readonly cachedReadTokens?: number;
+  readonly cachedWriteTokens?: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly thoughtTokens?: number;
+  readonly totalTokens: number;
+}
+
+export interface AcpEventsOptions {
+  readonly agentId: string;
+  readonly driverId: string;
+  readonly isAccepting: () => boolean;
+  readonly isDeferredToolCall: (toolCallId: string) => boolean;
+  readonly matchFoundryMcpTool?: AcpDriverOptions["matchFoundryMcpTool"];
+  readonly onToolCompleted: (toolCallId: string) => void;
+  readonly push: (part: StreamPart) => void;
+  readonly run: DriverRun;
+  readonly serverName: string;
+  readonly stop: (error: Error) => void;
+}
+
+const TERMINAL_TOOL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+function optionalNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+export function parseAcpUsage(value: unknown): AcpUsageCounters | undefined {
+  const usage = record(value);
+  const inputTokens = optionalNonNegativeInt(usage.inputTokens);
+  const outputTokens = optionalNonNegativeInt(usage.outputTokens);
+  const totalTokens = optionalNonNegativeInt(usage.totalTokens);
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+  const input = inputTokens ?? 0;
+  const output = outputTokens ?? 0;
+  const total = totalTokens ?? input + output;
+  const cachedReadTokens = optionalNonNegativeInt(usage.cachedReadTokens);
+  const cachedWriteTokens = optionalNonNegativeInt(usage.cachedWriteTokens);
+  const thoughtTokens = optionalNonNegativeInt(usage.thoughtTokens);
+  return {
+    ...(cachedReadTokens === undefined ? {} : { cachedReadTokens }),
+    ...(cachedWriteTokens === undefined ? {} : { cachedWriteTokens }),
+    inputTokens: input,
+    outputTokens: output,
+    ...(thoughtTokens === undefined ? {} : { thoughtTokens }),
+    totalTokens: total,
+  };
+}
+
+function mapFinishReason(
+  stopReason: string | undefined
+): Extract<StreamPart, { type: "finish" }>["finishReason"] {
+  switch (stopReason) {
+    case "end_turn":
+      return "stop";
+    case "max_tokens":
+      return "length";
+    case "refusal":
+      return "content-filter";
+    default:
+      return "other";
+  }
+}
+
+export function buildAcpFinishPart(
+  stopReason: string | undefined,
+  usage: AcpUsageCounters | undefined
+): Extract<StreamPart, { type: "finish" }> {
+  const inputTokens = usage?.inputTokens ?? 0;
+  const outputTokens = usage?.outputTokens ?? 0;
+  const totalTokens = usage?.totalTokens ?? inputTokens + outputTokens;
+  return {
+    finishReason: mapFinishReason(stopReason),
+    rawFinishReason: stopReason,
+    totalUsage: {
+      inputTokenDetails: {
+        cacheReadTokens: usage?.cachedReadTokens,
+        cacheWriteTokens: usage?.cachedWriteTokens,
+        noCacheTokens: undefined,
+      },
+      inputTokens,
+      outputTokenDetails: {
+        reasoningTokens: usage?.thoughtTokens,
+        textTokens: undefined,
+      },
+      outputTokens,
+      totalTokens,
+    },
+    type: "finish",
+  };
+}
+
+function extractTextBlock(content: unknown): string | undefined {
+  const block = record(content);
+  if (block.type === "text" && typeof block.text === "string") {
+    return block.text.length > 0 ? block.text : undefined;
+  }
+  return undefined;
+}
+
+function planStatus(
+  rawStatus: unknown,
+  entries: readonly Record<string, unknown>[]
+): HarnessActivity["status"] {
+  if (rawStatus === "completed") {
+    return "complete";
+  }
+  if (rawStatus === "failed") {
+    return "failed";
+  }
+  if (rawStatus === "cancelled") {
+    return "cancelled";
+  }
+  if (entries.length === 0) {
+    return "running";
+  }
+  if (entries.every((entry) => entry.status === "completed")) {
+    return "complete";
+  }
+  return "running";
+}
+
+function planSummary(entries: readonly Record<string, unknown>[]): string {
+  const completed = entries.filter(
+    (entry) => entry.status === "completed"
+  ).length;
+  const active = entries.find((entry) => entry.status === "in_progress");
+  const activeText = nonEmpty(active?.content);
+  if (activeText !== undefined) {
+    return `${completed}/${entries.length} completed — ${activeText}`;
+  }
+  return `${completed}/${entries.length} plan steps completed`;
+}
+
+export function createAcpEvents(options: AcpEventsOptions) {
+  let { run } = options;
+  const activities = createNativeActivities(run, options.driverId);
+  const tools = toolReporter(options.agentId, options.driverId, () => run);
+  const countedSteps = new Set<string>();
+  const toolStates = new Map<string, TrackedToolCall>();
+  const foundryMcpToolCallIds = new Set<string>();
+  const deniedToolCallIds = new Set<string>();
+  let steps = 0;
+  let limitExceeded = false;
+  let latestUsage: AcpUsageCounters | undefined;
+  let chain: Promise<void> = Promise.resolve();
+
+  const recordStep = async (call: {
+    input: unknown;
+    toolCallId: string;
+    toolName: string;
+  }): Promise<boolean> => {
+    if (limitExceeded) {
+      return false;
+    }
+    if (call.toolCallId === "unknown" || !countedSteps.has(call.toolCallId)) {
+      if (call.toolCallId !== "unknown") {
+        countedSteps.add(call.toolCallId);
+      }
+      steps += 1;
+    }
+    if (steps > run.profile.maxSteps) {
+      limitExceeded = true;
+      await tools.report({
+        ...call,
+        outcome: "refused",
+        reason: "Harness tool step limit exceeded",
+      });
+      options.stop(
+        new Error(`${options.driverId} exceeded the harness tool step limit.`)
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const mergeToolCall = (update: Record<string, unknown>): TrackedToolCall => {
+    const toolCallId = nonEmpty(update.toolCallId) ?? "unknown";
+    const previous = toolStates.get(toolCallId);
+    const incomingMeta = record(update._meta);
+    const next: TrackedToolCall = {
+      ...previous,
+      toolCallId,
+    };
+    const mutable = next as {
+      _meta?: Record<string, unknown>;
+      kind?: string;
+      name?: string;
+      rawInput?: unknown;
+      status?: string;
+      title?: string;
+    };
+    if (Object.keys(incomingMeta).length > 0) {
+      mutable._meta = { ...previous?._meta, ...incomingMeta };
+    }
+    const kind = nonEmpty(update.kind);
+    if (kind !== undefined) {
+      mutable.kind = kind;
+    }
+    const name = nonEmpty(update.name);
+    if (name !== undefined) {
+      mutable.name = name;
+    }
+    if (update.rawInput !== undefined) {
+      mutable.rawInput = update.rawInput;
+    }
+    const status = nonEmpty(update.status);
+    if (status !== undefined) {
+      mutable.status = status;
+    }
+    const title = nonEmpty(update.title);
+    if (title !== undefined) {
+      mutable.title = title;
+    }
+    toolStates.set(toolCallId, next);
+    return next;
+  };
+
+  const reportTerminalToolState = async (
+    state: TrackedToolCall,
+    call: { input: unknown; toolCallId: string; toolName: string }
+  ): Promise<void> => {
+    options.onToolCompleted(state.toolCallId);
+    if (options.isDeferredToolCall(state.toolCallId)) {
+      return;
+    }
+    if (state.status === "completed") {
+      await tools.report({ ...call, outcome: "ran" });
+      return;
+    }
+    if (deniedToolCallIds.has(state.toolCallId)) {
+      return;
+    }
+    await tools.report({
+      ...call,
+      outcome: "failed",
+      reason:
+        state.status === "cancelled" ? "ACP tool cancelled" : "ACP tool failed",
+    });
+  };
+
+  const handleToolUpdate = async (
+    kind: "tool_call" | "tool_call_update",
+    update: Record<string, unknown>
+  ): Promise<void> => {
+    const state = mergeToolCall(update);
+    const registeredTools = new Set(Object.keys(run.tools ?? {}));
+    const isFoundryMcp =
+      foundryMcpToolCallIds.has(state.toolCallId) ||
+      matchFoundryMcpToolCall(
+        state as AcpPermissionToolCall,
+        options.serverName,
+        registeredTools,
+        options.matchFoundryMcpTool
+      ) !== undefined;
+    if (isFoundryMcp) {
+      foundryMcpToolCallIds.add(state.toolCallId);
+      if (
+        state.status !== undefined &&
+        TERMINAL_TOOL_STATUSES.has(state.status)
+      ) {
+        options.onToolCompleted(state.toolCallId);
+      }
+      return;
+    }
+
+    const meta = record(state._meta);
+    const toolName =
+      nonEmpty(state.name) ??
+      nonEmpty(meta.toolName) ??
+      nonEmpty(state.title) ??
+      nonEmpty(state.kind) ??
+      "tool";
+    const call = {
+      input: state.rawInput ?? {},
+      toolCallId: state.toolCallId,
+      toolName,
+    };
+
+    if (
+      kind === "tool_call" ||
+      state.status === "pending" ||
+      state.status === "in_progress"
+    ) {
+      await tools.report({ ...call, outcome: "started" });
+      await recordStep(call);
+    }
+
+    if (
+      state.status !== undefined &&
+      TERMINAL_TOOL_STATUSES.has(state.status)
+    ) {
+      await reportTerminalToolState(state, call);
+    }
+  };
+
+  const handlePlanUpdate = async (
+    kind: "plan" | "plan_update" | "plan_removed",
+    update: Record<string, unknown>
+  ): Promise<void> => {
+    const planId = nonEmpty(update.planId) ?? "plan";
+    if (kind === "plan_removed") {
+      await activities.publish(planId, {
+        kind: "task",
+        lifetime: "session",
+        status: "complete",
+        title: nonEmpty(update.title) ?? "Plan",
+      });
+      return;
+    }
+    const entries = Array.isArray(update.entries)
+      ? update.entries.map((entry) => record(entry))
+      : [];
+    await activities.publish(planId, {
+      kind: "task",
+      lifetime: "session",
+      status: planStatus(update.status, entries),
+      summary: planSummary(entries),
+      title: nonEmpty(update.title) ?? "Plan",
+    });
+  };
+
+  const processUpdate = async (
+    params: Record<string, unknown>
+  ): Promise<void> => {
+    if (!options.isAccepting()) {
+      return;
+    }
+    const update = record(params.update);
+    const kind = nonEmpty(update.sessionUpdate);
+    if (kind === undefined) {
+      return;
+    }
+    switch (kind) {
+      case "agent_message_chunk": {
+        const text = extractTextBlock(update.content);
+        if (text !== undefined) {
+          options.push({
+            id: nonEmpty(update.messageId) ?? "message",
+            text,
+            type: "text-delta",
+          });
+        }
+        return;
+      }
+      case "agent_thought_chunk": {
+        const text = extractTextBlock(update.content);
+        if (text !== undefined) {
+          options.push({
+            id: nonEmpty(update.messageId) ?? "thought",
+            text,
+            type: "reasoning-delta",
+          });
+        }
+        return;
+      }
+      case "tool_call":
+      case "tool_call_update":
+        await handleToolUpdate(kind, update);
+        return;
+      case "plan":
+      case "plan_update":
+      case "plan_removed":
+        await handlePlanUpdate(kind, update);
+        return;
+      case "usage_update": {
+        const parsed = parseAcpUsage(update.usage ?? update);
+        if (parsed !== undefined) {
+          latestUsage = parsed;
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  return {
+    close: (reason?: string) => activities.close(reason),
+    drain: () => chain,
+    enqueueSessionUpdate(params: Record<string, unknown>) {
+      const next = chain
+        .then(() => processUpdate(params))
+        .catch(() => {
+          options.stop(new Error(`${options.driverId} session update failed.`));
+        });
+      chain = next;
+    },
+    latestUsage: () => latestUsage,
+    markDeniedToolCall(toolCallId: string) {
+      deniedToolCallIds.add(toolCallId);
+    },
+    markFoundryMcpToolCall(toolCallId: string) {
+      foundryMcpToolCallIds.add(toolCallId);
+    },
+    recordStep,
+    report: tools.report,
+    setRun(nextRun: DriverRun) {
+      run = nextRun;
+      activities.setRun(nextRun);
+      tools.reset();
+      countedSteps.clear();
+      toolStates.clear();
+      foundryMcpToolCallIds.clear();
+      deniedToolCallIds.clear();
+      steps = 0;
+      limitExceeded = false;
+      latestUsage = undefined;
+    },
+  };
+}
