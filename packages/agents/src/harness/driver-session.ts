@@ -10,7 +10,7 @@ import {
 } from "@foundry/core/agents";
 import { withAbort } from "@foundry/lib/abort";
 import type { Output } from "ai";
-import type { SessionMessage } from "../schema";
+import type { SessionMessage, SessionPart } from "../schema";
 import type { SessionInput, SessionStream } from "../session/events";
 import { listActiveMessages, listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
@@ -22,6 +22,7 @@ import {
 } from "./activity";
 import type { EventQueue } from "./event-queue";
 import { createEventQueue, validateMaxBuffer } from "./event-queue";
+import { buildHarnessHandoff, prependHandoffToInput } from "./handoff";
 import type { DriverSessionSettings, HarnessSession } from "./harness-session";
 import {
   compactPartPolicy,
@@ -66,6 +67,10 @@ export function createDriverSession(
 ): HarnessSession {
   validateHarnessProfile(settings.profile);
   const sessionId = settings.sessionId || crypto.randomUUID();
+  const providerInstanceId =
+    settings.providerInstanceId && settings.providerInstanceId.length > 0
+      ? settings.providerInstanceId
+      : undefined;
   const clock = settings.clock ?? Date.now;
   const gate = createTurnGate("Harness");
   const lifetime = new AbortController();
@@ -140,6 +145,14 @@ export function createDriverSession(
       },
     });
 
+    let activeNativeSessionId: string | undefined;
+    let activeThroughMessageId: string | undefined;
+    let persistedBindingProviderInstanceId: string | undefined;
+    let persistedBindingNativeSessionId: string | undefined;
+    let previousThroughMessageId: string | undefined;
+    let turnSnapshotLastId: string | undefined;
+    let turnUserMessageId: string | undefined;
+
     const runDriverAttempt = async (
       attemptInput: SessionInput,
       nativeSessionId: string | undefined,
@@ -181,13 +194,28 @@ export function createDriverSession(
           await reconcileActivitySnapshot(snapshot, queue);
         },
         onSessionId: async (nextNativeSessionId) => {
+          const carriedThrough =
+            nextNativeSessionId === activeNativeSessionId
+              ? activeThroughMessageId
+              : undefined;
+          const alreadyPersisted =
+            nextNativeSessionId === persistedBindingNativeSessionId &&
+            providerInstanceId === persistedBindingProviderInstanceId;
+          activeNativeSessionId = nextNativeSessionId;
+          activeThroughMessageId = carriedThrough;
+          if (alreadyPersisted) {
+            return;
+          }
+          persistedBindingNativeSessionId = nextNativeSessionId;
+          persistedBindingProviderInstanceId = providerInstanceId;
           await sessions.appendMessage({
             parts: [
-              {
+              buildHarnessSessionPart({
                 harness: driver.id,
                 nativeSessionId: nextNativeSessionId,
-                type: "harness_session",
-              },
+                providerInstanceId,
+                throughMessageId: carriedThrough,
+              }),
             ],
             role: "system",
             sessionId,
@@ -262,6 +290,7 @@ export function createDriverSession(
     const executeWithRecovery = async (
       driverInput: SessionInput,
       nativeSessionId: string | undefined,
+      priorMessages: readonly SessionMessage[],
       responseFormat:
         | Extract<Awaited<Output.Output["responseFormat"]>, { type: "json" }>
         | undefined
@@ -291,9 +320,24 @@ export function createDriverSession(
           sessionId,
         });
         signal.throwIfAborted();
+        activeNativeSessionId = undefined;
+        activeThroughMessageId = undefined;
+        persistedBindingNativeSessionId = undefined;
+        persistedBindingProviderInstanceId = undefined;
+        previousThroughMessageId = undefined;
+        const recoveryInput =
+          replacement ??
+          prependHandoffToInput(
+            buildHarnessHandoff(priorMessages, {
+              ...(settings.handoffMaxBytes === undefined
+                ? {}
+                : { maxBytes: settings.handoffMaxBytes }),
+            }),
+            input
+          );
         const freshProgress: TurnProgress = { emitted: false };
         const freshSource = await runDriverAttempt(
-          replacement ?? driverInput,
+          recoveryInput,
           undefined,
           responseFormat,
           freshProgress
@@ -316,19 +360,31 @@ export function createDriverSession(
         if (!(await sessions.getSession(sessionId))) {
           await sessions.createSession({ id: sessionId });
         }
-        const nativeSessionId = await latestNativeSessionId(
+        const binding = await latestNativeSessionBinding(
           settings.store,
           sessionId,
-          driver.id
+          driver.id,
+          providerInstanceId,
+          settings.allowLegacySessionBindingFallback !== false
         );
-        const driverInput = await prepareDriverInput(
+        activeNativeSessionId = binding?.nativeSessionId;
+        activeThroughMessageId = binding?.throughMessageId;
+        previousThroughMessageId = binding?.throughMessageId;
+        persistedBindingNativeSessionId = binding?.nativeSessionId;
+        persistedBindingProviderInstanceId = binding?.providerInstanceId;
+        const priorMessages = await listActiveMessages(
           settings.store,
-          sessionId,
-          nativeSessionId,
-          input
+          sessionId
+        );
+        turnSnapshotLastId = lastObservedMessageId(priorMessages);
+        const driverInput = prepareDriverInput(
+          priorMessages,
+          binding,
+          input,
+          settings.handoffMaxBytes
         );
         lease.assertActive();
-        await sessions.appendMessage({
+        const userMessage = await sessions.appendMessage({
           parts:
             typeof input === "string"
               ? [{ text: input, type: "text" }]
@@ -336,12 +392,18 @@ export function createDriverSession(
           role: "user",
           sessionId,
         });
+        turnUserMessageId = userMessage.id;
         appendedInput = true;
         resolveStartup();
         const rawFormat = await options.output?.responseFormat;
         const responseFormat =
           rawFormat?.type === "json" ? rawFormat : undefined;
-        await executeWithRecovery(driverInput, nativeSessionId, responseFormat);
+        await executeWithRecovery(
+          driverInput,
+          binding?.nativeSessionId,
+          priorMessages,
+          responseFormat
+        );
       } catch (error) {
         resolveStartup();
         if (!queue.cancelled) {
@@ -386,13 +448,54 @@ export function createDriverSession(
             return { ...message, sessionId };
           }
           lease.assertActive();
-          return await sessions.appendMessage({
+          const committed = await sessions.appendMessage({
             metadata: message.metadata,
             parts: message.parts,
             role: "assistant",
             sessionId,
             status: message.status,
           });
+          if (
+            committed.status === "complete" &&
+            activeNativeSessionId !== undefined
+          ) {
+            try {
+              const watermarkId = await resolveCommittedWatermark(
+                settings.store,
+                sessionId,
+                {
+                  committedMessageId: committed.id,
+                  previousThroughMessageId,
+                  snapshotLastId: turnSnapshotLastId,
+                  userMessageId: turnUserMessageId,
+                }
+              );
+              const unchangedPersisted =
+                watermarkId === activeThroughMessageId &&
+                activeNativeSessionId === persistedBindingNativeSessionId &&
+                providerInstanceId === persistedBindingProviderInstanceId;
+              if (watermarkId !== undefined && !unchangedPersisted) {
+                await sessions.appendMessage({
+                  parts: [
+                    buildHarnessSessionPart({
+                      harness: driver.id,
+                      nativeSessionId: activeNativeSessionId,
+                      providerInstanceId,
+                      throughMessageId: watermarkId,
+                    }),
+                  ],
+                  role: "system",
+                  sessionId,
+                });
+                activeThroughMessageId = watermarkId;
+                persistedBindingNativeSessionId = activeNativeSessionId;
+                persistedBindingProviderInstanceId = providerInstanceId;
+              }
+            } catch {
+              activeThroughMessageId = previousThroughMessageId;
+            }
+          }
+          return committed;
         } finally {
           await lease.release();
         }
@@ -582,82 +685,215 @@ async function pumpDriverParts(
   }
 }
 
-function messageTranscriptText(message: SessionMessage): string {
-  const chunks: string[] = [];
-  for (const part of message.parts) {
-    if (part.type === "text" && part.text.trim().length > 0) {
-      chunks.push(part.text);
-    }
-  }
-  return chunks.join("\n").trim();
+type HarnessSessionPart = Extract<SessionPart, { type: "harness_session" }>;
+
+interface NativeSessionBinding {
+  readonly nativeSessionId: string;
+  readonly providerInstanceId?: string;
+  readonly throughMessageId?: string;
 }
 
-async function prepareDriverInput(
-  store: DriverSessionSettings["store"],
-  sessionId: string,
-  nativeSessionId: string | undefined,
-  input: SessionInput
-): Promise<SessionInput> {
-  if (nativeSessionId !== undefined) {
-    return input;
-  }
-  const priorMessages = await listActiveMessages(store, sessionId);
-  return priorMessages.length > 0
-    ? seedUnmappedInput(priorMessages, input)
-    : input;
-}
-
-function seedUnmappedInput(
-  priorMessages: readonly SessionMessage[],
-  input: SessionInput
-): SessionInput {
-  const lines: string[] = [];
-  for (const message of priorMessages) {
-    if (message.role !== "user" && message.role !== "assistant") {
-      continue;
-    }
-    const text = messageTranscriptText(message);
-    if (text.length > 0) {
-      lines.push(`${message.role === "user" ? "User" : "Assistant"}: ${text}`);
-    }
-  }
-  if (lines.length === 0) {
-    return input;
-  }
-  const preamble = [
-    "Continue this existing conversation. Prior transcript:",
-    ...lines,
-    "",
-    "Current user message:",
-  ].join("\n");
-  if (typeof input === "string") {
-    return `${preamble}\n${input}`;
-  }
+function buildHarnessSessionPart(options: {
+  readonly harness: string;
+  readonly nativeSessionId: string;
+  readonly providerInstanceId?: string;
+  readonly throughMessageId?: string;
+}): HarnessSessionPart {
   return {
-    ...input,
-    parts: [{ text: preamble, type: "text" }, ...input.parts],
+    harness: options.harness,
+    nativeSessionId: options.nativeSessionId,
+    ...(options.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: options.providerInstanceId }),
+    ...(options.throughMessageId === undefined
+      ? {}
+      : { throughMessageId: options.throughMessageId }),
+    type: "harness_session",
   };
 }
 
-async function latestNativeSessionId(
+function toBinding(part: HarnessSessionPart): NativeSessionBinding {
+  return {
+    nativeSessionId: part.nativeSessionId,
+    ...(part.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: part.providerInstanceId }),
+    ...(part.throughMessageId === undefined
+      ? {}
+      : { throughMessageId: part.throughMessageId }),
+  };
+}
+
+function isObservedRole(role: SessionMessage["role"]): boolean {
+  return (
+    role === "user" ||
+    role === "assistant" ||
+    role === "tool" ||
+    role === "summary"
+  );
+}
+
+function lastObservedMessageId(
+  messages: readonly SessionMessage[]
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message !== undefined && isObservedRole(message.role)) {
+      return message.id;
+    }
+  }
+  return undefined;
+}
+
+function hasObservedMessageInRange(
+  messages: readonly SessionMessage[],
+  start: number,
+  end: number
+): boolean {
+  for (let i = start; i < end; i += 1) {
+    const message = messages[i];
+    if (message !== undefined && isObservedRole(message.role)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function resolveCommittedWatermark(
   store: DriverSessionSettings["store"],
   sessionId: string,
-  driverId: string
+  context: {
+    readonly committedMessageId: string;
+    readonly previousThroughMessageId: string | undefined;
+    readonly snapshotLastId: string | undefined;
+    readonly userMessageId: string | undefined;
+  }
 ): Promise<string | undefined> {
+  const {
+    committedMessageId,
+    previousThroughMessageId,
+    snapshotLastId,
+    userMessageId,
+  } = context;
+  const conservativeAnchor = previousThroughMessageId ?? snapshotLastId;
+  if (userMessageId === undefined) {
+    return conservativeAnchor;
+  }
+  const active = await listActiveMessages(store, sessionId);
+  const userIndex = active.findIndex((message) => message.id === userMessageId);
+  const committedIndex = active.findIndex(
+    (message) => message.id === committedMessageId
+  );
+  if (userIndex === -1 || committedIndex <= userIndex) {
+    return conservativeAnchor ?? userMessageId;
+  }
+  if (snapshotLastId !== undefined) {
+    const snapshotIndex = active.findIndex(
+      (message) => message.id === snapshotLastId
+    );
+    if (
+      snapshotIndex === -1 ||
+      snapshotIndex >= userIndex ||
+      hasObservedMessageInRange(active, snapshotIndex + 1, userIndex)
+    ) {
+      return conservativeAnchor;
+    }
+  } else if (hasObservedMessageInRange(active, 0, userIndex)) {
+    return previousThroughMessageId ?? "";
+  }
+  if (hasObservedMessageInRange(active, userIndex + 1, committedIndex)) {
+    return userMessageId;
+  }
+  return committedMessageId;
+}
+
+function prepareDriverInput(
+  priorMessages: readonly SessionMessage[],
+  binding: NativeSessionBinding | undefined,
+  input: SessionInput,
+  handoffMaxBytes: number | undefined
+): SessionInput {
+  if (binding !== undefined && binding.throughMessageId === undefined) {
+    return input;
+  }
+  const handoff = buildHarnessHandoff(priorMessages, {
+    ...(binding === undefined
+      ? {}
+      : { afterMessageId: binding.throughMessageId }),
+    ...(handoffMaxBytes === undefined ? {} : { maxBytes: handoffMaxBytes }),
+  });
+  return prependHandoffToInput(handoff, input);
+}
+
+function collectHarnessSessionParts(
+  messages: readonly SessionMessage[],
+  driverId: string
+): HarnessSessionPart[] {
+  const parts: HarnessSessionPart[] = [];
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === "harness_session" && part.harness === driverId) {
+        parts.push(part);
+      }
+    }
+  }
+  return parts;
+}
+
+function findLastMatchingPart(
+  parts: readonly HarnessSessionPart[],
+  predicate: (part: HarnessSessionPart) => boolean
+): HarnessSessionPart | undefined {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (part !== undefined && predicate(part)) {
+      return part;
+    }
+  }
+  return undefined;
+}
+
+async function latestNativeSessionBinding(
+  store: DriverSessionSettings["store"],
+  sessionId: string,
+  driverId: string,
+  providerInstanceId: string | undefined,
+  allowLegacyFallback: boolean
+): Promise<NativeSessionBinding | undefined> {
   const systemHistory = await listActiveRoleMessages(
     store,
     sessionId,
     "system"
   );
-  const mapping = systemHistory
-    .flatMap((message) => message.parts)
-    .reverse()
-    .find(
-      (part) => part.type === "harness_session" && part.harness === driverId
+  const parts = collectHarnessSessionParts(systemHistory, driverId);
+  if (parts.length === 0) {
+    return undefined;
+  }
+  if (providerInstanceId === undefined) {
+    const unscoped = findLastMatchingPart(
+      parts,
+      (part) => part.providerInstanceId === undefined
     );
-  return mapping?.type === "harness_session"
-    ? mapping.nativeSessionId
-    : undefined;
+    return unscoped === undefined ? undefined : toBinding(unscoped);
+  }
+  const exact = findLastMatchingPart(
+    parts,
+    (part) => part.providerInstanceId === providerInstanceId
+  );
+  if (exact !== undefined) {
+    return toBinding(exact);
+  }
+  if (
+    !allowLegacyFallback ||
+    parts.some((part) => part.providerInstanceId !== undefined)
+  ) {
+    return undefined;
+  }
+  const legacy = findLastMatchingPart(
+    parts,
+    (part) => part.providerInstanceId === undefined
+  );
+  return legacy === undefined ? undefined : toBinding(legacy);
 }
 
 function withParentActivity<Request extends { activityId?: string }, Result>(

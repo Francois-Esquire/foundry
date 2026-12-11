@@ -223,6 +223,7 @@ type SessionAuthorityOverride = Partial<
 >;
 
 interface SharedSessionOptions {
+  readonly allowHandoff?: boolean;
   readonly authority?: SessionAuthorityOverride;
   readonly compaction?: boolean | Partial<CompactionSettings>;
   readonly profile?: HarnessPermissionProfile;

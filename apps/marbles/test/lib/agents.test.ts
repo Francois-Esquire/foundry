@@ -511,4 +511,66 @@ describe("pinned sessions", () => {
       agents.session(reviewer, { session: { id: "silent" } })
     ).rejects.toMatchObject({ code: "SESSION_ROUTE_UNRECOVERABLE" });
   });
+
+  it("allows explicit allowHandoff across provider, model, implementation, and instance changes while preserving default conflict checks", async () => {
+    let implementation = "claude-code";
+    let instance = "inst-1";
+    const d: AgentsDeps = {
+      ...deps(),
+      implementationOf: (provider) =>
+        provider === "claude-code" ? implementation : provider,
+      instanceOf: (provider) =>
+        provider === "claude-code" ? instance : `inst-${provider}`,
+    };
+    const agents = new AgentsManager(d).scoped(args());
+    const first = await agents.session(opus);
+    await first.generate("Start on claude-code.");
+    expect(first.ref).toMatchObject({
+      implementation: "claude-code",
+      instance: "inst-1",
+      model: "opus",
+      provider: "claude-code",
+    });
+
+    await expect(
+      agents.session({ ...reviewer, provider: "codex" }, { session: first.ref })
+    ).rejects.toMatchObject({ code: "SESSION_ROUTE_CONFLICT" });
+
+    const movedToCodex = await agents.session(
+      { ...reviewer, provider: "codex" },
+      { allowHandoff: true, session: first.ref }
+    );
+    expect(movedToCodex.ref).toMatchObject({
+      id: first.ref.id,
+      implementation: "codex",
+      instance: "inst-codex",
+      model: "gpt-5.5",
+      provider: "codex",
+    });
+    const codexReply = await movedToCodex.generate("Continue on codex.");
+    expect(codexReply.text).toContain("codex@");
+
+    implementation = "@acme/claude-v2";
+    instance = "inst-2";
+    await expect(
+      agents.session(opus, { session: first.ref })
+    ).rejects.toMatchObject({ code: "SESSION_ROUTE_CONFLICT" });
+
+    const movedInstance = await agents.session(opus, {
+      allowHandoff: true,
+      session: first.ref,
+    });
+    expect(movedInstance.ref).toMatchObject({
+      id: first.ref.id,
+      implementation: "@acme/claude-v2",
+      instance: "inst-2",
+      model: "opus",
+      provider: "claude-code",
+    });
+    const stored = await d.sessions.listMessages(first.ref.id);
+    expect(
+      stored.filter((message) => message.role === "user"),
+      "all turns share one durable session"
+    ).toHaveLength(2);
+  });
 });

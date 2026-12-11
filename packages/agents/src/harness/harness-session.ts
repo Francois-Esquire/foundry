@@ -84,7 +84,9 @@ export interface HarnessAuthoritySettings {
 export interface DriverSessionSettings
   extends HarnessAuthoritySettings,
     PartPolicy {
+  allowLegacySessionBindingFallback?: boolean;
   clock?: () => number;
+  handoffMaxBytes?: number;
   maxBuffer?: number;
   model: ModelRoute;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
@@ -96,6 +98,7 @@ export interface DriverSessionSettings
   ) => SessionInput | undefined | Promise<SessionInput | undefined>;
   onToolEvent?: (event: HarnessToolEvent) => void;
   parentActivityId?: string;
+  providerInstanceId?: string;
   question?: HarnessQuestionCallback;
   questionMode?: "live" | "deferred";
   recoverExpiredSession?: boolean;

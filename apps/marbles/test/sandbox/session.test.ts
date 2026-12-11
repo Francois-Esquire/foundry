@@ -1093,4 +1093,239 @@ describe("built-in sandbox session factory", () => {
       await host.dispose();
     }
   });
+
+  it("hands off seamlessly via durable transcript when a sandbox container is replaced", async () => {
+    guest();
+    const store = new MemorySessionStore();
+    const authorization = createMemoryAuthorization();
+    const calls: {
+      containerId: string;
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+
+    const openForContainer = async (containerId: string, freshId: string) => {
+      const containerWithRow = {
+        ...binding.container,
+        env: {},
+        row: { nativeId: containerId },
+      } as unknown as Container;
+      const driver: HarnessTurnDriver = {
+        capabilities: {
+          deferredApprovals: true,
+          interruption: true,
+          nativeAutoReview: false,
+          nativeCodingTools: true,
+          nativeQuestions: false,
+          resume: true,
+          steering: false,
+        },
+        id: "hermes",
+        async run(run) {
+          calls.push({
+            containerId,
+            input: run.input,
+            nativeSessionId: run.nativeSessionId,
+          });
+          await run.onSessionId(run.nativeSessionId ?? freshId);
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { id: "t", type: "text-start" as const };
+              yield {
+                id: "t",
+                text: `reply-from-${containerId}`,
+                type: "text-delta" as const,
+              };
+              yield { id: "t", type: "text-end" as const };
+              yield {
+                finishReason: "stop" as const,
+                rawFinishReason: "stop",
+                totalUsage: {
+                  inputTokenDetails: {
+                    cacheReadTokens: undefined,
+                    cacheWriteTokens: undefined,
+                    noCacheTokens: undefined,
+                  },
+                  inputTokens: 1,
+                  outputTokenDetails: {
+                    reasoningTokens: undefined,
+                    textTokens: undefined,
+                  },
+                  outputTokens: 1,
+                  totalTokens: 2,
+                },
+                type: "finish" as const,
+              };
+            },
+          };
+        },
+      };
+      return createSandboxSession({
+        agentId: "coder",
+        container: containerWithRow,
+        execution: {
+          driver: () => driver,
+          env: {},
+          harness: "hermes",
+        },
+        harness: "hermes",
+        hostCwd: process.cwd(),
+        instructions: "Work in sandbox.",
+        modelId: "hermes-1",
+        options: {
+          authority: { authorization },
+          sandbox,
+        },
+        provider: "hermes-work",
+        providerInstanceId: "inst-hermes-work",
+        sessionId: "vm-replace-session",
+        signal,
+        store,
+        write: () => undefined,
+      });
+    };
+
+    const guest1 = await openForContainer("guest-vm-1", "native-vm-1");
+    await guest1.generate("remember alpha=42");
+    await guest1.generate("confirm alpha");
+    await guest1.close?.();
+
+    expect(calls[0], "first VM turn starts fresh").toEqual({
+      containerId: "guest-vm-1",
+      input: "remember alpha=42",
+      nativeSessionId: undefined,
+    });
+    expect(calls[1], "same VM resumes natively with zero preamble").toEqual({
+      containerId: "guest-vm-1",
+      input: "confirm alpha",
+      nativeSessionId: "native-vm-1",
+    });
+
+    const guest2 = await openForContainer("guest-vm-2", "native-vm-2");
+    await guest2.generate("what is alpha?");
+    await guest2.generate("second turn in new VM");
+    await guest2.close?.();
+
+    expect(
+      calls[2]?.nativeSessionId,
+      "replacement VM never attempts to resume destroyed VM native id"
+    ).toBeUndefined();
+    expect(
+      String(calls[2]?.input),
+      "replacement VM receives full durable transcript handoff"
+    ).toContain("User: remember alpha=42");
+    expect(
+      String(calls[2]?.input),
+      "replacement VM receives prior VM replies"
+    ).toContain("Assistant: reply-from-guest-vm-1");
+    expect(
+      String(calls[2]?.input),
+      "replacement VM ends with current turn input"
+    ).toContain("Current user message:\nwhat is alpha?");
+    expect(
+      calls[3],
+      "subsequent turn in replacement VM resumes natively with zero preamble"
+    ).toEqual({
+      containerId: "guest-vm-2",
+      input: "second turn in new VM",
+      nativeSessionId: "native-vm-2",
+    });
+
+    const legacyStore = new MemorySessionStore();
+    const legacySessions = new Sessions({ store: legacyStore });
+    await legacySessions.createSession({ id: "vm-legacy-replace" });
+    await legacySessions.appendMessage({
+      metadata: { harnessEnvironment: { harness: "hermes", id: "old-vm-1" } },
+      parts: [],
+      role: "system",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [{ text: "legacy context", type: "text" }],
+      role: "user",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [{ text: "legacy reply", type: "text" }],
+      role: "assistant",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [
+        {
+          harness: "hermes",
+          nativeSessionId: "dead-legacy-native-id",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "vm-legacy-replace",
+    });
+
+    const legacyCalls: {
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    const legacyReplacement = await createSandboxSession({
+      agentId: "coder",
+      container: {
+        ...binding.container,
+        env: {},
+        row: { nativeId: "new-vm-2" },
+      } as unknown as Container,
+      execution: {
+        driver: () => ({
+          capabilities: {
+            deferredApprovals: true,
+            interruption: true,
+            nativeAutoReview: false,
+            nativeCodingTools: true,
+            nativeQuestions: false,
+            resume: true,
+            steering: false,
+          },
+          id: "hermes",
+          async run(run) {
+            legacyCalls.push({
+              input: run.input,
+              nativeSessionId: run.nativeSessionId,
+            });
+            await run.onSessionId("new-vm-native-id");
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { id: "t", type: "text-start" as const };
+                yield { id: "t", text: "ok", type: "text-delta" as const };
+                yield { id: "t", type: "text-end" as const };
+              },
+            };
+          },
+        }),
+        env: {},
+        harness: "hermes",
+      },
+      harness: "hermes",
+      hostCwd: process.cwd(),
+      instructions: "Work in sandbox.",
+      modelId: "hermes-1",
+      options: {
+        authority: { authorization },
+        sandbox,
+      },
+      provider: "hermes-work",
+      sessionId: "vm-legacy-replace",
+      signal,
+      store: legacyStore,
+      write: () => undefined,
+    });
+    await legacyReplacement.generate("continue in new VM");
+    await legacyReplacement.close?.();
+    expect(
+      legacyCalls[0]?.nativeSessionId,
+      "replacement of legacy unscoped VM does not resume dead legacy native id"
+    ).toBeUndefined();
+    expect(
+      String(legacyCalls[0]?.input),
+      "replacement of legacy VM seeds durable transcript"
+    ).toContain("User: legacy context");
+  });
 });

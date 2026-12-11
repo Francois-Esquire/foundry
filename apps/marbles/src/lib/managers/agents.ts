@@ -23,6 +23,7 @@ import {
 } from "@foundry/agents/mcp";
 import type {
   SessionMessage,
+  SessionPart,
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
@@ -905,6 +906,7 @@ function turnLimitMode(resolution: Resolution<"text">): TurnLimit["kind"] {
 }
 
 interface Opening {
+  readonly allowLegacySessionBindingFallback: boolean;
   readonly definition: AgentDefinition<Output.Output>;
   readonly execution: Execution | null | undefined;
   readonly executor: TurnExecutorRef;
@@ -913,6 +915,7 @@ interface Opening {
   readonly mcp: readonly McpClient[];
   readonly options: SessionOptions;
   readonly prompt: string;
+  readonly providerInstanceId: string | undefined;
   readonly resolution: Resolution<"text">;
   readonly site: SessionSite;
   readonly skills: Skill[];
@@ -956,7 +959,7 @@ async function openUnentered<OUTPUT extends Output.Output>(
   options: SessionOptions,
   agentId: string
 ): Promise<Session<OUTPUT>> {
-  const recordedOn = site.recorded?.provider;
+  const recordedOn = options.allowHandoff ? undefined : site.recorded?.provider;
   const input = sessionInput(
     agent,
     site.recorded ?? (options.session ? refOf(options.session) : undefined),
@@ -983,6 +986,67 @@ async function openUnentered<OUTPUT extends Output.Output>(
   }
 }
 
+function findUnscopedHarnessBinding(
+  messages: readonly SessionMessage[],
+  harness: string
+): Extract<SessionPart, { type: "harness_session" }> | undefined {
+  let latestUnscoped:
+    | Extract<SessionPart, { type: "harness_session" }>
+    | undefined;
+  for (const message of messages) {
+    if (message.role !== "system" || message.summarized) {
+      continue;
+    }
+    for (const part of message.parts) {
+      if (part.type !== "harness_session" || part.harness !== harness) {
+        continue;
+      }
+      if (part.providerInstanceId !== undefined) {
+        return undefined;
+      }
+      latestUnscoped = part;
+    }
+  }
+  return latestUnscoped;
+}
+
+async function scopeLegacyHarnessBinding(
+  store: SessionStore,
+  sessionId: string,
+  harness: string,
+  pinned: SessionRef | undefined,
+  allowHandoff: boolean | undefined
+): Promise<void> {
+  if (!(allowHandoff === true && pinned !== undefined)) {
+    return;
+  }
+  if ((await store.getSession(sessionId)) === null) {
+    return;
+  }
+  const latestUnscoped = findUnscopedHarnessBinding(
+    await store.listMessages(sessionId),
+    harness
+  );
+  if (latestUnscoped === undefined) {
+    return;
+  }
+  await new Sessions({ store }).appendMessage({
+    parts: [
+      {
+        harness,
+        nativeSessionId: latestUnscoped.nativeSessionId,
+        providerInstanceId: `legacy-handoff:${encodeURIComponent(pinned.id)}`,
+        ...(latestUnscoped.throughMessageId === undefined
+          ? {}
+          : { throughMessageId: latestUnscoped.throughMessageId }),
+        type: "harness_session",
+      },
+    ],
+    role: "system",
+    sessionId,
+  });
+}
+
 async function openBuilt<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
@@ -994,9 +1058,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
   deps.requireProviders?.();
   const pinned =
     site.recorded ?? (options.session ? refOf(options.session) : undefined);
-  const route = pinned
-    ? await keptRoute(deps, definition, pinned)
-    : freshRoute(deps, definition);
+  const route =
+    pinned && !options.allowHandoff
+      ? await keptRoute(deps, definition, pinned)
+      : freshRoute(deps, definition);
   const id = pinned?.id ?? crypto.randomUUID();
   if (pinned === undefined) {
     await fileSession(deps.sessions, site.parent, id);
@@ -1008,7 +1073,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     implementation: deps.implementationOf?.(resolution.provider),
     instance: deps.instanceOf?.(resolution.provider),
   };
-  if (ran && stamp.instance !== pinned?.instance) {
+  if (!options.allowHandoff && ran && stamp.instance !== pinned?.instance) {
     throw new SessionRouteError(
       "SESSION_ROUTE_CONFLICT",
       `session ${pinned.id} ran on another configuration of provider ${resolution.provider} (its scope, settings, or account environment differ, or the instance it ran on is gone); start a new session`
@@ -1036,6 +1101,9 @@ async function openBuilt<OUTPUT extends Output.Output>(
     ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
   });
   const opening: Opening = {
+    allowLegacySessionBindingFallback: !(
+      options.allowHandoff === true && pinned !== undefined
+    ),
     definition,
     execution,
     executor,
@@ -1046,6 +1114,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     prompt: definition[AGENT_PROMPT]
       ? compile(definition[AGENT_PROMPT])
       : definition.prompt,
+    providerInstanceId: stamp.instance ?? resolution.provider,
     resolution,
     site,
     skills: resolvedSkills,
@@ -1064,6 +1133,13 @@ async function openBuilt<OUTPUT extends Output.Output>(
         await startedSandbox(options.sandbox)
       )
     : await openLocalSession(deps, opening, meter);
+  await scopeLegacyHarnessBinding(
+    deps.sessions,
+    id,
+    executor.harness,
+    pinned,
+    options.allowHandoff
+  );
   return retainSession(
     harness,
     id,
@@ -1143,6 +1219,7 @@ function trackDelegatedChild(
 async function openSandboxSession(
   deps: AgentsDeps,
   {
+    allowLegacySessionBindingFallback,
     definition,
     execution,
     executor,
@@ -1150,6 +1227,7 @@ async function openSandboxSession(
     mcp,
     options,
     prompt,
+    providerInstanceId,
     resolution,
     site,
     skills,
@@ -1213,6 +1291,9 @@ async function openSandboxSession(
   };
   const harness = await createSandboxSession({
     agentId: definition.id,
+    ...(allowLegacySessionBindingFallback
+      ? {}
+      : { allowLegacySessionBindingFallback: false }),
     ...(deps.autoApprovalHook === undefined
       ? {}
       : { autoApprovalHook: deps.autoApprovalHook }),
@@ -1246,6 +1327,7 @@ async function openSandboxSession(
       ? { prepareGuest: deps.sandboxGuest.prepareGuest }
       : {}),
     provider: executor.provider,
+    ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
     ...(deps.runtimeModeCeiling === undefined
       ? {}
       : { runtimeModeCeiling: deps.runtimeModeCeiling }),
@@ -1369,6 +1451,7 @@ async function openLocalDriverSession(
   }
 ): Promise<HarnessSession> {
   const {
+    allowLegacySessionBindingFallback,
     definition,
     executor,
     id,
@@ -1376,6 +1459,7 @@ async function openLocalDriverSession(
     mcp,
     options,
     prompt,
+    providerInstanceId,
     resolution,
     site,
     skills,
@@ -1453,6 +1537,9 @@ async function openLocalDriverSession(
     const session = createDriverSession(
       {
         agentId: definition.id,
+        ...(allowLegacySessionBindingFallback
+          ? {}
+          : { allowLegacySessionBindingFallback: false }),
         ...(controls.approvalHook === undefined
           ? {}
           : { approvalHook: controls.approvalHook }),
@@ -1478,6 +1565,7 @@ async function openLocalDriverSession(
           ? {}
           : { principalAttributes: controls.principalAttributes }),
         profile: controls.profile,
+        ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
         question: controls.question,
         sessionId: id,
         store: deps.sessions,
