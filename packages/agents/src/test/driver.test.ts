@@ -1293,4 +1293,70 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       "native-42",
     ]);
   });
+
+  it("resolves outcome to awaiting-approval with no turn error when a driver unwinds on deferred interrupt", async () => {
+    const store = new MemorySessionStore();
+    const toolEvents: HarnessToolEvent[] = [];
+    const permissionResults: HarnessPermissionResult[] = [];
+    const { driver } = nativeDriver([
+      async (options) => {
+        const decision = await options.permission(
+          bash("npm publish", "call-defer", { signal: options.signal })
+        );
+        permissionResults.push(decision);
+        if (
+          decision.behavior === "deny" &&
+          decision.deferred === true &&
+          decision.interrupt === true
+        ) {
+          return [];
+        }
+        return [textDelta("should not continue")];
+      },
+    ]);
+
+    const session = createDriverSession(
+      settings({
+        approvalHook: () => ({
+          decision: "defer",
+          reason: "Waiting for human approval.",
+        }),
+        onToolEvent: (event) => toolEvents.push(event),
+        profile: profile({ mode: "attended", unresolved: "ask" }),
+        store,
+      }),
+      driver
+    );
+
+    const turn = session.stream("publish");
+    const events: string[] = [];
+    for await (const event of turn) {
+      events.push(event.type);
+    }
+
+    expect(permissionResults, "permission returned deferred interrupt").toEqual(
+      [
+        {
+          behavior: "deny",
+          deferred: true,
+          interrupt: true,
+          message: "Waiting for human approval.",
+        },
+      ]
+    );
+    expect(await turn.outcome, "turn awaits approval").toBe(
+      "awaiting-approval"
+    );
+    const message = await turn.message;
+    expect(message.status, "message completed cleanly").toBe("complete");
+    expect(
+      message.parts.filter((part) => part.type === "error"),
+      "no error parts"
+    ).toEqual([]);
+    expect(events, "emitted approval request and finish").toEqual([
+      "tool-approval-request",
+      "finish",
+    ]);
+    expect(toolEvents, "no denied tool event emitted").toEqual([]);
+  });
 });

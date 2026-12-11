@@ -1,9 +1,12 @@
 import type {
   HarnessPermissionProfile,
+  HarnessToolEvent,
   HarnessTurnDriver,
   StreamPart,
 } from "@foundry/core/agents";
-import { describe, expect, it } from "vitest";
+import { tool } from "ai";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { collect, runOptions } from "./fake-app-server";
 
 const ACTIVE_TURN_ERROR = /already has an active turn/;
@@ -14,6 +17,12 @@ export interface TurnDriverContractFixture {
   readonly emitStderr: (text: string) => void;
   readonly emitTextAndFinish: (text: string) => void;
   readonly failProcess: () => void;
+  readonly finishDeferredTurn?: () => void;
+  readonly invokeHostTool?: (call: {
+    readonly input: unknown;
+    readonly toolCallId: string;
+    readonly toolName: string;
+  }) => Promise<void> | void;
   readonly isChildKilled: () => boolean;
   readonly profile: HarnessPermissionProfile;
 }
@@ -195,6 +204,133 @@ export function describeTurnDriverContract(
       await partsPromise;
 
       expect(fixture.isChildKilled(), "child process terminated").toBe(true);
+    });
+
+    it("enforces host tool denial, live permit abort, and clean deferred interrupt", async () => {
+      const fixture = createFixture();
+      if (!fixture.invokeHostTool) {
+        return;
+      }
+
+      const deniedExec = vi.fn(async () => "must-not-run");
+      const permitAbort = new AbortController();
+      let released = 0;
+      let sawAbortInExecute = false;
+      const enteredExecute = Promise.withResolvers<void>();
+      const toolEvents: HarnessToolEvent[] = [];
+
+      const stream = await fixture.driver.run(
+        runOptions({
+          onToolEvent: async (event) => {
+            toolEvents.push(event);
+          },
+          permission: async (request) => {
+            if (request.toolName === "blocked_tool") {
+              return { behavior: "deny", message: "Blocked by policy" };
+            }
+            if (request.toolName === "abortable_tool") {
+              return {
+                behavior: "allow",
+                release: () => {
+                  released += 1;
+                },
+                signal: permitAbort.signal,
+              };
+            }
+            return {
+              behavior: "deny",
+              deferred: true,
+              interrupt: true,
+              message: "Approval deferred",
+            };
+          },
+          profile: fixture.profile,
+          tools: {
+            abortable_tool: tool({
+              execute: async (_input, { abortSignal }) => {
+                enteredExecute.resolve();
+                await new Promise<void>((_resolve, reject) => {
+                  if (abortSignal?.aborted) {
+                    sawAbortInExecute = true;
+                    reject(new Error("aborted"));
+                    return;
+                  }
+                  abortSignal?.addEventListener(
+                    "abort",
+                    () => {
+                      sawAbortInExecute = true;
+                      reject(new Error("aborted"));
+                    },
+                    { once: true }
+                  );
+                });
+                return "unreachable";
+              },
+              inputSchema: z.object({}),
+            }),
+            blocked_tool: tool({
+              execute: deniedExec,
+              inputSchema: z.object({}),
+            }),
+            deferred_tool: tool({
+              execute: async () => "must-not-run-deferred",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      );
+      const partsPromise = collect(stream);
+
+      await fixture.invokeHostTool({
+        input: {},
+        toolCallId: "contract-denied",
+        toolName: "blocked_tool",
+      });
+      await vi.waitFor(() =>
+        expect(toolEvents, "denied host tool event emitted").toContainEqual(
+          expect.objectContaining({
+            outcome: "denied",
+            reason: "Blocked by policy",
+            toolCallId: "contract-denied",
+            toolName: "blocked_tool",
+          })
+        )
+      );
+      expect(deniedExec, "denied tool never executes").not.toHaveBeenCalled();
+
+      const abortableCall = Promise.resolve(
+        fixture.invokeHostTool({
+          input: {},
+          toolCallId: "contract-abort",
+          toolName: "abortable_tool",
+        })
+      );
+      await enteredExecute.promise;
+      permitAbort.abort(new Error("permit revoked"));
+      await abortableCall;
+      await vi.waitFor(() => expect(released, "permit released").toBe(1));
+      expect(sawAbortInExecute, "permit abort reached execute").toBe(true);
+
+      await fixture.invokeHostTool({
+        input: {},
+        toolCallId: "contract-defer",
+        toolName: "deferred_tool",
+      });
+      fixture.finishDeferredTurn?.();
+
+      const parts = (await partsPromise) as StreamPart[];
+      expect(
+        parts.filter((part) => part.type === "error" || part.type === "abort"),
+        "deferred interrupt yields no error or abort part"
+      ).toEqual([]);
+      expect(
+        toolEvents.filter(
+          (event) =>
+            event.toolCallId === "contract-defer" && event.outcome === "denied"
+        ),
+        "deferred interrupt emits no denied tool event"
+      ).toEqual([]);
+      await fixture.driver.close?.();
     });
   });
 }

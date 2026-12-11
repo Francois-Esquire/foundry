@@ -6,9 +6,12 @@ import { createCodexActivities } from "./activities";
 interface EventOptions {
   agentId: string;
   isActiveParentTurn: (eventTurnId?: string) => boolean;
+  isDeferredInterrupt?: () => boolean;
+  isDeferredToolCall?: (toolCallId: string) => boolean;
   isParentThread: (threadId: unknown) => boolean;
   onChildTurn: (threadId: string, turn: Record<string, unknown>) => void;
   onComplete: (completedTurnId?: string) => void | Promise<void>;
+  onItemCompleted?: (toolCallId: string) => void;
   onTurn: (params: Record<string, unknown>) => void;
   push: (part: StreamPart) => void;
   run: DriverRun;
@@ -79,6 +82,10 @@ export function createCodexEvents(options: EventOptions) {
       toolName: name,
     };
     if (!started) {
+      options.onItemCompleted?.(toolCallId);
+      if (options.isDeferredToolCall?.(toolCallId)) {
+        return;
+      }
       const outcome = toolOutcome(item);
       await tools.report({
         ...report,
@@ -134,7 +141,10 @@ export function createCodexEvents(options: EventOptions) {
         "thread/tokenUsage/updated": () => push(usagePart(params)),
         "turn/completed": async () => {
           const turn = record(params.turn);
-          if (turn.status !== "completed") {
+          const suppressedDeferred =
+            turn.status === "interrupted" &&
+            options.isDeferredInterrupt?.() === true;
+          if (turn.status !== "completed" && !suppressedDeferred) {
             push({
               error: new Error(
                 `Codex turn ${String(turn.status ?? "failed")}.`
@@ -195,9 +205,9 @@ function isTool(type: unknown): boolean {
 
 function toolOutcome(
   item: Record<string, unknown>
-): "ran" | "refused" | "failed" {
+): "ran" | "denied" | "failed" {
   if (item.status === "declined") {
-    return "refused";
+    return "denied";
   }
   if (item.status === "failed" || item.success === false) {
     return "failed";

@@ -11,21 +11,35 @@ import type { ClaudeActivities } from "./activities";
 import type { ReportClaudeTool } from "./tools";
 
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
+const INTERRUPT_ERROR_PATTERN = /abort|interrupt|cancel/i;
+
+export interface ClaudeMessageHooks {
+  readonly isDeferredToolCall?: (toolCallId: string) => boolean;
+  readonly normalizeToolName?: (rawName: string, mcpServer?: unknown) => string;
+}
 
 export function claudeMessages(
   run: DriverRun,
   activities: ClaudeActivities,
-  report: ReportClaudeTool
+  report: ReportClaudeTool,
+  hooks: ClaudeMessageHooks = {}
 ): NonNullable<ClaudeCodeSettings["onSdkMessage"]> {
   let { nativeSessionId } = run;
-  const refused = (denial: Record<string, unknown>) =>
-    report({
+  const denied = async (denial: Record<string, unknown>) => {
+    const toolCallId = String(denial.tool_use_id ?? "unknown");
+    if (hooks.isDeferredToolCall?.(toolCallId)) {
+      return;
+    }
+    const rawName = String(denial.tool_name ?? "unknown");
+    await report({
       input: denial.tool_input,
-      outcome: "refused",
+      outcome: "denied",
       reason: POLICY_REFUSAL,
-      toolCallId: String(denial.tool_use_id ?? "unknown"),
-      toolName: String(denial.tool_name ?? "unknown"),
+      toolCallId,
+      toolName:
+        hooks.normalizeToolName?.(rawName, denial.mcp_server) ?? rawName,
     });
+  };
   return async (message) => {
     const data = record(message);
     await activities.message(data);
@@ -38,12 +52,12 @@ export function claudeMessages(
       await run.onSessionId(nativeSessionId);
     }
     if (Array.isArray(data.permission_denials)) {
-      for (const denied of data.permission_denials) {
-        await refused(record(denied));
+      for (const item of data.permission_denials) {
+        await denied(record(item));
       }
     }
     if (data.type === "system" && data.subtype === "permission_denied") {
-      await refused(data);
+      await denied(data);
     }
   };
 }
@@ -64,9 +78,11 @@ export function claudeActivityHooks(
 
 export async function* consume(
   stream: ReadableStream<LanguageModelV4StreamPart>,
-  finish: () => Promise<void>
+  finish: () => Promise<void>,
+  isDeferredInterrupt?: () => boolean
 ): AsyncGenerator<StreamPart> {
   const reader = stream.getReader();
+  let suppressedDeferredError = false;
   try {
     let item = await reader.read();
     while (!item.done) {
@@ -76,12 +92,20 @@ export async function* consume(
       } else if (part.type === "text-end" || part.type === "reasoning-end") {
         yield { id: part.id, type: part.type };
       } else if (part.type === "error") {
-        yield {
-          error: new Error(
-            "Claude Code turn failed; raw CLI diagnostics are withheld."
-          ),
-          type: "error",
-        };
+        if (
+          isDeferredInterrupt?.() &&
+          !suppressedDeferredError &&
+          isDeferredInterruptError(part.error)
+        ) {
+          suppressedDeferredError = true;
+        } else {
+          yield {
+            error: new Error(
+              "Claude Code turn failed; raw CLI diagnostics are withheld."
+            ),
+            type: "error",
+          };
+        }
       } else if (part.type === "finish") {
         yield {
           finishReason: part.finishReason.unified,
@@ -96,6 +120,15 @@ export async function* consume(
     reader.releaseLock();
     await finish();
   }
+}
+
+function isDeferredInterruptError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return (
+    error.name === "AbortError" || INTERRUPT_ERROR_PATTERN.test(error.message)
+  );
 }
 
 function languageModelUsage({

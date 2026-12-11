@@ -1,6 +1,63 @@
-import type { HarnessPermissionProfile } from "@foundry/core/agents";
+import {
+  type HarnessPermissionProfile,
+  type RuntimeMode,
+  resolveRuntimeMode,
+} from "@foundry/core/agents";
 import type { AppServerConnection } from "./app-server";
 import type { CodexDriverOptions } from "./driver";
+
+export const CODEX_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+];
+
+type CodexApprovalPolicy =
+  | "untrusted"
+  | "on-request"
+  | {
+      readonly granular: {
+        readonly mcp_elicitations: boolean;
+        readonly request_permissions: boolean;
+        readonly rules: boolean;
+        readonly sandbox_approval: boolean;
+        readonly skill_approval: boolean;
+      };
+    };
+
+type CodexSandbox = "read-only" | "workspace-write" | "danger-full-access";
+
+type CodexSandboxPolicy =
+  | { readonly type: "readOnly" }
+  | {
+      readonly excludeSlashTmp: true;
+      readonly excludeTmpdirEnvVar: true;
+      readonly networkAccess: boolean;
+      readonly type: "workspaceWrite";
+      readonly writableRoots: readonly string[];
+    }
+  | { readonly type: "dangerFullAccess" };
+
+export interface CodexRuntimePosture {
+  readonly approvalPolicy: CodexApprovalPolicy;
+  readonly approvalsReviewer?: "user" | "auto_review";
+  readonly sandbox: CodexSandbox;
+  readonly sandboxPolicy: CodexSandboxPolicy;
+}
+
+export const WRITE_TOOLS = ["Write", "Edit", "fileChange"];
+
+const FULL_ACCESS_APPROVAL_POLICY: CodexApprovalPolicy = {
+  granular: {
+    mcp_elicitations: true,
+    request_permissions: false,
+    rules: false,
+    sandbox_approval: false,
+    skill_approval: false,
+  },
+};
+
 export async function authenticate(
   connection: AppServerConnection,
   options: CodexDriverOptions
@@ -43,26 +100,106 @@ export async function refreshSubscription(
   connection.respond(id, tokens);
 }
 
-export function codexSandbox(
-  profile: HarnessPermissionProfile,
-  requested?: "read-only" | "workspace-write"
-): "read-only" | "workspace-write" {
-  const writeTools = ["Write", "Edit", "fileChange"];
+function assertSupportedDenyRestrictions(
+  profile: HarnessPermissionProfile
+): void {
   const unsupported = profile.disallowedTools.find(
-    (tool) => !writeTools.includes(tool)
+    (tool) => !WRITE_TOOLS.includes(tool)
   );
   if (unsupported) {
     throw new Error(
-      `Codex cannot enforce deny rule ${unsupported} through app-server. Remove this rule or use Claude Code; unsupported deny rules fail before launch.`
+      `Codex cannot enforce deny restriction ${unsupported} through app-server. Remove this restriction or use Claude Code; unsupported deny restrictions fail before launch.`
     );
   }
+}
+
+function codexSandbox(
+  profile: HarnessPermissionProfile,
+  requested?: "read-only" | "workspace-write"
+): "read-only" | "workspace-write" {
+  assertSupportedDenyRestrictions(profile);
   if (
     requested === "read-only" ||
-    profile.disallowedTools.some((tool) => writeTools.includes(tool))
+    profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool))
   ) {
     return "read-only";
   }
-  return profile.allowedTools.some((tool) => writeTools.includes(tool))
+  return profile.allowedTools.some((tool) => WRITE_TOOLS.includes(tool))
     ? "workspace-write"
     : "read-only";
+}
+
+export function resolveCodexPosture(
+  profile: HarnessPermissionProfile,
+  options: {
+    readonly cwd: string;
+    readonly networkAccess?: boolean;
+    readonly sandboxPolicy?: "workspace-write" | "read-only";
+  }
+): CodexRuntimePosture {
+  assertSupportedDenyRestrictions(profile);
+  const writeDisallowed =
+    options.sandboxPolicy === "read-only" ||
+    profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool));
+  const workspaceWritePolicy: CodexSandboxPolicy = {
+    excludeSlashTmp: true,
+    excludeTmpdirEnvVar: true,
+    networkAccess: options.networkAccess ?? false,
+    type: "workspaceWrite",
+    writableRoots: [options.cwd],
+  };
+
+  if (profile.runtimeMode === undefined) {
+    const sandbox = codexSandbox(profile, options.sandboxPolicy);
+    return {
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox,
+      sandboxPolicy:
+        sandbox === "read-only" ? { type: "readOnly" } : workspaceWritePolicy,
+    };
+  }
+
+  const mode = resolveRuntimeMode({
+    requested: profile.runtimeMode,
+    supported: CODEX_SUPPORTED_RUNTIME_MODES,
+  });
+
+  switch (mode) {
+    case "approval-required":
+      return {
+        approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
+        sandbox: "read-only",
+        sandboxPolicy: { type: "readOnly" },
+      };
+    case "auto-accept-edits":
+      return {
+        approvalPolicy: "on-request",
+        approvalsReviewer: "user",
+        sandbox: writeDisallowed ? "read-only" : "workspace-write",
+        sandboxPolicy: writeDisallowed
+          ? { type: "readOnly" }
+          : workspaceWritePolicy,
+      };
+    case "auto":
+      return {
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: writeDisallowed ? "read-only" : "workspace-write",
+        sandboxPolicy: writeDisallowed
+          ? { type: "readOnly" }
+          : workspaceWritePolicy,
+      };
+    case "full-access":
+      return {
+        approvalPolicy: FULL_ACCESS_APPROVAL_POLICY,
+        sandbox: writeDisallowed ? "read-only" : "danger-full-access",
+        sandboxPolicy: writeDisallowed
+          ? { type: "readOnly" }
+          : { type: "dangerFullAccess" },
+      };
+    default:
+      throw new RangeError(`Unknown Codex runtime mode "${String(mode)}".`);
+  }
 }

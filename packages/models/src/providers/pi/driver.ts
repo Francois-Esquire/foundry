@@ -1,5 +1,10 @@
-import type { HarnessTurnDriver, StreamPart } from "@foundry/core/agents";
-import { validateHarnessProfile } from "@foundry/core/agents";
+import {
+  type HarnessTurnDriver,
+  type RuntimeMode,
+  resolveRuntimeMode,
+  type StreamPart,
+  validateHarnessProfile,
+} from "@foundry/core/agents";
 import { sha256Hex } from "@foundry/lib/digest";
 import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
@@ -10,6 +15,17 @@ import { PiRpc } from "./rpc";
 import { type PiToolDefinition, piExtension, piTools } from "./tools";
 
 export const PI_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5";
+
+const PI_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
+  "approval-required",
+];
+
+export type PiExtensionFile =
+  | string
+  | {
+      readonly cleanup?: () => Promise<void> | void;
+      readonly path: string;
+    };
 
 export interface PiDriverOptions {
   agentId: string;
@@ -22,10 +38,11 @@ export interface PiDriverOptions {
   persist?: boolean;
   sessionDirectory?: string;
   spawn: CliSpawn;
-  writeExtension(source: string): Promise<string>;
+  writeExtension(source: string): Promise<PiExtensionFile>;
 }
 
 const NATIVE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const ignore = (): void => undefined;
 const NATIVE_TOOLS = new Set([
   "read",
   "bash",
@@ -37,12 +54,34 @@ const NATIVE_TOOLS = new Set([
 ]);
 
 export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
-  let active: { rpc?: PiRpc; abort: AbortController } | undefined;
+  let active:
+    | {
+        abort: AbortController;
+        cleanup: () => Promise<void>;
+        rpc?: PiRpc;
+      }
+    | undefined;
   return {
-    capabilities: { interruption: true, steering: true },
+    capabilities: {
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: false,
+      nativeCodingTools: false,
+      nativeQuestions: false,
+      resume: true,
+      steering: true,
+      supportedRuntimeModes: PI_SUPPORTED_RUNTIME_MODES,
+    },
     async close() {
-      active?.abort.abort();
-      active?.rpc?.close();
+      const current = active;
+      current?.abort.abort();
+      current?.rpc?.close();
+      if (current) {
+        await current.cleanup();
+        if (active === current) {
+          active = undefined;
+        }
+      }
     },
     id: "pi",
     async interrupt() {
@@ -50,23 +89,65 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
     },
     async run(run) {
       validateHarnessProfile(run.profile);
+      if (run.profile.runtimeMode !== undefined) {
+        resolveRuntimeMode({
+          requested: run.profile.runtimeMode,
+          supported: PI_SUPPORTED_RUNTIME_MODES,
+        });
+      }
       run.signal.throwIfAborted();
       if (active) {
         throw new Error("Pi driver already has an active turn.");
       }
+      let extensionCleanup: (() => Promise<void> | void) | undefined;
+      let extensionCleanupRequested = false;
+      const runCleanup = async (fn: () => Promise<void> | void) => {
+        try {
+          await fn();
+        } catch {
+          ignore();
+        }
+      };
+      const registerExtensionCleanup = async (
+        fn: (() => Promise<void> | void) | undefined
+      ) => {
+        if (!fn) {
+          return;
+        }
+        if (extensionCleanupRequested) {
+          await runCleanup(fn);
+          return;
+        }
+        extensionCleanup = fn;
+      };
+      const cleanupExtension = async () => {
+        extensionCleanupRequested = true;
+        const fn = extensionCleanup;
+        extensionCleanup = undefined;
+        if (fn) {
+          await runCleanup(fn);
+        }
+      };
       const state = {
         abort: new AbortController(),
+        cleanup: cleanupExtension,
         rpc: undefined as PiRpc | undefined,
       };
       active = state;
       const signal = AbortSignal.any([run.signal, state.abort.signal]);
       const queue = eventStream<StreamPart>();
       let finished = false;
+      const reporter = toolReporter(options.agentId, "pi", () => ({
+        ...run,
+        signal,
+      }));
+      let events: ReturnType<typeof createPiEvents>;
       const finish = (error?: Error) => {
         if (finished) {
           return;
         }
         finished = true;
+        events.releaseAll();
         if (error) {
           queue.push(
             signal.aborted
@@ -76,11 +157,10 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         }
         queue.close();
       };
-      const reporter = toolReporter(options.agentId, "pi", () => ({
-        ...run,
-        signal,
-      }));
-      const events = createPiEvents({
+      events = createPiEvents({
+        abortTurn: () => {
+          state.rpc?.request("abort").catch(() => undefined);
+        },
         agentId: options.agentId,
         close: () => state.rpc?.close(),
         finish,
@@ -93,31 +173,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         },
       });
       try {
-        const tools = await piTools(run);
-        validatePiTools(tools, options.nativeTools ?? []);
-        const [provider] = options.modelId.split("/");
-        if (!(provider && options.modelId.includes("/"))) {
-          throw new Error("Pi requires a provider/model id.");
-        }
-        const extension = await options.writeExtension(
-          piExtension(
-            tools,
-            provider,
-            options.instructions,
-            options.nativeTools
-          )
-        );
+        const prepared = await preparePiLaunch(options, run, signal);
+        await registerExtensionCleanup(prepared.cleanup);
         signal.throwIfAborted();
-        const nativeId =
-          run.nativeSessionId ?? (await sha256Hex(run.sessionId));
-        if (!NATIVE_ID.test(nativeId)) {
-          throw new Error("Invalid Pi session id.");
-        }
-        signal.throwIfAborted();
-        const child = await options.spawn(
-          piArguments(options, tools, extension, nativeId),
-          { cwd: options.cwd, env: options.env ?? {}, signal }
-        );
+        const child = await options.spawn(prepared.argv, {
+          cwd: options.cwd,
+          env: options.env ?? {},
+          signal,
+        });
         state.rpc = new PiRpc(
           child,
           signal,
@@ -128,28 +191,15 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           },
           (error) => finish(error)
         );
-        const session = record(await state.rpc.request("get_state"));
-        if (typeof session.sessionId !== "string") {
-          throw new Error("Pi did not return a native session id.");
-        }
-        await run.onSessionId(session.sessionId);
-        const guidance = run.responseFormat
-          ? `\n\nReturn only JSON matching this schema: ${JSON.stringify(run.responseFormat.schema)}`
-          : "";
-        const accepted = record(
-          await state.rpc.request("prompt", {
-            message: `${inputText(run.input)}${guidance}`,
-          })
-        );
-        if (accepted.disposition === "handled") {
-          throw new Error(
-            "Pi handled the input without starting an agent run."
-          );
-        }
+        await startPiTurn(state.rpc, run);
       } catch (error) {
+        events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
-        active = undefined;
+        if (active === state) {
+          active = undefined;
+        }
+        await cleanupExtension();
         throw error;
       }
       return {
@@ -158,11 +208,13 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
             yield* queue.stream;
           } finally {
             finished = true;
+            events.releaseAll();
             state.rpc?.close();
             state.abort.abort();
             if (active === state) {
               active = undefined;
             }
+            await cleanupExtension();
           }
         },
       };
@@ -227,5 +279,63 @@ function validatePiTools(
         "Pi native tools must be known built-ins without host-tool name conflicts."
       );
     }
+  }
+}
+
+async function preparePiLaunch(
+  options: PiDriverOptions,
+  run: Parameters<HarnessTurnDriver["run"]>[0],
+  signal: AbortSignal
+): Promise<{
+  readonly argv: string[];
+  readonly cleanup?: () => Promise<void> | void;
+}> {
+  const tools = await piTools(run);
+  validatePiTools(tools, options.nativeTools ?? []);
+  const [provider] = options.modelId.split("/");
+  if (!(provider && options.modelId.includes("/"))) {
+    throw new Error("Pi requires a provider/model id.");
+  }
+  const written = await options.writeExtension(
+    piExtension(tools, provider, options.instructions, options.nativeTools)
+  );
+  const extension = typeof written === "string" ? written : written.path;
+  const cleanup = typeof written === "string" ? undefined : written.cleanup;
+  try {
+    signal.throwIfAborted();
+    const nativeId = run.nativeSessionId ?? (await sha256Hex(run.sessionId));
+    if (!NATIVE_ID.test(nativeId)) {
+      throw new Error("Invalid Pi session id.");
+    }
+    signal.throwIfAborted();
+    return {
+      argv: piArguments(options, tools, extension, nativeId),
+      cleanup,
+    };
+  } catch (error) {
+    await cleanup?.();
+    throw error;
+  }
+}
+
+async function startPiTurn(
+  rpc: PiRpc,
+  run: Parameters<HarnessTurnDriver["run"]>[0]
+): Promise<void> {
+  const session = record(await rpc.request("get_state"));
+  if (typeof session.sessionId !== "string") {
+    throw new Error("Pi did not return a native session id.");
+  }
+  await run.onSessionId(session.sessionId);
+  const guidance = run.responseFormat
+    ? `\n\nReturn only JSON matching this schema: ${JSON.stringify(run.responseFormat.schema)}`
+    : "";
+  const accepted = record(
+    await rpc.request("prompt", {
+      message: `${inputText(run.input)}${guidance}`,
+    })
+  );
+  if (accepted.disposition === "handled") {
+    throw new Error("Pi handled the input without starting an agent run.");
   }
 }

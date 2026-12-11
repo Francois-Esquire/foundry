@@ -224,6 +224,9 @@ describe("native questions", () => {
       ]) {
         decisions.push(
           await preToolUse(settings, {
+            ...(name.startsWith("mcp__foundry__")
+              ? { mcp_server: { name: "foundry", source: "sdk" } }
+              : {}),
             tool_input: { questions: [] },
             tool_name: name,
             tool_use_id: name,

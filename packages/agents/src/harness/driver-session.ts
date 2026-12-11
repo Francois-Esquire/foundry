@@ -327,6 +327,7 @@ export function createDriverSession(
     const source: AsyncIterable<StreamPart> = {
       async *[Symbol.asyncIterator]() {
         const iterator = queue.iterator();
+        let exhausted = false;
         try {
           for (
             let next = await iterator.next();
@@ -338,8 +339,11 @@ export function createDriverSession(
             }
             yield next.value;
           }
+          exhausted = true;
         } finally {
-          await iterator.return?.();
+          if (!exhausted) {
+            await iterator.return?.();
+          }
         }
       },
     };

@@ -337,6 +337,7 @@ describe("the Claude Code native driver", () => {
         );
         replies.push(
           await hook(settings, "PreToolUse", {
+            mcp_server: { name: "foundry", source: "sdk" },
             tool_input: { questions: [] },
             tool_name: "mcp__foundry__question_alias",
             tool_use_id: "tool-4",
@@ -385,7 +386,10 @@ describe("the Claude Code native driver", () => {
             settings,
             "mcp__foundry__github__search",
             { q: "foundry" },
-            { toolUseID: "tool-9" }
+            {
+              mcpServer: { name: "foundry", source: "sdk" },
+              toolUseID: "tool-9",
+            }
           )
         );
         replies.push(
@@ -687,19 +691,19 @@ describe("the Claude Code native driver", () => {
       ),
       "tool events"
     ).toEqual([
-      "denied-1 Bash refused CLI permission policy refused the tool call",
-      "unknown unknown refused CLI permission policy refused the tool call",
-      "denied-2 Write refused CLI permission policy refused the tool call",
+      "denied-1 Bash denied CLI permission policy refused the tool call",
+      "unknown unknown denied CLI permission policy refused the tool call",
+      "denied-2 Write denied CLI permission policy refused the tool call",
       "tool-1 Bash started @",
-      "tool-1 Bash refused No Bash @",
+      "tool-1 Bash denied No Bash @",
       "tool-2 Read started",
       "tool-3 Edit started",
-      "tool-3 Edit refused No Edit",
-      "tool-4 mcp__foundry__question_alias started",
+      "tool-3 Edit denied No Edit",
+      "tool-4 question_alias started",
       "tool-5 mcp__foundry__missing started",
       "ask-1 AskUserQuestion started",
-      "tool-6 Bash refused No Bash @",
-      "tool-8 Edit refused No Edit",
+      "tool-6 Bash denied No Bash @",
+      "tool-8 Edit denied No Edit",
       "tool-10 Monitor ran",
       "tool-11 Monitor ran",
       "tool-12 CronCreate ran",
@@ -938,7 +942,7 @@ describe("Claude Code driver scenarios", () => {
           permissionDecisionReason: reason,
         },
       },
-      ["started", `refused ${reason}`],
+      ["started", `denied ${reason}`],
     ];
     expect(outcomes, "answers").toEqual([
       refused("User declined"),

@@ -1,9 +1,18 @@
 import type {
+  LanguageModelV4,
+  LanguageModelV4StreamPart,
+} from "@ai-sdk/provider";
+import type {
   HarnessPermissionProfile,
   StreamPart,
 } from "@foundry/core/agents";
 import { createCodexDriver } from "@foundry/models/drivers/codex";
 import { createPiDriver } from "@foundry/models/drivers/pi";
+import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { describe, expect, it } from "vitest";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
@@ -59,6 +68,36 @@ describeTurnDriverContract("Codex", () => {
       latest().emitExit(1);
       latest().closeStdout();
     },
+    finishDeferredTurn: () => {
+      latest().send({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "turn-1", status: "interrupted" },
+        },
+      });
+    },
+    invokeHostTool: async ({ input, toolCallId, toolName }) => {
+      latest().send({
+        id: toolCallId,
+        method: "item/tool/call",
+        params: { arguments: input, callId: toolCallId, tool: toolName },
+      });
+      await new Promise<void>((resolve) => {
+        const poll = () => {
+          if (
+            latest().messages.some(
+              (entry) => entry.id === toolCallId && !("method" in entry)
+            )
+          ) {
+            resolve();
+            return;
+          }
+          setTimeout(poll, 2);
+        };
+        poll();
+      });
+    },
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,
   };
@@ -113,7 +152,187 @@ describeTurnDriverContract("Pi", () => {
       latest().emitExit(1);
       latest().closeStdout();
     },
+    finishDeferredTurn: () => {
+      latest().send({ aborted: true, type: "agent_settled" });
+    },
+    invokeHostTool: async ({ input, toolCallId, toolName }) => {
+      latest().send({
+        id: toolCallId,
+        method: "input",
+        placeholder: JSON.stringify({ input, toolCallId, toolName }),
+        title: "foundry.execute",
+        type: "extension_ui_request",
+      });
+      await new Promise<void>((resolve) => {
+        const poll = () => {
+          if (
+            latest().messages.some(
+              (entry) =>
+                entry.id === toolCallId &&
+                entry.type === "extension_ui_response"
+            )
+          ) {
+            resolve();
+            return;
+          }
+          setTimeout(poll, 2);
+        };
+        poll();
+      });
+    },
     isChildKilled: () => children.length > 0 && latest().killed,
+    profile: PROFILE,
+  };
+});
+
+describeTurnDriverContract("Claude Code", () => {
+  let controller:
+    | ReadableStreamDefaultController<LanguageModelV4StreamPart>
+    | undefined;
+  let currentSettings: ClaudeCodeSettings | undefined;
+  let currentClient: Client | undefined;
+  let killed = false;
+  let streamClosed = false;
+
+  const closeStream = () => {
+    if (streamClosed || !controller) {
+      return;
+    }
+    streamClosed = true;
+    controller.close();
+  };
+
+  const driver = createClaudeCodeDriver({
+    agentId: "agent-contract",
+    createModel: (modelId, settings) => {
+      currentSettings = settings;
+      const model: LanguageModelV4 = {
+        doGenerate: () => Promise.reject(new Error("unused")),
+        async doStream(callOptions) {
+          streamClosed = false;
+          killed = false;
+          await settings.onSdkMessage?.({
+            session_id: "claude-native-1",
+            subtype: "init",
+            type: "system",
+          } as never);
+          const sdkServer = settings.mcpServers?.foundry as
+            | { instance?: Server }
+            | undefined;
+          if (sdkServer?.instance) {
+            const [clientTransport, serverTransport] =
+              InMemoryTransport.createLinkedPair();
+            await sdkServer.instance.connect(serverTransport);
+            currentClient = new Client({
+              name: "contract-test",
+              version: "1.0.0",
+            });
+            await currentClient.connect(clientTransport);
+          } else {
+            currentClient = undefined;
+          }
+          const stream = new ReadableStream<LanguageModelV4StreamPart>({
+            start(streamController) {
+              controller = streamController;
+              callOptions.abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  killed = true;
+                  if (!streamClosed) {
+                    streamController.enqueue({
+                      error: new Error("aborted"),
+                      type: "error",
+                    });
+                    closeStream();
+                  }
+                },
+                { once: true }
+              );
+            },
+          });
+          return { stream };
+        },
+        modelId,
+        provider: "claude-code",
+        specificationVersion: "v4",
+        supportedUrls: {},
+      };
+      return model;
+    },
+    cwd: "/workspace",
+    modelId: "sonnet",
+    spawnClaudeCodeProcess: () => {
+      throw new Error("unused");
+    },
+  });
+
+  return {
+    driver,
+    emitLatePartAfterFinish: (text) => {
+      if (!streamClosed) {
+        controller?.enqueue({ delta: text, id: "late", type: "text-delta" });
+      }
+    },
+    emitStderr: () => undefined,
+    emitTextAndFinish: (text) => {
+      controller?.enqueue({ delta: text, id: "t-1", type: "text-delta" });
+      closeStream();
+    },
+    failProcess: () => {
+      controller?.enqueue({
+        error: new Error("Authorization: Bearer synthetic-review-secret"),
+        type: "error",
+      });
+      closeStream();
+    },
+    finishDeferredTurn: () => {
+      closeStream();
+    },
+    invokeHostTool: async ({ input, toolCallId, toolName }) => {
+      const preHook = currentSettings?.hooks?.PreToolUse?.[0]?.hooks[0] as
+        | ((...args: unknown[]) => Promise<Record<string, unknown>>)
+        | undefined;
+      const postHook = currentSettings?.hooks?.PostToolUse?.[0]?.hooks[0] as
+        | ((...args: unknown[]) => Promise<unknown>)
+        | undefined;
+      const failHook = currentSettings?.hooks?.PostToolUseFailure?.[0]
+        ?.hooks[0] as ((...args: unknown[]) => Promise<unknown>) | undefined;
+      const preResult = await preHook?.({
+        mcp_server: { name: "foundry", source: "sdk" },
+        tool_input: input,
+        tool_name: `mcp__foundry__${toolName}`,
+        tool_use_id: toolCallId,
+      });
+      const decision = (
+        preResult?.hookSpecificOutput as
+          | { permissionDecision?: string }
+          | undefined
+      )?.permissionDecision;
+      if (decision !== "allow") {
+        return;
+      }
+      const response = await currentClient?.callTool({
+        _meta: { "claudecode/toolUseId": toolCallId },
+        arguments: input as Record<string, unknown>,
+        name: toolName,
+      });
+      if (response?.isError) {
+        await failHook?.({
+          mcp_server: { name: "foundry", source: "sdk" },
+          tool_input: input,
+          tool_name: `mcp__foundry__${toolName}`,
+          tool_use_id: toolCallId,
+        });
+      } else {
+        await postHook?.({
+          mcp_server: { name: "foundry", source: "sdk" },
+          tool_input: input,
+          tool_name: `mcp__foundry__${toolName}`,
+          tool_use_id: toolCallId,
+        });
+      }
+    },
+    isChildKilled: () => killed,
     profile: PROFILE,
   };
 });

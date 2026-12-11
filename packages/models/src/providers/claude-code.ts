@@ -24,8 +24,10 @@ import { spawnRecordedCli, withCliStderr } from "./claude-code/spawn";
 import { liveEnvironmentOverlay } from "./environment-overlay";
 
 export type { ClaudeCodeDriverOptions } from "./claude-code/driver";
-// biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver.
+// biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver and text generator.
 export { createClaudeCodeDriver } from "./claude-code/driver";
+export type { ClaudeCodeTextGeneratorOptions } from "./claude-code/text-generator";
+export { createClaudeCodeTextGenerator } from "./claude-code/text-generator";
 
 export interface ClaudeCodeProviderConfig {
   available?: boolean;

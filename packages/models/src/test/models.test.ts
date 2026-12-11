@@ -266,6 +266,14 @@ describe.each(ADAPTERS)(
           },
           "streamed text"
         ).toEqual({ input: 12, text });
+
+        const oneShot = await primary.textGenerator?.generate({ prompt: "hi" });
+        expect(oneShot?.text, "provider.textGenerator default text").toBe(text);
+        const fastShot = await primary.textGenerator?.generate({
+          modelId: "fast",
+          prompt: "hi",
+        });
+        expect(fastShot?.text, "provider.textGenerator named model").toBe(text);
       }
 
       {
@@ -293,9 +301,14 @@ describe.each(ADAPTERS)(
         })),
         "requests at the provider API"
       ).toEqual(
-        ["served/chat", "served/chat", "served/embed", "served/draw"].map(
-          (model) => ({ authorization: "Bearer key", model })
-        )
+        [
+          "served/chat",
+          "served/chat",
+          "served/chat",
+          "served/fast",
+          "served/embed",
+          "served/draw",
+        ].map((model) => ({ authorization: "Bearer key", model }))
       );
 
       const held = models.resolve("text", "primary/fast");

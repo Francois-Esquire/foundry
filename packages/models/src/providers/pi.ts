@@ -1,17 +1,56 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { HarnessTurnDriver } from "@foundry/core/agents";
 import { wrapLanguageModel } from "ai";
 import { deferredLanguageModel } from "../deferred-language-model";
 import { createRetryableLazy } from "../lazy";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
+import {
+  createPiDriver as createPortablePiDriver,
+  PI_DEFAULT_MODEL,
+  type PiDriverOptions as PortablePiDriverOptions,
+} from "./pi/driver";
 
-import { PI_DEFAULT_MODEL } from "./pi/driver";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath re-exports Pi driver constants and types.
+export { PI_DEFAULT_MODEL, type PiExtensionFile } from "./pi/driver";
 
-export type { PiDriverOptions } from "./pi/driver";
-// biome-ignore lint/performance/noBarrelFile: Provider subpaths expose their native turn drivers.
-export { createPiDriver, PI_DEFAULT_MODEL } from "./pi/driver";
+export type PiDriverOptions = Omit<
+  PortablePiDriverOptions,
+  "writeExtension"
+> & {
+  writeExtension?: PortablePiDriverOptions["writeExtension"];
+};
+
+export function createLocalPiExtensionWriter(): (
+  source: string
+) => Promise<{ readonly cleanup: () => Promise<void>; readonly path: string }> {
+  return async (source: string) => {
+    const dir = await mkdtemp(join(tmpdir(), "foundry-pi-ext-"));
+    const filePath = join(dir, "extension.mjs");
+    try {
+      await writeFile(filePath, source, { encoding: "utf8", mode: 0o600 });
+    } catch (error) {
+      await rm(dir, { force: true, recursive: true }).catch(() => undefined);
+      throw error;
+    }
+    return {
+      cleanup: async () => {
+        await rm(dir, { force: true, recursive: true });
+      },
+      path: filePath,
+    };
+  };
+}
+
+export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
+  return createPortablePiDriver({
+    ...options,
+    writeExtension: options.writeExtension ?? createLocalPiExtensionWriter(),
+  });
+}
 
 interface PiLogger {
   debug(msg: string): void;

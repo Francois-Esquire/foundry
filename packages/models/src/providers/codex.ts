@@ -13,8 +13,10 @@ export type {
   CodexDriverOptions,
   CodexSubscriptionTokens,
 } from "./codex/driver";
-// biome-ignore lint/performance/noBarrelFile: The provider subpath exposes its native driver.
+// biome-ignore lint/performance/noBarrelFile: The provider subpath exposes its native driver and text generator.
 export { createCodexDriver } from "./codex/driver";
+export type { CodexTextGeneratorOptions } from "./codex/text-generator";
+export { createCodexTextGenerator } from "./codex/text-generator";
 
 export interface CodexProviderConfig {
   available?: boolean;

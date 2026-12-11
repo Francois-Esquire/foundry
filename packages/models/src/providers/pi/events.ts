@@ -4,6 +4,7 @@ import type { DriverRun, ReportTool } from "../harness/tool-report";
 import { executePiTool } from "./tools";
 
 interface PiEventOptions {
+  abortTurn(): void;
   agentId: string;
   close(): void;
   finish(error?: Error): void;
@@ -12,6 +13,14 @@ interface PiEventOptions {
   report: ReportTool;
   run: DriverRun;
   send(message: Record<string, unknown>): Promise<void>;
+}
+
+interface HeldNativeCall {
+  readonly cleanup: () => void;
+  readonly input: unknown;
+  readonly release: () => void;
+  readonly toolCallId: string;
+  readonly toolName: string;
 }
 
 export function createPiEvents(options: PiEventOptions) {
@@ -23,11 +32,35 @@ export function createPiEvents(options: PiEventOptions) {
   let cacheRead = 0;
   let cacheWrite = 0;
   let failed = false;
+  let deferredInterrupt = false;
+  let closed = false;
   let stopReason = "stop";
-  const nativeCalls = new Map<
-    string,
-    { input: unknown; toolCallId: string; toolName: string }
-  >();
+  const nativeCalls = new Map<string, HeldNativeCall>();
+
+  const releaseNativeCall = (
+    toolCallId: string
+  ): HeldNativeCall | undefined => {
+    const call = nativeCalls.get(toolCallId);
+    if (!call) {
+      return undefined;
+    }
+    nativeCalls.delete(toolCallId);
+    call.cleanup();
+    call.release();
+    return call;
+  };
+
+  const releaseAll = () => {
+    closed = true;
+    for (const toolCallId of [...nativeCalls.keys()]) {
+      releaseNativeCall(toolCallId);
+    }
+  };
+
+  const triggerDeferredInterrupt = () => {
+    deferredInterrupt = true;
+    options.abortTurn();
+  };
 
   const receiveTool = async (event: Record<string, unknown>) => {
     if (
@@ -62,7 +95,8 @@ export function createPiEvents(options: PiEventOptions) {
             options.run,
             options.report,
             call,
-            options.agentId
+            options.agentId,
+            triggerDeferredInterrupt
           );
     await options.send({
       id: event.id,
@@ -70,6 +104,7 @@ export function createPiEvents(options: PiEventOptions) {
       value: JSON.stringify(result),
     });
   };
+
   const nativePermission = async (call: {
     input: unknown;
     toolCallId: string;
@@ -80,7 +115,7 @@ export function createPiEvents(options: PiEventOptions) {
     if (!nativeTools.has(call.toolName)) {
       await options.report({
         ...call,
-        outcome: "refused",
+        outcome: "denied",
         reason: "Unknown Pi tool",
       });
       return { success: false, text: "Unknown Pi tool" };
@@ -91,18 +126,26 @@ export function createPiEvents(options: PiEventOptions) {
       signal: options.run.signal,
     });
     if (permission.behavior === "deny") {
+      if (permission.deferred === true && permission.interrupt === true) {
+        triggerDeferredInterrupt();
+        return { success: false, text: permission.message };
+      }
       await options.report({
         ...call,
-        outcome: "refused",
+        outcome: "denied",
         reason: permission.message,
       });
       return { success: false, text: permission.message };
     }
-    permission.release?.();
+    if (closed || options.run.signal.aborted) {
+      permission.release?.();
+      return { success: false, text: "Host permission canceled" };
+    }
     if (permission.updatedInput !== undefined) {
+      permission.release?.();
       await options.report({
         ...call,
-        outcome: "refused",
+        outcome: "denied",
         reason: "Native Pi tools cannot replace approved input.",
       });
       return {
@@ -110,9 +153,26 @@ export function createPiEvents(options: PiEventOptions) {
         text: "Use a host tool when approval changes the input.",
       };
     }
-    nativeCalls.set(call.toolCallId, call);
+    if (permission.signal?.aborted) {
+      permission.release?.();
+      options.abortTurn();
+      return { success: false, text: "Tool permit was revoked." };
+    }
+    releaseNativeCall(call.toolCallId);
+    const onPermitAbort = () => {
+      releaseNativeCall(call.toolCallId);
+      options.abortTurn();
+    };
+    permission.signal?.addEventListener("abort", onPermitAbort, { once: true });
+    nativeCalls.set(call.toolCallId, {
+      ...call,
+      cleanup: () =>
+        permission.signal?.removeEventListener("abort", onPermitAbort),
+      release: () => permission.release?.(),
+    });
     return { success: true, text: "approved" };
   };
+
   const receiveText = (event: Record<string, unknown>) => {
     const update = record(event.assistantMessageEvent);
     const id = `${messageIndex}:${String(update.contentIndex ?? 0)}`;
@@ -139,6 +199,7 @@ export function createPiEvents(options: PiEventOptions) {
         break;
     }
   };
+
   const receiveMessage = (event: Record<string, unknown>) => {
     const message = record(event.message);
     if (message.role !== "assistant") {
@@ -153,7 +214,9 @@ export function createPiEvents(options: PiEventOptions) {
       typeof message.stopReason === "string" ? message.stopReason : "stop";
     failed = stopReason === "error";
   };
+
   const settle = (aborted: boolean) => {
+    releaseAll();
     if (failed) {
       options.finish(
         new Error("Pi turn failed; raw provider diagnostics are withheld.")
@@ -161,8 +224,10 @@ export function createPiEvents(options: PiEventOptions) {
       return;
     }
     if (aborted || stopReason === "aborted") {
-      options.push({ reason: "Pi turn interrupted.", type: "abort" });
-    } else {
+      if (!deferredInterrupt) {
+        options.push({ reason: "Pi turn interrupted.", type: "abort" });
+      }
+    } else if (!deferredInterrupt) {
       options.push({
         finishReason: stopReason === "length" ? "length" : "stop",
         rawFinishReason: stopReason,
@@ -185,6 +250,7 @@ export function createPiEvents(options: PiEventOptions) {
     }
     options.finish();
   };
+
   return {
     async receive(event: Record<string, unknown>) {
       switch (event.type) {
@@ -205,12 +271,13 @@ export function createPiEvents(options: PiEventOptions) {
           receiveText(event);
           break;
         case "tool_execution_end": {
-          const call = nativeCalls.get(String(event.toolCallId));
+          const call = releaseNativeCall(String(event.toolCallId));
           if (call) {
-            nativeCalls.delete(call.toolCallId);
             await options.report({
-              ...call,
+              input: call.input,
               outcome: event.isError ? "failed" : "ran",
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
             });
           }
           break;
@@ -225,6 +292,7 @@ export function createPiEvents(options: PiEventOptions) {
           break;
       }
     },
+    releaseAll,
   };
 }
 

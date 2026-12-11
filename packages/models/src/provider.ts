@@ -7,7 +7,10 @@ import type {
 } from "@ai-sdk/provider";
 import { modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
-import type { TextGenerator } from "./text-generator";
+import {
+  languageModelTextGenerator,
+  type TextGenerator,
+} from "./text-generator";
 
 export type TurnLimit = "native" | "steps" | "unsupported";
 
@@ -43,15 +46,33 @@ export interface Provider {
   readonly turnLimit?: TurnLimit;
 }
 
+export function providerTextGenerator(
+  provider: Pick<Provider, "defaults" | "id" | "models">,
+  openLanguageModel: (modelId: string) => LanguageModelV4
+): TextGenerator {
+  return languageModelTextGenerator((modelId) => {
+    if (modelId !== undefined) {
+      const row = provider.models.find(
+        (entry) => entry.kind === "text" && entry.id === modelId
+      );
+      return openLanguageModel(row ? row.modelId : modelId);
+    }
+    return openLanguageModel(catalogRow(provider as Provider, "text").modelId);
+  });
+}
+
 export function fromSdk(
   meta: Omit<Provider, "languageModel" | "embeddingModel" | "imageModel">,
   sdk: ProviderV4
 ): Provider {
+  const languageModel = (modelId: string) => sdk.languageModel(modelId);
   return {
     ...meta,
     embeddingModel: (modelId) => sdk.embeddingModel(modelId),
     imageModel: (modelId) => sdk.imageModel(modelId),
-    languageModel: (modelId) => sdk.languageModel(modelId),
+    languageModel,
+    textGenerator:
+      meta.textGenerator ?? providerTextGenerator(meta, languageModel),
   };
 }
 

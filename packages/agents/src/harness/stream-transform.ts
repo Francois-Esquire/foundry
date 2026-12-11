@@ -497,6 +497,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     const harnessApprovalRequest = async (
       part: Extract<StreamPart, { type: "harness-approval-request" }>
     ) => {
+      if (part.approvalMode === "deferred") {
+        hasApprovalRequest = true;
+      }
       let emittedInput = part.input;
       if (options.partPolicy !== undefined) {
         const processed = await applyPartPolicy(
