@@ -351,6 +351,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let activeSessionId: string | undefined;
   let activeFoundrySessionId: string | undefined;
   let sessionConfigured = false;
+  let activeAvailableModes: unknown;
+  let activeModeId: string | undefined;
   let appliedRuntimeMode: RuntimeMode | "unknown" | undefined;
   let sessionMcpKind: "none" | "acp" | "ephemeral" = "none";
   let running = false;
@@ -421,6 +423,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     activeSessionId = undefined;
     activeFoundrySessionId = undefined;
     sessionConfigured = false;
+    activeAvailableModes = undefined;
+    activeModeId = undefined;
     appliedRuntimeMode = undefined;
     sessionMcpKind = "none";
     reusableBridgeOwnerToken = undefined;
@@ -1237,6 +1241,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           activeSessionId = opened.sessionId;
           activeFoundrySessionId = run.sessionId;
           sessionConfigured = false;
+          activeAvailableModes = undefined;
+          activeModeId = undefined;
           appliedRuntimeMode = undefined;
           if (
             opened.metaApplied &&
@@ -1337,6 +1343,22 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           assertTurnCurrent(liveConnection);
         };
 
+        const buildReusedModeResponse = (
+          base: Record<string, unknown>,
+          previousMode: RuntimeMode | "unknown" | undefined,
+          previousModeId: string | undefined
+        ): Record<string, unknown> => ({
+          ...base,
+          modes: {
+            ...(activeAvailableModes === undefined
+              ? {}
+              : { availableModes: activeAvailableModes }),
+            ...(previousMode !== "unknown" && previousModeId !== undefined
+              ? { currentModeId: previousModeId }
+              : {}),
+          },
+        });
+
         const configureSession = async (
           targetId: string,
           targetResponse: Record<string, unknown>,
@@ -1344,6 +1366,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         ) => {
           let effectiveResponse = targetResponse;
           if (!wasReused) {
+            activeAvailableModes = record(targetResponse.modes).availableModes;
             const refreshedAfterModel = await applyAcpModelSelection(
               liveConnection,
               targetId,
@@ -1365,20 +1388,31 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                 ? { ...targetResponse, configOptions: refreshedAfterConfig }
                 : targetResponse;
           }
-          if (appliedRuntimeMode !== resolvedMode) {
-            const previousMode = appliedRuntimeMode;
-            appliedRuntimeMode = "unknown";
-            await applyAcpRuntimeMode(
-              liveConnection,
-              targetId,
-              resolvedMode,
-              effectiveResponse,
-              options,
-              previousMode
-            );
-            assertTurnCurrent(liveConnection);
-            appliedRuntimeMode = resolvedMode;
+          if (appliedRuntimeMode === resolvedMode) {
+            return;
           }
+          const previousMode = appliedRuntimeMode;
+          const previousModeId = activeModeId;
+          appliedRuntimeMode = "unknown";
+          activeModeId = undefined;
+          const modeResponse = wasReused
+            ? buildReusedModeResponse(
+                effectiveResponse,
+                previousMode,
+                previousModeId
+              )
+            : effectiveResponse;
+          const nextModeId = await applyAcpRuntimeMode(
+            liveConnection,
+            targetId,
+            resolvedMode,
+            modeResponse,
+            options,
+            previousMode
+          );
+          assertTurnCurrent(liveConnection);
+          appliedRuntimeMode = resolvedMode;
+          activeModeId = nextModeId;
         };
 
         const nextPromptText = (

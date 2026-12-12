@@ -16,6 +16,11 @@
       "import": "./src/providers/acp.ts",
       "default": "./src/providers/acp.ts"
     },
+    "./providers/antigravity": {
+      "types": "./dist/src/providers/antigravity.d.ts",
+      "import": "./src/providers/antigravity.ts",
+      "default": "./src/providers/antigravity.ts"
+    },
     "./providers/claude-code": {
       "types": "./dist/src/providers/claude-code.d.ts",
       "import": "./src/providers/claude-code.ts",
@@ -45,6 +50,11 @@
       "types": "./dist/src/drivers/acp.d.ts",
       "import": "./src/drivers/acp.ts",
       "default": "./src/drivers/acp.ts"
+    },
+    "./drivers/antigravity": {
+      "types": "./dist/src/drivers/antigravity.d.ts",
+      "import": "./src/drivers/antigravity.ts",
+      "default": "./src/drivers/antigravity.ts"
     },
     "./drivers/codex": {
       "types": "./dist/src/drivers/codex.d.ts",

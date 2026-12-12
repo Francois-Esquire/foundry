@@ -27,6 +27,10 @@
       "types": "./dist/providers.d.ts",
       "default": "./dist/providers.js"
     },
+    "./providers/antigravity": {
+      "types": "./dist/providers/antigravity.d.ts",
+      "default": "./dist/providers/antigravity.js"
+    },
     "./providers/claude-code": {
       "types": "./dist/providers/claude-code.d.ts",
       "default": "./dist/providers/claude-code.js"

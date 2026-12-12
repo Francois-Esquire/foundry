@@ -4,10 +4,11 @@ import { gc } from "bun";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { stateDatabase } from "~/layout";
+import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";
 
-const TEST_PROVIDERS = ["claude-code", "codex", "pi"] as const;
+const TEST_PROVIDERS = ["antigravity", "claude-code", "codex", "pi"] as const;
 
 export const PROVIDERS_TEMPLATE_ENV = "MARBLES_TEST_PROVIDERS_DB";
 
@@ -17,6 +18,9 @@ export async function makeProvidersTemplate(
 ): Promise<string> {
   const file = join(dir, "providers-template.db");
   const bins = new Map<string, string>();
+  if (ids.includes("antigravity")) {
+    bins.set("antigravity", fakeAntigravity(dir));
+  }
   if (ids.includes("claude-code")) {
     bins.set("claude-code", fakeClaude(dir));
   }

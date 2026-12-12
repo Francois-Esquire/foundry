@@ -151,9 +151,12 @@ export async function applyAcpRuntimeMode(
   sessionId: string,
   mode: RuntimeMode,
   sessionResponse: Record<string, unknown>,
-  options: Pick<AcpDriverOptions, "modeConfigOption" | "runtimeModeMap">,
+  options: Pick<
+    AcpDriverOptions,
+    "modeConfigOption" | "resolveRuntimeModeId" | "runtimeModeMap"
+  >,
   previousMode?: RuntimeMode | "unknown"
-): Promise<void> {
+): Promise<string | undefined> {
   const configOption = options.modeConfigOption;
   const configValue = configOption?.values[mode];
   if (configOption !== undefined && configValue !== undefined) {
@@ -166,25 +169,28 @@ export async function applyAcpRuntimeMode(
         value: configValue,
       });
     }
-    return;
+    return undefined;
   }
-  const mappedModeId = options.runtimeModeMap?.[mode];
+  const modes = record(sessionResponse.modes);
+  const mappedModeId =
+    options.resolveRuntimeModeId?.(mode, modes) ??
+    options.runtimeModeMap?.[mode];
   if (mappedModeId !== undefined) {
-    const modes = record(sessionResponse.modes);
     if (modes.currentModeId === mappedModeId) {
-      return;
+      return mappedModeId;
     }
     await connection.request("session/set_mode", {
       modeId: mappedModeId,
       sessionId,
     });
-    return;
+    return mappedModeId;
   }
   if (previousMode !== undefined && previousMode !== mode) {
     throw new Error(
       `Cannot switch ACP session from "${previousMode}" to unmapped runtime mode "${mode}".`
     );
   }
+  return undefined;
 }
 
 function extractAcpConfigOptions(
