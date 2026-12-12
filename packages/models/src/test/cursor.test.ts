@@ -81,6 +81,8 @@ class FakeCursorWorker implements CliProcess {
   nextSteerOutcome: "complete_delivered" | "queued" | "revert_to_followup" =
     "complete_delivered";
   onCancel: ((sendId: string) => void) | undefined;
+  holdOpen: ((id: string | number) => void) | undefined;
+  holdCancel: ((id: string | number, sendId: string) => void) | undefined;
   nextOpenError:
     | {
         readonly code: number;
@@ -152,6 +154,12 @@ class FakeCursorWorker implements CliProcess {
       }
       switch (message.method) {
         case "open": {
+          if (this.holdOpen !== undefined) {
+            const hook = this.holdOpen;
+            this.holdOpen = undefined;
+            hook(id);
+            return;
+          }
           if (this.nextOpenError !== undefined) {
             const err = this.nextOpenError;
             this.nextOpenError = undefined;
@@ -199,6 +207,12 @@ class FakeCursorWorker implements CliProcess {
             typeof params.sendId === "string"
               ? params.sendId
               : (this.lastSendId ?? "send-1");
+          if (this.holdCancel !== undefined) {
+            const hook = this.holdCancel;
+            this.holdCancel = undefined;
+            hook(id, sendId);
+            return;
+          }
           this.send({ id, jsonrpc: "2.0", result: { ok: true } });
           this.onCancel?.(sendId);
           return;
@@ -710,6 +724,90 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     expect(lateWorker.killed, "early interrupt kills spawned worker").toBe(
       true
     );
+
+    const openReceived = Promise.withResolvers<void>();
+    let openHoldWorker: FakeCursorWorker | undefined;
+    const openInterruptDriver = createCursorDriver({
+      agentId: "agent-open-int",
+      cwd: "/workspace",
+      executable: "/opt/foundry/bin/foundry-cursor-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        openHoldWorker = new FakeCursorWorker();
+        openHoldWorker.holdOpen = () => {
+          openReceived.resolve();
+        };
+        return openHoldWorker;
+      },
+    });
+    const openRunPromise = openInterruptDriver.run(
+      runOptions({ input: "interrupt during open", profile: AUTO_PROFILE })
+    );
+    await openReceived.promise;
+    await openInterruptDriver.interrupt?.();
+    const openStream = await openRunPromise;
+    const openParts = (await collect(openStream)) as StreamPart[];
+    expect(
+      openParts,
+      "interrupt during in-flight open returns abort stream without error"
+    ).toEqual([{ type: "abort" }]);
+    expect(openHoldWorker?.killed, "open worker closed on interrupt").toBe(
+      true
+    );
+
+    const cancelReceived = Promise.withResolvers<{
+      readonly id: string | number;
+      readonly sendId: string;
+    }>();
+    let tokenWorker: FakeCursorWorker | undefined;
+    const tokenDriver = createCursorDriver({
+      agentId: "agent-turn-token",
+      cwd: "/workspace",
+      executable: "/opt/foundry/bin/foundry-cursor-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        tokenWorker = new FakeCursorWorker();
+        tokenWorker.holdCancel = (id, sendId) => {
+          cancelReceived.resolve({ id, sendId });
+        };
+        return tokenWorker;
+      },
+    });
+    const turn1Stream = await tokenDriver.run(
+      runOptions({ input: "turn 1", profile: AUTO_PROFILE })
+    );
+    const turn1Parts = collect(turn1Stream);
+    const turn1Interrupt = tokenDriver.interrupt?.();
+    const heldCancel = await cancelReceived.promise;
+    tokenWorker?.emitRunDone(
+      { id: "run-t1", status: "finished" },
+      heldCancel.sendId
+    );
+    await turn1Parts;
+
+    const turn2Stream = await tokenDriver.run(
+      runOptions({ input: "turn 2", profile: AUTO_PROFILE })
+    );
+    const turn2Parts = collect(turn2Stream);
+    tokenWorker?.send({
+      error: { code: -32_000, message: "late cancel error" },
+      id: heldCancel.id,
+      jsonrpc: "2.0",
+    });
+    await turn1Interrupt;
+    expect(
+      tokenWorker?.killed,
+      "stale turn 1 cancel response does not close warm worker during turn 2"
+    ).toBe(false);
+    tokenWorker?.emitDelta({ text: "turn 2 ok", type: "text-delta" });
+    tokenWorker?.emitRunDone({ id: "run-t2", status: "finished" });
+    expect(
+      await turn2Parts,
+      "turn 2 completes normally after stale turn 1 cancel settles"
+    ).toContainEqual(
+      expect.objectContaining({ text: "turn 2 ok", type: "text-delta" })
+    );
+    await tokenDriver.close?.();
 
     const expiredDriver = createCursorDriver({
       agentId: "agent-expired",

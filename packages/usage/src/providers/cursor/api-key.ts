@@ -81,8 +81,8 @@ function createAbortRace(
   let listener: (() => void) | undefined;
   const promise = new Promise<never>((_resolve, reject) => {
     listener = () => {
-      onAbort?.();
       reject(abortError());
+      onAbort?.();
     };
     if (signal.aborted) {
       listener();
@@ -121,6 +121,7 @@ export async function readBoundedJson(
         response.arrayBuffer(),
         abort.promise,
       ]);
+      signal?.throwIfAborted();
       if (buffer.byteLength > maxBytes) {
         throw new Error("Cursor usage response exceeded maximum allowed size.");
       }
@@ -154,6 +155,7 @@ export async function readBoundedJson(
     abort.cleanup();
     reader.releaseLock();
   }
+  signal?.throwIfAborted();
   const combined = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {

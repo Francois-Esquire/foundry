@@ -290,5 +290,34 @@ describe("Cursor usage provider", () => {
       "aborts stalled response body when timeoutMs expires"
     ).rejects.toThrow();
     expect(bodyCancelled, "stalled reader cancelled on timeout").toBe(true);
+
+    let partialBodyCancelled = false;
+    await expect(
+      readCursorLimits({
+        authToken: "tok-stall-after-json",
+        fetch: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                partialBodyCancelled = true;
+              },
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    JSON.stringify({ planUsage: { totalPercentUsed: 42 } })
+                  )
+                );
+              },
+            }),
+            { status: 200 }
+          ),
+        timeoutMs: 30,
+      }),
+      "rejects when stream emits valid JSON then stalls past timeoutMs"
+    ).rejects.toThrow();
+    expect(
+      partialBodyCancelled,
+      "stalled post-JSON reader cancelled on timeout"
+    ).toBe(true);
   });
 });

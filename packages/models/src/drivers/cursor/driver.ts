@@ -102,6 +102,9 @@ export function createCursorDriver(
   let activeSendId: string | undefined;
   let lastPostureKey: string | undefined;
   let sendCounter = 0;
+  let turnCounter = 0;
+  let activeTurnToken = 0;
+  let interruptedTurnToken = 0;
   let running = false;
   let acceptingEvents = false;
   let deferredInterrupt = false;
@@ -112,6 +115,7 @@ export function createCursorDriver(
 
   const finishTurn = () => {
     running = false;
+    activeTurnToken = 0;
     acceptingEvents = false;
     deferredInterrupt = false;
     interruptRequested = false;
@@ -324,7 +328,9 @@ export function createCursorDriver(
         nativeAgentId = undefined;
         lastPostureKey = undefined;
         if (running) {
-          queue?.push({ error, type: "error" });
+          queue?.push(
+            interruptRequested ? { type: "abort" } : { error, type: "error" }
+          );
         }
         finishTurn();
       },
@@ -464,7 +470,8 @@ export function createCursorDriver(
 
   const cancelSentTurn = async (
     livePeer: JsonRpcPeer,
-    sendId: string
+    sendId: string,
+    token: number
   ): Promise<void> => {
     const settled = turnSettled?.promise;
     const cancelAccepted = await livePeer
@@ -473,10 +480,10 @@ export function createCursorDriver(
         () => true,
         () => false
       );
-    if (cancelAccepted && settled !== undefined && running) {
+    if (cancelAccepted && settled !== undefined && activeTurnToken === token) {
       await awaitWithTimeout(settled, WORKER_CANCEL_GRACE_MS);
     }
-    if (peer === livePeer && running) {
+    if (peer === livePeer && activeTurnToken === token) {
       livePeer.close(new Error("Cursor turn interrupted."));
     }
   };
@@ -486,7 +493,8 @@ export function createCursorDriver(
     run: DriverRun,
     posture: ReturnType<typeof resolveCursorPosture>,
     text: string,
-    customTools: readonly CursorWorkerCustomTool[] | undefined
+    customTools: readonly CursorWorkerCustomTool[] | undefined,
+    token: number
   ) => {
     const createdSession = await ensureSessionOpen(
       livePeer,
@@ -514,14 +522,55 @@ export function createCursorDriver(
         sessionId: workerSessionId,
       })
     );
-    if (!running) {
+    if (activeTurnToken !== token) {
       return;
     }
     const finalSendId = nonEmpty(sent.sendId) ?? requestedSendId;
     activeSendId = finalSendId;
     if (interruptRequested) {
-      await cancelSentTurn(livePeer, finalSendId);
+      await cancelSentTurn(livePeer, finalSendId, token);
     }
+  };
+
+  const beginTurnState = (): {
+    readonly token: number;
+    readonly turnQueue: ReturnType<typeof eventStream<StreamPart>>;
+  } => {
+    turnCounter += 1;
+    const token = turnCounter;
+    running = true;
+    activeTurnToken = token;
+    acceptingEvents = false;
+    deferredInterrupt = false;
+    interruptRequested = false;
+    seenHostToolCallIds.clear();
+    turnSettled = Promise.withResolvers<void>();
+    const turnQueue = eventStream<StreamPart>();
+    queue = turnQueue;
+    return { token, turnQueue };
+  };
+
+  const handleRunError = (
+    error: unknown,
+    token: number,
+    rpcTouched: boolean,
+    turnQueue: ReturnType<typeof eventStream<StreamPart>>
+  ): AsyncIterable<StreamPart> => {
+    if (interruptedTurnToken === token) {
+      if (activeTurnToken === token) {
+        turnQueue.push({ type: "abort" });
+        if (rpcTouched) {
+          peer?.close(new Error("Cursor turn interrupted."));
+        }
+        finishTurn();
+      }
+      return turnQueue.stream;
+    }
+    if (rpcTouched) {
+      peer?.close();
+    }
+    finishTurn();
+    throw error;
   };
 
   return {
@@ -542,17 +591,19 @@ export function createCursorDriver(
     },
     id: "cursor",
     async interrupt() {
-      if (!running) {
+      const token = activeTurnToken;
+      if (!running || token === 0) {
         return;
       }
       interruptRequested = true;
+      interruptedTurnToken = token;
       const livePeer = peer;
       const sendId = activeSendId;
       if (livePeer && sendId) {
-        await cancelSentTurn(livePeer, sendId);
+        await cancelSentTurn(livePeer, sendId, token);
         return;
       }
-      if (livePeer && peer === livePeer && running) {
+      if (livePeer && peer === livePeer && activeTurnToken === token) {
         livePeer.close(new Error("Cursor turn interrupted."));
       }
     },
@@ -561,13 +612,7 @@ export function createCursorDriver(
         throw new Error("Cursor driver already has an active turn.");
       }
       run.signal.throwIfAborted();
-      running = true;
-      acceptingEvents = false;
-      deferredInterrupt = false;
-      interruptRequested = false;
-      seenHostToolCallIds.clear();
-      turnSettled = Promise.withResolvers<void>();
-      queue = eventStream<StreamPart>();
+      const { token, turnQueue } = beginTurnState();
       let rpcTouched = false;
 
       try {
@@ -575,7 +620,7 @@ export function createCursorDriver(
         const text = inputText(run.input);
         const customTools = await serializeHostTools(run);
         if (await abortForEarlyInterrupt()) {
-          return queue.stream;
+          return turnQueue.stream;
         }
         run.signal.throwIfAborted();
         currentRun = run;
@@ -585,7 +630,7 @@ export function createCursorDriver(
           await startWorker(run);
         }
         if (await abortForEarlyInterrupt()) {
-          return queue.stream;
+          return turnQueue.stream;
         }
         const livePeer = peer;
         if (!livePeer) {
@@ -593,16 +638,12 @@ export function createCursorDriver(
         }
         events?.setRun(run);
         if (bindTurnAbort(livePeer, run.signal)) {
-          return queue.stream;
+          return turnQueue.stream;
         }
-        await dispatchTurn(livePeer, run, posture, text, customTools);
-        return queue.stream;
+        await dispatchTurn(livePeer, run, posture, text, customTools, token);
+        return turnQueue.stream;
       } catch (error) {
-        if (rpcTouched) {
-          peer?.close();
-        }
-        finishTurn();
-        throw error;
+        return handleRunError(error, token, rpcTouched, turnQueue);
       }
     },
     async steer(input) {
