@@ -2,12 +2,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, type Stats, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import type { TextGenerator } from "@foundry/models";
-import {
-  createHermesTextGenerator,
-  hermesModels,
-  hermesProvider,
-} from "@foundry/models/providers/hermes";
+import { hermesModels, hermesProvider } from "@foundry/models/providers/hermes";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import {
@@ -28,7 +23,6 @@ import { configurableProvider } from "~/lib/providers/plugins";
 import {
   BIN,
   type Bin,
-  createCatalogTextGenerator,
   credentialReference,
   withoutVariables,
 } from "~/providers/cli";
@@ -135,14 +129,14 @@ function isHermesAgentBinary(
     timeout: HERMES_PROBE_TIMEOUT_MS,
     windowsHide: true,
   });
-  let valid = false;
-  if (probed.error === undefined && probed.status === 0) {
-    const output = `${probed.stdout ?? ""}\n${probed.stderr ?? ""}`;
-    valid =
-      HERMES_AGENT_BANNER_PATTERN.test(output) ||
-      (HERMES_ACP_SUBCOMMAND_PATTERN.test(output) &&
-        !JAVASCRIPT_ENGINE_PATTERN.test(output));
+  if (probed.error !== undefined || probed.status !== 0) {
+    return false;
   }
+  const output = `${probed.stdout ?? ""}\n${probed.stderr ?? ""}`;
+  const valid =
+    HERMES_AGENT_BANNER_PATTERN.test(output) ||
+    (HERMES_ACP_SUBCOMMAND_PATTERN.test(output) &&
+      !JAVASCRIPT_ENGINE_PATTERN.test(output));
   if (hermesProbeCache.size >= HERMES_PROBE_CACHE_LIMIT) {
     const oldest = hermesProbeCache.keys().next().value;
     if (oldest !== undefined) {
@@ -224,50 +218,19 @@ export const hermes = configurableProvider<HermesSettings>(
     create: ({ defaults, env: host, id, models, settings }) => {
       const path = resolveHermesBinary(settings, host);
       const account = resolveHermesAccount(host, settings);
-      const resolveGenerator = (): TextGenerator => {
-        const runtimeEnv = localHermesEnvironment(host, {
-          ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
-          ...(account.apiKeyEnvVar === undefined
-            ? {}
-            : { apiKeyEnvVar: account.apiKeyEnvVar }),
-          ...(settings.hermesHome === undefined
-            ? {}
-            : { hermesHome: settings.hermesHome }),
-        });
-        return createHermesTextGenerator({
+      const provider = hermesProvider({
+        config: {
+          available: path !== null && models.length > 0,
           ...(path === null ? {} : { binPath: path }),
-          env: runtimeEnv,
-          id,
           ...(account.upstreamProvider === undefined
             ? {}
             : { upstreamProvider: account.upstreamProvider }),
-        });
-      };
-      const baseTextGenerator: TextGenerator = {
-        generate: (request) => resolveGenerator().generate(request),
-        generateObject: (request) => resolveGenerator().generateObject(request),
-      };
-      const textGenerator = createCatalogTextGenerator(
-        baseTextGenerator,
-        models,
-        defaults?.text
-      );
-      const provider = Object.assign(
-        hermesProvider({
-          config: {
-            available: path !== null && models.length > 0,
-            ...(path === null ? {} : { binPath: path }),
-            ...(account.upstreamProvider === undefined
-              ? {}
-              : { upstreamProvider: account.upstreamProvider }),
-          },
-          env: account.env,
-          id,
-          models: [...models],
-          ...(defaults ? { defaults } : {}),
-        }),
-        { textGenerator }
-      );
+        },
+        env: account.env,
+        id,
+        models: [...models],
+        ...(defaults ? { defaults } : {}),
+      });
       return {
         execution: {
           ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
@@ -308,7 +271,6 @@ export const hermes = configurableProvider<HermesSettings>(
           }),
         },
         provider,
-        textGenerator,
         ...(account.apiKey ? { usage: meteredAccount({ name: id }) } : {}),
       };
     },

@@ -13,8 +13,6 @@ import {
 } from "@foundry/models/drivers/hermes";
 import {
   createHermesDriver,
-  createHermesTextGenerator,
-  HERMES_DEFAULT_TEXT_TIMEOUT_MS,
   type HermesDriverOptions,
   hermesModels,
   hermesModelVendor,
@@ -168,7 +166,7 @@ describeTurnDriverContract("hermes", () => {
   };
 });
 
-describe("Hermes ACP turn driver, model discovery, and text generator", () => {
+describe("Hermes ACP turn driver and model discovery", () => {
   it("sweeps Hermes capabilities, binary argv, provider:model encoding, load-only policy, settle/drain windows, real MCP wire matching, and fail-closed guards", async () => {
     expect(HERMES_CAPABILITIES.supportedRuntimeModes).toEqual([
       "approval-required",
@@ -176,7 +174,6 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     expect(HERMES_CAPABILITIES.deferredApprovals).toBe(false);
     expect(HERMES_DEFAULT_POST_PROMPT_SETTLE_MS).toBe(250);
     expect(HERMES_DEFAULT_POST_LOAD_DRAIN_MS).toBe(100);
-    expect(HERMES_DEFAULT_TEXT_TIMEOUT_MS).toBe(120_000);
 
     expect(resolveHermesArgv("/opt/foundry/bin/hermes-acp")).toEqual([]);
     expect(resolveHermesArgv("hermes-acp")).toEqual([]);
@@ -720,7 +717,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     await sandboxDriver.close?.();
   });
 
-  it("discovers models with hermesModels (sanitizing errors), wires hermesProvider, and runs createHermesTextGenerator", async () => {
+  it("discovers models with hermesModels (sanitizing errors) and wires hermesProvider without a host textGenerator", async () => {
     await expect(
       hermesModels({ env: {} }),
       "hermesModels requires HOME or HERMES_HOME"
@@ -812,73 +809,11 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     expect(provider.id).toBe("hermes");
     expect(provider.models).toHaveLength(3);
     expect(provider.turnLimit).toBe("unsupported");
-    expect(provider.textGenerator).toBeDefined();
-    expect(hermesProvider().available).toBe(false);
-
-    const peers: FakeAcpPeer[] = [];
-    const genSpawned: {
-      argv: readonly string[];
-      env: Readonly<Record<string, string>>;
-    }[] = [];
-    const generator = createHermesTextGenerator({
-      binPath: "/usr/local/bin/hermes",
-      env: { HERMES_YOLO_MODE: "1", OPENROUTER_API_KEY: "test-key" },
-      postPromptSettleMs: 100,
-      spawn: async (argv, spawnOptions) => {
-        genSpawned.push({ argv, env: spawnOptions.env });
-        const peer = new FakeAcpPeer(HERMES_PEER_DEFAULTS);
-        peers.push(peer);
-        peer.waitForPrompt().then(() => {
-          const promptText = (
-            peer.messages.find((m) => m.method === "session/prompt")?.params as
-              | { prompt?: { text?: string }[] }
-              | undefined
-          )?.prompt?.[0]?.text;
-          const reply = promptText?.includes("Return only JSON")
-            ? '```json\n{"ok":true,"count":3}\n```'
-            : "hermes generated text";
-          peer.emitUpdate({
-            content: { text: reply, type: "text" },
-            sessionUpdate: "agent_message_chunk",
-          });
-          peer.finishPrompt("end_turn");
-          peer.emitUpdate({
-            sessionUpdate: "usage_update",
-            usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
-          });
-        });
-        return peer;
-      },
-      upstreamProvider: "openrouter",
-    });
-
-    const textResult = await generator.generate({
-      modelId: "qwen2.5:7b",
-      prompt: "Say hello",
-    });
-    expect(genSpawned[0]?.argv).toEqual(["/usr/local/bin/hermes", "acp"]);
-    expect(genSpawned[0]?.env.HERMES_YOLO_MODE).toBeUndefined();
-    expect(textResult.text).toBe("hermes generated text");
-    expect(textResult.usage).toMatchObject({
-      inputTokens: 80,
-      outputTokens: 20,
-      totalTokens: 100,
-    });
     expect(
-      peers[0]?.messages.filter((m) => m.method === "session/set_model")
-    ).toEqual([
-      expect.objectContaining({
-        params: {
-          modelId: "openrouter:qwen2.5:7b",
-          sessionId: "acp-session-1",
-        },
-      }),
-    ]);
-
-    const objectResult = await generator.generateObject({
-      prompt: "Return status",
-      schema: z.object({ count: z.number(), ok: z.boolean() }),
-    });
-    expect(objectResult.output).toEqual({ count: 3, ok: true });
+      provider.textGenerator,
+      "withholds host textGenerator because Hermes runs built-in tools in-process"
+    ).toBeUndefined();
+    expect(hermesProvider().available).toBe(false);
+    expect(hermesProvider().textGenerator).toBeUndefined();
   });
 });

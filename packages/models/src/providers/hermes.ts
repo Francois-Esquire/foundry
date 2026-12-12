@@ -6,9 +6,8 @@ import {
   createHermesDriver as createPortableHermesDriver,
   type HermesDriverOptions as PortableHermesDriverOptions,
 } from "./hermes/driver";
-import { createHermesTextGenerator } from "./hermes/text-generator";
 
-// biome-ignore lint/performance/noBarrelFile: Node Hermes provider subpath exposes the driver, models, text generator, and provider factory.
+// biome-ignore lint/performance/noBarrelFile: Node Hermes provider subpath exposes the driver, models, and provider factory.
 export {
   encodeHermesModelId,
   HERMES_CAPABILITIES,
@@ -24,11 +23,6 @@ export {
   hermesModels,
   hermesModelVendor,
 } from "./hermes/models";
-export {
-  createHermesTextGenerator,
-  HERMES_DEFAULT_TEXT_TIMEOUT_MS,
-  type HermesTextGeneratorOptions,
-} from "./hermes/text-generator";
 
 export interface HermesDriverOptions extends PortableHermesDriverOptions {
   readonly stdioBridgeCommand?: string;
@@ -66,15 +60,6 @@ export interface HermesProviderOptions {
 export function hermesProvider(options: HermesProviderOptions = {}): Provider {
   const id = options.id ?? "hermes";
   const config = options.config ?? {};
-  const textGenerator = createHermesTextGenerator({
-    ...(config.argv === undefined ? {} : { argv: config.argv }),
-    ...(config.binPath === undefined ? {} : { binPath: config.binPath }),
-    ...(options.env === undefined ? {} : { env: options.env }),
-    id,
-    ...(config.upstreamProvider === undefined
-      ? {}
-      : { upstreamProvider: config.upstreamProvider }),
-  });
 
   return {
     get available() {
@@ -83,7 +68,6 @@ export function hermesProvider(options: HermesProviderOptions = {}): Provider {
     ...(options.defaults ? { defaults: options.defaults } : {}),
     id,
     models: [...(options.models ?? [])],
-    textGenerator,
     turnLimit: "unsupported",
   };
 }

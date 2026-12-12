@@ -275,6 +275,7 @@ describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, an
       "claude-code",
       "codex",
       "pi",
+      "antigravity",
       "hermes",
     ]);
 
@@ -400,6 +401,29 @@ process.exit(0);`
     });
     expect(isAbsolute(relCliInstance.execution?.bin ?? "")).toBe(true);
     expect(relCliInstance.execution?.bin).toBe(cliBin);
+
+    const flakyBin = join(root, "flaky-bin");
+    mkdirSync(flakyBin);
+    const flakyMarker = join(root, "flaky-probed-once");
+    writeExecutable(
+      join(flakyBin, "hermes"),
+      `import { existsSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(flakyMarker)};
+if (!existsSync(marker)) {
+  writeFileSync(marker, "failed-once");
+  process.exit(1);
+}
+process.stdout.write("Hermes Agent - AI assistant\\n  acp  Start ACP adapter\\n");
+process.exit(0);`
+    );
+    expect(
+      hermes.detect?.({ env: { PATH: flakyBin } }),
+      "first transient probe failure returns null without caching false"
+    ).toBeNull();
+    expect(
+      hermes.detect?.({ env: { PATH: flakyBin } }),
+      "subsequent probe succeeds without changing executable on disk"
+    ).toEqual({});
 
     expect(
       () =>
@@ -621,10 +645,16 @@ process.exit(0);`
       }),
     ]);
 
-    const generated = await apiKeyInstance.textGenerator?.generate({
-      prompt: "Ping",
-    });
-    expect(generated?.text).toBe("hermes-local-ok");
+    expect(
+      apiKeyInstance.textGenerator,
+      "withholds host textGenerator on Marbles provider instance"
+    ).toBeUndefined();
+    expect(
+      apiKeyInstance.provider.textGenerator,
+      "withholds host textGenerator on wrapped hermesProvider"
+    ).toBeUndefined();
+    expect(bothInstance.textGenerator).toBeUndefined();
+    expect(bothInstance.provider.textGenerator).toBeUndefined();
 
     const customHome = join(root, "custom-hermes-home");
     mkdirSync(customHome, { recursive: true });

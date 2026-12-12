@@ -191,6 +191,7 @@ export async function hermesModels(
   }
   const binPath = options.binPath ?? "hermes-acp";
   const argv = resolveHermesArgv(binPath, options.argv);
+  const usingDefaultSpawn = options.spawn === undefined;
   const spawnFn = options.spawn ?? defaultSpawn();
   const initializeTimeoutMs =
     options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
@@ -258,16 +259,23 @@ export async function hermesModels(
     abortController.abort();
     connection?.close(new Error("Hermes model discovery completed."));
     const pending: Promise<unknown>[] = [];
-    if (child !== undefined) {
-      pending.push(
-        Promise.resolve()
-          .then(() => child?.kill())
-          .catch(() => undefined),
-        child.exited.catch(() => undefined)
-      );
+    const killChild =
+      child === undefined
+        ? undefined
+        : () =>
+            Promise.resolve()
+              .then(() => child?.kill())
+              .catch(() => undefined);
+    if (usingDefaultSpawn) {
+      await killChild?.();
+    } else if (killChild !== undefined) {
+      pending.push(killChild());
     }
     if (connection !== undefined) {
       pending.push(connection.settled.catch(() => undefined));
+    }
+    if (child !== undefined) {
+      pending.push(child.exited.catch(() => undefined));
     }
     if (pending.length > 0) {
       await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);
