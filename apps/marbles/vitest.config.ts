@@ -8,7 +8,15 @@ export default defineConfig({
       ["@foundry.sh/marbles", "src/authoring/index.ts"],
       ["@foundry.sh/marbles/lib", "src/entries/lib.ts"],
       ["@foundry.sh/marbles/providers", "src/authoring/providers.ts"],
-      ...["antigravity", "claude-code", "codex", "gateway", "pi", "vercel"].map(
+      ...[
+        "antigravity",
+        "claude-code",
+        "codex",
+        "gateway",
+        "hermes",
+        "pi",
+        "vercel",
+      ].map(
         (name) =>
           [
             `@foundry.sh/marbles/providers/${name}`,

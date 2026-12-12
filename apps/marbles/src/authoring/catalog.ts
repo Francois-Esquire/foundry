@@ -50,6 +50,7 @@ const ORIGIN_LINE = /:\d+$/;
 const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set([
   ...CLI_HARNESS_IDS,
   "antigravity",
+  "hermes",
 ]);
 
 export class Catalog {
