@@ -995,13 +995,18 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       stop: (error) => connection?.close(error),
     });
 
-    const liveConnection = new AcpConnection(child, {
+    let liveConnection: AcpConnection | undefined;
+    let closedDuringConstruction = false;
+    liveConnection = new AcpConnection(child, {
       label: driverId,
       onClose: (error) => {
-        trackSettling(liveConnection);
+        if (liveConnection === undefined) {
+          closedDuringConstruction = true;
+        } else {
+          trackSettling(liveConnection);
+        }
         const closedEvents = events;
-        const owned = connection === liveConnection;
-        if (owned) {
+        if (liveConnection !== undefined && connection === liveConnection) {
           connection = undefined;
           protocolCapabilities = undefined;
           initResult = {};
@@ -1033,6 +1038,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       onMessage: receive,
       signal: initAbort.signal,
     });
+    if (closedDuringConstruction) {
+      trackSettling(liveConnection);
+    }
 
     try {
       const requestedVersion =
@@ -1086,26 +1094,29 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   ): Promise<void> => {
     const deferBridgeClose =
       connection === undefined && settlingConnections.size > 0;
+    const shouldCloseReusable =
+      !sessionConfigured && activeSessionId !== undefined;
+    const capturedReusable = shouldCloseReusable
+      ? reusableAcpBridge
+      : undefined;
+    const shouldTeardownTurn = turnToken === expectedToken;
+    const pendingSettling = deferBridgeClose ? [...settlingConnections] : [];
+    if (shouldCloseReusable) {
+      resetSessionBinding();
+    }
     if (deferBridgeClose) {
       suspendAllBridges();
       turnBridge?.suspend?.();
       locallyCreatedBridge?.suspend?.();
     }
-    if (!sessionConfigured && activeSessionId !== undefined) {
-      resetSessionBinding();
-      if (!deferBridgeClose) {
-        await closeBridge(reusableAcpBridge);
-      }
-    }
-    if (turnToken === expectedToken) {
+    if (shouldTeardownTurn) {
       finishTurn(expectedToken, turnBridge, deferBridgeClose);
-      if (!deferBridgeClose) {
-        await teardownTurnBridge(turnBridge, expectedToken);
-      }
     }
-    if (deferBridgeClose) {
-      await Promise.all([...settlingConnections]);
-      await closeBridge(reusableAcpBridge);
+    if (pendingSettling.length > 0) {
+      await Promise.all(pendingSettling);
+    }
+    await closeBridge(capturedReusable);
+    if (shouldTeardownTurn || deferBridgeClose) {
       await teardownTurnBridge(turnBridge, expectedToken);
     }
     if (

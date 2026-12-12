@@ -837,4 +837,254 @@ describe("CLI line transport", () => {
       "ACP close() awaits bridge.close() before resolving"
     ).toBe(true);
   });
+
+  it("handles pre-aborted spawn in Codex/ACP without TDZ crash, bounds hanging Pi spawn in close(), and preserves replacement ACP reusable bridge", async () => {
+    const codexOrder: string[] = [];
+    const codexSpawnStarted = Promise.withResolvers<void>();
+    const codexSpawnGate = Promise.withResolvers<CliProcess>();
+    const codexKill = Promise.withResolvers<void>();
+    const codexChild = new FakeAppServer();
+    const originalCodexKill = codexChild.kill.bind(codexChild);
+    codexChild.kill = () => {
+      codexOrder.push("kill:start");
+      originalCodexKill();
+      return codexKill.promise.then(() => {
+        codexOrder.push("kill:done");
+      });
+    };
+    const codexAbort = new AbortController();
+    const codexDriver = createCodexDriver({
+      agentId: "agent-codex-abort-spawn",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: () => {
+        codexSpawnStarted.resolve();
+        return codexSpawnGate.promise;
+      },
+    });
+    let codexRunRejected: unknown;
+    const codexRunTask = codexDriver
+      .run(runOptions({ profile: PROFILE, signal: codexAbort.signal }))
+      .catch((error: unknown) => {
+        codexRunRejected = error;
+        codexOrder.push("run:rejected");
+      });
+    await codexSpawnStarted.promise;
+    codexAbort.abort(new Error("aborted during codex spawn"));
+    codexSpawnGate.resolve(codexChild);
+    await vi.waitFor(() => {
+      expect(codexOrder).toEqual(["kill:start"]);
+    });
+    expect(
+      codexRunRejected,
+      "Codex run() waits for async kill settlement before rejecting"
+    ).toBeUndefined();
+    codexKill.resolve();
+    await codexRunTask;
+    expect(
+      codexRunRejected instanceof ReferenceError,
+      "Codex pre-aborted spawn never throws TDZ ReferenceError"
+    ).toBe(false);
+    expect(codexOrder, "Codex run rejects only after kill settles").toEqual([
+      "kill:start",
+      "kill:done",
+      "run:rejected",
+    ]);
+    await codexDriver.close?.();
+
+    const acpSpawnOrder: string[] = [];
+    const acpSpawnStarted = Promise.withResolvers<void>();
+    const acpSpawnGate = Promise.withResolvers<CliProcess>();
+    const acpSpawnKill = Promise.withResolvers<void>();
+    const acpSpawnPeer = new FakeAcpPeer();
+    const originalAcpSpawnKill = acpSpawnPeer.kill.bind(acpSpawnPeer);
+    acpSpawnPeer.kill = () => {
+      acpSpawnOrder.push("kill:start");
+      originalAcpSpawnKill();
+      return acpSpawnKill.promise.then(() => {
+        acpSpawnOrder.push("kill:done");
+      });
+    };
+    const acpAbort = new AbortController();
+    const acpAbortDriver = createAcpDriver({
+      agentId: "agent-acp-abort-spawn",
+      binPath: "/opt/acp",
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: () => {
+        acpSpawnStarted.resolve();
+        return acpSpawnGate.promise;
+      },
+    });
+    let acpRunRejected: unknown;
+    const acpRunTask = acpAbortDriver
+      .run(runOptions({ profile: PROFILE, signal: acpAbort.signal }))
+      .catch((error: unknown) => {
+        acpRunRejected = error;
+        acpSpawnOrder.push("run:rejected");
+      });
+    await acpSpawnStarted.promise;
+    acpAbort.abort(new Error("aborted during acp spawn"));
+    acpSpawnGate.resolve(acpSpawnPeer);
+    await vi.waitFor(() => {
+      expect(acpSpawnOrder).toEqual(["kill:start"]);
+    });
+    expect(
+      acpRunRejected,
+      "ACP run() waits for async kill settlement before rejecting"
+    ).toBeUndefined();
+    acpSpawnKill.resolve();
+    await acpRunTask;
+    expect(
+      acpRunRejected instanceof ReferenceError,
+      "ACP pre-aborted spawn never throws TDZ ReferenceError"
+    ).toBe(false);
+    expect(acpSpawnOrder, "ACP run rejects only after kill settles").toEqual([
+      "kill:start",
+      "kill:done",
+      "run:rejected",
+    ]);
+    await acpAbortDriver.close?.();
+
+    const oldKill = Promise.withResolvers<void>();
+    const peer1 = new FakeAcpPeer({ mcpAcp: true });
+    const originalPeer1Kill = peer1.kill.bind(peer1);
+    peer1.kill = () => {
+      originalPeer1Kill();
+      return oldKill.promise;
+    };
+    const peer2 = new FakeAcpPeer({ mcpAcp: true });
+    const peers = [peer1, peer2];
+    const bridgeStates: { closed: boolean; id: number }[] = [];
+    const replacementDriver = createAcpDriver({
+      agentId: "agent-acp-reusable-race",
+      binPath: "/opt/acp",
+      createMcpBridge: async (context) => {
+        const state = { closed: false, id: bridgeStates.length + 1 };
+        bridgeStates.push(state);
+        return {
+          close: async () => {
+            state.closed = true;
+          },
+          mcpServers: [
+            { name: context.serverName, serverId: "s", type: "acp" },
+          ],
+          rebind: async () => undefined,
+          serverName: context.serverName,
+          suspend: () => undefined,
+        };
+      },
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: async () => peers.shift() as FakeAcpPeer,
+    });
+    const hostTools = {
+      ping: {
+        description: "ping",
+        execute: async () => "pong",
+        inputSchema: { jsonSchema: { type: "object" } },
+      } as never,
+    };
+    const failedTurn1 = replacementDriver
+      .run(
+        runOptions({
+          onSessionId: async () => {
+            peer1.sendRaw("not-json\n");
+          },
+          profile: PROFILE,
+          tools: hostTools,
+        })
+      )
+      .catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(peer1.killed).toBe(true);
+    });
+    const turn2Stream = await replacementDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: hostTools,
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    await peer2.waitForPrompt();
+    expect(bridgeStates, "two distinct reusable bridges created").toEqual([
+      { closed: false, id: 1 },
+      { closed: false, id: 2 },
+    ]);
+    oldKill.resolve();
+    await failedTurn1;
+    expect(
+      bridgeStates,
+      "failed turn cleanup closes only its own bridge and preserves replacement reusable bridge"
+    ).toEqual([
+      { closed: true, id: 1 },
+      { closed: false, id: 2 },
+    ]);
+    peer2.finishPrompt("end_turn");
+    await turn2Parts;
+    await replacementDriver.close?.();
+
+    vi.useFakeTimers();
+    try {
+      const piOrder: string[] = [];
+      const hangSpawnStarted = Promise.withResolvers<void>();
+      const hangSpawnGate = Promise.withResolvers<CliProcess>();
+      const lateKill = Promise.withResolvers<void>();
+      const lateChild = new FakePi();
+      const originalLateKill = lateChild.kill.bind(lateChild);
+      lateChild.kill = () => {
+        piOrder.push("kill:start");
+        originalLateKill();
+        return lateKill.promise.then(() => {
+          piOrder.push("kill:done");
+        });
+      };
+      const hangDriver = createPiDriver({
+        agentId: "agent-pi-hanging-spawn",
+        binPath: "/opt/pi",
+        cwd: "/workspace",
+        modelId: "anthropic/test",
+        spawn: () => {
+          hangSpawnStarted.resolve();
+          return hangSpawnGate.promise;
+        },
+        writeExtension: async () => ({
+          cleanup: async () => {
+            piOrder.push("extension:cleanup");
+          },
+          path: "/state/late.mjs",
+        }),
+      });
+      const hangRun = hangDriver
+        .run(runOptions({ profile: PROFILE }))
+        .catch(() => undefined);
+      await hangSpawnStarted.promise;
+      const hangClose = hangDriver.close?.().then(() => {
+        piOrder.push("close:done");
+      });
+      await vi.advanceTimersByTimeAsync(8000);
+      await hangClose;
+      expect(
+        piOrder,
+        "Pi close() returns bounded without deleting extension while hanging spawn is still pending"
+      ).toEqual(["close:done"]);
+
+      hangSpawnGate.resolve(lateChild);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        piOrder,
+        "late-resolving Pi spawn kills child before extension cleanup"
+      ).toEqual(["close:done", "kill:start"]);
+      lateKill.resolve();
+      await hangRun;
+      expect(
+        piOrder,
+        "late Pi extension cleanup runs strictly after late child kill settles"
+      ).toEqual(["close:done", "kill:start", "kill:done", "extension:cleanup"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

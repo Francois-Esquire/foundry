@@ -196,6 +196,90 @@ describe("guest harness spawn and environment guards", () => {
     }
   });
 
+  it("awaits guest child exit in guestSpawn CliProcess.kill() even when stdout/stderr close first", async () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const exitDeferred = Promise.withResolvers<{ readonly exitCode: number }>();
+    let exitCode: number | null = null;
+    let killed = false;
+    const delayedExitProc: SandboxPipedProcess = {
+      get exitCode() {
+        return exitCode;
+      },
+      exited: exitDeferred.promise,
+      kill() {
+        killed = true;
+        stdout.end();
+        stderr.end();
+        return true;
+      },
+      get killed() {
+        return killed;
+      },
+      off(event, listener) {
+        emitter.off(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      on(event, listener) {
+        emitter.on(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      once(event, listener) {
+        emitter.once(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      removeListener(event, listener) {
+        emitter.removeListener(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      stderr,
+      stdin,
+      stdout,
+    };
+    const runtime = createFakeDriver({
+      spawn: () => delayedExitProc,
+    });
+    const containers = createContainers({
+      driver: runtime,
+      instanceLabel: "guest-kill-awaits-exit",
+      store: new MemoryContainerStore(),
+    });
+    const container = await containers.start({ image: "fixture" });
+    try {
+      const spawn = guestSpawn(sessionSettings(container, "codex"), {
+        HOME: "/var/lib/foundry/sessions/abc",
+      });
+      const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
+        cwd: "/workspace",
+        env: {},
+        signal: new AbortController().signal,
+      });
+      let killResolved = false;
+      const killTask = Promise.resolve(child.kill("SIGTERM")).then(() => {
+        killResolved = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(killed, "sandbox child.kill invoked").toBe(true);
+      expect(
+        killResolved,
+        "CliProcess.kill waits for guest child.exited even after stdout/stderr close"
+      ).toBe(false);
+      exitCode = 0;
+      exitDeferred.resolve({ exitCode: 0 });
+      emitter.emit("exit", 0, "SIGTERM");
+      await killTask;
+      expect(
+        killResolved,
+        "CliProcess.kill resolves once guest child.exited resolves"
+      ).toBe(true);
+    } finally {
+      await containers.shutdown();
+    }
+  });
+
   it.each([
     ["claude-code", "ANTHROPIC_API_KEY", "sk-ant-rogue"],
     ["claude-code", "ANTHROPIC_BASE_URL", "https://hijack.example/v1"],

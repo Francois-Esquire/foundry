@@ -361,15 +361,21 @@ export function createCodexDriver(
         }
       },
     });
-    const liveConnection = new AppServerConnection(
+    let liveConnection: AppServerConnection | undefined;
+    let closedDuringConstruction = false;
+    liveConnection = new AppServerConnection(
       child,
       processAbort.signal,
       receive,
-      async (error) => {
-        trackSettling(liveConnection);
+      (error) => {
+        if (liveConnection === undefined) {
+          closedDuringConstruction = true;
+        } else {
+          trackSettling(liveConnection);
+        }
         const closedEvents = events;
         processAbort?.abort(error);
-        if (connection === liveConnection) {
+        if (liveConnection !== undefined && connection === liveConnection) {
           connection = undefined;
           events = undefined;
         }
@@ -381,16 +387,20 @@ export function createCodexDriver(
           queue?.push({ error, type: "error" });
         }
         finishTurn();
-        await closedEvents?.close();
+        closedEvents?.close().catch(() => undefined);
       }
     );
-    connection = liveConnection;
-    await connection.request("initialize", {
+    if (closedDuringConstruction) {
+      trackSettling(liveConnection);
+    } else {
+      connection = liveConnection;
+    }
+    await liveConnection.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "foundry", title: "Foundry", version: "0.1.0" },
     });
-    connection.notify("initialized");
-    await authenticate(connection, options);
+    liveConnection.notify("initialized");
+    await authenticate(liveConnection, options);
   };
 
   return {

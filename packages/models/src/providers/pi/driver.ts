@@ -54,6 +54,28 @@ const NATIVE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const LATE_KILL_SETTLE_TIMEOUT_MS = 8000;
 const ignore = (): void => undefined;
 
+async function waitBounded(
+  promise: Promise<void>,
+  timeoutMs: number
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, timeoutMs);
+  });
+  try {
+    await Promise.race([promise.then(ignore, ignore), deadline]);
+    return !timedOut;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function killSpawnedChildBounded(child: CliProcess): Promise<void> {
   let killPromise: Promise<void>;
   try {
@@ -61,17 +83,7 @@ async function killSpawnedChildBounded(child: CliProcess): Promise<void> {
   } catch {
     return;
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, LATE_KILL_SETTLE_TIMEOUT_MS);
-  });
-  try {
-    await Promise.race([killPromise, deadline]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
+  await waitBounded(killPromise, LATE_KILL_SETTLE_TIMEOUT_MS);
 }
 const NATIVE_TOOLS = new Set([
   "read",
@@ -139,16 +151,27 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       const current = active;
       current?.abort.abort();
       current?.rpc?.close();
-      if (current) {
-        try {
-          await current.spawning;
+      if (!current) {
+        return;
+      }
+      let spawnCompleted = true;
+      try {
+        if (current.spawning !== undefined) {
+          spawnCompleted = await waitBounded(
+            current.spawning,
+            LATE_KILL_SETTLE_TIMEOUT_MS
+          );
+        }
+        if (spawnCompleted) {
           current.rpc?.close();
           await current.rpc?.settled.catch(() => undefined);
-        } finally {
+        }
+      } finally {
+        if (spawnCompleted) {
           await current.cleanup();
-          if (active === current) {
-            active = undefined;
-          }
+        }
+        if (active === current) {
+          active = undefined;
         }
       }
     },

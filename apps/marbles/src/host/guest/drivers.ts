@@ -166,9 +166,10 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   });
   return {
     exited,
-    kill: (signal) => {
+    kill: async (signal) => {
       if (child.exitCode === null) {
         child.kill(signal);
+        await exited.catch(() => undefined);
       }
     },
     stderr: readableFromSandbox(child.stderr),
