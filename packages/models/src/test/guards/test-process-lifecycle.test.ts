@@ -7,6 +7,7 @@ import {
   nodeStartedAt,
   processAlive,
 } from "@foundry/lib/node/process-identity";
+import { recordGroup } from "@foundry/lib/node/spawn-record";
 import {
   claudeCodeModels,
   createClaudeCodeDriver,
@@ -14,6 +15,7 @@ import {
   spawnRecordedCli,
 } from "@foundry/models/providers/claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { trackRecordedCliSpawner } from "../../providers/claude-code/spawn";
 import { runCliOneShot } from "../../providers/harness/cli-one-shot";
 import { collect, runOptions } from "../helpers/fake-app-server";
 import { createScriptedClaudeQuery } from "../helpers/fake-claude-query";
@@ -58,6 +60,13 @@ function isDescendantDeadOrZombie(pid: number): boolean {
     nodeStartedAt(pid) === null &&
     lookProcesses([pid])?.get(pid)?.exited === true
   );
+}
+
+function assertProcessGone(pid: number, label: string): void {
+  expect(
+    isDescendantDeadOrZombie(pid),
+    `${label}: ESRCH or exited zombie with null startedAt`
+  ).toBe(true);
 }
 
 async function waitForDirectProcessGone(
@@ -793,10 +802,10 @@ process.exit(0);
     expect(normalResult.exitCode, "normal exit code").toBe(0);
     expect(normalResult.stdout, "normal stdout").toBe('{"ok":true}');
     const normalGrandchildPid = await readPidFile(normalPidFile);
-    expect(
-      killZeroCode(normalGrandchildPid),
+    assertProcessGone(
+      normalGrandchildPid,
       "normal exit killed SIGTERM-ignoring grandchild before resolving"
-    ).toBe("ESRCH");
+    );
 
     const abortPidFile = join(readyDir, "abort-grandchild.pid");
     const abortFixture = makeGrandchildFixture(
@@ -827,10 +836,11 @@ process.exit(0);
     ).toEqual([true, true]);
     controller.abort(new Error("abort tree"));
     expect(await abortOutcome, "abort rejects with reason").toBe("abort tree");
-    expect(
-      [killZeroCode(abortParentPid), killZeroCode(abortGrandchildPid)],
-      "abort killed parent and grandchild before rejecting"
-    ).toEqual(["ESRCH", "ESRCH"]);
+    assertProcessGone(abortParentPid, "abort killed parent before rejecting");
+    assertProcessGone(
+      abortGrandchildPid,
+      "abort killed grandchild before rejecting"
+    );
 
     const timeoutPidFile = join(readyDir, "timeout-grandchild.pid");
     const timeoutFixture = makeGrandchildFixture(
@@ -858,10 +868,14 @@ process.exit(0);
     expect(await timeoutOutcome, "timeout rejects with exact message").toBe(
       "OneShotTimeout request timed out."
     );
-    expect(
-      [killZeroCode(timeoutParentPid), killZeroCode(timeoutGrandchildPid)],
-      "timeout killed parent and grandchild before rejecting"
-    ).toEqual(["ESRCH", "ESRCH"]);
+    assertProcessGone(
+      timeoutParentPid,
+      "timeout killed parent before rejecting"
+    );
+    assertProcessGone(
+      timeoutGrandchildPid,
+      "timeout killed grandchild before rejecting"
+    );
   }, 20_000);
 
   it("awaits recordGroup termination before removing cwd in claudeCodeModels and before resolving createClaudeCodeDriver.close()", async () => {
@@ -956,10 +970,10 @@ process.stdin.on("data", async (chunk) => {
       readFileSync(modelsCwdAliveOnSigtermFile, "utf8").trim(),
       "temporary cwd still existed while recordGroup signalled process group"
     ).toBe("true");
-    expect(
-      killZeroCode(modelsGrandchildPid),
+    assertProcessGone(
+      modelsGrandchildPid,
       "SIGTERM-ignoring grandchild dead before claudeCodeModels resolved"
-    ).toBe("ESRCH");
+    );
 
     const driverGrandchildPidFile = join(readyDir, "driver-grandchild.pid");
     const driverFixture = createManagedCliScript({
@@ -1024,9 +1038,147 @@ setInterval(() => {}, 60_000);
     await driver.close?.();
     await consumed;
 
-    expect(
-      [killZeroCode(spawnedPid as number), killZeroCode(driverGrandchildPid)],
-      "createClaudeCodeDriver.close() awaited full process group termination"
-    ).toEqual(["ESRCH", "ESRCH"]);
-  }, 20_000);
+    assertProcessGone(
+      spawnedPid as number,
+      "createClaudeCodeDriver.close() terminated parent"
+    );
+    assertProcessGone(
+      driverGrandchildPid,
+      "createClaudeCodeDriver.close() terminated grandchild"
+    );
+
+    const turnGrandchildPidFile = join(readyDir, "turn-grandchild.pid");
+    const turnFixture = createManagedCliScript({
+      name: "claude-turn-finish",
+      pollMs: 5000,
+      script: (watchdog) => `
+import { spawn } from "node:child_process";
+process.on("SIGTERM", () => {});
+spawn(
+  process.execPath,
+  ["--input-type=module", "-e", ${JSON.stringify(
+    grandchildCode(
+      watchdog,
+      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
+      `writeFileSync(${JSON.stringify(turnGrandchildPidFile)}, String(process.pid), "utf8");`
+    )
+  )}],
+  { stdio: "ignore" }
+);
+setInterval(() => {}, 60_000);
+`,
+      watchDir: false,
+    });
+    registerCleanup(() => turnFixture.remove({ graceMs: 100 }));
+
+    let turnPid: number | undefined;
+    const turnDriver = createClaudeCodeDriver({
+      agentId: "agent-turn-finish",
+      createQuery: ({ options: sdkOptions }) =>
+        createScriptedClaudeQuery(async (emit) => {
+          const spawned = sdkOptions?.spawnClaudeCodeProcess?.({
+            args: [],
+            command: turnFixture.bin,
+            cwd: readyDir,
+            env: process.env as Record<string, string>,
+            signal: new AbortController().signal,
+          });
+          turnPid = (spawned as { readonly pid?: number } | undefined)?.pid;
+          await vi.waitFor(
+            () => {
+              expect(existsSync(turnGrandchildPidFile)).toBe(true);
+            },
+            { interval: 20, timeout: 4000 }
+          );
+          await emit({
+            is_error: false,
+            stop_reason: "end_turn",
+            subtype: "success",
+            type: "result",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          } as never);
+        }).query,
+      cwd: readyDir,
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: (request) => spawnRecordedCli(request),
+    });
+    await collect(await turnDriver.run(runOptions()));
+    const turnGrandchildPid = Number(
+      readFileSync(turnGrandchildPidFile, "utf8").trim()
+    );
+    assertProcessGone(
+      turnPid as number,
+      "normal Claude turn completion stopped recorded parent"
+    );
+    assertProcessGone(
+      turnGrandchildPid,
+      "normal Claude turn completion stopped recorded grandchild"
+    );
+
+    const concurrentFixture = createManagedCliScript({
+      name: "claude-concurrent-stop",
+      pollMs: 5000,
+      script: "process.on('SIGTERM', () => {}); setInterval(() => {}, 60_000);",
+      watchDir: false,
+    });
+    registerCleanup(() => concurrentFixture.remove({ graceMs: 100 }));
+    const spawner = trackRecordedCliSpawner(spawnRecordedCli);
+    const concurrentChild = spawner.spawn({
+      args: [],
+      command: concurrentFixture.bin,
+      cwd: readyDir,
+      env: process.env as Record<string, string>,
+      signal: new AbortController().signal,
+    }) as { readonly pid?: number };
+    const concurrentPid = await waitForFixturePid(() =>
+      concurrentFixture.pids()
+    );
+    expect(concurrentPid).toBe(concurrentChild.pid);
+    const firstStop = spawner.stopAll();
+    const secondStop = spawner.stopAll().then(() => {
+      assertProcessGone(
+        concurrentPid,
+        "second concurrent stopAll() waited for in-flight teardown"
+      );
+    });
+    await Promise.all([firstStop, secondStop]);
+
+    const sharedAbort = new AbortController();
+    const added: EventListenerOrEventListenerObject[] = [];
+    const removed: EventListenerOrEventListenerObject[] = [];
+    const addSpy = vi.spyOn(sharedAbort.signal, "addEventListener");
+    const removeSpy = vi.spyOn(sharedAbort.signal, "removeEventListener");
+    addSpy.mockImplementation((type, listener, opts) => {
+      if (type === "abort" && listener !== null) {
+        added.push(listener);
+      }
+      AbortSignal.prototype.addEventListener.call(
+        sharedAbort.signal,
+        type,
+        listener,
+        opts
+      );
+    });
+    removeSpy.mockImplementation((type, listener, opts) => {
+      if (type === "abort" && listener !== null) {
+        removed.push(listener);
+      }
+      AbortSignal.prototype.removeEventListener.call(
+        sharedAbort.signal,
+        type,
+        listener,
+        opts
+      );
+    });
+    const quickChild = spawn(process.execPath, ["-e", "process.exit(0)"], {
+      detached: process.platform !== "win32",
+      stdio: "ignore",
+    });
+    const stopQuick = recordGroup(quickChild, { signal: sharedAbort.signal });
+    await stopQuick();
+    expect(added.length, "abort listener registered").toBe(1);
+    expect(removed, "recordGroup removed abort listener on settle").toEqual(
+      added
+    );
+  }, 25_000);
 });

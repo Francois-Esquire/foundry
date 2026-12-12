@@ -12,6 +12,7 @@ import {
   GUEST_SECURITY_ENVIRONMENT,
   type GuestAuthOptions,
   type GuestDescriptor,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver } from "~/lib/sandbox";
 
@@ -109,7 +110,7 @@ export function createHermesGuestDescriptor(
       });
       const chmodResult = await container.commands.exec(
         ["chmod", "600", envPath],
-        { signal }
+        { environment: TRUSTED_PREPARE_ENVIRONMENT, signal }
       );
       if (chmodResult.exitCode !== 0) {
         throw new Error(

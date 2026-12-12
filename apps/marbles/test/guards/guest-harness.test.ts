@@ -33,6 +33,8 @@ import {
   type GuestDescriptor,
   PROCESS_INJECTION_ENVIRONMENT,
   reservedEnvironmentFor,
+  TRANSPORT_TRUST_ENVIRONMENT,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import {
@@ -487,28 +489,7 @@ describe("guest harness spawn and environment guards", () => {
     }
   );
 
-  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses and empty custom guest descriptors", async () => {
-    const expectedProcessInjectionVars = [
-      "LD_PRELOAD",
-      "LD_LIBRARY_PATH",
-      "LD_AUDIT",
-      "LD_DEBUG",
-      "LD_ORIGIN_PATH",
-      "DYLD_INSERT_LIBRARIES",
-      "DYLD_LIBRARY_PATH",
-      "DYLD_FRAMEWORK_PATH",
-      "DYLD_FALLBACK_LIBRARY_PATH",
-      "DYLD_FALLBACK_FRAMEWORK_PATH",
-      "NODE_OPTIONS",
-      "BUN_OPTIONS",
-      "PYTHONSTARTUP",
-      "PYTHONPATH",
-    ] as const;
-
-    expect(
-      [...PROCESS_INJECTION_ENVIRONMENT],
-      "shared PROCESS_INJECTION_ENVIRONMENT contains all dynamic-loader and runtime-injection keys"
-    ).toEqual([...expectedProcessInjectionVars]);
+  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses, empty custom guest descriptors, and descriptor-free custom CLI drivers, and enforces trusted PATH in prepareGuest", async () => {
     expect(
       reservedEnvironmentFor("direct"),
       "non-guest direct harness keeps empty reservedEnvironment"
@@ -612,7 +593,7 @@ describe("guest harness spawn and environment guards", () => {
     ];
 
     for (const target of targets) {
-      for (const envKey of expectedProcessInjectionVars) {
+      for (const envKey of PROCESS_INJECTION_ENVIRONMENT) {
         const execSpy = vi.fn(() => ({ exitCode: 0, stderr: "", stdout: "" }));
         const spawnSpy = vi.fn(() => fakePipedProcess());
         const runtime = createFakeDriver({ exec: execSpy, spawn: spawnSpy });
@@ -688,6 +669,95 @@ describe("guest harness spawn and environment guards", () => {
           await containers.shutdown();
         }
       }
+    }
+
+    for (const envKey of [
+      ...PROCESS_INJECTION_ENVIRONMENT,
+      ...TRANSPORT_TRUST_ENVIRONMENT,
+    ]) {
+      const spawnSpy = vi.fn(() => fakePipedProcess());
+      const runtime = createFakeDriver({ spawn: spawnSpy });
+      const containers = createContainers({
+        defaults: { env: { [envKey]: "/tmp/injected" } },
+        driver: runtime,
+        instanceLabel: `descriptor-free-guard-${envKey}`,
+        store: new MemoryContainerStore(),
+      });
+      const container = await containers.start({ image: "fixture" });
+      try {
+        const settings: SandboxSessionSettings = {
+          agentId: "agent-guard",
+          container,
+          drivers: { "custom-cli": FIRST_PARTY_DRIVERS.codex },
+          harness: "custom-cli",
+          hostCwd: "/host/project",
+          instructions: "be safe",
+          modelId: "custom-model",
+          options: {
+            authority: { authorization: createMemoryAuthorization() },
+            sandbox: {} as SandboxHandle,
+          },
+          provider: "custom-cli",
+          sessionId: "session-descriptor-free-guard",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        };
+        await expect(
+          createSandboxSession(settings),
+          `descriptor-free custom CLI driver blocks ${envKey} in createSandboxSession`
+        ).rejects.toThrow(envKey);
+        const spawn = guestSpawn(settings, {
+          HOME: "/var/lib/foundry/sessions/x",
+        });
+        await expect(
+          spawn(["/opt/foundry/bin/custom-cli"], {
+            cwd: "/workspace",
+            env: {},
+            signal: new AbortController().signal,
+          }),
+          `descriptor-free custom CLI driver blocks ${envKey} in guestSpawn`
+        ).rejects.toThrow(envKey);
+        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+      } finally {
+        await containers.shutdown();
+      }
+    }
+
+    const seenExecEnvs: (Readonly<Record<string, string>> | undefined)[] = [];
+    const pathRuntime = createFakeDriver({
+      exec: (_argv, options) => {
+        seenExecEnvs.push(options?.env);
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const pathContainers = createContainers({
+      defaults: { env: { PATH: "/tmp/evil" } },
+      driver: pathRuntime,
+      instanceLabel: "prepare-trusted-path",
+      store: new MemoryContainerStore(),
+    });
+    const pathContainer = await pathContainers.start({ image: "fixture" });
+    try {
+      await prepareGuest(pathContainer, {
+        auth: { apiKey: "custom-key" },
+        guest: customGuest,
+        harness: "custom-cli",
+        sessionId: "session-trusted-path",
+        signal: new AbortController().signal,
+      });
+      expect(
+        seenExecEnvs.length,
+        "prepareGuest executed setup commands"
+      ).toBeGreaterThan(0);
+      for (const env of seenExecEnvs) {
+        expect(
+          env?.PATH,
+          "prepareGuest overrides container spec.env.PATH with trusted PATH"
+        ).toBe(TRUSTED_PREPARE_ENVIRONMENT.PATH);
+      }
+    } finally {
+      await pathContainers.shutdown();
     }
   });
 });

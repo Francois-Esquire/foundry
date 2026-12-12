@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
+import { recordManagedProcess } from "./record-process";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const KILL_GRACE_MS = 500;
-const TERMINATION_WAIT_MS = 2000;
 const ignore = (): void => undefined;
 
 export interface CliOneShotOptions {
@@ -41,17 +40,6 @@ function appendBounded(
   chunks.push(chunk);
 }
 
-function safeKillChild(
-  kill: (signal?: NodeJS.Signals) => boolean,
-  signal: NodeJS.Signals
-): void {
-  try {
-    kill(signal);
-  } catch {
-    ignore();
-  }
-}
-
 export async function runCliOneShot(
   options: CliOneShotOptions
 ): Promise<CliOneShotResult> {
@@ -65,16 +53,14 @@ export async function runCliOneShot(
   options.signal?.throwIfAborted();
 
   return await new Promise<CliOneShotResult>((resolve, reject) => {
-    const detached = process.platform !== "win32";
     const child = spawn(options.binPath, [...options.args], {
       cwd: options.cwd,
-      detached,
+      detached: process.platform !== "win32",
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    const stopGroup = recordGroup(child, {
+    const stopProcess = recordManagedProcess(child, {
       graceMs: KILL_GRACE_MS,
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -84,24 +70,12 @@ export async function runCliOneShot(
     let settled = false;
     let failing = false;
     let closed = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-    let terminationTimer: ReturnType<typeof setTimeout> | undefined;
-    let terminationTask: Promise<void> | undefined;
-    const closedDeferred = Promise.withResolvers<void>();
 
     const clearTimers = () => {
       if (timeoutTimer !== undefined) {
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
-      }
-      if (killTimer !== undefined) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-      if (terminationTimer !== undefined) {
-        clearTimeout(terminationTimer);
-        terminationTimer = undefined;
       }
       options.signal?.removeEventListener("abort", onAbort);
     };
@@ -124,64 +98,17 @@ export async function runCliOneShot(
       reject(error);
     };
 
-    const terminateTree = (): Promise<void> => {
-      if (terminationTask !== undefined) {
-        return terminationTask;
-      }
-      if (detached) {
-        terminationTask = stopGroup().then(ignore, ignore);
-        return terminationTask;
-      }
-      if (closed) {
-        terminationTask = Promise.resolve();
-        return terminationTask;
-      }
-      safeKillChild((sig) => child.kill(sig), "SIGTERM");
-      killTimer ??= setTimeout(() => {
-        if (!closed) {
-          safeKillChild((sig) => child.kill(sig), "SIGKILL");
-        }
-      }, KILL_GRACE_MS);
-      killTimer.unref();
-      terminationTask = new Promise<void>((done) => {
-        const complete = () => {
-          if (killTimer !== undefined) {
-            clearTimeout(killTimer);
-            killTimer = undefined;
-          }
-          if (terminationTimer !== undefined) {
-            clearTimeout(terminationTimer);
-            terminationTimer = undefined;
-          }
-          done();
-        };
-        terminationTimer = setTimeout(() => {
-          if (!closed) {
-            safeKillChild((sig) => child.kill(sig), "SIGKILL");
-          }
-          complete();
-        }, TERMINATION_WAIT_MS);
-        terminationTimer.unref();
-        closedDeferred.promise.then(complete, complete);
-      });
-      return terminationTask;
-    };
-
     const fail = (error: Error, waitForTermination = true) => {
       if (settled || failing) {
         return;
       }
       failing = true;
-      if (timeoutTimer !== undefined) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = undefined;
-      }
-      options.signal?.removeEventListener("abort", onAbort);
+      clearTimers();
       if (!waitForTermination) {
         finishReject(error);
         return;
       }
-      terminateTree().then(
+      stopProcess().then(
         () => finishReject(error),
         () => finishReject(error)
       );
@@ -225,13 +152,11 @@ export async function runCliOneShot(
 
     child.once("error", () => {
       closed = true;
-      closedDeferred.resolve();
       fail(new Error(`Failed to spawn ${options.label} process.`), false);
     });
 
     child.once("close", (exitCode, signal) => {
       closed = true;
-      closedDeferred.resolve();
       if (failing || settled) {
         return;
       }
@@ -243,11 +168,7 @@ export async function runCliOneShot(
         stderr: Buffer.concat(stderrChunks).toString("utf8"),
         stdout: Buffer.concat(stdoutChunks).toString("utf8"),
       };
-      if (!detached) {
-        resolve(result);
-        return;
-      }
-      stopGroup().then(
+      stopProcess().then(
         () => resolve(result),
         () => resolve(result)
       );

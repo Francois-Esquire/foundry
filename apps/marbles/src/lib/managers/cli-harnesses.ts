@@ -191,6 +191,10 @@ export const GUEST_SECURITY_ENVIRONMENT = [
   ...PROCESS_INJECTION_ENVIRONMENT,
 ] as const;
 
+export const TRUSTED_PREPARE_ENVIRONMENT: Readonly<Record<string, string>> = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+};
+
 export const CLI_HARNESSES: {
   readonly [H in CliHarness]: CliHarnessDescriptor<H>;
 } = {
@@ -350,14 +354,12 @@ export function reservedEnvironmentFor(
     ? CLI_HARNESSES[harness].reservedEnvironment
     : undefined;
   if (builtin === undefined) {
-    return guest === undefined
-      ? []
-      : [
-          ...new Set([
-            ...GUEST_SECURITY_ENVIRONMENT,
-            ...guest.reservedEnvironment,
-          ]),
-        ];
+    if (guest === undefined) {
+      return harness === DIRECT_HARNESS ? [] : GUEST_SECURITY_ENVIRONMENT;
+    }
+    return [
+      ...new Set([...GUEST_SECURITY_ENVIRONMENT, ...guest.reservedEnvironment]),
+    ];
   }
   if (guest === undefined) {
     return builtin;

@@ -438,13 +438,20 @@ export function createClaudeCodeDriver(
       });
       const finish = async () => {
         promptQueue?.close();
+        if (activeQuery) {
+          safeClose(activeQuery);
+        }
         tools.cleanup();
-        await mcpServer?.close().catch(() => undefined);
-        await runActivities.endTurn();
-        run.signal.removeEventListener("abort", forwardAbort);
-        active = undefined;
-        activeQuery = undefined;
-        promptQueue = undefined;
+        try {
+          await mcpServer?.close().catch(() => undefined);
+          await runActivities.endTurn();
+        } finally {
+          await recordedSpawner.stopAll();
+          run.signal.removeEventListener("abort", forwardAbort);
+          active = undefined;
+          activeQuery = undefined;
+          promptQueue = undefined;
+        }
       };
       try {
         abort.signal.throwIfAborted();

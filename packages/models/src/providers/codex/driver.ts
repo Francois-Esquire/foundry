@@ -75,6 +75,18 @@ export function createCodexDriver(
   >();
   const subscribedChildren = new Set<string>();
   const finishedTurns = new Set<string>();
+  const settlingConnections = new Set<Promise<void>>();
+
+  const trackSettling = (target: AppServerConnection | undefined): void => {
+    if (target === undefined) {
+      return;
+    }
+    const settled = target.settled.catch(() => undefined);
+    settlingConnections.add(settled);
+    settled.finally(() => {
+      settlingConnections.delete(settled);
+    });
+  };
 
   const releasePermit = (toolCallId: string) => {
     const held = heldPermits.get(toolCallId);
@@ -349,15 +361,18 @@ export function createCodexDriver(
         }
       },
     });
-    connection = new AppServerConnection(
+    const liveConnection = new AppServerConnection(
       child,
       processAbort.signal,
       receive,
       async (error) => {
+        trackSettling(liveConnection);
         const closedEvents = events;
         processAbort?.abort(error);
-        connection = undefined;
-        events = undefined;
+        if (connection === liveConnection) {
+          connection = undefined;
+          events = undefined;
+        }
         subscribedChildren.clear();
         childTurns.clear();
         finishedTurns.clear();
@@ -369,6 +384,7 @@ export function createCodexDriver(
         await closedEvents?.close();
       }
     );
+    connection = liveConnection;
     await connection.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "foundry", title: "Foundry", version: "0.1.0" },
@@ -393,12 +409,16 @@ export function createCodexDriver(
       const liveConnection = connection;
       const liveEvents = events;
       releaseAllPermits();
+      trackSettling(liveConnection);
       liveConnection?.close();
       processAbort?.abort();
       try {
         await liveEvents?.close();
       } finally {
-        await liveConnection?.settled.catch(() => undefined);
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
       }
     },
     id: "codex",
@@ -499,9 +519,13 @@ export function createCodexDriver(
         return queue.stream;
       } catch (error) {
         const liveConnection = connection;
+        trackSettling(liveConnection);
         liveConnection?.close();
         finishTurn();
-        await liveConnection?.settled.catch(() => undefined);
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
         throw error;
       }
     },

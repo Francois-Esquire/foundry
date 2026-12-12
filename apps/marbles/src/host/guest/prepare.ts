@@ -16,6 +16,7 @@ import {
   type GuestProvisioningMode,
   isCliHarness,
   isGuestArchitecture,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 
 const execute = execFileRecorded;
@@ -352,11 +353,12 @@ async function preparePrebakedGuest(
   }
   const regularFile = await container.commands.exec(
     ["test", "-f", validExecutable],
-    { signal: options.signal }
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
   );
   const executableFile =
     regularFile.exitCode === 0
       ? await container.commands.exec(["test", "-x", validExecutable], {
+          environment: TRUSTED_PREPARE_ENVIRONMENT,
           signal: options.signal,
         })
       : { exitCode: 1 };
@@ -368,7 +370,7 @@ async function preparePrebakedGuest(
   if (descriptor.expectedVersion !== undefined) {
     const version = await container.commands.exec(
       [validExecutable, "--version"],
-      { signal: options.signal }
+      { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
     );
     if (
       version.exitCode !== 0 ||
@@ -412,11 +414,12 @@ async function prepareArtifactGuest(
   ]);
   const exists = await container.commands.exec(
     ["sh", "-c", 'test -x "$1"', "check-cli", artifact.executable],
-    { signal: options.signal }
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
   );
   const installed =
     exists.exitCode === 0
       ? await container.commands.exec([artifact.executable, "--version"], {
+          environment: TRUSTED_PREPARE_ENVIRONMENT,
           signal: options.signal,
         })
       : { exitCode: 127, stdout: "" };
@@ -428,7 +431,7 @@ async function prepareArtifactGuest(
       "check-files",
       ...artifact.files.map((file) => file.path),
     ],
-    { signal: options.signal }
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
   );
   if (
     installed.exitCode !== 0 ||
@@ -492,6 +495,7 @@ export async function prepareGuest(
 ): Promise<PreparedGuest> {
   const exec = async (argv: string[]) => {
     const result = await container.commands.exec(argv, {
+      environment: TRUSTED_PREPARE_ENVIRONMENT,
       signal: options.signal,
     });
     if (result.exitCode !== 0) {

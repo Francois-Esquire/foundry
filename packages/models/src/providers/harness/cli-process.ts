@@ -1,5 +1,6 @@
 const DEFAULT_EXIT_DRAIN_TIMEOUT_MS = 1000;
 const DEFAULT_KILL_SETTLE_TIMEOUT_MS = 8000;
+const DEFAULT_STREAM_CLOSE_TIMEOUT_MS = 250;
 const DEFAULT_STDERR_TAIL_BYTES = 8 * 1024;
 const NEWLINE_BYTE = 0x0a;
 const ignore = (): void => undefined;
@@ -123,7 +124,6 @@ export class CliLineChannel {
   private closeError: Error | undefined;
   private streamsCanceled: Promise<void> | undefined;
   private killTask: Promise<void> | undefined;
-  private killSettled: Promise<void> | undefined;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(child: CliProcess, options: CliLineChannelOptions) {
@@ -279,25 +279,19 @@ export class CliLineChannel {
     return this.killTask;
   }
 
-  private awaitKillSettled(): Promise<void> {
-    const task = this.killTask;
-    if (task === undefined) {
-      return Promise.resolve();
-    }
-    this.killSettled ??= (async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, this.killSettleTimeoutMs);
-      });
-      try {
-        await Promise.race([task, deadline]);
-      } finally {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
+  private awaitBounded(
+    task: Promise<unknown>,
+    timeoutMs: number
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    return Promise.race([task.then(ignore, ignore), deadline]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
       }
-    })();
-    return this.killSettled;
+    });
   }
 
   private shutdown(error: Error, reason?: CliLineChannelCloseReason): void {
@@ -310,9 +304,7 @@ export class CliLineChannel {
     this.signal.removeEventListener("abort", this.abort);
     this.pendingChunks.length = 0;
     this.pendingBytes = 0;
-    if (!this.processExited) {
-      this.triggerKill();
-    }
+    this.triggerKill();
     this.cancelStreams(error);
     this.options.onClose(error, reason);
   }
@@ -367,6 +359,33 @@ export class CliLineChannel {
     }
   }
 
+  private async cleanupPump(): Promise<void> {
+    this.clearExitTimer();
+    this.signal.removeEventListener("abort", this.abort);
+    const streamTimeoutMs = Math.min(
+      this.killSettleTimeoutMs,
+      DEFAULT_STREAM_CLOSE_TIMEOUT_MS
+    );
+    try {
+      await Promise.all([
+        this.awaitBounded(
+          this.killTask ?? Promise.resolve(),
+          this.killSettleTimeoutMs
+        ),
+        this.awaitBounded(
+          Promise.all([
+            this.cancelStreams(this.closeError ?? this.errorFor("exited")),
+            this.stderrTask,
+            this.writeChain,
+          ]),
+          streamTimeoutMs
+        ),
+      ]);
+    } finally {
+      this.releaseLocks();
+    }
+  }
+
   private async pump(): Promise<void> {
     try {
       while (!this.stopped) {
@@ -391,12 +410,7 @@ export class CliLineChannel {
     } catch {
       this.closeWithReason("stdout");
     } finally {
-      this.clearExitTimer();
-      this.signal.removeEventListener("abort", this.abort);
-      await this.cancelStreams(this.closeError ?? this.errorFor("exited"));
-      await Promise.all([this.stderrTask, this.writeChain]);
-      this.releaseLocks();
-      await this.awaitKillSettled();
+      await this.cleanupPump();
     }
   }
 

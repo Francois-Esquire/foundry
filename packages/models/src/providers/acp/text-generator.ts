@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
 import { asSchema, type LanguageModelUsage } from "ai";
 import type {
   StructuredGenerationOptions,
@@ -19,6 +18,7 @@ import {
 } from "../harness/json-rpc";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
+import { recordManagedProcess } from "../harness/record-process";
 import { validateFlexibleSchema } from "../harness/tool-exec";
 import { type AcpUsageCounters, parseAcpUsage } from "./events";
 import {
@@ -122,7 +122,7 @@ function defaultSpawn(): CliSpawn {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-    const stop = recordGroup(child, { signal });
+    const stop = recordManagedProcess(child, { signal });
     const handle = nodeCliProcess(child);
     return {
       ...handle,

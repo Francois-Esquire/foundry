@@ -411,8 +411,8 @@ describe("CLI line transport", () => {
     ).toEqual([["exited"], true, false, false, false]);
     expect(
       exitingChild.kill,
-      "already-exited child not killed"
-    ).not.toHaveBeenCalled();
+      "exited child still triggers single-flight group teardown"
+    ).toHaveBeenCalledOnce();
 
     let hungStderrCanceled = false;
     const hungChild: CliProcess = {
@@ -575,11 +575,17 @@ describe("CLI line transport", () => {
     }
   });
 
-  it("awaits async child.kill() in CliLineChannel and drivers before cleanup/close and bounds hanging kills", async () => {
+  it("awaits async child.kill() in CliLineChannel and drivers, bounds blocked teardown, handles late spawn, and orders ACP bridge cleanup after settlement", async () => {
+    const channelOrder: string[] = [];
     const killDeferred = Promise.withResolvers<void>();
     const channelChild: CliProcess = {
       exited: new Promise(() => undefined),
-      kill: vi.fn(() => killDeferred.promise),
+      kill: vi.fn(() => {
+        channelOrder.push("kill:start");
+        return killDeferred.promise.then(() => {
+          channelOrder.push("kill:done");
+        });
+      }),
       stdin: new WritableStream<Uint8Array>(),
       stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
     };
@@ -591,25 +597,33 @@ describe("CLI line transport", () => {
       onLine: () => undefined,
       signal: new AbortController().signal,
     });
-    let channelSettled = false;
     const settledTask = channel.settled.then(() => {
-      channelSettled = true;
+      channelOrder.push("settled");
     });
     channel.close(new Error("close"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.resolve();
     expect(
-      channelSettled,
+      channelOrder,
       "CliLineChannel.settled waits for async kill()"
-    ).toBe(false);
+    ).toEqual(["kill:start"]);
     killDeferred.resolve();
     await settledTask;
-    expect(channelSettled, "CliLineChannel.settled resolves after kill()").toBe(
-      true
-    );
+    expect(channelOrder, "settled runs strictly after kill finishes").toEqual([
+      "kill:start",
+      "kill:done",
+      "settled",
+    ]);
 
+    const exitedOrder: string[] = [];
+    const exitedKill = Promise.withResolvers<void>();
     const exitedChild: CliProcess = {
       exited: Promise.resolve({ exitCode: 0 }),
-      kill: vi.fn(),
+      kill: vi.fn(() => {
+        exitedOrder.push("group-stop:start");
+        return exitedKill.promise.then(() => {
+          exitedOrder.push("group-stop:done");
+        });
+      }),
       stdin: new WritableStream<Uint8Array>(),
       stdout: new ReadableStream<Uint8Array>({
         start(controller) {
@@ -619,42 +633,59 @@ describe("CLI line transport", () => {
     };
     const exitedChannel = new CliLineChannel(exitedChild, {
       killSettleTimeoutMs: 500,
-      label: "ExitedCloseKill",
+      label: "ExitedGroupStop",
       maxLineBytes: 1024,
       onClose: () => undefined,
       onLine: () => undefined,
       signal: new AbortController().signal,
     });
-    await exitedChannel.settled;
-    exitedChannel.close(new Error("explicit close"));
-    await exitedChannel.settled;
+    const exitedSettled = exitedChannel.settled.then(() => {
+      exitedOrder.push("settled");
+    });
+    await vi.waitFor(() => {
+      expect(exitedOrder).toEqual(["group-stop:start"]);
+    });
+    exitedKill.resolve();
+    await exitedSettled;
     expect(
-      exitedChild.kill,
-      "already-exited child is not killed even on subsequent close()"
-    ).not.toHaveBeenCalled();
+      exitedOrder,
+      "parent exit still awaits async group kill before settled"
+    ).toEqual(["group-stop:start", "group-stop:done", "settled"]);
+    expect(exitedChild.kill).toHaveBeenCalledOnce();
 
-    const hangingChild: CliProcess = {
+    const blockedStdinChild: CliProcess = {
       exited: new Promise(() => undefined),
       kill: vi.fn(() => new Promise<void>(() => undefined)),
-      stdin: new WritableStream<Uint8Array>(),
+      stdin: new WritableStream<Uint8Array>({
+        abort: () => new Promise<void>(() => undefined),
+        write: () => new Promise<void>(() => undefined),
+      }),
       stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
     };
-    const hangingChannel = new CliLineChannel(hangingChild, {
+    const blockedChannel = new CliLineChannel(blockedStdinChild, {
       killSettleTimeoutMs: 40,
-      label: "HangingKill",
+      label: "BlockedTeardown",
       maxLineBytes: 1024,
       onClose: () => undefined,
       onLine: () => undefined,
       signal: new AbortController().signal,
     });
-    hangingChannel.close(new Error("close hanging"));
-    await hangingChannel.settled;
+    blockedChannel.writeLine("blocked").catch(() => undefined);
+    blockedChannel.close(new Error("close blocked"));
+    await blockedChannel.settled;
     expect(
-      hangingChild.kill,
-      "hanging kill bounded without deadlock"
-    ).toHaveBeenCalledOnce();
+      [
+        blockedStdinChild.kill,
+        blockedStdinChild.stdout.locked,
+        blockedStdinChild.stdin.locked,
+      ],
+      "blocked stdin write and hanging kill bounded and locks released"
+    ).toEqual([expect.any(Function), false, false]);
+    expect(blockedStdinChild.kill).toHaveBeenCalledOnce();
 
     const piOrder: string[] = [];
+    const piSpawnStarted = Promise.withResolvers<void>();
+    const piSpawnGate = Promise.withResolvers<CliProcess>();
     const piKill = Promise.withResolvers<void>();
     const piChild = new FakePi();
     const originalPiKill = piChild.kill.bind(piChild);
@@ -666,11 +697,14 @@ describe("CLI line transport", () => {
       });
     };
     const piDriver = createPiDriver({
-      agentId: "agent-pi-close",
+      agentId: "agent-pi-late-spawn",
       binPath: "/opt/pi",
       cwd: "/workspace",
       modelId: "anthropic/test",
-      spawn: async () => piChild,
+      spawn: () => {
+        piSpawnStarted.resolve();
+        return piSpawnGate.promise;
+      },
       writeExtension: async () => ({
         cleanup: async () => {
           piOrder.push("extension:cleanup");
@@ -678,73 +712,129 @@ describe("CLI line transport", () => {
         path: "/state/host.mjs",
       }),
     });
-    await piDriver.run(runOptions({ profile: PROFILE }));
-    let piClosed = false;
+    const piRunTask = piDriver
+      .run(runOptions({ profile: PROFILE }))
+      .catch(() => undefined);
+    await piSpawnStarted.promise;
     const piCloseTask = piDriver.close?.().then(() => {
-      piClosed = true;
+      piOrder.push("close:done");
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.resolve();
     expect(
-      [piClosed, piOrder],
-      "Pi close awaits async kill before extension cleanup"
-    ).toEqual([false, ["kill:start"]]);
+      piOrder,
+      "Pi close() waits for pending spawn before running extension cleanup"
+    ).toEqual([]);
+    piSpawnGate.resolve(piChild);
+    await vi.waitFor(() => {
+      expect(piOrder).toEqual(["kill:start"]);
+    });
     piKill.resolve();
-    await piCloseTask;
+    await Promise.all([piCloseTask, piRunTask]);
     expect(
-      [piClosed, piOrder],
-      "Pi close runs extension cleanup only after kill finishes"
-    ).toEqual([true, ["kill:start", "kill:done", "extension:cleanup"]]);
+      piOrder,
+      "Pi close() terminates late-spawned child strictly before extension cleanup"
+    ).toEqual(["kill:start", "kill:done", "extension:cleanup", "close:done"]);
 
+    const codexOrder: string[] = [];
     const codexKill = Promise.withResolvers<void>();
     const codexChild = new FakeAppServer();
     const originalCodexKill = codexChild.kill.bind(codexChild);
     codexChild.kill = () => {
+      codexOrder.push("kill:start");
       originalCodexKill();
-      return codexKill.promise;
+      return codexKill.promise.then(() => {
+        codexOrder.push("kill:done");
+      });
     };
     const codexDriver = createCodexDriver({
-      agentId: "agent-codex-close",
+      agentId: "agent-codex-transport-fail",
       binPath: "/opt/codex",
       cwd: "/workspace",
       modelId: "gpt-5.5",
       spawn: async () => codexChild,
     });
-    await codexDriver.run(runOptions({ profile: PROFILE }));
-    let codexClosed = false;
+    const codexStream = await codexDriver.run(runOptions({ profile: PROFILE }));
+    const codexCollected = collect(codexStream);
+    codexChild.errorStdout(new Error("transport drop"));
+    await codexCollected;
     const codexCloseTask = codexDriver.close?.().then(() => {
-      codexClosed = true;
+      codexOrder.push("close:done");
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(codexClosed, "Codex close waits for async child.kill()").toBe(false);
+    await Promise.resolve();
+    expect(
+      codexOrder,
+      "Codex close() still awaits async kill after transport failure cleared connection"
+    ).toEqual(["kill:start"]);
     codexKill.resolve();
     await codexCloseTask;
-    expect(codexClosed, "Codex close resolves after async child.kill()").toBe(
-      true
-    );
+    expect(codexOrder).toEqual(["kill:start", "kill:done", "close:done"]);
 
+    const acpOrder: string[] = [];
     const acpKill = Promise.withResolvers<void>();
     const acpPeer = new FakeAcpPeer();
     const originalAcpKill = acpPeer.kill.bind(acpPeer);
     acpPeer.kill = () => {
+      acpOrder.push("kill:start");
       originalAcpKill();
-      return acpKill.promise;
+      return acpKill.promise.then(() => {
+        acpOrder.push("kill:done");
+      });
     };
     const acpDriver = createAcpDriver({
-      agentId: "agent-acp-close",
+      agentId: "agent-acp-bridge-order",
       binPath: "/opt/acp",
+      createMcpBridge: async (context) => ({
+        close: async () => {
+          acpOrder.push("bridge:close");
+        },
+        mcpServers: [{ name: context.serverName, serverId: "s", type: "acp" }],
+        serverName: context.serverName,
+        suspend: () => {
+          acpOrder.push("bridge:suspend");
+        },
+      }),
       cwd: "/workspace",
       modelId: "acp-model",
       spawn: async () => acpPeer,
     });
-    await acpDriver.run(runOptions({ profile: PROFILE }));
-    let acpClosed = false;
-    const acpCloseTask = acpDriver.close?.().then(() => {
-      acpClosed = true;
+    const acpStream = await acpDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: {
+            description: "ping",
+            execute: async () => "pong",
+            inputSchema: { jsonSchema: { type: "object" } },
+          } as never,
+        },
+      })
+    );
+    const acpCollected = collect(acpStream);
+    acpPeer.sendRaw("not-json\n");
+    await vi.waitFor(() => {
+      expect(acpOrder).toContain("kill:start");
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(acpClosed, "ACP close waits for async child.kill()").toBe(false);
+    const acpCloseTask = acpDriver.close?.().then(() => {
+      acpOrder.push("close:done");
+    });
+    await Promise.resolve();
+    expect(
+      acpOrder.includes("bridge:close"),
+      "ACP defers bridge.close() until after process teardown settles"
+    ).toBe(false);
+    expect(
+      acpOrder.includes("bridge:suspend"),
+      "ACP suspends bridge immediately on teardown"
+    ).toBe(true);
     acpKill.resolve();
-    await acpCloseTask;
-    expect(acpClosed, "ACP close resolves after async child.kill()").toBe(true);
+    await Promise.all([acpCloseTask, acpCollected]);
+    expect(
+      acpOrder.indexOf("kill:done") < acpOrder.indexOf("bridge:close"),
+      "ACP runs bridge.close() strictly after kill:done"
+    ).toBe(true);
+    expect(
+      acpOrder.indexOf("bridge:close") < acpOrder.indexOf("close:done"),
+      "ACP close() awaits bridge.close() before resolving"
+    ).toBe(true);
   });
 });

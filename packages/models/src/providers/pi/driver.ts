@@ -7,7 +7,7 @@ import {
   validateHarnessProfile,
 } from "@foundry/core/agents";
 import { sha256Hex } from "@foundry/lib/digest";
-import type { CliSpawn } from "../harness/cli-process";
+import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import { toolReporter } from "../harness/tool-report";
@@ -51,7 +51,28 @@ export interface PiDriverOptions {
 }
 
 const NATIVE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const LATE_KILL_SETTLE_TIMEOUT_MS = 8000;
 const ignore = (): void => undefined;
+
+async function killSpawnedChildBounded(child: CliProcess): Promise<void> {
+  let killPromise: Promise<void>;
+  try {
+    killPromise = Promise.resolve(child.kill("SIGTERM")).then(ignore, ignore);
+  } catch {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, LATE_KILL_SETTLE_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([killPromise, deadline]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
 const NATIVE_TOOLS = new Set([
   "read",
   "bash",
@@ -100,6 +121,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         abort: AbortController;
         cleanup: () => Promise<void>;
         rpc?: PiRpc;
+        spawning?: Promise<void>;
       }
     | undefined;
   return {
@@ -119,6 +141,8 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       current?.rpc?.close();
       if (current) {
         try {
+          await current.spawning;
+          current.rpc?.close();
           await current.rpc?.settled.catch(() => undefined);
         } finally {
           await current.cleanup();
@@ -183,6 +207,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         abort: new AbortController(),
         cleanup: cleanupExtension,
         rpc: undefined as PiRpc | undefined,
+        spawning: undefined as Promise<void> | undefined,
       };
       active = state;
       const signal = AbortSignal.any([run.signal, state.abort.signal]);
@@ -228,21 +253,33 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         const prepared = await preparePiLaunch(options, run, signal);
         await registerExtensionCleanup(prepared.cleanup);
         signal.throwIfAborted();
-        const child = await options.spawn(prepared.argv, {
-          cwd: options.cwd,
-          env: options.env ?? {},
-          signal,
-        });
-        state.rpc = new PiRpc(
-          child,
-          signal,
-          async (event) => {
-            if (!finished) {
-              await events.receive(event);
-            }
-          },
-          (error) => finish(error)
-        );
+        const spawnDeferred = Promise.withResolvers<void>();
+        state.spawning = spawnDeferred.promise;
+        try {
+          const child = await options.spawn(prepared.argv, {
+            cwd: options.cwd,
+            env: options.env ?? {},
+            signal,
+          });
+          try {
+            state.rpc = new PiRpc(
+              child,
+              signal,
+              async (event) => {
+                if (!finished) {
+                  await events.receive(event);
+                }
+              },
+              (error) => finish(error)
+            );
+          } catch (error) {
+            await killSpawnedChildBounded(child);
+            throw error;
+          }
+        } finally {
+          spawnDeferred.resolve();
+        }
+        signal.throwIfAborted();
         await startPiTurn(state.rpc, run, () => {
           startupPhase = false;
         });

@@ -2,11 +2,11 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
 import { environmentOverlay } from "../environment-overlay";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { record } from "../harness/payload";
+import { recordManagedProcess } from "../harness/record-process";
 import { AppServerConnection } from "./app-server";
 
 export interface OpenedCodexAppServer {
@@ -53,7 +53,7 @@ export async function openCodexAppServer({
     try {
       await Promise.all([
         connection?.settled.catch(() => undefined),
-        stopGroup?.().catch(() => undefined),
+        stopGroup?.(),
       ]);
     } finally {
       cleanupHome();
@@ -92,7 +92,9 @@ export async function openCodexAppServer({
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
-      stopGroup = recordGroup(child, { signal: abortController.signal });
+      stopGroup = recordManagedProcess(child, {
+        signal: abortController.signal,
+      });
       cliProcess = nodeCliProcess(child);
     }
     connection = new AppServerConnection(

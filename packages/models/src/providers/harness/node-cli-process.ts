@@ -32,7 +32,9 @@ export function nodeCliProcess(child: ChildProcess): CliProcess {
   return {
     exited,
     kill: (signal) => {
-      child.kill(signal as NodeJS.Signals | undefined);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill(signal as NodeJS.Signals | undefined);
+      }
     },
     ...(child.stderr
       ? {
