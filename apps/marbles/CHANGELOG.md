@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.0.6](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.5...marbles-v0.0.6) (2026-12-12)
+
+
+### Features
+
+* **agents,marbles:** add composite session bindings, HarnessHandoff, and replacement-VM recovery ([#278](https://github.com/Francois-Esquire/foundry/issues/278)) ([85e4a16](https://github.com/Francois-Esquire/foundry/commit/85e4a1656eded2ced3143a2d7a456a885c74a34c))
+* **agents:** unify authorization checkpoint, ApprovalHook, and AI SDK v7 toolApproval ([#274](https://github.com/Francois-Esquire/foundry/issues/274)) ([ce93546](https://github.com/Francois-Esquire/foundry/commit/ce935461ea61f08a7ef817d64ac176abc7fba635))
+* **control-plane:** retire CLI AI SDK shims and migrate Claude Code directly onto Agent SDK ([#277](https://github.com/Francois-Esquire/foundry/issues/277)) ([0249d0c](https://github.com/Francois-Esquire/foundry/commit/0249d0c15a65a8026ad00034688f3e9b02d77f03))
+* **core,models,agents:** add control-plane contracts, TextGenerator, and denied tool_result translation ([#273](https://github.com/Francois-Esquire/foundry/issues/273)) ([aa366c0](https://github.com/Francois-Esquire/foundry/commit/aa366c0f23c109f7d38fa12affb817e5dc4e0aca))
+* **harness:** extract JsonRpcPeer, open harness descriptors, guest env guard, and turn driver contract suite ([#271](https://github.com/Francois-Esquire/foundry/issues/271)) ([c07460c](https://github.com/Francois-Esquire/foundry/commit/c07460c83ed2d4cb7e8947021c96cd8ebf1f60e3))
+* **marbles,models:** add Wave 3.0 shared guest harness, local driver, and ACP seams ([#281](https://github.com/Francois-Esquire/foundry/issues/281)) ([4013ccf](https://github.com/Francois-Esquire/foundry/commit/4013ccf2d8c26306e4e5075ff74bddce40818e46))
+* **marbles,usage:** address 0.0.5 consumer feedback (providers CLI, list agents, TaskError, usage errors) ([#259](https://github.com/Francois-Esquire/foundry/issues/259)) ([da9ba3e](https://github.com/Francois-Esquire/foundry/commit/da9ba3e2620abfb382598e604a8a6f312e487050))
+* **marbles:** add global defaults, scoped settings UI, and workspace index.ts config ([#260](https://github.com/Francois-Esquire/foundry/issues/260)) ([e9a35b1](https://github.com/Francois-Esquire/foundry/commit/e9a35b1eeebe7572820ca5577d1cba001333e7db))
+* **marbles:** capability-driven local driver routing and sandbox MCP/skill parity ([#276](https://github.com/Francois-Esquire/foundry/issues/276)) ([c1b238d](https://github.com/Francois-Esquire/foundry/commit/c1b238ded93b3fdbd4e9e0cf0ae23314fd58c1bb))
+* **marbles:** select provider accounts by instance ID ([#262](https://github.com/Francois-Esquire/foundry/issues/262)) ([67f7546](https://github.com/Francois-Esquire/foundry/commit/67f7546090e07a9eb47154551e160c211ff34050))
+* **marbles:** validate daemon workspace commands ([#264](https://github.com/Francois-Esquire/foundry/issues/264)) ([d630577](https://github.com/Francois-Esquire/foundry/commit/d6305771e34059d04993f8833ef0cf8704fd05d0))
+* **marbles:** zero-config global MCP workspace resolution ([#248](https://github.com/Francois-Esquire/foundry/issues/248)) ([43aeba1](https://github.com/Francois-Esquire/foundry/commit/43aeba12a98a8153cb1bdc776660d6d4b320f367))
+* **models,agents:** unify turn driver control-plane runtime, MCP tool server, and native TextGenerators ([#275](https://github.com/Francois-Esquire/foundry/issues/275)) ([b025592](https://github.com/Francois-Esquire/foundry/commit/b0255929d206684ddd9eb0d88113707311da7851))
+* **models,marbles:** add Hermes ACP harness provider ([#283](https://github.com/Francois-Esquire/foundry/issues/283)) ([3d62c1e](https://github.com/Francois-Esquire/foundry/commit/3d62c1e5a993a486ff3ada4b0308535c36a0870a))
+* **models,marbles:** harden Claude Code, Codex, Pi harnesses and open prepareGuest seam ([#280](https://github.com/Francois-Esquire/foundry/issues/280)) ([7180ec4](https://github.com/Francois-Esquire/foundry/commit/7180ec47cdf5a41f0e90d1bdf3c1d43de80b8200))
+* **models,usage,marbles:** add Antigravity harness provider and usage adapter ([#282](https://github.com/Francois-Esquire/foundry/issues/282)) ([b88bc7e](https://github.com/Francois-Esquire/foundry/commit/b88bc7e9ec91fd1a2fdc59609c9a17f0fc60bd5d))
+* **models,usage,marbles:** add Grok Build (Cursor) harness provider and usage adapter ([#284](https://github.com/Francois-Esquire/foundry/issues/284)) ([c358f81](https://github.com/Francois-Esquire/foundry/commit/c358f81233d2ff2654bf90b3bb688c0ead06cc44))
+* **models:** add generic stdio ACP HarnessTurnDriver and MCP transport bridge ([#279](https://github.com/Francois-Esquire/foundry/issues/279)) ([1c4ef68](https://github.com/Francois-Esquire/foundry/commit/1c4ef6832bdfc6427a9f063510802d8ac874d3a7))
+* **usage,marbles:** add usageAccess gate, Anthropic OAuth usage reader, and usage ADR ([#272](https://github.com/Francois-Esquire/foundry/issues/272)) ([72aca90](https://github.com/Francois-Esquire/foundry/commit/72aca90be27de3fdc9277a84c183b5aa9829bc30))
+
+
+### Bug Fixes
+
+* **deps:** relax consumer peers and omit adapter SDK copies ([#253](https://github.com/Francois-Esquire/foundry/issues/253)) ([948039f](https://github.com/Francois-Esquire/foundry/commit/948039f75d35ef53b72c8bb85fe577441d24f42d))
+* **lib,models,marbles:** harden process-group teardown and unify sandbox process-injection env blocklist ([#287](https://github.com/Francois-Esquire/foundry/issues/287)) ([0426e69](https://github.com/Francois-Esquire/foundry/commit/0426e69d521e0362512347a1f4c0740fc39b8823))
+* **marbles,ci:** generate migrations before loading test suite setup ([#243](https://github.com/Francois-Esquire/foundry/issues/243)) ([c743058](https://github.com/Francois-Esquire/foundry/commit/c743058563a9fd54844d0a60c391fdef5e788123))
+* **marbles:** release dashboard replies and retry container cleanup ([#261](https://github.com/Francois-Esquire/foundry/issues/261)) ([ef839e3](https://github.com/Francois-Esquire/foundry/commit/ef839e3b7d7562c3c6c3a841259d27262c26a378))
+* **models:** eliminate test subprocess orphans with watchdog and managed lifecycle ([#286](https://github.com/Francois-Esquire/foundry/issues/286)) ([db05262](https://github.com/Francois-Esquire/foundry/commit/db0526284dc9de825d77c10df657a1be30c4c4c5))
+
+
+### Performance Improvements
+
+* **spyglass:** speed up Spyglass tests, WASM dev builds, and CI caching ([#247](https://github.com/Francois-Esquire/foundry/issues/247)) ([024ec9e](https://github.com/Francois-Esquire/foundry/commit/024ec9ef2083b4ac7cd4b21a509ba25f99142330))
+
 ## [0.0.5](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.4...marbles-v0.0.5) (2026-12-05)
 
 
