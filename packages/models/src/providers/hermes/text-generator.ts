@@ -8,6 +8,8 @@ import {
   resolveHermesArgv,
 } from "./driver";
 
+export const HERMES_DEFAULT_TEXT_TIMEOUT_MS = 120_000;
+
 export interface HermesTextGeneratorOptions {
   readonly argv?: readonly string[];
   readonly binPath?: string;
@@ -22,6 +24,16 @@ export interface HermesTextGeneratorOptions {
   readonly upstreamProvider?: string;
 }
 
+function stripYoloEnv(
+  env: Readonly<Record<string, string>> | undefined
+): Readonly<Record<string, string>> | undefined {
+  if (env === undefined || !Object.hasOwn(env, "HERMES_YOLO_MODE")) {
+    return env;
+  }
+  const { HERMES_YOLO_MODE: _removed, ...rest } = env;
+  return rest;
+}
+
 export function createHermesTextGenerator(
   options: HermesTextGeneratorOptions = {}
 ): TextGenerator {
@@ -30,12 +42,13 @@ export function createHermesTextGenerator(
     options.modelId === undefined
       ? undefined
       : encodeHermesModelId(options.modelId, options.upstreamProvider);
+  const env = stripYoloEnv(options.env);
   const base = createAcpTextGenerator({
     argv: resolveHermesArgv(executable, options.argv),
     ...(options.clientInfo === undefined
       ? {}
       : { clientInfo: options.clientInfo }),
-    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(env === undefined ? {} : { env }),
     executable,
     id: options.id ?? "hermes",
     ...(options.initializeTimeoutMs === undefined
@@ -45,9 +58,7 @@ export function createHermesTextGenerator(
     postPromptSettleMs:
       options.postPromptSettleMs ?? HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
     ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
-    ...(options.timeoutMs === undefined
-      ? {}
-      : { timeoutMs: options.timeoutMs }),
+    timeoutMs: options.timeoutMs ?? HERMES_DEFAULT_TEXT_TIMEOUT_MS,
   });
 
   const resolveRequestModel = (

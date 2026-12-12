@@ -69,20 +69,20 @@ function buildPromptText(
 
 function sessionLoadMethods(
   capabilities: AcpProtocolCapabilities,
-  preferResume: boolean | undefined
+  preferResume: boolean | undefined,
+  allowResume: boolean | undefined
 ): readonly ("session/load" | "session/resume")[] {
-  if (!(capabilities.loadSession || capabilities.resumeSession)) {
+  const canResume = allowResume !== false && capabilities.resumeSession;
+  if (!(capabilities.loadSession || canResume)) {
     return [];
   }
-  if (preferResume && capabilities.resumeSession) {
+  if (preferResume && canResume) {
     return capabilities.loadSession
       ? ["session/resume", "session/load"]
       : ["session/resume"];
   }
   if (capabilities.loadSession) {
-    return capabilities.resumeSession
-      ? ["session/load", "session/resume"]
-      : ["session/load"];
+    return canResume ? ["session/load", "session/resume"] : ["session/load"];
   }
   return ["session/resume"];
 }
@@ -183,7 +183,11 @@ async function openOrLoadSession(
     };
   }
 
-  const methods = sessionLoadMethods(capabilities, options.preferResumeSession);
+  const methods = sessionLoadMethods(
+    capabilities,
+    options.preferResumeSession,
+    options.allowResumeSession
+  );
   for (let index = 0; index < methods.length; index += 1) {
     const method = methods[index];
     if (method === undefined) {
@@ -1244,7 +1248,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             };
           }
           const canReload =
-            liveCapabilities.loadSession || liveCapabilities.resumeSession;
+            liveCapabilities.loadSession ||
+            (options.allowResumeSession !== false &&
+              liveCapabilities.resumeSession);
           if (sameSessionRequested && servers.length > 0 && !canReload) {
             throw new Error(
               `${driverId} cannot attach MCP servers to an existing session without loadSession or resume support.`

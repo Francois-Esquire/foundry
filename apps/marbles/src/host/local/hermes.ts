@@ -1,4 +1,8 @@
-import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
+import {
+  isolatedAccountDir,
+  localSpawn,
+  writePrivateFileAtomic,
+} from "~/host/local/drivers";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
 export const HERMES_UPSTREAM_ENV_KEYS = {
@@ -20,6 +24,108 @@ export const HERMES_UPSTREAM_ENV_KEY_LIST: readonly HermesUpstreamEnvKey[] = [
   "GEMINI_API_KEY",
   "XAI_API_KEY",
 ];
+
+export const HERMES_CREDENTIAL_ENV_KEYS = [
+  ...HERMES_UPSTREAM_ENV_KEY_LIST,
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_TOKEN",
+  "AZURE_ANTHROPIC_KEY",
+  "AZURE_FOUNDRY_API_KEY",
+  "GLM_API_KEY",
+  "ZAI_API_KEY",
+  "Z_AI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "NOUS_API_KEY",
+  "NVIDIA_API_KEY",
+  "LM_API_KEY",
+  "KIMI_API_KEY",
+  "KIMI_CN_API_KEY",
+  "STEPFUN_API_KEY",
+  "ARCEEAI_API_KEY",
+  "GMI_API_KEY",
+  "MINIMAX_API_KEY",
+  "MINIMAX_CN_API_KEY",
+  "OLLAMA_API_KEY",
+  "DASHSCOPE_API_KEY",
+  "HF_TOKEN",
+  "AI_GATEWAY_API_KEY",
+  "OPENCODE_API_KEY",
+  "KILOCODE_API_KEY",
+  "XIAOMI_API_KEY",
+  "TENCENT_API_KEY",
+] as const;
+
+export const HERMES_ENDPOINT_ENV_KEYS = [
+  "OPENAI_BASE_URL",
+  "OPENROUTER_BASE_URL",
+  "CUSTOM_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "GEMINI_BASE_URL",
+  "XAI_BASE_URL",
+  "LM_BASE_URL",
+  "OLLAMA_BASE_URL",
+  "NOUS_BASE_URL",
+  "NOUS_INFERENCE_BASE_URL",
+  "HERMES_BASE_URL",
+  "HERMES_INFERENCE_BASE_URL",
+  "AZURE_FOUNDRY_BASE_URL",
+  "GLM_BASE_URL",
+  "KIMI_BASE_URL",
+  "STEPFUN_BASE_URL",
+  "ARCEE_BASE_URL",
+  "GMI_BASE_URL",
+  "NVIDIA_BASE_URL",
+  "DEEPSEEK_BASE_URL",
+] as const;
+
+const HERMES_CONTROL_ENV_KEYS = [
+  "HERMES_HOME",
+  "HERMES_ACCEPT_HOOKS",
+  "HERMES_YOLO_MODE",
+  "HERMES_INFERENCE_PROVIDER",
+  "HERMES_INFERENCE_MODEL",
+  "HERMES_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "SSL_CERT_FILE",
+] as const;
+
+export const HERMES_STRIPPED_ACCOUNT_ENV_KEYS: readonly string[] = [
+  ...new Set([
+    ...HERMES_CONTROL_ENV_KEYS,
+    ...HERMES_CREDENTIAL_ENV_KEYS,
+    ...HERMES_ENDPOINT_ENV_KEYS,
+  ]),
+];
+
+const HERMES_HOME_STRIPPED_ENV_KEYS: ReadonlySet<string> = new Set([
+  "HERMES_YOLO_MODE",
+  "HERMES_INFERENCE_PROVIDER",
+  "HERMES_INFERENCE_MODEL",
+  "HERMES_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  ...HERMES_CREDENTIAL_ENV_KEYS,
+  ...HERMES_ENDPOINT_ENV_KEYS,
+]);
+
+const HERMES_DOTENV_NEUTRALIZED_KEYS: readonly string[] = [
+  ...new Set([
+    ...HERMES_CREDENTIAL_ENV_KEYS,
+    ...HERMES_ENDPOINT_ENV_KEYS,
+    "HERMES_YOLO_MODE",
+    "HERMES_INFERENCE_PROVIDER",
+    "HERMES_INFERENCE_MODEL",
+    "HERMES_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+  ]),
+];
+
+const HERMES_STRIPPED_ACCOUNT_ENV_SET: ReadonlySet<string> = new Set(
+  HERMES_STRIPPED_ACCOUNT_ENV_KEYS
+);
 
 const HERMES_UPSTREAM_ENV_KEY_SET: ReadonlySet<string> = new Set(
   HERMES_UPSTREAM_ENV_KEY_LIST
@@ -71,6 +177,13 @@ export function resolveHermesUpstreamProvider(options: {
   return undefined;
 }
 
+export function buildHermesNeutralizationDotenv(allowedKey?: string): string {
+  const lines = HERMES_DOTENV_NEUTRALIZED_KEYS.filter(
+    (key) => key !== allowedKey
+  ).map((key) => `${key}=`);
+  return `${lines.join("\n")}\n`;
+}
+
 export function localHermesEnvironment(
   env: Readonly<Record<string, string>>,
   options: {
@@ -83,29 +196,41 @@ export function localHermesEnvironment(
     const envKey = options.apiKeyEnvVar ?? "OPENROUTER_API_KEY";
     const scoped: Record<string, string> = {};
     for (const [name, value] of Object.entries(env)) {
-      if (name !== "HERMES_HOME" && !HERMES_UPSTREAM_ENV_KEY_SET.has(name)) {
+      if (!HERMES_STRIPPED_ACCOUNT_ENV_SET.has(name)) {
         scoped[name] = value;
       }
     }
-    scoped[envKey] = options.apiKey;
-    scoped.HERMES_HOME = isolatedAccountDir(
+    const isolatedHome = isolatedAccountDir(
       "hermes",
       `${envKey}:${options.apiKey}`,
       env
     );
+    writePrivateFileAtomic(
+      isolatedHome,
+      ".env",
+      buildHermesNeutralizationDotenv(envKey)
+    );
+    scoped[envKey] = options.apiKey;
+    scoped.HERMES_HOME = isolatedHome;
     return scoped;
   }
   if (options.hermesHome !== undefined) {
     const scoped: Record<string, string> = {};
     for (const [name, value] of Object.entries(env)) {
-      if (!HERMES_UPSTREAM_ENV_KEY_SET.has(name)) {
+      if (!HERMES_HOME_STRIPPED_ENV_KEYS.has(name)) {
         scoped[name] = value;
       }
     }
     scoped.HERMES_HOME = options.hermesHome;
     return scoped;
   }
-  return { ...env };
+  const scoped: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (name !== "HERMES_YOLO_MODE") {
+      scoped[name] = value;
+    }
+  }
+  return scoped;
 }
 
 export function createLocalHermesDriver(options: {

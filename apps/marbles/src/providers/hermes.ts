@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { isAbsolute } from "node:path";
 import type { TextGenerator } from "@foundry/models";
 import {
@@ -13,7 +14,9 @@ import {
 } from "~/host/guest/hermes";
 import {
   createLocalHermesDriver,
-  HERMES_UPSTREAM_ENV_KEY_LIST,
+  HERMES_CREDENTIAL_ENV_KEYS,
+  HERMES_ENDPOINT_ENV_KEYS,
+  HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
   type HermesUpstreamEnvKey,
   type HermesUpstreamProvider,
   localHermesEnvironment,
@@ -32,6 +35,12 @@ import {
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
 
+const HERMES_ACP_BIN_PATTERN = /(?:^|[\\/])hermes-acp(?:\.(?:exe|cmd|bat))?$/i;
+const HERMES_AGENT_BANNER_PATTERN = /\bhermes agent\b/i;
+const HERMES_ACP_SUBCOMMAND_PATTERN = /\bacp\b/;
+const JAVASCRIPT_ENGINE_PATTERN = /\bjavascript\b/i;
+const HERMES_PROBE_TIMEOUT_MS = 2000;
+
 const SETTINGS = BIN.extend({
   apiKey: credentialReference.optional(),
   hermesHome: z
@@ -49,6 +58,40 @@ const SETTINGS = BIN.extend({
 
 type HermesSettings = z.infer<typeof SETTINGS>;
 
+const HERMES_HOME_ACCOUNT_STRIP: readonly string[] = [
+  "HERMES_YOLO_MODE",
+  "HERMES_INFERENCE_PROVIDER",
+  "HERMES_INFERENCE_MODEL",
+  "HERMES_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  ...HERMES_CREDENTIAL_ENV_KEYS,
+  ...HERMES_ENDPOINT_ENV_KEYS,
+];
+
+function isHermesAgentBinary(binPath: string): boolean {
+  if (HERMES_ACP_BIN_PATTERN.test(binPath.trim())) {
+    return true;
+  }
+  const probed = spawnSync(binPath, ["--help"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: HERMES_PROBE_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  if (probed.error !== undefined || probed.status !== 0) {
+    return false;
+  }
+  const output = `${probed.stdout ?? ""}\n${probed.stderr ?? ""}`;
+  if (HERMES_AGENT_BANNER_PATTERN.test(output)) {
+    return true;
+  }
+  return (
+    HERMES_ACP_SUBCOMMAND_PATTERN.test(output) &&
+    !JAVASCRIPT_ENGINE_PATTERN.test(output)
+  );
+}
+
 function resolveHermesBinary(
   settings: Bin,
   env: Readonly<Record<string, string>>
@@ -57,7 +100,14 @@ function resolveHermesBinary(
     return settings.binPath;
   }
   const path = env.PATH || "";
-  return which("hermes-acp", path) ?? which("hermes", path);
+  const standalone = which("hermes-acp", path);
+  if (standalone !== null) {
+    return standalone;
+  }
+  const candidate = which("hermes", path);
+  return candidate !== null && isHermesAgentBinary(candidate)
+    ? candidate
+    : null;
 }
 
 function resolveHermesAccount(
@@ -83,10 +133,7 @@ function resolveHermesAccount(
         ? {}
         : { upstreamProvider: settings.upstreamProvider }),
     });
-    const stripped = withoutVariables(host, [
-      "HERMES_HOME",
-      ...HERMES_UPSTREAM_ENV_KEY_LIST,
-    ]);
+    const stripped = withoutVariables(host, HERMES_STRIPPED_ACCOUNT_ENV_KEYS);
     return {
       apiKey,
       apiKeyEnvVar,
@@ -95,29 +142,21 @@ function resolveHermesAccount(
     };
   }
   if (settings.hermesHome !== undefined) {
-    const stripped = withoutVariables(host, HERMES_UPSTREAM_ENV_KEY_LIST);
+    const stripped = withoutVariables(host, HERMES_HOME_ACCOUNT_STRIP);
     return {
       env: { ...stripped, HERMES_HOME: settings.hermesHome },
       ...(upstreamProvider === undefined ? {} : { upstreamProvider }),
     };
   }
   return {
-    env: host,
+    env: withoutVariables(host, ["HERMES_YOLO_MODE"]),
     ...(upstreamProvider === undefined ? {} : { upstreamProvider }),
   };
 }
 
 export const hermes = configurableProvider<HermesSettings>(
   {
-    accountEnv: [
-      "HOME",
-      "HERMES_HOME",
-      "OPENROUTER_API_KEY",
-      "OPENAI_API_KEY",
-      "ANTHROPIC_API_KEY",
-      "GEMINI_API_KEY",
-      "XAI_API_KEY",
-    ],
+    accountEnv: [...new Set(["HOME", ...HERMES_STRIPPED_ACCOUNT_ENV_KEYS])],
     catalog: () => [],
     create: ({ defaults, env: host, id, models, settings }) => {
       const path = resolveHermesBinary(settings, host);
@@ -213,7 +252,7 @@ export const hermes = configurableProvider<HermesSettings>(
     detect: ({ env }) => (resolveHermesBinary({}, env) === null ? null : {}),
     diagnose: ({ env }) =>
       resolveHermesBinary({}, env) === null
-        ? "hermes-acp or hermes not on PATH"
+        ? "hermes-acp or Hermes Agent CLI not on PATH"
         : undefined,
     id: "hermes",
     label: "Hermes",

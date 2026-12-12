@@ -15,7 +15,9 @@ export {
   HERMES_CAPABILITIES,
   HERMES_DEFAULT_POST_LOAD_DRAIN_MS,
   HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
+  HERMES_KNOWN_PROVIDER_NAMES,
   HERMES_MCP_SERVER_NAME,
   type HermesDriverOptions,
+  matchHermesFoundryMcpTool,
   resolveHermesArgv,
 } from "../providers/hermes/driver";

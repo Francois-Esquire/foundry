@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordGroup } from "@foundry/lib/node/spawn-record";
@@ -9,12 +9,11 @@ import type { AcpClientInfo } from "../acp/types";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
-import { resolveHermesArgv } from "./driver";
+import { HERMES_KNOWN_PROVIDER_NAMES, resolveHermesArgv } from "./driver";
 
 const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000;
 const PROCESS_EXIT_WAIT_MS = 2000;
-const VENDOR_PREFIX_PATTERN = /^([a-z0-9][a-z0-9._-]*):(.+)$/i;
 
 export interface HermesModelsOptions {
   readonly argv?: readonly string[];
@@ -51,9 +50,15 @@ function defaultSpawn(): CliSpawn {
   };
 }
 
-function vendorOf(modelId: string): string {
-  const match = VENDOR_PREFIX_PATTERN.exec(modelId);
-  return match?.[1] ? match[1].toLowerCase() : "hermes";
+export function hermesModelVendor(modelId: string): string {
+  const colon = modelId.indexOf(":");
+  if (colon > 0) {
+    const candidate = modelId.slice(0, colon).trim().toLowerCase();
+    if (HERMES_KNOWN_PROVIDER_NAMES.has(candidate)) {
+      return candidate;
+    }
+  }
+  return "hermes";
 }
 
 function addModelEntry(
@@ -72,7 +77,7 @@ function addModelEntry(
     kind: "text",
     label: label ?? modelId,
     modelId,
-    vendor: vendorOf(modelId),
+    vendor: hermesModelVendor(modelId),
   });
 }
 
@@ -186,7 +191,6 @@ export async function hermesModels(
   }
   const binPath = options.binPath ?? "hermes-acp";
   const argv = resolveHermesArgv(binPath, options.argv);
-  const usingDefaultSpawn = options.spawn === undefined;
   const spawnFn = options.spawn ?? defaultSpawn();
   const initializeTimeoutMs =
     options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
@@ -195,28 +199,18 @@ export async function hermesModels(
   const abortController = new AbortController();
   const onAbort = () => abortController.abort(options.signal?.reason);
   options.signal?.addEventListener("abort", onAbort, { once: true });
+  if (options.signal?.aborted) {
+    onAbort();
+  }
   let child: CliProcess | undefined;
   let connection: AcpConnection | undefined;
-  let killChild: (() => Promise<void>) | undefined;
   try {
-    await chmod(tempDir, 0o700);
     abortController.signal.throwIfAborted();
-    const rawChild = await spawnFn([binPath, ...argv], {
+    child = await spawnFn([binPath, ...argv], {
       cwd: tempDir,
       env: options.env,
       signal: abortController.signal,
     });
-    let killPromise: Promise<void> | undefined;
-    const killOnce = (): Promise<void> => {
-      if (killPromise === undefined) {
-        killPromise = Promise.resolve()
-          .then(() => rawChild.kill())
-          .catch(() => undefined);
-      }
-      return killPromise;
-    };
-    killChild = killOnce;
-    child = { ...rawChild, kill: killOnce };
     const liveConnection = new AcpConnection(child, {
       label: "hermes",
       onClose: () => undefined,
@@ -255,24 +249,25 @@ export async function hermesModels(
     );
     abortController.signal.throwIfAborted();
     return extractHermesModels(sessionResponse);
-  } catch (error) {
+  } catch {
     options.signal?.throwIfAborted();
-    throw new Error("Hermes ACP could not list models", { cause: error });
+    // biome-ignore lint/style/useErrorCause: Omit raw upstream ACP diagnostics so secrets cannot leak through error.cause.
+    throw new Error("Hermes ACP could not list models.");
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
     abortController.abort();
     connection?.close(new Error("Hermes model discovery completed."));
     const pending: Promise<unknown>[] = [];
-    if (usingDefaultSpawn) {
-      await killChild?.();
-    } else if (killChild !== undefined) {
-      pending.push(killChild());
+    if (child !== undefined) {
+      pending.push(
+        Promise.resolve()
+          .then(() => child?.kill())
+          .catch(() => undefined),
+        child.exited.catch(() => undefined)
+      );
     }
     if (connection !== undefined) {
       pending.push(connection.settled.catch(() => undefined));
-    }
-    if (child !== undefined) {
-      pending.push(child.exited.catch(() => undefined));
     }
     if (pending.length > 0) {
       await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);

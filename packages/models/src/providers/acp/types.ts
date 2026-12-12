@@ -129,6 +129,7 @@ export type AcpMcpBridgeFactory = (
 export interface AcpDriverOptions {
   readonly acceptedProtocolVersions?: readonly number[];
   readonly agentId: string;
+  readonly allowResumeSession?: boolean;
   readonly argv?: readonly string[];
   readonly authenticateEagerly?: boolean;
   readonly authMethodId?: string;

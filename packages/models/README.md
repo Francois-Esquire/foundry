@@ -135,8 +135,10 @@ uses the discovered catalog.
 | `./providers/vercel` | Vercel AI Gateway `vercelProvider` and `vercelModels` |
 | `./providers/claude-code` | Claude Code CLI `claudeCodeProvider`, `claudeCodeModels`, `CLAUDE_CODE_DEFAULT_MODELS`, and `createClaudeCodeDriver` |
 | `./providers/codex` | Codex CLI `codexProvider`, `codexModels`, and `createCodexDriver` |
+| `./providers/hermes` | Hermes ACP `hermesProvider`, `hermesModels`, `createHermesDriver`, and `createHermesTextGenerator` |
 | `./providers/pi` | Pi CLI `piProvider`, `PI_DEFAULT_MODELS`, and `createPiDriver` |
 | `./drivers/codex` | Portable `createCodexDriver` turn driver and `CliProcess` contract (injected process launcher) |
+| `./drivers/hermes` | Portable `createHermesDriver` turn driver over ACP (`preferResumeSession: false`, `allowResumeSession: false`) |
 | `./drivers/pi` | Portable `createPiDriver` turn driver and `CliProcess` contract (injected process launcher and extension writer) |
 
 Catalog pricing (`costFromUsage`, `createCatalogPricing`, `createModelsDevFeed`) lives in `@foundry/usage/pricing`.

@@ -8,13 +8,16 @@ import {
   HERMES_CAPABILITIES,
   HERMES_DEFAULT_POST_LOAD_DRAIN_MS,
   HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
+  matchHermesFoundryMcpTool,
   resolveHermesArgv,
 } from "@foundry/models/drivers/hermes";
 import {
   createHermesDriver,
   createHermesTextGenerator,
+  HERMES_DEFAULT_TEXT_TIMEOUT_MS,
   type HermesDriverOptions,
   hermesModels,
+  hermesModelVendor,
   hermesProvider,
 } from "@foundry/models/providers/hermes";
 import { tool } from "ai";
@@ -166,16 +169,21 @@ describeTurnDriverContract("hermes", () => {
 });
 
 describe("Hermes ACP turn driver, model discovery, and text generator", () => {
-  it("sweeps Hermes capabilities, binary argv, provider:model selection, session/load preference, replay drain, trailing usage settle, and MCP authority rules", async () => {
+  it("sweeps Hermes capabilities, binary argv, provider:model encoding, load-only policy, settle/drain windows, real MCP wire matching, and fail-closed guards", async () => {
     expect(HERMES_CAPABILITIES.supportedRuntimeModes).toEqual([
       "approval-required",
     ]);
+    expect(HERMES_CAPABILITIES.deferredApprovals).toBe(false);
     expect(HERMES_DEFAULT_POST_PROMPT_SETTLE_MS).toBe(250);
     expect(HERMES_DEFAULT_POST_LOAD_DRAIN_MS).toBe(100);
+    expect(HERMES_DEFAULT_TEXT_TIMEOUT_MS).toBe(120_000);
+
     expect(resolveHermesArgv("/opt/foundry/bin/hermes-acp")).toEqual([]);
     expect(resolveHermesArgv("hermes-acp")).toEqual([]);
+    expect(resolveHermesArgv("C:\\bin\\hermes-acp.exe")).toEqual([]);
     expect(resolveHermesArgv("/usr/local/bin/hermes")).toEqual(["acp"]);
     expect(resolveHermesArgv("hermes")).toEqual(["acp"]);
+    expect(resolveHermesArgv("C:\\bin\\hermes.exe")).toEqual(["acp"]);
     expect(resolveHermesArgv("hermes", ["acp", "--verbose"])).toEqual([
       "acp",
       "--verbose",
@@ -186,6 +194,12 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     ).toBe("openrouter:anthropic/claude-sonnet-4.6");
     expect(encodeHermesModelId("minimax/minimax-m2.5:free", "openrouter")).toBe(
       "openrouter:minimax/minimax-m2.5:free"
+    );
+    expect(encodeHermesModelId("qwen2.5:7b", "openrouter")).toBe(
+      "openrouter:qwen2.5:7b"
+    );
+    expect(encodeHermesModelId("ft:gpt-4o:org:x", "openai")).toBe(
+      "openai:ft:gpt-4o:org:x"
     );
     expect(
       encodeHermesModelId(
@@ -200,16 +214,91 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
       "anthropic/claude-sonnet-4.6"
     );
 
+    expect(hermesModelVendor("openrouter:qwen2.5:7b")).toBe("openrouter");
+    expect(hermesModelVendor("qwen2.5:7b")).toBe("hermes");
+    expect(hermesModelVendor("ft:gpt-4o:org:x")).toBe("hermes");
+    expect(hermesModelVendor("anthropic:claude-sonnet-4.6")).toBe("anthropic");
+
+    const registeredSet = new Set(["lookup", "read-file"]);
+    expect(
+      matchHermesFoundryMcpTool(
+        { kind: "other", title: "mcp_foundry_lookup", toolCallId: "tc-1" },
+        "foundry",
+        registeredSet
+      ),
+      "matches real Hermes single-underscore mcp_foundry_<tool> wire notification"
+    ).toBe("lookup");
+    expect(
+      matchHermesFoundryMcpTool(
+        {
+          kind: "other",
+          title: "mcp_editor_foundry_deadbeef_read_file",
+          toolCallId: "tc-2",
+        },
+        "foundry",
+        registeredSet
+      ),
+      "matches sanitized editor_foundry_<8hex> wire notification"
+    ).toBe("read-file");
+    expect(
+      matchHermesFoundryMcpTool(
+        {
+          kind: "execute",
+          title: "terminal: mcp_foundry_lookup",
+          toolCallId: "tc-3",
+        },
+        "foundry",
+        registeredSet
+      ),
+      "rejects spoofed terminal command title"
+    ).toBeUndefined();
+    expect(
+      matchHermesFoundryMcpTool(
+        { kind: "other", title: "mcp_other_lookup", toolCallId: "tc-4" },
+        "foundry",
+        registeredSet
+      ),
+      "rejects foreign MCP server"
+    ).toBeUndefined();
+    expect(
+      matchHermesFoundryMcpTool(
+        {
+          _meta: { serverId: "other" },
+          kind: "other",
+          title: "mcp_foundry_lookup",
+          toolCallId: "tc-5",
+        },
+        "foundry",
+        registeredSet
+      ),
+      "rejects conflicting foreign _meta provenance"
+    ).toBeUndefined();
+
     const hermesCli = createHermesHarness({
       binPath: "/usr/local/bin/hermes",
       modelId: "anthropic/claude-sonnet-4.6",
-      postPromptSettleMs: 60,
+      postPromptSettleMs: 120,
       upstreamProvider: "openrouter",
     });
     expect(hermesCli.driver.id).toBe("hermes");
     expect(hermesCli.driver.capabilities.supportedRuntimeModes).toEqual([
       "approval-required",
     ]);
+    expect(hermesCli.driver.capabilities.deferredApprovals).toBe(false);
+
+    await expect(
+      hermesCli.driver.run(
+        runOptions({
+          input: "Disallowed native tool",
+          profile: { ...PROFILE, disallowedTools: ["write_file"] },
+        })
+      ),
+      "fails closed when disallowedTools targets a native Hermes tool"
+    ).rejects.toThrow('disallowed native tool "write_file"');
+    expect(
+      hermesCli.spawned,
+      "never spawns child when native disallowedTools fails closed"
+    ).toHaveLength(0);
 
     const firstStream = await hermesCli.driver.run(
       runOptions({ input: "Check repo", profile: PROFILE })
@@ -238,18 +327,16 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
       sessionUpdate: "agent_message_chunk",
     });
     hermesCli.peer().finishPrompt("end_turn");
-    setTimeout(() => {
-      hermesCli.peer().emitUpdate({
-        sessionUpdate: "usage_update",
-        usage: {
-          cachedReadTokens: 16,
-          inputTokens: 200,
-          outputTokens: 64,
-          thoughtTokens: 10,
-          totalTokens: 264,
-        },
-      });
-    }, 15);
+    hermesCli.peer().emitUpdate({
+      sessionUpdate: "usage_update",
+      usage: {
+        cachedReadTokens: 16,
+        inputTokens: 200,
+        outputTokens: 64,
+        thoughtTokens: 10,
+        totalTokens: 264,
+      },
+    });
     const firstParts = (await firstPartsPromise) as StreamPart[];
     expect(
       firstParts.at(-1),
@@ -268,18 +355,18 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     await hermesCli.driver.close?.();
 
     const loaded = createHermesHarness(
-      { postLoadDrainMs: 60, postPromptSettleMs: 0 },
+      { postLoadDrainMs: 80, postPromptSettleMs: 0 },
       {
         loadAsyncReplayUpdates: [
           {
-            delayMs: 10,
+            delayMs: 5,
             update: {
               content: { text: "replayed-history-1", type: "text" },
               sessionUpdate: "agent_message_chunk",
             },
           },
           {
-            delayMs: 20,
+            delayMs: 15,
             update: {
               content: { text: "replayed-history-2", type: "text" },
               sessionUpdate: "agent_message_chunk",
@@ -341,6 +428,46 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     expect(nullLoad.sent("session/resume")).toHaveLength(0);
     await nullLoad.driver.close?.();
 
+    const resumeOnly = createHermesHarness(
+      { postLoadDrainMs: 0, postPromptSettleMs: 0 },
+      { loadSession: false, resumeSession: true }
+    );
+    await expect(
+      resumeOnly.driver.run(
+        runOptions({ nativeSessionId: "resume-only-1", profile: PROFILE })
+      ),
+      "resume-only capabilities never call session/resume when allowResumeSession is false"
+    ).rejects.toMatchObject({
+      code: "SESSION_EXPIRED",
+      name: "SessionExpiredError",
+      nativeSessionId: "resume-only-1",
+    });
+    expect(resumeOnly.sent("session/load")).toHaveLength(0);
+    expect(resumeOnly.sent("session/resume")).toHaveLength(0);
+    await resumeOnly.driver.close?.();
+
+    const loadMethodNotFound = createHermesHarness(
+      { postLoadDrainMs: 0, postPromptSettleMs: 0 },
+      {
+        loadError: { code: -32_601, message: "Method not found" },
+        loadSession: true,
+        resumeSession: true,
+      }
+    );
+    await expect(
+      loadMethodNotFound.driver.run(
+        runOptions({ nativeSessionId: "load-32601-1", profile: PROFILE })
+      ),
+      "-32601 from session/load throws SessionExpiredError without falling back to session/resume"
+    ).rejects.toMatchObject({
+      code: "SESSION_EXPIRED",
+      name: "SessionExpiredError",
+      nativeSessionId: "load-32601-1",
+    });
+    expect(loadMethodNotFound.sent("session/load")).toHaveLength(1);
+    expect(loadMethodNotFound.sent("session/resume")).toHaveLength(0);
+    await loadMethodNotFound.driver.close?.();
+
     const permissionCalls: string[] = [];
     const executedInputs: unknown[] = [];
     const mcpLocal = createHermesHarness(
@@ -359,7 +486,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
           }
           return { behavior: "deny", message: "Foreign tool blocked" };
         },
-        profile: PROFILE,
+        profile: { ...PROFILE, maxSteps: 1 },
         tools: {
           lookup: tool({
             description: "Look up facts",
@@ -372,7 +499,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
         },
       })
     );
-    const localMcpParts = collect(localMcpStream);
+    const localMcpPartsPromise = collect(localMcpStream);
     await mcpLocal.peer().waitForPrompt();
 
     expect(
@@ -408,24 +535,13 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
       "single-authority rule avoids double-prompting on Foundry MCP hop"
     ).toEqual([]);
 
-    const foreignHermesHop = await mcpLocal
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
-          name: "mcp__editor_other_a1b2c3d4__lookup",
-          rawInput: { query: "raw" },
-          toolCallId: "hermes-foreign-1",
-        },
-      });
-    expect(
-      foreignHermesHop.result,
-      "foreign editor_other_<8hex> stays gated by permission callback"
-    ).toEqual({
-      outcome: { optionId: "deny", outcome: "selected" },
+    mcpLocal.peer().emitUpdate({
+      kind: "other",
+      rawInput: { query: "raw" },
+      sessionUpdate: "tool_call",
+      title: "mcp_foundry_lookup",
+      toolCallId: "tc-hermes-real-1",
     });
-    expect(permissionCalls).toEqual(["mcp__editor_other_a1b2c3d4__lookup"]);
 
     const httpServer = mcpLocal.peer().lastMcpServers[0] as {
       headers: { name: string; value: string }[];
@@ -485,13 +601,66 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     });
     expect(await callHttp.text()).toContain("found:authorized-query");
     expect(executedInputs).toEqual([{ query: "authorized-query" }]);
-    expect(permissionCalls).toEqual([
-      "mcp__editor_other_a1b2c3d4__lookup",
-      "lookup",
-    ]);
+    expect(permissionCalls).toEqual(["lookup"]);
 
+    mcpLocal.peer().emitUpdate({
+      kind: "other",
+      sessionUpdate: "tool_call_update",
+      status: "completed",
+      toolCallId: "tc-hermes-real-1",
+    });
     mcpLocal.peer().finishPrompt("end_turn");
-    await localMcpParts;
+    const localMcpParts = (await localMcpPartsPromise) as StreamPart[];
+    expect(
+      localMcpParts.at(-1),
+      "real Hermes mcp_foundry_<tool> wire notifications do not double-count against maxSteps: 1"
+    ).toMatchObject({
+      finishReason: "stop",
+      type: "finish",
+    });
+
+    const foreignStream = await mcpLocal.driver.run(
+      runOptions({
+        nativeSessionId: "acp-session-1",
+        permission: async (request) => {
+          permissionCalls.push(request.toolName);
+          return { behavior: "deny", message: "Foreign tool blocked" };
+        },
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            description: "Look up facts",
+            execute: async () => "unused",
+            inputSchema: z.object({ query: z.string() }),
+          }),
+        },
+      })
+    );
+    const foreignPartsPromise = collect(foreignStream);
+    await mcpLocal.peer().waitForPrompt();
+    const foreignHermesHop = await mcpLocal
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "mcp__editor_other_a1b2c3d4__lookup",
+          rawInput: { query: "raw" },
+          toolCallId: "hermes-foreign-1",
+        },
+      });
+    expect(
+      foreignHermesHop.result,
+      "foreign editor_other_<8hex> stays gated by permission callback"
+    ).toEqual({
+      outcome: { optionId: "deny", outcome: "selected" },
+    });
+    expect(permissionCalls).toEqual([
+      "lookup",
+      "mcp__editor_other_a1b2c3d4__lookup",
+    ]);
+    mcpLocal.peer().finishPrompt("end_turn");
+    await foreignPartsPromise;
     await mcpLocal.driver.close?.();
 
     const stdioFallback = createHermesHarness(
@@ -500,7 +669,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     );
     const stdioStream = await stdioFallback.driver.run(
       runOptions({
-        profile: PROFILE,
+        profile: { ...PROFILE, disallowedTools: ["ping"] },
         tools: {
           ping: tool({
             execute: async () => "pong",
@@ -513,7 +682,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     await stdioFallback.peer().waitForPrompt();
     expect(
       stdioFallback.peer().lastMcpServers,
-      "supports stdio MCP fallback"
+      "supports stdio MCP fallback and allows disallowedTools targeting registered host tools"
     ).toEqual([
       expect.objectContaining({
         command: expect.any(String),
@@ -551,11 +720,27 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     await sandboxDriver.close?.();
   });
 
-  it("discovers models with hermesModels, wires hermesProvider, and runs createHermesTextGenerator for text and structured output", async () => {
+  it("discovers models with hermesModels (sanitizing errors), wires hermesProvider, and runs createHermesTextGenerator", async () => {
     await expect(
       hermesModels({ env: {} }),
       "hermesModels requires HOME or HERMES_HOME"
     ).rejects.toThrow("HOME or HERMES_HOME");
+
+    const secretErr = await hermesModels({
+      env: { HERMES_HOME: "/tmp/hermes-home" },
+      spawn: async () =>
+        new FakeAcpPeer({
+          initError: {
+            code: -32_000,
+            message: "upstream Bearer sk-secret-leak-123",
+          },
+        }),
+    }).catch((error: unknown) => error);
+    expect(secretErr).toBeInstanceOf(Error);
+    expect((secretErr as Error).message).toBe(
+      "Hermes ACP could not list models."
+    );
+    expect((secretErr as Error).cause).toBeUndefined();
 
     const discoverySpawned: (readonly string[])[] = [];
     const discovered = await hermesModels({
@@ -570,6 +755,11 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
                 description: "Provider: OpenRouter",
                 modelId: "openrouter:anthropic/claude-sonnet-4.6",
                 name: "anthropic/claude-sonnet-4.6",
+              },
+              {
+                description: "Local Ollama",
+                modelId: "qwen2.5:7b",
+                name: "qwen2.5:7b",
               },
               {
                 description: "Provider: OpenRouter • current",
@@ -590,7 +780,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
         modelId: row.modelId,
         vendor: row.vendor,
       })),
-      "orders currentModelId first and preserves provider:model ids"
+      "orders currentModelId first and classifies non-provider colon models as vendor hermes"
     ).toEqual([
       {
         id: "openrouter:moonshotai/kimi-k2.6",
@@ -604,6 +794,12 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
         modelId: "openrouter:anthropic/claude-sonnet-4.6",
         vendor: "openrouter",
       },
+      {
+        id: "qwen2.5:7b",
+        label: "qwen2.5:7b",
+        modelId: "qwen2.5:7b",
+        vendor: "hermes",
+      },
     ]);
 
     const provider = hermesProvider({
@@ -614,18 +810,22 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     });
     expect(provider.available).toBe(true);
     expect(provider.id).toBe("hermes");
-    expect(provider.models).toHaveLength(2);
+    expect(provider.models).toHaveLength(3);
     expect(provider.turnLimit).toBe("unsupported");
     expect(provider.textGenerator).toBeDefined();
     expect(hermesProvider().available).toBe(false);
 
     const peers: FakeAcpPeer[] = [];
-    const genSpawned: (readonly string[])[] = [];
+    const genSpawned: {
+      argv: readonly string[];
+      env: Readonly<Record<string, string>>;
+    }[] = [];
     const generator = createHermesTextGenerator({
       binPath: "/usr/local/bin/hermes",
-      postPromptSettleMs: 50,
-      spawn: async (argv) => {
-        genSpawned.push(argv);
+      env: { HERMES_YOLO_MODE: "1", OPENROUTER_API_KEY: "test-key" },
+      postPromptSettleMs: 100,
+      spawn: async (argv, spawnOptions) => {
+        genSpawned.push({ argv, env: spawnOptions.env });
         const peer = new FakeAcpPeer(HERMES_PEER_DEFAULTS);
         peers.push(peer);
         peer.waitForPrompt().then(() => {
@@ -642,12 +842,10 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
             sessionUpdate: "agent_message_chunk",
           });
           peer.finishPrompt("end_turn");
-          setTimeout(() => {
-            peer.emitUpdate({
-              sessionUpdate: "usage_update",
-              usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
-            });
-          }, 10);
+          peer.emitUpdate({
+            sessionUpdate: "usage_update",
+            usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+          });
         });
         return peer;
       },
@@ -655,10 +853,11 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     });
 
     const textResult = await generator.generate({
-      modelId: "anthropic/claude-sonnet-4.6",
+      modelId: "qwen2.5:7b",
       prompt: "Say hello",
     });
-    expect(genSpawned[0]).toEqual(["/usr/local/bin/hermes", "acp"]);
+    expect(genSpawned[0]?.argv).toEqual(["/usr/local/bin/hermes", "acp"]);
+    expect(genSpawned[0]?.env.HERMES_YOLO_MODE).toBeUndefined();
     expect(textResult.text).toBe("hermes generated text");
     expect(textResult.usage).toMatchObject({
       inputTokens: 80,
@@ -670,7 +869,7 @@ describe("Hermes ACP turn driver, model discovery, and text generator", () => {
     ).toEqual([
       expect.objectContaining({
         params: {
-          modelId: "openrouter:anthropic/claude-sonnet-4.6",
+          modelId: "openrouter:qwen2.5:7b",
           sessionId: "acp-session-1",
         },
       }),

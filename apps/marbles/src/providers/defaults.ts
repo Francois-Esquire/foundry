@@ -8,9 +8,9 @@ import { pi } from "~/providers/pi";
 export const DEFAULT_PROVIDERS: readonly ProviderPlugin[] = [
   claudeCode,
   codex,
-  hermes,
   pi,
   antigravity,
+  hermes,
 ];
 
 export function unavailableReason(

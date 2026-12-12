@@ -14,12 +14,19 @@ export {
   HERMES_CAPABILITIES,
   HERMES_DEFAULT_POST_LOAD_DRAIN_MS,
   HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
+  HERMES_KNOWN_PROVIDER_NAMES,
   HERMES_MCP_SERVER_NAME,
+  matchHermesFoundryMcpTool,
   resolveHermesArgv,
 } from "./hermes/driver";
-export { type HermesModelsOptions, hermesModels } from "./hermes/models";
+export {
+  type HermesModelsOptions,
+  hermesModels,
+  hermesModelVendor,
+} from "./hermes/models";
 export {
   createHermesTextGenerator,
+  HERMES_DEFAULT_TEXT_TIMEOUT_MS,
   type HermesTextGeneratorOptions,
 } from "./hermes/text-generator";
 

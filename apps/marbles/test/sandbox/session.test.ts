@@ -636,7 +636,7 @@ describe("built-in sandbox session factory", () => {
     const customDriverEnvs: Readonly<Record<string, string>>[] = [];
     const customDriverSeenTools: string[][] = [];
     const customDriverModes: (string | undefined)[] = [];
-    const customDriverClose = vi.fn();
+    const customDriverClose = vi.fn(async () => undefined);
     let customNativeQuestions = false;
     let customDriverToolResults: unknown[] = [];
     const customDriver: HarnessTurnDriver = {
@@ -656,7 +656,7 @@ describe("built-in sandbox session factory", () => {
         };
       },
       close: customDriverClose,
-      id: "hermes",
+      id: "custom-cli",
       async run(run) {
         customDriverSeenTools.push(Object.keys(run.tools ?? {}).sort());
         customDriverModes.push(run.profile.runtimeMode);
@@ -745,14 +745,14 @@ describe("built-in sandbox session factory", () => {
       },
     };
 
-    const hermesExecution: Execution = {
+    const customCliExecution: Execution = {
       driver: ({ guest: preparedGuest, settings }) => {
         customDriverInstructions.push(settings.instructions);
         customDriverEnvs.push(preparedGuest.environment);
         return customDriver;
       },
-      env: { HERMES_HOST_SECRET: "must-not-leak" },
-      harness: "hermes",
+      env: { CUSTOM_CLI_HOST_SECRET: "must-not-leak" },
+      harness: "custom-cli",
     };
 
     const models = new Models({
@@ -767,13 +767,13 @@ describe("built-in sandbox session factory", () => {
         },
         {
           available: true,
-          id: "hermes",
+          id: "custom-cli",
           languageModel: () => {
             throw new Error(
               "custom sandbox driver should not open LanguageModelV4"
             );
           },
-          models: [{ id: "hermes-1", kind: "text", modelId: "hermes-1" }],
+          models: [{ id: "custom-1", kind: "text", modelId: "custom-1" }],
         },
       ],
     });
@@ -791,7 +791,7 @@ describe("built-in sandbox session factory", () => {
         provider: "gateway",
       }),
       executionOf: (provider) =>
-        provider === "hermes" ? hermesExecution : null,
+        provider === "custom-cli" ? customCliExecution : null,
       interactions: host.interactions,
       models,
       sessions: new MemorySessionStore(),
@@ -842,12 +842,12 @@ describe("built-in sandbox session factory", () => {
           target: { kind: "exact", value: "load_skill" },
         },
       });
-      const hermesSandbox = await manager.session(
-        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+      const customCliSandbox = await manager.session(
+        { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
         { runtimeMode: "auto", sandbox }
       );
-      const hermesReply = await hermesSandbox.generate("Run hermes");
-      expect(hermesReply.text).toBe("hermes-sandbox-done");
+      const customCliReply = await customCliSandbox.generate("Run custom-cli");
+      expect(customCliReply.text).toBe("hermes-sandbox-done");
       expect(
         customDriverEnvs[0],
         "open-harness sandbox does not leak host execution.env into guest"
@@ -875,7 +875,7 @@ describe("built-in sandbox session factory", () => {
 
       await expect(
         manager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { oauthToken: "tok", sandbox }
         ),
         "open-harness sandbox rejects unsupported oauthToken override"
@@ -883,7 +883,7 @@ describe("built-in sandbox session factory", () => {
 
       await expect(
         manager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { runtimeMode: "bogus" as never, sandbox }
         ),
         "invalid runtimeMode after driver creation rejects cleanly"
@@ -896,7 +896,7 @@ describe("built-in sandbox session factory", () => {
       customNativeQuestions = true;
       customDriverToolResults = [];
       const callerDeniedSandbox = await manager.session(
-        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
         {
           authority: {
             approvalHook: () => ({
@@ -935,7 +935,7 @@ describe("built-in sandbox session factory", () => {
           provider: "gateway",
         }),
         executionOf: (provider) =>
-          provider === "hermes" ? hermesExecution : null,
+          provider === "custom-cli" ? customCliExecution : null,
         interactions: host.interactions,
         models,
         runtimeModeCeiling: "approval-required",
@@ -944,11 +944,11 @@ describe("built-in sandbox session factory", () => {
         warn: () => undefined,
       });
       try {
-        const ceilingHermes = await ceilingSandboxManager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        const ceilingCustomCli = await ceilingSandboxManager.session(
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { sandbox }
         );
-        await ceilingHermes.generate("Omitted mode with ceiling");
+        await ceilingCustomCli.generate("Omitted mode with ceiling");
         expect(
           customDriverModes.at(-1),
           "sandbox session applies concrete runtimeMode bounded by runtimeModeCeiling when omitted"

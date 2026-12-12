@@ -32,6 +32,22 @@ const CODEX_PROFILE_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
 const CODEX_COMMAND_TOOLS = ["Bash", "shell"] as const;
 const CODEX_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
 const CODEX_EDIT_TOOLS = ["Edit"] as const;
+const HERMES_NATIVE_CODING_TOOLS = [
+  "terminal",
+  "process",
+  "execute_code",
+  "read_file",
+  "write_file",
+  "patch",
+  "search_files",
+  "Bash",
+  "shell",
+  "Edit",
+  "Write",
+  "Read",
+  "Glob",
+  "Grep",
+] as const;
 
 export function resolveSessionRuntimeMode(
   requested: RuntimeMode | undefined,
@@ -320,18 +336,69 @@ async function assertCodexPolicyEnforceable(
   }
 }
 
+async function assertHermesPolicyEnforceable(
+  options: CodexPolicyCheckOptions
+): Promise<void> {
+  if (options.hasCallerApprovalHook) {
+    throw new Error(
+      "Hermes ACP only prompts on dangerous terminal commands and cannot enforce a caller approvalHook on built-in coding tools. Omit approvalHook or use Claude Code."
+    );
+  }
+  const effectiveRestrictions = await loadEffectiveCodexRestrictions(options);
+  const nativeRequests = codexNativeRequests(
+    options,
+    HERMES_NATIVE_CODING_TOOLS
+  );
+  const needsGrantPaths = effectiveRestrictions.some(
+    (restriction) =>
+      (restriction.kind === "deny" ||
+        restriction.kind === "require-direct-grant") &&
+      restriction.appliesUnder !== undefined
+  );
+  const reachableGrantIds =
+    needsGrantPaths && nativeRequests[0] !== undefined
+      ? await collectReachableGrantIds(
+          options.authorization,
+          nativeRequests[0].principal,
+          options.sessionId
+        )
+      : undefined;
+  for (const restriction of effectiveRestrictions) {
+    if (!isEnforcedCodexRestriction(restriction, reachableGrantIds)) {
+      continue;
+    }
+    if (restrictionMatchesAny(restriction, nativeRequests)) {
+      throw new Error(
+        `Hermes ACP cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in coding tools. Remove this restriction or use Claude Code.`
+      );
+    }
+  }
+}
+
 export async function guardCodexDriverPolicy(
   harness: string,
   driver: HarnessTurnDriver,
   options: CodexPolicyCheckOptions
 ): Promise<HarnessTurnDriver> {
-  if (harness !== "codex") {
+  let check:
+    | ((nextOptions: CodexPolicyCheckOptions) => Promise<void>)
+    | undefined;
+  if (harness === "codex") {
+    check = assertCodexPolicyEnforceable;
+  } else if (
+    harness === "hermes" &&
+    driver.capabilities.nativeCodingTools !== false
+  ) {
+    check = assertHermesPolicyEnforceable;
+  }
+  if (check === undefined) {
     return driver;
   }
-  await assertCodexPolicyEnforceable(options);
+  const assertEnforceable = check;
+  await assertEnforceable(options);
   const methods = new Map<PropertyKey, unknown>();
   const guardedRun: HarnessTurnDriver["run"] = async (run) => {
-    await assertCodexPolicyEnforceable({
+    await assertEnforceable({
       ...options,
       profile: run.profile,
     });

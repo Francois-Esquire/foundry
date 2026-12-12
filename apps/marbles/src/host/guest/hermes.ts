@@ -1,6 +1,8 @@
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import { guestSpawn } from "~/host/guest/drivers";
 import {
+  buildHermesNeutralizationDotenv,
+  HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
   HERMES_UPSTREAM_ENV_KEY_LIST,
   HERMES_UPSTREAM_ENV_KEYS,
   type HermesUpstreamEnvKey,
@@ -15,16 +17,12 @@ import type { GuestDriver } from "~/lib/sandbox";
 
 export const HERMES_PREBAKED_EXECUTABLE = "/opt/foundry/bin/hermes-acp";
 
-export const HERMES_RESERVED_ENVIRONMENT = [
-  "HERMES_HOME",
-  "HERMES_ACCEPT_HOOKS",
-  "OPENROUTER_API_KEY",
-  "OPENAI_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "GEMINI_API_KEY",
-  "XAI_API_KEY",
-  ...TRANSPORT_TRUST_ENVIRONMENT,
-] as const;
+export const HERMES_RESERVED_ENVIRONMENT: readonly string[] = [
+  ...new Set([
+    ...HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
+    ...TRANSPORT_TRUST_ENVIRONMENT,
+  ]),
+];
 
 const MISSING_KEY_ERROR =
   "Hermes sandbox sessions require an explicit API key (OPENROUTER_API_KEY or configured upstream provider key); host HERMES_HOME and .env files are not mounted or forwarded.";
@@ -102,6 +100,23 @@ export function createHermesGuestDescriptor(
       HERMES_HOME: `${state}/hermes`,
     }),
     prebakedExecutable: HERMES_PREBAKED_EXECUTABLE,
+    async prepare({ auth, container, signal, state }) {
+      const envPath = `${state}/hermes/.env`;
+      await container.files.copyIn({
+        [envPath]: new TextEncoder().encode(
+          buildHermesNeutralizationDotenv(auth.envKey)
+        ),
+      });
+      const chmodResult = await container.commands.exec(
+        ["chmod", "600", envPath],
+        { signal }
+      );
+      if (chmodResult.exitCode !== 0) {
+        throw new Error(
+          `Failed to secure guest Hermes .env file (exit ${chmodResult.exitCode}).`
+        );
+      }
+    },
     provisioning: "prebaked",
     reservedEnvironment: HERMES_RESERVED_ENVIRONMENT,
     stateDir: "hermes",
@@ -113,7 +128,7 @@ export function createHermesGuestDriver(options?: {
 }): GuestDriver<HermesGuestAuth> {
   return async ({ guest, settings }) => {
     const { createHermesDriver } = await import(
-      "@foundry/models/drivers/hermes"
+      "@foundry/models/providers/hermes"
     );
     return createHermesDriver({
       agentId: settings.agentId,
