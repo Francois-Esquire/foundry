@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
@@ -36,11 +36,20 @@ import {
   createFakeClaudeQuery,
   createScriptedClaudeQuery,
 } from "./helpers/fake-claude-query";
+import {
+  createManagedCliScript,
+  type ManagedCliScript,
+  type ManagedCliWatchdog,
+} from "./helpers/fake-cli";
 import { FakePi } from "./helpers/fake-pi";
 
 const tempDirs: string[] = [];
+const managedScripts: ManagedCliScript[] = [];
 
 afterEach(async () => {
+  for (const script of managedScripts.splice(0)) {
+    await script.remove();
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -49,13 +58,13 @@ afterEach(async () => {
   }
 });
 
-async function writeFakeCli(name: string, script: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), `foundry-cli-${name}-`));
-  tempDirs.push(dir);
-  const bin = join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env bun\n${script}`, "utf8");
-  await chmod(bin, 0o755);
-  return bin;
+function writeFakeCli(
+  name: string,
+  script: string | ((watchdog: ManagedCliWatchdog) => string)
+): string {
+  const managed = createManagedCliScript({ name, script });
+  managedScripts.push(managed);
+  return managed.bin;
 }
 
 describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text generators", () => {
@@ -775,11 +784,15 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
   });
 
   it("runs ephemeral Claude Code and Codex CLI TextGenerators with structured output, abort/timeout, and secret-safe errors", async () => {
-    const claudeBin = await writeFakeCli(
+    const claudeBin = writeFakeCli(
       "fake-claude",
       `
 const args = process.argv.slice(2);
-const stdin = await new Response(Bun.stdin.stream()).text();
+let stdin = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) {
+  stdin += chunk;
+}
 if (stdin.includes("RETRY_OLD_CLI") && args.includes("--no-session-persistence")) {
   process.stderr.write("error: unknown option '--no-session-persistence'\\n");
   process.exit(1);
@@ -789,6 +802,7 @@ if (stdin.includes("FAIL_SECRET")) {
   process.exit(2);
 }
 if (stdin.includes("HANG")) {
+  setInterval(() => undefined, 60_000);
   await new Promise(() => undefined);
 }
 const schemaIdx = args.indexOf("--json-schema");
@@ -891,17 +905,22 @@ if (schemaIdx !== -1) {
       "Claude times out cleanly"
     ).rejects.toThrow("Claude Code text generation request timed out.");
 
-    const codexBin = await writeFakeCli(
+    const codexBin = writeFakeCli(
       "fake-codex",
       `
 import { readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
-const stdin = await new Response(Bun.stdin.stream()).text();
+let stdin = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) {
+  stdin += chunk;
+}
 if (stdin.includes("FAIL_SECRET")) {
   process.stderr.write("OPENAI_API_KEY=sk-live-secret-codex\\n");
   process.exit(3);
 }
 if (stdin.includes("HANG")) {
+  setInterval(() => undefined, 60_000);
   await new Promise(() => undefined);
 }
 const outIdx = args.indexOf("--output-last-message");
@@ -1027,10 +1046,9 @@ if (outPath) {
     );
     const codexExecMarker = join(hostCodexHome, "codex-exec-ran");
     const codexProbeEnvPath = join(hostCodexHome, "codex-probe-env.json");
-    const codexAccountBin = join(hostCodexHome, "fake-codex-account");
-    await writeFile(
-      codexAccountBin,
-      `#!${process.execPath}
+    const codexAccountBin = writeFakeCli(
+      "fake-codex-account",
+      `
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -1073,10 +1091,8 @@ if (outPath) {
 } else {
   process.stdout.write(payload);
 }
-`,
-      "utf8"
+`
     );
-    await chmod(codexAccountBin, 0o755);
     const subEnv = {
       CODEX_API_KEY: "sk-caller-codex-key",
       CODEX_HOME: hostCodexHome,
@@ -1185,7 +1201,7 @@ if (outPath) {
   });
 
   it("preserves explicit env, isolates concurrent MCP permits, redacts throwing permission errors, cleans up process trees, and releases late permits", async () => {
-    const envBin = await writeFakeCli(
+    const envBin = writeFakeCli(
       "fake-env-cli",
       `
 const args = process.argv.slice(2);
@@ -1306,7 +1322,7 @@ if (outIdx !== -1) {
       type: "object",
     });
 
-    const codexIsolationBin = await writeFakeCli(
+    const codexIsolationBin = writeFakeCli(
       "fake-codex-isolation",
       `
 import { writeFileSync } from "node:fs";
@@ -1360,13 +1376,27 @@ if (outPath) {
       const pidDir = await mkdtemp(join(tmpdir(), "foundry-pgroup-"));
       tempDirs.push(pidDir);
       const pidFile = join(pidDir, "grandchild.pid");
-      const treeBin = await writeFakeCli(
+      const treeBin = writeFakeCli(
         "fake-tree-cli",
-        `
+        (watchdog) => `
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });
+const grandSource = [
+  "import { installTestChildWatchdog } from " + ${JSON.stringify(JSON.stringify(watchdog.watchdogUrl))} + ";",
+  "installTestChildWatchdog(" + ${JSON.stringify(
+    JSON.stringify({
+      fixtureId: watchdog.fixtureId,
+      ledgerFile: watchdog.ledgerFile,
+      maxLifetimeMs: watchdog.maxLifetimeMs,
+      ownerPid: watchdog.ownerPid,
+      pollMs: watchdog.pollMs,
+    })
+  )} + ");",
+  "setInterval(() => {}, 10000);",
+].join("\\n");
+const grand = spawn(process.execPath, ["--input-type=module", "-e", grandSource], { stdio: "ignore" });
 writeFileSync(${JSON.stringify(pidFile)}, String(grand.pid), "utf8");
+setInterval(() => undefined, 60_000);
 await new Promise(() => undefined);
 `
       );
@@ -1570,7 +1600,7 @@ await new Promise(() => undefined);
     const oldClaudeDir = await mkdtemp(join(tmpdir(), "foundry-old-claude-"));
     tempDirs.push(oldClaudeDir);
     const oldClaudeCountFile = join(oldClaudeDir, "old-claude-spawns.txt");
-    const oldClaudeBin = await writeFakeCli(
+    const oldClaudeBin = writeFakeCli(
       "fake-old-claude",
       `
 import { appendFileSync } from "node:fs";

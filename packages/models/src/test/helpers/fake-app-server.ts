@@ -37,6 +37,7 @@ export class FakeAppServer implements CliProcess {
   }>;
   readonly resumeResponses = new Map<string, Record<string, unknown>>();
   readonly messages: Record<string, unknown>[] = [];
+  onModelList?: (message: Record<string, unknown>) => void;
   killed = false;
   stderrCanceled = false;
   private buffer = "";
@@ -113,6 +114,9 @@ export class FakeAppServer implements CliProcess {
           id: message.id,
           result: { turn: { id: "turn-1", status: "inProgress" } },
         });
+        break;
+      case "model/list":
+        this.onModelList?.(message);
         break;
       default:
         break;

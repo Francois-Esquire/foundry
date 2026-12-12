@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import {
   type HarnessActivity,
   type HarnessPermissionProfile,
@@ -25,6 +24,10 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FakeAcpPeer, type FakeAcpPeerOptions } from "./helpers/fake-acp";
 import { collect, runOptions } from "./helpers/fake-app-server";
+import {
+  createManagedCliScript,
+  ManagedProcessScope,
+} from "./helpers/fake-cli";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
 const PROFILE: HarnessPermissionProfile = {
@@ -1165,73 +1168,80 @@ describe("the generic ACP turn driver", () => {
     const scriptPath = server.args[0] ?? "";
     expect(existsSync(scriptPath)).toBe(true);
 
-    const bridgeChild = spawn(server.command, [...server.args], {
-      env: { ...process.env, ...envMap },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const stdoutLines: Record<string, unknown>[] = [];
-    let stdoutBuffer = "";
-    bridgeChild.stdout.setEncoding("utf8");
-    bridgeChild.stdout.on("data", (chunk: string) => {
-      stdoutBuffer += chunk;
-      const lines = stdoutBuffer.split("\n");
-      stdoutBuffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line.trim()) {
-          stdoutLines.push(JSON.parse(line) as Record<string, unknown>);
+    const bridgeScope = new ManagedProcessScope();
+    try {
+      const bridgeChild = bridgeScope.track(
+        spawn(server.command, [...server.args], {
+          env: { ...process.env, ...envMap },
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      );
+      const stdoutLines: Record<string, unknown>[] = [];
+      let stdoutBuffer = "";
+      bridgeChild.stdout.setEncoding("utf8");
+      bridgeChild.stdout.on("data", (chunk: string) => {
+        stdoutBuffer += chunk;
+        const lines = stdoutBuffer.split("\n");
+        stdoutBuffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim()) {
+            stdoutLines.push(JSON.parse(line) as Record<string, unknown>);
+          }
         }
-      }
-    });
+      });
 
-    bridgeChild.stdin.write(
-      `${JSON.stringify({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "initialize",
-        params: {
-          capabilities: {},
-          clientInfo: { name: "stdio-test", version: "1.0.0" },
-          protocolVersion: "2025-03-26",
-        },
-      })}\n`
-    );
-    await vi.waitFor(() =>
-      expect(stdoutLines.some((entry) => entry.id === 1)).toBe(true)
-    );
-    bridgeChild.stdin.write(
-      `${JSON.stringify({
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-      })}\n`
-    );
-    bridgeChild.stdin.write(
-      `${JSON.stringify({
+      bridgeChild.stdin.write(
+        `${JSON.stringify({
+          id: 1,
+          jsonrpc: "2.0",
+          method: "initialize",
+          params: {
+            capabilities: {},
+            clientInfo: { name: "stdio-test", version: "1.0.0" },
+            protocolVersion: "2025-03-26",
+          },
+        })}\n`
+      );
+      await vi.waitFor(() =>
+        expect(stdoutLines.some((entry) => entry.id === 1)).toBe(true)
+      );
+      bridgeChild.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        })}\n`
+      );
+      bridgeChild.stdin.write(
+        `${JSON.stringify({
+          id: 2,
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: { who: "stdio" }, name: "greet" },
+        })}\n`
+      );
+      await vi.waitFor(() =>
+        expect(stdoutLines.some((entry) => entry.id === 2)).toBe(true)
+      );
+      expect(stdoutLines.find((entry) => entry.id === 2)).toMatchObject({
         id: 2,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { arguments: { who: "stdio" }, name: "greet" },
-      })}\n`
-    );
-    await vi.waitFor(() =>
-      expect(stdoutLines.some((entry) => entry.id === 2)).toBe(true)
-    );
-    expect(stdoutLines.find((entry) => entry.id === 2)).toMatchObject({
-      id: 2,
-      result: { content: [{ text: "hello:stdio", type: "text" }] },
-    });
+        result: { content: [{ text: "hello:stdio", type: "text" }] },
+      });
 
-    bridgeChild.stdin.end();
-    await new Promise<void>((resolve) => {
-      bridgeChild.once("exit", () => resolve());
-    });
+      bridgeChild.stdin.end();
+      await new Promise<void>((resolve) => {
+        bridgeChild.once("exit", () => resolve());
+      });
 
-    acp.peer().finishPrompt("end_turn");
-    await partsPromise;
-    expect(
-      existsSync(dirname(scriptPath)),
-      "stdio bridge temp dir removed unconditionally"
-    ).toBe(false);
-    await acp.driver.close?.();
+      acp.peer().finishPrompt("end_turn");
+      await partsPromise;
+      expect(
+        existsSync(dirname(scriptPath)),
+        "stdio bridge temp dir removed unconditionally"
+      ).toBe(false);
+    } finally {
+      await bridgeScope.dispose();
+      await acp.driver.close?.();
+    }
   });
 
   it("keeps portable ./drivers/acp Web-standard and fails closed when host tools lack an MCP bridge", async () => {
@@ -1763,71 +1773,78 @@ describe("the generic ACP turn driver", () => {
     const envMap = Object.fromEntries(
       stdioServer.env.map((entry) => [entry.name, entry.value])
     );
-    const bridge = spawn(stdioServer.command, [...stdioServer.args], {
-      env: { ...process.env, ...envMap },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const lines: Record<string, unknown>[] = [];
-    let buf = "";
-    bridge.stdout.setEncoding("utf8");
-    bridge.stdout.on("data", (chunk: string) => {
-      buf += chunk;
-      const split = buf.split("\n");
-      buf = split.pop() ?? "";
-      for (const line of split) {
-        if (line.trim()) {
-          lines.push(JSON.parse(line) as Record<string, unknown>);
+    const bridgeScope = new ManagedProcessScope();
+    try {
+      const bridge = bridgeScope.track(
+        spawn(stdioServer.command, [...stdioServer.args], {
+          env: { ...process.env, ...envMap },
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      );
+      const lines: Record<string, unknown>[] = [];
+      let buf = "";
+      bridge.stdout.setEncoding("utf8");
+      bridge.stdout.on("data", (chunk: string) => {
+        buf += chunk;
+        const split = buf.split("\n");
+        buf = split.pop() ?? "";
+        for (const line of split) {
+          if (line.trim()) {
+            lines.push(JSON.parse(line) as Record<string, unknown>);
+          }
         }
-      }
-    });
-    bridge.stdin.write(
-      `${JSON.stringify({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "initialize",
-        params: {
-          capabilities: {},
-          clientInfo: { name: "concurrent-stdio", version: "1.0.0" },
-          protocolVersion: "2025-03-26",
-        },
-      })}\n`
-    );
-    await vi.waitFor(() =>
-      expect(lines.some((entry) => entry.id === 1)).toBe(true)
-    );
-    bridge.stdin.write(
-      `${JSON.stringify({
-        id: 2,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { arguments: {}, name: "slow" },
-      })}\n`
-    );
-    await enteredSlow.promise;
-    bridge.stdin.write(
-      `${JSON.stringify({
-        id: 3,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { arguments: {}, name: "fast" },
-      })}\n`
-    );
-    await vi.waitFor(() =>
-      expect(
-        lines.find((entry) => entry.id === 3),
-        "concurrent request succeeds while slow call is in flight"
-      ).toMatchObject({
-        id: 3,
-        result: { content: [{ text: "fast-done", type: "text" }] },
-      })
-    );
-    bridge.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      bridge.once("exit", () => resolve());
-    });
-    stdioConcurrent.peer().finishPrompt("end_turn");
-    await stdioParts;
-    await stdioConcurrent.driver.close?.();
+      });
+      bridge.stdin.write(
+        `${JSON.stringify({
+          id: 1,
+          jsonrpc: "2.0",
+          method: "initialize",
+          params: {
+            capabilities: {},
+            clientInfo: { name: "concurrent-stdio", version: "1.0.0" },
+            protocolVersion: "2025-03-26",
+          },
+        })}\n`
+      );
+      await vi.waitFor(() =>
+        expect(lines.some((entry) => entry.id === 1)).toBe(true)
+      );
+      bridge.stdin.write(
+        `${JSON.stringify({
+          id: 2,
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: {}, name: "slow" },
+        })}\n`
+      );
+      await enteredSlow.promise;
+      bridge.stdin.write(
+        `${JSON.stringify({
+          id: 3,
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: {}, name: "fast" },
+        })}\n`
+      );
+      await vi.waitFor(() =>
+        expect(
+          lines.find((entry) => entry.id === 3),
+          "concurrent request succeeds while slow call is in flight"
+        ).toMatchObject({
+          id: 3,
+          result: { content: [{ text: "fast-done", type: "text" }] },
+        })
+      );
+      bridge.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        bridge.once("exit", () => resolve());
+      });
+      stdioConcurrent.peer().finishPrompt("end_turn");
+      await stdioParts;
+    } finally {
+      await bridgeScope.dispose();
+      await stdioConcurrent.driver.close?.();
+    }
   });
 
   it("isolates distinct Foundry sessions, fails closed on permission contradictions and unmapped mode downgrades, and avoids double step-counting bridged MCP tools", async () => {
@@ -4105,14 +4122,10 @@ describe("the generic ACP turn driver", () => {
       "tempDir removed after bounded cleanup deadline on stalled stdin"
     ).toBe(false);
 
-    const scriptDir = await mkdtemp(join(tmpdir(), "foundry-acp-real-gen-"));
-    const previousHostSecret = process.env.FOUNDRY_TEST_HOST_SECRET;
-    process.env.FOUNDRY_TEST_HOST_SECRET = "super-secret-host-token";
-    try {
-      const scriptPath = join(scriptDir, "fake-acp.mjs");
-      await writeFile(
-        scriptPath,
-        `import { createInterface } from "node:readline";
+    const fakeAcp = createManagedCliScript({
+      exitOnStdinEnd: true,
+      name: "fake-acp",
+      script: `import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -4131,46 +4144,11 @@ rl.on("line", (line) => {
   }
 });
 `,
-        "utf8"
-      );
-      await chmod(scriptPath, 0o700);
-
-      const restrictedGen = createAcpTextGenerator({
-        argv: [scriptPath],
-        env: { EXPLICIT_VAR: "allowed" },
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await restrictedGen.generate({ prompt: "hi" })).text),
-        "restricted config.env passes explicit vars without leaking host process.env"
-      ).toEqual({ explicit: "allowed", hostSecret: null });
-
-      const emptyEnvGen = createAcpTextGenerator({
-        argv: [scriptPath],
-        env: {},
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await emptyEnvGen.generate({ prompt: "hi" })).text),
-        "empty config.env does not inherit host process.env secrets"
-      ).toEqual({ explicit: null, hostSecret: null });
-
-      const omittedEnvGen = createAcpTextGenerator({
-        argv: [scriptPath],
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await omittedEnvGen.generate({ prompt: "hi" })).text),
-        "omitted config.env uses safe allow-list without leaking host secrets"
-      ).toEqual({ explicit: null, hostSecret: null });
-
-      const sigtermScriptPath = join(scriptDir, "ignore-sigterm-acp.mjs");
-      await writeFile(
-        sigtermScriptPath,
-        `import { createInterface } from "node:readline";
+    });
+    const sigtermAcp = createManagedCliScript({
+      maxLifetimeMs: 20_000,
+      name: "ignore-sigterm-acp",
+      script: `import { createInterface } from "node:readline";
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 60_000);
 const rl = createInterface({ input: process.stdin });
@@ -4188,11 +4166,44 @@ rl.on("line", (line) => {
   }
 });
 `,
-        "utf8"
-      );
-      await chmod(sigtermScriptPath, 0o700);
+    });
+    const previousHostSecret = process.env.FOUNDRY_TEST_HOST_SECRET;
+    process.env.FOUNDRY_TEST_HOST_SECRET = "super-secret-host-token";
+    try {
+      const restrictedGen = createAcpTextGenerator({
+        argv: [fakeAcp.scriptPath],
+        env: { EXPLICIT_VAR: "allowed" },
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      expect(
+        JSON.parse((await restrictedGen.generate({ prompt: "hi" })).text),
+        "restricted config.env passes explicit vars without leaking host process.env"
+      ).toEqual({ explicit: "allowed", hostSecret: null });
+
+      const emptyEnvGen = createAcpTextGenerator({
+        argv: [fakeAcp.scriptPath],
+        env: {},
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      expect(
+        JSON.parse((await emptyEnvGen.generate({ prompt: "hi" })).text),
+        "empty config.env does not inherit host process.env secrets"
+      ).toEqual({ explicit: null, hostSecret: null });
+
+      const omittedEnvGen = createAcpTextGenerator({
+        argv: [fakeAcp.scriptPath],
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      expect(
+        JSON.parse((await omittedEnvGen.generate({ prompt: "hi" })).text),
+        "omitted config.env uses safe allow-list without leaking host secrets"
+      ).toEqual({ explicit: null, hostSecret: null });
+
       const sigtermGen = createAcpTextGenerator({
-        argv: [sigtermScriptPath],
+        argv: [sigtermAcp.scriptPath],
         executable: process.execPath,
         timeoutMs: 10_000,
       });
@@ -4219,7 +4230,8 @@ rl.on("line", (line) => {
       } else {
         process.env.FOUNDRY_TEST_HOST_SECRET = previousHostSecret;
       }
-      await rm(scriptDir, { force: true, recursive: true });
+      await fakeAcp.remove();
+      await sigtermAcp.remove();
     }
   }, 15_000);
 });

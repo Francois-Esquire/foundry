@@ -15,6 +15,7 @@ import {
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
+import { ManagedProcessScope } from "./helpers/fake-cli";
 import { FakePi } from "./helpers/fake-pi";
 import { fakeProvider } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
@@ -517,51 +518,58 @@ describe("CLI line transport", () => {
   });
 
   it("drains queued stdout lines from a real Node child exiting immediately via nodeCliProcess", async () => {
-    const child = spawn(
-      process.execPath,
-      [
-        "-e",
+    const scope = new ManagedProcessScope();
+    try {
+      const child = scope.track(
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            [
+              'process.stderr.write("diagnostic\\n");',
+              'process.stdout.write(\'{"seq":1}\\n{"seq":2}\\n{"seq":3}\\n\');',
+            ].join(" "),
+          ],
+          { stdio: ["pipe", "pipe", "pipe"] }
+        )
+      );
+      const processHandle = nodeCliProcess(child);
+      const lines: string[] = [];
+      let closeReason: CliLineChannelCloseReason | undefined;
+
+      const channel = new CliLineChannel(processHandle, {
+        label: "Node CLI",
+        maxLineBytes: 1024,
+        onClose: (_error, reason) => {
+          closeReason = reason;
+        },
+        onLine: (line) => {
+          lines.push(line);
+        },
+        signal: new AbortController().signal,
+      });
+
+      await channel.settled;
+      expect(await processHandle.exited, "child exit status").toEqual({
+        exitCode: 0,
+        signal: null,
+      });
+      expect(lines, "all stdout lines drained").toEqual([
+        '{"seq":1}',
+        '{"seq":2}',
+        '{"seq":3}',
+      ]);
+      expect(
         [
-          'process.stderr.write("diagnostic\\n");',
-          'process.stdout.write(\'{"seq":1}\\n{"seq":2}\\n{"seq":3}\\n\');',
-        ].join(" "),
-      ],
-      { stdio: ["pipe", "pipe", "pipe"] }
-    );
-    const processHandle = nodeCliProcess(child);
-    const lines: string[] = [];
-    let closeReason: CliLineChannelCloseReason | undefined;
-
-    const channel = new CliLineChannel(processHandle, {
-      label: "Node CLI",
-      maxLineBytes: 1024,
-      onClose: (_error, reason) => {
-        closeReason = reason;
-      },
-      onLine: (line) => {
-        lines.push(line);
-      },
-      signal: new AbortController().signal,
-    });
-
-    await channel.settled;
-    expect(await processHandle.exited, "child exit status").toEqual({
-      exitCode: 0,
-      signal: null,
-    });
-    expect(lines, "all stdout lines drained").toEqual([
-      '{"seq":1}',
-      '{"seq":2}',
-      '{"seq":3}',
-    ]);
-    expect(
-      [
-        closeReason,
-        processHandle.stdout.locked,
-        processHandle.stdin.locked,
-        processHandle.stderr?.locked,
-      ],
-      "stream locks released"
-    ).toEqual(["exited", false, false, false]);
+          closeReason,
+          processHandle.stdout.locked,
+          processHandle.stdin.locked,
+          processHandle.stderr?.locked,
+        ],
+        "stream locks released"
+      ).toEqual(["exited", false, false, false]);
+    } finally {
+      await scope.dispose();
+    }
   });
 });

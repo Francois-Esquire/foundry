@@ -1949,10 +1949,10 @@ describe("the Codex provider", () => {
     made.push(fake);
     return fake;
   };
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
-      fake.remove();
+      await fake.remove();
     }
   });
   const account = (fake: FakeCli) => ({
@@ -1960,32 +1960,39 @@ describe("the Codex provider", () => {
     PATH: process.env.PATH ?? "",
   });
 
-  it("discovers models and serves them through the registry on its own app-server", async () => {
-    const fake = cli({
-      models: [
-        { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
-        { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
-        { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
-        { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
-        { id: "gpt-8-sol", model: "other-model" },
-        { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
-        { id: "gpt-7-preview", model: "gpt-7-preview" },
-        { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
-        { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
-        { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
-        { id: "luna", model: "luna" },
-        {
-          description: "Custom",
-          id: "custom",
-          model: "custom",
-          modelProvider: "acme",
-        },
-        { id: "", model: "" },
-      ],
-      recordEnv: ["CODEX_HOME", "OPENAI_API_KEY"],
+  it("discovers models, sorts defaults, builds family aliases, and serves them through the registry", async () => {
+    const catalog = [
+      { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
+      { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
+      { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
+      { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
+      { id: "gpt-8-sol", model: "other-model" },
+      { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
+      { id: "gpt-7-preview", model: "gpt-7-preview" },
+      { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
+      { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
+      { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
+      { id: "luna", model: "luna" },
+      {
+        description: "Custom",
+        id: "custom",
+        model: "custom",
+        modelProvider: "acme",
+      },
+      { id: "", model: "" },
+    ];
+    let server: FakeAppServer | undefined;
+    const rows = await codexModels({
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
+      spawn: async () => {
+        server = new FakeAppServer();
+        server.onModelList = (message) => {
+          server?.send({ id: message.id, result: { data: catalog } });
+        };
+        return server;
+      },
     });
-    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
-    const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
     expect(
       rows.map(({ id, label, modelId, vendor }) => [
         id,
@@ -2010,20 +2017,13 @@ describe("the Codex provider", () => {
       ["sol", "gpt-6.10-sol", "GPT 6.10 Sol", "openai"],
     ]);
     expect(
-      [
-        fake.env()?.OPENAI_API_KEY,
-        fake.env()?.CODEX_HOME,
-        rows.every((row) => row.capabilities?.functionCalling),
-      ],
-      "listed with the given account"
-    ).toEqual(["", fake.root, true]);
-    await vi.waitFor(() =>
-      expect(fake.pids().filter(alive), "listing closed").toEqual([])
-    );
+      [rows.every((row) => row.capabilities?.functionCalling), server?.killed],
+      "capabilities populated and server closed"
+    ).toEqual([true, true]);
 
     const provider = codexProvider({
-      config: { available: true, binPath: fake.bin },
-      env: account(fake),
+      config: { available: true, binPath: "/opt/codex" },
+      env: { CODEX_HOME: "/codex-home" },
       models: [...rows],
     });
     const models = new Models({ providers: [provider] });
@@ -2046,27 +2046,53 @@ describe("the Codex provider", () => {
       "gpt-6.10-sol",
     ]);
     await models.dispose();
-  }, 30_000);
+  });
 
   it("refuses discovery it cannot do safely", async () => {
-    const fake = cli({ listError: "secret in CLI stderr" });
-    const hang = cli({ listHang: true });
+    const failingSpawn = async () => {
+      const server = new FakeAppServer();
+      server.onModelList = (message) => {
+        server.send({
+          error: { code: -32_000, message: "secret in CLI stderr" },
+          id: message.id,
+        });
+      };
+      return server;
+    };
+
+    const hangingReady = Promise.withResolvers<void>();
+    let hangingServer: FakeAppServer | undefined;
+    const hangingSpawn = async () => {
+      hangingServer = new FakeAppServer();
+      hangingServer.onModelList = () => {
+        hangingReady.resolve();
+      };
+      return hangingServer;
+    };
+
     const controller = new AbortController();
     const cancelled = codexModels({
-      binPath: hang.bin,
-      env: account(hang),
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
       signal: controller.signal,
+      spawn: hangingSpawn,
     });
-    await vi.waitFor(() => expect(hang.pids()).toHaveLength(1));
+    await hangingReady.promise;
     controller.abort(new Error("listing cancelled"));
+
     const outcomes = await Promise.all(
       [
-        codexModels({ binPath: fake.bin, env: {} }),
-        codexModels({ binPath: fake.bin, env: account(fake) }),
+        codexModels({ binPath: "/opt/codex", env: {}, spawn: failingSpawn }),
         codexModels({
-          binPath: fake.bin,
-          env: account(fake),
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
+          spawn: failingSpawn,
+        }),
+        codexModels({
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
           signal: AbortSignal.abort(new Error("early")),
+          spawn: failingSpawn,
         }),
         cancelled,
       ].map((listing) =>
@@ -2082,10 +2108,30 @@ describe("the Codex provider", () => {
       "early",
       "listing cancelled",
     ]);
-    await vi.waitFor(() =>
-      expect([...fake.pids(), ...hang.pids()].filter(alive)).toEqual([])
-    );
+    expect(hangingServer?.killed, "aborted app-server killed").toBe(true);
   });
+
+  it("spawns a real Codex app-server with isolated env overlay and tears down the process group", async () => {
+    const fake = cli({
+      models: [{ id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" }],
+      recordEnv: ["CODEX_HOME", "OPENAI_API_KEY"],
+    });
+    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
+    const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
+    expect(
+      [
+        rows.map(({ id }) => id),
+        fake.env()?.OPENAI_API_KEY,
+        fake.env()?.CODEX_HOME,
+      ],
+      "real OS app-server listed with isolated account env"
+    ).toEqual([["gpt-5.6-sol", "sol"], "", fake.root]);
+    await vi.waitFor(() =>
+      expect(fake.pids().filter(alive), "listing process group closed").toEqual(
+        []
+      )
+    );
+  }, 30_000);
 
   it("is unavailable until the host says so and starts with no catalog", async () => {
     const provider = codexProvider({ env: {} });
