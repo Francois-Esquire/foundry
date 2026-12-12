@@ -4166,6 +4166,53 @@ rl.on("line", (line) => {
         JSON.parse((await omittedEnvGen.generate({ prompt: "hi" })).text),
         "omitted config.env uses safe allow-list without leaking host secrets"
       ).toEqual({ explicit: null, hostSecret: null });
+
+      const sigtermScriptPath = join(scriptDir, "ignore-sigterm-acp.mjs");
+      await writeFile(
+        sigtermScriptPath,
+        `import { createInterface } from "node:readline";
+process.on("SIGTERM", () => {});
+setInterval(() => {}, 60_000);
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { agentCapabilities: {}, protocolVersion: 1 } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "sigterm-1" } }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    const payload = JSON.stringify({ cwd: process.cwd(), pid: process.pid });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sigterm-1", update: { content: { text: payload, type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+        "utf8"
+      );
+      await chmod(sigtermScriptPath, 0o700);
+      const sigtermGen = createAcpTextGenerator({
+        argv: [sigtermScriptPath],
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      const sigtermResult = JSON.parse(
+        (await sigtermGen.generate({ prompt: "ignore sigterm" })).text
+      ) as { cwd: string; pid: number };
+      let processAlive = true;
+      try {
+        process.kill(sigtermResult.pid, 0);
+      } catch (error) {
+        processAlive = (error as NodeJS.ErrnoException).code !== "ESRCH";
+      }
+      expect(
+        processAlive,
+        "SIGTERM-ignoring default-spawned child is forcibly terminated by SIGKILL before generate resolves"
+      ).toBe(false);
+      expect(
+        existsSync(sigtermResult.cwd),
+        "tempDir removed after SIGKILL completes"
+      ).toBe(false);
     } finally {
       if (previousHostSecret === undefined) {
         delete process.env.FOUNDRY_TEST_HOST_SECRET;
@@ -4174,5 +4221,5 @@ rl.on("line", (line) => {
       }
       await rm(scriptDir, { force: true, recursive: true });
     }
-  });
+  }, 15_000);
 });

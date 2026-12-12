@@ -349,10 +349,35 @@ function extractPromptResult(
   };
 }
 
+async function terminateGeneratorProcess(options: {
+  readonly child: CliProcess | undefined;
+  readonly connection: AcpConnection | undefined;
+  readonly killChild: (() => Promise<void>) | undefined;
+  readonly usingDefaultSpawn: boolean;
+}): Promise<void> {
+  const { child, connection, killChild, usingDefaultSpawn } = options;
+  const pending: Promise<unknown>[] = [];
+  if (usingDefaultSpawn) {
+    await killChild?.();
+  } else if (killChild !== undefined) {
+    pending.push(killChild());
+  }
+  if (connection !== undefined) {
+    pending.push(connection.settled.catch(() => undefined));
+  }
+  if (child !== undefined) {
+    pending.push(child.exited.catch(() => undefined));
+  }
+  if (pending.length > 0) {
+    await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);
+  }
+}
+
 export function createAcpTextGenerator(
   config: AcpTextGeneratorOptions
 ): TextGenerator {
   const label = config.id ?? "ACP text generation";
+  const usingDefaultSpawn = config.spawn === undefined;
   const spawnFn = config.spawn ?? defaultSpawn();
   const initializeTimeoutMs =
     config.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
@@ -550,19 +575,12 @@ export function createAcpTextGenerator(
         state.activeSettle?.cancel();
         cleanup();
         connection?.close(new Error(`${label} completed.`));
-        const pending: Promise<unknown>[] = [];
-        if (killChild !== undefined) {
-          pending.push(killChild());
-        }
-        if (connection !== undefined) {
-          pending.push(connection.settled.catch(() => undefined));
-        }
-        if (child !== undefined) {
-          pending.push(child.exited.catch(() => undefined));
-        }
-        if (pending.length > 0) {
-          await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);
-        }
+        await terminateGeneratorProcess({
+          child,
+          connection,
+          killChild,
+          usingDefaultSpawn,
+        });
       }
     } finally {
       await rm(tempDir, { force: true, recursive: true }).catch(
