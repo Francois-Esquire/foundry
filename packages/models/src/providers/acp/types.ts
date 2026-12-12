@@ -82,6 +82,7 @@ export interface AcpSessionMetaContext {
 export interface AcpConfigOptionValue {
   readonly category?: string;
   readonly configId?: string;
+  readonly validateOptions?: boolean;
   readonly value: string;
 }
 

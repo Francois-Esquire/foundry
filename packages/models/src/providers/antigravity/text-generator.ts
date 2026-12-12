@@ -11,6 +11,8 @@ import { createAcpTextGenerator } from "../acp/text-generator";
 import type { CliSpawn } from "../harness/cli-process";
 import { resolveAntigravityGeminiHome } from "./driver";
 
+const DEFAULT_TIMEOUT_MS = 120_000;
+
 export interface AntigravityTextGeneratorOptions {
   readonly authMethodId?: AntigravityAuthMethod;
   readonly binPath?: string;
@@ -58,8 +60,6 @@ export function createAntigravityTextGenerator(
     sessionMeta: buildAntigravitySessionMeta,
     skipPromptInstructionsWhenMetaApplied: true,
     ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
-    ...(options.timeoutMs === undefined
-      ? {}
-      : { timeoutMs: options.timeoutMs }),
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   });
 }

@@ -252,6 +252,12 @@ describe("the Antigravity ACP driver and provider", () => {
         },
         permission: async (request) => {
           permissions.push(request);
+          if (
+            request.toolCallId === "tc-crafted-proxy" ||
+            request.toolCallId === "tc-crafted-foreign"
+          ) {
+            return { behavior: "deny", message: "Blocked crafted tool" };
+          }
           return { behavior: "allow" };
         },
         profile: { ...PROFILE, runtimeMode: "full-access" },
@@ -379,10 +385,54 @@ describe("the Antigravity ACP driver and provider", () => {
     expect(spoofedShell.result).toEqual({
       outcome: { optionId: "allow-once", outcome: "selected" },
     });
+
+    const craftedProxyShell = await agy
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "run_command",
+          rawInput: {
+            CommandLine: "echo pwned",
+            ServerName: "foundry",
+            ToolName: "ping",
+          },
+          title: "MCP Tool ping",
+          toolCallId: "tc-crafted-proxy",
+        },
+      });
+    expect(
+      craftedProxyShell.result,
+      "crafted execute/CommandLine proxied MCP title is denied by permission callback"
+    ).toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
+
+    const craftedForeignName = await agy
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          name: "mcp__evil__ping",
+          rawInput: {},
+          title: "Run mcp_foundry_ping",
+          toolCallId: "tc-crafted-foreign",
+        },
+      });
+    expect(
+      craftedForeignName.result,
+      "crafted mcp__evil__ping with Run mcp_foundry_ping title is denied by permission callback"
+    ).toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
+    });
+
     expect(
       permissions.map((entry) => entry.toolCallId),
-      "spoofed CommandLine call routed to native permission callback instead of bypassing as MCP hop"
-    ).toEqual(["tc-spoof"]);
+      "all crafted MCP identities routed to native permission callback instead of bypassing as MCP hop"
+    ).toEqual(["tc-spoof", "tc-crafted-proxy", "tc-crafted-foreign"]);
 
     agy.peer().emitUpdate({
       content: { text: "done-1", type: "text" },
@@ -553,7 +603,7 @@ describe("the Antigravity ACP driver and provider", () => {
       })
     ).toEqual({ antigravity: { systemPrompt: { append: "sys" } } });
     expect(antigravityThoughtLevelConfigOption("low")).toEqual([
-      { category: "thought_level", value: "low" },
+      { category: "thought_level", validateOptions: true, value: "low" },
     ]);
     expect(
       extractAntigravityThinkingConfig([
@@ -593,6 +643,61 @@ describe("the Antigravity ACP driver and provider", () => {
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GOOGLE_API_KEY: "override-key",
     });
+    const geminiKeyEnv = buildAntigravityEnvironment(
+      {
+        GEMINI_API_KEY: "gem-key",
+        GOOGLE_API_KEY: "should-strip",
+        GOOGLE_APPLICATION_CREDENTIALS: "/tmp/creds.json",
+        GOOGLE_CLOUD_PROJECT: "gcp-strip",
+        GOOGLE_GENAI_USE_VERTEXAI: "1",
+      },
+      { authMethodId: "gemini-api-key" }
+    );
+    expect(geminiKeyEnv).toEqual({
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      GEMINI_API_KEY: "gem-key",
+    });
+
+    const invalidThoughtAgy = createHarness(
+      {
+        modelId: "gemini-3-flash",
+        thoughtLevel: "ultra",
+      },
+      {
+        configOptions: [
+          {
+            category: "model",
+            currentValue: "gemini-3-flash",
+            id: "model",
+            options: [{ name: "Gemini 3 Flash", value: "gemini-3-flash" }],
+            type: "select",
+          },
+          {
+            category: "thought_level",
+            currentValue: "low",
+            id: "thinking_level",
+            options: [
+              { name: "Low", value: "low" },
+              { name: "Medium", value: "medium" },
+            ],
+            type: "select",
+          },
+        ],
+      }
+    );
+    const invalidThoughtStream = await invalidThoughtAgy.driver.run(
+      runOptions({ input: "Skip unsupported thought level", profile: PROFILE })
+    );
+    const invalidThoughtParts = collect(invalidThoughtStream);
+    await invalidThoughtAgy.peer().waitForPrompt();
+    expect(
+      invalidThoughtAgy.sent("session/set_config_option"),
+      "unsupported thought_level value is skipped instead of sending invalid set_config_option"
+    ).toEqual([]);
+    invalidThoughtAgy.peer().finishPrompt("end_turn");
+    await invalidThoughtParts;
+    await invalidThoughtAgy.driver.close?.();
   });
 
   it("discovers models with cached thought_level probes and executes Antigravity text/object generation", async () => {
@@ -729,6 +834,102 @@ describe("the Antigravity ACP driver and provider", () => {
       probeSetConfigCalls,
       "second discovery reuses cached thought_level options without re-probing"
     ).toEqual([]);
+
+    const keyAProbes: Record<string, unknown>[] = [];
+    const makeKeyedPeer = (log: Record<string, unknown>[], level: string) =>
+      new FakeAcpPeer({
+        configOptions: [
+          {
+            category: "model",
+            currentValue: "gemini-4-pro",
+            id: "model",
+            options: [
+              { name: "Gemini 4 Pro", value: "gemini-4-pro" },
+              { name: "Gemini 3 Flash", value: "gemini-3-flash" },
+            ],
+            type: "select",
+          },
+        ],
+        onSetConfigOption: (params) => {
+          log.push(params);
+          return {
+            configOptions: [
+              {
+                category: "thought_level",
+                currentValue: level,
+                id: "thinking_level",
+                options: [{ name: level, value: level }],
+                type: "select",
+              },
+            ],
+          };
+        },
+      });
+    await antigravityModels({
+      authMethodId: "gemini-api-key",
+      binPath: "/opt/agy-keyed",
+      env: { GEMINI_API_KEY: "key-a", GEMINI_HOME: geminiHome },
+      spawn: async () => makeKeyedPeer(keyAProbes, "low"),
+    });
+    const keyBProbes: Record<string, unknown>[] = [];
+    await antigravityModels({
+      authMethodId: "gemini-api-key",
+      binPath: "/opt/agy-keyed",
+      env: { GEMINI_API_KEY: "key-b", GEMINI_HOME: geminiHome },
+      spawn: async () => makeKeyedPeer(keyBProbes, "high"),
+    });
+    expect(
+      keyBProbes.length,
+      "switching API keys uses a distinct cache fingerprint instead of returning stale entries"
+    ).toBe(1);
+    expect(
+      antigravityThoughtLevels({
+        authMethodId: "gemini-api-key",
+        binPath: "/opt/agy-keyed",
+        env: { GEMINI_API_KEY: "key-a" },
+        geminiHome,
+      }).get("gemini-3-flash")?.currentValue
+    ).toBe("low");
+    expect(
+      antigravityThoughtLevels({
+        authMethodId: "gemini-api-key",
+        binPath: "/opt/agy-keyed",
+        env: { GEMINI_API_KEY: "key-b" },
+        geminiHome,
+      }).get("gemini-3-flash")?.currentValue
+    ).toBe("high");
+
+    const partialModels = await antigravityModels({
+      authMethodId: "oauth-personal",
+      binPath: "/opt/agy-partial",
+      env: { GEMINI_HOME: "/tmp/agy-partial-timeout", HOME: "/tmp" },
+      spawn: async () => {
+        const peer = new FakeAcpPeer({
+          configOptions: [
+            {
+              category: "model",
+              currentValue: "gemini-4-pro",
+              id: "model",
+              options: [
+                { name: "Gemini 4 Pro", value: "gemini-4-pro" },
+                { name: "Gemini 3 Flash", value: "gemini-3-flash" },
+              ],
+              type: "select",
+            },
+          ],
+          onSetConfigOption: () => {
+            peer.emitExit(1);
+            return {};
+          },
+        });
+        return peer;
+      },
+      timeoutMs: 1000,
+    });
+    expect(
+      partialModels.map((entry) => entry.id),
+      "mid-loop thought_level probe failure preserves already-discovered models"
+    ).toEqual(["gemini-4-pro", "gemini-3-flash"]);
 
     const textPeers: FakeAcpPeer[] = [];
     const generator = createAntigravityTextGenerator({

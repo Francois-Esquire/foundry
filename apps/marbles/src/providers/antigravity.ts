@@ -1,10 +1,8 @@
 import { isAbsolute } from "node:path";
 import {
   ANTIGRAVITY_AUTH_METHODS,
-  type AntigravityAuthMethod,
   antigravityModels,
   antigravityProvider,
-  createAntigravityTextGenerator,
   isAntigravityOAuthMethod,
 } from "@foundry/models/providers/antigravity";
 import { antigravity as antigravityUsage } from "@foundry/usage/providers/antigravity";
@@ -13,7 +11,12 @@ import {
   createAntigravityGuestDescriptor,
   createAntigravityGuestDriver,
 } from "~/host/guest/antigravity";
-import { createLocalAntigravityDriver } from "~/host/local/antigravity";
+import {
+  createLocalAntigravityDriver,
+  createLocalAntigravityTextGenerator,
+  prepareLocalAntigravityLaunch,
+  resolveLocalAntigravityAccount,
+} from "~/host/local/antigravity";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -23,7 +26,6 @@ import {
   createCatalogTextGenerator,
   credentialReference,
 } from "~/providers/cli";
-import { credential } from "~/providers/credential";
 
 const SETTINGS = BIN.extend({
   apiKey: credentialReference.optional(),
@@ -45,93 +47,6 @@ const SETTINGS = BIN.extend({
 
 type AntigravitySettings = z.infer<typeof SETTINGS>;
 
-const CONFLICTING_ENV_KEYS = new Set([
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_GENAI_USE_VERTEXAI",
-  "GCLOUD_PROJECT",
-  "CLOUDSDK_CORE_PROJECT",
-  "AGY_ACP_CCPA_PROJECT",
-]);
-
-function stripConflictingEnv(
-  host: Readonly<Record<string, string>>
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(host)) {
-    const upper = key.toUpperCase();
-    if (CONFLICTING_ENV_KEYS.has(upper) || upper.startsWith("GOOGLE_CLOUD_")) {
-      continue;
-    }
-    result[key] = value;
-  }
-  return result;
-}
-
-function envValue(
-  env: Readonly<Record<string, string | undefined>>,
-  key: string
-): string | undefined {
-  const value = env[key]?.trim();
-  return value ? value : undefined;
-}
-
-function resolveAuthMethod(
-  settings: AntigravitySettings,
-  env: Readonly<Record<string, string | undefined>>
-): AntigravityAuthMethod {
-  if (settings.auth !== undefined) {
-    return settings.auth;
-  }
-  if (settings.apiKey !== undefined) {
-    return "gemini-api-key";
-  }
-  if (envValue(env, "GEMINI_API_KEY") !== undefined) {
-    return "gemini-api-key";
-  }
-  if (envValue(env, "GOOGLE_API_KEY") !== undefined) {
-    return "agent-platform";
-  }
-  return "oauth-personal";
-}
-
-function antigravityEnvironment(
-  host: Readonly<Record<string, string>>,
-  settings: AntigravitySettings
-): Readonly<Record<string, string>> {
-  const explicitBinding =
-    settings.auth !== undefined ||
-    settings.apiKey !== undefined ||
-    settings.geminiHome !== undefined;
-  if (!explicitBinding) {
-    return host;
-  }
-  const env = stripConflictingEnv(host);
-  if (settings.geminiHome !== undefined) {
-    env.GEMINI_HOME = settings.geminiHome;
-  }
-  if (settings.apiKey !== undefined) {
-    const key = credential(host, settings.apiKey);
-    if (settings.auth === "agent-platform") {
-      env.GOOGLE_API_KEY = key;
-    } else {
-      env.GEMINI_API_KEY = key;
-    }
-  } else if (settings.auth === "gemini-api-key") {
-    const hostKey = envValue(host, "GEMINI_API_KEY");
-    if (hostKey !== undefined) {
-      env.GEMINI_API_KEY = hostKey;
-    }
-  } else if (settings.auth === "agent-platform") {
-    const hostKey = envValue(host, "GOOGLE_API_KEY");
-    if (hostKey !== undefined) {
-      env.GOOGLE_API_KEY = hostKey;
-    }
-  }
-  return env;
-}
-
 export const antigravity = configurableProvider<AntigravitySettings>(
   {
     accountEnv: [
@@ -148,19 +63,18 @@ export const antigravity = configurableProvider<AntigravitySettings>(
     ],
     catalog: () => [],
     create: ({ defaults, env: host, id, models, settings }) => {
-      const env = antigravityEnvironment(host, settings);
-      const path = cli("agy", settings, env);
-      const authMethod = resolveAuthMethod(settings, env);
-      const geminiHome = settings.geminiHome ?? env.GEMINI_HOME;
-      const apiKey = settings.apiKey
-        ? credential(host, settings.apiKey)
-        : undefined;
+      const account = resolveLocalAntigravityAccount(host, settings);
+      const path = cli("agy", settings, account.env);
+      const { usageConfigDir } = account;
       const textGenerator = createCatalogTextGenerator(
-        createAntigravityTextGenerator({
-          authMethodId: authMethod,
-          ...(path === null ? {} : { binPath: path }),
-          env,
-          ...(geminiHome === undefined ? {} : { geminiHome }),
+        createLocalAntigravityTextGenerator({
+          ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
+          authMethod: account.authMethod,
+          binPath: path,
+          env: account.env,
+          ...(account.explicitGeminiHome === undefined
+            ? {}
+            : { explicitGeminiHome: account.explicitGeminiHome }),
           ...(settings.thoughtLevel === undefined
             ? {}
             : { thoughtLevel: settings.thoughtLevel }),
@@ -171,15 +85,17 @@ export const antigravity = configurableProvider<AntigravitySettings>(
       const provider = Object.assign(
         antigravityProvider({
           config: {
-            authMethodId: authMethod,
+            authMethodId: account.authMethod,
             available: path !== null && models.length > 0,
             ...(path === null ? {} : { binPath: path }),
-            ...(geminiHome === undefined ? {} : { geminiHome }),
+            ...(usageConfigDir === undefined
+              ? {}
+              : { geminiHome: usageConfigDir }),
             ...(settings.thoughtLevel === undefined
               ? {}
               : { thoughtLevel: settings.thoughtLevel }),
           },
-          env,
+          env: account.env,
           id,
           models: [...models],
           ...(defaults ? { defaults } : {}),
@@ -188,26 +104,24 @@ export const antigravity = configurableProvider<AntigravitySettings>(
       );
       return {
         execution: {
-          ...(apiKey === undefined ? {} : { apiKey }),
+          ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
           ...(path === null ? {} : { bin: path }),
           driver: createAntigravityGuestDriver(
             settings.thoughtLevel === undefined
               ? {}
               : { thoughtLevel: settings.thoughtLevel }
           ),
-          env,
+          env: account.env,
           guest: createAntigravityGuestDescriptor(
             settings.auth === undefined ? {} : { authMethod: settings.auth }
           ),
           harness: "antigravity",
           localDriver: createLocalAntigravityDriver({
-            ...(settings.auth === undefined
-              ? {}
-              : { authMethod: settings.auth }),
+            authMethod: account.authMethod,
             binPath: path,
-            ...(settings.geminiHome === undefined
+            ...(account.explicitGeminiHome === undefined
               ? {}
-              : { geminiHome: settings.geminiHome }),
+              : { geminiHome: account.explicitGeminiHome }),
             ...(settings.thoughtLevel === undefined
               ? {}
               : { thoughtLevel: settings.thoughtLevel }),
@@ -217,10 +131,12 @@ export const antigravity = configurableProvider<AntigravitySettings>(
         textGenerator,
         usage: antigravityUsage({
           auth: "env",
-          authMethod,
+          authMethod: account.authMethod,
           ...(path === null ? {} : { binPath: path }),
-          ...(geminiHome === undefined ? {} : { configDir: geminiHome }),
-          env,
+          ...(usageConfigDir === undefined
+            ? {}
+            : { configDir: usageConfigDir }),
+          env: account.env,
           name: id,
         }),
       };
@@ -233,18 +149,25 @@ export const antigravity = configurableProvider<AntigravitySettings>(
     id: "antigravity",
     label: "Antigravity",
     list: async ({ env: host, settings, signal }) => {
-      const env = antigravityEnvironment(host, settings);
-      const binPath = cli("agy", settings, env);
+      const account = resolveLocalAntigravityAccount(host, settings);
+      const binPath = cli("agy", settings, account.env);
       if (binPath === null) {
         return [];
       }
-      const authMethodId = resolveAuthMethod(settings, env);
-      const geminiHome = settings.geminiHome ?? env.GEMINI_HOME;
+      const launch = prepareLocalAntigravityLaunch({
+        ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
+        authMethod: account.authMethod,
+        env: account.env,
+        ...(account.explicitGeminiHome === undefined
+          ? {}
+          : { explicitGeminiHome: account.explicitGeminiHome }),
+        headless: true,
+      });
       return await antigravityModels({
-        authMethodId,
+        authMethodId: launch.authMethod,
         binPath,
-        env,
-        ...(geminiHome === undefined ? {} : { geminiHome }),
+        env: launch.env,
+        geminiHome: launch.geminiHome,
         signal,
       });
     },

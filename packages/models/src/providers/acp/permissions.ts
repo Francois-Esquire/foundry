@@ -257,6 +257,67 @@ export async function applyAcpModelSelection(
   return configOptions;
 }
 
+function extractSelectOptionValues(rawOptions: unknown): readonly string[] {
+  if (!Array.isArray(rawOptions)) {
+    return [];
+  }
+  const values: string[] = [];
+  for (const candidate of rawOptions) {
+    const item = record(candidate);
+    const value = nonEmpty(item.value);
+    if (value !== undefined) {
+      values.push(value);
+      continue;
+    }
+    if (Array.isArray(item.options)) {
+      values.push(...extractSelectOptionValues(item.options));
+    }
+  }
+  return values;
+}
+
+function resolveConfigOptionTarget(
+  entry: AcpConfigOptionValue,
+  currentOptions: readonly Record<string, unknown>[],
+  restrictedId: string | undefined
+): {
+  readonly matched: Record<string, unknown> | undefined;
+  readonly targetConfigId: string | undefined;
+} {
+  const explicitId = nonEmpty(entry.configId);
+  const category = nonEmpty(entry.category);
+  const matched =
+    explicitId === undefined
+      ? currentOptions.find((option) => option.category === category)
+      : currentOptions.find((option) => option.id === explicitId);
+  const targetConfigId = nonEmpty(matched?.id) ?? explicitId;
+  const isRestrictedMode =
+    category === "mode" ||
+    matched?.category === "mode" ||
+    (restrictedId !== undefined &&
+      (explicitId === restrictedId || targetConfigId === restrictedId));
+  if (isRestrictedMode) {
+    throw new Error(
+      `ACP configOptions cannot override runtime mode control (${targetConfigId ?? explicitId ?? category}).`
+    );
+  }
+  return { matched, targetConfigId };
+}
+
+function shouldSkipConfigOption(
+  entry: AcpConfigOptionValue,
+  matched: Record<string, unknown> | undefined
+): boolean {
+  if (matched?.currentValue === entry.value) {
+    return true;
+  }
+  if (!entry.validateOptions || matched?.type !== "select") {
+    return false;
+  }
+  const allowed = extractSelectOptionValues(matched.options);
+  return allowed.length > 0 && !allowed.includes(entry.value);
+}
+
 export async function applyAcpConfigOptions(
   connection: AcpConnection,
   sessionId: string,
@@ -271,29 +332,15 @@ export async function applyAcpConfigOptions(
   const restrictedId = nonEmpty(restrictedModeConfigId);
   let currentOptions = initialOptions;
   for (const entry of desired) {
-    const explicitId = nonEmpty(entry.configId);
-    const category = nonEmpty(entry.category);
-    let matched: Record<string, unknown> | undefined;
-    if (explicitId !== undefined) {
-      matched = currentOptions.find((option) => option.id === explicitId);
-    } else if (category !== undefined) {
-      matched = currentOptions.find((option) => option.category === category);
-    }
-    const targetConfigId = nonEmpty(matched?.id) ?? explicitId;
+    const { matched, targetConfigId } = resolveConfigOptionTarget(
+      entry,
+      currentOptions,
+      restrictedId
+    );
     if (
-      category === "mode" ||
-      matched?.category === "mode" ||
-      (restrictedId !== undefined &&
-        (explicitId === restrictedId || targetConfigId === restrictedId))
+      targetConfigId === undefined ||
+      shouldSkipConfigOption(entry, matched)
     ) {
-      throw new Error(
-        `ACP configOptions cannot override runtime mode control (${targetConfigId ?? explicitId ?? category}).`
-      );
-    }
-    if (targetConfigId === undefined) {
-      continue;
-    }
-    if (matched?.currentValue === entry.value) {
       continue;
     }
     const result = await connection.request("session/set_config_option", {

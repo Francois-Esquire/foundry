@@ -4222,4 +4222,169 @@ rl.on("line", (line) => {
       await rm(scriptDir, { force: true, recursive: true });
     }
   }, 15_000);
+
+  it("tracks activeModeId and availableModes across reused sessions for resolveRuntimeModeId, runtimeModeMap abort recovery, and modeConfigOption", async () => {
+    const dynamicAcp = createHarness(
+      {
+        capabilities: {
+          supportedRuntimeModes: [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+          ],
+        },
+        resolveRuntimeModeId: (mode, modes) => {
+          const available = Array.isArray(modes.availableModes)
+            ? modes.availableModes
+            : [];
+          if (
+            mode === "auto" &&
+            available.some((entry) => (entry as { id?: unknown }).id === "auto")
+          ) {
+            return "auto";
+          }
+          return "default";
+        },
+      },
+      {
+        modes: {
+          availableModes: [{ id: "default" }, { id: "auto" }],
+          currentModeId: "default",
+        },
+      }
+    );
+
+    const turn1 = await dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const turn1Parts = collect(turn1);
+    await dynamicAcp.peer().waitForPrompt();
+    dynamicAcp.peer().finishPrompt("end_turn");
+    await turn1Parts;
+
+    const turn2 = await dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 2",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "full-access" },
+      })
+    );
+    const turn2Parts = collect(turn2);
+    await dynamicAcp.peer().waitForPrompt();
+    dynamicAcp.peer().finishPrompt("end_turn");
+    await turn2Parts;
+    expect(
+      dynamicAcp.sent("session/set_mode"),
+      "switching between modes that resolve to the same activeModeId skips redundant set_mode"
+    ).toEqual([]);
+
+    const turn3 = await dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 3",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "auto" },
+      })
+    );
+    const turn3Parts = collect(turn3);
+    await dynamicAcp.peer().waitForPrompt();
+    dynamicAcp.peer().finishPrompt("end_turn");
+    await turn3Parts;
+
+    const releaseAbortHold = dynamicAcp.peer().armSetModeHold();
+    const abortedSwitch = dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 4 interrupted",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const release = await releaseAbortHold;
+    const cancelTask = dynamicAcp.driver.interrupt?.();
+    release();
+    await expect(abortedSwitch).rejects.toThrow();
+    await cancelTask;
+
+    const turn5 = await dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 5 restore",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const turn5Parts = collect(turn5);
+    await dynamicAcp.peer().waitForPrompt();
+    dynamicAcp.peer().finishPrompt("end_turn");
+    await turn5Parts;
+    expect(
+      dynamicAcp
+        .sent("session/set_mode")
+        .map((message) => (message.params as { modeId: string }).modeId),
+      "reused session uses cached availableModes for auto and re-sends default after interrupted set_mode"
+    ).toEqual(["auto", "default", "default"]);
+    await dynamicAcp.driver.close?.();
+
+    const configModeAcp = createHarness(
+      {
+        modeConfigOption: {
+          configId: "approval_mode",
+          values: {
+            "approval-required": "ask",
+            "full-access": "allow",
+          },
+        },
+      },
+      {
+        configOptions: [
+          {
+            category: "mode",
+            currentValue: "ask",
+            id: "approval_mode",
+            options: [
+              { name: "Ask", value: "ask" },
+              { name: "Allow", value: "allow" },
+            ],
+            type: "select",
+          },
+        ],
+      }
+    );
+
+    const cfgTurn1 = await configModeAcp.driver.run(
+      runOptions({
+        input: "cfg 1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const cfgTurn1Parts = collect(cfgTurn1);
+    await configModeAcp.peer().waitForPrompt();
+    configModeAcp.peer().finishPrompt("end_turn");
+    await cfgTurn1Parts;
+
+    const cfgTurn2 = await configModeAcp.driver.run(
+      runOptions({
+        input: "cfg 2",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "full-access" },
+      })
+    );
+    const cfgTurn2Parts = collect(cfgTurn2);
+    await configModeAcp.peer().waitForPrompt();
+    configModeAcp.peer().finishPrompt("end_turn");
+    await cfgTurn2Parts;
+    expect(
+      configModeAcp.sent("session/set_config_option").map((msg) => msg.params),
+      "modeConfigOption switches cleanly on reused session"
+    ).toEqual([
+      {
+        configId: "approval_mode",
+        sessionId: "acp-session-1",
+        value: "allow",
+      },
+    ]);
+    await configModeAcp.driver.close?.();
+  });
 });

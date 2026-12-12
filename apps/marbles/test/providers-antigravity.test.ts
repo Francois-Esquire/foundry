@@ -17,6 +17,8 @@ import { createUsage } from "@foundry/usage";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { collectCatalog } from "~/authoring/catalog";
+import { defineProvider } from "~/authoring/providers";
 import {
   ANTIGRAVITY_RESERVED_ENVIRONMENT,
   authenticateAntigravityGuest,
@@ -80,6 +82,7 @@ const seen = {
     AGY_ACP_FORCE_FILE_STORAGE: process.env.AGY_ACP_FORCE_FILE_STORAGE ?? null,
     AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
     AMBIENT_SECRET: process.env.AMBIENT_SECRET ?? null,
+    BROWSER: process.env.BROWSER ?? null,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY ?? null,
     GEMINI_HOME: process.env.GEMINI_HOME ?? null,
     GOOGLE_API_KEY: process.env.GOOGLE_API_KEY ?? null,
@@ -108,6 +111,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (req.method === "authenticate") {
     send({ id: req.id, jsonrpc: "2.0", result: {} });
   } else if (req.method === "session/new") {
+    writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(seen));
     send({
       id: req.id,
       jsonrpc: "2.0",
@@ -184,9 +188,21 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     vi.stubEnv("GEMINI_API_KEY", "ambient-gemini-key");
 
     expect(BUILTIN_PROVIDER_EXPORTS.antigravity).toBe("antigravity");
+    expect(DEFAULT_PROVIDERS.map((plugin) => plugin.id)).toEqual([
+      "claude-code",
+      "codex",
+      "pi",
+      "antigravity",
+    ]);
     expect(
-      DEFAULT_PROVIDERS.some((plugin) => plugin.id === "antigravity")
-    ).toBe(true);
+      collectCatalog({
+        agyA: defineProvider(antigravity),
+        agyB: defineProvider(antigravity),
+      }).providers.size
+    ).toBe(0);
+    expect(() =>
+      collectCatalog({ shadow: defineProvider({ ...antigravity }) })
+    ).toThrow('provider "antigravity" is one Marbles provides by default');
 
     expect(antigravity.detect?.({ env: { PATH: "" } })).toBeNull();
     expect(antigravity.diagnose?.({ env: { PATH: "" } })).toContain(
@@ -218,7 +234,11 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     ]);
 
     const oauthGeminiHome = join(root, "oauth-gemini-home");
-    mkdirSync(oauthGeminiHome, { recursive: true });
+    mkdirSync(join(oauthGeminiHome, "antigravity-acp"), { recursive: true });
+    writeFileSync(
+      join(oauthGeminiHome, "antigravity-acp", "antigravity-oauth-token"),
+      "scoped-oauth-token"
+    );
     const oauthInstance = antigravity.create({
       env: {
         GEMINI_API_KEY: "should-strip-for-oauth",
@@ -327,6 +347,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         AMBIENT_SECRET: null,
+        BROWSER: null,
         GEMINI_API_KEY: null,
         GEMINI_HOME: oauthGeminiHome,
         GOOGLE_API_KEY: null,
@@ -341,9 +362,63 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
 
     const hostGeminiHome = join(root, "host-gemini");
     mkdirSync(hostGeminiHome, { recursive: true });
+    const apiKeyListed = await antigravity.list?.({
+      env: {
+        GEMINI_API_KEY: "ambient-key-for-list",
+        GEMINI_HOME: hostGeminiHome,
+        GOOGLE_API_KEY: "must-strip-google-key",
+        HOME: root,
+        PATH: binDir,
+      },
+      settings: { binPath: fakeBin },
+      signal: new AbortController().signal,
+    });
+    expect(apiKeyListed?.map((model) => model.id)).toEqual([
+      "gemini-4-pro",
+      "gemini-3-flash",
+    ]);
+    const listLaunch = JSON.parse(readFileSync(launchLog, "utf8")) as {
+      readonly env: Record<string, string | null>;
+      readonly methods: {
+        readonly method: string;
+        readonly params?: Record<string, unknown>;
+      }[];
+    };
+    expect(listLaunch.env.GEMINI_API_KEY).toBe("ambient-key-for-list");
+    expect(listLaunch.env.GOOGLE_API_KEY).toBeNull();
+    expect(listLaunch.env.GEMINI_HOME).not.toBe(hostGeminiHome);
+    expect(listLaunch.env.GEMINI_HOME).toContain(
+      join(root, ".foundry", "marbles", "accounts", "antigravity")
+    );
+    expect(listLaunch.env.BROWSER).toContain("process.exit(0)");
+
+    const explicitHomeAmbientKey = antigravity.create({
+      env: {
+        GEMINI_API_KEY: "ambient-preserved-key",
+        GOOGLE_API_KEY: "must-strip-google-key",
+        HOME: root,
+        PATH: binDir,
+      },
+      id: "antigravity-explicit-home",
+      models: listed ?? [],
+      scope: "workspace",
+      settings: { binPath: fakeBin, geminiHome: hostGeminiHome },
+    });
+    expect(explicitHomeAmbientKey.execution?.env.GEMINI_API_KEY).toBe(
+      "ambient-preserved-key"
+    );
+    expect(
+      explicitHomeAmbientKey.execution?.env.GOOGLE_API_KEY
+    ).toBeUndefined();
+    expect(await explicitHomeAmbientKey.usage?.limits()).toMatchObject({
+      billing: "metered",
+      limits: [],
+    });
+
     const apiKeyInstance = antigravity.create({
       env: {
         GEMINI_HOME: hostGeminiHome,
+        GOOGLE_API_KEY: "must-strip-google-key",
         HOME: root,
         MY_GEMINI_KEY: "scoped-gemini-key",
         PATH: binDir,
@@ -357,6 +432,20 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       billing: "metered",
       limits: [],
     });
+
+    const generated = await apiKeyInstance.textGenerator?.generate({
+      prompt: "short title",
+    });
+    expect(generated?.text).toBe("antigravity-local-ok");
+    const textGenLaunch = JSON.parse(readFileSync(launchLog, "utf8")) as {
+      readonly env: Record<string, string | null>;
+    };
+    expect(textGenLaunch.env.GEMINI_API_KEY).toBe("scoped-gemini-key");
+    expect(textGenLaunch.env.GOOGLE_API_KEY).toBeNull();
+    expect(textGenLaunch.env.GEMINI_HOME).not.toBe(hostGeminiHome);
+    expect(textGenLaunch.env.GEMINI_HOME).toContain(
+      join(root, ".foundry", "marbles", "accounts", "antigravity")
+    );
 
     const apiKeyExec = apiKeyInstance.execution;
     if (!apiKeyExec?.localDriver) {
@@ -483,6 +572,11 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       readonly argv: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
     }[] = [];
+    const guestState: {
+      advertiseAcpMcp: boolean;
+      hostToolInvocations: number;
+      mcpToolResponse?: Record<string, unknown>;
+    } = { advertiseAcpMcp: false, hostToolInvocations: 0 };
     const fakeContainer = {
       commands: {
         exec: vi.fn(async (argv: string[]) => {
@@ -503,6 +597,34 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
           const exited = new Promise<{ exitCode: number | null }>((resolve) => {
             resolveExited = resolve;
           });
+          let pendingPromptId: number | undefined;
+          let mcpConnectionId: string | undefined;
+          const writeJson = (payload: unknown): void => {
+            stdout.write(`${JSON.stringify(payload)}\n`);
+          };
+          const finishPrompt = (text: string): void => {
+            if (pendingPromptId === undefined) {
+              return;
+            }
+            const id = pendingPromptId;
+            pendingPromptId = undefined;
+            writeJson({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "guest-sess-1",
+                update: {
+                  content: { text, type: "text" },
+                  sessionUpdate: "agent_message_chunk",
+                },
+              },
+            });
+            writeJson({
+              id,
+              jsonrpc: "2.0",
+              result: { stopReason: "end_turn" },
+            });
+          };
           stdin.on("data", (chunk: Buffer) => {
             for (const line of chunk.toString("utf8").split("\n")) {
               if (!line.trim()) {
@@ -511,56 +633,88 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
               const req = JSON.parse(line) as {
                 id?: number;
                 method?: string;
+                result?: Record<string, unknown>;
               };
-              if (req.method === "initialize") {
-                stdout.write(
-                  `${JSON.stringify({
-                    id: req.id,
-                    jsonrpc: "2.0",
-                    result: {
-                      agentCapabilities: { mcpCapabilities: {} },
-                      protocolVersion: 1,
+              if (!req.method && req.id === 100) {
+                mcpConnectionId = String(req.result?.connectionId ?? "");
+                writeJson({
+                  id: 101,
+                  jsonrpc: "2.0",
+                  method: "mcp/message",
+                  params: {
+                    connectionId: mcpConnectionId,
+                    method: "initialize",
+                    params: {
+                      capabilities: {},
+                      clientInfo: { name: "fake-agy", version: "1.0.0" },
+                      protocolVersion: "2025-03-26",
                     },
-                  })}\n`
-                );
+                  },
+                });
+              } else if (!req.method && req.id === 101) {
+                writeJson({
+                  jsonrpc: "2.0",
+                  method: "mcp/message",
+                  params: {
+                    connectionId: mcpConnectionId,
+                    method: "notifications/initialized",
+                  },
+                });
+                writeJson({
+                  id: 102,
+                  jsonrpc: "2.0",
+                  method: "mcp/message",
+                  params: {
+                    connectionId: mcpConnectionId,
+                    method: "tools/call",
+                    params: {
+                      _meta: { toolCallId: "host-tc-1" },
+                      arguments: {},
+                      name: "host_ping",
+                    },
+                  },
+                });
+              } else if (!req.method && req.id === 102) {
+                guestState.mcpToolResponse = req.result;
+                finishPrompt("guest-mcp-ok");
+              } else if (req.method === "initialize") {
+                writeJson({
+                  id: req.id,
+                  jsonrpc: "2.0",
+                  result: {
+                    agentCapabilities: {
+                      mcpCapabilities: guestState.advertiseAcpMcp
+                        ? { acp: true }
+                        : {},
+                    },
+                    protocolVersion: 1,
+                  },
+                });
               } else if (
                 req.method === "authenticate" ||
                 req.method === "session/set_mode" ||
                 req.method === "session/set_model" ||
                 req.method === "session/set_config_option"
               ) {
-                stdout.write(
-                  `${JSON.stringify({ id: req.id, jsonrpc: "2.0", result: {} })}\n`
-                );
+                writeJson({ id: req.id, jsonrpc: "2.0", result: {} });
               } else if (req.method === "session/new") {
-                stdout.write(
-                  `${JSON.stringify({
-                    id: req.id,
-                    jsonrpc: "2.0",
-                    result: { sessionId: "guest-sess-1" },
-                  })}\n`
-                );
+                writeJson({
+                  id: req.id,
+                  jsonrpc: "2.0",
+                  result: { sessionId: "guest-sess-1" },
+                });
               } else if (req.method === "session/prompt") {
-                stdout.write(
-                  `${JSON.stringify({
+                pendingPromptId = req.id;
+                if (guestState.advertiseAcpMcp) {
+                  writeJson({
+                    id: 100,
                     jsonrpc: "2.0",
-                    method: "session/update",
-                    params: {
-                      sessionId: "guest-sess-1",
-                      update: {
-                        content: { text: "guest-ok", type: "text" },
-                        sessionUpdate: "agent_message_chunk",
-                      },
-                    },
-                  })}\n`
-                );
-                stdout.write(
-                  `${JSON.stringify({
-                    id: req.id,
-                    jsonrpc: "2.0",
-                    result: { stopReason: "end_turn" },
-                  })}\n`
-                );
+                    method: "mcp/connect",
+                    params: { serverId: "foundry" },
+                  });
+                } else {
+                  finishPrompt("guest-ok");
+                }
               }
             }
           });
@@ -686,6 +840,76 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       ).rejects.toThrow("does not support MCP-over-ACP");
     } finally {
       await guestDriver.close?.();
+    }
+
+    guestState.advertiseAcpMcp = true;
+    const mcpGuestDriver = await createAntigravityGuestDriver()({
+      auth: geminiAuth,
+      guest: prepared,
+      settings: {
+        agentId: "agent-guest-mcp",
+        container: fakeContainer,
+        execution: {
+          env: { GEMINI_API_KEY: "sandbox-gemini-key" },
+          guest: descriptor,
+          harness: "antigravity",
+        },
+        harness: "antigravity",
+        hostCwd: "/host",
+        instructions: "Guest MCP rules.",
+        modelId: "gemini-4-pro",
+        options: {
+          authority: {} as never,
+          sandbox: {} as never,
+        },
+        provider: "antigravity",
+        sessionId: "sandbox-sess-mcp",
+        signal: new AbortController().signal,
+        store: {} as never,
+        write: () => undefined,
+      },
+    });
+    try {
+      const mcpStream = await mcpGuestDriver.run({
+        input: "host tool over acp",
+        onActivity: async () => undefined,
+        onSessionId: async () => undefined,
+        onToolEvent: async () => undefined,
+        permission: async (request) =>
+          request.toolName === "host_ping"
+            ? { behavior: "allow" }
+            : { behavior: "deny", message: "unused" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 5,
+          mode: "attended",
+          unresolved: "ask",
+        },
+        question: async () => ({ outcome: "declined", reason: "unused" }),
+        sessionId: "sandbox-sess-mcp",
+        signal: new AbortController().signal,
+        tools: {
+          host_ping: tool({
+            execute: async () => {
+              guestState.hostToolInvocations += 1;
+              return "pong";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+      let mcpText = "";
+      for await (const part of mcpStream) {
+        if (part.type === "text-delta") {
+          mcpText += part.text;
+        }
+      }
+      expect(mcpText).toBe("guest-mcp-ok");
+      expect(guestState.hostToolInvocations).toBe(1);
+      expect(JSON.stringify(guestState.mcpToolResponse)).toContain("pong");
+    } finally {
+      await mcpGuestDriver.close?.();
     }
   });
 });

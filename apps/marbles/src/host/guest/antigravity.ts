@@ -121,7 +121,7 @@ export function createAntigravityGuestDriver(options?: {
 }): GuestDriver<AntigravityGuestAuth> {
   return async ({ auth, guest, settings }) => {
     const { createAntigravityDriver } = await import(
-      "@foundry/models/drivers/antigravity"
+      "@foundry/models/providers/antigravity"
     );
     const geminiHome = guest.environment.GEMINI_HOME;
     return createAntigravityDriver({

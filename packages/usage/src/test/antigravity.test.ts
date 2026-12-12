@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { mkdir } from "node:fs/promises";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
@@ -301,5 +302,61 @@ describe("Antigravity usage provider", () => {
         "oauth-personal"
       )
     ).toBeUndefined();
+
+    const scopedProfile = join(home, "scoped-profile");
+    await mkdir(join(scopedProfile, "antigravity-acp"), { recursive: true });
+    const scopedSpawnsBeforeMissing = spawnCount;
+    expect(
+      await provider({ configDir: scopedProfile }).limits(),
+      "scoped configDir without credential files fails closed without spawning agy or reading host HOME"
+    ).toEqual({
+      limits: [],
+      unsupported: "Sign in with Google to see Antigravity limits.",
+    });
+    expect(spawnCount).toBe(scopedSpawnsBeforeMissing);
+
+    await writeFile(
+      join(scopedProfile, "antigravity-acp", "antigravity-oauth-token"),
+      '{"access_token":"scoped-token"}'
+    );
+    let observedIsolatedHome = "";
+    let observedCopiedToken = "";
+    let observedHomeMode = 0;
+    const scopedProvider = createAntigravity({
+      binPath: "/opt/agy",
+      env: { HOME: home, PATH: "/usr/bin" },
+      home,
+      spawn: (_command, _args, opts) => {
+        observedIsolatedHome = opts.env.HOME ?? "";
+        observedHomeMode = statSync(observedIsolatedHome).mode % 0o1000;
+        observedCopiedToken = readFileSync(
+          join(
+            observedIsolatedHome,
+            ".gemini",
+            "antigravity-cli",
+            "antigravity-oauth-token"
+          ),
+          "utf8"
+        );
+        expect(opts.env.GEMINI_HOME).toBe(
+          join(observedIsolatedHome, ".gemini")
+        );
+        expect(opts.env.SSH_CONNECTION).toBeTruthy();
+        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
+      },
+      timeoutMs: 2000,
+    });
+    const scopedReading = await scopedProvider({
+      configDir: scopedProfile,
+    }).limits();
+    expect(scopedReading.billing).toBe("allowance");
+    expect(scopedReading.limits).toHaveLength(3);
+    expect(observedIsolatedHome).not.toBe(home);
+    expect(observedHomeMode).toBe(0o700);
+    expect(observedCopiedToken).toBe('{"access_token":"scoped-token"}');
+    expect(
+      existsSync(observedIsolatedHome),
+      "temporary isolated HOME is removed after scoped usage read"
+    ).toBe(false);
   });
 });

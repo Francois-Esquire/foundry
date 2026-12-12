@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ import { resolveAntigravityGeminiHome } from "./driver";
 const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const PROCESS_EXIT_WAIT_MS = 2000;
+const MAX_THOUGHT_LEVEL_CACHE_ENTRIES = 64;
 
 export interface AntigravityModelsOptions {
   readonly authMethodId?: AntigravityAuthMethod;
@@ -38,6 +40,7 @@ export interface AntigravityModelsOptions {
 export interface AntigravityThoughtLevelScope {
   readonly authMethodId?: AntigravityAuthMethod;
   readonly binPath: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
   readonly geminiHome: string;
 }
 
@@ -57,8 +60,27 @@ const thoughtLevelCache = new Map<
   Map<string, AntigravityThinkingConfig | null>
 >();
 
+function credentialFingerprint(
+  authMethodId: AntigravityAuthMethod,
+  env: Readonly<Record<string, string | undefined>> | undefined
+): string {
+  if (authMethodId === "gemini-api-key") {
+    return createHash("sha256")
+      .update(`gemini-api-key:${env?.GEMINI_API_KEY?.trim() ?? ""}`)
+      .digest("hex");
+  }
+  if (authMethodId === "agent-platform") {
+    return createHash("sha256")
+      .update(`agent-platform:${env?.GOOGLE_API_KEY?.trim() ?? ""}`)
+      .digest("hex");
+  }
+  return authMethodId;
+}
+
 function cacheKeyOf(scope: AntigravityThoughtLevelScope): string {
-  return `${scope.binPath}\0${scope.geminiHome}\0${scope.authMethodId ?? "oauth-personal"}`;
+  const authMethodId = scope.authMethodId ?? "oauth-personal";
+  const fingerprint = credentialFingerprint(authMethodId, scope.env);
+  return `${scope.binPath}\0${scope.geminiHome}\0${authMethodId}\0${fingerprint}`;
 }
 
 export function antigravityThoughtLevels(
@@ -219,25 +241,38 @@ function thoughtCacheFor(
   scope: AntigravityThoughtLevelScope
 ): Map<string, AntigravityThinkingConfig | null> {
   const key = cacheKeyOf(scope);
-  let cached = thoughtLevelCache.get(key);
-  if (cached === undefined) {
-    cached = new Map();
-    thoughtLevelCache.set(key, cached);
+  const existing = thoughtLevelCache.get(key);
+  if (existing !== undefined) {
+    thoughtLevelCache.delete(key);
+    thoughtLevelCache.set(key, existing);
+    return existing;
   }
-  return cached;
+  if (thoughtLevelCache.size >= MAX_THOUGHT_LEVEL_CACHE_ENTRIES) {
+    const oldest = thoughtLevelCache.keys().next().value;
+    if (oldest !== undefined) {
+      thoughtLevelCache.delete(oldest);
+    }
+  }
+  const created = new Map<string, AntigravityThinkingConfig | null>();
+  thoughtLevelCache.set(key, created);
+  return created;
 }
 
 async function probeUncachedThoughtLevels(params: {
   readonly cached: Map<string, AntigravityThinkingConfig | null>;
+  readonly callerSignal?: AbortSignal;
   readonly connection: AcpConnection;
   readonly entries: readonly ListedAntigravityModel[];
   readonly modelConfigId: string;
+  readonly probeSignal: AbortSignal;
   readonly sessionId: string;
-  readonly signal: AbortSignal;
   readonly timeoutMs: number;
 }): Promise<void> {
   for (const entry of params.entries) {
-    params.signal.throwIfAborted();
+    params.callerSignal?.throwIfAborted();
+    if (params.probeSignal.aborted || params.connection.closed) {
+      break;
+    }
     if (params.cached.has(entry.value)) {
       continue;
     }
@@ -258,7 +293,10 @@ async function probeUncachedThoughtLevels(params: {
         extractAntigravityThinkingConfig(updated.configOptions) ?? null
       );
     } catch {
-      params.signal.throwIfAborted();
+      params.callerSignal?.throwIfAborted();
+      if (params.probeSignal.aborted || params.connection.closed) {
+        break;
+      }
     }
   }
 }
@@ -329,10 +367,12 @@ async function terminateProbeProcess(options: {
 async function querySessionModels(params: {
   readonly authMethodId: AntigravityAuthMethod;
   readonly binPath: string;
+  readonly callerSignal?: AbortSignal;
   readonly connection: AcpConnection;
+  readonly env: Readonly<Record<string, string>>;
   readonly geminiHome: string;
+  readonly probeSignal: AbortSignal;
   readonly probeThoughtLevels: boolean;
-  readonly signal: AbortSignal;
   readonly tempDir: string;
   readonly timeoutMs: number;
 }): Promise<readonly ProviderModelDefinition[]> {
@@ -353,14 +393,14 @@ async function querySessionModels(params: {
     DEFAULT_PROTOCOL_VERSION,
     ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS
   );
-  params.signal.throwIfAborted();
+  params.probeSignal.throwIfAborted();
 
   await params.connection.request(
     "authenticate",
     { methodId: params.authMethodId },
     { timeoutMs: params.timeoutMs }
   );
-  params.signal.throwIfAborted();
+  params.probeSignal.throwIfAborted();
 
   const sessionResponse = record(
     await params.connection.request(
@@ -373,13 +413,14 @@ async function querySessionModels(params: {
   if (sessionId === undefined) {
     throw new Error("Antigravity ACP server did not return a session id.");
   }
-  params.signal.throwIfAborted();
+  params.probeSignal.throwIfAborted();
 
   const { currentModelId, entries, modelConfigId } =
     extractListedModels(sessionResponse);
   const cached = thoughtCacheFor({
     authMethodId: params.authMethodId,
     binPath: params.binPath,
+    env: params.env,
     geminiHome: params.geminiHome,
   });
   if (currentModelId !== undefined) {
@@ -391,11 +432,14 @@ async function querySessionModels(params: {
   if (params.probeThoughtLevels && modelConfigId !== undefined) {
     await probeUncachedThoughtLevels({
       cached,
+      ...(params.callerSignal === undefined
+        ? {}
+        : { callerSignal: params.callerSignal }),
       connection: params.connection,
       entries,
       modelConfigId,
+      probeSignal: params.probeSignal,
       sessionId,
-      signal: params.signal,
       timeoutMs: params.timeoutMs,
     });
   }
@@ -466,10 +510,14 @@ export async function antigravityModels(
       return await querySessionModels({
         authMethodId,
         binPath: options.binPath,
+        ...(options.signal === undefined
+          ? {}
+          : { callerSignal: options.signal }),
         connection: liveConnection,
+        env: childEnv,
         geminiHome,
+        probeSignal: controller.signal,
         probeThoughtLevels: options.probeThoughtLevels !== false,
-        signal: controller.signal,
         tempDir,
         timeoutMs,
       });

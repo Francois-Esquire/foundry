@@ -5,10 +5,10 @@ import { codex } from "~/providers/codex";
 import { pi } from "~/providers/pi";
 
 export const DEFAULT_PROVIDERS: readonly ProviderPlugin[] = [
-  antigravity,
   claudeCode,
   codex,
   pi,
+  antigravity,
 ];
 
 export function unavailableReason(
