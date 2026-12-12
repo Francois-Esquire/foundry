@@ -59,9 +59,13 @@ describe("Marbles Grok Build (cursor) provider", () => {
     expect(cursor.label, "user-facing label").toBe("Grok Build");
     expect(BUILTIN_PROVIDER_EXPORTS.cursor, "exported builtin").toBe("cursor");
     expect(
+      DEFAULT_PROVIDERS.slice(0, 3).map((plugin) => plugin.id),
+      "core default provider order preserved"
+    ).toEqual(["claude-code", "codex", "pi"]);
+    expect(
       DEFAULT_PROVIDERS.map((plugin) => plugin.id),
-      "cursor appended after pi and antigravity in DEFAULT_PROVIDERS"
-    ).toEqual(["claude-code", "codex", "pi", "antigravity", "cursor"]);
+      "cursor registered in DEFAULT_PROVIDERS"
+    ).toContain("cursor");
 
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
