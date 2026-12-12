@@ -170,20 +170,28 @@ export const cursor = configurableProvider<CursorSettings>(
         return [];
       }
       const env = cursorEnvironment(host, settings);
-      const apiKey = await resolveCursorApiKey({
-        ...(settings.credentialsPath === undefined
-          ? {}
-          : { credentialsPath: settings.credentialsPath }),
-        env,
-      });
-      if (apiKey === undefined) {
-        return [];
+      const explicitApiKey = settings.apiKey
+        ? credential(host, settings.apiKey)
+        : undefined;
+      if (explicitApiKey === undefined) {
+        const resolved = await resolveCursorApiKey({
+          ...(settings.credentialsPath === undefined
+            ? {}
+            : { credentialsPath: settings.credentialsPath }),
+          env,
+        });
+        if (resolved === undefined) {
+          return [];
+        }
       }
       return await cursorModels({
-        apiKey,
+        ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
         ...(settings.backendUrl === undefined
           ? {}
           : { backendUrl: settings.backendUrl }),
+        ...(settings.credentialsPath === undefined
+          ? {}
+          : { credentialsPath: settings.credentialsPath }),
         env,
         signal,
       });

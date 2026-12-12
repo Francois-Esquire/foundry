@@ -138,6 +138,7 @@ export default defineConfig(() => {
       dts: false,
       entry: {
         cli: "./src/cli.ts",
+        "cursor-worker": "./src/host/local/cursor-worker.ts",
         daemon: "./src/process/daemon-entry.ts",
         generation: "./src/process/generation.ts",
         ...providerEntries,

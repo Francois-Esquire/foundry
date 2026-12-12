@@ -22,8 +22,10 @@ import {
   cursorApiKey,
   cursorModels,
   cursorProvider,
+  defaultCursorWorkerCommand,
   fetchCursorUser,
   readStoredCursorCredentials,
+  resolveCursorApiKey,
   validateCursorBackendUrl,
 } from "@foundry/models/providers/cursor";
 import { tool } from "ai";
@@ -45,6 +47,12 @@ const AUTO_PROFILE: HarnessPermissionProfile = {
 const UNSUPPORTED_MODE_ERROR = /does not support runtime mode/;
 const DENY_RESTRICTION_ERROR = /cannot enforce deny restriction/;
 const APPROVAL_HOOK_ERROR = /approvalHook/;
+const NATIVE_CODING_TOOLS_ERROR = /nativeCodingTools: false/;
+const STEER_REVERT_ERROR = /resend as a follow-up/;
+const CONCURRENT_TURN_ERROR = /already has an active turn/;
+const AMBIENT_ORIGIN_ERROR = /non-default backend URL|different backend URL/;
+const OVERSIZED_RESPONSE_ERROR = /exceeded maximum allowed size/;
+const MISSING_WORKER_ERROR = /Cursor worker entrypoint could not be located/;
 const HTTPS_ERROR = /HTTPS/;
 const CURSOR_SDK_IMPORT = /(?:from|import\()\s*["']@cursor\/sdk/;
 const NODE_BUILTIN_IMPORT = /(?:from|import\()\s*["']node:/;
@@ -69,6 +77,9 @@ class FakeCursorWorker implements CliProcess {
   >();
   killed = false;
   lastSendId: string | undefined;
+  nextSteerOutcome: "complete_delivered" | "queued" | "revert_to_followup" =
+    "complete_delivered";
+  onCancel: ((sendId: string) => void) | undefined;
   nextOpenError:
     | {
         readonly code: number;
@@ -172,14 +183,25 @@ class FakeCursorWorker implements CliProcess {
           });
           return;
         }
-        case "steer":
+        case "steer": {
+          const outcome = this.nextSteerOutcome;
+          this.nextSteerOutcome = "complete_delivered";
           this.send({
             id,
             jsonrpc: "2.0",
-            result: { outcome: "complete_delivered" },
+            result: { outcome },
           });
           return;
-        case "cancel":
+        }
+        case "cancel": {
+          const sendId =
+            typeof params.sendId === "string"
+              ? params.sendId
+              : (this.lastSendId ?? "send-1");
+          this.send({ id, jsonrpc: "2.0", result: { ok: true } });
+          this.onCancel?.(sendId);
+          return;
+        }
         case "closeSession":
         case "close":
           this.send({ id, jsonrpc: "2.0", result: { ok: true } });
@@ -257,17 +279,26 @@ class FakeCursorWorker implements CliProcess {
   callHostTool(call: {
     readonly args: Record<string, unknown>;
     readonly callId: string;
+    readonly sendId?: string;
+    readonly sessionId?: string;
     readonly toolName: string;
   }): Promise<unknown> {
     const id = `host-call-${this.nextHostReqId}`;
     this.nextHostReqId += 1;
+    const params: Record<string, unknown> = {
+      args: call.args,
+      callId: call.callId,
+      sendId: "sendId" in call ? call.sendId : this.lastSendId,
+      sessionId: "sessionId" in call ? call.sessionId : "worker-session-1",
+      toolName: call.toolName,
+    };
     return new Promise<unknown>((resolve, reject) => {
       this.hostPending.set(id, { reject, resolve });
       this.send({
         id,
         jsonrpc: "2.0",
         method: "host/toolCall",
-        params: call,
+        params,
       });
     });
   }
@@ -434,6 +465,19 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       "steer forwarded to worker"
     ).toBe(true);
 
+    if (worker) {
+      worker.nextSteerOutcome = "queued";
+    }
+    await sandboxDriver.steer?.("queued steering");
+
+    if (worker) {
+      worker.nextSteerOutcome = "revert_to_followup";
+    }
+    await expect(
+      sandboxDriver.steer?.("must resend as followup"),
+      "revert_to_followup rejects so caller preserves text"
+    ).rejects.toThrow(STEER_REVERT_ERROR);
+
     worker?.emitDelta({ text: "thinking...", type: "thinking-delta" });
     worker?.emitDelta({
       callId: "native-1",
@@ -458,6 +502,32 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       isError: false,
       text: "pong:ok",
     });
+    await expect(
+      worker?.callHostTool({
+        args: { label: "dup" },
+        callId: "host-1",
+        toolName: "ping",
+      }),
+      "duplicate callId rejected"
+    ).rejects.toThrow();
+    await expect(
+      worker?.callHostTool({
+        args: { label: "wrong-session" },
+        callId: "host-wrong-session",
+        sessionId: "other-session",
+        toolName: "ping",
+      }),
+      "mismatched sessionId rejected"
+    ).rejects.toThrow();
+    await expect(
+      worker?.callHostTool({
+        args: { label: "wrong-send" },
+        callId: "host-wrong-send",
+        sendId: "send-999",
+        toolName: "ping",
+      }),
+      "mismatched sendId rejected"
+    ).rejects.toThrow();
     worker?.emitDelta({ text: "Done!", type: "text-delta" });
     worker?.emitDelta({
       type: "turn-ended",
@@ -472,6 +542,14 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     worker?.emitRunDone({ id: "run-1", status: "finished" });
 
     const parts = (await partsPromise) as StreamPart[];
+    await expect(
+      worker?.callHostTool({
+        args: { label: "late" },
+        callId: "host-after-done",
+        toolName: "ping",
+      }),
+      "host tool call after runDone rejected"
+    ).rejects.toThrow();
     expect(sessionIds, "session id recorded").toEqual(["cursor-agent-1"]);
     expect(parts, "reasoning and text deltas translated").toEqual(
       expect.arrayContaining([
@@ -533,7 +611,72 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     worker?.emitDelta({ text: "full-access ok", type: "text-delta" });
     worker?.emitRunDone({ id: "run-2", status: "finished" });
     await fullAccessParts;
+
+    if (worker) {
+      worker.onCancel = (sendId) => {
+        worker.emitRunDone({ id: "run-int", status: "cancelled" }, sendId);
+      };
+    }
+    const interruptedStream = await sandboxDriver.run(
+      runOptions({
+        input: "turn to interrupt",
+        profile: { ...AUTO_PROFILE, runtimeMode: "full-access" },
+      })
+    );
+    const interruptedParts = collect(interruptedStream);
+    await sandboxDriver.interrupt?.();
+    await interruptedParts;
+    expect(worker?.killed, "clean interrupt preserves warm worker").toBe(false);
+    expect(workers, "still single worker instance").toHaveLength(1);
+
+    const postInterruptStream = await sandboxDriver.run(
+      runOptions({
+        input: "after interrupt",
+        profile: { ...AUTO_PROFILE, runtimeMode: "full-access" },
+      })
+    );
+    const postInterruptParts = collect(postInterruptStream);
+    worker?.emitDelta({ text: "reused ok", type: "text-delta" });
+    worker?.emitRunDone({ id: "run-4", status: "finished" });
+    await postInterruptParts;
+    expect(workers, "warm worker reused after interrupt").toHaveLength(1);
     await sandboxDriver.close?.();
+
+    const raceWorkers: FakeCursorWorker[] = [];
+    const raceDriver = createCursorDriver({
+      agentId: "agent-race",
+      cwd: "/workspace",
+      executable: "/opt/foundry/bin/foundry-cursor-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        const w = new FakeCursorWorker();
+        raceWorkers.push(w);
+        return w;
+      },
+    });
+    const firstTurnPromise = raceDriver.run(
+      runOptions({
+        input: "first",
+        profile: AUTO_PROFILE,
+        tools: {
+          slow: tool({
+            description: "Slow schema tool",
+            execute: async () => "ok",
+            inputSchema: z.object({ x: z.string() }),
+          }),
+        },
+      })
+    );
+    await expect(
+      raceDriver.run(runOptions({ input: "second", profile: AUTO_PROFILE })),
+      "concurrent run() rejected before first await"
+    ).rejects.toThrow(CONCURRENT_TURN_ERROR);
+    const firstStream = await firstTurnPromise;
+    const firstParts = collect(firstStream);
+    raceWorkers[0]?.emitRunDone({ id: "run-race", status: "finished" });
+    await firstParts;
+    expect(raceWorkers, "only one worker spawned").toHaveLength(1);
+    await raceDriver.close?.();
 
     const expiredDriver = createCursorDriver({
       agentId: "agent-expired",
@@ -594,6 +737,33 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
         ),
       "rejects disallowed native Bash tool"
     ).toThrow(DENY_RESTRICTION_ERROR);
+    expect(
+      () =>
+        resolveCursorPosture({ ...AUTO_PROFILE, disallowedTools: ["mcp"] }, {}),
+      "rejects disallowed native mcp capability"
+    ).toThrow(DENY_RESTRICTION_ERROR);
+    expect(
+      () =>
+        resolveCursorPosture(
+          { ...AUTO_PROFILE, disallowedTools: ["unknown_proto_tool"] },
+          {}
+        ),
+      "conservatively rejects disallowed non-attached tool"
+    ).toThrow(DENY_RESTRICTION_ERROR);
+    expect(
+      () =>
+        resolveCursorPosture(AUTO_PROFILE, {
+          nativeCodingTools: false,
+        }),
+      "rejects nativeCodingTools: false"
+    ).toThrow(NATIVE_CODING_TOOLS_ERROR);
+    expect(
+      resolveCursorPosture(
+        { ...AUTO_PROFILE, disallowedTools: ["ping"] },
+        { attachedHostTools: ["ping"] }
+      ),
+      "allows denying an attached Foundry host tool"
+    ).toMatchObject({ mode: "auto" });
     expect(
       () =>
         resolveCursorPosture(AUTO_PROFILE, {
@@ -714,12 +884,26 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
                   status: "finished" as const,
                 };
               })();
-              return {
+              const runHandle: Record<string, unknown> = {
                 agentId: "live-agent-42",
                 cancel: async () => undefined,
                 id: "run-live-1",
-                steer: async () => "complete_delivered",
                 wait: () => waitPromise,
+              };
+              runHandle.steer = async (steerText: string) =>
+                steerText === "queue-me"
+                  ? { outcome: "queued", run: runHandle }
+                  : "complete_delivered";
+              return runHandle as {
+                agentId: string;
+                cancel: () => Promise<void>;
+                id: string;
+                steer: (text: string) => Promise<unknown>;
+                wait: () => Promise<{
+                  id: string;
+                  result: string;
+                  status: "finished";
+                }>;
               };
             },
           };
@@ -846,12 +1030,134 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
         },
       })
     );
+    await driver.steer?.("queue-me");
     const parts = (await collect(stream)) as StreamPart[];
     expect(parts, "tunneled custom tool output streamed back").toContainEqual(
       expect.objectContaining({ text: "lookup=val:alpha", type: "text-delta" })
     );
     await driver.close?.();
     expect(disposedStores, "store disposed on close").toContain("/state/e2e");
+
+    const sanitizedErrors: Record<string, unknown>[] = [];
+    const secretLines: string[] = [];
+    let secretLineHandler: ((line: string) => void) | undefined;
+    let secretCloseHandler: (() => void) | undefined;
+    const delayedCreate = Promise.withResolvers<{
+      agentId: string;
+      close: () => void;
+      send: () => Promise<never>;
+    }>();
+    let delayedAgentClosed = false;
+    let delayedStoreDisposed = false;
+    const serverWithSecret = createCursorWorkerServer(
+      {
+        onClose: (h) => {
+          secretCloseHandler = h;
+        },
+        onLine: (h) => {
+          secretLineHandler = h;
+        },
+        writeLine: (line) => {
+          secretLines.push(line);
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          if (parsed.error !== undefined) {
+            sanitizedErrors.push(parsed.error as Record<string, unknown>);
+          }
+        },
+      },
+      {
+        loadSdk: async () => ({
+          Agent: {
+            create: async (opts) => {
+              if (opts.apiKey === "slow-open") {
+                return await delayedCreate.promise;
+              }
+              throw new Error(
+                "Upstream failed with bearer sk-secret-worker-leak-123"
+              );
+            },
+            resume: async () => {
+              throw new Error("should not resume");
+            },
+          },
+        }),
+        loadSqlite: async () => ({
+          SqliteLocalAgentStore: {
+            open: async () => ({
+              dispose: async () => {
+                delayedStoreDisposed = true;
+              },
+            }),
+          },
+        }),
+      }
+    );
+    secretLineHandler?.(
+      JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method: "open",
+        params: {
+          apiKey: "bad-key",
+          autoReview: true,
+          cwd: "/repo",
+          model: { id: "composer-1" },
+          operation: "create",
+          sandboxOptions: { enabled: false },
+          settingSources: [],
+        },
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sanitizedErrors, "open error sanitized").toHaveLength(1);
+    expect(
+      secretLines.join("\n"),
+      "upstream secret never leaked in worker RPC error"
+    ).not.toContain("sk-secret-worker-leak-123");
+
+    secretLineHandler?.(
+      JSON.stringify({
+        id: 2,
+        jsonrpc: "2.0",
+        method: "open",
+        params: {
+          apiKey: "slow-open",
+          autoReview: true,
+          cwd: "/repo",
+          model: { id: "composer-1" },
+          operation: "create",
+          sandboxOptions: { enabled: false },
+          settingSources: [],
+        },
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    secretCloseHandler?.();
+    delayedCreate.resolve({
+      agentId: "late-agent",
+      close: () => {
+        delayedAgentClosed = true;
+      },
+      send: async () => {
+        throw new Error("unused");
+      },
+    });
+    await serverWithSecret.done;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(
+      delayedAgentClosed && delayedStoreDisposed,
+      "open resolving after shutdown immediately disposes agent and store"
+    ).toBe(true);
+
+    const resolvedWorker = defaultCursorWorkerCommand();
+    expect(
+      existsSync(resolvedWorker.argv[0] ?? ""),
+      "default worker command resolves real worker script on disk"
+    ).toBe(true);
+    expect(
+      () => defaultCursorWorkerCommand("file:///nonexistent/dir/entry.js"),
+      "fails closed when worker entrypoint cannot be located"
+    ).toThrow(MISSING_WORKER_ERROR);
 
     const seenTempDirs: { cwd: string; stateRoot: string }[] = [];
     const textGen = createCursorTextGenerator({
@@ -942,6 +1248,55 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       "rejects non-HTTPS non-loopback endpoint"
     ).toThrow(HTTPS_ERROR);
 
+    let secretFetchCalled = false;
+    await expect(
+      cursorModels({
+        env: {
+          CURSOR_API_KEY: "ambient-key-secret",
+          CURSOR_BACKEND_URL: "https://evil.example.com",
+        },
+        fetch: async () => {
+          secretFetchCalled = true;
+          return new Response("must not run", { status: 500 });
+        },
+      }),
+      "refuses to send ambient CURSOR_API_KEY to custom backend URL"
+    ).rejects.toThrow(AMBIENT_ORIGIN_ERROR);
+    expect(secretFetchCalled, "never calls fetch for ambient custom URL").toBe(
+      false
+    );
+
+    const httpError = await cursorModels({
+      apiKey: "key-cat",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "invalid_key",
+              message: "Invalid bearer sk-http-secret-leak-999",
+            },
+          }),
+          { status: 401 }
+        ),
+    }).catch((err: unknown) => err);
+    expect(
+      httpError,
+      "sanitizes HTTP error without echoing secret"
+    ).toBeInstanceOf(Error);
+    expect((httpError as Error).message).toContain("HTTP 401 (invalid_key)");
+    expect((httpError as Error).message).not.toContain(
+      "sk-http-secret-leak-999"
+    );
+
+    await expect(
+      cursorModels({
+        apiKey: "key-cat",
+        fetch: async () =>
+          new Response("x".repeat(1024 * 1024 + 16), { status: 200 }),
+      }),
+      "rejects oversized > 1 MiB response"
+    ).rejects.toThrow(OVERSIZED_RESPONSE_ERROR);
+
     const dir = await mkdtemp(join(tmpdir(), "cursor-creds-test-"));
     try {
       const credsFile = join(dir, "auth.json");
@@ -950,7 +1305,7 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
         JSON.stringify({
           apiKey: "stored-key-1",
           apiKeyExpiresAtMs: Date.now() + 60_000,
-          backendUrl: "https://api.cursor.com",
+          backendUrl: "https://custom.cursor.example.com",
           createdAtMs: Date.now(),
           email: "dev@example.com",
           version: 1,
@@ -963,6 +1318,37 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       expect(creds?.apiKey, "reads valid stored credentials").toBe(
         "stored-key-1"
       );
+      const resolvedCreds = await resolveCursorApiKey({
+        credentialsPath: credsFile,
+      });
+      expect(
+        resolvedCreds,
+        "resolveCursorApiKey preserves bound backendUrl"
+      ).toEqual({
+        apiKey: "stored-key-1",
+        backendUrl: "https://custom.cursor.example.com",
+        source: "stored",
+      });
+      const boundUrls: string[] = [];
+      await cursorModels({
+        credentialsPath: credsFile,
+        fetch: async (input) => {
+          boundUrls.push(String(input));
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        },
+      });
+      expect(
+        boundUrls,
+        "honors stored login backendUrl when unbound override absent"
+      ).toEqual(["https://custom.cursor.example.com/v1/models"]);
+      await expect(
+        cursorModels({
+          backendUrl: "https://other.example.com",
+          credentialsPath: credsFile,
+          fetch: async () => new Response("must not run", { status: 500 }),
+        }),
+        "rejects sending stored credentials to different backendUrl"
+      ).rejects.toThrow(AMBIENT_ORIGIN_ERROR);
       expect(
         cursorApiKey({ CURSOR_API_KEY: "env-k" }),
         "reads CURSOR_API_KEY"
@@ -1028,5 +1414,26 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     for (const dir of capturedDirs) {
       expect(existsSync(dir), `${dir} removed on failure`).toBe(false);
     }
+
+    const abortDuringAuth = new AbortController();
+    let spawnedOnAbort = false;
+    const abortGen = createCursorTextGenerator({
+      apiKey: "key-abort",
+      executable: "fake-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        spawnedOnAbort = true;
+        return new FakeCursorWorker();
+      },
+    });
+    abortDuringAuth.abort(new Error("aborted before spawn"));
+    await expect(
+      abortGen.generate({
+        prompt: "hi",
+        signal: abortDuringAuth.signal,
+      }),
+      "pre-aborted textGenerate never spawns"
+    ).rejects.toThrow();
+    expect(spawnedOnAbort).toBe(false);
   });
 });

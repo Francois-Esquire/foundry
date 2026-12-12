@@ -74,6 +74,9 @@ function createRunTimeoutController(
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) {
+    onAbort();
+  }
   const timer =
     timeoutMs > 0 && Number.isFinite(timeoutMs)
       ? setTimeout(() => {
@@ -135,26 +138,41 @@ export function createCursorTextGenerator(
   config: CursorTextGeneratorOptions = {}
 ): TextGenerator {
   const spawnFn = config.spawn ?? defaultCursorWorkerSpawn();
-  const fallbackCommand =
-    config.executable === undefined ? defaultCursorWorkerCommand() : undefined;
-  const executable =
-    config.executable ?? fallbackCommand?.executable ?? process.execPath;
-  const argv = config.argv ?? fallbackCommand?.argv ?? [];
   const timeoutMs = config.timeoutMs ?? DEFAULT_TEXT_GENERATION_TIMEOUT_MS;
+
+  const resolveCommand = (): {
+    readonly argv: readonly string[];
+    readonly executable: string;
+  } => {
+    if (config.executable !== undefined) {
+      return {
+        argv: config.argv ?? [],
+        executable: config.executable,
+      };
+    }
+    const fallback = defaultCursorWorkerCommand();
+    return {
+      argv: config.argv ?? fallback.argv,
+      executable: fallback.executable,
+    };
+  };
 
   const resolveRequestAuth = async (request: TextGenerationOptions) => {
     const modelId = nonEmpty(request.modelId) ?? nonEmpty(config.modelId);
     if (modelId === undefined) {
       throw new Error("Cursor text generation requires a model id.");
     }
-    const apiKey =
-      nonEmpty(config.apiKey) ??
-      (await resolveCursorApiKey({
-        ...(config.credentialsPath === undefined
-          ? {}
-          : { credentialsPath: config.credentialsPath }),
-        ...(config.env === undefined ? {} : { env: config.env }),
-      }));
+    const explicitKey = nonEmpty(config.apiKey);
+    const resolved =
+      explicitKey === undefined
+        ? await resolveCursorApiKey({
+            ...(config.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: config.credentialsPath }),
+            ...(config.env === undefined ? {} : { env: config.env }),
+          })
+        : undefined;
+    const apiKey = explicitKey ?? resolved?.apiKey;
     if (apiKey === undefined) {
       throw new Error(
         "Cursor text generation requires CURSOR_API_KEY or a stored Grok Build login."
@@ -169,6 +187,8 @@ export function createCursorTextGenerator(
   ): Promise<TextGenerationResult> => {
     request.signal?.throwIfAborted();
     const { apiKey, modelId } = await resolveRequestAuth(request);
+    request.signal?.throwIfAborted();
+    const { argv, executable } = resolveCommand();
     const tempCwd = await mkdtemp(join(tmpdir(), "foundry-cursor-text-cwd-"));
     const tempStateRoot = await mkdtemp(
       join(tmpdir(), "foundry-cursor-text-state-")

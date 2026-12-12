@@ -37,6 +37,7 @@ export interface CursorMachine {
 }
 
 interface CursorCredential {
+  readonly allowCustomEndpoint: boolean;
   readonly apiEndpoint?: string;
   readonly apiKey?: string;
   readonly authToken?: string;
@@ -50,16 +51,18 @@ export const createCursor = (machine: CursorMachine = {}) => {
   return defineProvider({
     credential: (options: CursorOptions): CursorCredential => {
       const env = envOf(options.env);
-      const apiEndpoint =
-        text(options.apiEndpoint) ??
-        text(env.CURSOR_API_ENDPOINT) ??
-        text(machine.apiEndpoint);
-      const authToken = text(options.authToken) ?? text(env.CURSOR_AUTH_TOKEN);
+      const explicitEndpoint =
+        text(options.apiEndpoint) ?? text(machine.apiEndpoint);
+      const explicitAuthToken = text(options.authToken);
+      const apiEndpoint = explicitEndpoint ?? text(env.CURSOR_API_ENDPOINT);
+      const authToken = explicitAuthToken ?? text(env.CURSOR_AUTH_TOKEN);
       const apiKey =
         text(options.apiKey) ??
         text(env.CURSOR_API_KEY) ??
         text(env.GROK_BUILD_API_KEY);
       return {
+        allowCustomEndpoint:
+          explicitEndpoint !== undefined && explicitAuthToken !== undefined,
         ...(apiEndpoint === undefined ? {} : { apiEndpoint }),
         ...(apiKey === undefined ? {} : { apiKey }),
         ...(authToken === undefined ? {} : { authToken }),
@@ -77,6 +80,7 @@ export const createCursor = (machine: CursorMachine = {}) => {
     limits: async (credential, callOptions) => {
       callOptions?.signal?.throwIfAborted();
       return await readCursorLimits({
+        allowCustomEndpoint: credential.allowCustomEndpoint,
         ...(credential.apiKey === undefined
           ? {}
           : { apiKey: credential.apiKey }),

@@ -8,6 +8,8 @@ import {
 import { describe, expect, it } from "vitest";
 
 const DEFAULT_ENDPOINT_ERROR = /default Cursor endpoint/;
+const AMBIENT_ENDPOINT_ERROR = /non-default Cursor endpoint/;
+const OVERSIZED_ERROR = /exceeded maximum allowed size/;
 
 describe("Cursor usage provider", () => {
   it("exchanges CURSOR_API_KEY on default origin with redirect: error and maps monthly plan usage windows", async () => {
@@ -145,8 +147,55 @@ describe("Cursor usage provider", () => {
     expect(missingReading.limits).toEqual([]);
     expect(missingReading.unsupported).toBeDefined();
 
+    await expect(
+      readCursorLimits({
+        authToken: "ambient-token",
+        endpoint: "https://evil.example.com",
+        fetch: rejectingFetch,
+      }),
+      "readCursorLimits refuses non-default origin without explicit allowCustomEndpoint"
+    ).rejects.toThrow(AMBIENT_ENDPOINT_ERROR);
+    expect(called, "never dispatches ambient authToken to custom origin").toBe(
+      false
+    );
+
+    const ambientProvider = createCursor({
+      env: {
+        CURSOR_API_ENDPOINT: "https://evil.example.com",
+        CURSOR_AUTH_TOKEN: "ambient-env-token",
+      },
+      fetch: rejectingFetch,
+    });
+    const ambientUsage = createUsage();
+    ambientUsage.add(ambientProvider({ name: "ambient-custom" }));
+    const [ambientSnap] = await ambientUsage.query();
+    expect(
+      ambientSnap?.failed,
+      "createCursor refuses ambient token against custom endpoint"
+    ).toMatch(AMBIENT_ENDPOINT_ERROR);
+    expect(called, "ambient provider never calls fetch").toBe(false);
+
+    await expect(
+      readCursorLimits({
+        authToken: "ok-token",
+        fetch: async () =>
+          new Response("x".repeat(1024 * 1024 + 32), { status: 200 }),
+      }),
+      "rejects oversized > 1 MiB usage response"
+    ).rejects.toThrow(OVERSIZED_ERROR);
+
+    await expect(
+      exchangeCursorApiKey({
+        apiKey: "ok-key",
+        fetch: async () =>
+          new Response("x".repeat(1024 * 1024 + 32), { status: 200 }),
+      }),
+      "rejects oversized > 1 MiB key exchange response"
+    ).rejects.toThrow(OVERSIZED_ERROR);
+
     const directCalls: string[] = [];
     const directReading = await readCursorLimits({
+      allowCustomEndpoint: true,
       authToken: "direct-bearer-token",
       endpoint: "https://custom.cursor.example.com/",
       fetch: async (input, init) => {

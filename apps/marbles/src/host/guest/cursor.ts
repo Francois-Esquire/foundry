@@ -14,7 +14,17 @@ export const CURSOR_RESERVED_ENVIRONMENT = [
   "CURSOR_AUTH_TOKEN",
   "CURSOR_API_ENDPOINT",
   "CURSOR_BACKEND_URL",
+  "CURSOR_CONFIG_DIR",
+  "CURSOR_DATA_DIR",
+  "CURSOR_FORCED_SHELL_EGRESS",
+  "CURSOR_RIPGREP_PATH",
+  "CURSOR_SANDBOX_POLICY_DIR",
+  "CURSOR_SDK_SANDBOX_BINARY",
+  "CURSOR_TREE_SITTER_VENDOR_DIR",
+  "CURSOR_WEBSITE_URL",
   "GROK_BUILD_API_KEY",
+  "NODE_OPTIONS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
   ...TRANSPORT_TRUST_ENVIRONMENT,
 ] as const;
 
@@ -45,12 +55,14 @@ export function createCursorGuestDescriptor(
       const apiKey =
         authOptions.apiKey?.trim() ||
         options.apiKey?.trim() ||
-        (await resolveCursorApiKey({
-          ...(options.credentialsPath === undefined
-            ? {}
-            : { credentialsPath: options.credentialsPath }),
-          ...(authOptions.env === undefined ? {} : { env: authOptions.env }),
-        }));
+        (
+          await resolveCursorApiKey({
+            ...(options.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: options.credentialsPath }),
+            ...(authOptions.env === undefined ? {} : { env: authOptions.env }),
+          })
+        )?.apiKey;
       if (!apiKey) {
         throw new Error(
           "Grok Build sandbox sessions require CURSOR_API_KEY or a host Grok Build login."

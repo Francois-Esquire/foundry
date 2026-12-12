@@ -38,17 +38,23 @@ export const CURSOR_NATIVE_CODING_TOOLS: readonly string[] = [
   "WebSearch",
   "Write",
   "applyAgentDiff",
+  "askQuestion",
+  "await",
   "delete",
   "edit",
   "fileChange",
+  "generateImage",
   "glob",
   "grep",
   "ls",
+  "mcp",
   "read",
   "readLints",
+  "readTodos",
   "semSearch",
   "shell",
   "task",
+  "updateTodos",
   "webFetch",
   "webSearch",
 ];
@@ -72,6 +78,7 @@ export interface CursorRuntimePosture {
 }
 
 export interface ResolveCursorPostureOptions {
+  readonly attachedHostTools?: readonly string[];
   readonly hasCallerApprovalHook?: boolean;
   readonly inMicrosandbox?: boolean;
   readonly nativeCodingTools?: boolean;
@@ -99,21 +106,31 @@ export function resolveCursorPosture(
     );
   }
 
-  const nativeCodingTools = options.nativeCodingTools ?? true;
-  if (nativeCodingTools) {
-    if (options.hasCallerApprovalHook === true) {
-      throw new Error(
-        `Cursor runtime mode "${requested}" routes native coding tool approvals natively and cannot enforce a caller approvalHook on native coding tools.`
-      );
-    }
-    const disallowedNative = profile.disallowedTools.find((tool) =>
-      isCursorNativeCodingTool(tool)
+  if (options.nativeCodingTools === false) {
+    throw new Error(
+      "Cursor always enables native coding tools through @cursor/sdk and cannot enforce nativeCodingTools: false."
     );
-    if (disallowedNative !== undefined) {
-      throw new Error(
-        `Cursor cannot enforce deny restriction "${disallowedNative}" on native coding tools through @cursor/sdk. Remove this restriction or use Claude Code.`
-      );
-    }
+  }
+
+  if (options.hasCallerApprovalHook === true) {
+    throw new Error(
+      `Cursor runtime mode "${requested}" routes native coding tool approvals natively and cannot enforce a caller approvalHook on native coding tools.`
+    );
+  }
+
+  const attachedHostTools = new Set(options.attachedHostTools ?? []);
+  const unsupportedDisallowed = profile.disallowedTools.find((tool) => {
+    const base = baseToolName(tool);
+    return (
+      base.length === 0 ||
+      isCursorNativeCodingTool(base) ||
+      !attachedHostTools.has(base)
+    );
+  });
+  if (unsupportedDisallowed !== undefined) {
+    throw new Error(
+      `Cursor cannot enforce deny restriction "${unsupportedDisallowed}" on native tools through @cursor/sdk. Remove this restriction or use Claude Code.`
+    );
   }
 
   if (requested === "full-access") {

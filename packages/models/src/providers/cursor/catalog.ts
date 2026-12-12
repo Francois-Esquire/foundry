@@ -3,11 +3,14 @@ import { nonEmpty, record } from "../harness/payload";
 import { composeAbortSignal, type HttpDiscoveryOptions } from "../http";
 import {
   DEFAULT_CURSOR_BACKEND_URL,
+  isDefaultCursorBackendUrl,
   resolveCursorApiKey,
   validateCursorBackendUrl,
 } from "./auth";
 
 const DEFAULT_CATALOG_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+const SAFE_ERROR_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
 
 export interface CursorCatalogUser {
   readonly apiKeyName: string;
@@ -52,6 +55,53 @@ function inferVendor(modelId: string): string {
   return "cursor";
 }
 
+async function readBoundedText(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES
+): Promise<string> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("Cursor API response exceeded maximum allowed size.");
+    }
+  }
+  if (response.body === null) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new Error("Cursor API response exceeded maximum allowed size.");
+    }
+    return new TextDecoder("utf-8").decode(buffer);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    let step = await reader.read();
+    while (!step.done) {
+      if (step.value !== undefined) {
+        total += step.value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error("Cursor API response exceeded maximum allowed size.");
+        }
+        chunks.push(step.value);
+      }
+      step = await reader.read();
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(combined);
+}
+
 async function cursorApiGet(
   endpoint: string,
   path: string,
@@ -73,9 +123,10 @@ async function cursorApiGet(
     redirect: "error",
     ...(signal === undefined ? {} : { signal }),
   });
+  const rawText = await readBoundedText(response);
   let body: unknown;
   try {
-    body = await response.json();
+    body = rawText.length > 0 ? JSON.parse(rawText) : undefined;
   } catch {
     body = undefined;
   }
@@ -85,51 +136,89 @@ async function cursorApiGet(
 function apiErrorCode(body: unknown): string | undefined {
   const top = record(body);
   const nested = record(top.error);
-  return nonEmpty(nested.code) ?? nonEmpty(top.code);
+  const candidate = nonEmpty(nested.code) ?? nonEmpty(top.code);
+  return candidate !== undefined && SAFE_ERROR_CODE_PATTERN.test(candidate)
+    ? candidate
+    : undefined;
 }
 
-function apiErrorMessage(body: unknown, path: string, status: number): string {
-  const top = record(body);
-  const nested = record(top.error);
-  return (
-    nonEmpty(nested.message) ??
-    nonEmpty(top.message) ??
-    `Cursor ${path} returned HTTP ${status}.`
-  );
+function safeApiErrorMessage(
+  body: unknown,
+  path: string,
+  status: number
+): string {
+  const code = apiErrorCode(body);
+  return code === undefined
+    ? `Cursor ${path} returned HTTP ${status}.`
+    : `Cursor ${path} returned HTTP ${status} (${code}).`;
 }
 
-async function requireCatalogApiKey(
+async function resolveCatalogAuthAndEndpoint(
   options: CursorCatalogOptions
-): Promise<string> {
-  const apiKey =
-    nonEmpty(options.apiKey) ??
-    (await resolveCursorApiKey({
-      ...(options.credentialsPath === undefined
-        ? {}
-        : { credentialsPath: options.credentialsPath }),
-      ...(options.env === undefined ? {} : { env: options.env }),
-    }));
-  if (apiKey === undefined) {
+): Promise<{ readonly apiKey: string; readonly endpoint: string }> {
+  const explicitApiKey = nonEmpty(options.apiKey);
+  const explicitBackendUrl = nonEmpty(options.backendUrl);
+  const envBackendUrl = nonEmpty(options.env?.CURSOR_BACKEND_URL);
+
+  if (explicitApiKey !== undefined) {
+    if (explicitBackendUrl !== undefined) {
+      return {
+        apiKey: explicitApiKey,
+        endpoint: validateCursorBackendUrl(explicitBackendUrl),
+      };
+    }
+    const candidate = validateCursorBackendUrl(
+      envBackendUrl ?? DEFAULT_CURSOR_BACKEND_URL
+    );
+    if (!isDefaultCursorBackendUrl(candidate)) {
+      throw new Error(
+        "Refusing to send Cursor credentials to a non-default backend URL without an explicit backendUrl option."
+      );
+    }
+    return { apiKey: explicitApiKey, endpoint: candidate };
+  }
+
+  const resolved = await resolveCursorApiKey({
+    ...(options.credentialsPath === undefined
+      ? {}
+      : { credentialsPath: options.credentialsPath }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  });
+  if (resolved === undefined) {
     throw new Error(
       "Cursor discovery requires CURSOR_API_KEY or a stored Grok Build login."
     );
   }
-  return apiKey;
-}
 
-function resolveCatalogEndpoint(options: CursorCatalogOptions): string {
-  const raw =
-    nonEmpty(options.backendUrl) ??
-    nonEmpty(options.env?.CURSOR_BACKEND_URL) ??
-    DEFAULT_CURSOR_BACKEND_URL;
-  return validateCursorBackendUrl(raw);
+  const requestedRaw = explicitBackendUrl ?? envBackendUrl;
+  if (resolved.source === "stored" && resolved.backendUrl !== undefined) {
+    if (requestedRaw === undefined) {
+      return { apiKey: resolved.apiKey, endpoint: resolved.backendUrl };
+    }
+    const requested = validateCursorBackendUrl(requestedRaw);
+    if (requested !== resolved.backendUrl) {
+      throw new Error(
+        "Refusing to send stored Grok Build credentials to a different backend URL."
+      );
+    }
+    return { apiKey: resolved.apiKey, endpoint: requested };
+  }
+
+  const endpoint = validateCursorBackendUrl(
+    requestedRaw ?? DEFAULT_CURSOR_BACKEND_URL
+  );
+  if (!isDefaultCursorBackendUrl(endpoint)) {
+    throw new Error(
+      "Refusing to send ambient Cursor credentials to a non-default backend URL."
+    );
+  }
+  return { apiKey: resolved.apiKey, endpoint };
 }
 
 export async function fetchCursorUser(
   options: CursorCatalogOptions
 ): Promise<CursorCatalogUser | undefined> {
-  const apiKey = await requireCatalogApiKey(options);
-  const endpoint = resolveCatalogEndpoint(options);
+  const { apiKey, endpoint } = await resolveCatalogAuthAndEndpoint(options);
   const { body, status } = await cursorApiGet(
     endpoint,
     "/v1/me",
@@ -140,7 +229,7 @@ export async function fetchCursorUser(
     return undefined;
   }
   if (status < 200 || status >= 300) {
-    throw new Error(apiErrorMessage(body, "/v1/me", status));
+    throw new Error(safeApiErrorMessage(body, "/v1/me", status));
   }
   const data = record(body);
   const apiKeyName = nonEmpty(data.apiKeyName);
@@ -169,8 +258,7 @@ export async function cursorModels(
   options: CursorCatalogOptions
 ): Promise<readonly ProviderModelDefinition[]> {
   options.signal?.throwIfAborted();
-  const apiKey = await requireCatalogApiKey(options);
-  const endpoint = resolveCatalogEndpoint(options);
+  const { apiKey, endpoint } = await resolveCatalogAuthAndEndpoint(options);
   const { body, status } = await cursorApiGet(
     endpoint,
     "/v1/models",
@@ -178,7 +266,7 @@ export async function cursorModels(
     options
   );
   if (status < 200 || status >= 300) {
-    throw new Error(apiErrorMessage(body, "/v1/models", status));
+    throw new Error(safeApiErrorMessage(body, "/v1/models", status));
   }
   const { items } = record(body);
   if (!Array.isArray(items)) {

@@ -1,6 +1,22 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type {
+  AgentOptions,
+  Run,
+  RunResult,
+  SDKAgent,
+  SDKCustomTool,
+  SDKCustomToolContext,
+  SDKJsonValue,
+  SendOptions,
+  SettingSource,
+  SteerAckOutcome,
+} from "@cursor/sdk";
+import type {
+  SqliteLocalAgentStore as SdkSqliteStoreHandle,
+  SqliteLocalAgentStoreOptions,
+} from "@cursor/sdk/sqlite";
 import {
   CURSOR_METHOD_NOT_FOUND_CODE,
   CURSOR_SESSION_NOT_FOUND_CODE,
@@ -15,32 +31,17 @@ const SERVER_ERROR_CODE = -32_000;
 const INVALID_PARAMS_CODE = -32_602;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60 * 1000;
 const AGENT_NOT_FOUND_PATTERN = /agent[^.\n]*not found/i;
+const SAFE_ERROR_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
+const VALID_SETTING_SOURCES = new Set<SettingSource>([
+  "project",
+  "user",
+  "team",
+  "mdm",
+  "plugins",
+  "all",
+]);
 
-interface SdkModule {
-  readonly Agent: {
-    create(options: Record<string, unknown>): Promise<SdkAgentHandle>;
-    resume(
-      agentId: string,
-      options: Record<string, unknown>
-    ): Promise<SdkAgentHandle>;
-  };
-}
-
-interface SdkSqliteStore {
-  dispose(): Promise<void>;
-  persistRunEvents?: boolean;
-}
-
-interface SdkSqliteModule {
-  readonly SqliteLocalAgentStore: {
-    open(options: {
-      readonly stateRoot?: string;
-      readonly workspaceRef: string;
-    }): Promise<SdkSqliteStore>;
-  };
-}
-
-interface SdkRunHandle {
+interface WorkerSdkRunHandle {
   readonly agentId: string;
   cancel(): Promise<void>;
   readonly id: string;
@@ -51,29 +52,74 @@ interface SdkRunHandle {
     readonly id: string;
     readonly result?: string;
     readonly status: "finished" | "error" | "cancelled";
-    readonly usage?: Record<string, unknown>;
+    readonly usage?: unknown;
   }>;
 }
 
-interface SdkAgentHandle {
+interface WorkerSdkAgentHandle {
   readonly agentId: string;
   close(): void;
   send(
     message: string,
     options?: Record<string, unknown>
-  ): Promise<SdkRunHandle>;
+  ): Promise<WorkerSdkRunHandle>;
   [Symbol.asyncDispose]?(): Promise<void>;
 }
 
+interface WorkerSdkModule {
+  readonly Agent: {
+    create(options: Record<string, unknown>): Promise<WorkerSdkAgentHandle>;
+    resume(
+      agentId: string,
+      options: Record<string, unknown>
+    ): Promise<WorkerSdkAgentHandle>;
+  };
+}
+
+interface WorkerSqliteStore {
+  dispose(): Promise<void>;
+  persistRunEvents?: boolean;
+}
+
+interface WorkerSqliteModule {
+  readonly SqliteLocalAgentStore: {
+    open(options: {
+      readonly stateRoot?: string;
+      readonly workspaceRef: string;
+    }): Promise<WorkerSqliteStore>;
+  };
+}
+
+interface TypedSdkRuntime {
+  readonly Agent: {
+    create(options: AgentOptions): Promise<SDKAgent>;
+    resume(agentId: string, options: AgentOptions): Promise<SDKAgent>;
+  };
+}
+
+interface TypedSqliteRuntime {
+  readonly SqliteLocalAgentStore: {
+    open(options: SqliteLocalAgentStoreOptions): Promise<SdkSqliteStoreHandle>;
+  };
+}
+
 interface WorkerSession {
-  readonly agent: SdkAgentHandle;
+  activeSendId?: string;
+  readonly agent: SDKAgent;
   readonly agentId: string;
-  readonly store: SdkSqliteStore;
+  readonly sessionId: string;
+  readonly store: SdkSqliteStoreHandle;
 }
 
 interface ActiveRun {
-  readonly run: SdkRunHandle;
+  readonly run: Run;
   readonly sessionId: string;
+}
+
+interface ActiveTextGenerate {
+  agent?: SDKAgent;
+  run?: Run;
+  store?: SdkSqliteStoreHandle;
 }
 
 interface PendingHostRequest {
@@ -89,28 +135,39 @@ export interface CursorWorkerIo {
 }
 
 export interface CursorWorkerDependencies {
-  readonly loadSdk?: () => Promise<SdkModule>;
-  readonly loadSqlite?: () => Promise<SdkSqliteModule>;
+  readonly loadSdk?: () => Promise<WorkerSdkModule>;
+  readonly loadSqlite?: () => Promise<WorkerSqliteModule>;
 }
 
-function serializeError(error: unknown): CursorSerializedError {
-  if (error instanceof Error) {
-    const code = nonEmpty(Reflect.get(error, "code"));
+function safeErrorCode(value: unknown): string | undefined {
+  const code = nonEmpty(value);
+  return code !== undefined && SAFE_ERROR_CODE_PATTERN.test(code)
+    ? code
+    : undefined;
+}
+
+function sanitizeWorkerError(
+  error: unknown,
+  fallbackMessage: string
+): CursorSerializedError {
+  if (typeof error === "object" && error !== null) {
+    const code = safeErrorCode(Reflect.get(error, "code"));
     const rawStatus = Reflect.get(error, "status");
     const status =
-      typeof rawStatus === "number" && Number.isFinite(rawStatus)
+      typeof rawStatus === "number" &&
+      Number.isInteger(rawStatus) &&
+      rawStatus >= 100 &&
+      rawStatus <= 599
         ? rawStatus
         : undefined;
     return {
       ...(code === undefined ? {} : { code }),
-      message: error.message || "Cursor SDK operation failed.",
-      name: error.name || "Error",
+      message: fallbackMessage,
       ...(status === undefined ? {} : { status }),
     };
   }
   return {
-    message: String(error),
-    name: "Error",
+    message: fallbackMessage,
   };
 }
 
@@ -184,6 +241,22 @@ function parseCustomTools(
   return tools.length > 0 ? tools : undefined;
 }
 
+function parseSettingSources(raw: unknown): SettingSource[] {
+  if (!Array.isArray(raw)) {
+    return ["user", "team", "mdm", "plugins"];
+  }
+  const sources: SettingSource[] = [];
+  for (const entry of raw) {
+    if (
+      typeof entry === "string" &&
+      VALID_SETTING_SOURCES.has(entry as SettingSource)
+    ) {
+      sources.push(entry as SettingSource);
+    }
+  }
+  return sources;
+}
+
 function parseOpenRequest(params: Record<string, unknown>):
   | {
       readonly agentId?: string;
@@ -194,7 +267,7 @@ function parseOpenRequest(params: Record<string, unknown>):
       readonly modelId: string;
       readonly operation: "create" | "resume";
       readonly sandboxEnabled: boolean;
-      readonly settingSources: string[];
+      readonly settingSources: SettingSource[];
       readonly stateRoot?: string;
     }
   | { readonly error: string } {
@@ -211,11 +284,6 @@ function parseOpenRequest(params: Record<string, unknown>):
   const apiKey = nonEmpty(params.apiKey);
   const stateRoot = nonEmpty(params.stateRoot);
   const customTools = parseCustomTools(params.customTools);
-  const settingSources = Array.isArray(params.settingSources)
-    ? params.settingSources.filter(
-        (entry): entry is string => typeof entry === "string"
-      )
-    : ["user", "team", "mdm", "plugins"];
   return {
     ...(agentId === undefined ? {} : { agentId }),
     ...(apiKey === undefined ? {} : { apiKey }),
@@ -225,21 +293,19 @@ function parseOpenRequest(params: Record<string, unknown>):
     modelId,
     operation,
     sandboxEnabled: record(params.sandboxOptions).enabled === true,
-    settingSources,
+    settingSources: parseSettingSources(params.settingSources),
     ...(stateRoot === undefined ? {} : { stateRoot }),
   };
 }
 
-function serializeRunResultPayload(
-  result: Awaited<ReturnType<SdkRunHandle["wait"]>>
-): Record<string, unknown> {
+function serializeRunResultPayload(result: RunResult): Record<string, unknown> {
   return {
     ...(result.durationMs === undefined
       ? {}
       : { durationMs: result.durationMs }),
     ...(result.error === undefined
       ? {}
-      : { error: serializeError(result.error) }),
+      : { error: sanitizeWorkerError(result.error, "Cursor run failed.") }),
     id: result.id,
     ...(result.result === undefined ? {} : { result: result.result }),
     status: result.status,
@@ -247,7 +313,23 @@ function serializeRunResultPayload(
   };
 }
 
-async function disposeSdkAgent(agent: SdkAgentHandle): Promise<void> {
+function normalizeSteerOutcome(
+  result: SteerAckOutcome | unknown
+): "complete_delivered" | "queued" | "revert_to_followup" {
+  if (result === "complete_delivered" || result === "revert_to_followup") {
+    return result;
+  }
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    Reflect.get(result, "outcome") === "queued"
+  ) {
+    return "queued";
+  }
+  return "revert_to_followup";
+}
+
+async function disposeSdkAgent(agent: SDKAgent): Promise<void> {
   try {
     const asyncDispose = agent[Symbol.asyncDispose];
     if (asyncDispose === undefined) {
@@ -264,16 +346,16 @@ export function createCursorWorkerServer(
   io: CursorWorkerIo,
   deps: CursorWorkerDependencies = {}
 ): { readonly done: Promise<void> } {
-  const loadSdk: () => Promise<SdkModule> =
-    deps.loadSdk ??
-    (async () => (await import("@cursor/sdk")) as unknown as SdkModule);
-  const loadSqlite: () => Promise<SdkSqliteModule> =
-    deps.loadSqlite ??
-    (async () =>
-      (await import("@cursor/sdk/sqlite")) as unknown as SdkSqliteModule);
+  const loadSdk: () => Promise<TypedSdkRuntime> = deps.loadSdk
+    ? async () => (await deps.loadSdk?.()) as unknown as TypedSdkRuntime
+    : async () => await import("@cursor/sdk");
+  const loadSqlite: () => Promise<TypedSqliteRuntime> = deps.loadSqlite
+    ? async () => (await deps.loadSqlite?.()) as unknown as TypedSqliteRuntime
+    : async () => await import("@cursor/sdk/sqlite");
 
   const sessions = new Map<string, WorkerSession>();
   const activeRuns = new Map<string, ActiveRun>();
+  const activeTextGenerates = new Set<ActiveTextGenerate>();
   const startingSendIds = new Set<string>();
   const pendingCancelledSendIds = new Set<string>();
   const pendingHostRequests = new Map<JsonRpcId, PendingHostRequest>();
@@ -283,6 +365,7 @@ export function createCursorWorkerServer(
   let nextHostReqId = 1;
   let shuttingDown = false;
   let closed = false;
+  let shutdownPromise: Promise<void> | undefined;
 
   const sendFrame = (frame: unknown): void => {
     if (closed) {
@@ -320,7 +403,7 @@ export function createCursorWorkerServer(
     method: string,
     params: Record<string, unknown>
   ): Promise<unknown> => {
-    if (closed) {
+    if (closed || shuttingDown) {
       return Promise.reject(new Error("Cursor worker connection is closed."));
     }
     const id = `w-${nextHostReqId}`;
@@ -336,47 +419,50 @@ export function createCursorWorkerServer(
   };
 
   const buildSdkCustomTools = (
-    tools: readonly CursorWorkerCustomTool[] | undefined
-  ): Record<string, Record<string, unknown>> | undefined => {
+    tools: readonly CursorWorkerCustomTool[] | undefined,
+    binding: {
+      readonly getSendId: () => string | undefined;
+      readonly sessionId: string;
+    }
+  ): Record<string, SDKCustomTool> | undefined => {
     if (tools === undefined || tools.length === 0) {
       return undefined;
     }
     let callCounter = 0;
-    const map: Record<string, Record<string, unknown>> = {};
+    const map: Record<string, SDKCustomTool> = {};
     for (const tool of tools) {
       map[tool.name] = {
         ...(tool.description === undefined
           ? {}
           : { description: tool.description }),
         execute: async (
-          args: Record<string, unknown>,
-          context?: {
-            readonly sessionId?: string;
-            readonly toolCallId?: string;
-          }
+          args: Record<string, SDKJsonValue>,
+          context?: SDKCustomToolContext
         ) => {
           callCounter += 1;
           const callId =
             nonEmpty(context?.toolCallId) ?? `cursor-tool-${callCounter}`;
+          const sendId = binding.getSendId();
           const raw = record(
             await callHost("host/toolCall", {
               args: record(args),
               callId,
-              ...(context?.sessionId === undefined
-                ? {}
-                : { sessionId: context.sessionId }),
+              ...(sendId === undefined ? {} : { sendId }),
+              sessionId: binding.sessionId,
               toolName: tool.name,
             })
           ) as unknown as CursorWorkerToolCallResult;
           const text = typeof raw.text === "string" ? raw.text : "";
           return {
-            content: [{ text, type: "text" }],
+            content: [{ text, type: "text" as const }],
             ...(raw.isError ? { isError: true } : {}),
           };
         },
         ...(tool.inputSchema === undefined
           ? {}
-          : { inputSchema: tool.inputSchema }),
+          : {
+              inputSchema: tool.inputSchema as Record<string, SDKJsonValue>,
+            }),
       };
     }
     return map;
@@ -388,6 +474,7 @@ export function createCursorWorkerServer(
       return;
     }
     sessions.delete(sessionId);
+    session.activeSendId = undefined;
     for (const [sendId, entry] of activeRuns) {
       if (entry.sessionId === sessionId) {
         activeRuns.delete(sendId);
@@ -401,45 +488,92 @@ export function createCursorWorkerServer(
     }
   };
 
-  const shutdown = async (): Promise<void> => {
-    if (closed) {
-      return;
+  const cancelActiveTextGenerate = async (
+    entry: ActiveTextGenerate
+  ): Promise<void> => {
+    if (entry.run !== undefined) {
+      await entry.run.cancel().catch(() => undefined);
     }
-    shuttingDown = true;
-    for (const entry of pendingHostRequests.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("Cursor worker shut down."));
+    if (entry.agent !== undefined) {
+      await disposeSdkAgent(entry.agent);
     }
-    pendingHostRequests.clear();
-    await Promise.allSettled(
-      [...sessions.keys()].map((sessionId) => closeSession(sessionId))
-    );
-    closed = true;
-    doneDeferred.resolve();
+    if (entry.store !== undefined) {
+      await entry.store.dispose().catch(() => undefined);
+    }
   };
 
-  const handleOpen = async (
-    id: JsonRpcId,
-    params: Record<string, unknown>
-  ): Promise<void> => {
-    const parsed = parseOpenRequest(params);
-    if ("error" in parsed) {
-      respondError(id, INVALID_PARAMS_CODE, parsed.error);
-      return;
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise !== undefined) {
+      return shutdownPromise;
     }
+    shuttingDown = true;
+    shutdownPromise = (async () => {
+      for (const entry of pendingHostRequests.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error("Cursor worker shut down."));
+      }
+      pendingHostRequests.clear();
+      await Promise.allSettled([
+        ...[...sessions.keys()].map((sessionId) => closeSession(sessionId)),
+        ...[...activeTextGenerates].map((entry) =>
+          cancelActiveTextGenerate(entry)
+        ),
+      ]);
+      closed = true;
+      doneDeferred.resolve();
+    })();
+    return shutdownPromise;
+  };
+
+  const openSdkAndStore = async (
+    id: JsonRpcId,
+    storeOptions: SqliteLocalAgentStoreOptions
+  ): Promise<
+    | {
+        readonly Agent: TypedSdkRuntime["Agent"];
+        readonly store: SdkSqliteStoreHandle;
+      }
+    | undefined
+  > => {
     const [{ Agent }, { SqliteLocalAgentStore }] = await Promise.all([
       loadSdk(),
       loadSqlite(),
     ]);
-    const store = await SqliteLocalAgentStore.open({
-      ...(parsed.stateRoot === undefined
-        ? {}
-        : { stateRoot: parsed.stateRoot }),
-      workspaceRef: parsed.cwd,
+    if (shuttingDown) {
+      respondError(
+        id,
+        SERVER_ERROR_CODE,
+        "Cursor SDK worker is shutting down."
+      );
+      return undefined;
+    }
+    const store = await SqliteLocalAgentStore.open(storeOptions);
+    if (shuttingDown) {
+      await store.dispose().catch(() => undefined);
+      respondError(
+        id,
+        SERVER_ERROR_CODE,
+        "Cursor SDK worker is shutting down."
+      );
+      return undefined;
+    }
+    Object.assign(store, { persistRunEvents: false });
+    return { Agent, store };
+  };
+
+  const buildOpenAgentOptions = (
+    parsed: Exclude<
+      ReturnType<typeof parseOpenRequest>,
+      { readonly error: string }
+    >,
+    sessionId: string,
+    store: SdkSqliteStoreHandle
+  ): AgentOptions => {
+    const customTools = buildSdkCustomTools(parsed.customTools, {
+      getSendId: () => sessions.get(sessionId)?.activeSendId,
+      sessionId,
     });
-    store.persistRunEvents = false;
-    const customTools = buildSdkCustomTools(parsed.customTools);
-    const agentOptions: Record<string, unknown> = {
+    return {
       ...(parsed.apiKey === undefined ? {} : { apiKey: parsed.apiKey }),
       local: {
         autoReview: parsed.autoReview,
@@ -453,24 +587,129 @@ export function createCursorWorkerServer(
       mode: "agent",
       model: { id: parsed.modelId },
     };
+  };
+
+  const handleOpen = async (
+    id: JsonRpcId,
+    params: Record<string, unknown>
+  ): Promise<void> => {
+    const parsed = parseOpenRequest(params);
+    if ("error" in parsed) {
+      respondError(id, INVALID_PARAMS_CODE, parsed.error);
+      return;
+    }
+    const opened = await openSdkAndStore(id, {
+      ...(parsed.stateRoot === undefined
+        ? {}
+        : { stateRoot: parsed.stateRoot }),
+      workspaceRef: parsed.cwd,
+    });
+    if (opened === undefined) {
+      return;
+    }
+    const { Agent, store } = opened;
+    nextSessionCounter += 1;
+    const sessionId = `session-${nextSessionCounter}`;
+    const agentOptions = buildOpenAgentOptions(parsed, sessionId, store);
     try {
       const agent =
         parsed.operation === "resume" && parsed.agentId !== undefined
           ? await Agent.resume(parsed.agentId, agentOptions)
           : await Agent.create(agentOptions);
-      nextSessionCounter += 1;
-      const sessionId = `session-${nextSessionCounter}`;
-      sessions.set(sessionId, { agent, agentId: agent.agentId, store });
+      if (shuttingDown) {
+        await disposeSdkAgent(agent);
+        await store.dispose().catch(() => undefined);
+        respondError(
+          id,
+          SERVER_ERROR_CODE,
+          "Cursor SDK worker is shutting down."
+        );
+        return;
+      }
+      sessions.set(sessionId, {
+        agent,
+        agentId: agent.agentId,
+        sessionId,
+        store,
+      });
       respond(id, { agentId: agent.agentId, sessionId });
     } catch (error) {
       await store.dispose().catch(() => undefined);
-      const serialized = serializeError(error);
-      const code =
-        parsed.operation === "resume" && isAgentNotFound(error)
-          ? CURSOR_SESSION_NOT_FOUND_CODE
-          : SERVER_ERROR_CODE;
-      respondError(id, code, serialized.message, serialized);
+      if (parsed.operation === "resume" && isAgentNotFound(error)) {
+        const message = "Cursor agent session was not found or expired.";
+        respondError(id, CURSOR_SESSION_NOT_FOUND_CODE, message, {
+          code: "agent_not_found",
+          message,
+        });
+        return;
+      }
+      const serialized = sanitizeWorkerError(
+        error,
+        "Cursor session open failed."
+      );
+      respondError(id, SERVER_ERROR_CODE, serialized.message, serialized);
     }
+  };
+
+  const observeRunCompletion = (
+    session: WorkerSession,
+    sendId: string,
+    run: Run
+  ): void => {
+    run
+      .wait()
+      .then((result) => {
+        activeRuns.delete(sendId);
+        if (session.activeSendId === sendId) {
+          session.activeSendId = undefined;
+        }
+        notify("cursor/runDone", {
+          ok: true,
+          result: serializeRunResultPayload(result),
+          sendId,
+        });
+      })
+      .catch((error: unknown) => {
+        activeRuns.delete(sendId);
+        if (session.activeSendId === sendId) {
+          session.activeSendId = undefined;
+        }
+        notify("cursor/runDone", {
+          error: sanitizeWorkerError(error, "Cursor run failed."),
+          ok: false,
+          sendId,
+        });
+      });
+  };
+
+  const clearActiveSendId = (session: WorkerSession, sendId: string): void => {
+    if (session.activeSendId === sendId) {
+      session.activeSendId = undefined;
+    }
+  };
+
+  const buildSendOptions = (
+    sessionId: string,
+    sendId: string,
+    params: Record<string, unknown>
+  ): SendOptions => {
+    const customTools = buildSdkCustomTools(
+      parseCustomTools(params.customTools),
+      {
+        getSendId: () => sendId,
+        sessionId,
+      }
+    );
+    const modelId = nonEmpty(record(params.model).id);
+    return {
+      ...(customTools === undefined ? {} : { local: { customTools } }),
+      ...(modelId === undefined ? {} : { model: { id: modelId } }),
+      onDelta: ({ update }) => {
+        if (sessions.has(sessionId) && !pendingCancelledSendIds.has(sendId)) {
+          notify("cursor/delta", { sendId, update });
+        }
+      },
+    };
   };
 
   const handleSend = async (
@@ -487,25 +726,18 @@ export function createCursorWorkerServer(
     nextSendCounter += 1;
     const sendId = nonEmpty(params.sendId) ?? `send-${nextSendCounter}`;
     startingSendIds.add(sendId);
-    const customTools = buildSdkCustomTools(
-      parseCustomTools(params.customTools)
-    );
-    const model = record(params.model);
-    const modelId = nonEmpty(model.id);
-    const sendOptions: Record<string, unknown> = {
-      ...(customTools === undefined ? {} : { local: { customTools } }),
-      ...(modelId === undefined ? {} : { model: { id: modelId } }),
-      onDelta: ({ update }: { readonly update: unknown }) => {
-        if (sessions.has(sessionId) && !pendingCancelledSendIds.has(sendId)) {
-          notify("cursor/delta", { sendId, update });
-        }
-      },
-    };
+    session.activeSendId = sendId;
+    const sendOptions = buildSendOptions(sessionId, sendId, params);
 
     try {
       const run = await session.agent.send(message, sendOptions);
       startingSendIds.delete(sendId);
-      if (!sessions.has(sessionId) || pendingCancelledSendIds.delete(sendId)) {
+      const cancelled =
+        shuttingDown ||
+        !sessions.has(sessionId) ||
+        pendingCancelledSendIds.delete(sendId);
+      if (cancelled) {
+        clearActiveSendId(session, sendId);
         await run.cancel().catch(() => undefined);
         respondError(
           id,
@@ -516,46 +748,20 @@ export function createCursorWorkerServer(
       }
       activeRuns.set(sendId, { run, sessionId });
       respond(id, { agentId: run.agentId, runId: run.id, sendId });
-      run
-        .wait()
-        .then((result) => {
-          activeRuns.delete(sendId);
-          notify("cursor/runDone", {
-            ok: true,
-            result: {
-              ...(result.durationMs === undefined
-                ? {}
-                : { durationMs: result.durationMs }),
-              ...(result.error === undefined
-                ? {}
-                : { error: serializeError(result.error) }),
-              id: result.id,
-              ...(result.result === undefined ? {} : { result: result.result }),
-              status: result.status,
-              ...(result.usage === undefined ? {} : { usage: result.usage }),
-            },
-            sendId,
-          });
-        })
-        .catch((error: unknown) => {
-          activeRuns.delete(sendId);
-          notify("cursor/runDone", {
-            error: serializeError(error),
-            ok: false,
-            sendId,
-          });
-        });
+      observeRunCompletion(session, sendId, run);
     } catch (error) {
       startingSendIds.delete(sendId);
       pendingCancelledSendIds.delete(sendId);
-      const serialized = serializeError(error);
+      clearActiveSendId(session, sendId);
+      const serialized = sanitizeWorkerError(error, "Cursor send failed.");
       respondError(id, SERVER_ERROR_CODE, serialized.message, serialized);
     }
   };
 
   const runTextGenerateAttempt = async (
-    Agent: SdkModule["Agent"],
-    store: SdkSqliteStore,
+    Agent: TypedSdkRuntime["Agent"],
+    store: SdkSqliteStoreHandle,
+    tracker: ActiveTextGenerate,
     input: {
       readonly apiKey?: string;
       readonly cwd: string;
@@ -563,7 +769,10 @@ export function createCursorWorkerServer(
       readonly modelId: string;
       readonly sandboxEnabled: boolean;
     }
-  ) => {
+  ): Promise<RunResult> => {
+    if (shuttingDown) {
+      throw new Error("Cursor SDK worker is shutting down.");
+    }
     const agent = await Agent.create({
       ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
       local: {
@@ -578,10 +787,21 @@ export function createCursorWorkerServer(
       model: { id: input.modelId },
       tools: [],
     });
+    tracker.agent = agent;
     try {
+      if (shuttingDown) {
+        throw new Error("Cursor SDK worker is shutting down.");
+      }
       const run = await agent.send(input.fullPrompt);
+      tracker.run = run;
+      if (shuttingDown) {
+        await run.cancel().catch(() => undefined);
+        throw new Error("Cursor SDK worker is shutting down.");
+      }
       return await run.wait();
     } finally {
+      tracker.run = undefined;
+      tracker.agent = undefined;
       await disposeSdkAgent(agent);
     }
   };
@@ -601,19 +821,20 @@ export function createCursorWorkerServer(
       );
       return;
     }
+    const opened = await openSdkAndStore(id, {
+      stateRoot,
+      workspaceRef: cwd,
+    });
+    if (opened === undefined) {
+      return;
+    }
+    const { Agent, store } = opened;
     const prompt = typeof params.prompt === "string" ? params.prompt : "";
     const system = nonEmpty(params.system);
     const apiKey = nonEmpty(params.apiKey);
     const fullPrompt = system === undefined ? prompt : `${system}\n\n${prompt}`;
-    const [{ Agent }, { SqliteLocalAgentStore }] = await Promise.all([
-      loadSdk(),
-      loadSqlite(),
-    ]);
-    const store = await SqliteLocalAgentStore.open({
-      stateRoot,
-      workspaceRef: cwd,
-    });
-    store.persistRunEvents = false;
+    const tracker: ActiveTextGenerate = { store };
+    activeTextGenerates.add(tracker);
     const baseInput = {
       ...(apiKey === undefined ? {} : { apiKey }),
       cwd,
@@ -622,26 +843,31 @@ export function createCursorWorkerServer(
     };
     try {
       const preferSandbox = params.sandboxEnabled !== false;
-      let result: Awaited<ReturnType<SdkRunHandle["wait"]>>;
+      let result: RunResult;
       try {
-        result = await runTextGenerateAttempt(Agent, store, {
+        result = await runTextGenerateAttempt(Agent, store, tracker, {
           ...baseInput,
           sandboxEnabled: preferSandbox,
         });
       } catch (error) {
-        if (!(preferSandbox && isSandboxUnsupported(error))) {
+        if (!(preferSandbox && !shuttingDown && isSandboxUnsupported(error))) {
           throw error;
         }
-        result = await runTextGenerateAttempt(Agent, store, {
+        result = await runTextGenerateAttempt(Agent, store, tracker, {
           ...baseInput,
           sandboxEnabled: false,
         });
       }
       respond(id, serializeRunResultPayload(result));
     } catch (error) {
-      const serialized = serializeError(error);
+      const serialized = sanitizeWorkerError(
+        error,
+        "Cursor text generation failed."
+      );
       respondError(id, SERVER_ERROR_CODE, serialized.message, serialized);
     } finally {
+      activeTextGenerates.delete(tracker);
+      tracker.store = undefined;
       await store.dispose().catch(() => undefined);
     }
   };
@@ -657,8 +883,8 @@ export function createCursorWorkerServer(
       respond(id, { outcome: "revert_to_followup" });
       return;
     }
-    const outcome = await entry.run.steer(text);
-    respond(id, { outcome });
+    const rawOutcome = await entry.run.steer(text);
+    respond(id, { outcome: normalizeSteerOutcome(rawOutcome) });
   };
 
   const handleCancel = async (
@@ -732,7 +958,10 @@ export function createCursorWorkerServer(
           );
       }
     } catch (error) {
-      const serialized = serializeError(error);
+      const serialized = sanitizeWorkerError(
+        error,
+        "Cursor worker request failed."
+      );
       respondError(id, SERVER_ERROR_CODE, serialized.message, serialized);
     }
   };

@@ -34,32 +34,32 @@ export function createLocalCursorDriver(
     const { createNodeCursorDriver, resolveCursorApiKey } = await import(
       "@foundry/models/providers/cursor"
     );
-    const apiKey =
+    const resolved =
       options.apiKey?.trim() ||
-      (await resolveCursorApiKey({
-        ...(options.credentialsPath === undefined
-          ? {}
-          : { credentialsPath: options.credentialsPath }),
-        env: input.env,
-      }));
-    if (!apiKey) {
+      (
+        await resolveCursorApiKey({
+          ...(options.credentialsPath === undefined
+            ? {}
+            : { credentialsPath: options.credentialsPath }),
+          env: input.env,
+        })
+      )?.apiKey;
+    if (!resolved) {
       throw new Error("Grok Build requires CURSOR_API_KEY or a stored login.");
     }
-    const stateRoot = isolatedAccountDir("cursor", apiKey, input.env);
+    const stateRoot = isolatedAccountDir("cursor", resolved, input.env);
     const workerEnv = scopedWorkerEnv(input.env, stateRoot);
     return createNodeCursorDriver({
       agentId: input.agentId,
-      apiKey,
+      apiKey: resolved,
       cwd: input.cwd,
       env: workerEnv,
       ...(options.workerPath === undefined
         ? {}
-        : {
-            executable: options.workerPath,
-            spawn: localSpawn(workerEnv),
-          }),
+        : { executable: options.workerPath }),
       instructions: input.instructions,
       modelId: input.modelId,
+      spawn: localSpawn(workerEnv),
       stateRoot,
     });
   };

@@ -29,6 +29,12 @@ export interface CursorLoginResult {
   readonly email?: string;
 }
 
+export interface ResolvedCursorCredentials {
+  readonly apiKey: string;
+  readonly backendUrl?: string;
+  readonly source: "env" | "stored";
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const TRAILING_SLASHES = /\/+$/;
 
@@ -50,6 +56,16 @@ export function validateCursorBackendUrl(raw?: string): string {
     throw new Error("Cursor backend URL must not embed credentials.");
   }
   return parsed.href.replace(TRAILING_SLASHES, "");
+}
+
+export function isDefaultCursorBackendUrl(endpoint: string): boolean {
+  const normalized = validateCursorBackendUrl(endpoint);
+  const parsed = new URL(normalized);
+  const defaultUrl = new URL(DEFAULT_CURSOR_BACKEND_URL);
+  return (
+    parsed.origin === defaultUrl.origin &&
+    (parsed.pathname === "/" || parsed.pathname === "")
+  );
 }
 
 export function cursorApiKey(
@@ -138,13 +154,26 @@ export async function resolveCursorApiKey(
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly now?: () => number;
   } = {}
-): Promise<string | undefined> {
+): Promise<ResolvedCursorCredentials | undefined> {
   const direct = cursorApiKey(options.env);
   if (direct !== undefined) {
-    return direct;
+    return { apiKey: direct, source: "env" };
   }
   const stored = await readStoredCursorCredentials(options);
-  return stored?.apiKey;
+  if (stored === undefined) {
+    return undefined;
+  }
+  let backendUrl: string;
+  try {
+    backendUrl = validateCursorBackendUrl(stored.backendUrl);
+  } catch {
+    return undefined;
+  }
+  return {
+    apiKey: stored.apiKey,
+    backendUrl,
+    source: "stored",
+  };
 }
 
 export async function loginCursorSdk(

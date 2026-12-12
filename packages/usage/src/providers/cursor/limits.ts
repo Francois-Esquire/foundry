@@ -8,11 +8,13 @@ import {
   exchangeCursorApiKey,
   isDefaultCursorApiEndpoint,
   normalizeCursorApiEndpoint,
+  readBoundedJson,
 } from "./api-key";
 
 const DEFAULT_USAGE_TIMEOUT_MS = 10_000;
 
 export interface ReadCursorLimitsOptions {
+  readonly allowCustomEndpoint?: boolean;
   readonly apiKey?: string;
   readonly authToken?: string;
   readonly endpoint?: string;
@@ -79,10 +81,20 @@ export async function readCursorLimits(
   const endpoint = normalizeCursorApiEndpoint(
     options.endpoint ?? DEFAULT_CURSOR_API_ENDPOINT
   );
+  const isDefaultEndpoint = isDefaultCursorApiEndpoint(endpoint);
   let token = text(options.authToken);
   const apiKey = text(options.apiKey);
+  if (
+    token !== undefined &&
+    !isDefaultEndpoint &&
+    !options.allowCustomEndpoint
+  ) {
+    throw new Error(
+      "Refusing to send ambient Grok Build credentials to a non-default Cursor endpoint."
+    );
+  }
   if (token === undefined && apiKey !== undefined) {
-    if (!isDefaultCursorApiEndpoint(endpoint)) {
+    if (!isDefaultEndpoint) {
       return {
         limits: [],
         unsupported:
@@ -133,5 +145,5 @@ export async function readCursorLimits(
       `Grok Build usage request failed with HTTP ${response.status}.`
     );
   }
-  return decodeCursorUsageReading(await response.json());
+  return decodeCursorUsageReading(await readBoundedJson(response));
 }

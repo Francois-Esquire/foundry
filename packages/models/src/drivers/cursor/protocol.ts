@@ -118,14 +118,12 @@ export interface CursorWorkerOpenParams {
   readonly autoReview: boolean;
   readonly customTools?: readonly CursorWorkerCustomTool[];
   readonly cwd: string;
-  readonly disallowedTools?: readonly string[];
   readonly instructions?: string;
   readonly model: CursorModelSelection;
   readonly operation: "create" | "resume";
   readonly sandboxOptions: { readonly enabled: boolean };
   readonly settingSources: readonly CursorSettingSource[];
   readonly stateRoot?: string;
-  readonly tools?: readonly string[];
 }
 
 export interface CursorWorkerOpenResult {
@@ -169,6 +167,7 @@ export interface CursorWorkerTextGenerateParams {
 export interface CursorWorkerToolCallParams {
   readonly args: Record<string, unknown>;
   readonly callId: string;
+  readonly sendId?: string;
   readonly sessionId?: string;
   readonly toolName: string;
 }

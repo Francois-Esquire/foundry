@@ -3,6 +3,7 @@ import { record, text } from "../payload";
 export const DEFAULT_CURSOR_API_ENDPOINT = "https://api2.cursor.sh";
 
 const DEFAULT_EXCHANGE_TIMEOUT_MS = 10_000;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const TRAILING_SLASHES = /\/+$/;
 
@@ -55,6 +56,55 @@ export function composeTimeoutSignal(
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+export async function readBoundedJson(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES
+): Promise<unknown> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("Cursor usage response exceeded maximum allowed size.");
+    }
+  }
+  if (response.body === null) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new Error("Cursor usage response exceeded maximum allowed size.");
+    }
+    return JSON.parse(new TextDecoder("utf-8").decode(buffer));
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    let step = await reader.read();
+    while (!step.done) {
+      if (step.value !== undefined) {
+        total += step.value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(
+            "Cursor usage response exceeded maximum allowed size."
+          );
+        }
+        chunks.push(step.value);
+      }
+      step = await reader.read();
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder("utf-8").decode(combined));
+}
+
 export async function exchangeCursorApiKey(
   options: ExchangeCursorApiKeyOptions
 ): Promise<string> {
@@ -90,7 +140,7 @@ export async function exchangeCursorApiKey(
       `Cursor API key exchange failed with HTTP ${response.status}.`
     );
   }
-  const payload = record(await response.json());
+  const payload = record(await readBoundedJson(response));
   const accessToken = text(payload.accessToken);
   if (accessToken === undefined) {
     throw new Error("Cursor API key exchange did not return an accessToken.");

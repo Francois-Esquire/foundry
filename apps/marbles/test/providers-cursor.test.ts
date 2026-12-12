@@ -21,6 +21,7 @@ import { createProviderUsageCache } from "~/workspace/provider-usage";
 
 const APPROVAL_HOOK_ERROR = /approvalHook/;
 const AUTH_DENY_ERROR = /Authorization deny restriction/;
+const DISALLOWED_DENY_ERROR = /cannot enforce deny restriction/;
 
 let mockCursorSdkInstalled = true;
 
@@ -45,9 +46,9 @@ describe("Marbles Grok Build (cursor) provider", () => {
     expect(cursor.label, "user-facing label").toBe("Grok Build");
     expect(BUILTIN_PROVIDER_EXPORTS.cursor, "exported builtin").toBe("cursor");
     expect(
-      DEFAULT_PROVIDERS.some((plugin) => plugin.id === "cursor"),
-      "in DEFAULT_PROVIDERS"
-    ).toBe(true);
+      DEFAULT_PROVIDERS.map((plugin) => plugin.id),
+      "cursor appended after pi and antigravity in DEFAULT_PROVIDERS"
+    ).toEqual(["claude-code", "codex", "pi", "antigravity", "cursor"]);
 
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -161,6 +162,10 @@ describe("Marbles Grok Build (cursor) provider", () => {
         "CURSOR_AUTH_TOKEN",
         "CURSOR_API_ENDPOINT",
         "CURSOR_BACKEND_URL",
+        "CURSOR_RIPGREP_PATH",
+        "CURSOR_SDK_SANDBOX_BINARY",
+        "NODE_OPTIONS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "NODE_EXTRA_CA_CERTS",
@@ -374,18 +379,67 @@ describe("Marbles Grok Build (cursor) provider", () => {
       "policy guard fails closed with caller approvalHook"
     ).rejects.toThrow(APPROVAL_HOOK_ERROR);
 
+    await expect(
+      guardCodexDriverPolicy("cursor", stubDriver, {
+        ...basePolicy,
+        profile: { ...basePolicy.profile, disallowedTools: ["mcp"] },
+      }),
+      "policy guard fails closed on disallowed native mcp"
+    ).rejects.toThrow(DISALLOWED_DENY_ERROR);
+
     await authorization.restrict({
       kind: "deny",
-      reason: "Block shell commands",
+      reason: "Block native mcp tool",
       scope: capabilityToScope({
         kind: "tool.call",
         source: "harness",
-        tool: "Bash",
+        tool: "mcp",
       }),
     });
     await expect(
       guardCodexDriverPolicy("cursor", stubDriver, basePolicy),
-      "policy guard fails closed on Authorization deny targeting native coding tool"
+      "policy guard fails closed on Authorization deny targeting native mcp"
     ).rejects.toThrow(AUTH_DENY_ERROR);
+
+    const unknownAuth = new Authorization({
+      store: new MemoryAuthorizationStore(),
+    });
+    await unknownAuth.restrict({
+      kind: "deny",
+      reason: "Block unattached tool",
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "harness",
+        tool: "unattached_sdk_tool",
+      }),
+    });
+    await expect(
+      guardCodexDriverPolicy("cursor", stubDriver, {
+        ...basePolicy,
+        authorization: unknownAuth,
+      }),
+      "policy guard fails closed on Authorization deny targeting non-attached tool"
+    ).rejects.toThrow(AUTH_DENY_ERROR);
+
+    const hostToolAuth = new Authorization({
+      store: new MemoryAuthorizationStore(),
+    });
+    await hostToolAuth.restrict({
+      kind: "deny",
+      reason: "Block specific attached host tool",
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "harness",
+        tool: "my_host_tool",
+      }),
+    });
+    await expect(
+      guardCodexDriverPolicy("cursor", stubDriver, {
+        ...basePolicy,
+        attachedHostTools: ["my_host_tool"],
+        authorization: hostToolAuth,
+      }),
+      "policy guard allows Authorization deny strictly targeting attached Foundry host tool"
+    ).resolves.toBeDefined();
   });
 });

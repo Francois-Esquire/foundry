@@ -21,7 +21,9 @@ export {
   cursorApiKey,
   DEFAULT_CURSOR_BACKEND_URL,
   defaultCursorCredentialsPath,
+  isDefaultCursorBackendUrl,
   loginCursorSdk,
+  type ResolvedCursorCredentials,
   readStoredCursorCredentials,
   resolveCursorApiKey,
   type StoredCursorCredentials,
@@ -34,7 +36,6 @@ export {
   fetchCursorUser,
 } from "./cursor/catalog";
 export {
-  createInProcessCursorWorkerProcess,
   createNodeCursorDriver,
   defaultCursorWorkerCommand,
   defaultCursorWorkerSpawn,
