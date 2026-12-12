@@ -240,11 +240,20 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
     }
     expect(await readFile(join(root, "marker.txt"), "utf8")).toBe("original");
   } finally {
-    await driver.close?.();
-    await processScope.dispose();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve()))
-    );
-    await rm(root, { force: true, recursive: true });
+    try {
+      try {
+        await driver.close?.();
+      } finally {
+        await processScope.dispose();
+      }
+    } finally {
+      try {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve()))
+        );
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    }
   }
 }, 60_000);

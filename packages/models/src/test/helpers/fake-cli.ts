@@ -17,7 +17,6 @@ import {
   lookProcesses,
   processAlive,
   type SeenProcess,
-  thisProcess,
 } from "@foundry/lib/node/process-identity";
 import type { TestChildWatchdogOptions } from "../fixtures/child-watchdog";
 
@@ -34,14 +33,14 @@ const DEFAULT_KILL_MS = 2000;
 const DEFAULT_MAX_LIFETIME_MS = 30_000;
 const DEFAULT_POLL_MS = 50;
 const POLL_MS = 15;
-const START_TOLERANCE_MS = 2000;
 const ignore = (): void => undefined;
 
+type TargetStatus = "alive" | "dead" | "unknown";
+
 interface LedgerEntry {
-  readonly createdAt: number;
   readonly fixtureId: string;
   readonly pid: number;
-  readonly ppid: number;
+  readonly started: string | null;
 }
 
 interface VerifiedTarget {
@@ -56,13 +55,20 @@ interface VerifiedBatch {
   readonly targets: Map<number, VerifiedTarget>;
 }
 
+interface InspectionResult {
+  readonly alive: VerifiedTarget[];
+  readonly transientZombies: number;
+  readonly unknown: VerifiedTarget[];
+}
+
+interface BatchTerminationResult {
+  readonly surviving: number[];
+  readonly unverified: number[];
+}
+
 export interface RemoveProcessOptions {
   readonly graceMs?: number;
   readonly killMs?: number;
-}
-
-export interface FakeCliOptions {
-  readonly maxLifetimeMs?: number;
 }
 
 export interface FakeCli {
@@ -78,6 +84,7 @@ export interface FakeCli {
 }
 
 export interface ManagedCliWatchdog {
+  readonly closedFile: string;
   readonly fixtureId: string;
   readonly ledgerFile: string;
   readonly maxLifetimeMs: number;
@@ -92,7 +99,7 @@ export interface ManagedCliScriptOptions {
   readonly name: string;
   readonly pollMs?: number;
   readonly script: string | ((watchdog: ManagedCliWatchdog) => string);
-  readonly watchDir?: string | false;
+  readonly watchDir?: boolean;
 }
 
 export interface ManagedCliScript {
@@ -171,57 +178,6 @@ function isUnreaped(child: ChildProcess | undefined): boolean {
   );
 }
 
-function parsePsStartMs(started: string): number | undefined {
-  if (!started.startsWith("ps:")) {
-    return undefined;
-  }
-  const parsed = Date.parse(`${started.slice(3)} UTC`);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
-function parseLinuxStart(
-  started: string
-): { readonly boot: string; readonly ticks: bigint } | undefined {
-  if (!started.startsWith("linux:")) {
-    return undefined;
-  }
-  const rest = started.slice("linux:".length);
-  const sep = rest.indexOf(":");
-  if (sep === -1) {
-    return undefined;
-  }
-  try {
-    return {
-      boot: rest.slice(0, sep),
-      ticks: BigInt(rest.slice(sep + 1)),
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function matchesLedgerStart(
-  seen: SeenProcess,
-  entry: LedgerEntry,
-  fixtureCreatedAt: number
-): boolean {
-  const psMs = parsePsStartMs(seen.started);
-  if (psMs !== undefined) {
-    return (
-      psMs >= fixtureCreatedAt - START_TOLERANCE_MS &&
-      psMs <= entry.createdAt + START_TOLERANCE_MS
-    );
-  }
-  const linux = parseLinuxStart(seen.started);
-  const selfStarted = thisProcess().started;
-  const selfLinux =
-    selfStarted === null ? undefined : parseLinuxStart(selfStarted);
-  if (linux !== undefined && selfLinux !== undefined) {
-    return linux.boot === selfLinux.boot && linux.ticks >= selfLinux.ticks;
-  }
-  return false;
-}
-
 function parseLedgerLine(
   line: string,
   fixtureId: string
@@ -237,14 +193,12 @@ function parseLedgerLine(
       typeof parsed.pid === "number" &&
       Number.isInteger(parsed.pid) &&
       parsed.pid > 1 &&
-      parsed.pid !== process.pid &&
-      typeof parsed.createdAt === "number"
+      parsed.pid !== process.pid
     ) {
       return {
-        createdAt: parsed.createdAt,
         fixtureId: parsed.fixtureId,
         pid: parsed.pid,
-        ppid: typeof parsed.ppid === "number" ? parsed.ppid : 0,
+        started: typeof parsed.started === "string" ? parsed.started : null,
       };
     }
   } catch {
@@ -323,34 +277,37 @@ function addGroupMembers(
 function verifyCandidate(params: {
   readonly child: ChildProcess | undefined;
   readonly entry: LedgerEntry | undefined;
-  readonly fixtureCreatedAt: number;
   readonly pid: number;
   readonly seen: SeenProcess | undefined;
 }): VerifiedTarget | undefined {
   const unreaped = isUnreaped(params.child);
-  if (params.seen?.exited === true && !unreaped) {
-    return undefined;
+  if (unreaped) {
+    return {
+      ...(params.child === undefined ? {} : { child: params.child }),
+      pgid: params.seen?.pgid,
+      pid: params.pid,
+      started: params.seen?.started ?? params.entry?.started ?? null,
+    };
   }
-  const verified =
-    unreaped ||
-    (params.seen !== undefined &&
-      params.entry !== undefined &&
-      matchesLedgerStart(params.seen, params.entry, params.fixtureCreatedAt));
-  if (!verified) {
+  if (
+    params.seen === undefined ||
+    params.seen.exited === true ||
+    params.entry === undefined ||
+    params.entry.started === null ||
+    compareStarts(params.seen.started, params.entry.started) !== "same"
+  ) {
     return undefined;
   }
   return {
-    ...(params.child === undefined ? {} : { child: params.child }),
-    pgid: params.seen?.pgid,
+    pgid: params.seen.pgid,
     pid: params.pid,
-    started: params.seen?.started ?? null,
+    started: params.entry.started,
   };
 }
 
 function collectVerifiedTargets(params: {
   readonly children: ReadonlyMap<number, ChildProcess>;
   readonly excludePids: ReadonlySet<number>;
-  readonly fixtureCreatedAt: number;
   readonly ledger: ReadonlyMap<number, LedgerEntry>;
 }): VerifiedBatch {
   const livePids = collectCandidatePids(
@@ -372,7 +329,6 @@ function collectVerifiedTargets(params: {
     const verified = verifyCandidate({
       child: params.children.get(pid),
       entry: params.ledger.get(pid),
-      fixtureCreatedAt: params.fixtureCreatedAt,
       pid,
       seen,
     });
@@ -394,74 +350,87 @@ function collectVerifiedTargets(params: {
   return { groups, targets };
 }
 
-function isTargetSurviving(
+function classifyTarget(
   target: VerifiedTarget,
-  listed: ReadonlyMap<number, SeenProcess> | undefined,
-  options: {
-    readonly includeZombies: boolean;
-    readonly strictStartMatch: boolean;
+  listed: ReadonlyMap<number, SeenProcess> | undefined
+): TargetStatus {
+  if (!processAlive(target.pid)) {
+    return "dead";
   }
-): boolean {
-  const unreaped = isUnreaped(target.child);
   if (listed === undefined) {
-    return unreaped;
+    return "unknown";
   }
   const found = listed.get(target.pid);
   if (found === undefined) {
-    return processAlive(target.pid) && unreaped;
+    return processAlive(target.pid) ? "unknown" : "dead";
   }
+  const unreaped = isUnreaped(target.child);
   if (found.exited === true) {
-    return options.includeZombies || unreaped;
+    return unreaped ? "alive" : "dead";
   }
   if (unreaped) {
-    return true;
+    return "alive";
   }
   if (target.started === null) {
-    return false;
+    return "unknown";
   }
   const comparison = compareStarts(found.started, target.started);
-  return options.strictStartMatch
-    ? comparison === "same"
-    : comparison !== "different";
+  if (comparison === "different") {
+    return "dead";
+  }
+  return comparison === "same" ? "alive" : "unknown";
 }
 
-function survivingTargets(
-  targets: ReadonlyMap<number, VerifiedTarget>,
-  options: {
-    readonly includeZombies: boolean;
-    readonly strictStartMatch: boolean;
-  }
-): VerifiedTarget[] {
-  const aliveCandidates = [...targets.values()].filter((target) =>
+function inspectTargets(
+  targets: ReadonlyMap<number, VerifiedTarget>
+): InspectionResult {
+  const reachable = [...targets.values()].filter((target) =>
     processAlive(target.pid)
   );
-  if (aliveCandidates.length === 0) {
-    return [];
+  if (reachable.length === 0) {
+    return { alive: [], transientZombies: 0, unknown: [] };
   }
-  const listed = lookProcesses(aliveCandidates.map((target) => target.pid));
-  return aliveCandidates.filter((target) =>
-    isTargetSurviving(target, listed, options)
-  );
+  const listed = lookProcesses(reachable.map((target) => target.pid));
+  const alive: VerifiedTarget[] = [];
+  const unknown: VerifiedTarget[] = [];
+  let transientZombies = 0;
+
+  for (const target of reachable) {
+    const status = classifyTarget(target, listed);
+    if (status === "alive") {
+      alive.push(target);
+    } else if (status === "unknown") {
+      unknown.push(target);
+    } else if (
+      listed?.get(target.pid)?.exited === true &&
+      processAlive(target.pid)
+    ) {
+      transientZombies += 1;
+    }
+  }
+
+  return { alive, transientZombies, unknown };
 }
 
 async function waitUntilDead(
   targets: ReadonlyMap<number, VerifiedTarget>,
   timeoutMs: number
-): Promise<VerifiedTarget[]> {
+): Promise<{
+  readonly alive: VerifiedTarget[];
+  readonly unknown: VerifiedTarget[];
+}> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const remaining = survivingTargets(targets, {
-      includeZombies: true,
-      strictStartMatch: false,
-    });
-    if (remaining.length === 0) {
-      return [];
+    const inspected = inspectTargets(targets);
+    if (
+      inspected.alive.length === 0 &&
+      inspected.unknown.length === 0 &&
+      inspected.transientZombies === 0
+    ) {
+      return { alive: [], unknown: [] };
     }
     if (Date.now() >= deadline) {
-      return survivingTargets(targets, {
-        includeZombies: false,
-        strictStartMatch: true,
-      });
+      return { alive: inspected.alive, unknown: inspected.unknown };
     }
     await sleep(POLL_MS);
   }
@@ -507,9 +476,9 @@ async function terminateVerifiedBatch(
   batch: VerifiedBatch,
   graceMs: number,
   killMs: number
-): Promise<number[]> {
+): Promise<BatchTerminationResult> {
   if (batch.targets.size === 0) {
-    return [];
+    return { surviving: [], unverified: [] };
   }
 
   for (const pgid of batch.groups) {
@@ -520,24 +489,43 @@ async function terminateVerifiedBatch(
   }
 
   const afterGrace = await waitUntilDead(batch.targets, graceMs);
-  if (afterGrace.length === 0) {
-    return [];
+  if (afterGrace.alive.length === 0 && afterGrace.unknown.length === 0) {
+    return { surviving: [], unverified: [] };
   }
 
-  const survivorMap = new Map<number, VerifiedTarget>(
-    afterGrace.map((target) => [target.pid, target])
-  );
-  for (const pgid of batch.groups) {
-    if (canKillGroup(pgid, afterGrace, batch.targets)) {
-      signalSafe(-pgid, "SIGKILL");
+  if (afterGrace.alive.length > 0) {
+    for (const pgid of batch.groups) {
+      if (canKillGroup(pgid, afterGrace.alive, batch.targets)) {
+        signalSafe(-pgid, "SIGKILL");
+      }
+    }
+    for (const target of afterGrace.alive) {
+      signalSafe(target.pid, "SIGKILL");
     }
   }
-  for (const target of afterGrace) {
-    signalSafe(target.pid, "SIGKILL");
-  }
 
-  const afterKill = await waitUntilDead(survivorMap, killMs);
-  return afterKill.map((target) => target.pid);
+  const pendingMap = new Map<number, VerifiedTarget>(
+    [...afterGrace.alive, ...afterGrace.unknown].map((target) => [
+      target.pid,
+      target,
+    ])
+  );
+  const afterKill = await waitUntilDead(pendingMap, killMs);
+  return {
+    surviving: afterKill.alive.map((target) => target.pid),
+    unverified: afterKill.unknown.map((target) => target.pid),
+  };
+}
+
+function markClosed(closedFile: string | undefined): void {
+  if (closedFile === undefined) {
+    return;
+  }
+  try {
+    writeFileSync(closedFile, "1", "utf8");
+  } catch {
+    ignore();
+  }
 }
 
 function removeDirs(dirs: readonly (string | undefined)[]): void {
@@ -548,13 +536,28 @@ function removeDirs(dirs: readonly (string | undefined)[]): void {
   }
 }
 
+function formatCleanupFailure(
+  fixtureId: string,
+  surviving: readonly number[],
+  unverified: readonly number[]
+): string {
+  const details: string[] = [];
+  if (surviving.length > 0) {
+    details.push(`surviving PID(s): ${surviving.join(", ")}`);
+  }
+  if (unverified.length > 0) {
+    details.push(`unverified PID(s): ${unverified.join(", ")}`);
+  }
+  return `Fixture ${fixtureId} failed cleanup (${details.join("; ")})`;
+}
+
 function createFixtureLifecycle(params: {
+  readonly closedFile?: string;
   readonly fixtureId: string;
   readonly ledgerDir?: string;
   readonly ledgerFile?: string;
   readonly root?: string;
 }) {
-  const fixtureCreatedAt = Date.now();
   const children = new Map<number, ChildProcess>();
   let removing: Promise<void> | undefined;
 
@@ -564,10 +567,10 @@ function createFixtureLifecycle(params: {
       : readLedger(params.ledgerFile, params.fixtureId);
 
   const killSync = (): void => {
+    markClosed(params.closedFile);
     const batch = collectVerifiedTargets({
       children,
       excludePids: new Set(),
-      fixtureCreatedAt,
       ledger: readFixtureLedger(),
     });
     for (const pgid of batch.groups) {
@@ -584,43 +587,48 @@ function createFixtureLifecycle(params: {
   const runTerminationPasses = async (
     graceMs: number,
     killMs: number
-  ): Promise<number[]> => {
+  ): Promise<BatchTerminationResult> => {
     const processed = new Set<number>();
-    const survivors = new Set<number>();
+    const surviving = new Set<number>();
+    const unverified = new Set<number>();
     for (let pass = 0; pass < 2; pass += 1) {
       const batch = collectVerifiedTargets({
         children,
         excludePids: processed,
-        fixtureCreatedAt,
         ledger: readFixtureLedger(),
       });
       for (const pid of batch.targets.keys()) {
         processed.add(pid);
       }
       if (batch.targets.size === 0) {
-        if (pass === 0) {
-          break;
-        }
-        continue;
+        break;
       }
-      const remaining = await terminateVerifiedBatch(batch, graceMs, killMs);
-      for (const pid of remaining) {
-        survivors.add(pid);
+      const result = await terminateVerifiedBatch(batch, graceMs, killMs);
+      for (const pid of result.surviving) {
+        surviving.add(pid);
+      }
+      for (const pid of result.unverified) {
+        unverified.add(pid);
       }
     }
-    return [...survivors];
+    return { surviving: [...surviving], unverified: [...unverified] };
   };
 
   const performRemove = async (
     options?: RemoveProcessOptions
   ): Promise<void> => {
-    const survivors = await runTerminationPasses(
+    markClosed(params.closedFile);
+    const result = await runTerminationPasses(
       options?.graceMs ?? DEFAULT_GRACE_MS,
       options?.killMs ?? DEFAULT_KILL_MS
     );
-    if (survivors.length > 0) {
+    if (result.surviving.length > 0 || result.unverified.length > 0) {
       throw new Error(
-        `Fixture ${params.fixtureId} left surviving child process(es): ${survivors.join(", ")}`
+        formatCleanupFailure(
+          params.fixtureId,
+          result.surviving,
+          result.unverified
+        )
       );
     }
     unregister();
@@ -651,6 +659,43 @@ function createFixtureLifecycle(params: {
   };
 }
 
+function createManagedFixture(
+  name: string,
+  options: { readonly maxLifetimeMs?: number; readonly pollMs?: number } = {}
+) {
+  const fixtureId = randomUUID();
+  const root = makePrivateDir(`models-${name}-`);
+  const ledgerDir = makePrivateDir("models-ledger-");
+  const ledgerFile = join(ledgerDir, "pids.jsonl");
+  const closedFile = join(ledgerDir, "closed");
+  const maxLifetimeMs = options.maxLifetimeMs ?? DEFAULT_MAX_LIFETIME_MS;
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const bin = join(root, name);
+  const watchdog: ManagedCliWatchdog = {
+    closedFile,
+    fixtureId,
+    ledgerFile,
+    maxLifetimeMs,
+    ownerPid: process.pid,
+    pollMs,
+    watchdogUrl: CHILD_WATCHDOG_URL,
+  };
+  const lifecycle = createFixtureLifecycle({
+    closedFile,
+    fixtureId,
+    ledgerDir,
+    ledgerFile,
+    root,
+  });
+  return { bin, lifecycle, root, watchdog };
+}
+
+function writeExecWrapper(bin: string, argv: readonly string[]): void {
+  const command = argv.map(shellQuote).join(" ");
+  writeFileSync(bin, `#!/bin/sh\nexec ${command} "$@"\n`, "utf8");
+  chmodSync(bin, 0o755);
+}
+
 export class ManagedProcessScope {
   private readonly lifecycle: ReturnType<typeof createFixtureLifecycle>;
 
@@ -670,30 +715,24 @@ export class ManagedProcessScope {
 export function createManagedCliScript(
   options: ManagedCliScriptOptions
 ): ManagedCliScript {
-  const fixtureId = randomUUID();
-  const root = makePrivateDir(`models-${options.name}-`);
-  const ledgerDir = makePrivateDir("models-ledger-");
-  const ledgerFile = join(ledgerDir, "pids.jsonl");
-  const maxLifetimeMs = options.maxLifetimeMs ?? DEFAULT_MAX_LIFETIME_MS;
-  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
-  const watchdog: ManagedCliWatchdog = {
-    fixtureId,
-    ledgerFile,
-    maxLifetimeMs,
-    ownerPid: process.pid,
-    pollMs,
-    watchdogUrl: CHILD_WATCHDOG_URL,
-  };
+  const { bin, lifecycle, root, watchdog } = createManagedFixture(
+    options.name,
+    {
+      ...(options.maxLifetimeMs === undefined
+        ? {}
+        : { maxLifetimeMs: options.maxLifetimeMs }),
+      ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+    }
+  );
   const watchdogConfig: TestChildWatchdogOptions = {
+    closedFile: watchdog.closedFile,
     exitOnStdinEnd: options.exitOnStdinEnd ?? false,
-    fixtureId,
-    ledgerFile,
-    maxLifetimeMs,
-    ownerPid: process.pid,
-    pollMs,
-    ...(options.watchDir === false
-      ? {}
-      : { watchDir: options.watchDir ?? root }),
+    fixtureId: watchdog.fixtureId,
+    ledgerFile: watchdog.ledgerFile,
+    maxLifetimeMs: watchdog.maxLifetimeMs,
+    ownerPid: watchdog.ownerPid,
+    pollMs: watchdog.pollMs,
+    ...(options.watchDir === false ? {} : { watchDir: root }),
   };
 
   const body =
@@ -710,26 +749,12 @@ ${body}
     "utf8"
   );
   chmodSync(scriptPath, 0o700);
-
-  const bin = join(root, options.name);
-  writeFileSync(
-    bin,
-    `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(scriptPath)} "$@"\n`,
-    "utf8"
-  );
-  chmodSync(bin, 0o755);
-
-  const lifecycle = createFixtureLifecycle({
-    fixtureId,
-    ledgerDir,
-    ledgerFile,
-    root,
-  });
+  writeExecWrapper(bin, [process.execPath, scriptPath]);
 
   return {
     bin,
-    fixtureId,
-    ledgerFile,
+    fixtureId: watchdog.fixtureId,
+    ledgerFile: watchdog.ledgerFile,
     pids: lifecycle.pids,
     remove: lifecycle.remove,
     root,
@@ -741,33 +766,24 @@ ${body}
 
 function fakeCli(
   config: Record<string, unknown>,
-  name: "claude" | "codex",
-  options: FakeCliOptions = {}
+  name: "claude" | "codex"
 ): FakeCli {
-  const fixtureId = randomUUID();
-  const root = makePrivateDir(`models-${name}-`);
-  const ledgerDir = makePrivateDir("models-ledger-");
-  const ledgerFile = join(ledgerDir, "pids.jsonl");
-  const maxLifetimeMs = options.maxLifetimeMs ?? DEFAULT_MAX_LIFETIME_MS;
-  const bin = join(root, name);
-
-  writeFileSync(
-    bin,
-    `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(FAKE_CLI_FIXTURE)} ${shellQuote(root)} ${shellQuote(name)} ${shellQuote(String(process.pid))} ${shellQuote(ledgerFile)} ${shellQuote(fixtureId)} ${shellQuote(String(maxLifetimeMs))} "$@"\n`,
-    "utf8"
-  );
-  chmodSync(bin, 0o755);
+  const { bin, lifecycle, root, watchdog } = createManagedFixture(name);
+  writeExecWrapper(bin, [
+    process.execPath,
+    FAKE_CLI_FIXTURE,
+    root,
+    name,
+    String(watchdog.ownerPid),
+    watchdog.ledgerFile,
+    watchdog.closedFile,
+    watchdog.fixtureId,
+    String(watchdog.maxLifetimeMs),
+  ]);
 
   const configure = (value: Record<string, unknown>) =>
     writeFileSync(join(root, "config.json"), JSON.stringify(value));
   configure(config);
-
-  const lifecycle = createFixtureLifecycle({
-    fixtureId,
-    ledgerDir,
-    ledgerFile,
-    root,
-  });
 
   return {
     bin,
@@ -778,8 +794,8 @@ function fakeCli(
         ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, string>)
         : undefined;
     },
-    fixtureId,
-    ledgerFile,
+    fixtureId: watchdog.fixtureId,
+    ledgerFile: watchdog.ledgerFile,
     pids: lifecycle.pids,
     remove: lifecycle.remove,
     root,
@@ -787,20 +803,10 @@ function fakeCli(
   };
 }
 
-export function fakeCodexCli(
-  config: Record<string, unknown> = {},
-  options?: FakeCliOptions
-): FakeCli {
-  return fakeCli({ reply: "hello from codex", ...config }, "codex", options);
+export function fakeCodexCli(config: Record<string, unknown> = {}): FakeCli {
+  return fakeCli(config, "codex");
 }
 
-export function fakeClaudeCli(
-  config: Record<string, unknown> = {},
-  options?: FakeCliOptions
-): FakeCli {
-  return fakeCli({ reply: "hello from claude", ...config }, "claude", options);
-}
-
-export function alive(pid: number): boolean {
-  return processAlive(pid);
+export function fakeClaudeCli(config: Record<string, unknown> = {}): FakeCli {
+  return fakeCli({ reply: "hello from claude", ...config }, "claude");
 }

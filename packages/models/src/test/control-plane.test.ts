@@ -1385,6 +1385,8 @@ const grandSource = [
   "import { installTestChildWatchdog } from " + ${JSON.stringify(JSON.stringify(watchdog.watchdogUrl))} + ";",
   "installTestChildWatchdog(" + ${JSON.stringify(
     JSON.stringify({
+      closedFile: watchdog.closedFile,
+      exitOnParentChange: false,
       fixtureId: watchdog.fixtureId,
       ledgerFile: watchdog.ledgerFile,
       maxLifetimeMs: watchdog.maxLifetimeMs,

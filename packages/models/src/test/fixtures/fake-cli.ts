@@ -4,7 +4,6 @@ import type { TestChildWatchdogOptions } from "./child-watchdog";
 
 interface FakeCliConfig {
   readonly exitAtOnce?: boolean;
-  readonly listError?: string;
   readonly listHang?: boolean;
   readonly models?: readonly unknown[];
   readonly recordEnv?: readonly string[];
@@ -63,12 +62,7 @@ function handleCodexMessage(
     return;
   }
   if (message.method === "model/list") {
-    if (config.listError) {
-      send({
-        error: { code: -32_000, message: config.listError },
-        id: message.id,
-      });
-    } else if (!config.listHang) {
+    if (!config.listHang) {
       send({ id: message.id, result: { data: config.models ?? [] } });
     }
     return;
@@ -168,6 +162,7 @@ function main(): void {
     mode = "",
     ownerPidRaw = "",
     ledgerFile = "",
+    closedFile = "",
     fixtureId = "",
     maxLifetimeRaw = "",
   ] = process.argv.slice(2);
@@ -175,6 +170,7 @@ function main(): void {
   const maxLifetimeMs = Number(maxLifetimeRaw) || DEFAULT_MAX_LIFETIME_MS;
 
   installTestChildWatchdog({
+    ...(closedFile ? { closedFile } : {}),
     exitOnStdinEnd: true,
     fixtureId,
     ledgerFile,
