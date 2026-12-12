@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import { Tasks } from "@foundry/tasks";
@@ -11,8 +12,10 @@ import { DatabaseSessionStore } from "~/database/sessions";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { stateDatabase } from "~/layout";
+import { SOCKET_FILE, stateDatabase } from "~/layout";
+import { Channel, socketTransport } from "~/process/channel";
 import { claimProcess } from "~/process/instance";
+import { DAEMON_METHODS } from "~/process/protocol";
 import { startedAt } from "~/process/spawned";
 import { readStatus } from "~/process/status";
 import { writeJson } from "~/state/json";
@@ -198,7 +201,7 @@ describe("readStatus", () => {
     ]);
   });
 
-  it("marks a registered workspace alive only while the current generation that started it is", async () => {
+  it("marks a registered workspace alive only when confirmed ready by the live steward", async () => {
     const { state } = await layout();
     await seedWorkspace(state, {
       config: null,
@@ -208,11 +211,55 @@ describe("readStatus", () => {
       lastSeen: "2026-09-10T01:00:00.000Z",
       root: "/repo/two",
     });
-    const hosted = async () =>
+    await seedWorkspace(state, {
+      config: null,
+      firstSeen: "2026-09-10T00:00:00.000Z",
+      hosted: true,
+      id: "ws3",
+      lastSeen: "2026-09-10T01:00:00.000Z",
+      root: "/repo/three",
+    });
+    const workspaceById = async (id: string) =>
       (await readStatus(state)).workspaces.find(
-        (workspace) => workspace.id === "ws2"
+        (workspace) => workspace.id === id
       );
-    const claim = claimProcess(state, { host: "daemon" });
+    const socketPath = join(state, SOCKET_FILE);
+    const claim = claimProcess(state, { host: "daemon", socket: socketPath });
+    let failWorkspaceList = false;
+    const activeChannels: Channel[] = [];
+    const server: Server = createServer((socket) => {
+      const channel = new Channel(socketTransport(socket), {
+        request(method) {
+          if (method === DAEMON_METHODS.status) {
+            return Promise.resolve({
+              generations: [
+                {
+                  id: "2",
+                  pid: process.pid,
+                  role: "current",
+                  started: startedAt(process.pid) ?? null,
+                },
+              ],
+              pid: process.pid,
+              startedAt: claim.startedAt,
+            });
+          }
+          if (method === "workspaces.list") {
+            if (failWorkspaceList) {
+              return Promise.reject(new Error("workspaces.list unavailable"));
+            }
+            return Promise.resolve({
+              items: [
+                { id: "ws2", pid: process.pid, state: "ready" },
+                { id: "ws3", pid: process.pid, state: "failed" },
+              ],
+            });
+          }
+          return Promise.reject(new Error(`unexpected ${method}`));
+        },
+      });
+      activeChannels.push(channel);
+    });
     try {
       claim.updateGenerations([
         {
@@ -222,7 +269,7 @@ describe("readStatus", () => {
           started: "linux:never-this-start",
         },
       ]);
-      expect(await hosted()).toMatchObject({
+      expect(await workspaceById("ws2")).toMatchObject({
         alive: false,
         host: null,
         pid: null,
@@ -236,20 +283,52 @@ describe("readStatus", () => {
           started: startedAt(process.pid) ?? null,
         },
       ]);
-      expect(await hosted()).toMatchObject({
-        alive: true,
-        host: "generation",
-        pid: process.pid,
+      expect(await workspaceById("ws2")).toMatchObject({
+        alive: false,
+        host: null,
+        pid: null,
       });
       expect((await readStatus(state)).generations).toEqual([
         { alive: true, number: 2, pid: process.pid, state: "current" },
       ]);
-      expect(
-        (await readStatus(state)).workspaces.find(
-          (workspace) => workspace.id === "ws1"
-        )
-      ).toMatchObject({ alive: false, host: null });
+
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(socketPath, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+
+      expect(await workspaceById("ws2")).toMatchObject({
+        alive: true,
+        host: "generation",
+        pid: process.pid,
+      });
+      expect(await workspaceById("ws3")).toMatchObject({
+        alive: false,
+        host: null,
+        pid: null,
+      });
+      expect(await workspaceById("ws1")).toMatchObject({
+        alive: false,
+        host: null,
+        pid: null,
+      });
+
+      failWorkspaceList = true;
+      expect(await workspaceById("ws2")).toMatchObject({
+        alive: false,
+        host: null,
+        pid: null,
+      });
     } finally {
+      for (const channel of activeChannels) {
+        channel.close();
+      }
+      if (server.listening) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
       claim.release();
     }
   });

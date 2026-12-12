@@ -52,7 +52,7 @@ class WorkspaceLoadError extends Error {
 export interface StagedWorkspaces {
   abandon(): Promise<void>;
   readonly loads: readonly WorkspaceLoad[];
-  start(): Promise<readonly WorkspaceLoad[]>;
+  start(allowed?: ReadonlySet<string>): Promise<readonly WorkspaceLoad[]>;
 }
 
 export interface HostedWorkspacesOptions {
@@ -163,17 +163,21 @@ export class HostedWorkspaces {
 
   async #stage(
     registration: WorkspaceRegistration,
-    { args, found, root }: Found
+    { args, found, root }: Found,
+    markHosted = true
   ): Promise<StagedWorkspace> {
     let host: GenerationHost | undefined;
     try {
-      await new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) => insideState(args.state, workspaceId),
-        database: this.#database.database,
-      }).touch(found.workspace, found.config, {
-        ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
-        hosted: true,
-      });
+      if (markHosted) {
+        await new WorkspaceRegistry({
+          acceptWorkspace: (workspaceId) =>
+            insideState(args.state, workspaceId),
+          database: this.#database.database,
+        }).touch(found.workspace, found.config, {
+          ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
+          hosted: true,
+        });
+      }
       const staged = await stageWorkspace({
         artifacts: args.artifacts,
         ...(this.#options.askable === undefined
@@ -247,7 +251,7 @@ export class HostedWorkspaces {
     for (const registration of await this.#registered()) {
       try {
         const found = this.#find(registration);
-        const workspace = await this.#stage(registration, found);
+        const workspace = await this.#stage(registration, found, false);
         staged.push({ root: found.root, staged: workspace });
         loads.push({
           files: workspace.files,
@@ -287,12 +291,16 @@ export class HostedWorkspaces {
           })()
         ),
       loads,
-      start: () =>
+      start: (allowed?: ReadonlySet<string>) =>
         this.#track(
           (async () => {
             once();
             const started: WorkspaceLoad[] = [];
             for (const each of staged) {
+              if (allowed !== undefined && !allowed.has(each.staged.id)) {
+                await each.staged.abandon().catch(() => undefined);
+                continue;
+              }
               try {
                 const host = await this.#start(each.staged, each.root);
                 started.push({

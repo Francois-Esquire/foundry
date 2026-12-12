@@ -142,6 +142,16 @@ const RUN_METHODS = new Set<CommandMethod>([
 
 const HELD_METHODS = new Set<CommandMethod>(["activities.stop", "feed.answer"]);
 
+const DETACHING_CONTROL_METHODS = new Set<CommandMethod>([
+  "activities.stop",
+  "feed.answer",
+  "runs.abort",
+  "runs.cancel",
+  "runs.pause",
+  "runs.send",
+  "runs.steer",
+]);
+
 const GATHERING_METHODS = new Set<CommandMethod>(["dashboard.snapshot"]);
 
 const liveWorkSchema: z.ZodType<LiveWork> = z.discriminatedUnion("kind", [
@@ -185,6 +195,11 @@ const workspaceLoadEntrySchema = z.object({
   error: z.string().optional(),
   id: z.string().optional(),
   root: z.string(),
+});
+
+const loadRefusalDetailsSchema = z.object({
+  loads: z.array(workspaceLoadEntrySchema),
+  outside: z.record(z.string(), z.record(z.string(), z.string())).optional(),
 });
 
 const registerReplySchema = z.object({
@@ -414,8 +429,10 @@ async function main(): Promise<void> {
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
   let reloadInFlight = false;
+  let watcherEpoch = 0;
 
   const stopWatcher = (): void => {
+    watcherEpoch += 1;
     if (pollTimer !== undefined) {
       clearInterval(pollTimer);
       pollTimer = undefined;
@@ -662,18 +679,70 @@ async function main(): Promise<void> {
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
 
-  const applyRefusedLoad = (why: string, details: unknown): void => {
-    const parsed = z.array(workspaceLoadEntrySchema).safeParse(details);
-    const failures = parsed.success
-      ? new Map(
-          parsed.data
-            .filter((entry) => entry.error !== undefined)
-            .map((entry) => [
-              entry.id ?? idForRoot(entry.root),
-              entry.error as string,
-            ])
-        )
-      : undefined;
+  const parseRefusalDetails = (
+    details: unknown
+  ): {
+    readonly loads?: readonly WorkspaceLoadEntry[];
+    readonly outside?: Readonly<
+      Record<string, Readonly<Record<string, string>>>
+    >;
+  } => {
+    const objectParsed = loadRefusalDetailsSchema.safeParse(details);
+    if (objectParsed.success) {
+      return {
+        loads: objectParsed.data.loads,
+        ...(objectParsed.data.outside === undefined
+          ? {}
+          : { outside: objectParsed.data.outside }),
+      };
+    }
+    const arrayParsed = z.array(workspaceLoadEntrySchema).safeParse(details);
+    if (arrayParsed.success) {
+      return { loads: arrayParsed.data };
+    }
+    return {};
+  };
+
+  const mergeRefusedOutside = (
+    watched: Fingerprint,
+    outside:
+      | Readonly<Record<string, Readonly<Record<string, string>>>>
+      | undefined
+  ): Fingerprint => {
+    if (outside === undefined) {
+      return watching(watched, watched);
+    }
+    const sources = new Map<string, WorkspacePrint>();
+    for (const [id, part] of watched.sources) {
+      const extra = outside[id];
+      if (extra === undefined) {
+        sources.set(id, part);
+        continue;
+      }
+      const mergedOutside = new Map(part.outside);
+      for (const [file, digest] of Object.entries(extra)) {
+        mergedOutside.set(file, digest);
+      }
+      sources.set(id, { ...part, outside: mergedOutside });
+    }
+    return fingerprintOf(watched.installation, sources);
+  };
+
+  const applyRefusedLoad = (
+    why: string,
+    loads: readonly WorkspaceLoadEntry[] | undefined
+  ): void => {
+    const failures =
+      loads === undefined
+        ? undefined
+        : new Map(
+            loads
+              .filter((entry) => entry.error !== undefined)
+              .map((entry) => [
+                entry.id ?? idForRoot(entry.root),
+                entry.error as string,
+              ])
+          );
     const liveIds = new Set((hosted?.list() ?? []).map((each) => each.id));
     for (const entry of hostedEntries.values()) {
       const { id } = entry.summary;
@@ -714,12 +783,16 @@ async function main(): Promise<void> {
       });
       const result = stewardReloadResultSchema.parse(raw);
       if (!(result.ok || result.superseded)) {
+        const parsedDetails = parseRefusalDetails(result.details);
         if (options.watched !== undefined) {
-          refusedFingerprint = watching(options.watched, options.watched);
+          refusedFingerprint = mergeRefusedOutside(
+            options.watched,
+            parsedDetails.outside
+          );
         }
         applyRefusedLoad(
           result.error ?? "the workspace did not load",
-          result.details
+          parsedDetails.loads
         );
       }
       return result;
@@ -729,6 +802,7 @@ async function main(): Promise<void> {
   };
 
   const isWatcherPaused = (): boolean =>
+    !acceptingWork ||
     retiring !== undefined ||
     stopping !== undefined ||
     reloadInFlight ||
@@ -761,15 +835,30 @@ async function main(): Promise<void> {
     }
   };
 
-  const runDebouncedReload = async (): Promise<void> => {
-    if (retiring !== undefined || stopping !== undefined || reloadInFlight) {
+  const runDebouncedReload = async (epoch: number): Promise<void> => {
+    if (
+      epoch !== watcherEpoch ||
+      !acceptingWork ||
+      retiring !== undefined ||
+      stopping !== undefined ||
+      reloadInFlight
+    ) {
       return;
     }
     try {
-      const watched = await fingerprintNow(currentFingerprint);
+      const against =
+        refusedFingerprint === undefined
+          ? currentFingerprint
+          : watching(currentFingerprint, refusedFingerprint);
+      const watched = await fingerprintNow(against);
       if (
+        epoch !== watcherEpoch ||
+        !acceptingWork ||
+        retiring !== undefined ||
+        stopping !== undefined ||
         watched.digest === currentFingerprint.digest ||
-        (await matchesRefused())
+        (await matchesRefused()) ||
+        epoch !== watcherEpoch
       ) {
         return;
       }
@@ -784,13 +873,16 @@ async function main(): Promise<void> {
   };
 
   const pollOnce = async (): Promise<void> => {
+    const epoch = watcherEpoch;
     if (isWatcherPaused() || hostedEntries.size === 0) {
       return;
     }
     const now = await fingerprintNow(currentFingerprint);
     if (
+      epoch !== watcherEpoch ||
       now.digest === currentFingerprint.digest ||
       (await matchesRefused()) ||
+      epoch !== watcherEpoch ||
       isWatcherPaused()
     ) {
       return;
@@ -798,7 +890,10 @@ async function main(): Promise<void> {
     announceChangedSources(now);
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
-      runDebouncedReload().catch(() => undefined);
+      if (epoch !== watcherEpoch) {
+        return;
+      }
+      runDebouncedReload(epoch).catch(() => undefined);
     }, SWITCH_DEBOUNCE_MS);
   };
 
@@ -1079,7 +1174,7 @@ async function main(): Promise<void> {
         `detaching · waiting for engine generation ${peer.id} to finish its work`
       );
       try {
-        await peerCall(peer.id, PEER_METHODS.unhost, { id });
+        await peerCall(peer.id, PEER_METHODS.unhost, { id }, 0);
       } catch (error) {
         if (!isPeerGone(error) && stopping === undefined) {
           throw error;
@@ -1239,9 +1334,10 @@ async function main(): Promise<void> {
     const workspaceRegistry = await getRegistry();
     const liveHosts = liveHostsOf(all);
     const summaries = hostedSummaryMap();
+    const allowDetaching = DETACHING_CONTROL_METHODS.has(method);
     const hostFor = async (id: string) => {
       const entry = hostedEntries.get(id);
-      if (entry?.detaching !== undefined) {
+      if (entry?.detaching !== undefined && !allowDetaching) {
         throw new DaemonCommandError(
           "not_ready",
           `workspace ${id} is detaching`
@@ -1273,9 +1369,7 @@ async function main(): Promise<void> {
         detach: detachWorkspace,
         hosted: hostedEntries,
         registry: workspaceRegistry,
-        reload: async (id) => {
-          await reloadWorkspace(id);
-        },
+        reload: reloadWorkspace,
       }),
       async "activities.stop"({ activityId, sessionId, workspace }) {
         await (await hostFor(workspace)).actions.runs.stopActivity(
@@ -1389,9 +1483,6 @@ async function main(): Promise<void> {
       },
       async "workspaces.describe"({ id }) {
         return await (await hostFor(id)).describe();
-      },
-      async "workspaces.reload"({ id }) {
-        return await reloadWorkspace(id);
       },
     };
     try {
@@ -1556,10 +1647,13 @@ async function main(): Promise<void> {
         ? rawField(params, "id")
         : rawField(params, "workspace");
     assertClientCommandReady(method, workspaceId);
+    if (RUN_METHODS.has(method)) {
+      return await routeRunCommand(method, params, workspaceId);
+    }
     if (peers.length === 0) {
       return await dispatchLocal(method, params);
     }
-    if (RUN_METHODS.has(method) || method === "runs.get") {
+    if (method === "runs.get") {
       return await routeRunCommand(method, params, workspaceId);
     }
     if (HELD_METHODS.has(method)) {
@@ -1616,6 +1710,35 @@ async function main(): Promise<void> {
     );
   };
 
+  const pruneUnhostedWorkspaces = async (): Promise<ReadonlySet<string>> => {
+    const workspaceRegistry = await getRegistry();
+    const hostedIds = new Set(
+      (await workspaceRegistry.list())
+        .filter((record) => record.hosted)
+        .map((record) => record.id)
+    );
+    for (const id of [...hostedEntries.keys()]) {
+      if (!hostedIds.has(id)) {
+        hostedEntries.delete(id);
+        currentFingerprint = withSource(currentFingerprint, id, undefined);
+      }
+    }
+    return hostedIds;
+  };
+
+  const outsideDigests = (): Record<
+    string,
+    Readonly<Record<string, string>>
+  > => {
+    const outside: Record<string, Readonly<Record<string, string>>> = {};
+    for (const [id, part] of currentFingerprint.sources) {
+      if (part.outside.size > 0) {
+        outside[id] = Object.fromEntries(part.outside);
+      }
+    }
+    return outside;
+  };
+
   const load = async (raw: unknown): Promise<LoadResult> => {
     const { replacing = false } = loadParamsSchema.parse(raw ?? {});
     if (staged !== undefined) {
@@ -1635,14 +1758,22 @@ async function main(): Promise<void> {
     }
     currentFingerprint = fingerprintOf(installation, sources);
     staged = await all.stageRegistered();
+    const rawEntries = staged.loads.map((each) => {
+      const entry = loadEntryOf(each);
+      const resolvedId = entry.id ?? idForRoot(entry.root);
+      return resolvedId === undefined ? entry : { ...entry, id: resolvedId };
+    });
+    const stillHosted = await pruneUnhostedWorkspaces();
     const identity = thisProcess();
-    const entries = staged.loads.map(loadEntryOf);
+    const entries = rawEntries.filter(
+      (entry) => entry.id === undefined || stillHosted.has(entry.id)
+    );
     const failed = entries.filter((entry) => entry.error !== undefined);
     if (replacing && failed.length > 0) {
       await staged.abandon().catch(() => undefined);
       staged = undefined;
       return {
-        details: entries,
+        details: { loads: entries, outside: outsideDigests() },
         error: failed
           .map(
             (entry) =>
@@ -1696,9 +1827,10 @@ async function main(): Promise<void> {
       throw new Error("this generation has nothing loaded to start");
     }
     const currentStaged = staged;
+    const stillHosted = await pruneUnhostedWorkspaces();
     let startedLoads: readonly WorkspaceLoad[];
     try {
-      startedLoads = await currentStaged.start();
+      startedLoads = await currentStaged.start(stillHosted);
     } catch (error) {
       const why = messageOf(error);
       for (const entry of hostedEntries.values()) {
@@ -1805,8 +1937,14 @@ async function main(): Promise<void> {
   };
 
   const orphan = (): Promise<void> => {
-    orphaning ||= retiring === undefined && stopping === undefined;
-    stopping ??= retiring ?? orphaned();
+    if (stopping === undefined) {
+      if (retiring === undefined) {
+        orphaning = true;
+        stopping = orphaned();
+      } else {
+        stopping = retiring;
+      }
+    }
     stopping.then(finished.resolve, finished.reject);
     return stopping;
   };

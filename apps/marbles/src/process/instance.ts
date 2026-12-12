@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { lockOwner } from "@foundry/lib/node/file-lock";
+import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 
 import {
@@ -29,7 +29,7 @@ export interface ProcessInfo {
 
 export interface ProcessInstance extends ProcessInfo {
   release(): void;
-  updateGenerations(generations: readonly StewardGeneration[]): void;
+  updateGenerations(generations: readonly StewardGeneration[]): boolean;
 }
 
 export interface ProcessStatus {
@@ -72,6 +72,7 @@ export function claimProcess(
     startedAt: new Date().toISOString(),
   };
   const path = join(dir, FILE);
+  const lockPath = join(dir, "locks", LOCK);
   try {
     writeJson(path, { ...recorded, marbles: info.version, version: 1 });
   } catch (error) {
@@ -92,8 +93,8 @@ export function claimProcess(
       lock.release();
     },
     updateGenerations(generations) {
-      if (released) {
-        return;
+      if (released || !holdsLock(lockPath)) {
+        return false;
       }
       writeJson(path, {
         ...recorded,
@@ -101,6 +102,7 @@ export function claimProcess(
         marbles: info.version,
         version: 1,
       });
+      return true;
     },
   };
 }

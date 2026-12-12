@@ -2,15 +2,17 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { connect as connectSocket, type Socket } from "node:net";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import {
   nodeStartedAt,
   processAlive,
 } from "@foundry/lib/node/process-identity";
+import { Transpiler } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Channel, socketTransport } from "~/process/channel";
 import { type Daemon, type DaemonClock, startDaemon } from "~/process/daemon";
@@ -30,37 +32,33 @@ import {
 } from "~/process/protocol";
 import { testHome } from "../helpers/home";
 
-const IMPORT_RE =
-  /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
+const SHEBANG_RE = /^#!.*\r?\n/;
 
-const FORBIDDEN_PACKAGES = new Set([
-  "drizzle-orm",
-  "@libsql",
-  "@foundry/agents",
-  "@foundry/artifacts",
-  "@foundry/authorization",
-  "@foundry/models",
-  "@foundry/prompts",
-  "@foundry/queue",
-  "@foundry/sandbox",
-  "@foundry/scheduling",
-  "@foundry/tasks",
-  "@foundry/usage",
-  "@foundry/workflows",
-  "@foundry/workspaces",
+const ALLOWED_EXACT_PACKAGES = new Set([
+  "@foundry/core/paths",
+  "@foundry/lib/json",
+  "@noble/hashes/sha2.js",
+  "@noble/hashes/utils.js",
+  "zod",
 ]);
 
-const FORBIDDEN_LOCAL_PREFIXES = [
-  "~/database/",
-  "~/process/routes/",
-  "~/workspace/",
-];
+const FORBIDDEN_LOCAL_PREFIXES = ["database/", "process/routes/", "workspace/"];
 
-const FORBIDDEN_LOCAL_EXACT = new Set([
-  "~/process/contract",
-  "~/process/contract-schemas",
-  "~/process/fingerprint",
+const FORBIDDEN_LOCAL_FILES = new Set([
+  "process/contract.ts",
+  "process/contract-schemas.ts",
+  "process/fingerprint.ts",
 ]);
+
+function readLoadCount(controlDir: string): number {
+  const file = join(controlDir, "loads.log");
+  if (!existsSync(file)) {
+    return 0;
+  }
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim().length > 0).length;
+}
 
 const daemons: Daemon[] = [];
 const channels: Channel[] = [];
@@ -138,7 +136,7 @@ function writeMockGeneration(dir: string): string {
   mkdirSync(controlDir, { recursive: true });
   writeFileSync(
     script,
-    `import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 
@@ -220,6 +218,7 @@ function waitForRetireRelease(): Promise<void> {
 
 async function handleRequest(method: string, params: unknown): Promise<unknown> {
   if (method === "load") {
+    appendFileSync(join(controlDir, "loads.log"), genId + "\\n");
     const failFp = readControl("fail-load");
     if (failFp !== undefined) {
       return {
@@ -464,13 +463,10 @@ describe("stateless steward black-box contract", () => {
     const home = testHome({ providers: false });
     const mockEntry = writeMockGeneration(home.path);
     const controlDir = join(home.path, "control");
-    const logged: string[] = [];
     const daemon = await startDaemon({
       generationEntry: mockEntry,
       layout: home.layout,
-      print: (line) => {
-        logged.push(line);
-      },
+      print: () => undefined,
     });
     daemons.push(daemon);
 
@@ -492,24 +488,19 @@ describe("stateless steward black-box contract", () => {
       ok: false,
     });
 
-    const spawnsAfterFirstRefusal = logged.filter((line) =>
-      line.includes(" starting: ")
-    ).length;
+    const loadsAfterFirstRefusal = readLoadCount(controlDir);
     const refused2 = await wire.request("mock.triggerReload", {
       fingerprint: "fp-broken",
       reason: "same bad edit",
     });
     expect(refused2).toMatchObject({ ok: false, refused: true });
-    expect(logged.filter((line) => line.includes(" starting: "))).toHaveLength(
-      spawnsAfterFirstRefusal
-    );
+    expect(readLoadCount(controlDir)).toBe(loadsAfterFirstRefusal);
 
     expect(
       await wire.request("opaque.stillServing", { ok: true })
     ).toMatchObject({ genId: "1", pid: initial.pid });
 
     writeFileSync(join(controlDir, "hold-retire-1"), "hold");
-    const { rmSync } = await import("node:fs");
     rmSync(join(controlDir, "fail-load"), { force: true });
 
     const promoted = await wire.request("mock.triggerReload", {
@@ -616,37 +607,72 @@ describe("stateless steward black-box contract", () => {
     expect(recovered.pid).not.toBe(first.pid);
   }, 30_000);
 
+  it("deduplicates concurrent client requests during crash recovery into a single generation spawn", async () => {
+    const home = testHome({ providers: false });
+    const mockEntry = writeMockGeneration(home.path);
+    const controlDir = join(home.path, "control");
+    const clock = handClock();
+    const daemon = await startDaemon({
+      clock,
+      generationEntry: mockEntry,
+      layout: home.layout,
+      print: () => undefined,
+    });
+    daemons.push(daemon);
+
+    const wire = await openWire(home.layout.socket);
+    const first = (await wire.request("opaque.ping")) as {
+      readonly genId: string;
+      readonly pid: number;
+    };
+    expect(first.genId).toBe("1");
+    expect(readLoadCount(controlDir)).toBe(1);
+
+    await wire.request("mock.crash");
+    await vi.waitFor(() => expect(processAlive(first.pid)).toBe(false), {
+      interval: 25,
+      timeout: 5000,
+    });
+
+    const replies = (await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        wire.request("opaque.concurrent", { i })
+      )
+    )) as readonly { readonly genId: string; readonly pid: number }[];
+    expect(readLoadCount(controlDir)).toBe(2);
+    for (const reply of replies) {
+      expect(reply.genId).toBe("2");
+      expect(reply.pid).toBe(replies[0]?.pid);
+    }
+  }, 30_000);
+
   it("enforces zero direct or transitive database, drizzle, domain, route, contract, fingerprint, or workspace imports in daemon.ts and daemon-entry.ts", () => {
     const srcRoot = resolvePath(import.meta.dirname, "..", "..", "src");
+    const appRoot = resolvePath(srcRoot, "..");
+    const pkgJsonPath = resolvePath(appRoot, "package.json");
     const roots = [
       resolvePath(srcRoot, "process", "daemon.ts"),
       resolvePath(srcRoot, "process", "daemon-entry.ts"),
     ];
+    const transpiler = new Transpiler({ loader: "ts" });
     const visited = new Set<string>();
     const queue = [...roots];
     const violations: string[] = [];
 
-    const isForbiddenSpecifier = (specifier: string): boolean => {
-      if (FORBIDDEN_LOCAL_EXACT.has(specifier)) {
+    const isAllowedExternal = (specifier: string): boolean => {
+      if (ALLOWED_EXACT_PACKAGES.has(specifier)) {
         return true;
       }
-      if (
-        FORBIDDEN_LOCAL_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-      ) {
+      if (specifier.startsWith("node:") && specifier !== "node:sqlite") {
         return true;
       }
-      for (const pkg of FORBIDDEN_PACKAGES) {
-        if (specifier === pkg || specifier.startsWith(`${pkg}/`)) {
-          return true;
-        }
-      }
-      return false;
+      return specifier.startsWith("@foundry/lib/node/");
     };
 
     const resolveLocal = (
       fromFile: string,
       specifier: string
-    ): string | null => {
+    ): { readonly path: string; readonly traverse: boolean } | null => {
       let base: string;
       if (specifier.startsWith("~/")) {
         base = resolvePath(srcRoot, specifier.slice(2));
@@ -657,17 +683,34 @@ describe("stateless steward black-box contract", () => {
       }
       const direct = statSync(base, { throwIfNoEntry: false });
       if (direct?.isFile()) {
-        return base.endsWith(".ts") || base.endsWith(".tsx") ? base : null;
+        return {
+          path: base,
+          traverse: base.endsWith(".ts") || base.endsWith(".tsx"),
+        };
       }
       const candidates = direct?.isDirectory()
         ? [join(base, "index.ts"), join(base, "index.tsx")]
         : [`${base}.ts`, `${base}.tsx`];
       for (const candidate of candidates) {
         if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-          return candidate;
+          return { path: candidate, traverse: true };
         }
       }
-      return null;
+      return { path: base, traverse: false };
+    };
+
+    const isForbiddenLocalPath = (resolvedPath: string): boolean => {
+      if (resolvedPath === pkgJsonPath) {
+        return false;
+      }
+      const rel = relative(srcRoot, resolvedPath).replaceAll("\\", "/");
+      if (rel.startsWith("..")) {
+        return true;
+      }
+      if (FORBIDDEN_LOCAL_FILES.has(rel)) {
+        return true;
+      }
+      return FORBIDDEN_LOCAL_PREFIXES.some((prefix) => rel.startsWith(prefix));
     };
 
     while (queue.length > 0) {
@@ -676,19 +719,22 @@ describe("stateless steward black-box contract", () => {
         continue;
       }
       visited.add(file);
-      const source = readFileSync(file, "utf8");
-      for (const match of source.matchAll(IMPORT_RE)) {
-        const specifier = match[1] ?? match[2];
-        if (specifier === undefined) {
+      const source = readFileSync(file, "utf8").replace(SHEBANG_RE, "");
+      for (const entry of transpiler.scanImports(source)) {
+        const specifier = entry.path;
+        const resolved = resolveLocal(file, specifier);
+        if (resolved === null) {
+          if (!isAllowedExternal(specifier)) {
+            violations.push(`${file} -> ${specifier}`);
+          }
           continue;
         }
-        if (isForbiddenSpecifier(specifier)) {
-          violations.push(`${file} -> ${specifier}`);
+        if (isForbiddenLocalPath(resolved.path)) {
+          violations.push(`${file} -> ${specifier} (${resolved.path})`);
           continue;
         }
-        const next = resolveLocal(file, specifier);
-        if (next !== null && !visited.has(next)) {
-          queue.push(next);
+        if (resolved.traverse && !visited.has(resolved.path)) {
+          queue.push(resolved.path);
         }
       }
     }

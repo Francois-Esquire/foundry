@@ -161,6 +161,24 @@ export const add = step("add")
   ].join("\n");
 }
 
+const spawnedCounts = new Map<string, number>();
+
+function trackSpawnPrint(
+  state: string,
+  inner?: (line: string) => void
+): (line: string) => void {
+  spawnedCounts.set(state, 0);
+  return (line: string) => {
+    if (
+      line.includes("[marbles] engine generation ") &&
+      line.includes(" starting: ")
+    ) {
+      spawnedCounts.set(state, (spawnedCounts.get(state) ?? 0) + 1);
+    }
+    inner?.(line);
+  };
+}
+
 function setUp({
   daemon = {},
   ticking = false,
@@ -172,7 +190,10 @@ function setUp({
   return startSwitchingWorkspace(
     fixture,
     moduleText(fixture, 0, { ticking }),
-    daemon,
+    {
+      ...daemon,
+      print: trackSpawnPrint(fixture.machine.state, daemon.print),
+    },
     (started) => daemons.push(started)
   );
 }
@@ -249,11 +270,7 @@ async function crash(child: ReturnType<typeof spawn>): Promise<void> {
 }
 
 function numbered(fixture: Pick<Fixture, "machine">): number {
-  const generations = readProcessGenerations(fixture.machine.state);
-  return generations.reduce(
-    (max, generation) => Math.max(max, Number(generation.id) || 0),
-    0
-  );
+  return spawnedCounts.get(fixture.machine.state) ?? 0;
 }
 
 function switchFrom(
@@ -897,7 +914,9 @@ describe("engine generations", () => {
     const daemon = await startDaemon({
       clock,
       layout: home.layout,
-      print: (line) => lines.push(line),
+      print: trackSpawnPrint(home.layout.state, (line) => {
+        lines.push(line);
+      }),
     });
     daemons.push(daemon);
     const client = await connect({ layout: home.layout, start: false });
@@ -2051,4 +2070,31 @@ export const read = step("read").do(() => value);
     expect((await workspace.roll("fixed")).value).toBe(200);
     fixture.client.close();
   }, 150_000);
+
+  it("allows cancelling an active run on a detaching current generation so its drain finishes", async () => {
+    const fixture = await setUp();
+    const first = fixture.summary.pid ?? 0;
+    const workspace = fixture.client.workspace(fixture.summary);
+    const runId = await workspace.actions.launch("hold1", {});
+    await whenLogged(fixture, `hold1 ${String(first)}`);
+
+    const detaching = fixture.client.detach(fixture.summary.id);
+    await vi.waitFor(
+      async () => {
+        const [listed] = await fixture.client.workspaces();
+        expect(listed?.error).toContain("detaching");
+      },
+      { interval: 50, timeout: 15_000 }
+    );
+
+    await expect(workspace.roll("where")).rejects.toThrow("detaching");
+    await expect(workspace.snapshot()).rejects.toThrow("detaching");
+
+    await workspace.actions.runs.cancel(runId);
+    await detaching;
+    const rows = await executions(fixture, fixture.summary.id);
+    expect(rows.find((row) => row.name === "hold1")?.status).toBe("cancelled");
+    expect(await stored(fixture, fixture.summary.id)).toBe(false);
+    fixture.client.close();
+  }, 90_000);
 });

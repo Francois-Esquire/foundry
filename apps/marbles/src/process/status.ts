@@ -14,7 +14,7 @@ import { ResourceView } from "~/database/resources";
 import { marblesRecoveries, marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { stateDatabase } from "~/layout";
+import { SOCKET_FILE, stateDatabase } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import { recoveryReportSchema } from "~/lib/recovery/report";
@@ -33,7 +33,7 @@ import {
 import { isRecord } from "~/state/json";
 import { insideState } from "~/state/workspace";
 
-type GenerationState = "loading" | "current" | "retiring" | "failed" | "exited";
+type GenerationState = "loading" | "current" | "retiring";
 
 export interface StatusReport {
   readonly generations: readonly GenerationStatus[];
@@ -194,7 +194,7 @@ async function queryLiveSteward(
   stateRoot: string,
   proc: ProcessStatus | undefined
 ): Promise<LiveStewardInfo | undefined> {
-  const socketPath = proc?.socket ?? join(stateRoot, "marbles.sock");
+  const socketPath = proc?.socket ?? join(stateRoot, SOCKET_FILE);
   if (!existsSync(socketPath)) {
     return undefined;
   }
@@ -290,22 +290,15 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
   const currentGen = generations.find(
     (generation) => generation.state === "current" && generation.alive
   );
-  const current: CurrentHost | undefined =
-    currentGen === undefined
-      ? undefined
-      : {
-          pid: currentGen.pid,
-          ...(liveSteward?.readyWorkspaces === undefined
-            ? {}
-            : { readyWorkspaces: liveSteward.readyWorkspaces }),
-        };
+  const readyWorkspaces =
+    currentGen === undefined ? undefined : liveSteward?.readyWorkspaces;
   return {
     generations,
     process: proc ?? null,
     root: stateRoot,
     workspaces: records.map((record) =>
       readWorkspaceStatus(
-        current,
+        readyWorkspaces,
         record,
         durable?.hostedById.get(record.ref.id) ?? false,
         durable?.shows.get(record.ref.id) ?? NOTHING_SHOWN
@@ -358,31 +351,24 @@ function processOf(record: StewardGeneration): ProcessState {
   return processState({ pid: record.pid, started: record.started });
 }
 
-interface CurrentHost {
-  readonly pid: number;
-  readonly readyWorkspaces?: ReadonlyMap<string, number>;
-}
-
 function readyPidFor(
-  current: CurrentHost | undefined,
+  readyWorkspaces: ReadonlyMap<string, number> | undefined,
   id: string,
   hosted: boolean
 ): number | undefined {
-  if (current === undefined || !hosted) {
+  if (readyWorkspaces === undefined || !hosted) {
     return undefined;
   }
-  return current.readyWorkspaces === undefined
-    ? current.pid
-    : current.readyWorkspaces.get(id);
+  return readyWorkspaces.get(id);
 }
 
 function readWorkspaceStatus(
-  current: CurrentHost | undefined,
+  readyWorkspaces: ReadonlyMap<string, number> | undefined,
   { value: record }: StoredResource<"workspace">,
   hosted: boolean,
   shows: Shows
 ): WorkspaceStatus {
-  const readyPid = readyPidFor(current, record.id, hosted);
+  const readyPid = readyPidFor(readyWorkspaces, record.id, hosted);
   const alive = readyPid !== undefined;
   return {
     alive,

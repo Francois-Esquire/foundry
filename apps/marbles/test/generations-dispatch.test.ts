@@ -292,7 +292,14 @@ describe("a run this host did not start but its engine owns", () => {
 
 describe("a dispatched run that moves between engine generations", () => {
   it("reads a queued workflow dispatch on the generation that took it, through the old one's exit", async () => {
-    const fixture = await switchingWorkspace();
+    const daemonLines: string[] = [];
+    const fixture = await switchingWorkspace({
+      daemon: {
+        print: (line) => {
+          daemonLines.push(line);
+        },
+      },
+    });
     const first = fixture.summary.pid ?? 0;
     const workspace = fixture.client.workspace(fixture.summary);
     const holding = workspace.roll("hold1");
@@ -323,6 +330,12 @@ describe("a dispatched run that moves between engine generations", () => {
         ).not.toContain(first),
       { interval: 50, timeout: 30_000 }
     );
+    expect(
+      daemonLines.some(
+        (line) =>
+          line.includes("retired engine generation") && line.includes("died")
+      )
+    ).toBe(false);
     expect((await workspace.getRun(started.runId)).status).toBe("running");
 
     openGate(2, fixture);

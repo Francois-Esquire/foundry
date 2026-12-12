@@ -40,9 +40,6 @@ import {
 } from "~/process/protocol";
 import { version } from "../../package.json";
 
-// biome-ignore lint/performance/noBarrelFile: preserve lines export on daemon.ts for existing callers.
-export { lines } from "~/process/child";
-
 export interface DaemonClock {
   clearTimeout(handle: unknown): void;
   setTimeout(work: () => void, ms: number): unknown;
@@ -69,6 +66,7 @@ interface Client {
 }
 
 interface SwapRequest {
+  readonly ensureOnly?: boolean;
   readonly fingerprint?: string;
   readonly force?: boolean;
   readonly params?: unknown;
@@ -148,6 +146,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let replaceTimer: unknown;
   let replaceDelay = REPLACE_MIN_MS;
   let turn: Promise<unknown> = Promise.resolve();
+  let ensuring: Promise<GenerationProcess> | undefined;
+  const lockPath = join(layout.state, "locks", "process");
 
   const hello: HelloResult = {
     artifacts: layout.artifacts,
@@ -181,12 +181,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       .filter((gen) => gen !== exclude && gen.role === "retiring")
       .map((gen) => ({ id: gen.id, ...identityOf(gen) }));
 
+  const claimGone = (): boolean => {
+    if (holdsLock(lockPath)) {
+      return false;
+    }
+    safePrint("[marbles] the claim at the state root is gone; stopping");
+    close({ claimLost: true }).catch(() => undefined);
+    return true;
+  };
+
   const syncStatus = (): void => {
     if (closing !== undefined) {
       return;
     }
     try {
-      claim.updateGenerations(liveSnapshots());
+      if (!claim.updateGenerations(liveSnapshots())) {
+        safePrint("[marbles] the claim at the state root is gone; stopping");
+        close({ claimLost: true }).catch(() => undefined);
+      }
       // biome-ignore lint/suspicious/noEmptyBlockStatements: mirroring to process.json is best-effort.
     } catch {}
   };
@@ -216,12 +228,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   function scheduleReplace(reason: string, died?: GenerationProcess): void {
-    if (stopping || closing !== undefined) {
-      return;
-    }
-    if (!holdsLock(join(layout.state, "locks", "process"))) {
-      safePrint("[marbles] the claim at the state root is gone; stopping");
-      close({ claimLost: true }).catch(() => undefined);
+    if (stopping || closing !== undefined || claimGone()) {
       return;
     }
     if (died?.since !== undefined && Date.now() - died.since >= STABLE_MS) {
@@ -343,7 +350,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     } catch (error) {
       safePrint(`[marbles] ${msg(error)}; stopping it`);
-      await stopGenerationProcess(previous, print);
+      await stopGenerationProcess(previous, safePrint);
     }
   }
 
@@ -357,7 +364,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (replacing) {
       current = undefined;
     }
-    await stopGenerationProcess(candidate, print);
+    await stopGenerationProcess(candidate, safePrint);
     if (replacing) {
       scheduleReplace("the engine generation did not start");
     }
@@ -422,12 +429,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     );
     const loaded = await loadCandidate(candidate, previousAlive);
     if (!loaded.ok) {
-      refusedFingerprint =
-        loaded.fingerprint ?? (previousAlive ? request.fingerprint : undefined);
+      refusedFingerprint = previousAlive
+        ? (request.fingerprint ?? loaded.fingerprint)
+        : undefined;
       safePrint(
         `[marbles] engine generation ${candidate.id} did not take over: ${loaded.error}`
       );
-      await stopGenerationProcess(candidate, print);
+      await stopGenerationProcess(candidate, safePrint);
       if (!previousAlive) {
         scheduleReplace("the engine generation did not load");
       }
@@ -453,6 +461,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return inTurn(async () => {
       if (stopping) {
         throw codedError("not_ready", STOPPING_MSG);
+      }
+      if (request.ensureOnly === true) {
+        const alive = await readyCurrent();
+        if (alive !== undefined) {
+          return { id: alive.id, ok: true, ...identityOf(alive) };
+        }
       }
       if (
         request.sender !== undefined &&
@@ -486,8 +500,43 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (target === undefined || target.exit !== undefined) {
       return undefined;
     }
-    await target.started.promise;
+    try {
+      await target.started.promise;
+    } catch {
+      return undefined;
+    }
     return current === target && target.exit === undefined ? target : undefined;
+  }
+
+  async function recoverCurrent(): Promise<GenerationProcess> {
+    if (stopping) {
+      throw codedError("not_ready", STOPPING_MSG);
+    }
+    if (swapRunning) {
+      await turn;
+      const afterSwap = await readyCurrent();
+      if (afterSwap !== undefined) {
+        return afterSwap;
+      }
+    }
+    if (stopping) {
+      throw codedError("not_ready", STOPPING_MSG);
+    }
+    clock.clearTimeout(replaceTimer);
+    replaceTimer = undefined;
+    const outcome = await runSwap({
+      ensureOnly: true,
+      force: true,
+      reason: "serving client request",
+    });
+    const started = outcome.ok ? await readyCurrent() : undefined;
+    if (started === undefined) {
+      throw codedError(
+        "not_ready",
+        outcome.error ?? "no engine generation is running"
+      );
+    }
+    return started;
   }
 
   async function ensureCurrent(): Promise<GenerationProcess> {
@@ -505,30 +554,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (existing !== undefined) {
       return existing;
     }
-    if (swapRunning) {
-      await turn;
-      const afterSwap = await readyCurrent();
-      if (afterSwap !== undefined) {
-        return afterSwap;
-      }
+    if (ensuring === undefined) {
+      ensuring = recoverCurrent().finally(() => {
+        ensuring = undefined;
+      });
     }
-    if (stopping) {
-      throw codedError("not_ready", STOPPING_MSG);
-    }
-    clock.clearTimeout(replaceTimer);
-    replaceTimer = undefined;
-    const outcome = await runSwap({
-      force: true,
-      reason: "serving client request",
-    });
-    const started = outcome.ok ? await readyCurrent() : undefined;
-    if (started === undefined) {
-      throw codedError(
-        "not_ready",
-        outcome.error ?? "no engine generation is running"
-      );
-    }
-    return started;
+    return await ensuring;
   }
 
   async function forwardToCurrent(
@@ -569,14 +600,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     try {
-      return await withTimeout(
-        peer.channel.request(GENERATION_METHODS.peerRequest, {
-          method: parsed.method,
-          ...(parsed.params === undefined ? {} : { params: parsed.params }),
-        }),
-        parsed.timeoutMs ?? READY_MS,
-        `peer call ${parsed.method} to generation ${parsed.genId}`
-      );
+      const request = peer.channel.request(GENERATION_METHODS.peerRequest, {
+        method: parsed.method,
+        ...(parsed.params === undefined ? {} : { params: parsed.params }),
+      });
+      const timeoutMs = parsed.timeoutMs ?? READY_MS;
+      return await (timeoutMs === 0
+        ? request
+        : withTimeout(
+            request,
+            timeoutMs,
+            `peer call ${parsed.method} to generation ${parsed.genId}`
+          ));
     } catch (error) {
       if (peer.exit !== undefined || !peer.channel?.open) {
         throw codedError(
@@ -622,17 +657,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       return;
     }
-    if (
-      method === GENERATION_NOTIFICATIONS.workspace &&
-      typeof params === "object" &&
-      params !== null &&
-      typeof (params as Record<string, unknown>).id === "string"
-    ) {
-      notifySubscribers(
-        (params as Record<string, unknown>).id as string,
-        CLIENT_NOTIFICATIONS.workspace,
-        params
-      );
+    if (method === GENERATION_NOTIFICATIONS.workspace) {
+      const parsed = subscriptionParamsSchema.safeParse(params);
+      if (parsed.success) {
+        notifySubscribers(
+          parsed.data.id,
+          CLIENT_NOTIFICATIONS.workspace,
+          params
+        );
+      }
     }
   }
 
@@ -755,10 +788,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const closed = Promise.withResolvers<void>();
   const server: Server = createServer(onConnection);
   const claimCheck = setInterval(() => {
-    if (!holdsLock(join(layout.state, "locks", "process"))) {
-      safePrint("[marbles] the claim at the state root is gone; stopping");
-      close({ claimLost: true }).catch(() => undefined);
-    }
+    claimGone();
   }, CLAIM_CHECK_MS);
   claimCheck.unref();
 

@@ -121,10 +121,15 @@ function isWireErrorCandidate(value: unknown): value is WireErrorCandidate {
   );
 }
 
+const WIRE_CODE = /^[a-z][a-z0-9_]*$/;
+
 export function wireError(error: unknown): WireError {
   if (error instanceof Error) {
     const record = error as unknown as Record<string, unknown>;
-    const code = typeof record.code === "string" ? record.code : "failed";
+    const code =
+      typeof record.code === "string" && WIRE_CODE.test(record.code)
+        ? record.code
+        : "failed";
     const hint = typeof record.hint === "string" ? record.hint : undefined;
     const candidates = Array.isArray(record.candidates)
       ? record.candidates.filter(isWireErrorCandidate)
@@ -252,7 +257,7 @@ export const stewardPeerCallParamsSchema = z.object({
   genId: z.string().min(1),
   method: z.string().min(1),
   params: z.unknown().optional(),
-  timeoutMs: z.number().int().positive().optional(),
+  timeoutMs: z.number().int().nonnegative().optional(),
 });
 
 export const peerRequestParamsSchema = z.object({

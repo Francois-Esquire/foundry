@@ -25,7 +25,7 @@ interface WorkspaceLifecycleCommandDeps<T extends HostedWorkspace> {
   detach(id: string): Promise<void>;
   readonly hosted: ReadonlyMap<string, T>;
   readonly registry: Pick<WorkspaceRegistry, "read">;
-  reload(id: string): Promise<void>;
+  reload(id: string): Promise<WorkspaceSummary>;
 }
 
 interface WorkspaceReadCommandDeps {
@@ -105,11 +105,10 @@ export function workspaceLifecycleCommands<T extends HostedWorkspace>(
       return null;
     },
     async "workspaces.reload"({ id }) {
-      const workspace =
-        deps.hosted.get(id) ??
-        (await requireHostedWorkspace(id, deps.hosted, deps.registry));
-      await deps.reload(id);
-      return workspace.summary;
+      if (!deps.hosted.has(id)) {
+        await requireHostedWorkspace(id, deps.hosted, deps.registry);
+      }
+      return await deps.reload(id);
     },
   };
 }
