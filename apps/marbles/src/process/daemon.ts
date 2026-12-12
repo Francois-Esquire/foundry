@@ -19,14 +19,10 @@ import {
   sameProcess,
   nodeStartedAt as startOf,
 } from "@foundry/lib/node/process-identity";
-import {
-  queuedRuns,
-  queuedRunsOwnedBy,
-  readExecution,
-} from "~/database/executions";
+import { readExecution } from "~/database/executions";
 import { GenerationRecords } from "~/database/generations";
 import type { MarblesDatabase } from "~/database/open";
-import { initializeDatabase } from "~/database/open";
+import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Layout } from "~/layout";
@@ -35,7 +31,8 @@ import type { WorkspaceSummary } from "~/model/connection";
 import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
 import {
-  type CommandHandlers,
+  type CommandMethod,
+  commandStartsWork,
   DaemonCommandError,
   dispatchCommand,
   isCommandMethod,
@@ -63,34 +60,25 @@ import {
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
   GENERATION_STOP_TIMEOUT_MS,
+  generationCommandEnvelope,
   type HelloResult,
-  handedParamsSchema,
   hostResultSchema,
-  isWorkspaceMethod,
   type LoadResult,
   lineParamsSchema,
   liveWorkSnapshotSchema,
   loadResultSchema,
   MAX_LINE_BYTES,
   PROTOCOL,
-  queuedTakeSchema,
   readParamsSchema,
   registerParamsSchema,
   startResultSchema,
-  WORKSPACE_METHODS,
-  WORKSPACE_PREFIX,
   type WorkspaceLoadResult,
 } from "~/process/protocol";
 import { canonicalWorkspacePlacement } from "~/process/resolve";
 import {
-  executionCommands,
-  type WorkspaceCallOptions,
-} from "~/process/routes/execution";
-import { resourceCommands } from "~/process/routes/resources";
-import {
   recordedSummary,
   requireHostedWorkspace,
-  workspaceCommands,
+  workspaceLifecycleCommands,
 } from "~/process/routes/workspaces";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
@@ -136,10 +124,8 @@ const INSTALLATION_POLL_MS = 5000;
 const REPLACE_MIN_MS = 1000;
 const REPLACE_MAX_MS = 30_000;
 const STABLE_MS = 30_000;
-const HANDOVER_ATTEMPTS = 5;
-const HANDOVER_RETRY_MS = 200;
+const HELD_RETRY_MS = 200;
 const SWEEP_MS = 2000;
-const REOFFER_MS = 30_000;
 const HELD_WAIT_MS = 30_000;
 const LIVE_WORK_WAIT_MS = 2000;
 const STDERR_TAIL = 20;
@@ -184,22 +170,55 @@ interface Client {
   readonly subscriptions: Set<string>;
 }
 
-const RUN_METHODS = new Set<string>([
-  WORKSPACE_METHODS.cancel,
-  WORKSPACE_METHODS.cancelRun,
-  WORKSPACE_METHODS.getRun,
-  WORKSPACE_METHODS.pause,
-  WORKSPACE_METHODS.resume,
-  WORKSPACE_METHODS.send,
-  WORKSPACE_METHODS.steer,
+const DAEMON_OWNED_COMMANDS = new Set<CommandMethod>([
+  "workspaces.attach",
+  "workspaces.detach",
+  "workspaces.reload",
 ]);
 
-const HELD_METHODS = new Set<string>([
-  WORKSPACE_METHODS.answer,
-  WORKSPACE_METHODS.stopActivity,
+const RUN_METHODS = new Set<CommandMethod>([
+  "runs.abort",
+  "runs.cancel",
+  "runs.pause",
+  "runs.resume",
+  "runs.send",
+  "runs.steer",
 ]);
 
-const GATHERING_METHODS = new Set<string>([WORKSPACE_METHODS.snapshot]);
+const HELD_METHODS = new Set<CommandMethod>(["activities.stop", "feed.answer"]);
+
+const GATHERING_METHODS = new Set<CommandMethod>(["dashboard.snapshot"]);
+
+const WORKSPACE_EXECUTION_METHODS = new Set<CommandMethod>([
+  "activities.stop",
+  "dashboard.snapshot",
+  "feed.answer",
+  "provider.usage",
+  "runs.abort",
+  "runs.cancel",
+  "runs.dispatchAgent",
+  "runs.dispatchWorkflow",
+  "runs.launch",
+  "runs.pause",
+  "runs.resume",
+  "runs.roll",
+  "runs.send",
+  "runs.steer",
+  "tasks.create",
+  "tasks.remove",
+  "tasks.update",
+  "triggers.delete",
+  "triggers.setEnabled",
+  "workspaces.describe",
+]);
+
+function rawField(params: unknown, key: string): string | undefined {
+  if (typeof params !== "object" || params === null) {
+    return undefined;
+  }
+  const value = (params as Record<string, unknown>)[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
 
 function timeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -306,7 +325,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   });
   let database: MarblesDatabase;
   try {
-    database = await initializeDatabase(layout.database);
+    database = await openHostDatabase(layout.state);
   } catch (error) {
     try {
       claim.release();
@@ -332,6 +351,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const hosted = new Map<string, Hosted>();
   const generations = new Set<Generation>();
   let current: Generation | undefined;
+  let standby: Generation | undefined;
+  let standbyStarting: Promise<Generation> | undefined;
   const clients = new Set<Client>();
   const sockets = new Set<Socket>();
   const { startedAt } = claim;
@@ -456,19 +477,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   }
 
-  function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-    let handle: unknown;
-    const limit = new Promise<never>((_, reject) => {
-      handle = clock.setTimeout(
-        () => reject(new Error(`${what} timed out`)),
-        ms
-      );
-    });
-    return Promise.race([work, limit]).finally(() =>
-      clock.clearTimeout(handle)
-    );
-  }
-
   function spawnGeneration(
     number: number,
     fingerprint: Fingerprint
@@ -548,6 +556,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return generation;
   }
 
+  function markExited(
+    generation: Generation,
+    exit: { readonly clean: boolean; readonly why: string }
+  ): void {
+    if (generation.number <= 0) {
+      return;
+    }
+    records
+      .mark(
+        generation.number,
+        generation.role === "candidate" && !exit.clean ? "failed" : "exited",
+        exit.clean ? undefined : exit.why
+      )
+      .catch((error: unknown) =>
+        print(
+          `[marbles] generation ${String(generation.number)}: ${message(error)}`
+        )
+      );
+  }
+
   function onExit(
     generation: Generation,
     exit: { readonly clean: boolean; readonly why: string }
@@ -561,17 +589,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     generation.registered.reject(new Error(exit.why));
     generation.started.reject(new Error(exit.why));
     generations.delete(generation);
-    records
-      .mark(
-        generation.number,
-        generation.role === "candidate" && !exit.clean ? "failed" : "exited",
-        exit.clean ? undefined : exit.why
-      )
-      .catch((error: unknown) =>
-        print(
-          `[marbles] generation ${String(generation.number)}: ${message(error)}`
-        )
-      );
+    if (generation === standby) {
+      standby = undefined;
+    }
+    markExited(generation, exit);
     if (closing !== undefined || stopping) {
       return;
     }
@@ -601,9 +622,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         setState(workspace, "failed", { error: why });
       }
     }
-    replaceCurrent("the engine generation exited", generation, [
-      `current engine generation ${String(generation.number)} exited: ${why}`,
-    ]);
+    if (hosted.size > 0) {
+      replaceCurrent("the engine generation exited", generation, [
+        `current engine generation ${String(generation.number)} exited: ${why}`,
+      ]);
+    }
   }
 
   function replaceCurrent(
@@ -656,13 +679,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       return;
     }
-    if (method === GENERATION_NOTIFICATIONS.handed) {
-      const parsed = handedParamsSchema.safeParse(params);
-      if (parsed.success) {
-        handOver(parsed.data.id, parsed.data.runId).catch(() => undefined);
-      }
-      return;
-    }
     if (method !== GENERATION_NOTIFICATIONS.line) {
       return;
     }
@@ -678,37 +694,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     forwardLine(loadedId({ root }), line);
   }
 
-  const handovers = new Map<string, Promise<void>>();
-  const offering = new Map<string, Promise<void>>();
-  const declined = new Map<string, number>();
-  const orphansDeclined = new Map<string, number>();
-  const orphansReported = new Set<string>();
-  const holding: { of: number; readonly keys: Set<string> } = {
-    keys: new Set(),
-    of: 0,
-  };
   const waiting = new Map<string, Set<() => void>>();
-  const takingHanded = new Map<string, Promise<unknown>>();
-  const taking = new Map<string, Promise<unknown>>();
-
-  function outstanding(
-    table: Map<string, Promise<unknown>>,
-    key: string,
-    asked: Promise<unknown>,
-    settled: (value: unknown) => void
-  ): Promise<unknown> {
-    table.set(key, asked);
-    const clear = (): void => {
-      if (table.get(key) === asked) {
-        table.delete(key);
-      }
-    };
-    asked.then((value) => {
-      clear();
-      settled(value);
-    }, clear);
-    return asked;
-  }
 
   function changed(id?: string): void {
     for (const [key, wakers] of waiting) {
@@ -738,191 +724,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       wakers.add(wake);
       waiting.set(id, wakers);
     });
-  }
-
-  function handOver(id: string, runId: string): Promise<void> {
-    const key = `${id}\0${runId}`;
-    const pending = offering.get(key);
-    if (pending !== undefined) {
-      return pending;
-    }
-    if (takingHanded.has(key)) {
-      return Promise.resolve();
-    }
-    const previous = handovers.get(id) ?? Promise.resolve();
-    const next = previous.then(async () => {
-      for (let attempt = 0; attempt < HANDOVER_ATTEMPTS; attempt += 1) {
-        const target = current;
-        await settledStart(target);
-        if (
-          target === undefined ||
-          target !== current ||
-          !target.hosts.has(id)
-        ) {
-          return;
-        }
-        if (takingHanded.has(key)) {
-          return;
-        }
-        try {
-          const asked = outstanding(
-            takingHanded,
-            key,
-            ask(target, GENERATION_METHODS.takeHanded, { id, runId }),
-            (taken) => {
-              if (taken === true) {
-                declined.delete(key);
-                held(target, key);
-                changed(id);
-              }
-            }
-          );
-          if (
-            (await within(
-              asked,
-              HELD_WAIT_MS,
-              `taking handed run ${runId}`
-            )) === true
-          ) {
-            declined.delete(key);
-            held(target, key);
-            return;
-          }
-        } catch (error) {
-          print(`[${id}] run ${runId} not taken over: ${message(error)}`);
-          break;
-        }
-        await nextChange(id, HANDOVER_RETRY_MS);
-      }
-      declined.set(key, Date.now());
-    });
-    const done = next.finally(() => {
-      offering.delete(key);
-      if (handovers.get(id) === done) {
-        handovers.delete(id);
-      }
-      changed(id);
-    });
-    offering.set(key, done);
-    handovers.set(id, done);
-    return done;
-  }
-
-  function held(target: Generation, key: string): void {
-    if (holding.of === target.number) {
-      holding.keys.add(key);
-    }
-  }
-
-  async function sweep(
-    ids: Iterable<string> | undefined,
-    { now = false }: { readonly now?: boolean } = {}
-  ): Promise<void> {
-    const target = current;
-    if (target === undefined || stopping) {
-      return;
-    }
-    if (holding.of !== target.number) {
-      holding.of = target.number;
-      holding.keys.clear();
-    }
-    const offers: Promise<void>[] = [];
-    for (const id of ids ?? target.hosts) {
-      offers.push(takeOrphans(target, id));
-      for (const runId of await handedUntaken(target, id)) {
-        const at = declined.get(`${id}\0${runId}`);
-        if (now || at === undefined || Date.now() - at >= REOFFER_MS) {
-          offers.push(handOver(id, runId));
-        }
-      }
-    }
-    await Promise.all(offers);
-  }
-
-  async function handedUntaken(
-    target: Generation,
-    id: string
-  ): Promise<readonly string[]> {
-    try {
-      const owner = target.identity;
-      const queued =
-        owner === undefined
-          ? []
-          : await queuedRunsOwnedBy(database.database, id, owner);
-      return queued.filter((runId) => !holding.keys.has(`${id}\0${runId}`));
-    } catch {
-      return [];
-    }
-  }
-
-  async function takeOrphans(target: Generation, id: string): Promise<void> {
-    let queued: Awaited<ReturnType<typeof queuedRuns>>;
-    try {
-      queued = await queuedRuns(database.database, id);
-    } catch {
-      return;
-    }
-    const judged = new Map<string, boolean>();
-    for (const { id: runId, owner } of queued) {
-      if (
-        target.identity !== undefined &&
-        sameProcess(owner, target.identity)
-      ) {
-        continue;
-      }
-      const key = `${String(owner.pid)}\0${owner.started ?? ""}`;
-      const gone = judged.get(key) ?? isGone(owner);
-      judged.set(key, gone);
-      if (!gone || current !== target) {
-        continue;
-      }
-      await offerOrphan(target, id, runId, owner);
-    }
-  }
-
-  async function offerOrphan(
-    target: Generation,
-    id: string,
-    runId: string,
-    owner: ProcessIdentity
-  ): Promise<void> {
-    const key = `${id}\0${runId}`;
-    const at = orphansDeclined.get(key);
-    if (taking.has(key) || (at !== undefined && Date.now() - at < REOFFER_MS)) {
-      return;
-    }
-    let why: string;
-    try {
-      const asked = outstanding(
-        taking,
-        key,
-        ask(target, GENERATION_METHODS.takeQueued, { id, owner, runId }),
-        (value) => {
-          if (queuedTakeSchema.safeParse(value).data?.taken === true) {
-            orphansDeclined.delete(key);
-            orphansReported.delete(key);
-          }
-        }
-      );
-      const take = queuedTakeSchema.parse(
-        await within(asked, HELD_WAIT_MS, `taking queued run ${runId}`)
-      );
-      if (take.taken) {
-        orphansDeclined.delete(key);
-        orphansReported.delete(key);
-        return;
-      }
-      ({ why } = take);
-    } catch (error) {
-      why = message(error);
-    }
-    orphansDeclined.set(key, Date.now());
-    if (!orphansReported.has(key)) {
-      orphansReported.add(key);
-      print(
-        `[${id}] queued run ${runId} of gone process pid ${String(owner.pid)} left queued: ${why}; offered again every ${String(REOFFER_MS / 1000)} s`
-      );
-    }
   }
 
   async function stopGeneration(generation: Generation): Promise<void> {
@@ -1098,6 +899,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
+  function stopStandby(): void {
+    if (standby === undefined) {
+      return;
+    }
+    const oldStandby = standby;
+    standby = undefined;
+    stopGeneration(oldStandby).catch(() => undefined);
+  }
+
   async function switchOnce(
     reason: string,
     setups: Readonly<Record<string, SetupDraftParams>>
@@ -1125,6 +935,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     current = candidate;
     candidate.role = "current";
+    stopStandby();
     if (previous !== undefined) {
       await retire(previous, loaded.identity);
     }
@@ -1506,15 +1317,35 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }, SOURCE_POLL_MS);
   poll.unref();
 
+  async function recoverCurrent(): Promise<void> {
+    const target = current;
+    if (
+      target === undefined ||
+      target.role !== "current" ||
+      target.exit !== undefined ||
+      !target.channel?.open
+    ) {
+      return;
+    }
+    await settledStart(target);
+    if (current !== target || target.role !== "current") {
+      return;
+    }
+    await ask(target, GENERATION_METHODS.recover).catch(() => undefined);
+  }
+
   let sweeping: Promise<void> | undefined;
-  function sweepTick(): Promise<void> {
+  function sweepTick(withRecovery = false): Promise<void> {
     if (sweeping !== undefined) {
       return sweeping;
     }
     if (stopping) {
       return Promise.resolve();
     }
-    const done = Promise.all([endGoneGenerations(), sweep(undefined)])
+    const done = Promise.all([
+      endGoneGenerations(),
+      withRecovery ? recoverCurrent() : undefined,
+    ])
       .then(() => undefined)
       .catch(() => undefined)
       .finally(() => {
@@ -1814,13 +1645,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
-  function hostsOf(id: string): Generation[] {
+  function liveGenerations(): Generation[] {
     return [...generations]
       .filter(
         (generation) =>
-          generation.role !== "candidate" &&
-          generation.exit === undefined &&
-          generation.hosts.has(id)
+          generation.role !== "candidate" && generation.exit === undefined
       )
       .sort((a, b) => {
         if (a === current) {
@@ -1833,22 +1662,30 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       });
   }
 
+  function hostsOf(id: string): Generation[] {
+    return liveGenerations().filter((generation) => generation.hosts.has(id));
+  }
+
   async function ownerOf(
-    id: string,
-    runId: unknown,
+    workspaceId: string | undefined,
+    runId: string | undefined,
     acting: boolean
   ): Promise<Generation | undefined> {
-    if (typeof runId !== "string") {
+    if (runId === undefined) {
       return;
     }
-    const run = await readExecution(database.database, runId, id).catch(
-      () => null
-    );
+    const run = await readExecution(
+      database.database,
+      runId,
+      workspaceId
+    ).catch(() => null);
     if (run?.owner === undefined) {
       return;
     }
     const owner = { pid: run.owner.pid, started: run.owner.started ?? null };
-    const found = hostsOf(id).find(
+    const candidates =
+      workspaceId === undefined ? liveGenerations() : hostsOf(workspaceId);
+    const found = candidates.find(
       (generation) =>
         generation.identity !== undefined &&
         sameProcess(generation.identity, owner)
@@ -1867,7 +1704,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     params: unknown
   ): Promise<unknown> {
     const deadline = Date.now() + HELD_WAIT_MS;
-    let swept = false;
     for (;;) {
       const asked = await askAll(id, method, params);
       if ("value" in asked) {
@@ -1875,15 +1711,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       const moving = asked.errors.some(isMoving);
       const left = deadline - Date.now();
-      if (left <= 0 || !(moving || !swept)) {
+      if (!moving || left <= 0) {
         throw asked.errors.find((error) => !isMoving(error)) ?? asked.errors[0];
       }
-      if (moving) {
-        await nextChange(id, Math.min(left, HANDOVER_RETRY_MS * 10));
-      } else {
-        swept = true;
-        await sweep([id], { now: true });
-      }
+      await nextChange(id, Math.min(left, HELD_RETRY_MS * 10));
     }
   }
 
@@ -1892,7 +1723,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     method: string,
     params: unknown
   ): Promise<{ readonly value: unknown } | { readonly errors: unknown[] }> {
-    const hosts = hostsOf(id);
+    let hosts = hostsOf(id);
+    if (hosts.length === 0) {
+      await settledStart(current);
+      hosts = hostsOf(id);
+    }
     if (hosts.length === 0) {
       throw new Error(`no engine generation hosts workspace ${id} now`);
     }
@@ -1908,15 +1743,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }
 
   async function askOwner(
-    id: string,
-    name: string,
+    workspaceId: string | undefined,
     method: string,
-    runId: unknown,
-    params: unknown
+    runId: string | undefined,
+    params: unknown,
+    acting: boolean
   ): Promise<{ readonly value: unknown } | typeof NO_OWNER_HERE> {
     const deadline = Date.now() + HELD_WAIT_MS;
     for (;;) {
-      const owner = await ownerOf(id, runId, name !== WORKSPACE_METHODS.getRun);
+      const owner = await ownerOf(workspaceId, runId, acting);
       if (owner === undefined) {
         return NO_OWNER_HERE;
       }
@@ -1927,7 +1762,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (!isMoving(error) || left <= 0) {
           throw error;
         }
-        await nextChange(id, Math.min(left, HANDOVER_RETRY_MS * 10));
+        await nextChange(workspaceId ?? "", Math.min(left, HELD_RETRY_MS * 10));
       }
     }
   }
@@ -1967,7 +1802,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     id: string,
     target: Generation,
     method: string,
-    params: Record<string, unknown>
+    params: unknown
   ): Promise<{
     readonly activities: readonly ActivityRecord[];
     readonly live: readonly LiveRun[];
@@ -1982,7 +1817,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       JSON.stringify({
         id: Number.MAX_SAFE_INTEGER,
         method,
-        params: { ...params, activities: [], live },
+        params: generationCommandEnvelope(params, { activities: [], live }),
       })
     );
     const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
@@ -1996,44 +1831,65 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
   }
 
-  async function workspaceCall(
-    id: string,
-    name: string,
-    rest: Record<string, unknown>,
-    callOptions?: WorkspaceCallOptions
-  ): Promise<unknown> {
-    const workspace = await knownWorkspace(id);
-    if (!isWorkspaceMethod(name)) {
-      throw new DaemonCommandError(
-        "unknown_command",
-        `no workspace method "${name}"`
-      );
+  function hostedSummaries(): WorkspaceSummary[] {
+    return [...hosted.values()].map((entry) => entry.summary);
+  }
+
+  async function ensureStandby(): Promise<Generation> {
+    if (standby !== undefined && standby.exit === undefined) {
+      return standby;
     }
-    const method = `${WORKSPACE_PREFIX}${name}`;
-    const params = { ...rest, id };
-    if (workspace.detaching !== undefined && callOptions?.startsWork === true) {
-      throw new DaemonCommandError(
-        "not_ready",
-        `workspace ${id} is detaching; it starts no new work`
+    standbyStarting ??= (async () => {
+      const candidate = spawnGeneration(
+        0,
+        fingerprintOf(installation, new Map())
       );
+      try {
+        await timeout(
+          Promise.race([
+            candidate.registered.promise,
+            candidate.exited.then(() => {
+              throw new Error(candidate.exit?.why ?? "it exited");
+            }),
+          ]),
+          READY_TIMEOUT_MS,
+          "starting the engine generation"
+        );
+        standby = candidate;
+        return candidate;
+      } catch (error) {
+        await stopGeneration(candidate);
+        throw error;
+      } finally {
+        standbyStarting = undefined;
+      }
+    })();
+    return await standbyStarting;
+  }
+
+  async function ensureDomainGeneration(): Promise<Generation> {
+    if (current !== undefined && current.exit === undefined) {
+      return current;
     }
-    if (RUN_METHODS.has(name)) {
-      const answered = await askOwner(id, name, method, rest.runId, params);
-      if (answered !== NO_OWNER_HERE) {
-        return answered.value;
+    if (switchRunning) {
+      await turn;
+      if (current !== undefined && current.exit === undefined) {
+        return current;
       }
     }
-    if (HELD_METHODS.has(name)) {
-      await handovers.get(id);
-      return await askEach(id, method, params);
+    if (stopping) {
+      throw new DaemonCommandError(
+        "not_ready",
+        "the Marbles process is stopping; retry once it has exited"
+      );
     }
-    if (GATHERING_METHODS.has(name)) {
-      return await askCurrent(workspace, method, params, async (target) => ({
-        ...params,
-        ...(await liveElsewhere(id, target, method, params)),
-      }));
+    if (hosted.size === 0) {
+      await switchGenerations("serving domain commands");
+      if (current !== undefined && current.exit === undefined) {
+        return current;
+      }
     }
-    return await askCurrent(workspace, method, params);
+    return await ensureStandby();
   }
 
   async function startedCurrent(workspace: Hosted): Promise<Generation> {
@@ -2110,40 +1966,143 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           throw error;
         }
         if (current === target) {
-          await nextChange(id, Math.min(left, HANDOVER_RETRY_MS * 10));
+          await nextChange(id, Math.min(left, HELD_RETRY_MS * 10));
         }
       }
     }
   }
 
-  const commandHandlers: CommandHandlers = {
-    ...workspaceCommands({
-      attach: (source, setup, root) =>
-        timeout(
-          attach(source, setup, root),
-          READY_TIMEOUT_MS,
-          "starting the workspace"
-        ),
-      detach,
-      hosted,
-      registry,
-      reload: (id) =>
-        timeout(
-          switchGenerations(`workspace ${id} reloaded`),
-          READY_TIMEOUT_MS,
-          "reloading the workspace"
-        ),
-      stateRoot: layout.state,
-    }),
-    ...resourceCommands({
-      acceptWorkspace: (workspaceId) => insideState(layout.state, workspaceId),
-      database: database.database,
-      hosted,
-      registry,
-      workspaceCall,
-    }),
-    ...executionCommands({ workspaceCall }),
-  };
+  const lifecycleHandlers = workspaceLifecycleCommands({
+    attach: (source, setup, root) =>
+      timeout(
+        attach(source, setup, root),
+        READY_TIMEOUT_MS,
+        "starting the workspace"
+      ),
+    detach,
+    hosted,
+    registry,
+    reload: (id) =>
+      timeout(
+        switchGenerations(`workspace ${id} reloaded`),
+        READY_TIMEOUT_MS,
+        "reloading the workspace"
+      ),
+  });
+
+  async function routeRunGet(params: unknown): Promise<unknown> {
+    const id = rawField(params, "id");
+    const workspace = rawField(params, "workspace");
+    const envelope = generationCommandEnvelope(params, {
+      hosted: hostedSummaries(),
+    });
+    if (id !== undefined) {
+      const answered = await askOwner(
+        workspace,
+        "runs.get",
+        id,
+        envelope,
+        false
+      );
+      if (answered !== NO_OWNER_HERE) {
+        return answered.value;
+      }
+    }
+    const target = await ensureDomainGeneration();
+    return await ask(target, "runs.get", envelope);
+  }
+
+  async function routeExecutionCommand(
+    method: CommandMethod,
+    params: unknown
+  ): Promise<unknown> {
+    const workspaceId =
+      method === "workspaces.describe"
+        ? rawField(params, "id")
+        : rawField(params, "workspace");
+    if (workspaceId === undefined) {
+      const target = await ensureDomainGeneration();
+      return await ask(target, method, generationCommandEnvelope(params));
+    }
+    const workspace = await knownWorkspace(workspaceId);
+    if (workspace.detaching !== undefined && commandStartsWork(method)) {
+      throw new DaemonCommandError(
+        "not_ready",
+        `workspace ${workspaceId} is detaching; it starts no new work`
+      );
+    }
+    if (RUN_METHODS.has(method)) {
+      const answered = await askOwner(
+        workspaceId,
+        method,
+        rawField(params, "runId"),
+        generationCommandEnvelope(params),
+        true
+      );
+      if (answered !== NO_OWNER_HERE) {
+        return answered.value;
+      }
+    }
+    if (HELD_METHODS.has(method)) {
+      return await askEach(
+        workspaceId,
+        method,
+        generationCommandEnvelope(params)
+      );
+    }
+    if (GATHERING_METHODS.has(method)) {
+      return await askCurrent(workspace, method, params, async (generation) => {
+        const elsewhere = await liveElsewhere(
+          workspaceId,
+          generation,
+          method,
+          params
+        );
+        return generationCommandEnvelope(params, {
+          activities: elsewhere.activities,
+          live: elsewhere.live,
+        });
+      });
+    }
+    return await askCurrent(
+      workspace,
+      method,
+      generationCommandEnvelope(params)
+    );
+  }
+
+  async function routeCommand(
+    method: CommandMethod,
+    params: unknown
+  ): Promise<unknown> {
+    if (commandStartsWork(method) && stopping) {
+      throw new DaemonCommandError(
+        "not_ready",
+        "the Marbles process is stopping; retry once it has exited"
+      );
+    }
+    if (DAEMON_OWNED_COMMANDS.has(method)) {
+      const lifecycleMethod = method as
+        | "workspaces.attach"
+        | "workspaces.detach"
+        | "workspaces.reload";
+      return await dispatchCommand(lifecycleMethod, params, lifecycleHandlers, {
+        acceptingWork: !stopping,
+      });
+    }
+    if (method === "runs.get") {
+      return await routeRunGet(params);
+    }
+    if (WORKSPACE_EXECUTION_METHODS.has(method)) {
+      return await routeExecutionCommand(method, params);
+    }
+    const target = await ensureDomainGeneration();
+    return await ask(
+      target,
+      method,
+      generationCommandEnvelope(params, { hosted: hostedSummaries() })
+    );
+  }
 
   async function answer(
     client: Client,
@@ -2151,9 +2110,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     params: unknown
   ): Promise<unknown> {
     if (isCommandMethod(method)) {
-      return await dispatchCommand(method, params, commandHandlers, {
-        acceptingWork: !stopping,
-      });
+      return await routeCommand(method, params);
     }
     switch (method) {
       case DAEMON_METHODS.hello:
@@ -2342,7 +2299,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     pid: process.pid,
     pollNow: () => pollTick(),
     socket: layout.socket,
-    sweepNow: () => sweepTick(),
+    sweepNow: () => sweepTick(true),
   };
 }
 

@@ -441,4 +441,137 @@ describe("daemon validated command interface", () => {
       client.close();
     }
   }, 60_000);
+
+  it("serves resource and workspace reads with zero attached workspaces and routes canonical commands across retiring generations", async () => {
+    const home = testHome({ providers: false });
+    const daemon = await startDaemon({ layout: home.layout });
+    daemons.push(daemon);
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      expect(await client.command("workspaces.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(
+        await client.command("workspaces.list", { hostedOnly: true })
+      ).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(await client.command("tasks.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(await client.command("runs.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(await client.command("sessions.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(await client.command("artifacts.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      expect(await client.command("sandboxes.list", {})).toEqual({
+        items: [],
+        total: 0,
+      });
+      await expect(
+        client.command("workspaces.get", { id: "missing-workspace" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "DaemonCommandError",
+      });
+      await expect(
+        client.command("workspaces.resolve", { selector: "missing-workspace" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "DaemonCommandError",
+      });
+
+      const root = join(home.path, "retiring-app");
+      mkdirSync(root, { recursive: true });
+      const startedFile = join(root, "started.txt");
+      const gateFile = join(root, "gate.txt");
+      const source = join(root, "marbles.config.ts");
+      writeFileSync(
+        source,
+        [
+          'import { existsSync, writeFileSync } from "node:fs";',
+          'import { step } from "@foundry.sh/marbles";',
+          'export const hold = step("hold").do(async () => {',
+          `  writeFileSync(${JSON.stringify(startedFile)}, String(process.pid));`,
+          `  while (!existsSync(${JSON.stringify(gateFile)})) {`,
+          "    await new Promise((resolve) => setTimeout(resolve, 25));",
+          "  }",
+          "  return process.pid;",
+          "});",
+          "",
+        ].join("\n")
+      );
+
+      const first = await client.attach(source, { root });
+      const dispatched = await client.command("runs.dispatchWorkflow", {
+        name: "hold",
+        workspace: first.id,
+      });
+      expect(await waitForFile(startedFile)).toBe(String(first.pid));
+
+      const reloaded = await client.reload(first.id);
+      expect(reloaded.pid).not.toBe(first.pid);
+
+      const liveByWorkspace = await client.command("runs.get", {
+        id: dispatched.runId,
+        workspace: first.id,
+      });
+      expect(liveByWorkspace.item.status).toBe("running");
+      const liveByIdOnly = await client.command("runs.get", {
+        id: dispatched.runId,
+      });
+      expect(liveByIdOnly.item.status).toBe("running");
+      expect(liveByIdOnly.item.workspaceId).toBe(first.id);
+
+      const snapshot = await client.command("dashboard.snapshot", {
+        workspace: first.id,
+      });
+      expect(
+        snapshot.runs.some(
+          (run) =>
+            typeof run === "object" &&
+            run !== null &&
+            "id" in run &&
+            run.id === dispatched.runId
+        )
+      ).toBe(true);
+
+      const cancelled = await client.command("runs.cancel", {
+        runId: dispatched.runId,
+        workspace: first.id,
+      });
+      expect(cancelled.status).toBe("cancelled");
+    } finally {
+      client.close();
+    }
+  }, 90_000);
+
+  it("keeps daemon.ts free of domain resource and execution shim imports", () => {
+    const daemonSource = readFileSync(
+      join(import.meta.dirname, "..", "src", "process", "daemon.ts"),
+      "utf8"
+    );
+    for (const forbidden of [
+      "routes/resources",
+      "routes/execution",
+      "ResourceView",
+      "DatabaseSessionStore",
+      "SqliteTaskStore",
+      "readToolOutputsFromDatabase",
+      "queuedRuns",
+      "queuedRunsOwnedBy",
+    ]) {
+      expect(daemonSource, forbidden).not.toContain(forbidden);
+    }
+  });
 });

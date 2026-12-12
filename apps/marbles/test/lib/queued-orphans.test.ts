@@ -21,8 +21,15 @@ afterEach(async () => {
   await rm(root, { force: true, recursive: true });
 });
 
-async function engineHere(ran: string[]): Promise<Engine> {
-  const engine = testEngine({ print: () => undefined, root, state });
+async function engineHere(
+  ran: string[],
+  lines: string[] = []
+): Promise<Engine> {
+  const engine = testEngine({
+    print: (line) => lines.push(line),
+    root,
+    state,
+  });
   engines.push(engine);
   engine.task({
     name: "save",
@@ -45,18 +52,16 @@ it("takes a gone process's queued run as it starts, and runs it", async () => {
   await expect
     .poll(async () => (await storedExecution(state, "rn-orphan"))?.status)
     .toBe("complete");
-  expect(await engine.adoptQueued("rn-orphan", dead)).toEqual({
-    taken: false,
-    why: "it is no longer queued under a process proved gone",
-  });
+  expect(await engine.recoverRuns()).toEqual({ adopted: [], interrupted: [] });
 });
 
-it("takes a gone process's queued run it is offered while it runs, and runs it", async () => {
+it("recovers a gone process's queued run left while it runs, and runs it", async () => {
   const dead = { pid: exitedPid(), started: null };
   const ran: string[] = [];
   const engine = await engineHere(ran);
   await leftBehind(state, dead.pid, [{ id: "rn-offered", input: {} }]);
-  expect(await engine.adoptQueued("rn-offered", dead)).toEqual({ taken: true });
+  const summary = await engine.recoverRuns();
+  expect(summary.adopted).toContain("rn-offered");
   await expect.poll(() => ran).toEqual(["save"]);
   await expect
     .poll(async () => (await storedExecution(state, "rn-offered"))?.status)
@@ -68,9 +73,7 @@ it("moves nothing when the owner is alive", async () => {
   await leftBehind(state, alive.pid, [{ id: "rn-alive", input: {} }]);
   const ran: string[] = [];
   const engine = await engineHere(ran);
-  expect(await engine.adoptQueued("rn-alive", alive)).toMatchObject({
-    taken: false,
-  });
+  expect(await engine.recoverRuns()).toEqual({ adopted: [], interrupted: [] });
   expect(ran).toEqual([]);
   expect(await storedExecution(state, "rn-alive")).toMatchObject({
     owner: { pid: alive.pid },
@@ -78,58 +81,42 @@ it("moves nothing when the owner is alive", async () => {
   });
 });
 
-it("moves nothing when the run is no longer the named owner's", async () => {
-  const dead = { pid: exitedPid(), started: null };
-  const alive = { pid: process.ppid, started: null };
-  await leftBehind(state, alive.pid, [{ id: "rn-moved", input: {} }]);
-  const engine = await engineHere([]);
-  expect(await engine.adoptQueued("rn-moved", dead)).toMatchObject({
-    taken: false,
-  });
-  expect((await storedExecution(state, "rn-moved"))?.owner?.pid).toBe(
-    alive.pid
-  );
-});
-
-it("takes it once when two engines race for it", async () => {
+it("takes it once when two engines race to recover it", async () => {
   const dead = { pid: exitedPid(), started: null };
   const ran: string[] = [];
   const first = await engineHere(ran);
   const second = await engineHere(ran);
   await leftBehind(state, dead.pid, [{ id: "rn-raced", input: {} }]);
-  await Promise.all([
-    first.adoptQueued("rn-raced", dead),
-    second.adoptQueued("rn-raced", dead),
-  ]);
+  await Promise.all([first.recoverRuns(), second.recoverRuns()]);
   await expect.poll(() => ran).toEqual(["save"]);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(ran).toEqual(["save"]);
 });
 
-it("takes nothing once it has begun to retire", async () => {
+it("recovers nothing once it has begun to retire", async () => {
   const dead = { pid: exitedPid(), started: null };
   const ran: string[] = [];
   const engine = await engineHere(ran);
   await engine.retire({ pid: thisProcess().pid + 1, started: null });
   await leftBehind(state, dead.pid, [{ id: "rn-late", input: {} }]);
-  expect(await engine.adoptQueued("rn-late", dead)).toEqual({
-    taken: false,
-    why: "this engine is retiring",
-  });
+  expect(await engine.recoverRuns()).toEqual({ adopted: [], interrupted: [] });
   expect((await storedExecution(state, "rn-late"))?.owner?.pid).toBe(dead.pid);
 });
 
-it("says why it leaves a gone process's queued run nothing here can run", async () => {
+it("leaves a gone process's unrunnable queued run queued safely and logs why once", async () => {
   const dead = { pid: exitedPid(), started: null };
-  const engine = await engineHere([]);
+  const lines: string[] = [];
+  const engine = await engineHere([], lines);
   await leftBehind(state, dead.pid, [
     { id: "rn-unknown", input: {}, name: "gone-task" },
   ]);
-  expect(await engine.adoptQueued("rn-unknown", dead)).toEqual({
-    taken: false,
-    why: 'no task named "gone-task" is registered here',
-  });
-  expect((await storedExecution(state, "rn-unknown"))?.owner?.pid).toBe(
-    dead.pid
+  await engine.recoverRuns();
+  await engine.recoverRuns();
+  await engine.recoverRuns();
+  const reported = lines.filter(
+    (line) => line.includes("rn-unknown") && line.includes("left queued")
   );
+  expect(reported).toHaveLength(1);
+  expect(reported[0]).toContain('no task named "gone-task" is registered here');
+  expect((await storedExecution(state, "rn-unknown"))?.status).toBe("queued");
 });

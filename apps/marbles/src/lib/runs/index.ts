@@ -1,5 +1,4 @@
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import { sameProcess } from "@foundry/lib/process-identity";
 import type { Job, RecoverySummary, RunOutcome } from "@foundry/queue";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { QueueHandlerContext } from "@foundry/queue/client";
@@ -94,10 +93,6 @@ class EngineRetiringError extends Error {
   }
 }
 
-export type QueuedAdoption =
-  | { readonly taken: true }
-  | { readonly taken: false; readonly why: string };
-
 export const idempotencyKeyOf = (name: string, source: string): string =>
   JSON.stringify([name, source]);
 
@@ -151,6 +146,8 @@ export class Launcher {
   readonly #live = new Map<string, Promise<void>>();
   readonly #launching = new Set<Promise<void>>();
   readonly #dispatching = new Set<string>();
+  readonly #reportedAdopted = new Set<string>();
+  readonly #reportedUnrunnable = new Set<string>();
   readonly #waiters = new Set<{
     readonly inRun: boolean;
     readonly reject: (reason: Error) => void;
@@ -401,12 +398,31 @@ export class Launcher {
   }
 
   async recover(): Promise<RecoverySummary> {
+    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; `beginRetiring` sets it.
+    if (this.#retiring) {
+      return { adopted: [], interrupted: [] };
+    }
+    const ownedBefore = new Set(this.executions.owned().map((run) => run.id));
     const summary = await this.#requireQueue().recover();
     for (const id of summary.adopted) {
-      const run = this.executions.get(id) ?? (await this.executions.peek(id));
-      if (run !== undefined) {
-        this.#options.print(`[run] ${run.name} queued again ${id}`);
+      if (ownedBefore.has(id) || this.#reportedAdopted.has(id)) {
+        continue;
       }
+      const run = this.executions.get(id) ?? (await this.executions.peek(id));
+      if (run === undefined) {
+        continue;
+      }
+      if (!this.#runnable(run.name)) {
+        if (!this.#reportedUnrunnable.has(id)) {
+          this.#reportedUnrunnable.add(id);
+          this.#options.print(
+            `[run] ${run.name} ${id} left queued: no ${run.kind} named "${run.name}" is registered here`
+          );
+        }
+        continue;
+      }
+      this.#reportedAdopted.add(id);
+      this.#options.print(`[run] ${run.name} queued again ${id}`);
     }
     for (const id of summary.interrupted) {
       const run = await this.executions.peek(id);
@@ -431,66 +447,6 @@ export class Launcher {
       );
     }
     return handed;
-  }
-
-  async adoptQueued(
-    id: string,
-    owner: ProcessIdentity
-  ): Promise<QueuedAdoption> {
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; `beginRetiring` sets it.
-    if (this.#retiring) {
-      return { taken: false, why: "this engine is retiring" };
-    }
-    const queue = this.#requireQueue();
-    const run = await this.executions.peek(id);
-    if (run === undefined) {
-      return { taken: false, why: "it is no longer stored" };
-    }
-    if (!this.#runnable(run.name)) {
-      return {
-        taken: false,
-        why: `no ${run.kind} named "${run.name}" is registered here`,
-      };
-    }
-    if (
-      run.status !== "queued" ||
-      (run.owner !== undefined && !sameProcess(run.owner, owner))
-    ) {
-      return {
-        taken: false,
-        why: "it is no longer queued under a process proved gone",
-      };
-    }
-    await queue.recover();
-    const taken = await this.executions.peek(id);
-    if (taken?.status === "queued" && !this.#ours(id)) {
-      return {
-        taken: false,
-        why: "it is no longer queued under a process proved gone",
-      };
-    }
-    this.#options.print(
-      `[run] ${run.name} taken over from a gone process ${id}`
-    );
-    return { taken: true };
-  }
-
-  async takeHanded(id: string): Promise<boolean | undefined> {
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; `beginRetiring` sets it.
-    if (this.#retiring) {
-      return false;
-    }
-    const run = await this.executions.peek(id);
-    if (run === undefined) {
-      return;
-    }
-    if (!this.#runnable(run.name)) {
-      return false;
-    }
-    if (run.status === "queued" && this.#ours(id)) {
-      this.#options.print(`[run] ${run.name} handed over ${id}`);
-    }
-    return true;
   }
 
   async cancel(id: string): Promise<void> {
@@ -667,10 +623,6 @@ export class Launcher {
     return this.executions
       .owned()
       .filter((run) => run.status === "running" || this.#runnable(run.name));
-  }
-
-  #ours(id: string): boolean {
-    return this.executions.owned().some((run) => run.id === id);
   }
 
   #cancelRun(id: string, reason: string): Promise<void> {

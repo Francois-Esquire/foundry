@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
 import { refuseUnnamedWork } from "~/authoring/runtime";
-import type { MarblesDatabase } from "~/database/open";
+import type { MarblesDatabase, StoreDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
@@ -100,6 +100,10 @@ export class HostedWorkspaces {
     const database = await openHostDatabase(options.state);
     refuseUnnamedWork();
     return new HostedWorkspaces(options, database);
+  }
+
+  get database(): StoreDatabase {
+    return this.#database.database;
   }
 
   register(registration: WorkspaceRegistration): Promise<GenerationHost> {

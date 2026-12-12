@@ -219,7 +219,7 @@ describe("the Marbles process", () => {
         .mockImplementation(async function (this: Channel, method, params) {
           const reply = await request.call(this, method, params);
           if (
-            method === "workspace.snapshot" &&
+            method === "dashboard.snapshot" &&
             typeof reply === "object" &&
             reply !== null
           ) {

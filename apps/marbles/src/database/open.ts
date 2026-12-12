@@ -43,7 +43,7 @@ import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { recoveryReportSchema } from "~/lib/recovery/report";
-import { acquireLock, PROCESS_LOCK } from "~/state/locks";
+import { acquireLock, DB_INIT_LOCK } from "~/state/locks";
 import { insideState, type WorkspaceRecord } from "~/state/workspace";
 
 export type { StoreDatabase } from "~/database/types";
@@ -398,7 +398,7 @@ export async function openHostDatabase(
   const file = stateDatabase(root);
   const deadline = Date.now() + (options.wait ?? HOST_WAIT_MS);
   for (;;) {
-    const claim = acquireLock(root, PROCESS_LOCK);
+    const claim = acquireLock(root, DB_INIT_LOCK);
     if ("release" in claim) {
       try {
         return await initializeDatabase(file, options);
@@ -406,26 +406,12 @@ export async function openHostDatabase(
         claim.release();
       }
     }
-    if (holdsLock(join(root, "locks", PROCESS_LOCK))) {
+    if (holdsLock(join(root, "locks", DB_INIT_LOCK))) {
       return await initializeDatabase(file, options);
-    }
-    let opened: MarblesDatabase | undefined;
-    try {
-      opened = await openDatabase(file, options);
-    } catch (error) {
-      if (!(error instanceof IncompatibleDatabaseError)) {
-        throw error;
-      }
-      if (Date.now() >= deadline) {
-        throw error;
-      }
-    }
-    if (opened !== undefined) {
-      return opened;
     }
     if (Date.now() >= deadline) {
       throw new IncompatibleDatabaseError(
-        `there is no Marbles database at ${file} yet, and ${claim.holder} holds the state root, so this host does not make one; start the Marbles process, or retry once it is up`
+        `could not initialize the Marbles database at ${file}: ${claim.holder} holds the database initialization lock; retry once it finishes`
       );
     }
     await new Promise((settle) => setTimeout(settle, HOST_RETRY_MS));

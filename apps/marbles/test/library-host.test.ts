@@ -17,7 +17,7 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { type Daemon, startDaemon } from "~/process/daemon";
 import { recordSpawned } from "~/process/spawned";
-import { acquireLock, PROCESS_LOCK } from "~/state/locks";
+import { DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
 import { insideState, workspaceState } from "~/state/workspace";
 import { testHome } from "./helpers/home";
 import { readWorkspace, recordWorkspace } from "./helpers/registry";
@@ -34,6 +34,7 @@ function scratch(): string {
   return mkdtempSync(join(tmpdir(), "mlh-"));
 }
 
+const dbInitLock = (state: string) => join(state, "locks", DB_INIT_LOCK);
 const processLock = (state: string) => join(state, "locks", PROCESS_LOCK);
 
 function newerBuild(dir: string): string {
@@ -113,9 +114,10 @@ await host.close();
     const { id } = workspaceState(state, workspace);
     expect(await readWorkspace(state, id)).toMatchObject({ hosted: false, id });
     expect(lockHolder(processLock(state))).toBeUndefined();
+    expect(lockHolder(dbInitLock(state))).toBeUndefined();
   }, 60_000);
 
-  it("migrates a database that is behind when no other process holds the state root", async () => {
+  it("migrates a database that is behind and releases locks/db-init", async () => {
     const state = join(scratch(), "state");
     await current(state);
     const next = newerBuild(scratch());
@@ -133,27 +135,33 @@ await host.close();
     );
     expect(record?.id).toBe(workspace.id);
     expect(lockHolder(processLock(state))).toBeUndefined();
+    expect(lockHolder(dbInitLock(state))).toBeUndefined();
   });
 
-  it("holds the state root's lock while it migrates, and lets it go before it records", async () => {
+  it("releases locks/db-init before returning and does not touch locks/process", async () => {
     const state = join(scratch(), "state");
     const workspace = workspaceState(state, scratch());
-    const seen: (number | undefined)[] = [];
+    const seen: { dbInit: number | undefined; process: number | undefined }[] =
+      [];
     const { touch } = WorkspaceRegistry.prototype;
     vi.spyOn(WorkspaceRegistry.prototype, "touch").mockImplementation(function (
       this: WorkspaceRegistry,
       ...args
     ) {
-      seen.push(lockHolder(processLock(state)));
+      seen.push({
+        dbInit: lockHolder(dbInitLock(state)),
+        process: lockHolder(processLock(state)),
+      });
       return touch.apply(this, args);
     });
     await recordWorkspace(state, workspace, null);
     expect((await readWorkspace(state, workspace.id))?.id).toBe(workspace.id);
-    expect(seen).toEqual([undefined]);
+    expect(seen).toEqual([{ dbInit: undefined, process: undefined }]);
     expect(lockHolder(processLock(state))).toBeUndefined();
+    expect(lockHolder(dbInitLock(state))).toBeUndefined();
   });
 
-  it("never migrates while a Marbles process holds the state root", async () => {
+  it("does not collide with locks/process held by a running Marbles process", async () => {
     const state = join(scratch(), "state");
     await current(state);
     const script = join(scratch(), "daemon-claim.ts");
@@ -176,32 +184,61 @@ setInterval(() => undefined, 1000);
         });
         daemon.once("exit", (code) => failed(new Error(`exited ${code}`)));
       });
-      const next = newerBuild(scratch());
-      await expect(
-        recordWorkspace(state, workspaceState(state, scratch()), null, {
-          migrations: next,
-          wait: 200,
-        })
-      ).rejects.toBeInstanceOf(IncompatibleDatabaseError);
-      expect(await applied(state)).toBe(journalLength(MIGRATIONS));
+      const workspace = workspaceState(state, scratch());
+      await recordWorkspace(state, workspace, null);
+      expect((await readWorkspace(state, workspace.id))?.id).toBe(workspace.id);
       expect(lockHolder(processLock(state))).toBe(daemon.pid);
+      expect(lockHolder(dbInitLock(state))).toBeUndefined();
     } finally {
       daemon.kill("SIGKILL");
     }
   });
 
-  it("waits for another host that holds the state root, then makes the database itself", async () => {
+  it("waits for another process holding locks/db-init and times out when it stays held", async () => {
     const state = join(scratch(), "state");
-    const lock = acquireLock(state, PROCESS_LOCK);
-    if (!("release" in lock)) {
-      throw new Error("the lock was not free");
+    const script = join(scratch(), "db-init-holder.ts");
+    const release = join(scratch(), "release");
+    writeFileSync(
+      script,
+      `import { existsSync } from "node:fs";
+import { acquireLock, DB_INIT_LOCK } from ${JSON.stringify(join(SRC, "state/locks.ts"))};
+const lock = acquireLock(${JSON.stringify(state)}, DB_INIT_LOCK);
+if (!("release" in lock)) {
+  throw new Error("locks/db-init was not free");
+}
+process.stdout.write("held\\n");
+while (!existsSync(${JSON.stringify(release)})) {
+  await new Promise((settle) => setTimeout(settle, 20));
+}
+lock.release();
+`
+    );
+    const holder = spawn("bun", [script], { cwd: resolve(".") });
+    recordSpawned(holder.pid, false);
+    try {
+      await new Promise<void>((ready, failed) => {
+        holder.stdout?.on("data", (chunk: Buffer) => {
+          if (chunk.toString().includes("held")) {
+            ready();
+          }
+        });
+        holder.once("exit", (code) => failed(new Error(`exited ${code}`)));
+      });
+      await expect(
+        recordWorkspace(state, workspaceState(state, scratch()), null, {
+          wait: 150,
+        })
+      ).rejects.toBeInstanceOf(IncompatibleDatabaseError);
+      const workspace = workspaceState(state, scratch());
+      const recording = recordWorkspace(state, workspace, null, { wait: 5000 });
+      await new Promise((settle) => setTimeout(settle, 150));
+      writeFileSync(release, "");
+      await recording;
+      expect((await readWorkspace(state, workspace.id))?.id).toBe(workspace.id);
+      expect(lockHolder(dbInitLock(state))).toBeUndefined();
+    } finally {
+      holder.kill("SIGKILL");
     }
-    const workspace = workspaceState(state, scratch());
-    const recording = recordWorkspace(state, workspace, null, { wait: 5000 });
-    await new Promise((settle) => setTimeout(settle, 200));
-    lock.release();
-    await recording;
-    expect((await readWorkspace(state, workspace.id))?.id).toBe(workspace.id);
   });
 
   it("starts beside another host, both recorded and the database migrated once", async () => {
@@ -261,6 +298,7 @@ await recordWorkspace(state, workspaceState(state, ${JSON.stringify(workspace)})
     }
     expect(await applied(state)).toBe(journalLength(MIGRATIONS));
     expect(lockHolder(processLock(state))).toBeUndefined();
+    expect(lockHolder(dbInitLock(state))).toBeUndefined();
   }, 60_000);
 
   it("records beside a Marbles process in its own process without taking its claim", async () => {

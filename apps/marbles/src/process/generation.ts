@@ -1,37 +1,42 @@
 import { connect as connectSocket, type Socket } from "node:net";
 import { thisProcess } from "@foundry/lib/node/process-identity";
-
+import { TaskError } from "@foundry/tasks";
+import { WorkspaceRegistry } from "~/database/workspaces";
 import { layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
-import type { QueuedAdoption } from "~/lib/runs";
-import { dispatchSchema } from "~/model/dispatch";
+import type { WorkspaceSummary } from "~/model/connection";
+import { RunNotFoundError } from "~/model/errors";
 import { Channel, socketTransport } from "~/process/channel";
 import {
-  runListQuerySchema,
+  type CommandHandlers,
+  type CommandMethod,
+  DaemonCommandError,
+  dispatchCommand,
+  isCommandMethod,
+} from "~/process/contract";
+import {
   type SetupDraftParams,
   workspaceIdSchema,
 } from "~/process/contract-schemas";
 import type {
+  GenerationCommandContext,
   LoadResult,
   WorkspaceLoadResult,
-  WorkspaceMethod,
 } from "~/process/protocol";
 import {
-  activityRecordsSchema,
   DAEMON_METHODS,
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
-  handedParamsSchema,
+  generationCommandEnvelopeSchema,
   hostParamsSchema,
-  isWorkspaceMethod,
-  liveRunsSchema,
   MAX_LINE_BYTES,
-  queuedParamsSchema,
   retireParamsSchema,
   startParamsSchema,
-  workspaceIdPassthroughSchema,
 } from "~/process/protocol";
+import { resourceCommands } from "~/process/routes/resources";
+import { workspaceReadCommands } from "~/process/routes/workspaces";
 import { envFilesLoaded } from "~/process/runtime";
+import { insideState } from "~/state/workspace";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import type { StagedWorkspaces, WorkspaceLoad } from "~/workspace/hosted";
 import { HostedWorkspaces } from "~/workspace/hosted";
@@ -41,7 +46,6 @@ import {
   SETUP_STEP,
   type SetupInput,
 } from "~/workspace/setup-step";
-import { taskCommandSchema, taskOutcome } from "~/workspace/tasks";
 
 interface GenerationArgs {
   readonly artifacts: string;
@@ -49,6 +53,23 @@ interface GenerationArgs {
   readonly spawned: string;
   readonly state: string;
   readonly token: string;
+}
+
+type GenerationCommandMethod = Exclude<
+  CommandMethod,
+  "workspaces.attach" | "workspaces.detach" | "workspaces.reload"
+>;
+
+const DAEMON_ONLY_COMMANDS: ReadonlySet<CommandMethod> = new Set([
+  "workspaces.attach",
+  "workspaces.detach",
+  "workspaces.reload",
+]);
+
+function isGenerationCommand(
+  method: string
+): method is GenerationCommandMethod {
+  return isCommandMethod(method) && !DAEMON_ONLY_COMMANDS.has(method);
 }
 
 function parseArgs(argv: readonly string[]): GenerationArgs {
@@ -79,106 +100,6 @@ function parseArgs(argv: readonly string[]): GenerationArgs {
   };
 }
 
-type Params = Record<string, unknown>;
-
-function params(value: unknown): Params {
-  return typeof value === "object" && value !== null ? (value as Params) : {};
-}
-
-function text(value: unknown, name: string): string {
-  if (typeof value !== "string") {
-    throw new Error(`"${name}" must be a string`);
-  }
-  return value;
-}
-
-function optionalText(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function call(
-  host: GenerationHost,
-  method: WorkspaceMethod,
-  raw: unknown
-): Promise<unknown> {
-  const p = params(raw);
-  const { runs } = host.actions;
-  switch (method) {
-    case "answer":
-      return host.actions.answer(
-        text(p.entryId, "entryId"),
-        p.answer as Parameters<typeof host.actions.answer>[1]
-      );
-    case "cancel":
-      return runs.cancel(text(p.runId, "runId"));
-    case "cancelRun":
-      return host.cancelRun(text(p.runId, "runId"));
-    case "deleteTrigger":
-      return runs.deleteTrigger(text(p.triggerId, "triggerId"));
-    case "describe":
-      return host.describe();
-    case "dispatchAgent":
-      return host.dispatchAgent(dispatchSchema.parse(p));
-    case "dispatchWorkflow":
-      return host.dispatchWorkflow(text(p.name, "name"), p.input, {
-        ...(p.key === undefined ? {} : { key: text(p.key, "key") }),
-      });
-    case "getRun":
-      return host.getRun(text(p.runId, "runId"));
-    case "launch":
-      return host.actions.launch(
-        text(p.name, "name"),
-        p.input as Parameters<typeof host.actions.launch>[1]
-      );
-    case "listRuns":
-      return host.listRuns(runListQuerySchema.parse(p.query ?? {}));
-    case "pause":
-      return runs.pause(text(p.runId, "runId"), text(p.stepId, "stepId"));
-    case "providerUsage":
-      return host.providerUsage({ force: p.force === true });
-    case "resume":
-      return runs.resume(
-        text(p.runId, "runId"),
-        text(p.stepId, "stepId"),
-        optionalText(p.prompt)
-      );
-    case "roll":
-      return host.roll(text(p.name, "name"), p.input);
-    case "send":
-      return runs.send(text(p.runId, "runId"), text(p.stepId, "stepId"), {
-        target: text(p.target, "target"),
-        text: text(p.text, "text"),
-      });
-    case "setTriggerEnabled":
-      return runs.setTriggerEnabled(
-        text(p.triggerId, "triggerId"),
-        p.enabled === true
-      );
-    case "snapshot":
-      return host.snapshot(
-        liveRunsSchema.parse(p.live ?? []),
-        activityRecordsSchema.parse(p.activities ?? [])
-      );
-    case "steer":
-      return runs.steer(
-        text(p.runId, "runId"),
-        text(p.stepId, "stepId"),
-        text(p.prompt, "prompt")
-      );
-    case "stopActivity":
-      return runs.stopActivity(
-        text(p.sessionId, "sessionId"),
-        text(p.activityId, "activityId")
-      );
-    case "tasks":
-      return taskOutcome(host.tasks(taskCommandSchema.parse(p.command)));
-    default:
-      return Promise.reject(
-        new Error(`no workspace method "${String(method satisfies never)}"`)
-      );
-  }
-}
-
 function dial(path: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = connectSocket(path);
@@ -196,7 +117,55 @@ function loadResult(load: WorkspaceLoad): WorkspaceLoadResult {
     : { error: load.error.message, root: load.root };
 }
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function commandError(
+  code: ConstructorParameters<typeof DaemonCommandError>[0],
+  message: string,
+  cause: unknown
+): DaemonCommandError {
+  return new DaemonCommandError(code, message, { cause });
+}
+
+async function mapTaskError<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof TaskError) {
+      throw commandError(error.code, error.message, error);
+    }
+    throw error;
+  }
+}
+
+async function mapRunNotFound<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof RunNotFoundError) {
+      throw commandError("not_found", error.message, error);
+    }
+    throw error;
+  }
+}
+
 const CANCEL_STOP_GRACE_MS = 5000;
+const ORPHAN_RECOVERY_MS = 2000;
 
 interface Ticking {
   readonly cancel: AbortController;
@@ -207,6 +176,7 @@ interface Ticking {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   let hosted: HostedWorkspaces | undefined;
+  let opening: Promise<HostedWorkspaces> | undefined;
   let staged: StagedWorkspaces | undefined;
   const ticking = new Map<string, Ticking>();
   const loops = new Set<Ticking>();
@@ -228,6 +198,26 @@ async function main(): Promise<void> {
     }
   };
 
+  const recoverLoop = async (
+    host: WorkspaceHost,
+    signal: AbortSignal
+  ): Promise<void> => {
+    while (!signal.aborted) {
+      await waitAbortable(ORPHAN_RECOVERY_MS, signal);
+      if (signal.aborted || retiring !== undefined || stopping !== undefined) {
+        return;
+      }
+      try {
+        await host.engine.recoverRuns();
+      } catch (error) {
+        notify(GENERATION_NOTIFICATIONS.line, {
+          line: `[recovery] ${error instanceof Error ? error.message : String(error)}`,
+          root: host.root,
+        });
+      }
+    }
+  };
+
   const tick = (host: WorkspaceHost): void => {
     const stop = new AbortController();
     const cancel = new AbortController();
@@ -237,7 +227,10 @@ async function main(): Promise<void> {
           ? "Ready · no triggers configured"
           : "Watching triggers"
       );
-      await host.run(stop.signal, cancel.signal);
+      await Promise.all([
+        host.run(stop.signal, cancel.signal),
+        recoverLoop(host, stop.signal),
+      ]);
     })().catch((error: unknown) =>
       notify(GENERATION_NOTIFICATIONS.line, {
         line: `[schedule] ${String(error)}`,
@@ -274,8 +267,11 @@ async function main(): Promise<void> {
       .catch((error: unknown) => host.setStatus(`[feed] ${String(error)}`));
   };
 
-  const open = async (): Promise<HostedWorkspaces> => {
-    hosted ??= await HostedWorkspaces.open({
+  const open = (): Promise<HostedWorkspaces> => {
+    if (hosted !== undefined) {
+      return Promise.resolve(hosted);
+    }
+    opening ??= HostedWorkspaces.open({
       artifacts: args.artifacts,
       askable: true,
       prepare(engine: Engine) {
@@ -293,8 +289,216 @@ async function main(): Promise<void> {
       },
       spawned: args.spawned,
       state: args.state,
+    }).then(
+      (opened) => {
+        hosted = opened;
+        return opened;
+      },
+      (error: unknown) => {
+        opening = undefined;
+        throw error;
+      }
+    );
+    return opening;
+  };
+
+  const hostOf = (
+    all: HostedWorkspaces,
+    id: string
+  ): GenerationHost | undefined => all.list().find((each) => each.id === id);
+
+  const requireHost = async (
+    all: HostedWorkspaces,
+    registry: WorkspaceRegistry,
+    id: string
+  ): Promise<GenerationHost> => {
+    const host = hostOf(all, id);
+    if (host !== undefined) {
+      return host;
+    }
+    const recorded = await registry.read(id);
+    if (recorded === undefined) {
+      throw new DaemonCommandError(
+        "not_found",
+        `no workspace "${id}" is known`
+      );
+    }
+    throw new DaemonCommandError(
+      "not_hosted",
+      `no workspace "${id}" is hosted`,
+      {
+        hint: `Run \`marbles start\` in ${recorded.root}.`,
+      }
+    );
+  };
+
+  const hostedMapOf = (
+    all: HostedWorkspaces,
+    context?: GenerationCommandContext
+  ): Map<string, WorkspaceSummary> => {
+    if (context?.hosted !== undefined) {
+      return new Map(
+        context.hosted.map((summary) => [summary.id, summary] as const)
+      );
+    }
+    return new Map(
+      all.list().map((host) => [
+        host.id,
+        {
+          config: host.config,
+          id: host.id,
+          pid: process.pid,
+          root: host.root,
+          state: "ready" as const,
+        },
+      ])
+    );
+  };
+
+  const dispatchGenerationCommand = async (
+    method: GenerationCommandMethod,
+    raw: unknown
+  ): Promise<unknown> => {
+    const { context, params } = generationCommandEnvelopeSchema.parse(
+      raw ?? {}
+    );
+    const all = await open();
+    const acceptWorkspace = (workspaceId: string) =>
+      insideState(args.state, workspaceId);
+    const registry = new WorkspaceRegistry({
+      acceptWorkspace,
+      database: all.database,
     });
-    return hosted;
+    const hostedMap = hostedMapOf(all, context);
+    const hostFor = (id: string) => requireHost(all, registry, id);
+    const handlers: Pick<CommandHandlers, GenerationCommandMethod> = {
+      ...resourceCommands({
+        acceptWorkspace,
+        database: all.database,
+        getHost: (id) => hostOf(all, id),
+        hosted: hostedMap,
+        registry,
+      }),
+      ...workspaceReadCommands({
+        hosted: hostedMap,
+        registry,
+        stateRoot: args.state,
+      }),
+      async "activities.stop"({ activityId, sessionId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.stopActivity(
+          sessionId,
+          activityId
+        );
+        return null;
+      },
+      async "dashboard.snapshot"({ workspace }) {
+        return await (await hostFor(workspace)).snapshot(
+          context?.live ?? [],
+          context?.activities ?? []
+        );
+      },
+      async "feed.answer"({ answer, entryId, workspace }) {
+        await (await hostFor(workspace)).actions.answer(entryId, answer);
+        return null;
+      },
+      async "provider.usage"({ force, workspace }) {
+        return await (await hostFor(workspace)).providerUsage({
+          force: force === true,
+        });
+      },
+      async "runs.abort"({ runId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.cancel(runId);
+        return null;
+      },
+      async "runs.cancel"({ runId, workspace }) {
+        return await mapRunNotFound(
+          (await hostFor(workspace)).cancelRun(runId)
+        );
+      },
+      async "runs.dispatchAgent"({ workspace, ...options }) {
+        return await (await hostFor(workspace)).dispatchAgent(options);
+      },
+      async "runs.dispatchWorkflow"({ input, key, name, workspace }) {
+        return await (await hostFor(workspace)).dispatchWorkflow(
+          name,
+          input,
+          key === undefined ? {} : { key }
+        );
+      },
+      async "runs.launch"({ input, name, workspace }) {
+        const runId = await (await hostFor(workspace)).actions.launch(
+          name,
+          input
+        );
+        return { runId };
+      },
+      async "runs.pause"({ runId, stepId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.pause(runId, stepId);
+        return null;
+      },
+      async "runs.resume"({ prompt, runId, stepId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.resume(
+          runId,
+          stepId,
+          prompt
+        );
+        return null;
+      },
+      async "runs.roll"({ input, name, workspace }) {
+        return await (await hostFor(workspace)).roll(name, input);
+      },
+      async "runs.send"({ runId, stepId, target, text, workspace }) {
+        await (await hostFor(workspace)).actions.runs.send(runId, stepId, {
+          target,
+          text,
+        });
+        return null;
+      },
+      async "runs.steer"({ prompt, runId, stepId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.steer(
+          runId,
+          stepId,
+          prompt
+        );
+        return null;
+      },
+      async "tasks.create"({ tasks, workspace }) {
+        const created = await mapTaskError(
+          (await hostFor(workspace)).tasks({ kind: "create", tasks })
+        );
+        return { tasks: [...created] };
+      },
+      async "tasks.remove"({ expectedRevision, id, workspace }) {
+        return await mapTaskError(
+          (await hostFor(workspace)).tasks({
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            id,
+            kind: "remove",
+          })
+        );
+      },
+      async "tasks.update"({ updates, workspace }) {
+        const updated = await mapTaskError(
+          (await hostFor(workspace)).tasks({ kind: "update", updates })
+        );
+        return { tasks: [...updated] };
+      },
+      async "triggers.delete"({ triggerId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.deleteTrigger(triggerId);
+        return null;
+      },
+      async "triggers.setEnabled"({ enabled, triggerId, workspace }) {
+        await (await hostFor(workspace)).actions.runs.setTriggerEnabled(
+          triggerId,
+          enabled
+        );
+        return null;
+      },
+      async "workspaces.describe"({ id }) {
+        return await (await hostFor(id)).describe();
+      },
+    };
+    return await dispatchCommand(method, params, handlers);
   };
 
   const load = async (): Promise<LoadResult> => {
@@ -390,13 +594,7 @@ async function main(): Promise<void> {
       const loop = ticking.get(each.id);
       loop?.stop.abort();
     }
-    const handing = hosts.map((each) =>
-      each.engine.retire(successor, {
-        onHanded(runId) {
-          notify(GENERATION_NOTIFICATIONS.handed, { id: each.id, runId });
-        },
-      })
-    );
+    const handing = hosts.map((each) => each.engine.retire(successor));
     retiring = (async () => {
       const retired = await Promise.allSettled(handing);
       await Promise.all(
@@ -410,20 +608,27 @@ async function main(): Promise<void> {
     await Promise.all(handing);
   };
 
-  const takeHanded = async (raw: unknown): Promise<boolean> => {
-    const { id, runId } = handedParamsSchema.parse(raw);
-    if (retiring !== undefined || stopping !== undefined) {
-      return false;
+  const recoverNow = async (): Promise<void> => {
+    if (
+      retiring !== undefined ||
+      stopping !== undefined ||
+      hosted === undefined
+    ) {
+      return;
     }
-    return await workspaces().get(id).engine.takeHanded(runId);
-  };
-
-  const adoptQueued = async (raw: unknown): Promise<QueuedAdoption> => {
-    const { id, owner, runId } = queuedParamsSchema.parse(raw);
-    if (retiring !== undefined || stopping !== undefined) {
-      return { taken: false, why: "its generation is retiring or stopping" };
+    for (const host of hosted.list()) {
+      if (unhosting.has(host.id)) {
+        continue;
+      }
+      try {
+        await host.engine.recoverRuns();
+      } catch (error) {
+        notify(GENERATION_NOTIFICATIONS.line, {
+          line: `[recovery] ${error instanceof Error ? error.message : String(error)}`,
+          root: host.root,
+        });
+      }
     }
-    return await workspaces().get(id).engine.adoptQueued(runId, owner);
   };
 
   const liveWork = async (raw: unknown): Promise<unknown> => {
@@ -496,30 +701,22 @@ async function main(): Promise<void> {
           return unhost(raw);
         case GENERATION_METHODS.retire:
           return retire(raw);
-        case GENERATION_METHODS.takeHanded:
-          return takeHanded(raw);
-        case GENERATION_METHODS.takeQueued:
-          return adoptQueued(raw);
+        case GENERATION_METHODS.recover:
+          return recoverNow();
         case GENERATION_METHODS.liveWork:
           return liveWork(raw);
         default:
           break;
       }
-      if (!method.startsWith("workspace.")) {
-        return Promise.reject(new Error(`no generation method "${method}"`));
+      if (isGenerationCommand(method)) {
+        return dispatchGenerationCommand(method, raw);
       }
-      const name = method.slice("workspace.".length);
-      if (!isWorkspaceMethod(name)) {
-        return Promise.reject(new Error(`no workspace method "${name}"`));
-      }
-      const { id, ...rest } = workspaceIdPassthroughSchema.parse(raw);
-      let target: GenerationHost;
-      try {
-        target = workspaces().get(id);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return call(target, name, rest);
+      return Promise.reject(
+        new DaemonCommandError(
+          "unknown_command",
+          `no generation method "${method}"`
+        )
+      );
     },
   });
   await channel.request(DAEMON_METHODS.register, { token: args.token });

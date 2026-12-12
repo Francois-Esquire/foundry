@@ -427,7 +427,7 @@ export function parseCommandResult<K extends CommandMethod>(
 export async function dispatchCommand<K extends CommandMethod>(
   method: K,
   rawParams: unknown,
-  handlers: CommandHandlers,
+  handlers: Pick<CommandHandlers, K>,
   options?: { readonly acceptingWork?: boolean }
 ): Promise<CommandResult<K>> {
   if (commandStartsWork(method) && options?.acceptingWork === false) {
