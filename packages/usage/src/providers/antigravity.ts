@@ -1,0 +1,283 @@
+import { spawn as nodeSpawn } from "node:child_process";
+import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  recordChild,
+  spawnRecordEnvironment,
+} from "@foundry/lib/node/spawn-record";
+
+import { defineProvider } from "../provider";
+import type { Reading } from "../snapshot";
+import {
+  type AntigravityEnvBillingDetection,
+  detectAntigravityEnvBilling,
+  readAntigravityLimits,
+  type SpawnAntigravity,
+} from "./antigravity/limits";
+import { type Env, exists, expandHome } from "./machine";
+
+export type {
+  AntigravityEnvBillingDetection,
+  SpawnAntigravity,
+} from "./antigravity/limits";
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure usage decoder and env billing detector.
+export {
+  decodeAntigravityUsageOutput,
+  detectAntigravityEnvBilling,
+} from "./antigravity/limits";
+
+export type AntigravityAuthMethod =
+  | "oauth-personal"
+  | "oauth-business"
+  | "gemini-api-key"
+  | "agent-platform";
+
+export interface AntigravityOptions {
+  readonly auth?: "login" | "env";
+  readonly authMethod?: AntigravityAuthMethod;
+  readonly binPath?: string;
+  readonly configDir?: string;
+  readonly env?: Env;
+}
+
+export interface AntigravityMachine {
+  readonly auth?: "login" | "env";
+  readonly binPath?: string;
+  readonly env?: Env;
+  readonly home?: string;
+  readonly spawn?: SpawnAntigravity;
+  readonly timeoutMs?: number;
+}
+
+interface AntigravityCredential {
+  readonly auth: "login" | "env";
+  readonly authMethod?: AntigravityAuthMethod;
+  readonly binPath?: string;
+  readonly configDir: string;
+  readonly detected?: AntigravityEnvBillingDetection;
+  readonly env?: Env;
+  readonly home: string;
+  readonly scoped: boolean;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const SIGN_IN_REQUIRED_MESSAGE =
+  "Sign in with Google to see Antigravity limits.";
+const OAUTH_STRIPPED_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+]);
+
+const spawnAntigravity: SpawnAntigravity = (command, args, options) => {
+  const child = nodeSpawn(command, args, {
+    ...options,
+    env: { ...spawnRecordEnvironment(), ...options.env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  recordChild(child);
+  return child;
+};
+
+const shouldStripUsageEnvKey = (key: string): boolean => {
+  const upper = key.toUpperCase();
+  return (
+    OAUTH_STRIPPED_ENV_KEYS.has(upper) || upper.startsWith("GOOGLE_CLOUD_")
+  );
+};
+
+const usageEnvOf = (
+  env: Env,
+  geminiHome: string,
+  home: string,
+  isolated = false
+): Record<string, string> => {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !shouldStripUsageEnvKey(key)) {
+      result[key] = value;
+    }
+  }
+  result.HOME = home;
+  if (isolated || env.USERPROFILE !== undefined) {
+    result.USERPROFILE = home;
+  }
+  if (isolated) {
+    result.SSH_CONNECTION = env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+  }
+  result.GEMINI_HOME = geminiHome;
+  result.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  result.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  return result;
+};
+
+const copyPrivateFile = async (
+  source: string,
+  destination: string
+): Promise<void> => {
+  await copyFile(source, destination);
+  await chmod(destination, 0o600);
+};
+
+const readScopedAntigravityLimits = async (params: {
+  readonly binPath?: string;
+  readonly configDir: string;
+  readonly env: Env;
+  readonly signal?: AbortSignal;
+  readonly spawn: SpawnAntigravity;
+  readonly timeoutMs: number;
+}): Promise<Reading> => {
+  const acpOAuthToken = join(
+    params.configDir,
+    "antigravity-acp",
+    "antigravity-oauth-token"
+  );
+  const cliOAuthToken = join(
+    params.configDir,
+    "antigravity-cli",
+    "antigravity-oauth-token"
+  );
+  const acpTokenJson = join(
+    params.configDir,
+    "antigravity-acp",
+    "acp_token.json"
+  );
+  const [hasAcpOAuth, hasCliOAuth, hasAcpJson] = await Promise.all([
+    exists(acpOAuthToken),
+    exists(cliOAuthToken),
+    exists(acpTokenJson),
+  ]);
+  params.signal?.throwIfAborted();
+  if (!(hasAcpOAuth || hasCliOAuth || hasAcpJson)) {
+    return { limits: [], unsupported: SIGN_IN_REQUIRED_MESSAGE };
+  }
+
+  const tempHome = await mkdtemp(join(tmpdir(), "foundry-agy-usage-"));
+  try {
+    await chmod(tempHome, 0o700);
+    const isolatedGemini = join(tempHome, ".gemini");
+    const cliDir = join(isolatedGemini, "antigravity-cli");
+    const acpDir = join(isolatedGemini, "antigravity-acp");
+    await mkdir(cliDir, { mode: 0o700, recursive: true });
+    await mkdir(acpDir, { mode: 0o700, recursive: true });
+    if (hasAcpOAuth) {
+      await copyPrivateFile(
+        acpOAuthToken,
+        join(cliDir, "antigravity-oauth-token")
+      );
+      await copyPrivateFile(
+        acpOAuthToken,
+        join(acpDir, "antigravity-oauth-token")
+      );
+    } else if (hasCliOAuth) {
+      await copyPrivateFile(
+        cliOAuthToken,
+        join(cliDir, "antigravity-oauth-token")
+      );
+    }
+    if (hasAcpJson) {
+      await copyPrivateFile(acpTokenJson, join(acpDir, "acp_token.json"));
+    }
+    return await readAntigravityLimits({
+      ...(params.binPath ? { binPath: params.binPath } : {}),
+      cwd: tempHome,
+      env: usageEnvOf(params.env, isolatedGemini, tempHome, true),
+      ...(params.signal ? { signal: params.signal } : {}),
+      spawn: params.spawn,
+      timeoutMs: params.timeoutMs,
+    });
+  } finally {
+    await rm(tempHome, { force: true, recursive: true }).catch(() => undefined);
+  }
+};
+
+export const createAntigravity = (machine: AntigravityMachine = {}) => {
+  const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
+  const homeOf = (env: Env): string =>
+    machine.home ?? (env.HOME?.trim() || homedir());
+  const defaultGeminiDirOf = (home: string) =>
+    expandHome(join(home, ".gemini"), home);
+  const geminiDirOf = (configDir: string | undefined, env: Env, home: string) =>
+    expandHome(
+      configDir ?? (env.GEMINI_HOME?.trim() || join(home, ".gemini")),
+      home
+    );
+
+  return defineProvider({
+    billing: (credential) => credential.detected?.billing,
+    credential: (options: AntigravityOptions): AntigravityCredential => {
+      const env = envOf(options.env);
+      const home = homeOf(env);
+      const auth = options.auth ?? machine.auth ?? "login";
+      const detected =
+        options.authMethod !== undefined || auth === "env"
+          ? detectAntigravityEnvBilling(env, options.authMethod)
+          : undefined;
+      const configDir = geminiDirOf(options.configDir, env, home);
+      return {
+        auth,
+        ...(options.authMethod === undefined
+          ? {}
+          : { authMethod: options.authMethod }),
+        ...(options.binPath !== undefined || machine.binPath !== undefined
+          ? { binPath: options.binPath ?? machine.binPath }
+          : {}),
+        configDir,
+        ...(detected === undefined ? {} : { detected }),
+        ...(options.env ? { env: options.env } : {}),
+        home,
+        scoped: configDir !== defaultGeminiDirOf(home),
+      };
+    },
+    detect: async () => {
+      const env = envOf();
+      const home = homeOf(env);
+      const geminiDir = geminiDirOf(undefined, env, home);
+      return (await exists(join(geminiDir, "antigravity-acp"))) ||
+        (await exists(join(geminiDir, "antigravity-cli")))
+        ? {}
+        : undefined;
+    },
+    id: "antigravity",
+    limits: async (credential, callOptions) => {
+      callOptions?.signal?.throwIfAborted();
+      if (credential.detected?.billing === "metered") {
+        return {
+          billing: "metered",
+          limits: [],
+          unsupported: credential.detected.reason,
+        };
+      }
+      const env = envOf(credential.env);
+      const spawn = machine.spawn ?? spawnAntigravity;
+      const timeoutMs = machine.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      if (credential.scoped) {
+        return await readScopedAntigravityLimits({
+          ...(credential.binPath ? { binPath: credential.binPath } : {}),
+          configDir: credential.configDir,
+          env,
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+          spawn,
+          timeoutMs,
+        });
+      }
+      return await readAntigravityLimits({
+        ...(credential.binPath ? { binPath: credential.binPath } : {}),
+        cwd: credential.home,
+        env: usageEnvOf(env, credential.configDir, credential.home),
+        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        spawn,
+        timeoutMs,
+      });
+    },
+  });
+};
+
+export type AntigravityProvider = ReturnType<typeof createAntigravity>;
+
+export const antigravity: AntigravityProvider = createAntigravity();

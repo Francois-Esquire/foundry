@@ -8,6 +8,9 @@
       "@foundry.sh/marbles": ["./src/authoring/index.ts"],
       "@foundry.sh/marbles/lib": ["./src/entries/lib.ts"],
       "@foundry.sh/marbles/providers": ["./src/authoring/providers.ts"],
+      "@foundry.sh/marbles/providers/antigravity": [
+        "./src/providers/antigravity.ts"
+      ],
       "@foundry.sh/marbles/providers/claude-code": [
         "./src/providers/claude-code.ts"
       ],

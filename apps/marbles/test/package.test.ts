@@ -415,6 +415,7 @@ test("the direct Claude Agent SDK installs cleanly at the tested version", async
 }, 120_000);
 
 const PROVIDER_ENTRIES = [
+  "providers/antigravity",
   "providers/claude-code",
   "providers/codex",
   "providers/gateway",
@@ -774,6 +775,7 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
       join(consumer, "providers.ts"),
       `
 import { defineProvider, type ProviderInstance, type ProviderPlugin, type ProviderSetup } from "@foundry.sh/marbles/providers";
+import { antigravity } from "@foundry.sh/marbles/providers/antigravity";
 import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { codex } from "@foundry.sh/marbles/providers/codex";
 import { gateway } from "@foundry.sh/marbles/providers/gateway";
@@ -791,7 +793,7 @@ const acme: ProviderPlugin<z.infer<typeof settings>> = defineProvider({
   label: "Acme",
   settings,
 });
-const all: readonly ProviderPlugin[] = [acme, claudeCode, codex, gateway, pi, vercel];
+const all: readonly ProviderPlugin[] = [acme, antigravity, claudeCode, codex, gateway, pi, vercel];
 // @ts-expect-error A provider needs create().
 defineProvider({ catalog: () => [], id: "broken", label: "Broken", settings });
 console.log(all.length);

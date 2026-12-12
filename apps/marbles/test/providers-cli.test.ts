@@ -118,6 +118,11 @@ describe("marbles providers CLI", () => {
           label: "Pi",
           reason: "pi not on PATH",
         },
+        {
+          id: "antigravity",
+          label: "Antigravity",
+          reason: "agy not on PATH",
+        },
       ],
     });
 
@@ -190,6 +195,11 @@ describe("marbles providers CLI", () => {
           id: "pi",
           label: "Pi",
           reason: "pi not on PATH",
+        },
+        {
+          id: "antigravity",
+          label: "Antigravity",
+          reason: "agy not on PATH",
         },
       ],
     });
@@ -315,7 +325,7 @@ describe("marbles providers CLI", () => {
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
-    ).toEqual(["pi"]);
+    ).toEqual(["pi", "antigravity"]);
 
     // 2. Concurrent initialize between discovery and save reports configured: true
     const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));

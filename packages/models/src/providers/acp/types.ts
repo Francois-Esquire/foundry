@@ -82,6 +82,7 @@ export interface AcpSessionMetaContext {
 export interface AcpConfigOptionValue {
   readonly category?: string;
   readonly configId?: string;
+  readonly validateOptions?: boolean;
   readonly value: string;
 }
 
@@ -160,6 +161,10 @@ export interface AcpDriverOptions {
   readonly postPromptSettleMs?: number;
   readonly preferResumeSession?: boolean;
   readonly protocolVersion?: number;
+  readonly resolveRuntimeModeId?: (
+    mode: RuntimeMode,
+    modes: Record<string, unknown>
+  ) => string | undefined;
   readonly runtimeModeMap?: Partial<Record<RuntimeMode, string>>;
   readonly sessionMeta?:
     | Readonly<Record<string, unknown>>
