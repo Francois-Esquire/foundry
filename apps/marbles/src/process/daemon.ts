@@ -3,6 +3,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
+import { isGone } from "@foundry/lib/node/process-identity";
 import type { Layout } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import {
@@ -12,7 +13,11 @@ import {
   stopGenerationProcess,
   withTimeout,
 } from "~/process/child";
-import { claimProcess, STATE_MODE } from "~/process/instance";
+import {
+  claimProcess,
+  readProcessGenerations,
+  STATE_MODE,
+} from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
   DAEMON_METHODS,
@@ -123,6 +128,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
   chmodSync(layout.state, STATE_MODE);
+  const priorGenerations = readProcessGenerations(layout.state);
   const claim = claimProcess(layout.state, {
     artifacts: layout.artifacts,
     host: "daemon",
@@ -135,9 +141,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   let nextId = 1;
+  const orphans: StewardGeneration[] = [];
+  for (const prior of priorGenerations) {
+    if (
+      prior.pid > 0 &&
+      prior.started !== null &&
+      !isGone({ pid: prior.pid, started: prior.started })
+    ) {
+      orphans.push({ ...prior, role: "retiring" });
+      const numericId = Number(prior.id);
+      if (Number.isInteger(numericId) && numericId >= nextId) {
+        nextId = numericId + 1;
+      }
+    }
+  }
   const generations = new Set<GenerationProcess>();
   let current: GenerationProcess | undefined;
   let refusedFingerprint: string | undefined;
+  let lastFailure: string | undefined;
   const clients = new Set<Client>();
   const sockets = new Set<Socket>();
   let closing: Promise<void> | undefined;
@@ -169,12 +190,32 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       .filter((gen) => gen.exit === undefined)
       .sort((a, b) => Number(b.id) - Number(a.id));
 
-  const liveSnapshots = (): StewardGeneration[] =>
-    liveList().map((gen) => ({
-      id: gen.id,
-      ...identityOf(gen),
-      role: gen.role,
-    }));
+  const pruneOrphans = (): boolean => {
+    const before = orphans.length;
+    for (let i = orphans.length - 1; i >= 0; i -= 1) {
+      const orphan = orphans[i];
+      if (
+        orphan === undefined ||
+        orphan.started === null ||
+        isGone({ pid: orphan.pid, started: orphan.started })
+      ) {
+        orphans.splice(i, 1);
+      }
+    }
+    return orphans.length !== before;
+  };
+
+  const liveSnapshots = (): StewardGeneration[] => {
+    pruneOrphans();
+    return [
+      ...liveList().map((gen) => ({
+        id: gen.id,
+        ...identityOf(gen),
+        role: gen.role,
+      })),
+      ...orphans,
+    ];
+  };
 
   const retiringPeers = (exclude?: GenerationProcess): StewardPeer[] =>
     liveList()
@@ -366,6 +407,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     await stopGenerationProcess(candidate, safePrint);
     if (replacing) {
+      lastFailure = why;
       scheduleReplace("the engine generation did not start");
     }
     return {
@@ -402,6 +444,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     candidate.since = Date.now();
+    lastFailure = undefined;
     candidate.started.resolve();
     syncStatus();
     notifyPeers();
@@ -437,6 +480,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
       await stopGenerationProcess(candidate, safePrint);
       if (!previousAlive) {
+        lastFailure = loaded.error;
         scheduleReplace("the engine generation did not load");
       }
       return {
@@ -468,11 +512,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return { id: alive.id, ok: true, ...identityOf(alive) };
         }
       }
-      if (
-        request.sender !== undefined &&
-        request.sender !== current &&
-        request.force !== true
-      ) {
+      if (request.sender !== undefined && request.sender !== current) {
         return { ok: false, superseded: true };
       }
       if (
@@ -522,8 +562,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (stopping) {
       throw codedError("not_ready", STOPPING_MSG);
     }
-    clock.clearTimeout(replaceTimer);
-    replaceTimer = undefined;
+    if (replaceTimer !== undefined) {
+      throw codedError(
+        "not_ready",
+        lastFailure ??
+          "no engine generation is running; replacement is scheduled"
+      );
+    }
     const outcome = await runSwap({
       ensureOnly: true,
       force: true,
@@ -569,7 +614,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const target = await ensureCurrent();
       try {
-        return await ask(target, method, params);
+        return await ask(target, GENERATION_METHODS.clientRequest, {
+          method,
+          ...(params === undefined ? {} : { params }),
+        });
       } catch (error) {
         if (
           attempt === 0 &&
@@ -788,9 +836,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const closed = Promise.withResolvers<void>();
   const server: Server = createServer(onConnection);
   const claimCheck = setInterval(() => {
-    claimGone();
+    if (!claimGone() && pruneOrphans()) {
+      syncStatus();
+    }
   }, CLAIM_CHECK_MS);
   claimCheck.unref();
+  if (orphans.length > 0) {
+    syncStatus();
+  }
 
   try {
     if (existsSync(layout.socket)) {

@@ -2097,4 +2097,122 @@ export const read = step("read").do(() => value);
     expect(await stored(fixture, fixture.summary.id)).toBe(false);
     fixture.client.close();
   }, 90_000);
+
+  it("keeps a workspace attached while a candidate swap is staging", async () => {
+    const home = testHome({ providers: false });
+    const rootA = join(home.path, "project-a");
+    const rootB = join(home.path, "project-b");
+    mkdirSync(rootA);
+    mkdirSync(rootB);
+    const loadingA = join(home.path, "loading-a");
+    const releaseA = join(home.path, "release-a");
+    const sourceA = join(rootA, "marbles.config.ts");
+    const sourceB = join(rootB, "marbles.config.ts");
+    writeFileSync(
+      sourceA,
+      'import { step } from "@foundry.sh/marbles";\nexport const where = step("where").do(() => process.pid);\n'
+    );
+    writeFileSync(
+      sourceB,
+      'import { step } from "@foundry.sh/marbles";\nexport const where = step("where").do(() => process.pid);\n'
+    );
+    daemons.push(
+      await startDaemon({ layout: home.layout, print: () => undefined })
+    );
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      const summaryA = await client.attach(sourceA);
+      const first = summaryA.pid ?? 0;
+
+      writeFileSync(
+        sourceA,
+        `import { existsSync, writeFileSync } from "node:fs";
+import { step } from "@foundry.sh/marbles";
+writeFileSync(${JSON.stringify(loadingA)}, String(process.pid));
+while (!existsSync(${JSON.stringify(releaseA)})) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+export const where = step("where").do(() => process.pid);
+`
+      );
+      await vi.waitFor(() => expect(existsSync(loadingA)).toBe(true), {
+        interval: 25,
+        timeout: 60_000,
+      });
+
+      const summaryB = await client.attach(sourceB);
+      expect(summaryB.state).toBe("ready");
+      expect(summaryB.pid).toBe(first);
+
+      writeFileSync(releaseA, "");
+      const second = await vi.waitFor(
+        async () => {
+          const list = await client.workspaces();
+          const a = list.find((entry) => entry.id === summaryA.id);
+          const b = list.find((entry) => entry.id === summaryB.id);
+          expect(a?.state).toBe("ready");
+          expect(a?.pid).not.toBe(first);
+          expect(b?.state).toBe("ready");
+          expect(b?.pid).toBe(a?.pid);
+          return a?.pid ?? 0;
+        },
+        { interval: 100, timeout: 60_000 }
+      );
+
+      expect((await client.workspace(summaryA).roll("where")).value).toBe(
+        second
+      );
+      expect((await client.workspace(summaryB).roll("where")).value).toBe(
+        second
+      );
+    } finally {
+      client.close();
+    }
+  }, 120_000);
+
+  it("retries a detach queued behind a reload against the promoted successor", async () => {
+    const home = testHome({ providers: false });
+    const root = join(home.path, "project");
+    mkdirSync(root);
+    const gate = join(home.path, "gate-reload");
+    const loading = join(home.path, "reload-loading");
+    const release = join(home.path, "reload-release");
+    const source = join(root, "marbles.config.ts");
+    writeFileSync(
+      source,
+      `import { existsSync, writeFileSync } from "node:fs";
+import { step } from "@foundry.sh/marbles";
+if (existsSync(${JSON.stringify(gate)})) {
+  writeFileSync(${JSON.stringify(loading)}, String(process.pid));
+  while (!existsSync(${JSON.stringify(release)})) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+export const where = step("where").do(() => process.pid);
+`
+    );
+    daemons.push(
+      await startDaemon({ layout: home.layout, print: () => undefined })
+    );
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      const summary = await client.attach(source);
+      writeFileSync(gate, "");
+      const reloading = client.reload(summary.id);
+      await vi.waitFor(() => expect(existsSync(loading)).toBe(true), {
+        interval: 25,
+        timeout: 60_000,
+      });
+
+      const detaching = client.detach(summary.id);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      writeFileSync(release, "");
+
+      await Promise.all([reloading, detaching]);
+      expect(await client.workspaces()).toEqual([]);
+      expect(await stored({ machine: home.layout }, summary.id)).toBe(false);
+    } finally {
+      client.close();
+    }
+  }, 120_000);
 });

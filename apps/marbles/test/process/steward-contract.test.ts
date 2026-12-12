@@ -1,3 +1,4 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -62,6 +63,7 @@ function readLoadCount(controlDir: string): number {
 
 const daemons: Daemon[] = [];
 const channels: Channel[] = [];
+const children: ChildProcess[] = [];
 
 afterEach(async () => {
   while (channels.length > 0) {
@@ -69,6 +71,9 @@ afterEach(async () => {
   }
   while (daemons.length > 0) {
     await daemons.pop()?.close();
+  }
+  while (children.length > 0) {
+    children.pop()?.kill("SIGKILL");
   }
 });
 
@@ -157,6 +162,10 @@ const token = args.get("token") ?? "";
 const controlDir = ${JSON.stringify(controlDir)};
 
 let genId = "0";
+let resolveRegistered: (() => void) | undefined;
+const registered = new Promise<void>((resolve) => {
+  resolveRegistered = resolve;
+});
 let peers: { id: string; pid: number; started: string | null }[] = [];
 let retiring = false;
 let nextReqId = 1;
@@ -216,48 +225,7 @@ function waitForRetireRelease(): Promise<void> {
   });
 }
 
-async function handleRequest(method: string, params: unknown): Promise<unknown> {
-  if (method === "load") {
-    appendFileSync(join(controlDir, "loads.log"), genId + "\\n");
-    const failFp = readControl("fail-load");
-    if (failFp !== undefined) {
-      return {
-        details: { reason: "mock load failure" },
-        error: "mock refused load: " + failFp,
-        fingerprint: failFp,
-        identity: { pid: process.pid, started: null },
-        ok: false,
-      };
-    }
-    return { ok: true };
-  }
-  if (method === "start") {
-    const p = (params ?? {}) as { peers?: typeof peers };
-    peers = p.peers ?? [];
-    writeFileSync(join(controlDir, "started-" + genId), JSON.stringify({ genId, peers, pid: process.pid }));
-    return { ok: true };
-  }
-  if (method === "retire") {
-    retiring = true;
-    waitForRetireRelease().then(() => {
-      setTimeout(() => process.exit(0), 20);
-    });
-    return null;
-  }
-  if (method === "stop") {
-    setTimeout(() => process.exit(0), 10);
-    return null;
-  }
-  if (method === "peerRequest") {
-    const req = (params ?? {}) as { method: string; params?: unknown };
-    return {
-      fromGenId: genId,
-      fromPid: process.pid,
-      method: req.method,
-      params: req.params ?? null,
-      retiring,
-    };
-  }
+async function handleClientRequest(method: string, params: unknown): Promise<unknown> {
   if (method === "mock.triggerReload") {
     return await request("steward.reload", params);
   }
@@ -299,6 +267,73 @@ async function handleRequest(method: string, params: unknown): Promise<unknown> 
     genId,
     pid: process.pid,
   };
+}
+
+async function handleRequest(method: string, params: unknown): Promise<unknown> {
+  await registered;
+  if (method === "load") {
+    appendFileSync(join(controlDir, "loads.log"), genId + "\\n");
+    const holdLoad = join(controlDir, "hold-load");
+    if (existsSync(holdLoad)) {
+      writeFileSync(join(controlDir, "load-entered-" + genId), String(process.pid));
+      await new Promise<void>((resolve) => {
+        const timer = setInterval(() => {
+          if (!existsSync(holdLoad)) {
+            clearInterval(timer);
+            resolve();
+          }
+        }, 20);
+      });
+    }
+    const failFp = readControl("fail-load");
+    if (failFp !== undefined) {
+      return {
+        details: { reason: "mock load failure" },
+        error: "mock refused load: " + failFp,
+        fingerprint: failFp,
+        identity: { pid: process.pid, started: null },
+        ok: false,
+      };
+    }
+    return { ok: true };
+  }
+  if (method === "start") {
+    const p = (params ?? {}) as { peers?: typeof peers };
+    peers = p.peers ?? [];
+    writeFileSync(join(controlDir, "started-" + genId), JSON.stringify({ genId, peers, pid: process.pid }));
+    return { ok: true };
+  }
+  if (method === "retire") {
+    retiring = true;
+    waitForRetireRelease().then(() => {
+      setTimeout(() => process.exit(0), 20);
+    });
+    return null;
+  }
+  if (method === "stop") {
+    setTimeout(() => process.exit(0), 10);
+    return null;
+  }
+  if (method === "peerRequest") {
+    const req = (params ?? {}) as { method: string; params?: unknown };
+    if (req.method === "mock.triggerReload") {
+      return await request("steward.reload", req.params);
+    }
+    return {
+      fromGenId: genId,
+      fromPid: process.pid,
+      method: req.method,
+      params: req.params ?? null,
+      retiring,
+    };
+  }
+  if (method === "clientRequest") {
+    const req = (params ?? {}) as { method: string; params?: unknown };
+    return handleClientRequest(req.method, req.params);
+  }
+  const unknown = new Error("unknown generation method: " + method) as Error & { code: string };
+  unknown.code = "unknown_command";
+  throw unknown;
 }
 
 let buf = "";
@@ -366,6 +401,7 @@ socket.once("connect", async () => {
   if (reply?.id) {
     genId = reply.id;
   }
+  resolveRegistered?.();
 });
 `
   );
@@ -415,6 +451,13 @@ describe("stateless steward black-box contract", () => {
       echoed: { method: "custom.unknown.opaqueMethod", params: opaquePayload },
       genId: "1",
     });
+
+    for (const internal of ["retire", "stop", "load", "start", "peerRequest"]) {
+      expect(await wire.request(internal, { probe: true })).toMatchObject({
+        echoed: { method: internal, params: { probe: true } },
+        genId: "1",
+      });
+    }
 
     const status = stewardStatusSchema.parse(
       await wire.request(DAEMON_METHODS.status)
@@ -537,6 +580,15 @@ describe("stateless steward black-box contract", () => {
       retiring: true,
     });
 
+    const loadsBeforeSuperseded = readLoadCount(controlDir);
+    const staleForced = await wire.request("mock.peerCall", {
+      genId: "1",
+      method: "mock.triggerReload",
+      params: { force: true, reason: "stale forced reload" },
+    });
+    expect(staleForced).toMatchObject({ ok: false, superseded: true });
+    expect(readLoadCount(controlDir)).toBe(loadsBeforeSuperseded);
+
     rmSync(join(controlDir, "hold-retire-1"), { force: true });
     await vi.waitFor(
       async () => {
@@ -569,6 +621,7 @@ describe("stateless steward black-box contract", () => {
   it("recovers automatically with bounded backoff when current crashes unexpectedly", async () => {
     const home = testHome({ providers: false });
     const mockEntry = writeMockGeneration(home.path);
+    const controlDir = join(home.path, "control");
     const clock = handClock();
     const daemon = await startDaemon({
       clock,
@@ -590,11 +643,19 @@ describe("stateless steward black-box contract", () => {
       interval: 25,
       timeout: 5000,
     });
+    await vi.waitFor(
+      async () => expect((await daemon.idle()).scheduled).toBe(true),
+      { interval: 25, timeout: 5000 }
+    );
     const beforeAdvance = stewardStatusSchema.parse(
       await wire.request(DAEMON_METHODS.status)
     );
     expect(beforeAdvance.generations).toEqual([]);
-    expect((await daemon.idle()).scheduled).toBe(true);
+
+    await expect(wire.request("opaque.ping")).rejects.toMatchObject({
+      code: "not_ready",
+    });
+    expect(readLoadCount(controlDir)).toBe(1);
 
     clock.advance(1000);
     await daemon.idle();
@@ -633,17 +694,123 @@ describe("stateless steward black-box contract", () => {
       interval: 25,
       timeout: 5000,
     });
+    await vi.waitFor(
+      async () => expect((await daemon.idle()).scheduled).toBe(true),
+      { interval: 25, timeout: 5000 }
+    );
 
-    const replies = (await Promise.all(
+    const holdLoad = join(controlDir, "hold-load");
+    writeFileSync(holdLoad, "hold");
+    clock.advance(1000);
+    await vi.waitFor(
+      () => expect(existsSync(join(controlDir, "load-entered-2"))).toBe(true),
+      { interval: 25, timeout: 10_000 }
+    );
+
+    const pendingReplies = Promise.all(
       Array.from({ length: 5 }, (_, i) =>
         wire.request("opaque.concurrent", { i })
       )
-    )) as readonly { readonly genId: string; readonly pid: number }[];
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(readLoadCount(controlDir)).toBe(2);
+
+    rmSync(holdLoad, { force: true });
+    const replies = (await pendingReplies) as readonly {
+      readonly genId: string;
+      readonly pid: number;
+    }[];
     expect(readLoadCount(controlDir)).toBe(2);
     for (const reply of replies) {
       expect(reply.genId).toBe("2");
       expect(reply.pid).toBe(replies[0]?.pid);
     }
+  }, 30_000);
+
+  it("preserves live prior-claim orphan generations across steward restart without routing peer calls to them", async () => {
+    const home = testHome({ providers: false });
+    const mockEntry = writeMockGeneration(home.path);
+    const orphan = spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 20000)"],
+      {
+        stdio: "ignore",
+      }
+    );
+    children.push(orphan);
+    const orphanPid = orphan.pid ?? 0;
+    expect(orphanPid).toBeGreaterThan(0);
+    const orphanStarted = nodeStartedAt(orphanPid);
+    expect(orphanStarted).not.toBeNull();
+
+    mkdirSync(home.layout.state, { recursive: true });
+    writeFileSync(
+      join(home.layout.state, "process.json"),
+      JSON.stringify({
+        generations: [
+          {
+            id: "1",
+            pid: orphanPid,
+            role: "current",
+            started: orphanStarted,
+          },
+        ],
+        host: "daemon",
+        pid: 999_999,
+        startedAt: new Date().toISOString(),
+        version: 1,
+      })
+    );
+
+    const daemon = await startDaemon({
+      generationEntry: mockEntry,
+      layout: home.layout,
+      print: () => undefined,
+    });
+    daemons.push(daemon);
+
+    const wire = await openWire(home.layout.socket);
+    const ping = (await wire.request("opaque.ping")) as {
+      readonly genId: string;
+      readonly pid: number;
+    };
+    expect(ping.genId).toBe("2");
+
+    const status = stewardStatusSchema.parse(
+      await wire.request(DAEMON_METHODS.status)
+    );
+    expect(status.generations).toEqual([
+      expect.objectContaining({ id: "2", pid: ping.pid, role: "current" }),
+      {
+        id: "1",
+        pid: orphanPid,
+        role: "retiring",
+        started: orphanStarted,
+      },
+    ]);
+    expect(readProcessGenerations(home.layout.state)).toEqual(
+      status.generations
+    );
+
+    await expect(
+      wire.request("mock.peerCall", {
+        genId: "1",
+        method: "opaque.ping",
+      })
+    ).rejects.toMatchObject({ code: PEER_GONE_CODE });
+
+    orphan.kill("SIGTERM");
+    await vi.waitFor(() => expect(processAlive(orphanPid)).toBe(false), {
+      interval: 25,
+      timeout: 5000,
+    });
+
+    const afterExit = stewardStatusSchema.parse(
+      await wire.request(DAEMON_METHODS.status)
+    );
+    expect(afterExit.generations).toEqual([
+      expect.objectContaining({ id: "2", pid: ping.pid, role: "current" }),
+    ]);
   }, 30_000);
 
   it("enforces zero direct or transitive database, drizzle, domain, route, contract, fingerprint, or workspace imports in daemon.ts and daemon-entry.ts", () => {

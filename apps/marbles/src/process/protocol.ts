@@ -179,6 +179,7 @@ export const STEWARD_NOTIFICATIONS = {
 } as const;
 
 export const GENERATION_METHODS = {
+  clientRequest: "clientRequest",
   load: "load",
   peerRequest: "peerRequest",
   retire: "retire",

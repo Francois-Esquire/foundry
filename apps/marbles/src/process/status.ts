@@ -126,14 +126,30 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
-function dialSocket(path: string): Promise<Socket> {
+function dialSocket(path: string, timeoutMs: number): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = connectSocket(path);
-    socket.once("connect", () => {
-      socket.off("error", reject);
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      socket.off("connect", onConnect);
+      socket.off("error", onError);
+    };
+    const onConnect = (): void => {
+      cleanup();
       resolve(socket);
-    });
-    socket.once("error", reject);
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      socket.destroy();
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      socket.destroy();
+      reject(new Error("status socket connect timed out"));
+    }, timeoutMs);
+    socket.once("connect", onConnect);
+    socket.once("error", onError);
   });
 }
 
@@ -198,10 +214,12 @@ async function queryLiveSteward(
   if (!existsSync(socketPath)) {
     return undefined;
   }
+  let rawSocket: Socket | undefined;
   let channel: Channel | undefined;
   try {
-    const socket = await within(dialSocket(socketPath), STATUS_TIMEOUT_MS);
-    channel = new Channel(socketTransport(socket));
+    rawSocket = await dialSocket(socketPath, STATUS_TIMEOUT_MS);
+    channel = new Channel(socketTransport(rawSocket));
+    rawSocket = undefined;
     const status = stewardStatusSchema.parse(
       await within(channel.request(DAEMON_METHODS.status), STATUS_TIMEOUT_MS)
     );
@@ -224,6 +242,7 @@ async function queryLiveSteward(
     return undefined;
   } finally {
     channel?.close();
+    rawSocket?.destroy();
   }
 }
 

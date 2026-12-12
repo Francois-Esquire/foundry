@@ -359,6 +359,7 @@ async function main(): Promise<void> {
   let registry: WorkspaceRegistry | undefined;
   let opening: Promise<HostedWorkspaces> | undefined;
   let staged: StagedWorkspaces | undefined;
+  let stagedRecords = new Map<string, WorkspaceRecord>();
 
   const hostedEntries = new Map<string, HostedEntry>();
   const ticking = new Map<string, Ticking>();
@@ -536,6 +537,9 @@ async function main(): Promise<void> {
     const workspaceRegistry = await getRegistry();
     const registered = (await workspaceRegistry.list()).filter(
       (each) => each.hosted
+    );
+    stagedRecords = new Map(
+      registered.map((record) => [record.id, record] as const)
     );
     const sources = new Map<string, WorkspacePrint>();
     for (const record of registered) {
@@ -862,6 +866,7 @@ async function main(): Promise<void> {
       ) {
         return;
       }
+      announceChangedSources(watched);
       await requestStewardReload({
         fingerprint: watched.digest,
         reason: "a source or the installation changed",
@@ -874,7 +879,7 @@ async function main(): Promise<void> {
 
   const pollOnce = async (): Promise<void> => {
     const epoch = watcherEpoch;
-    if (isWatcherPaused() || hostedEntries.size === 0) {
+    if (isWatcherPaused()) {
       return;
     }
     const now = await fingerprintNow(currentFingerprint);
@@ -887,7 +892,6 @@ async function main(): Promise<void> {
     ) {
       return;
     }
-    announceChangedSources(now);
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
       if (epoch !== watcherEpoch) {
@@ -1040,6 +1044,12 @@ async function main(): Promise<void> {
       params: setup === undefined ? undefined : { setups: { [id]: setup } },
       reason: `workspace ${id} attached again`,
     });
+    if (outcome.superseded === true) {
+      throw codedError(
+        STEWARD_RETRY_RETIRING_CODE,
+        "this generation was superseded"
+      );
+    }
     if (!outcome.ok) {
       throw new Error(outcome.error ?? "the workspace did not load");
     }
@@ -1126,6 +1136,12 @@ async function main(): Promise<void> {
 
   const detachWorkspace = async (id: string): Promise<void> => {
     const begun = await inWorkspaceTurn(async () => {
+      if (retiring !== undefined) {
+        throw codedError(
+          STEWARD_RETRY_RETIRING_CODE,
+          "this generation is retiring"
+        );
+      }
       const workspaceRegistry = await getRegistry();
       const entry = hostedEntries.get(id);
       if (entry === undefined) {
@@ -1253,6 +1269,12 @@ async function main(): Promise<void> {
         force: true,
         reason: `workspace ${id} reloaded`,
       });
+      if (outcome.superseded === true) {
+        throw codedError(
+          STEWARD_RETRY_RETIRING_CODE,
+          "this generation was superseded"
+        );
+      }
       if (!outcome.ok) {
         throw new Error(outcome.error ?? "the workspace did not load");
       }
@@ -1503,9 +1525,7 @@ async function main(): Promise<void> {
     workspaceId: string | undefined
   ): Promise<StewardPeer | undefined> => {
     const all = await open();
-    const run = await readExecution(all.database, runId, workspaceId).catch(
-      () => null
-    );
+    const run = await readExecution(all.database, runId, workspaceId);
     if (run?.owner === undefined) {
       return undefined;
     }
@@ -1710,20 +1730,58 @@ async function main(): Promise<void> {
     );
   };
 
-  const pruneUnhostedWorkspaces = async (): Promise<ReadonlySet<string>> => {
+  const pruneUnhostedWorkspaces = async (): Promise<
+    ReadonlyMap<string, WorkspaceRecord>
+  > => {
     const workspaceRegistry = await getRegistry();
-    const hostedIds = new Set(
+    const hostedById = new Map(
       (await workspaceRegistry.list())
         .filter((record) => record.hosted)
-        .map((record) => record.id)
+        .map((record) => [record.id, record] as const)
     );
     for (const id of [...hostedEntries.keys()]) {
-      if (!hostedIds.has(id)) {
+      if (!hostedById.has(id)) {
         hostedEntries.delete(id);
         currentFingerprint = withSource(currentFingerprint, id, undefined);
       }
     }
-    return hostedIds;
+    return hostedById;
+  };
+
+  const registerAddedWorkspaces = async (
+    all: HostedWorkspaces,
+    currentHosted: ReadonlyMap<string, WorkspaceRecord>,
+    unchangedIds: ReadonlySet<string>
+  ): Promise<WorkspaceLoadEntry[]> => {
+    const results: WorkspaceLoadEntry[] = [];
+    for (const [id, record] of currentHosted) {
+      if (unchangedIds.has(id)) {
+        continue;
+      }
+      if (!insideState(machine.state, id)) {
+        continue;
+      }
+      hostedEntries.set(id, summaryOfRecord(record));
+      currentFingerprint = withSource(
+        currentFingerprint,
+        id,
+        printNow(record, [], digests, ignored)
+      );
+      try {
+        const added = await all.register({
+          config: record.config,
+          root: record.root,
+        });
+        results.push({ id: added.id, root: added.root });
+      } catch (error) {
+        results.push({
+          error: messageOf(error),
+          id,
+          root: record.root,
+        });
+      }
+    }
+    return results;
   };
 
   const outsideDigests = (): Record<
@@ -1750,6 +1808,9 @@ async function main(): Promise<void> {
     installationAt = Date.now();
     const registered = (await workspaceRegistry.list()).filter(
       (each) => each.hosted
+    );
+    stagedRecords = new Map(
+      registered.map((record) => [record.id, record] as const)
     );
     const sources = new Map<string, WorkspacePrint>();
     for (const record of registered) {
@@ -1818,6 +1879,37 @@ async function main(): Promise<void> {
     }
   };
 
+  const unchangedStagedIds = (
+    currentHosted: ReadonlyMap<string, WorkspaceRecord>
+  ): ReadonlySet<string> => {
+    const unchanged = new Set<string>();
+    for (const [id, record] of currentHosted) {
+      const prev = stagedRecords.get(id);
+      if (
+        prev !== undefined &&
+        prev.config === record.config &&
+        prev.root === record.root
+      ) {
+        unchanged.add(id);
+      }
+    }
+    return unchanged;
+  };
+
+  const formatNotStarted = (entries: readonly WorkspaceLoadEntry[]): string =>
+    entries
+      .map(
+        (entry) =>
+          `workspace ${entry.id ?? idForRoot(entry.root) ?? entry.root} did not start: ${entry.error ?? "unknown"}`
+      )
+      .join("; ");
+
+  const assertStillStarting = (): void => {
+    if (stopping !== undefined || retiring !== undefined) {
+      throw new Error("this generation stopped while it started");
+    }
+  };
+
   const start = async (raw: unknown): Promise<StartResult> => {
     const parsed = startParamsSchema.parse(raw ?? {});
     peers = parsed.peers ?? [];
@@ -1827,10 +1919,12 @@ async function main(): Promise<void> {
       throw new Error("this generation has nothing loaded to start");
     }
     const currentStaged = staged;
-    const stillHosted = await pruneUnhostedWorkspaces();
+    const all = await open();
+    const currentHosted = await pruneUnhostedWorkspaces();
+    const unchangedIds = unchangedStagedIds(currentHosted);
     let startedLoads: readonly WorkspaceLoad[];
     try {
-      startedLoads = await currentStaged.start(stillHosted);
+      startedLoads = await currentStaged.start(unchangedIds);
     } catch (error) {
       const why = messageOf(error);
       for (const entry of hostedEntries.values()) {
@@ -1839,30 +1933,31 @@ async function main(): Promise<void> {
       startWatcher();
       return { error: why, ok: true, retry: true };
     }
-    if (stopping !== undefined || retiring !== undefined) {
-      throw new Error("this generation stopped while it started");
-    }
-    publishStartedLoads(
-      [
-        ...startedLoads.map(loadEntryOf),
-        ...currentStaged.loads.filter((each) => !each.loaded).map(loadEntryOf),
-      ],
-      setups
+    assertStillStarting();
+    const addedEntries = await registerAddedWorkspaces(
+      all,
+      currentHosted,
+      unchangedIds
     );
+    assertStillStarting();
+    const startedEntries = [...startedLoads.map(loadEntryOf), ...addedEntries];
+    const failedStaged = currentStaged.loads
+      .filter((each) => {
+        if (each.loaded) {
+          return false;
+        }
+        const resolvedId = idForRoot(each.root);
+        return resolvedId === undefined || unchangedIds.has(resolvedId);
+      })
+      .map(loadEntryOf);
+    publishStartedLoads([...startedEntries, ...failedStaged], setups);
     startWatcher();
-    const notStarted = startedLoads
-      .map(loadEntryOf)
-      .filter((entry) => entry.error !== undefined);
-    if (notStarted.length === 0) {
-      return { ok: true };
-    }
-    const why = notStarted
-      .map(
-        (entry) =>
-          `workspace ${entry.id ?? idForRoot(entry.root) ?? entry.root} did not start: ${entry.error ?? "unknown"}`
-      )
-      .join("; ");
-    return { error: why, ok: true, retry: true };
+    const notStarted = startedEntries.filter(
+      (entry) => entry.error !== undefined
+    );
+    return notStarted.length === 0
+      ? { ok: true }
+      : { error: formatNotStarted(notStarted), ok: true, retry: true };
   };
 
   const leave = async (cancel: boolean): Promise<void> => {
@@ -1977,8 +2072,20 @@ async function main(): Promise<void> {
           return retire(raw);
         case GENERATION_METHODS.peerRequest:
           return trackInFlight(() => handlePeerRequest(raw));
+        case GENERATION_METHODS.clientRequest: {
+          const { method: clientMethod, params: clientParams } =
+            peerRequestParamsSchema.parse(raw);
+          return trackInFlight(() =>
+            routeClientCommand(clientMethod, clientParams)
+          );
+        }
         default:
-          return trackInFlight(() => routeClientCommand(method, raw));
+          return Promise.reject(
+            new DaemonCommandError(
+              "unknown_command",
+              `no generation method "${method}"`
+            )
+          );
       }
     },
   });

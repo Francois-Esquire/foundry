@@ -208,6 +208,23 @@ describe("daemon validated command interface", () => {
         code: "unknown_command",
         name: "DaemonCommandError",
       });
+      for (const internal of [
+        "retire",
+        "stop",
+        "load",
+        "start",
+        "peerRequest",
+      ]) {
+        await expect(wire.request(internal, {})).rejects.toMatchObject({
+          code: "unknown_command",
+          name: "DaemonCommandError",
+        });
+      }
+      expect((await client.workspaces())[0]).toMatchObject({
+        id: summary.id,
+        pid: summary.pid,
+        state: "ready",
+      });
 
       await expect(
         wire.request("runs.dispatchWorkflow", {
