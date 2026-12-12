@@ -5,8 +5,9 @@ export function KiteFlight() {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     const bank = root?.closest(".sky-art")?.querySelector("img");
+    const sky = root?.closest<HTMLElement>(".sky");
     const button = root?.querySelector("button");
-    if (!(root && bank && button)) {
+    if (!(root && bank && button && sky)) {
       return;
     }
     const paths = root.querySelectorAll<SVGPathElement>("path[data-part]");
@@ -66,10 +67,20 @@ export function KiteFlight() {
       refresh();
     });
     observer.observe(root);
-    function at(event: PointerEvent) {
-      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const at = (event: PointerEvent) => {
+      const rect = root.getBoundingClientRect();
       return { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    }
+    };
+    const hover = (event?: PointerEvent) => {
+      if (pointer !== undefined || event?.pointerType === "touch") {
+        return;
+      }
+      flight.hover(event && !event.buttons ? at(event) : undefined);
+      if (motion.matches) {
+        paint(0);
+      }
+    };
+    const leave = () => hover();
     const press = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0) {
         return;
@@ -123,6 +134,10 @@ export function KiteFlight() {
     };
     const events = new AbortController();
     const options = { signal: events.signal };
+    sky.addEventListener("pointermove", hover, options);
+    sky.addEventListener("pointerleave", leave, options);
+    window.addEventListener("blur", leave, options);
+    window.addEventListener("scroll", leave, options);
     root.addEventListener("pointerdown", press, options);
     root.addEventListener("pointermove", drag, options);
     root.addEventListener("pointerup", release, options);
@@ -175,7 +190,7 @@ export function KiteFlight() {
         aria-label="Tug the kite string"
         className="sky-tug"
         disabled
-        title="Drag the kite or pull its string"
+        title="Move near the string to catch it, or drag to pull"
         type="button"
       />
     </div>

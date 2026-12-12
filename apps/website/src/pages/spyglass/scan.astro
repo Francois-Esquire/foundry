@@ -105,7 +105,8 @@ import Wordmark from "../../components/wordmark.astro";
     border: none;
   }
   .scanner .spyglass-scan-status:empty {
-    display: none;
+    min-height: 0;
+    margin: 0;
   }
   .scanner :is(header, .spyglass-scan-page) :focus-visible {
     outline-color: #1c1a17;

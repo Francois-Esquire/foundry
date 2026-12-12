@@ -39,7 +39,7 @@ const guide = `${site.docs}marbles/get-started/outer-loop`;
       <p>Let the edit do the asking. A <a href={guide}>monitor</a> checks <code>src</code> every ten minutes and runs <code>pre-push</code> only when a TypeScript file has changed.</p>
       <details>
         <summary>See the outer loop</summary>
-        <p>Save this beside <code>pre-push.ts</code> and run <code>marbles start</code>. Leave out <code>nightlyCheck</code> if you only want to run on edits.</p>
+        <p>Unattended reviews inherit your harness’s permissions. Set it to read-only first. Save this beside <code>pre-push.ts</code> and run <code>marbles start</code>. Leave out <code>nightlyCheck</code> to run only on edits.</p>
         <Snippet path="apps/documentation/marbles/get-started/outer-loop.md" source={loop} label="triggers.ts" start="import { monitor, schedule }" end="  });" />
         <a class="text-link" href={guide}>Explore schedules and triggers <Arrow /></a>
       </details>

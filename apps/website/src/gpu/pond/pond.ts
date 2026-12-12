@@ -184,9 +184,6 @@ export function startPond(
     });
 
     const choose = (x: number, z: number) => {
-      if (reducedMotion && !park) {
-        return;
-      }
       configureSimulation(simulation, settings, aspect);
       if (!reducedMotion) {
         lastTrail = simulation.time;
@@ -244,22 +241,34 @@ export function startPond(
       }
     };
 
+    const trail = (x: number, z: number, dragging: boolean) => {
+      // Steer on every drag event. A finger skimming the surface displaces
+      // less water than a tap, regardless of the device's pointer frequency.
+      if (dragging) {
+        setDestination(boat, x, z, simulation.bounds);
+      }
+      if (simulation.time - lastTrail >= 0.085) {
+        lastTrail = simulation.time;
+        disturbRipples(ripples, x, z, dragging ? 0.38 : 0.24);
+      }
+    };
+
     const onTrail = (event: PointerEvent) => {
-      if (!event.isPrimary || reducedMotion || event.buttons > 1) {
+      if (!event.isPrimary || event.buttons > 1) {
+        return;
+      }
+      const dragging = event.buttons === 1;
+      if (reducedMotion && !dragging) {
         return;
       }
       const point = pointOnWater(event);
       if (!point) {
         return;
       }
-      // Steer on every drag event. A finger skimming the surface displaces
-      // less water than a tap, regardless of the device's pointer frequency.
-      if (event.buttons === 1) {
-        setDestination(boat, point.x, point.z, simulation.bounds);
-      }
-      if (simulation.time - lastTrail >= 0.085) {
-        lastTrail = simulation.time;
-        disturbRipples(ripples, point.x, point.z, event.buttons ? 0.38 : 0.24);
+      if (reducedMotion) {
+        choose(point.x, point.z);
+      } else {
+        trail(point.x, point.z, dragging);
       }
     };
 

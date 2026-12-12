@@ -282,6 +282,12 @@
   gap: 0 30px;
   margin-top: 20px;
 }
+.example .review-permissions {
+  max-width: 65ch;
+  margin-top: 12px;
+  font-size: 15px;
+  color: var(--muted);
+}
 .example:has([aria-controls="source-MCP"]:checked) [download]:not(.codex),
 .example:not(:has([aria-controls="source-MCP"]:checked)) .codex {
   display: none;

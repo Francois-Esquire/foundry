@@ -23,7 +23,7 @@ const stages = [
     title: "Pick up a task",
   },
   {
-    body: "The builder agent gets its own Git checkout and a brief. Its job is to reproduce the missing row, fix the export, and commit the change with a test. Your working files stay put.",
+    body: "The builder gets a brief and a separate Git checkout. That’s where it reproduces the missing row, fixes the export, and commits the change with a test.",
     end: "await session.generate",
     file: "_factory/build.ts",
     guide: "build",
@@ -87,7 +87,8 @@ const stages = [
   <section class="wrap about">
     <h2>Start with one step.</h2>
     <div>
-      <p>The first example counts files on your machine. Use a test repository when you try the full workflow. It needs GitHub access and an authenticated coding agent.</p>
+      <p>The first example counts files on your machine. Try the full workflow in a test repository with GitHub access and an authenticated coding agent.</p>
+      <p>A worktree shares Git history and leaves the agent’s access to your machine unchanged. For untrusted reports or code, <a href={`${site.docs}marbles/concepts/security`}>sandbox the agents and test commands</a> before you start.</p>
       <div class="actions">
         <a class="button" href={`${site.docs}marbles/get-started/quickstart`}>Write your first step <Arrow /></a>
         <a class="text-link" href={guide}>Full workflow guide <Arrow /></a>

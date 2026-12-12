@@ -12,6 +12,10 @@ across runs, or multiple producers.
 
 ## Start with a schedule or monitor
 
+The quickstart reviewer runs with your local harness's permissions, even
+when you're away. Configure the harness for [read-only access](/marbles/concepts/security)
+before you automate reviews of uncommitted work.
+
 Export a `schedule` or `monitor` from any file in `.foundry/marbles/`:
 
 ```ts

@@ -1,7 +1,8 @@
 import type { Vec3 } from "./camera";
+import { createTether } from "./tether";
 
 type Point = Pick<Vec3, "x" | "y">;
-type Grip = Point & { line: boolean; start: Point; startPoint: Point };
+type Grip = Point & { line: boolean; start: Vec3; startPoint: Point };
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
@@ -30,6 +31,7 @@ export function createFlight(width: number, height: number, bank: Point) {
   const vel = origin();
   const tail = Array.from({ length: 17 }, origin);
   const segment = size * 0.153;
+  const tether = createTether(clamp(scale * 0.085, 42, 78));
   let time = 0;
   let roll = -1.08;
   let grip: Grip | undefined;
@@ -41,16 +43,20 @@ export function createFlight(width: number, height: number, bank: Point) {
 
   const limitX = (width * (narrow ? 0.11 : 0.577) - home.x) / scale;
   const limitY = (clamp(width * 0.061, 72, 90) - home.y) / scale + size * 0.52;
-  function destination() {
+  function destination(moving: boolean) {
     const gust = Math.sin(time * 0.63) * 0.03 + Math.sin(time * 1.39) * 0.009;
-    let x = gust;
-    let y = 0.014 * Math.sin(time * 1.01) - gust * 0.18;
+    const drift = moving ? 0.42 / scale : 0;
+    let x = gust + tether.displacement.x * drift;
+    let y =
+      0.014 * Math.sin(time * 1.01) -
+      gust * 0.18 +
+      tether.displacement.y * drift;
     let z = 1 + 0.053 * Math.sin(time * 0.79);
     if (grip) {
       const strength = grip.line ? 0.74 : 1;
       x = grip.start.x + (grip.x * strength) / scale;
       y = grip.start.y + (grip.y * strength) / scale;
-      z = 1 - Math.min(0.2, Math.hypot(grip.x, grip.y) / scale);
+      z = grip.start.z - Math.min(0.2, Math.hypot(grip.x, grip.y) / scale);
     }
     return {
       x: clamp(x, limitX, (width * 0.91 - home.x) / scale) * z,
@@ -61,7 +67,7 @@ export function createFlight(width: number, height: number, bank: Point) {
 
   function advance(dt: number, moving: boolean) {
     time += moving ? dt : 0;
-    const target = destination();
+    const target = destination(moving);
     const stiffness = grip ? 165 : 23;
     const damping = grip ? 23 : 4.65;
     for (const axis of ["x", "y", "z"] as const) {
@@ -82,7 +88,9 @@ export function createFlight(width: number, height: number, bank: Point) {
     const tilt =
       -1.08 + 0.16 * Math.sin(time * 1.31) - clamp(vel.x * 1.1, -0.73, 0.73);
     roll += (tilt - roll) * (1 - Math.exp(-dt * 7));
-    tension = grip ? 1 : tension * Math.exp(-dt * 2.8);
+    const pull = grip ? Math.hypot(grip.x, grip.y) / scale : 0;
+    const taut = Math.min(0.75, pull * 2.4);
+    tension += (taut - tension) * (moving ? 1 - Math.exp(-dt * 6) : 1);
   }
 
   function draw(dt: number) {
@@ -125,12 +133,7 @@ export function createFlight(width: number, height: number, bank: Point) {
       x: knot.x - taut * 0.53 - bow * 0.97,
       y: knot.y - rise * 0.53,
     };
-    const hand = grip?.line
-      ? { x: grip.startPoint.x + grip.x, y: grip.startPoint.y + grip.y }
-      : undefined;
-    const string = hand
-      ? `M${pair(bridle)} L${pair(hand)} ${pair(knot)}`
-      : `M${pair(bridle)} C${pair(bend)} ${pair(turn)} ${pair(knot)}`;
+    const string = tether.draw([bridle, bend, turn, knot], dt);
 
     tail[0] = foot;
     let ribbon = `M${bottom}`,
@@ -181,34 +184,43 @@ export function createFlight(width: number, height: number, bank: Point) {
     advance,
     draw,
     grab(point: Point, line: boolean) {
+      if (line) {
+        tether.grab(point);
+      } else {
+        tether.release();
+      }
       grip = {
         line,
-        start: { x: pos.x / pos.z, y: pos.y / pos.z },
+        start: { x: pos.x / pos.z, y: pos.y / pos.z, z: pos.z },
         startPoint: point,
         x: 0,
         y: 0,
       };
     },
+    hover: tether.move,
     pull(point: Point) {
       if (grip) {
+        if (grip.line) {
+          tether.move(point);
+        }
         grip.x = point.x - grip.startPoint.x;
         grip.y = point.y - grip.startPoint.y;
       }
     },
     release() {
       grip = undefined;
+      tether.release();
     },
     shift() {
       const offset = pos.y > 0.04 ? 0 : 0.1;
       Object.assign(pos, { x: -offset, y: offset, z: 1 - offset });
       Object.assign(vel, origin());
-      tension = offset > 0 ? 1 : 0;
+      tension = offset > 0 ? 0.36 : 0;
     },
     tug() {
       vel.x = pos.x < -0.045 ? 0.96 : -0.96;
       vel.y = 0.79;
       vel.z = -0.91;
-      tension = 1;
     },
   };
 }
