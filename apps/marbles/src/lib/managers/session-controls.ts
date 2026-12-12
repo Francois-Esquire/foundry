@@ -20,6 +20,11 @@ import {
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/agents/harness";
+import {
+  CURSOR_NATIVE_CODING_TOOLS,
+  isCursorNativeCodingTool,
+  resolveCursorPosture,
+} from "@foundry/models/drivers/cursor";
 
 export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
@@ -106,6 +111,7 @@ export function composeSessionApprovalHook(options: {
 interface CodexPolicyCheckOptions {
   readonly agentGeneration?: number;
   readonly agentId: string;
+  readonly attachedHostTools?: readonly string[];
   readonly authorization: Authorization;
   readonly hasCallerApprovalHook: boolean;
   readonly principalAttributes?: HarnessAuthoritySettings["principalAttributes"];
@@ -375,6 +381,122 @@ async function assertHermesPolicyEnforceable(
   }
 }
 
+const CURSOR_UNENFORCEABLE_ACTIONS = new Set([
+  "*",
+  "fs.read",
+  "mcp.tool",
+  "tool.call",
+  "web.fetch",
+]);
+
+function isNonNativeToolCallTarget(targetValue: string): boolean {
+  const normalized = targetValue.trim().toLowerCase();
+  return normalized.length > 0 && !isCursorNativeCodingTool(normalized);
+}
+
+function isAttachedHostToolTarget(
+  targetValue: string,
+  attachedHostToolsLower: ReadonlySet<string>
+): boolean {
+  const normalized = targetValue.trim().toLowerCase();
+  return (
+    normalized.length > 0 &&
+    attachedHostToolsLower.has(normalized) &&
+    !isCursorNativeCodingTool(normalized)
+  );
+}
+
+function isStrictlyAttachedHostToolRestriction(
+  restriction: PolicyRestriction,
+  attachedHostToolsLower: ReadonlySet<string> | undefined
+): boolean {
+  if (restriction.scope.action !== "tool.call") {
+    return false;
+  }
+  const { target } = restriction.scope;
+  const check = (value: string): boolean =>
+    attachedHostToolsLower === undefined
+      ? isNonNativeToolCallTarget(value)
+      : isAttachedHostToolTarget(value, attachedHostToolsLower);
+  if (target.kind === "exact") {
+    return check(target.value);
+  }
+  if (target.kind === "in") {
+    return target.values.length > 0 && target.values.every(check);
+  }
+  return false;
+}
+
+async function assertCursorPolicyEnforceable(
+  options: CodexPolicyCheckOptions
+): Promise<void> {
+  const profileToValidate =
+    options.attachedHostTools === undefined
+      ? {
+          ...options.profile,
+          disallowedTools: options.profile.disallowedTools.filter(
+            (tool) => tool.trim().length === 0 || isCursorNativeCodingTool(tool)
+          ),
+        }
+      : options.profile;
+  resolveCursorPosture(profileToValidate, {
+    ...(options.attachedHostTools === undefined
+      ? {}
+      : { attachedHostTools: options.attachedHostTools }),
+    hasCallerApprovalHook: options.hasCallerApprovalHook,
+  });
+  const effectiveRestrictions = await loadEffectiveCodexRestrictions(options);
+  const nativeRequests = codexNativeRequests(
+    options,
+    CURSOR_NATIVE_CODING_TOOLS
+  );
+  const principal = nativeRequests[0]?.principal;
+  const needsGrantPaths = effectiveRestrictions.some(
+    (restriction) =>
+      (restriction.kind === "deny" ||
+        restriction.kind === "require-direct-grant") &&
+      restriction.appliesUnder !== undefined
+  );
+  const reachableGrantIds =
+    needsGrantPaths && principal !== undefined
+      ? await collectReachableGrantIds(
+          options.authorization,
+          principal,
+          options.sessionId
+        )
+      : undefined;
+  const attachedHostToolsLower =
+    options.attachedHostTools === undefined
+      ? undefined
+      : new Set(
+          options.attachedHostTools.map((tool) => tool.trim().toLowerCase())
+        );
+  for (const restriction of effectiveRestrictions) {
+    if (!isEnforcedCodexRestriction(restriction, reachableGrantIds)) {
+      continue;
+    }
+    if (
+      principal !== undefined &&
+      restriction.holder !== undefined &&
+      !matchesPrincipal(restriction.holder, principal, "restrictive")
+    ) {
+      continue;
+    }
+    const touchesNativeScope =
+      restrictionMatchesAny(restriction, nativeRequests) ||
+      (CURSOR_UNENFORCEABLE_ACTIONS.has(restriction.scope.action) &&
+        !isStrictlyAttachedHostToolRestriction(
+          restriction,
+          attachedHostToolsLower
+        ));
+    if (touchesNativeScope) {
+      throw new Error(
+        `Cursor cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on native tools through @cursor/sdk. Remove this restriction or use Claude Code.`
+      );
+    }
+  }
+}
+
 export async function guardCodexDriverPolicy(
   harness: string,
   driver: HarnessTurnDriver,
@@ -385,6 +507,8 @@ export async function guardCodexDriverPolicy(
     | undefined;
   if (harness === "codex") {
     check = assertCodexPolicyEnforceable;
+  } else if (harness === "cursor") {
+    check = assertCursorPolicyEnforceable;
   } else if (
     harness === "hermes" &&
     driver.capabilities.nativeCodingTools !== false
@@ -400,6 +524,7 @@ export async function guardCodexDriverPolicy(
   const guardedRun: HarnessTurnDriver["run"] = async (run) => {
     await assertEnforceable({
       ...options,
+      attachedHostTools: run.tools ? Object.keys(run.tools) : [],
       profile: run.profile,
     });
     return await driver.run(run);

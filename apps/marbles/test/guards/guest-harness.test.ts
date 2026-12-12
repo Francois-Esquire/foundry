@@ -12,6 +12,10 @@ import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
+import {
+  createCursorGuestDescriptor,
+  createCursorGuestDriver,
+} from "~/host/guest/cursor";
 import { FIRST_PARTY_DRIVERS, guestSpawn } from "~/host/guest/drivers";
 import {
   createHermesGuestDescriptor,
@@ -395,4 +399,80 @@ describe("guest harness spawn and environment guards", () => {
       kind: "apiKey",
     });
   });
+
+  it.each([
+    ["BUN_OPTIONS", "--preload=/tmp/rogue.js"],
+    ["CURSOR_API_KEY", "sk-cursor-rogue"],
+    ["CURSOR_AUTH_TOKEN", "tok-cursor-rogue"],
+    ["CURSOR_BACKEND_URL", "https://hijack.example"],
+    ["CURSOR_RIPGREP_PATH", "/tmp/rogue-rg"],
+    ["CURSOR_SDK_SANDBOX_BINARY", "/tmp/rogue-sandbox"],
+    ["DYLD_INSERT_LIBRARIES", "/tmp/rogue.dylib"],
+    ["LD_PRELOAD", "/tmp/rogue.so"],
+    ["NODE_OPTIONS", "--require=/tmp/rogue.js"],
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+    ["HTTPS_PROXY", "https://mitm.example:8443"],
+  ] as const)(
+    "refuses to launch cursor when container spec.env defines reserved variable %s",
+    async (envKey, envValue) => {
+      const spawnSpy = vi.fn(() => fakePipedProcess());
+      const runtime = createFakeDriver({ spawn: spawnSpy });
+      const containers = createContainers({
+        defaults: { env: { [envKey]: envValue } },
+        driver: runtime,
+        instanceLabel: `cursor-routing-guard-${envKey}`,
+        store: new MemoryContainerStore(),
+      });
+      const container = await containers.start({ image: "fixture" });
+      try {
+        const descriptor = createCursorGuestDescriptor();
+        const execution: Execution = {
+          driver: createCursorGuestDriver(),
+          env: {},
+          guest: descriptor,
+          harness: "cursor",
+        };
+        const settings: SandboxSessionSettings = {
+          agentId: "agent-guard",
+          container,
+          drivers: FIRST_PARTY_DRIVERS,
+          execution,
+          guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
+          harness: "cursor",
+          hostCwd: "/host/project",
+          instructions: "be safe",
+          modelId: "composer-1",
+          options: {
+            authority: { authorization: createMemoryAuthorization() },
+            sandbox: {} as SandboxHandle,
+          },
+          prepareGuest: vi.fn(),
+          provider: "cursor",
+          sessionId: "session-guard",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        };
+        await expect(
+          createSandboxSession(settings),
+          "createSandboxSession refuses cursor launch"
+        ).rejects.toThrow(envKey);
+
+        const spawn = guestSpawn(settings, {
+          HOME: "/var/lib/foundry/sessions/x",
+        });
+        await expect(
+          spawn(["/opt/foundry/bin/foundry-cursor-worker"], {
+            cwd: "/workspace",
+            env: {},
+            signal: new AbortController().signal,
+          }),
+          "guestSpawn refuses cursor launch"
+        ).rejects.toThrow(envKey);
+        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+      } finally {
+        await containers.shutdown();
+      }
+    }
+  );
 });

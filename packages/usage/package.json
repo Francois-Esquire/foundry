@@ -31,6 +31,11 @@
       "import": "./src/providers/antigravity.ts",
       "default": "./src/providers/antigravity.ts"
     },
+    "./providers/cursor": {
+      "types": "./src/providers/cursor.ts",
+      "import": "./src/providers/cursor.ts",
+      "default": "./src/providers/cursor.ts"
+    },
     "./providers/openai": {
       "types": "./src/providers/openai.ts",
       "import": "./src/providers/openai.ts",

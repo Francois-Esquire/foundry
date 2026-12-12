@@ -31,6 +31,16 @@
       "import": "./src/providers/codex.ts",
       "default": "./src/providers/codex.ts"
     },
+    "./providers/cursor": {
+      "types": "./dist/src/providers/cursor.d.ts",
+      "import": "./src/providers/cursor.ts",
+      "default": "./src/providers/cursor.ts"
+    },
+    "./providers/cursor/worker": {
+      "types": "./dist/src/providers/cursor/worker.d.ts",
+      "import": "./src/providers/cursor/worker.ts",
+      "default": "./src/providers/cursor/worker.ts"
+    },
     "./providers/gateway": {
       "types": "./dist/src/providers/gateway.d.ts",
       "import": "./src/providers/gateway.ts",
@@ -65,6 +75,11 @@
       "types": "./dist/src/drivers/codex.d.ts",
       "import": "./src/drivers/codex.ts",
       "default": "./src/drivers/codex.ts"
+    },
+    "./drivers/cursor": {
+      "types": "./dist/src/drivers/cursor.d.ts",
+      "import": "./src/drivers/cursor.ts",
+      "default": "./src/drivers/cursor.ts"
     },
     "./drivers/hermes": {
       "types": "./dist/src/drivers/hermes.d.ts",
@@ -107,6 +122,7 @@
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
+    "@cursor/sdk": "1.5.4",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "@types/node": "^26.6.11",
@@ -115,10 +131,14 @@
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.330"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.330",
+    "@cursor/sdk": "^1.5.4"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
+    "@cursor/sdk": {
       "optional": true
     }
   }

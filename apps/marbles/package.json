@@ -39,6 +39,10 @@
       "types": "./dist/providers/codex.d.ts",
       "default": "./dist/providers/codex.js"
     },
+    "./providers/cursor": {
+      "types": "./dist/providers/cursor.d.ts",
+      "default": "./dist/providers/cursor.js"
+    },
     "./providers/gateway": {
       "types": "./dist/providers/gateway.d.ts",
       "default": "./dist/providers/gateway.js"
@@ -106,6 +110,7 @@
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@anthropic-ai/sdk": "1.12.0",
+    "@cursor/sdk": "1.5.4",
     "@foundry/agents": "workspace:*",
     "@foundry/artifacts": "workspace:*",
     "@foundry/authorization": "workspace:*",
@@ -133,6 +138,7 @@
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.330",
     "@anthropic-ai/sdk": "^1.12.0",
+    "@cursor/sdk": "^1.5.4",
     "microsandbox": "^0.8.4"
   },
   "peerDependenciesMeta": {
@@ -140,6 +146,9 @@
       "optional": true
     },
     "@anthropic-ai/sdk": {
+      "optional": true
+    },
+    "@cursor/sdk": {
       "optional": true
     },
     "microsandbox": {

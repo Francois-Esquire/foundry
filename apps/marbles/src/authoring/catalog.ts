@@ -51,6 +51,7 @@ const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set([
   ...CLI_HARNESS_IDS,
   "antigravity",
   "hermes",
+  "cursor",
 ]);
 
 export class Catalog {

@@ -48,6 +48,8 @@ describe("marbles providers CLI", () => {
     root = mkdtempSync(join(tmpdir(), "marbles-providers-cli-"));
     bin = mkdtempSync(join(tmpdir(), "marbles-providers-bin-"));
     vi.stubEnv("FOUNDRY_ROOT", root);
+    vi.stubEnv("CURSOR_API_KEY", "");
+    vi.stubEnv("GROK_BUILD_API_KEY", "");
     process.exitCode = 0;
   });
 
@@ -127,6 +129,11 @@ describe("marbles providers CLI", () => {
           id: "hermes",
           label: "Hermes",
           reason: "hermes-acp or Hermes Agent CLI not on PATH",
+        },
+        {
+          id: "cursor",
+          label: "Grok Build",
+          reason: "CURSOR_API_KEY not set and no Grok Build login found",
         },
       ],
     });
@@ -210,6 +217,11 @@ describe("marbles providers CLI", () => {
           id: "hermes",
           label: "Hermes",
           reason: "hermes-acp or Hermes Agent CLI not on PATH",
+        },
+        {
+          id: "cursor",
+          label: "Grok Build",
+          reason: "CURSOR_API_KEY not set and no Grok Build login found",
         },
       ],
     });
@@ -335,7 +347,7 @@ describe("marbles providers CLI", () => {
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
-    ).toEqual(["pi", "antigravity", "hermes"]);
+    ).toEqual(["pi", "antigravity", "hermes", "cursor"]);
 
     // 2. Concurrent initialize between discovery and save reports configured: true
     const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));

@@ -481,8 +481,15 @@ async function cliSession(
       nativeAutoReview: driver.capabilities?.nativeAutoReview === true,
       requestedRuntimeMode,
     });
+    const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
+    const sessionTools = {
+      ...hostTools,
+      ...(usesHostCodingTools ? createCodingTools(container) : {}),
+      ...(driver.capabilities?.nativeQuestions ? {} : { ask_user: askUser }),
+    };
     const enforcedDriver = await guardCodexDriverPolicy(harness, driver, {
       agentId: settings.agentId,
+      attachedHostTools: Object.keys(sessionTools),
       authorization: options.authority.authorization,
       hasCallerApprovalHook: approvals.approvalHook !== undefined,
       ...(options.authority.principalAttributes === undefined
@@ -491,7 +498,6 @@ async function cliSession(
       profile,
       sessionId: settings.authoritySessionId ?? settings.sessionId,
     });
-    const usesHostCodingTools = usesHostCodingToolsFor(harness, execution);
     const delegated = (settings.delegation?.depth ?? 0) > 0;
     return createDriverSession(
       {
@@ -531,13 +537,7 @@ async function cliSession(
         },
         onToolEvent: (event) => settings.write({ event, type: "harness-tool" }),
         question: options.question,
-        tools: {
-          ...hostTools,
-          ...(usesHostCodingTools ? createCodingTools(container) : {}),
-          ...(driver.capabilities?.nativeQuestions
-            ? {}
-            : { ask_user: askUser }),
-        },
+        tools: sessionTools,
       },
       enforcedDriver
     );

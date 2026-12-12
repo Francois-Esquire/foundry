@@ -12,6 +12,7 @@ export default defineConfig({
         "antigravity",
         "claude-code",
         "codex",
+        "cursor",
         "gateway",
         "hermes",
         "pi",
