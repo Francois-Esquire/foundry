@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   type Capability,
   type HarnessActivity,
@@ -7,6 +9,11 @@ import {
   type HarnessToolEvent,
   SessionExpiredError,
 } from "@foundry/core/agents";
+import {
+  lookProcesses,
+  nodeStartedAt,
+  processAlive,
+} from "@foundry/lib/node/process-identity";
 import { Models } from "@foundry/models";
 import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
 import {
@@ -19,7 +26,11 @@ import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
-import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import {
+  createManagedCliScript,
+  type ManagedCliScript,
+  type ManagedCliWatchdog,
+} from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1943,49 +1954,147 @@ describe("the Codex native driver", () => {
 });
 
 describe("the Codex provider", () => {
-  const made: FakeCli[] = [];
-  const cli = (config?: Record<string, unknown>) => {
-    const fake = fakeCodexCli(config);
-    made.push(fake);
-    return fake;
-  };
-  afterEach(() => {
+  const made: ManagedCliScript[] = [];
+  afterEach(async () => {
     vi.unstubAllEnvs();
-    for (const fake of made.splice(0)) {
-      fake.remove();
+    for (const script of made.splice(0)) {
+      await script.remove();
     }
   });
-  const account = (fake: FakeCli) => ({
-    CODEX_HOME: fake.root,
+  const createRealCodexAppServer = (options: {
+    readonly listHang?: boolean;
+    readonly name: string;
+  }) => {
+    const script = createManagedCliScript({
+      exitOnStdinEnd: true,
+      name: options.name,
+      script: (watchdog: ManagedCliWatchdog) => `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const grandSource = [
+  "import { installTestChildWatchdog } from " + ${JSON.stringify(JSON.stringify(watchdog.watchdogUrl))} + ";",
+  "installTestChildWatchdog(" + ${JSON.stringify(
+    JSON.stringify({
+      closedFile: watchdog.closedFile,
+      exitOnParentChange: false,
+      fixtureId: watchdog.fixtureId,
+      ledgerFile: watchdog.ledgerFile,
+      maxLifetimeMs: watchdog.maxLifetimeMs,
+      ownerPid: watchdog.ownerPid,
+      pollMs: watchdog.pollMs,
+    })
+  )} + ");",
+  "setInterval(() => {}, 60_000);",
+].join("\\n");
+const grand = spawn(
+  process.execPath,
+  ["--input-type=module", "-e", grandSource],
+  { stdio: "ignore" }
+);
+const envPath = process.env.CODEX_HOME ? join(process.env.CODEX_HOME, "env.json") : "";
+if (envPath) {
+  writeFileSync(
+    envPath,
+    JSON.stringify({
+      CODEX_HOME: process.env.CODEX_HOME ?? "",
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? "",
+      childPid: process.pid,
+      grandchildPid: grand.pid,
+    }),
+    "utf8"
+  );
+}
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let end = buffer.indexOf("\\n");
+  while (end >= 0) {
+    const line = buffer.slice(0, end);
+    buffer = buffer.slice(end + 1);
+    if (line.trim()) {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({
+          id: message.id,
+          result: { capabilities: {}, userAgent: "codex_cli_rs/0.999.0" },
+        });
+      } else if (message.method === "model/list") {
+        if (${JSON.stringify(options.listHang === true)}) {
+          if (process.env.CODEX_HOME) {
+            writeFileSync(join(process.env.CODEX_HOME, "hanging"), "1", "utf8");
+          }
+        } else {
+          send({
+            id: message.id,
+            result: {
+              data: [
+                { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
+              ],
+            },
+          });
+        }
+      } else if (message.id !== undefined && message.method) {
+        send({ id: message.id, result: {} });
+      }
+    }
+    end = buffer.indexOf("\\n");
+  }
+});
+`,
+    });
+    made.push(script);
+    return script;
+  };
+  const processGone = (pid: number): boolean => {
+    if (!processAlive(pid)) {
+      return true;
+    }
+    return (
+      nodeStartedAt(pid) === null &&
+      lookProcesses([pid])?.get(pid)?.exited === true
+    );
+  };
+  const account = (script: ManagedCliScript) => ({
+    CODEX_HOME: script.root,
     PATH: process.env.PATH ?? "",
   });
 
-  it("discovers models and serves them through the registry on its own app-server", async () => {
-    const fake = cli({
-      models: [
-        { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
-        { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
-        { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
-        { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
-        { id: "gpt-8-sol", model: "other-model" },
-        { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
-        { id: "gpt-7-preview", model: "gpt-7-preview" },
-        { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
-        { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
-        { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
-        { id: "luna", model: "luna" },
-        {
-          description: "Custom",
-          id: "custom",
-          model: "custom",
-          modelProvider: "acme",
-        },
-        { id: "", model: "" },
-      ],
-      recordEnv: ["CODEX_HOME", "OPENAI_API_KEY"],
+  it("discovers models, sorts defaults, builds family aliases, and serves them through the registry", async () => {
+    const catalog = [
+      { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
+      { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
+      { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
+      { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
+      { id: "gpt-8-sol", model: "other-model" },
+      { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
+      { id: "gpt-7-preview", model: "gpt-7-preview" },
+      { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
+      { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
+      { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
+      { id: "luna", model: "luna" },
+      {
+        description: "Custom",
+        id: "custom",
+        model: "custom",
+        modelProvider: "acme",
+      },
+      { id: "", model: "" },
+    ];
+    let server: FakeAppServer | undefined;
+    const rows = await codexModels({
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
+      spawn: async () => {
+        server = new FakeAppServer();
+        server.onModelList = (message) => {
+          server?.send({ id: message.id, result: { data: catalog } });
+        };
+        return server;
+      },
     });
-    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
-    const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
     expect(
       rows.map(({ id, label, modelId, vendor }) => [
         id,
@@ -2010,20 +2119,13 @@ describe("the Codex provider", () => {
       ["sol", "gpt-6.10-sol", "GPT 6.10 Sol", "openai"],
     ]);
     expect(
-      [
-        fake.env()?.OPENAI_API_KEY,
-        fake.env()?.CODEX_HOME,
-        rows.every((row) => row.capabilities?.functionCalling),
-      ],
-      "listed with the given account"
-    ).toEqual(["", fake.root, true]);
-    await vi.waitFor(() =>
-      expect(fake.pids().filter(alive), "listing closed").toEqual([])
-    );
+      [rows.every((row) => row.capabilities?.functionCalling), server?.killed],
+      "capabilities populated and server closed"
+    ).toEqual([true, true]);
 
     const provider = codexProvider({
-      config: { available: true, binPath: fake.bin },
-      env: account(fake),
+      config: { available: true, binPath: "/opt/codex" },
+      env: { CODEX_HOME: "/codex-home" },
       models: [...rows],
     });
     const models = new Models({ providers: [provider] });
@@ -2046,27 +2148,53 @@ describe("the Codex provider", () => {
       "gpt-6.10-sol",
     ]);
     await models.dispose();
-  }, 30_000);
+  });
 
   it("refuses discovery it cannot do safely", async () => {
-    const fake = cli({ listError: "secret in CLI stderr" });
-    const hang = cli({ listHang: true });
+    const failingSpawn = async () => {
+      const server = new FakeAppServer();
+      server.onModelList = (message) => {
+        server.send({
+          error: { code: -32_000, message: "secret in CLI stderr" },
+          id: message.id,
+        });
+      };
+      return server;
+    };
+
+    const hangingReady = Promise.withResolvers<void>();
+    let hangingServer: FakeAppServer | undefined;
+    const hangingSpawn = async () => {
+      hangingServer = new FakeAppServer();
+      hangingServer.onModelList = () => {
+        hangingReady.resolve();
+      };
+      return hangingServer;
+    };
+
     const controller = new AbortController();
     const cancelled = codexModels({
-      binPath: hang.bin,
-      env: account(hang),
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
       signal: controller.signal,
+      spawn: hangingSpawn,
     });
-    await vi.waitFor(() => expect(hang.pids()).toHaveLength(1));
+    await hangingReady.promise;
     controller.abort(new Error("listing cancelled"));
+
     const outcomes = await Promise.all(
       [
-        codexModels({ binPath: fake.bin, env: {} }),
-        codexModels({ binPath: fake.bin, env: account(fake) }),
+        codexModels({ binPath: "/opt/codex", env: {}, spawn: failingSpawn }),
         codexModels({
-          binPath: fake.bin,
-          env: account(fake),
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
+          spawn: failingSpawn,
+        }),
+        codexModels({
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
           signal: AbortSignal.abort(new Error("early")),
+          spawn: failingSpawn,
         }),
         cancelled,
       ].map((listing) =>
@@ -2082,10 +2210,87 @@ describe("the Codex provider", () => {
       "early",
       "listing cancelled",
     ]);
-    await vi.waitFor(() =>
-      expect([...fake.pids(), ...hang.pids()].filter(alive)).toEqual([])
-    );
+    expect(hangingServer?.killed, "aborted app-server killed").toBe(true);
   });
+
+  it("spawns a real Codex app-server with isolated env overlay and tears down the entire process group on completion and abort", async () => {
+    const listScript = createRealCodexAppServer({ name: "codex-real-list" });
+    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
+    const rows = await codexModels({
+      binPath: listScript.bin,
+      env: account(listScript),
+    });
+    const listRecorded = JSON.parse(
+      readFileSync(join(listScript.root, "env.json"), "utf8")
+    ) as {
+      readonly CODEX_HOME: string;
+      readonly OPENAI_API_KEY: string;
+      readonly childPid: number;
+      readonly grandchildPid: number;
+    };
+    expect(
+      [
+        rows.map(({ id }) => id),
+        listRecorded.OPENAI_API_KEY,
+        listRecorded.CODEX_HOME,
+      ],
+      "real OS app-server listed with isolated account env"
+    ).toEqual([["gpt-5.6-sol", "sol"], "", listScript.root]);
+    await vi.waitFor(() => {
+      expect(
+        [
+          processGone(listRecorded.childPid),
+          processGone(listRecorded.grandchildPid),
+        ],
+        "both leader and same-group grandchild torn down by recordGroup after listing"
+      ).toEqual([true, true]);
+    });
+
+    const hangScript = createRealCodexAppServer({
+      listHang: true,
+      name: "codex-real-hang",
+    });
+    const controller = new AbortController();
+    const abortedOutcome = codexModels({
+      binPath: hangScript.bin,
+      env: account(hangScript),
+      signal: controller.signal,
+    }).then(
+      () => "listed",
+      (error: Error) => error.message
+    );
+    const hangingFile = join(hangScript.root, "hanging");
+    await vi.waitFor(() => {
+      expect(existsSync(hangingFile)).toBe(true);
+    });
+    const hangRecorded = JSON.parse(
+      readFileSync(join(hangScript.root, "env.json"), "utf8")
+    ) as {
+      readonly childPid: number;
+      readonly grandchildPid: number;
+    };
+    expect(
+      [
+        processAlive(hangRecorded.childPid),
+        processAlive(hangRecorded.grandchildPid),
+      ],
+      "both hanging leader and same-group grandchild alive before abort"
+    ).toEqual([true, true]);
+
+    controller.abort(new Error("listing cancelled"));
+    expect(await abortedOutcome, "aborted real-OS listing rejects").toBe(
+      "listing cancelled"
+    );
+    await vi.waitFor(() => {
+      expect(
+        [
+          processGone(hangRecorded.childPid),
+          processGone(hangRecorded.grandchildPid),
+        ],
+        "both leader and same-group grandchild torn down by recordGroup on abort"
+      ).toEqual([true, true]);
+    });
+  }, 30_000);
 
   it("is unavailable until the host says so and starts with no catalog", async () => {
     const provider = codexProvider({ env: {} });

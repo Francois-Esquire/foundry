@@ -9,6 +9,7 @@ import { z } from "zod";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
 import { createPiDriver } from "../providers/pi/driver";
 import { collect, runOptions } from "./helpers/fake-app-server";
+import { ManagedProcessScope } from "./helpers/fake-cli";
 
 it("runs Pi's real tool loop, persists native history, and serves the model API", async () => {
   const binPath = process.env.PI_BIN;
@@ -16,6 +17,7 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
     throw new Error("Set PI_BIN to the Pi 1.3.0 executable to run test:pi.");
   }
   const root = await mkdtemp(join(tmpdir(), "pi-runtime-test-"));
+  const processScope = new ManagedProcessScope();
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -109,11 +111,13 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
       }
     ) =>
       nodeCliProcess(
-        spawn(argv[0] ?? binPath, argv.slice(1), {
-          cwd: settings.cwd,
-          env: settings.env,
-          signal: settings.signal,
-        })
+        processScope.track(
+          spawn(argv[0] ?? binPath, argv.slice(1), {
+            cwd: settings.cwd,
+            env: settings.env,
+            signal: settings.signal,
+          })
+        )
       ),
     async writeExtension(source: string) {
       const path = join(root, "tools.mjs");
@@ -236,10 +240,20 @@ it("runs Pi's real tool loop, persists native history, and serves the model API"
     }
     expect(await readFile(join(root, "marker.txt"), "utf8")).toBe("original");
   } finally {
-    await driver.close?.();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve()))
-    );
-    await rm(root, { force: true, recursive: true });
+    try {
+      try {
+        await driver.close?.();
+      } finally {
+        await processScope.dispose();
+      }
+    } finally {
+      try {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve()))
+        );
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    }
   }
 }, 60_000);

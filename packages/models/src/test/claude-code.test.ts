@@ -1,8 +1,5 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type {
   Options,
@@ -30,7 +27,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
-import { type FakeCli, fakeClaudeCli } from "./helpers/fake-cli";
+import {
+  createManagedCliScript,
+  type FakeCli,
+  fakeClaudeCli,
+} from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
 const TOOL_META = Symbol.for("foundry.tool-meta");
@@ -1350,12 +1351,9 @@ describe("Claude Code driver scenarios", () => {
       }),
     ]);
 
-    const promptRoot = mkdtempSync(join(tmpdir(), "claude-sys-prompt-"));
-    try {
-      const promptBin = join(promptRoot, "claude");
-      writeFileSync(
-        promptBin,
-        `#!${process.execPath}
+    const promptCli = createManagedCliScript({
+      name: "claude-sys-prompt",
+      script: `
 const args = process.argv.slice(2);
 const sysIdx = args.indexOf("--system-prompt");
 const effIdx = args.indexOf("--effort");
@@ -1373,8 +1371,9 @@ process.stdout.write(
   )
 );
 `,
-        { mode: 0o755 }
-      );
+    });
+    try {
+      const promptBin = promptCli.bin;
       const env = { PATH: process.env.PATH ?? "" };
       const payloadSchema = z.object({
         effort: z.string().nullable(),
@@ -1464,25 +1463,27 @@ process.stdout.write(
         system: null,
       });
     } finally {
-      rmSync(promptRoot, { force: true, recursive: true });
+      await promptCli.remove();
     }
   });
 
   it("runs a real turn through the Claude Code SDK and CLI", async () => {
     const fake = fakeClaudeCli({ reply: "native answer" });
-    try {
-      const driver = createClaudeCodeDriver({
-        agentId: "agent-1",
-        cwd: fake.root,
-        modelId: "sonnet",
-        settings: { pathToClaudeCodeExecutable: fake.bin },
-        spawnClaudeCodeProcess: (options) =>
+    const driver = createClaudeCodeDriver({
+      agentId: "agent-1",
+      cwd: fake.root,
+      modelId: "sonnet",
+      settings: { pathToClaudeCodeExecutable: fake.bin },
+      spawnClaudeCodeProcess: (options) =>
+        fake.track(
           spawn(options.command, options.args, {
             cwd: options.cwd,
             env: options.env,
             stdio: ["pipe", "pipe", "pipe"],
-          }),
-      });
+          })
+        ),
+    });
+    try {
       const sessions: string[] = [];
       const parts = await collect(
         await driver.run(
@@ -1512,7 +1513,8 @@ process.stdout.write(
         ["11111111-1111-4111-8111-111111111111"],
       ]);
     } finally {
-      fake.remove();
+      await driver.close?.();
+      await fake.remove();
     }
   });
   it("hardens Claude env defaults, promptCacheTtl, systemPrompt shapes, and SessionExpiredError emission", async () => {
@@ -2027,10 +2029,10 @@ describe("the Claude Code provider", () => {
     made.push(fake);
     return fake;
   };
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
-      fake.remove();
+      await fake.remove();
     }
   });
   const machine = (fake: FakeCli) => ({
@@ -2135,37 +2137,47 @@ describe("the Claude Code provider", () => {
 
     const driver = createClaudeCodeDriver({
       agentId: "agent-cost",
-      cwd: fake.root,
+      createQuery: () =>
+        createScriptedClaudeQuery(async (emit) => {
+          await emit({
+            is_error: false,
+            stop_reason: "end_turn",
+            subtype: "success",
+            total_cost_usd: 0.25,
+            type: "result",
+            usage: { input_tokens: 3, output_tokens: 2 },
+          } as never);
+        }).query,
+      cwd: "/workspace",
       modelId: "sonnet",
-      settings: { pathToClaudeCodeExecutable: fake.bin },
-      spawnClaudeCodeProcess: (options) =>
-        spawn(options.command, options.args, {
-          cwd: options.cwd,
-          env: options.env,
-          stdio: ["pipe", "pipe", "pipe"],
-        }),
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
     });
-    const firstParts = await collect(await driver.run(runOptions()));
-    const secondParts = await collect(
-      await driver.run(runOptions({ nativeSessionId: "native-1" }))
-    );
-    const finishMeta = (parts: readonly unknown[]) =>
-      (
-        parts.find((part) => (part as { type: string }).type === "finish") as
-          | { providerMetadata?: Record<string, Record<string, unknown>> }
-          | undefined
-      )?.providerMetadata;
-    expect(
-      [
-        claudeCodeCallCost(finishMeta(firstParts)),
-        claudeCodeCallCost(finishMeta(secondParts)),
-      ],
-      "marks reported cost only on a fresh turn"
-    ).toEqual([0.25, undefined]);
+    try {
+      const firstParts = await collect(await driver.run(runOptions()));
+      const secondParts = await collect(
+        await driver.run(runOptions({ nativeSessionId: "native-1" }))
+      );
+      const finishMeta = (parts: readonly unknown[]) =>
+        (
+          parts.find((part) => (part as { type: string }).type === "finish") as
+            | { providerMetadata?: Record<string, Record<string, unknown>> }
+            | undefined
+        )?.providerMetadata;
+      expect(
+        [
+          claudeCodeCallCost(finishMeta(firstParts)),
+          claudeCodeCallCost(finishMeta(secondParts)),
+        ],
+        "marks reported cost only on a fresh turn"
+      ).toEqual([0.25, undefined]);
+    } finally {
+      await driver.close?.();
+    }
   }, 30_000);
 
   it("never marks a driver turn that may resume a session", async () => {
-    const fake = cli();
     const rows: Partial<Options>[] = [
       { resume: "earlier" },
       { continue: true },
@@ -2187,20 +2199,24 @@ describe("the Claude Code provider", () => {
               usage: { input_tokens: 3, output_tokens: 2 },
             } as never);
           }).query,
-        cwd: fake.root,
+        cwd: "/workspace",
         modelId: "sonnet",
         settings,
         spawnClaudeCodeProcess: () => {
           throw new Error("unused");
         },
       });
-      const parts = await collect(await driver.run(runOptions()));
-      const finish = parts.find(
-        (part) => (part as { type: string }).type === "finish"
-      ) as
-        | { providerMetadata?: Record<string, Record<string, unknown>> }
-        | undefined;
-      costs.push(claudeCodeCallCost(finish?.providerMetadata));
+      try {
+        const parts = await collect(await driver.run(runOptions()));
+        const finish = parts.find(
+          (part) => (part as { type: string }).type === "finish"
+        ) as
+          | { providerMetadata?: Record<string, Record<string, unknown>> }
+          | undefined;
+        costs.push(claudeCodeCallCost(finish?.providerMetadata));
+      } finally {
+        await driver.close?.();
+      }
     }
     expect(costs).toEqual(rows.map(() => undefined));
   });

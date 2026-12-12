@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordGroup } from "@foundry/lib/node/spawn-record";
 import { environmentOverlay } from "../environment-overlay";
+import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { record } from "../harness/payload";
 import { AppServerConnection } from "./app-server";
@@ -18,12 +19,14 @@ export async function openCodexAppServer({
   binPath,
   env,
   signal,
+  spawn: spawnCli,
   subscription,
 }: {
   readonly apiKey?: string;
   readonly binPath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  readonly spawn?: CliSpawn;
   readonly subscription?: boolean;
 }): Promise<OpenedCodexAppServer> {
   const home = apiKey
@@ -72,14 +75,23 @@ export async function openCodexAppServer({
         OPENAI_API_KEY: "",
       });
     }
-    const child = spawn(binPath, ["app-server"], {
-      detached: true,
-      env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    stopGroup = recordGroup(child, { signal: abortController.signal });
-    const cliProcess = nodeCliProcess(child);
+    let cliProcess: CliProcess;
+    if (spawnCli) {
+      cliProcess = await spawnCli([binPath, "app-server"], {
+        cwd: process.cwd(),
+        env: childEnv,
+        signal: abortController.signal,
+      });
+    } else {
+      const child = spawn(binPath, ["app-server"], {
+        detached: true,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      stopGroup = recordGroup(child, { signal: abortController.signal });
+      cliProcess = nodeCliProcess(child);
+    }
     connection = new AppServerConnection(
       cliProcess,
       abortController.signal,
