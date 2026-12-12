@@ -156,6 +156,14 @@ function resolveTransportMode(
   requested: AcpMcpTransportMode,
   capabilities: AcpProtocolCapabilities
 ): Exclude<AcpMcpTransportMode, "auto"> {
+  if (requested === "acp") {
+    if (!capabilities.mcpAcp) {
+      throw new Error(
+        'ACP agent does not support MCP-over-ACP (mcpCapabilities.acp); host tools cannot be bridged with mcpTransport "acp".'
+      );
+    }
+    return "acp";
+  }
   if (requested !== "auto") {
     return requested;
   }

@@ -13,12 +13,14 @@ import type { DriverRun } from "../harness/tool-report";
 import { buildAcpFinishPart, createAcpEvents, parseAcpUsage } from "./events";
 import {
   type AcpPermitTracker,
+  applyAcpConfigOptions,
   applyAcpModelSelection,
   applyAcpRuntimeMode,
   createAcpPermitTracker,
   handleAcpPermissionRequest,
   permissionOutcomeCancelled,
   resolveAcpRuntimeMode,
+  resolveAcpSessionMeta,
   supportedAcpRuntimeModes,
 } from "./permissions";
 import {
@@ -39,8 +41,16 @@ const DEFAULT_SERVER_NAME = "foundry";
 const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_GRACEFUL_CANCEL_TIMEOUT_MS = 1500;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
+const MAX_QUIET_WINDOW_MS = 5000;
 const METHOD_NOT_FOUND_CODE = -32_601;
 const SERVER_ERROR_CODE = -32_000;
+
+function clampQuietWindowMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), MAX_QUIET_WINDOW_MS);
+}
 
 function hasHostTools(tools: DriverRun["tools"]): boolean {
   return tools !== undefined && Object.keys(tools).length > 0;
@@ -99,11 +109,21 @@ function loadSessionAttempt(
 > {
   return connection.requestRaw(method, params).then(
     (raw) => {
+      if (raw === null || raw === undefined) {
+        throw new SessionExpiredError(targetSessionId);
+      }
       const response = record(raw);
+      const returnedSessionId = nonEmpty(response.sessionId);
+      if (
+        returnedSessionId !== undefined &&
+        returnedSessionId !== targetSessionId
+      ) {
+        throw new SessionExpiredError(targetSessionId);
+      }
       return {
         fallback: false as const,
         response,
-        sessionId: nonEmpty(response.sessionId) ?? targetSessionId,
+        sessionId: returnedSessionId ?? targetSessionId,
       };
     },
     (error: unknown) => {
@@ -130,17 +150,24 @@ function loadSessionAttempt(
 async function openOrLoadSession(
   connection: AcpConnection,
   capabilities: AcpProtocolCapabilities,
+  initResult: Record<string, unknown>,
   options: AcpDriverOptions,
   mcpServers: readonly AcpMcpServerDescriptor[],
   targetSessionId: string | undefined
 ): Promise<{
   readonly loaded: boolean;
+  readonly metaApplied: boolean;
   readonly response: Record<string, unknown>;
   readonly sessionId: string;
 }> {
   const label = options.id ?? DEFAULT_DRIVER_ID;
-  const meta =
-    options.sessionMeta === undefined ? {} : { _meta: options.sessionMeta };
+  const resolvedMeta = resolveAcpSessionMeta(options.sessionMeta, {
+    initResult,
+    ...(options.instructions === undefined
+      ? {}
+      : { instructions: options.instructions }),
+  });
+  const meta = resolvedMeta === undefined ? {} : { _meta: resolvedMeta };
   if (targetSessionId === undefined) {
     const response = record(
       await connection.request("session/new", {
@@ -153,7 +180,12 @@ async function openOrLoadSession(
     if (sessionId === undefined) {
       throw new Error(`${label} did not return a session id.`);
     }
-    return { loaded: false, response, sessionId };
+    return {
+      loaded: false,
+      metaApplied: resolvedMeta !== undefined,
+      response,
+      sessionId,
+    };
   }
 
   const methods = sessionLoadMethods(capabilities, options.preferResumeSession);
@@ -178,6 +210,7 @@ async function openOrLoadSession(
     if (!attempt.fallback) {
       return {
         loaded: true,
+        metaApplied: resolvedMeta !== undefined,
         response: attempt.response,
         sessionId: attempt.sessionId,
       };
@@ -282,6 +315,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     options.gracefulCancelTimeoutMs ?? DEFAULT_GRACEFUL_CANCEL_TIMEOUT_MS;
   const initializeTimeoutMs =
     options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
+  const postLoadDrainMs = clampQuietWindowMs(options.postLoadDrainMs);
+  const postPromptSettleMs = clampQuietWindowMs(options.postPromptSettleMs);
   const supportedModes = supportedAcpRuntimeModes(options);
 
   const capabilities: HarnessCapabilities = {
@@ -301,6 +336,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
 
   let connection: AcpConnection | undefined;
   let protocolCapabilities: AcpProtocolCapabilities | undefined;
+  let initResult: Record<string, unknown> = {};
   let events: ReturnType<typeof createAcpEvents> | undefined;
   let processAbort: AbortController | undefined;
   let currentRun: DriverRun | undefined;
@@ -323,6 +359,13 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let activePromptDone: Promise<void> | undefined;
   let resolvePromptDone: (() => void) | undefined;
   let removeRunAbort: (() => void) | undefined;
+  let activeQuietWindow:
+    | {
+        readonly bump: () => void;
+        readonly cancel: () => void;
+        readonly sessionId: string;
+      }
+    | undefined;
   const instructionsSentSessions = new Set<string>();
   const deferredToolCallIds = new Set<string>();
   const pendingPermissionReplies = new Map<JsonRpcId, () => boolean>();
@@ -335,6 +378,60 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       clearTimeout(timer);
     }
     cancelTimers.clear();
+  };
+
+  const cancelQuietWindow = () => {
+    activeQuietWindow?.cancel();
+  };
+
+  const waitQuietWindow = (
+    targetSessionId: string,
+    quietMs: number,
+    expectedToken: number,
+    liveConnection: AcpConnection,
+    signal: AbortSignal
+  ): Promise<void> => {
+    if (
+      quietMs <= 0 ||
+      cancelRequested ||
+      signal.aborted ||
+      liveConnection.closed ||
+      turnToken !== expectedToken
+    ) {
+      return Promise.resolve();
+    }
+    cancelQuietWindow();
+    return new Promise<void>((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        clearTimeout(quietTimer);
+        clearTimeout(capTimer);
+        signal.removeEventListener("abort", done);
+        if (activeQuietWindow === controller) {
+          activeQuietWindow = undefined;
+        }
+        resolve();
+      };
+      let quietTimer = setTimeout(done, quietMs);
+      const capTimer = setTimeout(done, MAX_QUIET_WINDOW_MS);
+      const controller = {
+        bump: () => {
+          if (finished) {
+            return;
+          }
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(done, quietMs);
+        },
+        cancel: done,
+        sessionId: targetSessionId,
+      };
+      activeQuietWindow = controller;
+      signal.addEventListener("abort", done, { once: true });
+    });
   };
 
   const resetSessionBinding = () => {
@@ -431,6 +528,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     promptResponseWatermark = undefined;
     turnToken += 1;
     deferredToolCallIds.clear();
+    cancelQuietWindow();
     clearCancelTimers();
     cancelAllPendingPermissions(connection);
     permits?.releaseAll();
@@ -663,6 +761,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       ) {
         return;
       }
+      if (activeQuietWindow?.sessionId === activeSessionId) {
+        activeQuietWindow.bump();
+      }
       const afterPrompt =
         promptResponseWatermark !== undefined &&
         seq !== undefined &&
@@ -723,6 +824,34 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     liveConnection.rejectUnsupported(id, method);
   };
 
+  const assertInitCurrent = (run: DriverRun, expectedToken: number): void => {
+    if (
+      !running ||
+      turnToken !== expectedToken ||
+      cancelRequested ||
+      run.signal.aborted
+    ) {
+      throw abortReasonError(run.signal, `${driverId} turn canceled.`);
+    }
+  };
+
+  const authenticateIfConfigured = async (
+    liveConnection: AcpConnection,
+    run: DriverRun,
+    expectedToken: number
+  ): Promise<void> => {
+    const authMethodId = nonEmpty(options.authMethodId);
+    if (authMethodId === undefined || options.authenticateEagerly === false) {
+      return;
+    }
+    await liveConnection.request(
+      "authenticate",
+      { methodId: authMethodId },
+      { timeoutMs: initializeTimeoutMs }
+    );
+    assertInitCurrent(run, expectedToken);
+  };
+
   const startProcess = async (
     run: DriverRun,
     expectedToken: number
@@ -769,9 +898,11 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         if (connection === liveConnection) {
           connection = undefined;
           protocolCapabilities = undefined;
+          initResult = {};
           resetSessionBinding();
           instructionsSentSessions.clear();
         }
+        cancelQuietWindow();
         if (processAbort === initAbort) {
           initAbort.abort(error);
           processAbort = undefined;
@@ -818,19 +949,16 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       );
       const parsedCapabilities = parseAcpCapabilities(
         initResponse,
-        requestedVersion
+        requestedVersion,
+        options.acceptedProtocolVersions
       );
-      if (
-        !running ||
-        turnToken !== expectedToken ||
-        cancelRequested ||
-        run.signal.aborted
-      ) {
-        throw abortReasonError(run.signal, `${driverId} turn canceled.`);
-      }
+      const parsedInitResult = record(initResponse);
+      assertInitCurrent(run, expectedToken);
+      await authenticateIfConfigured(liveConnection, run, expectedToken);
       connection = liveConnection;
       events = liveEvents;
       protocolCapabilities = parsedCapabilities;
+      initResult = parsedInitResult;
     } catch (error) {
       liveConnection.close(new Error(`${driverId} initialization failed.`));
       if (processAbort === initAbort) {
@@ -970,6 +1098,14 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             return { bridge: undefined, reboundExisting: false };
           }
           if (
+            (options.mcpTransport ?? "auto") === "acp" &&
+            !liveCapabilities.mcpAcp
+          ) {
+            throw new Error(
+              `${driverId} does not support MCP-over-ACP (mcpCapabilities.acp); host tools cannot be bridged with mcpTransport "acp".`
+            );
+          }
+          if (
             sameSessionRequested &&
             sessionMcpKind === "acp" &&
             reusableAcpBridge?.rebind !== undefined
@@ -1046,6 +1182,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           const opened = await openOrLoadSession(
             liveConnection,
             liveCapabilities,
+            initResult,
             options,
             servers,
             run.nativeSessionId
@@ -1054,6 +1191,12 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           activeSessionId = opened.sessionId;
           activeFoundrySessionId = run.sessionId;
           appliedRuntimeMode = undefined;
+          if (
+            opened.metaApplied &&
+            options.skipPromptInstructionsWhenMetaApplied === true
+          ) {
+            instructionsSentSessions.add(opened.sessionId);
+          }
           recordSessionBridgeKind(bridge);
           return {
             loadedSession: opened.loaded,
@@ -1064,10 +1207,29 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         };
 
         const settlePromptSuccess = async (rawResponse: unknown) => {
+          if (
+            postPromptSettleMs > 0 &&
+            !deferredInterrupt &&
+            !cancelRequested &&
+            !run.signal.aborted &&
+            activeSessionId !== undefined
+          ) {
+            await waitQuietWindow(
+              activeSessionId,
+              postPromptSettleMs,
+              expectedToken,
+              liveConnection,
+              turnSignal
+            );
+          }
+          if (turnToken === expectedToken) {
+            promptResponseWatermark = 0;
+          }
           await liveEvents.drain();
           if (!running || turnToken !== expectedToken) {
             return;
           }
+          acceptingEvents = false;
           await teardownTurnBridge(turnBridge, expectedToken);
           const terminalPart = promptResultStreamPart(
             rawResponse,
@@ -1143,7 +1305,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             appliedRuntimeMode = resolvedMode;
           }
           if (!wasReused) {
-            await applyAcpModelSelection(
+            const refreshedConfigOptions = await applyAcpModelSelection(
               liveConnection,
               targetId,
               options.modelId,
@@ -1151,6 +1313,13 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
               options.modelConfigId
             );
             assertTurnCurrent(liveConnection);
+            await applyAcpConfigOptions(
+              liveConnection,
+              targetId,
+              options.configOptions,
+              refreshedConfigOptions,
+              () => assertTurnCurrent(liveConnection)
+            );
           }
         };
 
@@ -1171,6 +1340,48 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           );
         };
 
+        const drainLoadedHistory = async (
+          wasLoaded: boolean,
+          wasReused: boolean,
+          targetSessionId: string
+        ): Promise<void> => {
+          if (!(wasLoaded && !wasReused && postLoadDrainMs > 0)) {
+            return;
+          }
+          await waitQuietWindow(
+            targetSessionId,
+            postLoadDrainMs,
+            expectedToken,
+            liveConnection,
+            turnSignal
+          );
+          assertTurnCurrent(liveConnection);
+        };
+
+        const sendPromptRequest = (
+          targetSessionId: string,
+          text: string
+        ): void => {
+          liveConnection
+            .requestRaw(
+              "session/prompt",
+              {
+                prompt: [{ text, type: "text" }],
+                sessionId: targetSessionId,
+              },
+              postPromptSettleMs > 0
+                ? undefined
+                : {
+                    onResponseDecoded: (watermark) => {
+                      if (turnToken === expectedToken) {
+                        promptResponseWatermark = watermark;
+                      }
+                    },
+                  }
+            )
+            .then(settlePromptSuccess, settlePromptFailure);
+        };
+
         attachRunAbort();
 
         const prepared = await prepareTurnBridge();
@@ -1180,6 +1391,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         }
         const { loadedSession, reused, sessionId, sessionResponse } =
           await resolveTurnSession(turnBridge, prepared.reboundExisting);
+        await drainLoadedHistory(loadedSession, reused, sessionId);
         await configureSession(sessionId, sessionResponse, reused);
         await run.onSessionId(sessionId);
         assertTurnCurrent(liveConnection);
@@ -1190,22 +1402,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         assertTurnCurrent(liveConnection);
         acceptingEvents = true;
         promptResponseWatermark = undefined;
-        liveConnection
-          .requestRaw(
-            "session/prompt",
-            {
-              prompt: [{ text: promptText, type: "text" }],
-              sessionId,
-            },
-            {
-              onResponseDecoded: (watermark) => {
-                if (turnToken === expectedToken) {
-                  promptResponseWatermark = watermark;
-                }
-              },
-            }
-          )
-          .then(settlePromptSuccess, settlePromptFailure);
+        sendPromptRequest(sessionId, promptText);
 
         return {
           async *[Symbol.asyncIterator]() {

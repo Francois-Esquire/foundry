@@ -3,19 +3,30 @@ import type { CliProcess } from "../../providers/harness/cli-process";
 const ignore = (): void => undefined;
 
 export interface FakeAcpPeerOptions {
+  readonly authError?: {
+    readonly code: number;
+    readonly message: string;
+  };
   readonly autoCancelOnSessionCancel?: boolean;
   readonly configOptions?: readonly Record<string, unknown>[];
+  readonly holdAuthenticate?: Promise<void>;
   readonly holdInitialize?: Promise<void>;
   readonly initError?: {
     readonly code: number;
     readonly message: string;
   };
+  readonly initExtra?: Record<string, unknown>;
+  readonly loadAsyncReplayUpdates?: readonly {
+    readonly delayMs: number;
+    readonly update: Record<string, unknown>;
+  }[];
   readonly loadError?: {
     readonly code: number;
     readonly data?: unknown;
     readonly message: string;
   };
   readonly loadReplayUpdates?: readonly Record<string, unknown>[];
+  readonly loadResultOverride?: unknown;
   readonly loadSession?: boolean;
   readonly mcpAcp?: boolean;
   readonly mcpHttp?: boolean;
@@ -23,6 +34,9 @@ export interface FakeAcpPeerOptions {
   readonly models?: Record<string, unknown>;
   readonly modes?: Record<string, unknown>;
   readonly omitProtocolVersion?: boolean;
+  readonly onSetConfigOption?: (
+    params: Record<string, unknown>
+  ) => Record<string, unknown>;
   readonly protocolVersion?: unknown;
   readonly resumeError?: {
     readonly code: number;
@@ -42,7 +56,7 @@ export class FakeAcpPeer implements CliProcess {
     readonly signal?: string | null;
   }>;
   readonly messages: Record<string, unknown>[] = [];
-  killed = false;
+  killed: boolean;
   activePromptId: string | number | undefined;
   lastMcpServers: unknown[] = [];
   stallStdinWrites: boolean;
@@ -69,6 +83,7 @@ export class FakeAcpPeer implements CliProcess {
 
   constructor(options: FakeAcpPeerOptions = {}) {
     this.options = options;
+    this.killed = false;
     this.stallStdinWrites = false;
     this.exited = this.exitDeferred.promise;
     this.stdout = new ReadableStream<Uint8Array>({
@@ -110,6 +125,9 @@ export class FakeAcpPeer implements CliProcess {
 
   private handleInitialize(id: string | number): void {
     const finishInit = () => {
+      if (this.killed) {
+        return;
+      }
       if (this.options.initError) {
         this.send({ error: this.options.initError, id, jsonrpc: "2.0" });
         return;
@@ -129,6 +147,7 @@ export class FakeAcpPeer implements CliProcess {
               ...(this.options.resumeSession ? { resume: {} } : {}),
             },
           },
+          ...this.options.initExtra,
           ...(this.options.omitProtocolVersion
             ? {}
             : { protocolVersion: this.options.protocolVersion ?? 1 }),
@@ -140,6 +159,24 @@ export class FakeAcpPeer implements CliProcess {
       return;
     }
     finishInit();
+  }
+
+  private handleAuthenticate(id: string | number): void {
+    const finishAuth = () => {
+      if (this.killed) {
+        return;
+      }
+      if (this.options.authError) {
+        this.send({ error: this.options.authError, id, jsonrpc: "2.0" });
+        return;
+      }
+      this.send({ id, jsonrpc: "2.0", result: {} });
+    };
+    if (this.options.holdAuthenticate) {
+      this.options.holdAuthenticate.then(finishAuth, () => undefined);
+      return;
+    }
+    finishAuth();
   }
 
   private handleSessionOpen(
@@ -196,7 +233,22 @@ export class FakeAcpPeer implements CliProcess {
     for (const update of this.options.loadReplayUpdates ?? []) {
       this.emitUpdate(update, replaySessionId);
     }
+    if (Object.hasOwn(this.options, "loadResultOverride")) {
+      this.send({
+        id,
+        jsonrpc: "2.0",
+        result: this.options.loadResultOverride,
+      });
+      return;
+    }
     this.handleSessionOpen(id, params, this.options.loadError);
+    for (const entry of this.options.loadAsyncReplayUpdates ?? []) {
+      setTimeout(() => {
+        if (!this.killed) {
+          this.emitUpdate(entry.update, replaySessionId);
+        }
+      }, entry.delayMs);
+    }
   }
 
   armSetModeHold(): Promise<() => void> {
@@ -257,6 +309,9 @@ export class FakeAcpPeer implements CliProcess {
       case "initialize":
         this.handleInitialize(id);
         return;
+      case "authenticate":
+        this.handleAuthenticate(id);
+        return;
       case "session/new":
         this.handleSessionOpen(id, params, undefined, true);
         return;
@@ -270,6 +325,14 @@ export class FakeAcpPeer implements CliProcess {
         this.replySetMode(id);
         return;
       case "session/set_config_option":
+        this.send({
+          id,
+          jsonrpc: "2.0",
+          result: this.options.onSetConfigOption
+            ? this.options.onSetConfigOption(params)
+            : {},
+        });
+        return;
       case "session/set_model":
         this.send({ id, jsonrpc: "2.0", result: {} });
         return;

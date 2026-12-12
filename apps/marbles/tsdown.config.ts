@@ -1,6 +1,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "tsdown";
+import { BUILTIN_PROVIDER_EXPORTS } from "./src/lib/providers/builtins.ts";
 
 const PACKAGE_ROOT = import.meta.dirname;
 const DTS_CACHE_DIR = resolve(PACKAGE_ROOT, ".cache");
@@ -47,7 +48,7 @@ function exportPaths(name: string): [string, string[]][] {
   });
 }
 
-const PROVIDERS = ["claude-code", "codex", "gateway", "pi", "vercel"];
+const PROVIDERS = Object.keys(BUILTIN_PROVIDER_EXPORTS);
 
 const providerEntries = Object.fromEntries(
   PROVIDERS.map((name) => [`providers/${name}`, `./src/providers/${name}.ts`])

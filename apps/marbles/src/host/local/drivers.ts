@@ -33,7 +33,11 @@ const LOCAL_PI_NATIVE_TOOLS = [
   "ls",
 ] as const;
 
-function localSpawn(baseEnv: Readonly<Record<string, string>>): CliSpawn {
+const ACCOUNT_NAMESPACE_PATTERN = /^[a-z0-9-]+$/;
+
+export function localSpawn(
+  baseEnv: Readonly<Record<string, string>>
+): CliSpawn {
   return async (argv, { cwd, env, signal }) => {
     signal.throwIfAborted();
     const [command, ...args] = argv;
@@ -184,11 +188,14 @@ function ensurePrivateDirectory(dir: string): void {
   chmodSync(dir, 0o700);
 }
 
-function isolatedAccountDir(
-  namespace: "codex" | "pi",
+export function isolatedAccountDir(
+  namespace: string,
   secret: string,
   env: Readonly<Record<string, string>>
 ): string {
+  if (!ACCOUNT_NAMESPACE_PATTERN.test(namespace)) {
+    throw new Error(`Invalid account namespace: "${namespace}".`);
+  }
   const foundryRoot = env[FOUNDRY_ROOT_ENV];
   const home = env.HOME ? resolve(env.HOME) : homedir();
   const base = foundryRoot
@@ -233,11 +240,21 @@ function assertSafeTargetFile(filePath: string): void {
   }
 }
 
-function writePrivateFileAtomic(
+export function writePrivateFileAtomic(
   dir: string,
   fileName: string,
   content: string
 ): void {
+  if (
+    fileName.length === 0 ||
+    fileName === "." ||
+    fileName === ".." ||
+    fileName.includes("/") ||
+    fileName.includes("\\") ||
+    fileName.includes("\0")
+  ) {
+    throw new Error(`Invalid private file name: "${fileName}".`);
+  }
   const targetPath = join(dir, fileName);
   assertSafeTargetFile(targetPath);
   const tmpPath = join(

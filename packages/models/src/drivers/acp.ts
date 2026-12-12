@@ -2,6 +2,7 @@
 export { createAcpDriver } from "../providers/acp/driver";
 export type {
   AcpClientInfo,
+  AcpConfigOptionValue,
   AcpDriverOptions,
   AcpMcpBridgeContext,
   AcpMcpBridgeFactory,
@@ -14,5 +15,6 @@ export type {
   AcpPermissionOption,
   AcpPermissionToolCall,
   AcpProtocolCapabilities,
+  AcpSessionMetaContext,
 } from "../providers/acp/types";
 export type { CliProcess, CliSpawn } from "../providers/harness/cli-process";

@@ -10,9 +10,11 @@ import { nonEmpty, record } from "../harness/payload";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 import type { AcpConnection } from "./rpc";
 import type {
+  AcpConfigOptionValue,
   AcpDriverOptions,
   AcpPermissionOption,
   AcpPermissionToolCall,
+  AcpSessionMetaContext,
 } from "./types";
 
 const HERMES_PREFIX_PATTERN = /^editor_([a-z0-9_]+)_[0-9a-f]{8}$/i;
@@ -185,19 +187,39 @@ export async function applyAcpRuntimeMode(
   }
 }
 
+function extractAcpConfigOptions(
+  payload: unknown
+): readonly Record<string, unknown>[] {
+  const raw = record(payload).configOptions;
+  return Array.isArray(raw) ? raw.map((entry) => record(entry)) : [];
+}
+
+export function resolveAcpSessionMeta(
+  sessionMeta: AcpDriverOptions["sessionMeta"],
+  context: AcpSessionMetaContext
+): Readonly<Record<string, unknown>> | undefined {
+  if (sessionMeta === undefined) {
+    return undefined;
+  }
+  const resolved =
+    typeof sessionMeta === "function" ? sessionMeta(context) : sessionMeta;
+  if (resolved === undefined || Object.keys(resolved).length === 0) {
+    return undefined;
+  }
+  return resolved;
+}
+
 export async function applyAcpModelSelection(
   connection: AcpConnection,
   sessionId: string,
   modelId: string | undefined,
   sessionResponse: Record<string, unknown>,
   modelConfigId?: string
-): Promise<void> {
+): Promise<readonly Record<string, unknown>[]> {
+  const configOptions = extractAcpConfigOptions(sessionResponse);
   if (!modelId) {
-    return;
+    return configOptions;
   }
-  const configOptions = Array.isArray(sessionResponse.configOptions)
-    ? sessionResponse.configOptions.map((entry) => record(entry))
-    : [];
   const matchedOption = configOptions.find((entry) =>
     modelConfigId === undefined
       ? entry.category === "model" || entry.id === "model"
@@ -206,13 +228,15 @@ export async function applyAcpModelSelection(
   const targetConfigId = nonEmpty(matchedOption?.id) ?? nonEmpty(modelConfigId);
   if (targetConfigId !== undefined) {
     if (matchedOption?.currentValue !== modelId) {
-      await connection.request("session/set_config_option", {
+      const result = await connection.request("session/set_config_option", {
         configId: targetConfigId,
         sessionId,
         value: modelId,
       });
+      const refreshed = extractAcpConfigOptions(result);
+      return refreshed.length > 0 ? refreshed : configOptions;
     }
-    return;
+    return configOptions;
   }
   const models = record(sessionResponse.models);
   if (
@@ -224,6 +248,48 @@ export async function applyAcpModelSelection(
       sessionId,
     });
   }
+  return configOptions;
+}
+
+export async function applyAcpConfigOptions(
+  connection: AcpConnection,
+  sessionId: string,
+  desired: readonly AcpConfigOptionValue[] | undefined,
+  initialOptions: readonly Record<string, unknown>[],
+  onAfterRequest?: () => void
+): Promise<readonly Record<string, unknown>[]> {
+  if (!desired || desired.length === 0) {
+    return initialOptions;
+  }
+  let currentOptions = initialOptions;
+  for (const entry of desired) {
+    const explicitId = nonEmpty(entry.configId);
+    const category = nonEmpty(entry.category);
+    let matched: Record<string, unknown> | undefined;
+    if (explicitId !== undefined) {
+      matched = currentOptions.find((option) => option.id === explicitId);
+    } else if (category !== undefined) {
+      matched = currentOptions.find((option) => option.category === category);
+    }
+    const targetConfigId = nonEmpty(matched?.id) ?? explicitId;
+    if (targetConfigId === undefined) {
+      continue;
+    }
+    if (matched?.currentValue === entry.value) {
+      continue;
+    }
+    const result = await connection.request("session/set_config_option", {
+      configId: targetConfigId,
+      sessionId,
+      value: entry.value,
+    });
+    onAfterRequest?.();
+    const refreshed = extractAcpConfigOptions(result);
+    if (refreshed.length > 0) {
+      currentOptions = refreshed;
+    }
+  }
+  return currentOptions;
 }
 
 function normalizeServerToken(value: string): string {

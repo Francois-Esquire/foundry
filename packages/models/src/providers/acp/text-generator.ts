@@ -1,0 +1,505 @@
+import { spawn } from "node:child_process";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { recordGroup } from "@foundry/lib/node/spawn-record";
+import { asSchema, type LanguageModelUsage } from "ai";
+import type {
+  StructuredGenerationOptions,
+  StructuredGenerationResult,
+  TextGenerationOptions,
+  TextGenerationResult,
+  TextGenerator,
+} from "../../text-generator";
+import type { CliSpawn } from "../harness/cli-process";
+import type { JsonRpcId } from "../harness/json-rpc";
+import { nodeCliProcess } from "../harness/node-cli-process";
+import { nonEmpty, record } from "../harness/payload";
+import { validateFlexibleSchema } from "../harness/tool-exec";
+import { type AcpUsageCounters, parseAcpUsage } from "./events";
+import {
+  applyAcpConfigOptions,
+  applyAcpModelSelection,
+  permissionOutcomeCancelled,
+  resolveAcpSessionMeta,
+} from "./permissions";
+import { AcpConnection, parseAcpCapabilities } from "./rpc";
+import type {
+  AcpClientInfo,
+  AcpConfigOptionValue,
+  AcpDriverOptions,
+} from "./types";
+
+const DEFAULT_PROTOCOL_VERSION = 1;
+const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
+const MAX_QUIET_WINDOW_MS = 5000;
+
+export interface AcpTextGeneratorOptions {
+  readonly acceptedProtocolVersions?: readonly number[];
+  readonly argv?: readonly string[];
+  readonly authenticateEagerly?: boolean;
+  readonly authMethodId?: string;
+  readonly clientInfo?: AcpClientInfo;
+  readonly configOptions?: readonly AcpConfigOptionValue[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly executable: string;
+  readonly id?: string;
+  readonly initializeTimeoutMs?: number;
+  readonly modelConfigId?: string;
+  readonly modelId?: string;
+  readonly postPromptSettleMs?: number;
+  readonly protocolVersion?: number;
+  readonly sessionMeta?: AcpDriverOptions["sessionMeta"];
+  readonly skipPromptInstructionsWhenMetaApplied?: boolean;
+  readonly spawn?: CliSpawn;
+  readonly timeoutMs?: number;
+}
+
+interface TextSessionState {
+  acceptingEvents: boolean;
+  activeSessionId: string | undefined;
+  activeSettle:
+    | { readonly bump: () => void; readonly cancel: () => void }
+    | undefined;
+  readonly chunks: string[];
+  latestUsage: AcpUsageCounters | undefined;
+  promptResponseWatermark: number | undefined;
+}
+
+function clampQuietWindowMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), MAX_QUIET_WINDOW_MS);
+}
+
+function defaultSpawn(): CliSpawn {
+  return async (argv, { cwd, env, signal }) => {
+    signal.throwIfAborted();
+    const [command, ...args] = argv;
+    if (!command) {
+      throw new Error("ACP text generator argv must be non-empty.");
+    }
+    const child = spawn(command, args, {
+      cwd,
+      detached: true,
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stop = recordGroup(child, { signal });
+    const handle = nodeCliProcess(child);
+    return {
+      ...handle,
+      kill: async () => {
+        await stop();
+      },
+    };
+  };
+}
+
+function toLanguageModelUsage(
+  usage: AcpUsageCounters | undefined
+): LanguageModelUsage | undefined {
+  if (usage === undefined) {
+    return undefined;
+  }
+  return {
+    inputTokenDetails: {
+      cacheReadTokens: usage.cachedReadTokens,
+      cacheWriteTokens: usage.cachedWriteTokens,
+      noCacheTokens: undefined,
+    },
+    inputTokens: usage.inputTokens,
+    outputTokenDetails: {
+      reasoningTokens: usage.thoughtTokens,
+      textTokens: undefined,
+    },
+    outputTokens: usage.outputTokens,
+    totalTokens: usage.totalTokens,
+  };
+}
+
+function buildTextPrompt(
+  prompt: string,
+  system: string | undefined,
+  includeSystem: boolean,
+  schema: unknown
+): string {
+  const withSystem =
+    includeSystem && system && system.trim().length > 0
+      ? `${system}\n\n${prompt}`
+      : prompt;
+  if (schema === undefined) {
+    return withSystem;
+  }
+  return `${withSystem}\n\nReturn only JSON matching this schema: ${JSON.stringify(schema)}`;
+}
+
+function extractTextChunk(content: unknown): string | undefined {
+  const block = record(content);
+  if (
+    block.type === "text" &&
+    typeof block.text === "string" &&
+    block.text.length > 0
+  ) {
+    return block.text;
+  }
+  return undefined;
+}
+
+function handleSessionUpdate(
+  state: TextSessionState,
+  params: Record<string, unknown>,
+  seq: number | undefined
+): void {
+  if (
+    !state.acceptingEvents ||
+    state.activeSessionId === undefined ||
+    params.sessionId !== state.activeSessionId
+  ) {
+    return;
+  }
+  state.activeSettle?.bump();
+  if (
+    state.promptResponseWatermark !== undefined &&
+    seq !== undefined &&
+    seq > state.promptResponseWatermark
+  ) {
+    return;
+  }
+  const update = record(params.update);
+  const kind = nonEmpty(update.sessionUpdate);
+  if (kind === "agent_message_chunk") {
+    const text = extractTextChunk(update.content);
+    if (text !== undefined) {
+      state.chunks.push(text);
+    }
+    return;
+  }
+  if (kind === "usage_update") {
+    const parsed = parseAcpUsage(update.usage ?? update);
+    if (parsed !== undefined) {
+      state.latestUsage = parsed;
+    }
+  }
+}
+
+function handleIncomingRpc(
+  connection: AcpConnection,
+  state: TextSessionState,
+  method: string,
+  params: Record<string, unknown>,
+  id: JsonRpcId | undefined,
+  seq: number | undefined
+): void {
+  if (id !== undefined) {
+    if (method === "session/request_permission") {
+      connection.respond(id, permissionOutcomeCancelled());
+      return;
+    }
+    connection.rejectUnsupported(id, method);
+    return;
+  }
+  if (method === "session/update") {
+    handleSessionUpdate(state, params, seq);
+  }
+}
+
+function waitSettleWindow(
+  state: TextSessionState,
+  connection: AcpConnection,
+  quietMs: number,
+  signal: AbortSignal
+): Promise<void> {
+  if (quietMs <= 0 || signal.aborted || connection.closed) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      clearTimeout(quietTimer);
+      clearTimeout(capTimer);
+      signal.removeEventListener("abort", done);
+      state.activeSettle = undefined;
+      resolve();
+    };
+    let quietTimer = setTimeout(done, quietMs);
+    const capTimer = setTimeout(done, MAX_QUIET_WINDOW_MS);
+    state.activeSettle = {
+      bump: () => {
+        if (finished) {
+          return;
+        }
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(done, quietMs);
+      },
+      cancel: done,
+    };
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+function createRunAbort(
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+  label: string
+): { readonly cleanup: () => void; readonly controller: AbortController } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) {
+    onAbort();
+  }
+  const timer =
+    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new Error(`${label} timed out.`));
+        }, timeoutMs)
+      : undefined;
+  return {
+    cleanup: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      signal?.removeEventListener("abort", onAbort);
+    },
+    controller,
+  };
+}
+
+function extractPromptResult(
+  rawPromptResponse: unknown,
+  state: TextSessionState,
+  label: string
+): TextGenerationResult {
+  const promptResponse = record(rawPromptResponse);
+  if (promptResponse.error !== undefined && promptResponse.error !== null) {
+    throw new Error(`${label} failed; raw CLI diagnostics are withheld.`);
+  }
+  if (nonEmpty(promptResponse.stopReason) === "cancelled") {
+    throw new Error(`${label} interrupted.`);
+  }
+  const usage = toLanguageModelUsage(
+    parseAcpUsage(promptResponse.usage) ?? state.latestUsage
+  );
+  return {
+    text: state.chunks.join(""),
+    ...(usage === undefined ? {} : { usage }),
+  };
+}
+
+export function createAcpTextGenerator(
+  config: AcpTextGeneratorOptions
+): TextGenerator {
+  const label = config.id ?? "ACP text generation";
+  const spawnFn = config.spawn ?? defaultSpawn();
+  const initializeTimeoutMs =
+    config.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
+  const requestedVersion = config.protocolVersion ?? DEFAULT_PROTOCOL_VERSION;
+  const postPromptSettleMs = clampQuietWindowMs(config.postPromptSettleMs);
+
+  const runSession = async (
+    liveConnection: AcpConnection,
+    state: TextSessionState,
+    tempDir: string,
+    request: TextGenerationOptions,
+    schema: unknown,
+    signal: AbortSignal
+  ): Promise<TextGenerationResult> => {
+    const initResponse = await liveConnection.request(
+      "initialize",
+      {
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo: config.clientInfo ?? {
+          name: "foundry",
+          title: "Foundry",
+          version: "0.1.0",
+        },
+        protocolVersion: requestedVersion,
+      },
+      { timeoutMs: initializeTimeoutMs }
+    );
+    parseAcpCapabilities(
+      initResponse,
+      requestedVersion,
+      config.acceptedProtocolVersions
+    );
+    const initResult = record(initResponse);
+    signal.throwIfAborted();
+
+    const authMethodId = nonEmpty(config.authMethodId);
+    if (authMethodId !== undefined && config.authenticateEagerly !== false) {
+      await liveConnection.request(
+        "authenticate",
+        { methodId: authMethodId },
+        { timeoutMs: initializeTimeoutMs }
+      );
+      signal.throwIfAborted();
+    }
+
+    const resolvedMeta = resolveAcpSessionMeta(config.sessionMeta, {
+      initResult,
+      ...(request.system === undefined ? {} : { instructions: request.system }),
+    });
+    const sessionResponse = record(
+      await liveConnection.request("session/new", {
+        cwd: tempDir,
+        mcpServers: [],
+        ...(resolvedMeta === undefined ? {} : { _meta: resolvedMeta }),
+      })
+    );
+    const sessionId = nonEmpty(sessionResponse.sessionId);
+    if (sessionId === undefined) {
+      throw new Error(`${label} did not return a session id.`);
+    }
+    signal.throwIfAborted();
+
+    const refreshedConfigOptions = await applyAcpModelSelection(
+      liveConnection,
+      sessionId,
+      request.modelId ?? config.modelId,
+      sessionResponse,
+      config.modelConfigId
+    );
+    signal.throwIfAborted();
+    await applyAcpConfigOptions(
+      liveConnection,
+      sessionId,
+      config.configOptions,
+      refreshedConfigOptions,
+      () => signal.throwIfAborted()
+    );
+
+    const includeSystem = !(
+      resolvedMeta !== undefined &&
+      config.skipPromptInstructionsWhenMetaApplied === true
+    );
+    const promptText = buildTextPrompt(
+      request.prompt,
+      request.system,
+      includeSystem,
+      schema
+    );
+
+    state.activeSessionId = sessionId;
+    state.acceptingEvents = true;
+    state.promptResponseWatermark = undefined;
+    const rawPromptResponse = await liveConnection.requestRaw(
+      "session/prompt",
+      {
+        prompt: [{ text: promptText, type: "text" }],
+        sessionId,
+      },
+      postPromptSettleMs > 0
+        ? undefined
+        : {
+            onResponseDecoded: (watermark) => {
+              state.promptResponseWatermark = watermark;
+            },
+          }
+    );
+    await waitSettleWindow(state, liveConnection, postPromptSettleMs, signal);
+    state.acceptingEvents = false;
+    signal.throwIfAborted();
+
+    return extractPromptResult(rawPromptResponse, state, label);
+  };
+
+  const invoke = async (
+    request: TextGenerationOptions,
+    schema?: unknown
+  ): Promise<TextGenerationResult> => {
+    request.signal?.throwIfAborted();
+    const tempDir = await mkdtemp(join(tmpdir(), "foundry-acp-text-"));
+    await chmod(tempDir, 0o700);
+    const { cleanup, controller } = createRunAbort(
+      request.signal,
+      config.timeoutMs,
+      label
+    );
+    const state: TextSessionState = {
+      acceptingEvents: false,
+      activeSessionId: undefined,
+      activeSettle: undefined,
+      chunks: [],
+      latestUsage: undefined,
+      promptResponseWatermark: undefined,
+    };
+    let connection: AcpConnection | undefined;
+
+    try {
+      const child = await spawnFn([config.executable, ...(config.argv ?? [])], {
+        cwd: tempDir,
+        env: config.env ?? {},
+        signal: controller.signal,
+      });
+      const liveConnection = new AcpConnection(child, {
+        label,
+        onClose: () => {
+          state.activeSettle?.cancel();
+        },
+        onMessage: (method, params, id, seq) => {
+          handleIncomingRpc(liveConnection, state, method, params, id, seq);
+        },
+        signal: controller.signal,
+      });
+      connection = liveConnection;
+      return await runSession(
+        liveConnection,
+        state,
+        tempDir,
+        request,
+        schema,
+        controller.signal
+      );
+    } finally {
+      state.activeSettle?.cancel();
+      cleanup();
+      connection?.close(new Error(`${label} completed.`));
+      await connection?.settled.catch(() => undefined);
+      await rm(tempDir, { force: true, recursive: true }).catch(
+        () => undefined
+      );
+    }
+  };
+
+  return {
+    generate(request: TextGenerationOptions): Promise<TextGenerationResult> {
+      return invoke(request);
+    },
+    async generateObject<OUTPUT>(
+      request: StructuredGenerationOptions<OUTPUT>
+    ): Promise<StructuredGenerationResult<OUTPUT>> {
+      const rawSchema = await asSchema(request.schema).jsonSchema;
+      const { text, usage } = await invoke(request, rawSchema);
+      let parsed: unknown;
+      let validJson = true;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        validJson = false;
+      }
+      if (!validJson) {
+        throw new Error(`${label} returned invalid structured output.`);
+      }
+      const output = await validateFlexibleSchema(
+        request.schema,
+        parsed,
+        `${label} returned invalid structured output.`
+      );
+      return {
+        output,
+        text,
+        ...(usage === undefined ? {} : { usage }),
+      };
+    },
+  };
+}

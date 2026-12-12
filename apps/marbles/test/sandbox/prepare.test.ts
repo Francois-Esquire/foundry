@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
@@ -7,6 +12,7 @@ import { guestArtifact, prepareGuest } from "~/host/guest/prepare";
 import {
   CLI_HARNESSES,
   type GuestDescriptor,
+  TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 
 describe("guest CLI preparation", () => {
@@ -20,9 +26,10 @@ describe("guest CLI preparation", () => {
       executable: "/opt/foundry/pi/pi",
       version: "1.3.0",
     });
-    expect(guestArtifact("pi", "x86_64").archive?.sha256).toBe(
-      "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded"
-    );
+    expect(guestArtifact("pi", "x86_64").archive).toMatchObject({
+      sha256:
+        "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded",
+    });
     expect(guestArtifact("claude-code", "aarch64\n")).toMatchObject({
       executable: "/opt/foundry/bin/claude",
       files: [
@@ -314,6 +321,298 @@ describe("guest CLI preparation", () => {
         await agyContainers.shutdown();
       }
     } finally {
+      await containers.shutdown();
+    }
+  });
+
+  it("supports pre-baked descriptors without artifact, runs prepare hooks on cache hits, and verifies sha512 and sha256 archive checksums", async () => {
+    const execCalls: string[][] = [];
+    let binaryPresent = true;
+    let versionOutput = "hermes 2.4.0";
+    const runtime = createFakeDriver({
+      exec: (command) => {
+        execCalls.push([...command]);
+        if (command[0] === "test" && command[1] === "-x") {
+          return {
+            exitCode:
+              binaryPresent && command[2] === "/usr/local/bin/hermes" ? 0 : 1,
+            stderr: "",
+            stdout: "",
+          };
+        }
+        if (
+          command[0] === "/usr/local/bin/hermes" &&
+          command[1] === "--version"
+        ) {
+          return { exitCode: 0, stderr: "", stdout: versionOutput };
+        }
+        if (command[0] === "uname") {
+          return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+        }
+        if (command[1] === "--version") {
+          return { exitCode: 0, stderr: "", stdout: "archive-cli 1.0.0" };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const containers = createContainers({
+      driver: runtime,
+      instanceLabel: "prebaked-and-sha512",
+      store: new MemoryContainerStore(),
+    });
+    const container = await containers.start({ image: "fixture" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const archiveDir = mkdtempSync(join(tmpdir(), "marbles-archive-test-"));
+    try {
+      const prepareCalls: {
+        readonly executable: string;
+        readonly sessionId: string;
+        readonly state: string;
+        readonly token: string;
+      }[] = [];
+      const prebakedDescriptor: GuestDescriptor<{ readonly token: string }> = {
+        env: (state, auth) => ({
+          HERMES_HOME: `${state}/hermes`,
+          HERMES_TOKEN: auth.token,
+        }),
+        expectedVersion: "2.4.0",
+        prebakedExecutable: "/usr/local/bin/hermes",
+        prepare: async ({ auth, executable, sessionId, state }) => {
+          prepareCalls.push({
+            executable,
+            sessionId,
+            state,
+            token: auth.token,
+          });
+        },
+        provisioning: "prebaked",
+        reservedEnvironment: [...TRANSPORT_TRUST_ENVIRONMENT, "HERMES_TOKEN"],
+        stateDir: "hermes",
+      };
+
+      expect(TRANSPORT_TRUST_ENVIRONMENT).toContain("HTTPS_PROXY");
+      expect(() => guestArtifact(prebakedDescriptor, "x86_64")).toThrow(
+        "does not define an artifact"
+      );
+
+      const first = await prepareGuest(container, {
+        auth: { token: "tok-1" },
+        guest: prebakedDescriptor,
+        harness: "hermes",
+        sessionId: "s-1",
+        signal: new AbortController().signal,
+      });
+      const second = await prepareGuest(container, {
+        auth: { token: "tok-2" },
+        guest: prebakedDescriptor,
+        harness: "hermes",
+        sessionId: "s-2",
+        signal: new AbortController().signal,
+      });
+
+      expect(first.executable).toBe("/usr/local/bin/hermes");
+      expect(second.executable).toBe("/usr/local/bin/hermes");
+      expect(first.environment.HERMES_TOKEN).toBe("tok-1");
+      expect(second.environment.HERMES_TOKEN).toBe("tok-2");
+      expect(
+        execCalls.filter((argv) => argv[0] === "test"),
+        "verifies prebaked executable directly without sh -c and caches verification"
+      ).toEqual([["test", "-x", "/usr/local/bin/hermes"]]);
+      expect(
+        execCalls.some((argv) => argv[0] === "uname"),
+        "prebaked descriptor with prebakedExecutable skips uname"
+      ).toBe(false);
+      expect(
+        prepareCalls,
+        "prepare hook runs on every session including cache hits"
+      ).toHaveLength(2);
+      expect(prepareCalls[0]?.sessionId).toBe("s-1");
+      expect(prepareCalls[1]?.sessionId).toBe("s-2");
+
+      binaryPresent = false;
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "tok-3" },
+          guest: { ...prebakedDescriptor },
+          harness: "hermes",
+          sessionId: "s-3",
+          signal: new AbortController().signal,
+        }),
+        "fails closed when prebaked binary is missing"
+      ).rejects.toThrow("missing or not executable");
+
+      binaryPresent = true;
+      versionOutput = "hermes 1.0.0";
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "tok-4" },
+          guest: { ...prebakedDescriptor },
+          harness: "hermes",
+          sessionId: "s-4",
+          signal: new AbortController().signal,
+        }),
+        "fails closed on expectedVersion mismatch"
+      ).rejects.toThrow("does not match expected version 2.4.0");
+
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "tok-5" },
+          guest: {
+            ...prebakedDescriptor,
+            prebakedExecutable: "relative/hermes",
+          },
+          harness: "hermes",
+          sessionId: "s-5",
+          signal: new AbortController().signal,
+        }),
+        "rejects non-absolute prebakedExecutable"
+      ).rejects.toThrow("Invalid guest executable path");
+
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "tok-6" },
+          guest: prebakedDescriptor,
+          harness: "hermes",
+          provisioning: "upload",
+          sessionId: "s-6",
+          signal: new AbortController().signal,
+        }),
+        "upload provisioning without artifact fails closed"
+      ).rejects.toThrow("requires an artifact builder");
+
+      writeFileSync(join(archiveDir, "cli"), "#!/bin/sh\necho 1.0.0\n");
+      const tarballPath = join(archiveDir, "cli.tar.gz");
+      execFileSync("tar", ["-czf", tarballPath, "-C", archiveDir, "cli"]);
+      const tarballBytes = new Uint8Array(readFileSync(tarballPath));
+      const sha512Hex = createHash("sha512").update(tarballBytes).digest("hex");
+      const sha512Sri = `sha512-${createHash("sha512").update(tarballBytes).digest("base64")}`;
+      const sha256Hex = createHash("sha256").update(tarballBytes).digest("hex");
+
+      const releaseBase = "https://releases.example.com/cli/v1.0.0/";
+      const makeArchiveDescriptor = (
+        archive:
+          | { readonly sha256: string; readonly url: string }
+          | { readonly sha512: string; readonly url: string }
+      ): GuestDescriptor<{ readonly key: string }> => ({
+        artifact: () => ({
+          archive,
+          executable: "/opt/foundry/bin/archive-cli",
+          files: [
+            {
+              executable: true,
+              member: "cli",
+              path: "/opt/foundry/bin/archive-cli",
+            },
+          ],
+          packageName: "@example/archive-cli",
+          version: "1.0.0",
+        }),
+        env: (state, auth) => ({
+          ARCHIVE_CLI_KEY: auth.key,
+          ARCHIVE_HOME: `${state}/archive`,
+        }),
+        expectedVersion: "1.0.0",
+        releaseBaseURL: releaseBase,
+        reservedEnvironment: ["ARCHIVE_CLI_KEY"],
+        stateDir: "archive",
+      });
+
+      const archiveRuntime = createFakeDriver({
+        exec: (command) => {
+          if (command[0] === "uname") {
+            return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+          }
+          if (command[0] === "sh" && command[3] === "check-cli") {
+            return { exitCode: 1, stderr: "", stdout: "" };
+          }
+          if (command[1] === "--version") {
+            return { exitCode: 0, stderr: "", stdout: "1.0.0" };
+          }
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      });
+      const archiveContainers = createContainers({
+        driver: archiveRuntime,
+        instanceLabel: "archive-checksum",
+        store: new MemoryContainerStore(),
+      });
+      const archiveContainer = await archiveContainers.start({
+        image: "fixture",
+      });
+      try {
+        fetchSpy.mockImplementation(
+          async () => new Response(tarballBytes, { status: 200 })
+        );
+
+        const sha512HexRes = await prepareGuest(archiveContainer, {
+          auth: { key: "k1" },
+          guest: makeArchiveDescriptor({
+            sha512: sha512Hex.toUpperCase(),
+            url: `${releaseBase}cli-x64.tar.gz`,
+          }),
+          harness: "archive-sha512-hex",
+          sessionId: "a-1",
+          signal: new AbortController().signal,
+        });
+        expect(sha512HexRes.executable).toBe("/opt/foundry/bin/archive-cli");
+
+        const sha512SriRes = await prepareGuest(archiveContainer, {
+          auth: { key: "k2" },
+          guest: makeArchiveDescriptor({
+            sha512: sha512Sri,
+            url: `${releaseBase}cli-x64.tar.gz`,
+          }),
+          harness: "archive-sha512-sri",
+          sessionId: "a-2",
+          signal: new AbortController().signal,
+        });
+        expect(sha512SriRes.executable).toBe("/opt/foundry/bin/archive-cli");
+
+        const sha256Res = await prepareGuest(archiveContainer, {
+          auth: { key: "k3" },
+          guest: makeArchiveDescriptor({
+            sha256: sha256Hex.toUpperCase(),
+            url: `${releaseBase}cli-x64.tar.gz`,
+          }),
+          harness: "archive-sha256",
+          sessionId: "a-3",
+          signal: new AbortController().signal,
+        });
+        expect(sha256Res.executable).toBe("/opt/foundry/bin/archive-cli");
+
+        await expect(
+          prepareGuest(archiveContainer, {
+            auth: { key: "k4" },
+            guest: makeArchiveDescriptor({
+              sha512: "0".repeat(128),
+              url: `${releaseBase}cli-x64.tar.gz`,
+            }),
+            harness: "archive-sha512-mismatch",
+            sessionId: "a-4",
+            signal: new AbortController().signal,
+          }),
+          "fails closed on sha512 digest mismatch"
+        ).rejects.toThrow("integrity check failed");
+
+        await expect(
+          prepareGuest(archiveContainer, {
+            auth: { key: "k5" },
+            guest: makeArchiveDescriptor({
+              sha512: "not-a-valid-digest",
+              url: `${releaseBase}cli-x64.tar.gz`,
+            }),
+            harness: "archive-sha512-malformed",
+            sessionId: "a-5",
+            signal: new AbortController().signal,
+          }),
+          "fails closed on malformed sha512 checksum"
+        ).rejects.toThrow("sha512 checksum is invalid");
+      } finally {
+        await archiveContainers.shutdown();
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      rmSync(archiveDir, { force: true, recursive: true });
       await containers.shutdown();
     }
   });

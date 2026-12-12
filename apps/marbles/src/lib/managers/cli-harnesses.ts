@@ -1,4 +1,5 @@
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
+import type { Container } from "@foundry/sandbox";
 
 export const CLI_HARNESS_IDS = ["claude-code", "codex", "pi"] as const;
 export type CliHarness = (typeof CLI_HARNESS_IDS)[number];
@@ -16,8 +17,12 @@ export interface GuestFile {
   readonly path: string;
 }
 
+export type GuestArchive =
+  | { readonly sha256: string; readonly url: string }
+  | { readonly sha512: string; readonly url: string };
+
 export interface GuestArtifact {
-  readonly archive?: { readonly sha256: string; readonly url: string };
+  readonly archive?: GuestArchive;
   readonly executable: string;
   readonly files: readonly GuestFile[];
   readonly packageName: string;
@@ -65,19 +70,66 @@ export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
   options: GuestAuthOptions
 ) => Promise<GuestAuth<H>>;
 
-export interface GuestDescriptor<Auth = GuestAuth> {
-  artifact(architecture: GuestArchitecture): GuestArtifact;
+export type GuestProvisioningMode = "auto" | "prebaked" | "upload";
+
+export interface GuestPrepareContext<Auth = unknown> {
+  readonly auth: Auth;
+  readonly container: Container;
+  readonly executable: string;
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+  readonly state: string;
+}
+
+interface GuestDescriptorBase<Auth = unknown> {
+  authenticate?(options: GuestAuthOptions): Promise<Auth>;
   env(state: string, auth: Auth): Readonly<Record<string, string>>;
-  readonly expectedVersion: string;
   readonly pathEntries?: readonly string[];
+  prepare?(context: GuestPrepareContext<Auth>): Promise<void>;
   readonly releaseBaseURL?: string;
   readonly reservedEnvironment: readonly string[];
   readonly stateDir: string;
   readonly usesHostCodingTools?: true;
 }
 
+interface ArtifactGuestDescriptor<Auth = unknown>
+  extends GuestDescriptorBase<Auth> {
+  artifact(architecture: GuestArchitecture): GuestArtifact;
+  readonly executable?: string;
+  readonly expectedVersion: string;
+  readonly prebakedExecutable?: string;
+  readonly provisioning?: "auto" | "upload";
+}
+
+type PrebakedExecutableSource =
+  | {
+      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable?: string;
+      readonly prebakedExecutable: string;
+    }
+  | {
+      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable: string;
+      readonly prebakedExecutable?: string;
+    }
+  | {
+      artifact(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable?: string;
+      readonly prebakedExecutable?: string;
+    };
+
+type PrebakedGuestDescriptor<Auth = unknown> = GuestDescriptorBase<Auth> &
+  PrebakedExecutableSource & {
+    readonly expectedVersion?: string;
+    readonly provisioning: "prebaked";
+  };
+
+export type GuestDescriptor<Auth = unknown> =
+  | ArtifactGuestDescriptor<Auth>
+  | PrebakedGuestDescriptor<Auth>;
+
 export interface CliHarnessDescriptor<H extends CliHarness>
-  extends GuestDescriptor<GuestAuth<H>> {
+  extends ArtifactGuestDescriptor<GuestAuth<H>> {
   readonly executor: TurnExecutorRef & { readonly harness: H };
 }
 
@@ -102,7 +154,7 @@ const CODEX_MEMBERS = [
   "codex-package.json",
 ];
 
-const TRANSPORT_TRUST_ENVIRONMENT = [
+export const TRANSPORT_TRUST_ENVIRONMENT = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
@@ -270,7 +322,7 @@ export function isGuestArchitecture(name: string): name is GuestArchitecture {
 export function assertSafeContainerEnvironment(
   harness: string,
   containerEnv: Readonly<Record<string, string>>,
-  guest?: Pick<CliHarnessDescriptor<CliHarness>, "reservedEnvironment">
+  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
 ): void {
   const descriptor =
     guest ?? (isCliHarness(harness) ? CLI_HARNESSES[harness] : undefined);

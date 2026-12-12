@@ -168,18 +168,33 @@ function isCapabilityEnabled(value: unknown): boolean {
 
 export function parseAcpCapabilities(
   response: unknown,
-  expectedProtocolVersion: number
+  expectedProtocolVersion: number,
+  acceptedProtocolVersions?: readonly number[]
 ): AcpProtocolCapabilities {
+  const allowedVersions = acceptedProtocolVersions ?? [expectedProtocolVersion];
+  if (
+    allowedVersions.length === 0 ||
+    allowedVersions.some(
+      (version) =>
+        typeof version !== "number" ||
+        !Number.isSafeInteger(version) ||
+        version < 1
+    )
+  ) {
+    throw new Error(
+      "ACP acceptedProtocolVersions must contain positive safe integers."
+    );
+  }
   const payload = record(response);
   const { protocolVersion } = payload;
   if (
     typeof protocolVersion !== "number" ||
     !Number.isSafeInteger(protocolVersion) ||
     protocolVersion < 1 ||
-    protocolVersion !== expectedProtocolVersion
+    !allowedVersions.includes(protocolVersion)
   ) {
     throw new Error(
-      `Unsupported ACP protocolVersion: expected ${expectedProtocolVersion}, received ${String(protocolVersion)}.`
+      `Unsupported ACP protocolVersion: expected ${allowedVersions.join(" or ")}, received ${String(protocolVersion)}.`
     );
   }
   const agentCapabilities = record(payload.agentCapabilities);

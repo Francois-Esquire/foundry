@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   type HarnessActivity,
   type HarnessPermissionProfile,
@@ -15,6 +17,8 @@ import {
   type AcpDriverOptions,
   type AcpMcpServerDescriptor,
   createAcpDriver,
+  createAcpTextGenerator,
+  createNodeAcpMcpBridge,
 } from "@foundry/models/providers/acp";
 import { tool } from "ai";
 import { describe, expect, it, vi } from "vitest";
@@ -3142,5 +3146,610 @@ describe("the generic ACP turn driver", () => {
     reclassGuard.peer().finishPrompt("end_turn");
     await reclassParts;
     await reclassGuard.driver.close?.();
+  });
+
+  it("supports eager authenticate, dynamic sessionMeta, post-model configOptions, protocol negotiation, settle/drain windows, session expiry, and fail-closed mcpTransport acp", async () => {
+    const seenMetaContexts: unknown[] = [];
+    const authAndConfig = createHarness(
+      {
+        acceptedProtocolVersions: [1, 2],
+        authMethodId: "oauth-device",
+        configOptions: [
+          { category: "reasoning_effort", value: "high" },
+          { configId: "temperature_preset", value: "precise" },
+          { category: "unadvertised_category", value: "ignored" },
+        ],
+        instructions: "System rules via meta.",
+        modelId: "model-v2",
+        protocolVersion: 2,
+        sessionMeta: (ctx) => {
+          seenMetaContexts.push(ctx);
+          return {
+            agentTag: (ctx.initResult.agentInfo as { name?: string }).name,
+            systemPrompt: ctx.instructions,
+          };
+        },
+        skipPromptInstructionsWhenMetaApplied: true,
+      },
+      {
+        configOptions: [
+          { category: "model", currentValue: "model-v1", id: "model" },
+          {
+            category: "reasoning_effort",
+            currentValue: "low",
+            id: "effort_v1",
+          },
+        ],
+        initExtra: { agentInfo: { name: "hermes-acp" } },
+        onSetConfigOption: (params) => {
+          if (params.configId === "model" && params.value === "model-v2") {
+            return {
+              configOptions: [
+                { category: "model", currentValue: "model-v2", id: "model" },
+                {
+                  category: "reasoning_effort",
+                  currentValue: "medium",
+                  id: "effort_v2",
+                },
+                {
+                  currentValue: "balanced",
+                  id: "temperature_preset",
+                },
+              ],
+            };
+          }
+          if (params.configId === "effort_v2") {
+            return {
+              configOptions: [
+                { category: "model", currentValue: "model-v2", id: "model" },
+                {
+                  category: "reasoning_effort",
+                  currentValue: "high",
+                  id: "effort_v2",
+                },
+                {
+                  currentValue: "precise",
+                  id: "temperature_preset",
+                },
+              ],
+            };
+          }
+          return {};
+        },
+        protocolVersion: 2,
+      }
+    );
+
+    const turn1Stream = await authAndConfig.driver.run(
+      runOptions({ input: "first turn", profile: PROFILE })
+    );
+    const turn1Parts = collect(turn1Stream);
+    await authAndConfig.peer().waitForPrompt();
+
+    expect(
+      authAndConfig.sent("authenticate").map((m) => m.params),
+      "eager authenticate sent with configured methodId"
+    ).toEqual([{ methodId: "oauth-device" }]);
+    expect(seenMetaContexts).toEqual([
+      {
+        initResult: expect.objectContaining({
+          agentInfo: { name: "hermes-acp" },
+          protocolVersion: 2,
+        }),
+        instructions: "System rules via meta.",
+      },
+    ]);
+    const sessionNewParams = authAndConfig.sent("session/new")[0]?.params as
+      | Record<string, unknown>
+      | undefined;
+    expect(
+      sessionNewParams?._meta,
+      "dynamic sessionMeta applied to session/new"
+    ).toEqual({
+      agentTag: "hermes-acp",
+      systemPrompt: "System rules via meta.",
+    });
+    expect(
+      authAndConfig
+        .sent("session/set_config_option")
+        .map((m) => m.params as Record<string, unknown>),
+      "model selection refreshes configOptions; effort_v2 applied and already-precise temperature_preset skipped"
+    ).toEqual([
+      { configId: "model", sessionId: "acp-session-1", value: "model-v2" },
+      { configId: "effort_v2", sessionId: "acp-session-1", value: "high" },
+    ]);
+    const turn1PromptParams = authAndConfig.sent("session/prompt")[0]?.params as
+      | { prompt: { text: string }[] }
+      | undefined;
+    const turn1Prompt = turn1PromptParams?.prompt[0]?.text;
+    expect(
+      turn1Prompt,
+      "instructions omitted from prompt when skipPromptInstructionsWhenMetaApplied is true"
+    ).toBe("first turn");
+
+    authAndConfig.peer().finishPrompt("end_turn");
+    await turn1Parts;
+
+    const turn2Stream = await authAndConfig.driver.run(
+      runOptions({
+        input: "second turn",
+        nativeSessionId: "acp-session-1",
+        profile: PROFILE,
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    await authAndConfig.peer().waitForPrompt();
+    const turn2PromptParams = authAndConfig.sent("session/prompt")[1]?.params as
+      | { prompt: { text: string }[] }
+      | undefined;
+    const turn2Prompt = turn2PromptParams?.prompt[0]?.text;
+    expect(turn2Prompt, "reused session turn also omits instructions").toBe(
+      "second turn"
+    );
+    authAndConfig.peer().finishPrompt("end_turn");
+    await turn2Parts;
+    await authAndConfig.driver.close?.();
+
+    const emptyMeta = createHarness({
+      authenticateEagerly: false,
+      authMethodId: "oauth-device",
+      instructions: "Fallback instructions",
+      sessionMeta: () => ({}),
+      skipPromptInstructionsWhenMetaApplied: true,
+    });
+    const emStream = await emptyMeta.driver.run(
+      runOptions({ input: "hello", profile: PROFILE })
+    );
+    const emParts = collect(emStream);
+    await emptyMeta.peer().waitForPrompt();
+    expect(emptyMeta.sent("authenticate")).toEqual([]);
+    expect(
+      Object.hasOwn(
+        emptyMeta.sent("session/new")[0]?.params as Record<string, unknown>,
+        "_meta"
+      ),
+      "empty sessionMeta does not attach _meta"
+    ).toBe(false);
+    const emPromptParams = emptyMeta.sent("session/prompt")[0]?.params as
+      | { prompt: { text: string }[] }
+      | undefined;
+    expect(
+      emPromptParams?.prompt[0]?.text,
+      "instructions still prepended when sessionMeta returns empty object"
+    ).toBe("Fallback instructions\n\nhello");
+    emptyMeta.peer().finishPrompt("end_turn");
+    await emParts;
+    await emptyMeta.driver.close?.();
+
+    const authFail = createHarness(
+      { authMethodId: "bad-method" },
+      { authError: { code: -32_000, message: "auth denied" } }
+    );
+    await expect(
+      authFail.driver.run(runOptions({ profile: PROFILE })),
+      "authenticate RPC failure propagates"
+    ).rejects.toThrow("request authenticate failed");
+    expect(authFail.peer().killed, "peer closed after auth failure").toBe(true);
+    await authFail.driver.close?.();
+
+    const authHold = Promise.withResolvers<void>();
+    const authAbort = new AbortController();
+    const authAborted = createHarness(
+      { authMethodId: "slow-method" },
+      { holdAuthenticate: authHold.promise }
+    );
+    const authRun = authAborted.driver.run(
+      runOptions({ profile: PROFILE, signal: authAbort.signal })
+    );
+    await vi.waitFor(() =>
+      expect(authAborted.sent("authenticate")).toHaveLength(1)
+    );
+    authAbort.abort(new Error("user canceled auth"));
+    await expect(authRun, "abort during authenticate rejects").rejects.toThrow(
+      "canceled"
+    );
+    expect(authAborted.peer().killed, "peer closed on auth abort").toBe(true);
+    authHold.resolve();
+    await authAborted.driver.close?.();
+
+    const badProto = createHarness(
+      { acceptedProtocolVersions: [1, 2], protocolVersion: 2 },
+      { protocolVersion: 3 }
+    );
+    await expect(
+      badProto.driver.run(runOptions({ profile: PROFILE })),
+      "rejects protocolVersion outside acceptedProtocolVersions"
+    ).rejects.toThrow("Unsupported ACP protocolVersion: expected 1 or 2");
+    await badProto.driver.close?.();
+
+    const emptyAccepted = createHarness({ acceptedProtocolVersions: [] });
+    await expect(
+      emptyAccepted.driver.run(runOptions({ profile: PROFILE })),
+      "rejects empty acceptedProtocolVersions"
+    ).rejects.toThrow("acceptedProtocolVersions");
+    await emptyAccepted.driver.close?.();
+
+    const immediateAcp = createHarness();
+    const immStream = await immediateAcp.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const immPartsPromise = collect(immStream);
+    await immediateAcp.peer().waitForPrompt();
+    immediateAcp.peer().finishPrompt("end_turn");
+    immediateAcp.peer().emitUpdate({
+      sessionUpdate: "usage_update",
+      usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
+    });
+    const immParts = (await immPartsPromise) as StreamPart[];
+    expect(
+      immParts.at(-1),
+      "default postPromptSettleMs: 0 drops trailing usage_update"
+    ).toMatchObject({
+      totalUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      type: "finish",
+    });
+    await immediateAcp.driver.close?.();
+
+    const settleAcp = createHarness({ postPromptSettleMs: 60 });
+    const settleStream = await settleAcp.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const settlePartsPromise = collect(settleStream);
+    await settleAcp.peer().waitForPrompt();
+    settleAcp.peer().finishPrompt("end_turn");
+    setTimeout(() => {
+      settleAcp.peer().emitUpdate({
+        sessionUpdate: "usage_update",
+        usage: { inputTokens: 120, outputTokens: 35, totalTokens: 155 },
+      });
+    }, 15);
+    const settleParts = (await settlePartsPromise) as StreamPart[];
+    expect(
+      settleParts.at(-1),
+      "postPromptSettleMs captures trailing usage_update into finish"
+    ).toMatchObject({
+      finishReason: "stop",
+      totalUsage: { inputTokens: 120, outputTokens: 35, totalTokens: 155 },
+      type: "finish",
+    });
+    await settleAcp.driver.close?.();
+
+    const nullLoad = createHarness({}, { loadResultOverride: null });
+    await expect(
+      nullLoad.driver.run(
+        runOptions({ nativeSessionId: "missing-hermes", profile: PROFILE })
+      ),
+      "session/load returning null throws SessionExpiredError"
+    ).rejects.toBeInstanceOf(SessionExpiredError);
+    await nullLoad.driver.close?.();
+
+    const mismatchLoad = createHarness(
+      {},
+      { loadResultOverride: { sessionId: "different-session" } }
+    );
+    await expect(
+      mismatchLoad.driver.run(
+        runOptions({ nativeSessionId: "expected-session", profile: PROFILE })
+      ),
+      "session/load returning mismatched sessionId throws SessionExpiredError"
+    ).rejects.toBeInstanceOf(SessionExpiredError);
+    await mismatchLoad.driver.close?.();
+
+    const drainLoad = createHarness(
+      { postLoadDrainMs: 60 },
+      {
+        loadAsyncReplayUpdates: [
+          {
+            delayMs: 10,
+            update: {
+              content: { text: "stale-history-1", type: "text" },
+              sessionUpdate: "agent_message_chunk",
+            },
+          },
+          {
+            delayMs: 25,
+            update: {
+              content: { text: "stale-history-2", type: "text" },
+              sessionUpdate: "agent_message_chunk",
+            },
+          },
+        ],
+      }
+    );
+    const drainStream = await drainLoad.driver.run(
+      runOptions({ nativeSessionId: "resumed-hermes", profile: PROFILE })
+    );
+    const drainPartsPromise = collect(drainStream);
+    await drainLoad.peer().waitForPrompt();
+    drainLoad.peer().emitUpdate({
+      content: { text: "live-reply", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    drainLoad.peer().finishPrompt("end_turn");
+    const drainParts = (await drainPartsPromise) as StreamPart[];
+    expect(
+      drainParts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.text),
+      "postLoadDrainMs drops async history replay frames before prompt"
+    ).toEqual(["live-reply"]);
+    await drainLoad.driver.close?.();
+
+    const noMcpAcp = createHarness({ mcpTransport: "acp" }, { mcpAcp: false });
+    await expect(
+      noMcpAcp.driver.run(
+        runOptions({
+          profile: PROFILE,
+          tools: {
+            lookup: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      ),
+      "mcpTransport acp fails closed with host tools when agent lacks mcpAcp"
+    ).rejects.toThrow('mcpTransport "acp"');
+
+    const zeroToolsStream = await noMcpAcp.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const zeroToolsParts = collect(zeroToolsStream);
+    await noMcpAcp.peer().waitForPrompt();
+    noMcpAcp.peer().emitUpdate({
+      content: { text: "no-host-tools-ok", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    noMcpAcp.peer().finishPrompt("end_turn");
+    expect(
+      (await zeroToolsParts) as StreamPart[],
+      "mcpTransport acp succeeds when zero host tools are present"
+    ).toContainEqual(
+      expect.objectContaining({ text: "no-host-tools-ok", type: "text-delta" })
+    );
+    await noMcpAcp.driver.close?.();
+
+    const bridgeFactory = createNodeAcpMcpBridge();
+    await expect(
+      bridgeFactory({
+        agentId: "agent-1",
+        capabilities: {
+          loadSession: false,
+          mcpAcp: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          promptAudio: false,
+          promptEmbeddedContext: false,
+          promptImage: false,
+          protocolVersion: 1,
+          resumeSession: false,
+        },
+        mcpTransport: "acp",
+        onDeferredInterrupt: () => undefined,
+        recordStep: async () => true,
+        report: async () => undefined,
+        run: runOptions({ profile: PROFILE }),
+        serverName: "foundry",
+      }),
+      "createNodeAcpMcpBridge also fails closed for mcpTransport acp without mcpAcp"
+    ).rejects.toThrow('mcpTransport "acp"');
+  });
+
+  it("runs createAcpTextGenerator ephemerally with 0o700 cwd cleanup, zero tools, permission cancellation, structured output, and default spawn", async () => {
+    const seenCwds: string[] = [];
+    const cwdModes: number[] = [];
+    const peers: FakeAcpPeer[] = [];
+
+    const generator = createAcpTextGenerator({
+      acceptedProtocolVersions: [1, 2],
+      argv: ["acp"],
+      authMethodId: "api-key",
+      configOptions: [{ category: "reasoning_effort", value: "medium" }],
+      executable: "/opt/fake-acp",
+      modelId: "default-model",
+      postPromptSettleMs: 40,
+      protocolVersion: 2,
+      sessionMeta: ({ initResult, instructions }) => ({
+        agent: (initResult.agentInfo as { name?: string }).name,
+        ...(instructions ? { system: instructions } : {}),
+      }),
+      skipPromptInstructionsWhenMetaApplied: true,
+      spawn: async (_argv, spawnOptions) => {
+        seenCwds.push(spawnOptions.cwd);
+        const info = await stat(spawnOptions.cwd);
+        // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask check for 0o700 temp directory.
+        cwdModes.push(info.mode & 0o777);
+        const peer = new FakeAcpPeer({
+          configOptions: [
+            { category: "model", currentValue: "default-model", id: "model" },
+            {
+              category: "reasoning_effort",
+              currentValue: "low",
+              id: "effort",
+            },
+          ],
+          initExtra: { agentInfo: { name: "gen-agent" } },
+          protocolVersion: 2,
+        });
+        peers.push(peer);
+        return peer;
+      },
+    });
+
+    const genPromise = generator.generate({
+      modelId: "override-model",
+      prompt: "Say hello",
+      system: "Be brief.",
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(1));
+    const peer1 = peers[0] as FakeAcpPeer;
+    await peer1.waitForPrompt();
+
+    const permissionReply = await peer1.requestClient(
+      "session/request_permission",
+      {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "bash",
+          rawInput: { command: "id" },
+          toolCallId: "deny-me",
+        },
+      }
+    );
+    peer1.emitUpdate({
+      content: { text: "Hello ", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer1.emitUpdate({
+      content: { text: "world", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer1.finishPrompt("end_turn");
+    setTimeout(() => {
+      peer1.emitUpdate({
+        sessionUpdate: "usage_update",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      });
+    }, 10);
+
+    const genResult = await genPromise;
+    expect(genResult.text).toBe("Hello world");
+    expect(genResult.usage).toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+    });
+    expect(
+      permissionReply.result,
+      "text generator unconditionally cancels permission requests"
+    ).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(peer1.lastMcpServers, "session/new passes mcpServers: []").toEqual(
+      []
+    );
+    expect(
+      peer1.messages
+        .filter((m) => m.method === "authenticate")
+        .map((m) => m.params)
+    ).toEqual([{ methodId: "api-key" }]);
+    expect(
+      peer1.messages
+        .filter((m) => m.method === "session/set_config_option")
+        .map((m) => m.params)
+    ).toEqual([
+      {
+        configId: "model",
+        sessionId: "acp-session-1",
+        value: "override-model",
+      },
+      { configId: "effort", sessionId: "acp-session-1", value: "medium" },
+    ]);
+    const genPromptParams = peer1.messages.find(
+      (m) => m.method === "session/prompt"
+    )?.params as { prompt: { text: string }[] } | undefined;
+    expect(
+      genPromptParams?.prompt[0]?.text,
+      "system omitted from prompt when sessionMeta applied and skipPromptInstructionsWhenMetaApplied set"
+    ).toBe("Say hello");
+    expect(cwdModes[0], "temp cwd created with 0o700").toBe(0o700);
+    expect(existsSync(seenCwds[0] ?? ""), "temp cwd removed in finally").toBe(
+      false
+    );
+
+    const objSchema = z.object({ answer: z.number() });
+    const objPromise = generator.generateObject({
+      prompt: "Compute 2+2",
+      schema: objSchema,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(2));
+    const peer2 = peers[1] as FakeAcpPeer;
+    await peer2.waitForPrompt();
+    peer2.emitUpdate({
+      content: { text: '{"answer":4}', type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer2.finishPrompt("end_turn");
+    const objResult = await objPromise;
+    expect(objResult.output).toEqual({ answer: 4 });
+    expect(existsSync(seenCwds[1] ?? "")).toBe(false);
+
+    const badJsonPromise = generator.generateObject({
+      prompt: "Bad json",
+      schema: objSchema,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(3));
+    const peer3 = peers[2] as FakeAcpPeer;
+    await peer3.waitForPrompt();
+    peer3.emitUpdate({
+      content: { text: "not-json", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer3.finishPrompt("end_turn");
+    await expect(badJsonPromise).rejects.toThrow("invalid structured output");
+    expect(existsSync(seenCwds[2] ?? "")).toBe(false);
+
+    const badSchemaPromise = generator.generateObject({
+      prompt: "Wrong type",
+      schema: objSchema,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(4));
+    const peer4 = peers[3] as FakeAcpPeer;
+    await peer4.waitForPrompt();
+    peer4.emitUpdate({
+      content: { text: '{"answer":"four"}', type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer4.finishPrompt("end_turn");
+    await expect(badSchemaPromise).rejects.toThrow("invalid structured output");
+    expect(existsSync(seenCwds[3] ?? "")).toBe(false);
+
+    const abortController = new AbortController();
+    const abortedPromise = generator.generate({
+      prompt: "Hang",
+      signal: abortController.signal,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(5));
+    const peer5 = peers[4] as FakeAcpPeer;
+    await peer5.waitForPrompt();
+    abortController.abort(new Error("aborted text gen"));
+    await expect(abortedPromise).rejects.toThrow();
+    expect(peer5.killed).toBe(true);
+    expect(existsSync(seenCwds[4] ?? "")).toBe(false);
+
+    const scriptDir = await mkdtemp(join(tmpdir(), "foundry-acp-real-gen-"));
+    try {
+      const scriptPath = join(scriptDir, "fake-acp.mjs");
+      await writeFile(
+        scriptPath,
+        `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { agentCapabilities: {}, protocolVersion: 1 } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "real-1" } }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "real-1", update: { content: { text: "real-child-ok", type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+        "utf8"
+      );
+      await chmod(scriptPath, 0o700);
+      const realGen = createAcpTextGenerator({
+        argv: [scriptPath],
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      const realResult = await realGen.generate({ prompt: "hi" });
+      expect(realResult.text).toBe("real-child-ok");
+    } finally {
+      await rm(scriptDir, { force: true, recursive: true });
+    }
   });
 });

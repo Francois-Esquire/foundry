@@ -8,8 +8,13 @@ export {
   createNodeAcpMcpBridge,
   type NodeAcpMcpBridgeOptions,
 } from "./acp/mcp-bridge";
+export {
+  type AcpTextGeneratorOptions,
+  createAcpTextGenerator,
+} from "./acp/text-generator";
 export type {
   AcpClientInfo,
+  AcpConfigOptionValue,
   AcpMcpBridgeContext,
   AcpMcpBridgeFactory,
   AcpMcpBridgeSession,
@@ -21,6 +26,7 @@ export type {
   AcpPermissionOption,
   AcpPermissionToolCall,
   AcpProtocolCapabilities,
+  AcpSessionMetaContext,
 } from "./acp/types";
 export type { CliProcess, CliSpawn } from "./harness/cli-process";
 

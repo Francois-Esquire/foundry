@@ -13,6 +13,7 @@ import {
   assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
+  type GuestAuth,
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
@@ -305,6 +306,20 @@ export function createClaudeCodeGuestDriver(options?: {
   };
 }
 
+function isCodexChatgptAuth(
+  auth: unknown
+): auth is Extract<GuestAuth<"codex">, { readonly kind: "chatgpt" }> {
+  return (
+    typeof auth === "object" &&
+    auth !== null &&
+    "kind" in auth &&
+    auth.kind === "chatgpt" &&
+    "tokens" in auth &&
+    typeof auth.tokens === "object" &&
+    auth.tokens !== null
+  );
+}
+
 export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
   "claude-code": createClaudeCodeGuestDriver(),
   codex: async ({ auth, guest, settings }) => {
@@ -316,7 +331,7 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       env: guest.environment,
       instructions: settings.instructions,
       modelId: settings.modelId,
-      ...(auth.kind === "chatgpt"
+      ...(isCodexChatgptAuth(auth)
         ? {
             chatgptAuthTokens: auth.tokens,
             refreshChatgptAuthTokens: () =>

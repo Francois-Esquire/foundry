@@ -83,12 +83,20 @@ export type {
   CliHarness,
   CliHarnessDescriptor,
   GuestArchitecture,
+  GuestArchive,
   GuestArtifact,
   GuestAuth,
+  GuestDescriptor,
   GuestFile,
+  GuestPrepareContext,
+  GuestProvisioningMode,
   TurnExecutorRef,
 } from "~/lib/managers/cli-harnesses";
-export { CLI_HARNESS_IDS, CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
+export {
+  CLI_HARNESS_IDS,
+  CLI_HARNESSES,
+  TRANSPORT_TRUST_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
 export { TurnLimitUnsupportedError } from "~/lib/managers/session-options";
 export type { ProviderEntry } from "~/lib/providers";
 export { ProviderConfiguration } from "~/lib/providers";
