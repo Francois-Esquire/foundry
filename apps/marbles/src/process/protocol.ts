@@ -9,7 +9,10 @@ import {
 import type { LiveRun } from "~/model/dashboard";
 import { RunNotFoundError } from "~/model/errors";
 import { DaemonCommandError, type ErrorCandidate } from "~/process/contract";
-import { setupDraftSchema } from "~/process/contract-schemas";
+import {
+  setupDraftSchema,
+  workspaceSummarySchema,
+} from "~/process/contract-schemas";
 
 export const PROTOCOL = 2;
 
@@ -188,43 +191,7 @@ export type HelloResult = z.infer<typeof helloResultSchema>;
 
 export const registerParamsSchema = z.object({ token: z.string().min(1) });
 
-export const workspaceIdPassthroughSchema = z.looseObject({
-  id: z.string().min(1),
-});
-
-export const WORKSPACE_PREFIX = "workspace.";
-
-export const WORKSPACE_METHODS = {
-  answer: "answer",
-  cancel: "cancel",
-  cancelRun: "cancelRun",
-  deleteTrigger: "deleteTrigger",
-  describe: "describe",
-  dispatchAgent: "dispatchAgent",
-  dispatchWorkflow: "dispatchWorkflow",
-  getRun: "getRun",
-  launch: "launch",
-  listRuns: "listRuns",
-  pause: "pause",
-  providerUsage: "providerUsage",
-  resume: "resume",
-  roll: "roll",
-  send: "send",
-  setTriggerEnabled: "setTriggerEnabled",
-  snapshot: "snapshot",
-  steer: "steer",
-  stopActivity: "stopActivity",
-  tasks: "tasks",
-} as const;
-export type WorkspaceMethod =
-  (typeof WORKSPACE_METHODS)[keyof typeof WORKSPACE_METHODS];
-
-export function isWorkspaceMethod(name: string): name is WorkspaceMethod {
-  return Object.values(WORKSPACE_METHODS).some((method) => method === name);
-}
-
 export const GENERATION_NOTIFICATIONS = {
-  handed: "handed",
   line: "line",
   read: "read",
 } as const;
@@ -236,8 +203,6 @@ export const GENERATION_METHODS = {
   retire: "retire",
   start: "start",
   stop: "stop",
-  takeHanded: "takeHanded",
-  takeQueued: "takeQueued",
   unhost: "unhost",
 } as const;
 
@@ -264,11 +229,11 @@ const liveWorkSchema: z.ZodType<LiveWork> = z.discriminatedUnion("kind", [
   }),
 ]);
 
-export const liveRunsSchema: z.ZodType<LiveRun[]> = z.array(
+const liveRunsSchema: z.ZodType<LiveRun[]> = z.array(
   z.object({ record: RunRecordSchema, work: z.array(liveWorkSchema) })
 );
 
-export const activityRecordsSchema: z.ZodType<ActivityRecord[]> =
+const activityRecordsSchema: z.ZodType<ActivityRecord[]> =
   z.array(activityRecordSchema);
 
 export const liveWorkSnapshotSchema = z.union([
@@ -320,27 +285,44 @@ export const hostResultSchema = z.object({
   root: z.string(),
 });
 
+interface GenerationCommandContextInput {
+  readonly activities?: readonly ActivityRecord[];
+  readonly hosted?: readonly z.input<typeof workspaceSummarySchema>[];
+  readonly live?: readonly LiveRun[];
+}
+
+const generationCommandContextSchema = z.object({
+  activities: activityRecordsSchema.optional(),
+  hosted: z.array(workspaceSummarySchema).optional(),
+  live: liveRunsSchema.optional(),
+});
+export type GenerationCommandContext = z.infer<
+  typeof generationCommandContextSchema
+>;
+
+export const generationCommandEnvelopeSchema = z.object({
+  context: generationCommandContextSchema.optional(),
+  params: z.unknown().optional(),
+});
+
+export function generationCommandEnvelope(
+  params: unknown,
+  context?: GenerationCommandContextInput
+): {
+  readonly context?: GenerationCommandContextInput;
+  readonly params?: unknown;
+} {
+  return {
+    ...(context === undefined ? {} : { context }),
+    ...(params === undefined ? {} : { params }),
+  };
+}
+
 export const readParamsSchema = z.object({
   file: z.string(),
   readAt: z.number(),
   root: z.string(),
 });
-
-export const handedParamsSchema = z.object({
-  id: z.string(),
-  runId: z.string(),
-});
-
-export const queuedParamsSchema = z.object({
-  id: z.string(),
-  owner: identitySchema,
-  runId: z.string(),
-});
-
-export const queuedTakeSchema = z.discriminatedUnion("taken", [
-  z.object({ taken: z.literal(true) }),
-  z.object({ taken: z.literal(false), why: z.string() }),
-]);
 
 export const retireParamsSchema = z.object({
   successor: identitySchema,

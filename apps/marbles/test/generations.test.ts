@@ -1082,15 +1082,10 @@ describe("engine generations", () => {
     }
   }, 150_000);
 
-  it("leaves a gone process's queued run the current generation cannot run, said once, and offers it only now and then", async () => {
+  it("leaves a gone process's queued run the current generation cannot run safely queued and reports it once", async () => {
     const lines: string[] = [];
     const fixture = await setUp({
       daemon: {
-        generationEntry: join(
-          import.meta.dirname,
-          "fixtures",
-          "generation-counting-take.ts"
-        ),
         print: (line) => lines.push(line),
       },
     });
@@ -1110,16 +1105,16 @@ describe("engine generations", () => {
         }),
       fixture.summary.id
     );
-    for (let sweep = 0; sweep < 3; sweep += 1) {
-      await fixture.daemon.sweepNow();
-    }
-    const asked = lines.filter((line) =>
-      line.includes("take asked for rn-unrunnable")
-    );
-    expect(asked).toHaveLength(1);
-    const left = lines.filter(
-      (line) => line.includes("rn-unrunnable") && line.includes("left queued")
-    );
+    const reported = () =>
+      lines.filter(
+        (line) => line.includes("rn-unrunnable") && line.includes("left queued")
+      );
+    await vi.waitFor(() => expect(reported()).toHaveLength(1), {
+      interval: 100,
+      timeout: 15_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const left = reported();
     expect(left).toHaveLength(1);
     expect(left[0]).toContain('no task named "gone-task" is registered here');
     const rows = await executions(fixture, fixture.summary.id);
@@ -1161,36 +1156,28 @@ describe("engine generations", () => {
       writeFileSync(busy, "");
       process.kill(first, "SIGKILL");
       await gone(first);
-      await vi.waitFor(async () => {
-        await fixture.daemon.sweepNow();
-        expect(lines.join("\n")).toContain(
-          "left queued: injected SQLITE_BUSY during orphan take"
-        );
-      });
+      await vi.waitFor(
+        () =>
+          expect(lines.join("\n")).toContain(
+            "[recovery] injected SQLITE_BUSY during orphan take"
+          ),
+        { interval: 100, timeout: 15_000 }
+      );
       expect(
         logged(fixture).filter((line) => line.startsWith("where "))
       ).toEqual([]);
 
-      const { now } = Date;
-      const time = vi
-        .spyOn(Date, "now")
-        .mockImplementation(() => now() + 30_001);
-      try {
-        await fixture.daemon.sweepNow();
-      } finally {
-        time.mockRestore();
-      }
       await vi.waitFor(
         () =>
           expect(
             logged(fixture).filter((line) => line.startsWith("where ")),
             lines.join("\n")
           ).toEqual([`where ${String(current.pid)}`]),
-        { interval: 50, timeout: 30_000 }
+        { interval: 100, timeout: 30_000 }
       );
-      expect(
-        lines.some((line) => line.includes("taken over from a gone process"))
-      ).toBe(true);
+      expect(lines.some((line) => line.includes("where queued again"))).toBe(
+        true
+      );
       fixture.client.close();
     } finally {
       delete process.env.MARBLES_TEST_FAIL_HANDOVER;
@@ -1198,33 +1185,20 @@ describe("engine generations", () => {
     }
   }, 150_000);
 
-  it("runs a queued run handed over on the next generation though the notice of its hand-over is lost", async () => {
-    process.env.MARBLES_TEST_DROP_HANDED = "1";
-    try {
-      const fixture = await setUp({
-        daemon: {
-          generationEntry: join(
-            import.meta.dirname,
-            "fixtures",
-            "generation-failing-handover.ts"
-          ),
-        },
-      });
-      const first = fixture.summary.pid ?? 0;
-      const workspace = fixture.client.workspace(fixture.summary);
-      const holding = workspace.roll("hold1");
-      await whenLogged(fixture, `hold1 ${String(first)}`);
-      await workspace.actions.launch("where", {});
-      const second = await switchFrom(fixture, first, 1);
-      await whenLogged(fixture, `where ${String(second)}`);
-      expect(logged(fixture)).not.toContain(`where ${String(first)}`);
-      open(1, fixture);
-      expect((await holding).value).toBe(first);
-      await gone(first);
-      fixture.client.close();
-    } finally {
-      delete process.env.MARBLES_TEST_DROP_HANDED;
-    }
+  it("runs a queued run handed over on the next generation via queue retire and store watch", async () => {
+    const fixture = await setUp();
+    const first = fixture.summary.pid ?? 0;
+    const workspace = fixture.client.workspace(fixture.summary);
+    const holding = workspace.roll("hold1");
+    await whenLogged(fixture, `hold1 ${String(first)}`);
+    await workspace.actions.launch("where", {});
+    const second = await switchFrom(fixture, first, 1);
+    await whenLogged(fixture, `where ${String(second)}`);
+    expect(logged(fixture)).not.toContain(`where ${String(first)}`);
+    open(1, fixture);
+    expect((await holding).value).toBe(first);
+    await gone(first);
+    fixture.client.close();
   }, 150_000);
 
   it("launches again on the current generation a launch a generation refused as retiring, recording it once", async () => {

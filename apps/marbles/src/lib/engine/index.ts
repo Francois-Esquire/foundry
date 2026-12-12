@@ -7,6 +7,7 @@ import type { AuthorizationStore } from "@foundry/authorization/store";
 import { withAbort } from "@foundry/lib/abort";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
+import type { RecoverySummary } from "@foundry/queue";
 import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
@@ -76,12 +77,7 @@ import {
   type RecoveryReport,
 } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
-import type {
-  DefinitionLaunch,
-  Launched,
-  LaunchOptions,
-  QueuedAdoption,
-} from "~/lib/runs";
+import type { DefinitionLaunch, Launched, LaunchOptions } from "~/lib/runs";
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
 import type { ExecutionDefaults } from "~/lib/runs/environment";
@@ -875,29 +871,15 @@ export class Engine {
     return { ended: this.#launcher.idle() };
   }
 
-  async adoptQueued(
-    runId: string,
-    owner: ProcessIdentity
-  ): Promise<QueuedAdoption> {
-    if (this.#running === undefined || this.#phase !== "started") {
-      return { taken: false, why: "this engine is not running" };
-    }
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; `retire` sets it.
-    if (this.#retiring) {
-      return { taken: false, why: "this engine is retiring" };
-    }
-    return await this.#launcher.adoptQueued(runId, owner);
-  }
-
-  async takeHanded(runId: string): Promise<boolean> {
+  async recoverRuns(): Promise<RecoverySummary> {
     if (
       this.#running === undefined ||
       this.#phase !== "started" ||
       this.#retiring
     ) {
-      return false;
+      return { adopted: [], interrupted: [] };
     }
-    return (await this.#launcher.takeHanded(runId)) ?? false;
+    return await this.#launcher.recover();
   }
 
   stop(options?: {

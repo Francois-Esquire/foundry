@@ -36,25 +36,28 @@ import {
   runSummaryFromRecord,
 } from "~/lib/runs/projection";
 import { isRunId, type RunRecord, readRun, readRuns } from "~/lib/runs/records";
-import type { RunInfo, RunPage, WorkspaceSummary } from "~/model/connection";
+import type {
+  RunInfo,
+  RunListQuery,
+  RunPage,
+  WorkspaceSummary,
+} from "~/model/connection";
+import { RunNotFoundError } from "~/model/errors";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
-import {
-  RemoteError,
-  WORKSPACE_METHODS,
-  type WorkspaceMethod,
-} from "~/process/protocol";
+import { RemoteError } from "~/process/protocol";
+
+interface LiveRunHost {
+  getRun(runId: string): Promise<RunInfo>;
+  listRuns(query?: RunListQuery): Promise<RunPage>;
+}
 
 interface ResourceCommandDeps {
   readonly acceptWorkspace: (id: string) => boolean;
   readonly database: StoreDatabase;
-  readonly hosted: ReadonlyMap<string, { readonly summary: WorkspaceSummary }>;
+  readonly getHost: (id: string) => LiveRunHost | undefined;
+  readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
-  workspaceCall(
-    id: string,
-    name: WorkspaceMethod,
-    rest: Record<string, unknown>
-  ): Promise<unknown>;
 }
 
 type ResourceCommandHandlers = Pick<
@@ -88,7 +91,11 @@ interface LocateKindMap {
 const FALLBACK_ERROR_CODES = new Set(["not_found", "not_hosted", "not_ready"]);
 
 function errorCodeOf(error: unknown): string | undefined {
-  if (error instanceof DaemonCommandError || error instanceof RemoteError) {
+  if (
+    error instanceof DaemonCommandError ||
+    error instanceof RemoteError ||
+    error instanceof RunNotFoundError
+  ) {
     return error.code;
   }
   return undefined;
@@ -163,7 +170,7 @@ async function runTaskRead<T>(work: () => Promise<T>): Promise<T> {
 export function resourceCommands(
   deps: ResourceCommandDeps
 ): ResourceCommandHandlers {
-  const { acceptWorkspace, database, hosted, registry, workspaceCall } = deps;
+  const { acceptWorkspace, database, getHost, hosted, registry } = deps;
 
   async function taskScope(id: string): Promise<string | undefined> {
     const rows = await asBusy(() =>
@@ -183,7 +190,7 @@ export function resourceCommands(
         map.set(record.id, { id: record.id, root: record.root });
       }
     }
-    for (const { summary } of hosted.values()) {
+    for (const summary of hosted.values()) {
       if (acceptWorkspace(summary.id)) {
         map.set(summary.id, { id: summary.id, root: summary.root });
       }
@@ -281,11 +288,10 @@ export function resourceCommands(
 
   async function getRunInWorkspace(id: string, workspace: string) {
     const queue = makeSqliteQueueStore({ database, scope: workspace });
-    if (hosted.get(workspace)?.summary.state === "ready") {
+    const host = getHost(workspace);
+    if (host !== undefined) {
       try {
-        const info = (await workspaceCall(workspace, WORKSPACE_METHODS.getRun, {
-          runId: id,
-        })) as RunInfo;
+        const info = await host.getRun(id);
         const record = await asBusy(() => readRun(queue, id));
         return {
           item: { ...info, workspaceId: workspace },
@@ -300,7 +306,7 @@ export function resourceCommands(
     }
     const [record, execution] = await asBusy(async () => [
       await readRun(queue, id),
-      await readExecution(database, workspace, id),
+      await readExecution(database, id, workspace),
     ]);
     const info = durableRunInfo(id, record, execution);
     if (info === undefined) {
@@ -447,16 +453,14 @@ export function resourceCommands(
     async "runs.list"({ includeTrace = false, query, workspace }) {
       assertAcceptedWorkspace(workspace);
       const limit = pageSizeOf(query?.limit);
+      const host = workspace === undefined ? undefined : getHost(workspace);
       if (
         workspace !== undefined &&
         !includeTrace &&
-        hosted.get(workspace)?.summary.state === "ready"
+        host !== undefined &&
+        (hosted.size === 0 || hosted.get(workspace)?.state === "ready")
       ) {
-        const page = (await workspaceCall(
-          workspace,
-          WORKSPACE_METHODS.listRuns,
-          { query: { ...query, limit } }
-        )) as RunPage;
+        const page = await host.listRuns({ ...query, limit });
         return {
           items: page.items.map((item) => ({
             ...item,

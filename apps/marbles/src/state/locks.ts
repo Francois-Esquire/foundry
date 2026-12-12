@@ -5,6 +5,7 @@ import type { FileLockHolder } from "@foundry/lib/node/file-lock";
 import { tryFileLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 
+export const DB_INIT_LOCK = "db-init";
 export const PROCESS_LOCK = "process";
 
 export interface Lock {

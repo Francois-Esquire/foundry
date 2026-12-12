@@ -4,7 +4,6 @@ import type {
   CreateTaskInput,
   ReadyQuery,
   Task,
-  TaskErrorCode,
   TaskNode,
   TaskQuery,
   TaskRelations,
@@ -44,12 +43,3 @@ export type TaskCommand<K extends TaskCommandKind = TaskCommandKind> = {
 
 export type TaskCommandResult<K extends TaskCommandKind = TaskCommandKind> =
   TaskCommandResults[K];
-
-export interface TaskRefusal {
-  readonly code: TaskErrorCode;
-  readonly message: string;
-}
-
-export type TaskOutcome<K extends TaskCommandKind = TaskCommandKind> =
-  | { readonly result: TaskCommandResult<K> }
-  | { readonly refusal: TaskRefusal };
