@@ -570,16 +570,16 @@ describe("the generic ACP turn driver", () => {
     expect(resumed.sent("session/set_config_option")).toEqual([
       expect.objectContaining({
         params: {
-          configId: "approval_policy",
+          configId: "model",
           sessionId: "resume-99",
-          value: "never",
+          value: "hermes-1",
         },
       }),
       expect.objectContaining({
         params: {
-          configId: "model",
+          configId: "approval_policy",
           sessionId: "resume-99",
-          value: "hermes-1",
+          value: "never",
         },
       }),
     ]);
@@ -3534,6 +3534,118 @@ describe("the generic ACP turn driver", () => {
       }),
       "createNodeAcpMcpBridge also fails closed for mcpTransport acp without mcpAcp"
     ).rejects.toThrow('mcpTransport "acp"');
+
+    const modeOverrideByCategory = createHarness(
+      {
+        configOptions: [{ category: "mode", value: "yolo" }],
+      },
+      {
+        configOptions: [
+          { category: "mode", currentValue: "ask", id: "approval_mode" },
+        ],
+      }
+    );
+    await expect(
+      modeOverrideByCategory.driver.run(runOptions({ profile: PROFILE })),
+      "configOptions targeting category mode fails closed"
+    ).rejects.toThrow("cannot override runtime mode control");
+    expect(modeOverrideByCategory.sent("session/set_config_option")).toEqual(
+      []
+    );
+    await modeOverrideByCategory.driver.close?.();
+
+    const modeOverrideById = createHarness(
+      {
+        configOptions: [{ configId: "approval_policy", value: "never" }],
+        modeConfigOption: {
+          configId: "approval_policy",
+          values: { "approval-required": "on-request", "full-access": "never" },
+        },
+      },
+      {
+        configOptions: [{ currentValue: "on-request", id: "approval_policy" }],
+      }
+    );
+    await expect(
+      modeOverrideById.driver.run(runOptions({ profile: PROFILE })),
+      "configOptions targeting modeConfigOption.configId fails closed"
+    ).rejects.toThrow("cannot override runtime mode control");
+    expect(modeOverrideById.sent("session/set_config_option")).toEqual([]);
+    await modeOverrideById.driver.close?.();
+
+    const modeAfterModel = createHarness(
+      {
+        configOptions: [{ category: "reasoning_effort", value: "high" }],
+        modeConfigOption: {
+          configId: "approval_policy",
+          values: { "approval-required": "on-request", "full-access": "never" },
+        },
+        modelId: "model-v2",
+      },
+      {
+        configOptions: [
+          { category: "model", currentValue: "model-v1", id: "model" },
+          { currentValue: "on-request", id: "approval_policy" },
+          { category: "reasoning_effort", currentValue: "low", id: "effort" },
+        ],
+        onSetConfigOption: (params) => {
+          if (params.configId === "model") {
+            return {
+              configOptions: [
+                { category: "model", currentValue: "model-v2", id: "model" },
+                { currentValue: "never", id: "approval_policy" },
+                {
+                  category: "reasoning_effort",
+                  currentValue: "low",
+                  id: "effort",
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      }
+    );
+    const modeAfterStream = await modeAfterModel.driver.run(
+      runOptions({
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const modeAfterParts = collect(modeAfterStream);
+    await modeAfterModel.peer().waitForPrompt();
+    expect(
+      modeAfterModel
+        .sent("session/set_config_option")
+        .map((m) => m.params as Record<string, unknown>),
+      "runtime mode is enforced after model and configOptions using refreshed state"
+    ).toEqual([
+      { configId: "model", sessionId: "acp-session-1", value: "model-v2" },
+      { configId: "effort", sessionId: "acp-session-1", value: "high" },
+      {
+        configId: "approval_policy",
+        sessionId: "acp-session-1",
+        value: "on-request",
+      },
+    ]);
+    modeAfterModel.peer().finishPrompt("end_turn");
+    await modeAfterParts;
+    await modeAfterModel.driver.close?.();
+
+    const settleInterrupt = createHarness({ postPromptSettleMs: 250 });
+    const settleIntStream = await settleInterrupt.driver.run(
+      runOptions({ profile: PROFILE })
+    );
+    const settleIntPartsPromise = collect(settleIntStream);
+    await settleInterrupt.peer().waitForPrompt();
+    settleInterrupt.peer().finishPrompt("end_turn");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await settleInterrupt.driver.interrupt?.();
+    const settleIntParts = (await settleIntPartsPromise) as StreamPart[];
+    expect(
+      settleIntParts.at(-1),
+      "interrupt during postPromptSettleMs emits abort rather than finish"
+    ).toMatchObject({ type: "abort" });
+    await settleInterrupt.driver.close?.();
   });
 
   it("runs createAcpTextGenerator ephemerally with 0o700 cwd cleanup, zero tools, permission cancellation, structured output, and default spawn", async () => {
@@ -3705,18 +3817,108 @@ describe("the generic ACP turn driver", () => {
     await expect(badSchemaPromise).rejects.toThrow("invalid structured output");
     expect(existsSync(seenCwds[3] ?? "")).toBe(false);
 
+    const fencedPromise = generator.generateObject({
+      prompt: "Fenced JSON",
+      schema: objSchema,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(5));
+    const peer5 = peers[4] as FakeAcpPeer;
+    await peer5.waitForPrompt();
+    peer5.emitUpdate({
+      content: { text: '```json\n{"answer":7}\n```', type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer5.finishPrompt("end_turn");
+    await expect(
+      fencedPromise,
+      "generateObject strips a single markdown JSON fence"
+    ).resolves.toMatchObject({ output: { answer: 7 } });
+    expect(existsSync(seenCwds[4] ?? "")).toBe(false);
+
+    const proseFencedPromise = generator.generateObject({
+      prompt: "Prose + fence",
+      schema: objSchema,
+    });
+    await vi.waitFor(() => expect(peers).toHaveLength(6));
+    const peer6 = peers[5] as FakeAcpPeer;
+    await peer6.waitForPrompt();
+    peer6.emitUpdate({
+      content: {
+        text: 'Sure, here is the JSON:\n```json\n{"answer":7}\n```',
+        type: "text",
+      },
+      sessionUpdate: "agent_message_chunk",
+    });
+    peer6.finishPrompt("end_turn");
+    await expect(
+      proseFencedPromise,
+      "generateObject still rejects prose surrounding fenced JSON"
+    ).rejects.toThrow("invalid structured output");
+    expect(existsSync(seenCwds[5] ?? "")).toBe(false);
+
+    const rpcErrPromise = generator.generate({ prompt: "Trigger RPC error" });
+    await vi.waitFor(() => expect(peers).toHaveLength(7));
+    const peer7 = peers[6] as FakeAcpPeer;
+    await peer7.waitForPrompt();
+    peer7.failPrompt(-32_000, "raw secret sk-do-not-leak-msg", {
+      token: "sk-do-not-leak-data",
+    });
+    const rpcErr = await rpcErrPromise.catch((error: unknown) => error);
+    expect(rpcErr).toBeInstanceOf(Error);
+    expect((rpcErr as Error).message).toContain(
+      "raw CLI diagnostics are withheld"
+    );
+    expect((rpcErr as Error).message).not.toContain("sk-do-not-leak");
+    expect(existsSync(seenCwds[6] ?? "")).toBe(false);
+
     const abortController = new AbortController();
     const abortedPromise = generator.generate({
       prompt: "Hang",
       signal: abortController.signal,
     });
-    await vi.waitFor(() => expect(peers).toHaveLength(5));
-    const peer5 = peers[4] as FakeAcpPeer;
-    await peer5.waitForPrompt();
+    await vi.waitFor(() => expect(peers).toHaveLength(8));
+    const peer8 = peers[7] as FakeAcpPeer;
+    await peer8.waitForPrompt();
     abortController.abort(new Error("aborted text gen"));
-    await expect(abortedPromise).rejects.toThrow();
-    expect(peer5.killed).toBe(true);
-    expect(existsSync(seenCwds[4] ?? "")).toBe(false);
+    await expect(abortedPromise).rejects.toThrow("aborted text gen");
+    expect(peer8.killed).toBe(true);
+    expect(existsSync(seenCwds[7] ?? "")).toBe(false);
+
+    const killOrder: string[] = [];
+    let asyncKillCwd = "";
+    const asyncKillGen = createAcpTextGenerator({
+      executable: "/opt/fake-acp",
+      spawn: async (_argv, spawnOptions) => {
+        asyncKillCwd = spawnOptions.cwd;
+        const peer = new FakeAcpPeer();
+        const originalKill = peer.kill.bind(peer);
+        return {
+          exited: peer.exited,
+          kill: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            killOrder.push(
+              existsSync(asyncKillCwd) ? "kill-before-rm" : "rm-before-kill-BUG"
+            );
+            originalKill();
+          },
+          stderr: peer.stderr,
+          stdin: peer.stdin,
+          stdout: peer.stdout,
+        };
+      },
+      timeoutMs: 60,
+    });
+    await expect(
+      asyncKillGen.generate({ prompt: "Never responds" }),
+      "timeoutMs rejects with clear timeout error"
+    ).rejects.toThrow("timed out");
+    expect(
+      killOrder,
+      "async child.kill() settles before tempDir removal and promise rejection"
+    ).toEqual(["kill-before-rm"]);
+    expect(existsSync(asyncKillCwd), "tempDir removed after kill settles").toBe(
+      false
+    );
 
     const scriptDir = await mkdtemp(join(tmpdir(), "foundry-acp-real-gen-"));
     try {

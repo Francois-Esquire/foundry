@@ -306,21 +306,9 @@ export function createClaudeCodeGuestDriver(options?: {
   };
 }
 
-function isCodexChatgptAuth(
-  auth: unknown
-): auth is Extract<GuestAuth<"codex">, { readonly kind: "chatgpt" }> {
-  return (
-    typeof auth === "object" &&
-    auth !== null &&
-    "kind" in auth &&
-    auth.kind === "chatgpt" &&
-    "tokens" in auth &&
-    typeof auth.tokens === "object" &&
-    auth.tokens !== null
-  );
-}
-
-export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
+export const FIRST_PARTY_DRIVERS: {
+  readonly [H in CliHarness]: GuestDriver<GuestAuth<H>>;
+} = {
   "claude-code": createClaudeCodeGuestDriver(),
   codex: async ({ auth, guest, settings }) => {
     const { createCodexDriver } = await import("@foundry/models/drivers/codex");
@@ -331,7 +319,7 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
       env: guest.environment,
       instructions: settings.instructions,
       modelId: settings.modelId,
-      ...(isCodexChatgptAuth(auth)
+      ...(auth.kind === "chatgpt"
         ? {
             chatgptAuthTokens: auth.tokens,
             refreshChatgptAuthTokens: () =>

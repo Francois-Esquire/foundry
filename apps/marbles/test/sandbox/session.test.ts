@@ -22,6 +22,7 @@ import { tool as defineTool, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import { runTurnObserver } from "~/lib/executions/observations";
@@ -31,7 +32,7 @@ import {
   TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
-import type { SandboxSessionOptions } from "~/lib/sandbox";
+import type { GuestDriver, SandboxSessionOptions } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import { wrapAgentSession } from "../../src/lib/managers/agent-turns";
 import { testEngine } from "../helpers/engine";
@@ -1391,14 +1392,26 @@ describe("built-in sandbox session factory", () => {
       }),
     };
 
+    interface CustomHermesAuth {
+      readonly customToken: string;
+      readonly model?: string;
+    }
+    const typedDriver: GuestDriver<CustomHermesAuth> = (input) => {
+      driverInputs.push({
+        auth: {
+          customToken: input.auth.customToken,
+          model: input.auth.model,
+        },
+        guest: input.guest,
+      });
+      return noopDriver;
+    };
+
     const customExecution: Execution = {
       apiKey: "exec-key",
       assertAccount,
       bin: "/host/hermes",
-      driver: (input) => {
-        driverInputs.push({ auth: input.auth, guest: input.guest });
-        return noopDriver;
-      },
+      driver: typedDriver,
       env: { HERMES_REGION: "us" },
       guest: customGuest,
       harness: "hermes",
@@ -1438,7 +1451,6 @@ describe("built-in sandbox session factory", () => {
       auth: { customToken: "exec-key", model: "hermes-4" },
       guest: customGuest,
       harness: "hermes",
-      provisioning: "prebaked",
       sessionId: "custom-guest-1",
     });
     expect(driverInputs[0]).toEqual({
@@ -1537,5 +1549,51 @@ describe("built-in sandbox session factory", () => {
       }),
       "custom execution.guest without driver fails closed instead of falling back to builtinSession"
     ).rejects.toThrow("requires a guest driver");
+
+    const codexAssertAccount = vi.fn(async () => undefined);
+    const injectedGuestAuth = vi.fn(async (_harness, authOpts) => ({
+      apiKey: authOpts.apiKey ?? "injected-codex-key",
+      kind: "apiKey" as const,
+    }));
+    const builtinSession = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      drivers: { codex: () => noopDriver },
+      execution: {
+        apiKey: "codex-exec-key",
+        assertAccount: codexAssertAccount,
+        env: { OPENAI_API_KEY: "codex-env-key" },
+        guest: GUEST_HARNESSES.codex,
+        harness: "codex",
+      },
+      guestAuth: injectedGuestAuth as never,
+      harness: "codex",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "gpt-5.5",
+      options: {
+        authority: { authorization },
+        oauthToken: "stray-oauth-token",
+        sandbox,
+      },
+      prepareGuest: prepareGuestSpy,
+      provider: "codex",
+      sessionId: "builtin-guest-auth-precedence",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await builtinSession.close?.();
+    expect(
+      codexAssertAccount,
+      "stray oauthToken on codex does not skip assertAccount"
+    ).toHaveBeenCalledOnce();
+    expect(
+      injectedGuestAuth,
+      "builtin harness with GUEST_HARNESSES descriptor still honors injected settings.guestAuth and preserves execution.apiKey"
+    ).toHaveBeenCalledWith(
+      "codex",
+      expect.objectContaining({ apiKey: "codex-exec-key" })
+    );
   });
 });

@@ -256,11 +256,13 @@ export async function applyAcpConfigOptions(
   sessionId: string,
   desired: readonly AcpConfigOptionValue[] | undefined,
   initialOptions: readonly Record<string, unknown>[],
-  onAfterRequest?: () => void
+  onAfterRequest?: () => void,
+  restrictedModeConfigId?: string
 ): Promise<readonly Record<string, unknown>[]> {
   if (!desired || desired.length === 0) {
     return initialOptions;
   }
+  const restrictedId = nonEmpty(restrictedModeConfigId);
   let currentOptions = initialOptions;
   for (const entry of desired) {
     const explicitId = nonEmpty(entry.configId);
@@ -272,6 +274,16 @@ export async function applyAcpConfigOptions(
       matched = currentOptions.find((option) => option.category === category);
     }
     const targetConfigId = nonEmpty(matched?.id) ?? explicitId;
+    if (
+      category === "mode" ||
+      matched?.category === "mode" ||
+      (restrictedId !== undefined &&
+        (explicitId === restrictedId || targetConfigId === restrictedId))
+    ) {
+      throw new Error(
+        `ACP configOptions cannot override runtime mode control (${targetConfigId ?? explicitId ?? category}).`
+      );
+    }
     if (targetConfigId === undefined) {
       continue;
     }

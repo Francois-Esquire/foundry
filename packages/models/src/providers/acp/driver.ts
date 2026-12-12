@@ -25,8 +25,11 @@ import {
 } from "./permissions";
 import {
   AcpConnection,
+  clampQuietWindowMs,
   isAcpSessionNotFoundError,
   parseAcpCapabilities,
+  type QuietWindowHandle,
+  startQuietWindow,
 } from "./rpc";
 import type {
   AcpDriverOptions,
@@ -41,16 +44,8 @@ const DEFAULT_SERVER_NAME = "foundry";
 const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_GRACEFUL_CANCEL_TIMEOUT_MS = 1500;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
-const MAX_QUIET_WINDOW_MS = 5000;
 const METHOD_NOT_FOUND_CODE = -32_601;
 const SERVER_ERROR_CODE = -32_000;
-
-function clampQuietWindowMs(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return Math.min(Math.floor(value), MAX_QUIET_WINDOW_MS);
-}
 
 function hasHostTools(tools: DriverRun["tools"]): boolean {
   return tools !== undefined && Object.keys(tools).length > 0;
@@ -231,10 +226,17 @@ function promptResultStreamPart(
   rawResponse: unknown,
   driverId: string,
   deferredInterrupt: boolean,
+  interrupted: boolean,
   latestUsage: ReturnType<typeof parseAcpUsage>
 ): StreamPart | undefined {
   if (deferredInterrupt) {
     return undefined;
+  }
+  if (interrupted) {
+    return {
+      reason: `${driverId} turn interrupted.`,
+      type: "abort",
+    };
   }
   const response = record(rawResponse);
   if (response.error !== undefined && response.error !== null) {
@@ -361,8 +363,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let removeRunAbort: (() => void) | undefined;
   let activeQuietWindow:
     | {
-        readonly bump: () => void;
-        readonly cancel: () => void;
+        readonly handle: QuietWindowHandle;
         readonly sessionId: string;
       }
     | undefined;
@@ -381,10 +382,11 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   };
 
   const cancelQuietWindow = () => {
-    activeQuietWindow?.cancel();
+    activeQuietWindow?.handle.cancel();
+    activeQuietWindow = undefined;
   };
 
-  const waitQuietWindow = (
+  const waitQuietWindow = async (
     targetSessionId: string,
     quietMs: number,
     expectedToken: number,
@@ -398,40 +400,19 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       liveConnection.closed ||
       turnToken !== expectedToken
     ) {
-      return Promise.resolve();
+      return;
     }
     cancelQuietWindow();
-    return new Promise<void>((resolve) => {
-      let finished = false;
-      const done = () => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        clearTimeout(quietTimer);
-        clearTimeout(capTimer);
-        signal.removeEventListener("abort", done);
-        if (activeQuietWindow === controller) {
-          activeQuietWindow = undefined;
-        }
-        resolve();
-      };
-      let quietTimer = setTimeout(done, quietMs);
-      const capTimer = setTimeout(done, MAX_QUIET_WINDOW_MS);
-      const controller = {
-        bump: () => {
-          if (finished) {
-            return;
-          }
-          clearTimeout(quietTimer);
-          quietTimer = setTimeout(done, quietMs);
-        },
-        cancel: done,
-        sessionId: targetSessionId,
-      };
-      activeQuietWindow = controller;
-      signal.addEventListener("abort", done, { once: true });
-    });
+    const handle = startQuietWindow(quietMs, signal);
+    const entry = { handle, sessionId: targetSessionId };
+    activeQuietWindow = entry;
+    try {
+      await handle.done;
+    } finally {
+      if (activeQuietWindow === entry) {
+        activeQuietWindow = undefined;
+      }
+    }
   };
 
   const resetSessionBinding = () => {
@@ -762,7 +743,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         return;
       }
       if (activeQuietWindow?.sessionId === activeSessionId) {
-        activeQuietWindow.bump();
+        activeQuietWindow.handle.bump();
       }
       const afterPrompt =
         promptResponseWatermark !== undefined &&
@@ -1235,6 +1216,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             rawResponse,
             driverId,
             deferredInterrupt,
+            cancelRequested || run.signal.aborted,
             liveEvents.latestUsage()
           );
           if (terminalPart !== undefined) {
@@ -1290,22 +1272,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           targetResponse: Record<string, unknown>,
           wasReused: boolean
         ) => {
-          if (appliedRuntimeMode !== resolvedMode) {
-            const previousMode = appliedRuntimeMode;
-            appliedRuntimeMode = "unknown";
-            await applyAcpRuntimeMode(
-              liveConnection,
-              targetId,
-              resolvedMode,
-              targetResponse,
-              options,
-              previousMode
-            );
-            assertTurnCurrent(liveConnection);
-            appliedRuntimeMode = resolvedMode;
-          }
+          let effectiveResponse = targetResponse;
           if (!wasReused) {
-            const refreshedConfigOptions = await applyAcpModelSelection(
+            const refreshedAfterModel = await applyAcpModelSelection(
               liveConnection,
               targetId,
               options.modelId,
@@ -1313,13 +1282,32 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
               options.modelConfigId
             );
             assertTurnCurrent(liveConnection);
-            await applyAcpConfigOptions(
+            const refreshedAfterConfig = await applyAcpConfigOptions(
               liveConnection,
               targetId,
               options.configOptions,
-              refreshedConfigOptions,
-              () => assertTurnCurrent(liveConnection)
+              refreshedAfterModel,
+              () => assertTurnCurrent(liveConnection),
+              options.modeConfigOption?.configId
             );
+            effectiveResponse =
+              refreshedAfterConfig.length > 0
+                ? { ...targetResponse, configOptions: refreshedAfterConfig }
+                : targetResponse;
+          }
+          if (appliedRuntimeMode !== resolvedMode) {
+            const previousMode = appliedRuntimeMode;
+            appliedRuntimeMode = "unknown";
+            await applyAcpRuntimeMode(
+              liveConnection,
+              targetId,
+              resolvedMode,
+              effectiveResponse,
+              options,
+              previousMode
+            );
+            assertTurnCurrent(liveConnection);
+            appliedRuntimeMode = resolvedMode;
           }
         };
 

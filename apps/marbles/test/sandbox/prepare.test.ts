@@ -442,17 +442,36 @@ describe("guest CLI preparation", () => {
       ).rejects.toThrow("missing or not executable");
 
       binaryPresent = true;
-      versionOutput = "hermes 1.0.0";
-      await expect(
-        prepareGuest(container, {
-          auth: { token: "tok-4" },
-          guest: { ...prebakedDescriptor },
-          harness: "hermes",
-          sessionId: "s-4",
-          signal: new AbortController().signal,
-        }),
-        "fails closed on expectedVersion mismatch"
-      ).rejects.toThrow("does not match expected version 2.4.0");
+      versionOutput = "hermes v2.4.0";
+      const vPrefixed = await prepareGuest(container, {
+        auth: { token: "tok-v" },
+        guest: { ...prebakedDescriptor },
+        harness: "hermes",
+        sessionId: "s-v",
+        signal: new AbortController().signal,
+      });
+      expect(vPrefixed.executable, "accepts v-prefixed exact version").toBe(
+        "/usr/local/bin/hermes"
+      );
+
+      for (const badVersion of [
+        "hermes 1.0.0",
+        "hermes 12.4.0",
+        "hermes 2.4.01",
+        "hermes 2.4.0-rc1",
+      ]) {
+        versionOutput = badVersion;
+        await expect(
+          prepareGuest(container, {
+            auth: { token: "tok-4" },
+            guest: { ...prebakedDescriptor },
+            harness: "hermes",
+            sessionId: `s-bad-${badVersion}`,
+            signal: new AbortController().signal,
+          }),
+          `rejects non-exact version "${badVersion}"`
+        ).rejects.toThrow("does not match expected version 2.4.0");
+      }
 
       await expect(
         prepareGuest(container, {
@@ -607,6 +626,23 @@ describe("guest CLI preparation", () => {
           }),
           "fails closed on malformed sha512 checksum"
         ).rejects.toThrow("sha512 checksum is invalid");
+
+        await expect(
+          prepareGuest(archiveContainer, {
+            auth: { key: "k6" },
+            guest: {
+              ...makeArchiveDescriptor({
+                sha512: sha512Hex,
+                url: "https://releases.example.com/cli-evil/cli-x64.tar.gz",
+              }),
+              releaseBaseURL: "https://releases.example.com/cli",
+            },
+            harness: "archive-url-boundary",
+            sessionId: "a-6",
+            signal: new AbortController().signal,
+          }),
+          "rejects sibling-prefix URL bypass against releaseBaseURL without trailing slash"
+        ).rejects.toThrow("pinned official release");
       } finally {
         await archiveContainers.shutdown();
       }

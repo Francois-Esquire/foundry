@@ -11,8 +11,12 @@ import type {
   TextGenerationResult,
   TextGenerator,
 } from "../../text-generator";
-import type { CliSpawn } from "../harness/cli-process";
-import type { JsonRpcId } from "../harness/json-rpc";
+import type { CliProcess, CliSpawn } from "../harness/cli-process";
+import {
+  JsonRpcError,
+  type JsonRpcId,
+  JsonRpcTimeoutError,
+} from "../harness/json-rpc";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
 import { validateFlexibleSchema } from "../harness/tool-exec";
@@ -23,7 +27,13 @@ import {
   permissionOutcomeCancelled,
   resolveAcpSessionMeta,
 } from "./permissions";
-import { AcpConnection, parseAcpCapabilities } from "./rpc";
+import {
+  AcpConnection,
+  clampQuietWindowMs,
+  parseAcpCapabilities,
+  type QuietWindowHandle,
+  startQuietWindow,
+} from "./rpc";
 import type {
   AcpClientInfo,
   AcpConfigOptionValue,
@@ -32,7 +42,9 @@ import type {
 
 const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
-const MAX_QUIET_WINDOW_MS = 5000;
+const PROCESS_EXIT_WAIT_MS = 2000;
+const SINGLE_JSON_FENCE_PATTERN =
+  /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 
 export interface AcpTextGeneratorOptions {
   readonly acceptedProtocolVersions?: readonly number[];
@@ -58,19 +70,10 @@ export interface AcpTextGeneratorOptions {
 interface TextSessionState {
   acceptingEvents: boolean;
   activeSessionId: string | undefined;
-  activeSettle:
-    | { readonly bump: () => void; readonly cancel: () => void }
-    | undefined;
+  activeSettle: QuietWindowHandle | undefined;
   readonly chunks: string[];
   latestUsage: AcpUsageCounters | undefined;
   promptResponseWatermark: number | undefined;
-}
-
-function clampQuietWindowMs(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return Math.min(Math.floor(value), MAX_QUIET_WINDOW_MS);
 }
 
 function defaultSpawn(): CliSpawn {
@@ -148,6 +151,12 @@ function extractTextChunk(content: unknown): string | undefined {
   return undefined;
 }
 
+function unwrapJsonOutput(raw: string): string {
+  const trimmed = raw.trim();
+  const match = SINGLE_JSON_FENCE_PATTERN.exec(trimmed);
+  return match?.[1] === undefined ? trimmed : match[1].trim();
+}
+
 function handleSessionUpdate(
   state: TextSessionState,
   params: Record<string, unknown>,
@@ -206,42 +215,24 @@ function handleIncomingRpc(
   }
 }
 
-function waitSettleWindow(
+async function waitSettleWindow(
   state: TextSessionState,
   connection: AcpConnection,
   quietMs: number,
   signal: AbortSignal
 ): Promise<void> {
   if (quietMs <= 0 || signal.aborted || connection.closed) {
-    return Promise.resolve();
+    return;
   }
-  return new Promise<void>((resolve) => {
-    let finished = false;
-    const done = () => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      clearTimeout(quietTimer);
-      clearTimeout(capTimer);
-      signal.removeEventListener("abort", done);
+  const handle = startQuietWindow(quietMs, signal);
+  state.activeSettle = handle;
+  try {
+    await handle.done;
+  } finally {
+    if (state.activeSettle === handle) {
       state.activeSettle = undefined;
-      resolve();
-    };
-    let quietTimer = setTimeout(done, quietMs);
-    const capTimer = setTimeout(done, MAX_QUIET_WINDOW_MS);
-    state.activeSettle = {
-      bump: () => {
-        if (finished) {
-          return;
-        }
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(done, quietMs);
-      },
-      cancel: done,
-    };
-    signal.addEventListener("abort", done, { once: true });
-  });
+    }
+  }
 }
 
 function createRunAbort(
@@ -270,6 +261,30 @@ function createRunAbort(
     },
     controller,
   };
+}
+
+function sanitizePromptError(label: string, error: unknown): never {
+  if (error instanceof JsonRpcError) {
+    throw new Error(`${label} turn failed; raw CLI diagnostics are withheld.`);
+  }
+  if (error instanceof JsonRpcTimeoutError) {
+    throw new Error(`${label} request session/prompt timed out.`);
+  }
+  throw error;
+}
+
+async function awaitChildExit(child: CliProcess): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, PROCESS_EXIT_WAIT_MS);
+  });
+  try {
+    await Promise.race([child.exited.catch(() => undefined), deadline]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function extractPromptResult(
@@ -392,20 +407,22 @@ export function createAcpTextGenerator(
     state.activeSessionId = sessionId;
     state.acceptingEvents = true;
     state.promptResponseWatermark = undefined;
-    const rawPromptResponse = await liveConnection.requestRaw(
-      "session/prompt",
-      {
-        prompt: [{ text: promptText, type: "text" }],
-        sessionId,
-      },
-      postPromptSettleMs > 0
-        ? undefined
-        : {
-            onResponseDecoded: (watermark) => {
-              state.promptResponseWatermark = watermark;
-            },
-          }
-    );
+    const rawPromptResponse = await liveConnection
+      .requestRaw(
+        "session/prompt",
+        {
+          prompt: [{ text: promptText, type: "text" }],
+          sessionId,
+        },
+        postPromptSettleMs > 0
+          ? undefined
+          : {
+              onResponseDecoded: (watermark) => {
+                state.promptResponseWatermark = watermark;
+              },
+            }
+      )
+      .catch((error: unknown) => sanitizePromptError(label, error));
     await waitSettleWindow(state, liveConnection, postPromptSettleMs, signal);
     state.acceptingEvents = false;
     signal.throwIfAborted();
@@ -433,14 +450,29 @@ export function createAcpTextGenerator(
       latestUsage: undefined,
       promptResponseWatermark: undefined,
     };
+    let child: CliProcess | undefined;
+    let killChild: (() => Promise<void>) | undefined;
     let connection: AcpConnection | undefined;
 
     try {
-      const child = await spawnFn([config.executable, ...(config.argv ?? [])], {
-        cwd: tempDir,
-        env: config.env ?? {},
-        signal: controller.signal,
-      });
+      const rawChild = await spawnFn(
+        [config.executable, ...(config.argv ?? [])],
+        {
+          cwd: tempDir,
+          env: config.env ?? {},
+          signal: controller.signal,
+        }
+      );
+      let killPromise: Promise<void> | undefined;
+      const killOnce = (): Promise<void> => {
+        killPromise ??= Promise.resolve(rawChild.kill()).catch(() => undefined);
+        return killPromise;
+      };
+      killChild = killOnce;
+      child = {
+        ...rawChild,
+        kill: killOnce,
+      };
       const liveConnection = new AcpConnection(child, {
         label,
         onClose: () => {
@@ -460,11 +492,23 @@ export function createAcpTextGenerator(
         schema,
         controller.signal
       );
+    } catch (error) {
+      if (
+        controller.signal.aborted &&
+        controller.signal.reason instanceof Error
+      ) {
+        throw controller.signal.reason;
+      }
+      throw error;
     } finally {
       state.activeSettle?.cancel();
       cleanup();
       connection?.close(new Error(`${label} completed.`));
+      await killChild?.();
       await connection?.settled.catch(() => undefined);
+      if (child !== undefined) {
+        await awaitChildExit(child);
+      }
       await rm(tempDir, { force: true, recursive: true }).catch(
         () => undefined
       );
@@ -483,7 +527,7 @@ export function createAcpTextGenerator(
       let parsed: unknown;
       let validJson = true;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(unwrapJsonOutput(text));
       } catch {
         validJson = false;
       }

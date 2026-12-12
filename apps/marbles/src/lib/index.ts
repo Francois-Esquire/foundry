@@ -86,6 +86,7 @@ export type {
   GuestArchive,
   GuestArtifact,
   GuestAuth,
+  GuestAuthOptions,
   GuestDescriptor,
   GuestFile,
   GuestPrepareContext,
@@ -122,7 +123,13 @@ export {
 export type { RunRecord } from "~/lib/runs/records";
 export type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 export { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
-export type { SandboxAuthority, SandboxGuestSetup } from "~/lib/sandbox";
+export type {
+  GuestDriver,
+  GuestDriverInput,
+  PreparedGuest,
+  SandboxAuthority,
+  SandboxGuestSetup,
+} from "~/lib/sandbox";
 export type {
   Change,
   FileChange,

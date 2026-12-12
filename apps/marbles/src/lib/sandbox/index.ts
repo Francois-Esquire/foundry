@@ -45,20 +45,22 @@ import { type DelegationScope, delegationTool } from "~/lib/sandbox/delegate";
 import { assertGuestSessionState } from "~/lib/sandbox/session-state";
 import { observedSession } from "~/lib/sandbox/wrapped-session";
 
-interface PreparedGuest {
+export interface PreparedGuest {
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
 }
 
-interface GuestDriverInput<Auth = unknown> {
+export interface GuestDriverInput<Auth = unknown> {
   readonly auth: Auth;
   readonly guest: PreparedGuest;
   readonly settings: SandboxSessionSettings;
 }
 
-export type GuestDriver<Auth = unknown> = (
-  input: GuestDriverInput<Auth>
-) => HarnessTurnDriver | Promise<HarnessTurnDriver>;
+export type GuestDriver<Auth = unknown> = {
+  handle(
+    input: GuestDriverInput<Auth>
+  ): HarnessTurnDriver | Promise<HarnessTurnDriver>;
+}["handle"];
 
 type SandboxGuestAuth = <H extends CliHarness>(
   harness: H,
@@ -301,9 +303,8 @@ async function resolveGuestSessionAuth<H extends CliHarness>(
 }
 
 async function resolveDescriptorGuestAuth(
-  guest: GuestDescriptor<unknown> & {
-    readonly authenticate: (options: GuestAuthOptions) => Promise<unknown>;
-  },
+  guest: GuestDescriptor<unknown>,
+  authenticate: (options: GuestAuthOptions) => Promise<unknown>,
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution,
@@ -314,7 +315,7 @@ async function resolveDescriptorGuestAuth(
     await execution.assertAccount?.(modelId, { signal });
   }
   const apiKey = overridesAccount ? options.apiKey : execution.apiKey;
-  return await guest.authenticate({
+  return await authenticate.call(guest, {
     ...options,
     ...(apiKey === undefined ? {} : { apiKey }),
     env: execution.env,
@@ -357,15 +358,7 @@ async function prepareGuestForDriver(
     );
   }
   let auth: unknown;
-  if (descriptor?.authenticate !== undefined && execution !== undefined) {
-    auth = await resolveDescriptorGuestAuth(
-      { ...descriptor, authenticate: descriptor.authenticate },
-      modelId,
-      options,
-      execution,
-      settings.signal
-    );
-  } else if (isCliHarness(harness)) {
+  if (isCliHarness(harness)) {
     const resolveAuth = settings.guestAuth;
     if (resolveAuth === undefined) {
       throw new Error(
@@ -380,18 +373,24 @@ async function prepareGuestForDriver(
       resolveAuth,
       settings.signal
     );
-  } else {
+  } else if (execution?.guest?.authenticate === undefined) {
     throw new Error(
       `Guest harness "${harness}" requires guest.authenticate to be configured.`
+    );
+  } else {
+    auth = await resolveDescriptorGuestAuth(
+      execution.guest,
+      execution.guest.authenticate,
+      modelId,
+      options,
+      execution,
+      settings.signal
     );
   }
   const guest = await prepare(container, {
     auth,
     ...(descriptor === undefined ? {} : { guest: descriptor }),
     harness,
-    ...(descriptor?.provisioning === undefined
-      ? {}
-      : { provisioning: descriptor.provisioning }),
     sessionId: settings.sessionId,
     signal: settings.signal,
   });

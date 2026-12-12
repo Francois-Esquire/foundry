@@ -21,6 +21,7 @@ const execute = execFileRecorded;
 const SHA256_HEX_PATTERN = /^[0-9a-fA-F]{64}$/;
 const SHA512_HEX_PATTERN = /^[0-9a-fA-F]{128}$/;
 const SHA512_SRI_PATTERN = /^sha512-([A-Za-z0-9+/]{86}==)$/;
+const REGEX_META_PATTERN = /[.*+?^${}()|[\]\\]/g;
 const manifestSchema = z.object({
   dist: z.object({
     integrity: z.string().startsWith("sha512-"),
@@ -110,6 +111,34 @@ function parseArchiveChecksum(archive: GuestArchive): {
   };
 }
 
+function matchesExpectedVersion(
+  stdout: string,
+  expectedVersion: string
+): boolean {
+  const escaped = expectedVersion.replace(REGEX_META_PATTERN, "\\$&");
+  const prefix = expectedVersion.startsWith("v") ? "" : "v?";
+  return new RegExp(
+    `(?:^|[^0-9A-Za-z._-])${prefix}${escaped}(?=$|[^0-9A-Za-z._-])`
+  ).test(stdout);
+}
+
+function isAllowedReleaseUrl(source: URL, releaseBaseURL?: string): boolean {
+  if (source.protocol !== "https:" || !releaseBaseURL) {
+    return false;
+  }
+  const base = URL.parse(releaseBaseURL);
+  if (base === null || base.protocol !== "https:") {
+    return false;
+  }
+  if (source.origin !== base.origin) {
+    return false;
+  }
+  const basePath = base.pathname.endsWith("/")
+    ? base.pathname
+    : `${base.pathname}/`;
+  return source.pathname.startsWith(basePath);
+}
+
 async function fetchGuestArchive(
   artifact: GuestArtifact,
   signal: AbortSignal,
@@ -121,11 +150,7 @@ async function fetchGuestArchive(
   let encoding: "hex" | "base64";
   if (artifact.archive) {
     const source = new URL(artifact.archive.url);
-    if (
-      source.protocol !== "https:" ||
-      !releaseBaseURL ||
-      !source.href.startsWith(releaseBaseURL)
-    ) {
+    if (!isAllowedReleaseUrl(source, releaseBaseURL)) {
       throw new Error(
         "CLI archive must come from its pinned official release."
       );
@@ -295,7 +320,7 @@ async function preparePrebakedGuest(
     );
     if (
       version.exitCode !== 0 ||
-      !version.stdout.includes(descriptor.expectedVersion)
+      !matchesExpectedVersion(version.stdout, descriptor.expectedVersion)
     ) {
       throw new Error(
         `Pre-baked guest CLI for "${options.harness}" does not match expected version ${descriptor.expectedVersion}.`
@@ -358,7 +383,7 @@ async function prepareArtifactGuest(
   );
   if (
     installed.exitCode !== 0 ||
-    !installed.stdout.includes(expectedVersion) ||
+    !matchesExpectedVersion(installed.stdout, expectedVersion) ||
     supportsPresent.exitCode !== 0
   ) {
     if (options.provisioning === "prebaked") {
@@ -376,7 +401,8 @@ async function prepareArtifactGuest(
       await exec(["chmod", file.executable ? "755" : "644", file.path]);
     }
     if (
-      !(await exec([artifact.executable, "--version"])).includes(
+      !matchesExpectedVersion(
+        await exec([artifact.executable, "--version"]),
         expectedVersion
       )
     ) {
