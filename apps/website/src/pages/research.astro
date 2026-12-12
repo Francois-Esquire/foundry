@@ -1,65 +1,51 @@
 ---
 import Arrow from "../components/arrow.astro";
+import { KiteHero } from "../components/kite-hero";
+import { PondFooter } from "../components/pond-footer";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 ---
-<SiteLayout
-  title="Research — Foundry"
-  description="Foundry Research: Works, a local desktop harness for sandboxed micro-app Modules, and Spyglass, workspace analysis and interactive codebase maps."
->
+<SiteLayout title="Research — Foundry" description="Explore two Foundry research projects and play with interactive WebGPU sketches of a kite and a sailboat.">
   <article class="wrap product-page">
-    <header>
-      <p class="section-label">Research · Local · Open source</p>
-      <h1>Explorations built on the same parts.</h1>
-      <p class="product-page-intro">
-        Works lets you build a sandboxed desktop app. Spyglass draws a map of a
-        TypeScript workspace from its source and Git history. Both projects live
-        in the Foundry repository.
-      </p>
-      <a class="button" href={`${site.docs}research`}>Read the Research docs <Arrow /></a>
+    <header class="product-heading">
+      <div>
+        <h1>Research</h1>
+        <p class="product-page-intro">What if you could take apart an app while using it? Could a map help you find your way around an unfamiliar codebase?</p>
+        <a class="text-link" href={`${site.docs}research`}>Read the research docs <Arrow /></a>
+      </div>
+      <img src="/art/glider.webp" alt="" width="1650" height="1100" />
     </header>
-
-    <section>
-      <h2>Works</h2>
+    <div class="experiments">
+      <section>
+        <img src="/art/works.webp" width="1650" height="1100" alt="" />
+        <h2>Works</h2>
+        <p>Open a desktop app and edit the code that runs it. Try your change in a sandbox while keeping your last release.</p>
+        <a class="text-link" href="/works/">Explore Works <Arrow /></a>
+      </section>
+      <section>
+        <img src="/art/spyglass.webp" width="1650" height="1100" alt="" />
+        <h2>Spyglass</h2>
+        <p>Turn a TypeScript workspace into a chain of islands. Start with Foundry’s map or draw one from your own repository.</p>
+        <a class="text-link" href="/spyglass/">Explore Spyglass <Arrow /></a>
+      </section>
+    </div>
+    <section id="sketches">
       <div>
-        <p>
-          Works runs desktop apps called Modules in isolated sandboxes. The
-          Electron shell holds credentials in an encrypted vault and can revoke
-          a Module's permissions while it runs. Documents and Sheets are sample Modules.
-        </p>
-        <p>Run Works from a checkout. It is a private workspace app.</p>
-        <div class="product-page-links">
-          <a class="text-link" href={`${site.docs}research/works`}>Read the Works docs <Arrow /></a>
-          <a class="text-link" href={`${site.repository}/tree/main/apps/works`}>Browse source <Arrow /></a>
-        </div>
+        <h2>Play <em>outside.</em></h2>
+        <p>The kite and boat on the homepage started here. Open either sketch to try the original controls in a browser with WebGPU.</p>
       </div>
-    </section>
-
-    <section>
-      <h2>Spyglass</h2>
       <div>
-        <p>
-          Each island on the map is a package in a TypeScript workspace.
-          Zoom in and select a file to see what it imports and which files depend on it.
-        </p>
-        <div class="product-page-links">
-          <a class="text-link" href={`${site.docs}research/spyglass/try-it-out`}>Explore Foundry's map <Arrow /></a>
-          <a class="text-link" href="/spyglass/scan/">Scan a public GitHub repository <Arrow /></a>
-          <a class="text-link" href={`${site.docs}research/spyglass/start-here`}>Scan a local checkout <Arrow /></a>
-        </div>
-      </div>
-    </section>
-
-    <section>
-      <h2>Shared foundation</h2>
-      <div>
-        <p>
-          Works uses <code>@foundry/modules</code> to install Modules,
-          <code>@foundry/sandbox</code> to run them, and the Marbles engine
-          to execute workflows. The map in the Spyglass docs shows the
-          dependencies between Foundry's own packages.
-        </p>
-        <a class="text-link" href="/tools/">See Marbles and the shared libraries <Arrow /></a>
+        <noscript>Turn on JavaScript to play with these sketches.</noscript>
+        <details class="study" name="study">
+          <summary>Fly a kite</summary>
+          <p>Drag to look around. Tug the string with a click or press R to reset.</p>
+          <KiteHero client:visible />
+        </details>
+        <details class="study" name="study">
+          <summary>Sail a boat</summary>
+          <p>Tap the water or use the arrow keys to set a course.</p>
+          <PondFooter client:visible />
+        </details>
       </div>
     </section>
   </article>

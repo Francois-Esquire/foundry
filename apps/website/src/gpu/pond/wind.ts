@@ -2,8 +2,8 @@ import { WATER_WAVES } from "../shaders/water/spectrum";
 import { WAVE_PHASE } from "../shaders/water/waves";
 
 /** Wind is a forcing source for the water solver, never an extra rendered surface. */
-export function createWind(size: number) {
-  const cells = size * size;
+export function createWind(size: number, columns = size) {
+  const cells = columns * size;
   return {
     current: new Float32Array(cells),
     modes: WATER_WAVES.map((wave) => ({
@@ -26,7 +26,8 @@ export function configureWind(
   centerZ: number,
   wet: Uint8Array
 ): void {
-  const cellX = spanX / (size - 1);
+  const columns = wet.length / size;
+  const cellX = spanX / (columns - 1);
   const cellZ = spanZ / (size - 1);
   for (const [index, wave] of WATER_WAVES.entries()) {
     const [kx, kz, , amplitude] = wave;
@@ -37,8 +38,8 @@ export function configureWind(
     const resolved = Math.max(0, Math.min(1, (samples - 3) / 3));
     const mode = wind.modes[index];
     for (let z = 0; z < size; z += 1) {
-      for (let x = 0; x < size; x += 1) {
-        const i = z * size + x;
+      for (let x = 0; x < columns; x += 1) {
+        const i = z * columns + x;
         const phase =
           kx * (x * cellX - spanX / 2) +
           kz * (z * cellZ - spanZ / 2 + centerZ) +

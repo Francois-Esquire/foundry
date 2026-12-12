@@ -1,10 +1,11 @@
 ---
 import Arrow from "../components/arrow.astro";
 import { PondFooter } from "../components/pond-footer";
+import Wordmark from "../components/wordmark.astro";
 import { navigation, site } from "../site";
-import "@fontsource-variable/bricolage-grotesque";
 import "../styles/global.css";
 import "../styles/product-page.css";
+import "../styles/paper.css";
 
 interface Props {
   description?: string;
@@ -19,8 +20,13 @@ const {
   description = site.description,
   noindex = false,
   ogImage = "/og.png",
-  ogImageAlt = "Foundry — Tools that come apart. On purpose.",
+  ogImageAlt = "Foundry. An ink drawing of a kite tied to a wooden fence.",
 } = Astro.props;
+const home = Astro.url.pathname === "/";
+const primary = [
+  { href: "/marbles/", label: "Marbles" },
+  { href: "/research/", label: "Research" },
+];
 const siteOrigin = Astro.site ?? "https://foundry.sh";
 const origin = Astro.site
   ? Astro.site.toString().replace(/\/$/, "")
@@ -28,7 +34,9 @@ const origin = Astro.site
 const canonical = new URL(Astro.url.pathname, siteOrigin);
 const ogImageUrl = new URL(ogImage, siteOrigin).href;
 const isMarblesSurface =
-  Astro.url.pathname === "/" || Astro.url.pathname === "/marbles/";
+  home ||
+  Astro.url.pathname === "/ranch/" ||
+  Astro.url.pathname === "/marbles/";
 
 const graph: Record<string, unknown>[] = [
   {
@@ -132,25 +140,51 @@ const structuredData = JSON.stringify({
       )
     }
   </head>
-  <body>
+  <body class:list={["paper", {home}]}>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header wrap">
-      <a class="wordmark" href="/" aria-label="Foundry home">foundry<span>.sh</span></a>
+      <Wordmark />
       <nav aria-label="Main navigation">
-        {
-          navigation.map((link) => (
-            <a href={link.href} aria-current={Astro.url.pathname === link.href ? "page" : undefined}>
-              {link.label}
-            </a>
-          ))
-        }
-        <a class="docs-link" href={site.docs}>Docs <Arrow /></a>
-        <a class="docs-link" href={site.repository}>GitHub <Arrow /></a>
+        {primary.map(({href,label}) => (
+          <a href={href} aria-current={Astro.url.pathname === href ? "page" : undefined}>{label}</a>
+        ))}
       </nav>
+      <div class="resources">
+        <a href={site.docs} class="external">Docs <Arrow /></a>
+        <a href={site.repository} class="star">
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path d="m12 2.6 2.96 6.1 6.72.96-4.85 4.76 1.16 6.66L12 17.9l-5.99 3.18 1.16-6.66-4.85-4.76 6.72-.96Z"/>
+          </svg>
+          <span><span class="star-extra">Star us on </span>GitHub</span>
+        </a>
+      </div>
     </header>
     <main id="main" tabindex="-1">
       <slot />
     </main>
-    <PondFooter client:visible docsHref={site.docs} repositoryHref={site.repository} />
+    <footer>
+      <div class="wrap footer-links">
+        <div>
+          <Wordmark />
+          <p>Open source under the <a href={`${site.repository}/blob/main/LICENSE`}>MIT license</a>.</p>
+        </div>
+        <nav aria-label="Footer navigation">
+          {navigation.map(({href,label}) => <a href={href}>{label}</a>)}
+        </nav>
+        <nav aria-label="Resources">
+          <a href="/tools/">Tools &amp; libraries</a>
+          <a href="/research/">Research</a>
+          <a href={site.docs}>Documentation</a>
+          <a href={site.repository}>GitHub</a>
+        </nav>
+      </div>
+      <div class="park">
+        <div class="water"><PondFooter waterMode="Full canvas" client:visible /></div>
+        <picture>
+          <source media="(max-width: 740px)" srcset="/art/park-small.webp" width="1800" height="460" />
+          <img src="/art/park.webp" width="3600" height="460" alt="" loading="lazy" />
+        </picture>
+      </div>
+    </footer>
   </body>
 </html>

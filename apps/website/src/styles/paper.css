@@ -1,0 +1,175 @@
+.paper {
+  position: relative;
+}
+.paper::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  content: "";
+  background-image: url("/art/paper.png");
+  opacity: 0.85;
+}
+.paper .star {
+  padding: 9px 15px;
+  border: 1px solid #1c1a1780;
+  border-radius: 8px;
+}
+.paper .star:hover {
+  background: #1c1a170a;
+  border-color: currentColor;
+}
+.park {
+  position: relative;
+  aspect-ratio: 3;
+  margin-top: clamp(16px, 2.3vw, 44px);
+}
+.park img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.water {
+  position: absolute;
+  inset: 0;
+  background: url("/art/water.jpg") center / 100% 100%;
+}
+.water canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.water canvas[tabindex] {
+  touch-action: pan-y pinch-zoom;
+  cursor: pointer;
+}
+@media (max-width: 740px) {
+  .park {
+    aspect-ratio: 1.35;
+  }
+  .water {
+    background-image: url("/art/water-portrait.jpg");
+  }
+}
+.water canvas[aria-hidden] {
+  visibility: hidden;
+}
+@media (max-width: 890px) {
+  .paper .wrap {
+    width: 88%;
+  }
+  .paper .site-header nav {
+    gap: 20px;
+    margin-left: 32px;
+  }
+}
+@media (max-width: 740px) {
+  .paper {
+    --header: 72px;
+  }
+  .paper .site-header nav {
+    gap: clamp(12px, 4vw, 24px);
+    margin-left: clamp(16px, 5vw, 36px);
+  }
+  .paper .wordmark img {
+    width: 28px;
+    height: 28px;
+  }
+  .paper .resources {
+    gap: 14px;
+  }
+  .paper .star {
+    padding-inline: 0;
+    border: 0;
+  }
+}
+@media (max-width: 410px) {
+  .paper .site-header .external svg {
+    display: none;
+  }
+  .paper .site-header nav {
+    gap: 13px;
+    margin-left: 14px;
+  }
+}
+@media (max-width: 370px) {
+  .paper .resources {
+    gap: 9px;
+  }
+  .paper .star svg {
+    display: none;
+  }
+  .paper .site-header nav {
+    gap: 10px;
+    margin-left: 12px;
+  }
+}
+.paper .source {
+  overflow: hidden;
+  font: clamp(12px, 0.98vw, 14px) / 1.82 var(--mono);
+}
+.paper .source a {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.paper .source figcaption {
+  padding: 19px 0 0 44px;
+  color: var(--muted);
+}
+.paper .source a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.paper .source pre {
+  padding: 18px 0 22px 44px;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.paper .source code {
+  display: block;
+  font: inherit;
+  tab-size: 2;
+  white-space: pre;
+}
+.paper .line {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  min-height: 1lh;
+  padding-left: 2ch;
+  vertical-align: top;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  counter-increment: source-line;
+}
+.paper .line::before {
+  position: absolute;
+  right: calc(100% + 17px);
+  color: #70695f;
+  text-indent: 0;
+  white-space: nowrap;
+  user-select: none;
+  content: counter(source-line);
+}
+@media (max-width: 950px) {
+  .paper .source pre,
+  .paper .source figcaption {
+    padding: 16px 0 0;
+  }
+  .paper .line::before {
+    display: none;
+  }
+}
+@media (max-width: 740px) {
+  .paper .source {
+    margin-bottom: 24px;
+  }
+  .paper .source figcaption {
+    padding: 10px 0 0;
+    font-size: 12px;
+  }
+}

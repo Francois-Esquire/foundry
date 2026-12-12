@@ -26,7 +26,10 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 
 ## Website Pages
 
-- [Home](${origin}/): Overview of Foundry, Marbles, and the libraries behind it.
+- [Home](${origin}/): Foundry's open-source tools.
+- [The Ranch](${origin}/ranch/): Follow a GitHub issue through a Marbles workflow to a human-approved pull request.
+- [Works](${origin}/works/): Build sandboxed desktop apps.
+- [Spyglass](${origin}/spyglass/): Explore a TypeScript workspace.
 - [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.
 - [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
 - [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.
@@ -55,7 +58,7 @@ ${libraryLines}
 
 ## Source
 
-- [GitHub Repository](${site.repository}): Full MIT-licensed monorepo (apps, 15 shared packages, Rust crates, Works modules, skills, and Chronicles plugin).
+- [GitHub Repository](${site.repository}): Full MIT-licensed monorepo (apps, shared packages, Rust crates, Works modules, skills, and Chronicles plugin).
 `;
 
   return new Response(body, {

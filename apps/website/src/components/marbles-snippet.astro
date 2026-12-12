@@ -1,21 +1,67 @@
 ---
 import { Code } from "astro:components";
+import { site } from "../site";
+import Arrow from "./arrow.astro";
 
-const snippet = `import { agent, artifact, feed, monitor, step } from "@foundry.sh/marbles";
+interface Props {
+  end?: string;
+  label?: string;
+  path: string;
+  source: string;
+  start?: string;
+}
 
-export const brief = artifact({ name: "brief", type: "text/markdown" });
-export const triage = agent({ provider: "codex", prompt: "Check incidents." });
+const {
+  source,
+  path,
+  start,
+  end,
+  label = path.split("/").at(-1),
+} = Astro.props;
+const lines = source.trimEnd().split("\n");
+const first = start
+  ? lines.findIndex((line) => line.trimStart().startsWith(start))
+  : 0;
+const indent = lines[first]?.search(/\S/) ?? 0;
+const last = end
+  ? lines.findIndex((line, i) => i >= first && line.startsWith(end, indent))
+  : lines.length - 1;
+if (first < 0 || last < first) {
+  throw new Error(`Missing excerpt in ${path}: ${start} to ${end}`);
+}
 
-export const assess = step("assess").do(async () => {
-  const { text } = await triage.generate("Check log.");
-  await feed.artifact(brief, { "brief.md": text });
-});
-export const watch = monitor("incidents.md").every("1m").do(() => assess());`;
+const excerpt = lines.slice(first, last + 1);
+const code = excerpt.map((line) => line.slice(indent)).join("\n");
+
+const ink = {
+  bg: "#f4f1ea",
+  fg: "#302c27",
+  name: "foundry-ink",
+  settings: [
+    {
+      scope: ["keyword", "storage", "constant.language", "constant.numeric"],
+      settings: { fontStyle: "bold", foreground: "#191714" },
+    },
+    {
+      scope: ["entity.name.function", "support.function"],
+      settings: { fontStyle: "bold italic", foreground: "#191714" },
+    },
+    {
+      scope: ["string", "comment"],
+      settings: { fontStyle: "italic", foreground: "#645e54" },
+    },
+    {
+      scope: ["punctuation", "keyword.operator"],
+      settings: { foreground: "#6b655c" },
+    },
+  ],
+};
 ---
-
-<figure class="marbles-snippet-panel">
-  <figcaption class="marbles-snippet-header">
-    <span class="file-name">.foundry/marbles/assess.ts</span>
+<figure class="source" style={`counter-reset: source-line ${first}`}>
+  <figcaption>
+    <a class="external" href={`${site.repository}/blob/main/${path}#L${first+1}-L${last+1}`}>
+      {label} <Arrow />
+    </a>
   </figcaption>
-  <Code class="marbles-snippet-code" code={snippet} lang="ts" theme="vesper" />
+  <Code code={code} lang="ts" theme={ink} />
 </figure>

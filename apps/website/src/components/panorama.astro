@@ -1,0 +1,45 @@
+---
+const scene = "/art/range.webp";
+---
+<section class="panorama">
+  <div class="wrap">
+    <slot />
+  </div>
+  <img src={scene} alt="" width="3600" height="720" fetchpriority="high" />
+</section>
+
+<style>
+  .panorama {
+    padding-top: clamp(64px, 10svh, 144px);
+    overflow: hidden;
+    text-align: center;
+  }
+  .panorama :global(h1) {
+    font-size: clamp(64px, 10vw, 166px);
+  }
+  .panorama :global(p) {
+    max-width: 46ch;
+    margin: 24px auto 30px;
+    font-size: clamp(17px, 1.4vw, 23px);
+    text-wrap: balance;
+  }
+  .panorama img {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-top: -1.5vw;
+    pointer-events: none;
+  }
+  @media (max-width: 890px) {
+    .panorama img {
+      width: 140%;
+      margin: 24px 0 0 -20%;
+    }
+  }
+  @media (max-width: 540px) {
+    .panorama img {
+      width: 194%;
+      margin: 48px 0 0 -47%;
+    }
+  }
+</style>

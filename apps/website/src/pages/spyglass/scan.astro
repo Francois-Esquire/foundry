@@ -1,21 +1,127 @@
 ---
 import { ScanPage } from "../../../../spyglass/src/web/scan/scan-page";
+import Wordmark from "../../components/wordmark.astro";
 ---
-
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
+    <meta name="theme-color" content="#f4f1ea" />
     <meta
       name="description"
-      content="Map a public TypeScript repository on GitHub with Spyglass, analysed entirely in your browser."
+      content="Map a public TypeScript repository on GitHub, analysed entirely in your browser."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Spyglass: scan a repository</title>
+    <title>Scan a repository — Spyglass</title>
   </head>
-  <body>
+  <body class="scanner">
+    <header>
+      <Wordmark />
+      <a href="/spyglass/">Back to Spyglass</a>
+    </header>
+    <noscript>
+      <p>Spyglass needs JavaScript to build a map in your browser. You can also <a href="/spyglass/">scan a local checkout</a>.</p>
+    </noscript>
     <ScanPage client:only="react" />
   </body>
 </html>
+
+<style is:global>
+  .scanner:not(:has(.spyglass-scan-overlay)) {
+    min-height: 100svh;
+    color: #1c1a17;
+    background: #f4f1ea url("/art/paper.png");
+  }
+  .scanner:has(.spyglass-scan-overlay) > header {
+    display: none;
+  }
+  .scanner > header,
+  .scanner noscript p,
+  .scanner .spyglass-scan-page {
+    width: min(83%, 1230px);
+    max-width: none;
+    margin-inline: auto;
+  }
+  .scanner > header {
+    display: flex;
+    gap: 32px;
+    align-items: center;
+    height: clamp(72px, 7.2vw, 112px);
+  }
+  .scanner > header a {
+    font-size: 15px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .scanner > header a:hover {
+    text-decoration: underline;
+  }
+  .scanner .spyglass-scan-page {
+    padding: clamp(36px, 5vw, 92px) min(43%, 637px) 72px 0;
+    background: url("/art/spyglass.webp") right 36% / 44% auto no-repeat;
+  }
+  .scanner .spyglass-scan-page h1 {
+    margin-bottom: 22px;
+    font: 400 clamp(60px, 7.5vw, 116px) / 1 Baskerville, "Iowan Old Style", Georgia, serif;
+    color: inherit;
+    letter-spacing: -0.035em;
+  }
+  .scanner .spyglass-scan-page :is(p, label) {
+    line-height: 1.6;
+    color: #544f48;
+  }
+  .scanner .spyglass-scan-page input {
+    min-width: 0;
+    font-size: 16px;
+    color: #1c1a17;
+    background: #ffffff32;
+    border-color: #1c1a1780;
+  }
+  .scanner .spyglass-scan-page input::placeholder {
+    color: #665f54;
+  }
+  .scanner .spyglass-scan-page button,
+  .scanner .spyglass-scan-page button[type="submit"] {
+    padding: 13px 24px;
+    font-size: 15px;
+    color: #f4f1ea;
+    background: #1c1a17;
+    border: none;
+    border-radius: 8px;
+  }
+  .scanner .spyglass-scan-page button:hover,
+  .scanner .spyglass-scan-page button[type="submit"]:hover {
+    background: #38352f;
+  }
+  .scanner .spyglass-scan-form {
+    gap: 20px;
+  }
+  .scanner .spyglass-scan-page .spyglass-scan-failure {
+    padding: 0;
+    background: transparent;
+    border: none;
+  }
+  .scanner .spyglass-scan-status:empty {
+    display: none;
+  }
+  .scanner :is(header, .spyglass-scan-page) :focus-visible {
+    outline-color: #1c1a17;
+  }
+  @media (max-width: 1040px) {
+    .scanner .spyglass-scan-page {
+      padding-right: 0;
+      background: none;
+    }
+    .scanner > header,
+    .scanner .spyglass-scan-page {
+      width: min(88%, 620px);
+    }
+  }
+  @media (max-width: 540px) {
+    .scanner .spyglass-scan-options {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

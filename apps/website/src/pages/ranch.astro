@@ -1,0 +1,97 @@
+---
+import build from "../../../documentation/marbles/use-cases/software-factory/_example/_factory/build.ts?raw";
+import deliver from "../../../documentation/marbles/use-cases/software-factory/_example/_factory/deliver.ts?raw";
+import revise from "../../../documentation/marbles/use-cases/software-factory/_example/_factory/revise.ts?raw";
+import verify from "../../../documentation/marbles/use-cases/software-factory/_example/_factory/verify.ts?raw";
+import factory from "../../../documentation/marbles/use-cases/software-factory/_example/factory.ts?raw";
+import Arrow from "../components/arrow.astro";
+import Snippet from "../components/marbles-snippet.astro";
+import Panorama from "../components/panorama.astro";
+import SiteLayout from "../layouts/site-layout.astro";
+import { site } from "../site";
+
+const example =
+  "apps/documentation/marbles/use-cases/software-factory/_example";
+const guide = `${site.docs}marbles/use-cases/software-factory`;
+const stages = [
+  {
+    body: "Import the issue as a task with the bug report and the expected result. An observer watches the backlog. When the task is ready, it queues a run with a unique key for this attempt.",
+    file: "factory.ts",
+    guide: "intake",
+    source: factory,
+    start: "export const dispatchFactory",
+    title: "Pick up a task",
+  },
+  {
+    body: "The builder agent gets its own Git checkout and a brief. Its job is to reproduce the missing row, fix the export, and commit the change with a test. Your working files stay put.",
+    end: "await session.generate",
+    file: "_factory/build.ts",
+    guide: "build",
+    source: build,
+    start: "const session = await builder.session",
+    title: "Give an agent a worktree",
+  },
+  {
+    body: "The test suite runs while a second agent reviews the patch against the issue. A verdict step collects both results and saves the test output and findings together as a versioned artifact.",
+    file: "_factory/verify.ts",
+    guide: "verify",
+    source: verify,
+    start: "export const verify",
+    title: "Run tests alongside review",
+  },
+  {
+    body: "Suppose the fix handles the missing row but breaks empty exports. The workflow records that finding on the task and sends it back to the builder. After three unsuccessful attempts, a person takes over.",
+    end: "}",
+    file: "_factory/revise.ts",
+    guide: "revise",
+    source: revise,
+    start: "export async function sendBack",
+    title: "Send findings back",
+  },
+  {
+    body: "When both checks pass, Marbles pauses for you. Read the diff and the evidence. Send it back with a note, or approve the commit so the workflow can push the branch and open a pull request.",
+    end: "return { approved:",
+    file: "_factory/deliver.ts",
+    guide: "deliver",
+    source: deliver,
+    start: "const answer = await run.ask.approval",
+    title: "Decide what ships",
+  },
+];
+---
+<SiteLayout title="The Ranch — Foundry" description="Follow one issue through a Marbles workflow. Coding agents work in Git worktrees, tests run alongside review, and you approve the pull request before it opens.">
+  <Panorama>
+    <h1>The Ranch</h1>
+    <p>Give your agents room to work. On the Ranch, Marbles turns a bug report into a tested patch and asks before opening a pull request.</p>
+    <a class="button down" href="#walkthrough">Follow a change <Arrow /></a>
+  </Panorama>
+  <article class="wrap walkthrough" id="walkthrough">
+    <header>
+      <p class="section-label">A Marbles walkthrough</p>
+      <h2>One row short.</h2>
+      <p>Someone files a GitHub issue. Their spreadsheet has 100 rows, but the CSV export has 99. What would it take to turn that report into a pull request?</p>
+      <p>Here’s how the example workflow in our docs would handle it. Each excerpt links to the full TypeScript file.</p>
+      <a class="text-link" href="/marbles/">Meet Marbles <Arrow /></a>
+    </header>
+    <div>
+      {stages.map(({ title, body, file, source, start, end, guide: chapter }, i) => (
+        <details open={i === 0}>
+          <summary><span>0{i + 1}</span>{title}</summary>
+          <p>{body}</p>
+          <Snippet path={`${example}/${file}`} source={source} start={start} end={end} />
+          <a class="text-link" href={`${guide}/${chapter}`}>Read this step in the guide <Arrow /></a>
+        </details>
+      ))}
+    </div>
+  </article>
+  <section class="wrap about">
+    <h2>Start with one step.</h2>
+    <div>
+      <p>The first example counts files on your machine. Use a test repository when you try the full workflow. It needs GitHub access and an authenticated coding agent.</p>
+      <div class="actions">
+        <a class="button" href={`${site.docs}marbles/get-started/quickstart`}>Write your first step <Arrow /></a>
+        <a class="text-link" href={guide}>Full workflow guide <Arrow /></a>
+      </div>
+    </div>
+  </section>
+</SiteLayout>

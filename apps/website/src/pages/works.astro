@@ -1,0 +1,39 @@
+---
+import schema from "../../../../modules/template/template/packages/database/src/schema.ts?raw";
+import Arrow from "../components/arrow.astro";
+import Snippet from "../components/marbles-snippet.astro";
+import ProductHeader from "../components/product-header.astro";
+import SiteLayout from "../layouts/site-layout.astro";
+import { site } from "../site";
+---
+<SiteLayout title="Works — Foundry" description="Build and run sandboxed desktop apps called Modules in Works, a Foundry research project.">
+  <article class="wrap product-page">
+    <ProductHeader slug="works" intro="A playground for building desktop apps. Open an app’s source, change the way it works, and try the next version in a sandbox.">
+      <a class="button" href={`${site.docs}research/works`}>Run Works locally <Arrow /></a>
+      <a class="text-link" href={`${site.repository}/tree/main/apps/works`}>Browse source <Arrow /></a>
+    </ProductHeader>
+    <section>
+      <div>
+        <h2>Give a note <em>a star.</em></h2>
+        <p>Each app in Works is a Module. Open the starter Module and you’ll find a little notes app backed by SQLite.</p>
+        <p>Say you want to mark your favorites. Where would you put the star in this table?</p>
+      </div>
+      <div>
+        <Snippet source={schema} path="modules/template/template/packages/database/src/schema.ts" />
+        <a class="text-link" href={`${site.repository}/tree/main/modules/template/template`}>Open the starter code <Arrow /></a>
+      </div>
+    </section>
+    <section>
+      <h2>Try it in a sandbox.</h2>
+      <div>
+        <p>Edit a draft and review the diff before you build. Your last release stays intact while you experiment. Works builds the next release in a sandbox without access to your vault credentials.</p>
+        <p>Works is a research project. You’ll need a Foundry checkout, Bun, and Microsandbox. Two larger examples are included in the repository.</p>
+        <div class="product-page-links">
+          <a class="text-link" href={`${site.repository}/tree/main/modules/documents`}>Documents <Arrow /></a>
+          <a class="text-link" href={`${site.repository}/tree/main/modules/sheets`}>Sheets <Arrow /></a>
+          <a class="text-link" href={`${site.docs}research/works/modules`}>How Modules work <Arrow /></a>
+        </div>
+      </div>
+    </section>
+  </article>
+</SiteLayout>

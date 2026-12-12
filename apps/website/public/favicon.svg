@@ -1,5 +1,7 @@
-<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
   <title>Foundry</title>
-  <rect fill="#f4f1ea" height="64" rx="5" width="64" />
-  <path d="M20 49V16h27v7H28v8h16v7H28v11z" fill="#1c1a17" />
+  <path
+    d="m2 10 17-9 17 9-17 9zM2 13l15 8v18L2 31zm18 8 16-8v7l-9 4.5v3L34 24v7l-14 7z"
+    fill="#1c1a17"
+  />
 </svg>

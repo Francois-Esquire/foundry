@@ -34,7 +34,12 @@ export type Simulation = ReturnType<typeof createSimulation>;
 
 export function chooseDestination(sim: Simulation, x: number, z: number): void {
   setDestination(sim.boat, x, z, sim.bounds);
-  disturbRipples(sim.ripples, sim.boat.targetX, sim.boat.targetZ);
+  // The hull needs turning room, but a surface ripple belongs at the tap.
+  if (sim.bounds.fullCanvas) {
+    disturbRipples(sim.ripples, x, z);
+  } else {
+    disturbRipples(sim.ripples, sim.boat.targetX, sim.boat.targetZ);
+  }
 }
 
 export function configureSimulation(

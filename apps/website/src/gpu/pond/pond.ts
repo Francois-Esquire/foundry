@@ -1,15 +1,12 @@
 import type { FrameLoopHandle, Gpu } from "vgpu";
 import { clock, effect, frame, frameLoop, init, storage, surface } from "vgpu";
-import {
-  boundaryUniforms,
-  viewHeight,
-  WATER_OFFSET,
-  WATER_PROJECTION,
-} from "./bounds";
+import { boundaryUniforms, WATER_OFFSET } from "./bounds";
+import { createFloatState } from "./buoyancy";
+import { setDestination } from "./motion";
 import { paintingUniforms } from "./palette";
 import { DEFAULT_POND_SETTINGS, type PondSettings } from "./params";
 import pondShader from "./pond.wgsl";
-import { rippleData, rippleGrid } from "./ripples";
+import { disturbRipples, rippleData, rippleGrid } from "./ripples";
 import {
   advanceSimulation,
   chooseDestination,
@@ -75,6 +72,8 @@ export function startPond(
     let aspect =
       canvasSurface.size[0] / Math.max(1, canvasSurface.size[1]) || 1.5;
     const simulation = createSimulation(settings, aspect);
+    const park = simulation.bounds.fullCanvas;
+    let lastTrail = -100;
     const { boat, floating, ripples } = simulation;
     const rippleBuffer = storage(device, ripples.data.byteLength, "read");
     rippleBuffer.write(rippleData(ripples));
@@ -84,10 +83,10 @@ export function startPond(
         params: {
           aspect,
           boat: [boat.x, boat.z, boat.heading, 0],
-          destination: [boat.x, boat.z, -100, 0],
+          destination: [boat.targetX, boat.targetZ],
           floating: [floating.height, floating.pitch, floating.roll, 0],
           grid: rippleGrid(ripples),
-          height: viewHeight(aspect),
+          height: simulation.bounds.height,
           ink: settings.ink,
           ripples: settings.ripples,
           sailing: [boat.sailAngle, boat.speed, boat.sailSpeed, boat.sailFill],
@@ -105,10 +104,10 @@ export function startPond(
         params: {
           aspect,
           boat: [boat.x, boat.z, boat.heading, boat.heel],
-          destination: [boat.targetX, boat.targetZ, 0, boat.arrived ? 0 : 1],
+          destination: [boat.targetX, boat.targetZ],
           floating: [floating.height, floating.pitch, floating.roll, 0],
           grid: rippleGrid(ripples),
-          height: viewHeight(aspect),
+          height: simulation.bounds.height,
           ink: settings.ink,
           ripples: settings.ripples,
           sailing: [boat.sailAngle, boat.speed, boat.sailSpeed, boat.sailFill],
@@ -178,45 +177,90 @@ export function startPond(
       aspect =
         canvasSurface.size[0] / Math.max(1, canvasSurface.size[1]) || 1.5;
       configureSimulation(simulation, settings, aspect);
-      painting.set({ params: { aspect, height: viewHeight(aspect) } });
+      painting.set({ params: { aspect, height: simulation.bounds.height } });
       if (!loop && inView && pageVisible) {
         renderStaticFrame();
       }
     });
 
     const choose = (x: number, z: number) => {
-      if (reducedMotion) {
+      if (reducedMotion && !park) {
         return;
       }
       configureSimulation(simulation, settings, aspect);
-      chooseDestination(simulation, x, z);
+      if (!reducedMotion) {
+        lastTrail = simulation.time;
+        chooseDestination(simulation, x, z);
+        return;
+      }
+      setDestination(boat, x, z, simulation.bounds);
+      ripples.initialized = false;
+      boat.x = boat.targetX;
+      boat.z = boat.targetZ;
+      boat.speed = 0;
+      boat.turnRate = 0;
+      boat.arrived = true;
+      Object.assign(
+        floating,
+        createFloatState(simulation.sample(boat.x, boat.z).height)
+      );
+      renderStaticFrame();
+    };
+
+    const pointOnWater = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const u = (event.clientX - rect.left) / rect.width;
+      const v = (event.clientY - rect.top) / rect.height;
+      if (
+        park &&
+        (u < 0 || u > 1 || v < 0.17 + 0.11 * (2 * u - 1) ** 4 || v > 1)
+      ) {
+        return;
+      }
+      const { height, projection, elevation } = simulation.bounds;
+      const x = (u - 0.5) * height * aspect;
+      const flatZ = ((v - 0.5) * height - WATER_OFFSET) / projection;
+      let z = flatZ;
+      // Invert the same displaced orthographic surface used by the shader.
+      for (let i = 0; i < 5; i += 1) {
+        const water = simulation.sample(x, z);
+        z -=
+          (projection * (z - flatZ) - elevation * water.height) /
+          Math.max(0.2, projection - elevation * water.slopeZ);
+      }
+      return { x, z };
     };
 
     const onPointer = (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary) {
         return;
       }
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
+      const point = pointOnWater(event);
+      if (point) {
+        choose(point.x, point.z);
+      }
+    };
+
+    const onTrail = (event: PointerEvent) => {
+      if (!event.isPrimary || reducedMotion || event.buttons > 1) {
         return;
       }
-      aspect = rect.width / rect.height;
-      const height = viewHeight(aspect);
-      const x =
-        ((event.clientX - rect.left) / rect.width - 0.5) * height * aspect;
-      const flatZ =
-        (((event.clientY - rect.top) / rect.height - 0.5) * height -
-          WATER_OFFSET) /
-        WATER_PROJECTION;
-      let z = flatZ;
-      // Invert the same displaced orthographic surface used by the shader.
-      for (let i = 0; i < 5; i += 1) {
-        const water = simulation.sample(x, z);
-        z -=
-          (WATER_PROJECTION * (z - flatZ) - 0.8 * water.height) /
-          Math.max(0.2, WATER_PROJECTION - 0.8 * water.slopeZ);
+      const point = pointOnWater(event);
+      if (!point) {
+        return;
       }
-      choose(x, z);
+      // Steer on every drag event. A finger skimming the surface displaces
+      // less water than a tap, regardless of the device's pointer frequency.
+      if (event.buttons === 1) {
+        setDestination(boat, point.x, point.z, simulation.bounds);
+      }
+      if (simulation.time - lastTrail >= 0.085) {
+        lastTrail = simulation.time;
+        disturbRipples(ripples, point.x, point.z, event.buttons ? 0.38 : 0.24);
+      }
     };
 
     const onKey = (event: KeyboardEvent) => {
@@ -268,9 +312,14 @@ export function startPond(
     canvas.tabIndex = 0;
     canvas.setAttribute(
       "aria-label",
-      "Interactive sailboat pond. Click or tap the water to sail, or focus and use arrow keys. Press Space to stop or Escape to exit."
+      park
+        ? "Toy sailboat on the pond. Click, tap or drag to steer. Use the arrow keys to sail, Space to stop, or Escape to leave."
+        : "Interactive sailboat pond. Click or tap the water to sail, or focus and use arrow keys. Press Space to stop or Escape to exit."
     );
     canvas.addEventListener("pointerdown", onPointer);
+    if (park) {
+      canvas.addEventListener("pointermove", onTrail);
+    }
     canvas.addEventListener("keydown", onKey);
     motionQuery.addEventListener("change", onMotionChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -279,6 +328,7 @@ export function startPond(
       observer.disconnect();
       unsubscribeResize();
       canvas.removeEventListener("pointerdown", onPointer);
+      canvas.removeEventListener("pointermove", onTrail);
       canvas.removeEventListener("keydown", onKey);
       motionQuery.removeEventListener("change", onMotionChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -291,11 +341,11 @@ export function startPond(
   };
 
   start().catch((error: unknown) => {
-    const report = !disposed;
-    stop();
-    if (report) {
-      options.onError?.(error);
+    if (disposed) {
+      return;
     }
+    stop();
+    options.onError?.(error);
   });
 
   return stop;

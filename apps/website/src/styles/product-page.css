@@ -1,44 +1,297 @@
 .product-page {
-  max-width: 1040px;
-  padding-block: 64px 120px;
+  padding-block: clamp(48px, 6vw, 112px) 72px;
 }
 .product-page header {
-  max-width: 760px;
-  padding-bottom: 72px;
+  padding-bottom: clamp(56px, 7vw, 115px);
 }
-.product-page h1 {
-  margin-top: 22px;
-}
-.product-page-intro {
-  margin-block: 28px;
-  font-size: 18px;
-  line-height: 1.65;
-  color: var(--muted);
-}
-.product-page section {
+.product-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: 48px;
-  padding-block: 40px;
-  border-top: 1px solid var(--line);
-}
-.product-page section h2 {
-  font-size: clamp(1.5rem, 2.6vw, 2.25rem);
-  line-height: 1.2;
-}
-.product-page section p {
-  margin-bottom: 18px;
-  color: var(--muted);
-}
-.product-page-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 28px;
+  grid-template-columns: 1fr 1fr;
+  gap: 6%;
   align-items: center;
 }
-@media (max-width: 700px) {
+.product-heading h1 {
+  font-size: clamp(72px, 8.6vw, 136px);
+}
+.product-heading img {
+  justify-self: end;
+  width: 100%;
+  max-width: 610px;
+  height: auto;
+}
+.product-page-intro {
+  max-width: 44ch;
+  margin-block: 26px;
+  font-size: clamp(17px, 1.42vw, 22px);
+  line-height: 1.6;
+}
+.product-page section,
+.walkthrough {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 7%;
+  padding-block: 60px;
+}
+.product-page :where(section) h2 {
+  font-size: clamp(36px, 3.3vw, 56px);
+  line-height: 1.08;
+}
+.walkthrough p,
+.product-page section p {
+  margin-bottom: 16px;
+  font-size: clamp(16px, 1.22vw, 19px);
+}
+.product-page p code {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.product-page section > div {
+  min-width: 0;
+}
+.walkthrough {
+  padding-block: clamp(64px, 8vw, 150px);
+}
+.walkthrough header {
+  position: sticky;
+  top: 40px;
+  align-self: start;
+}
+.walkthrough h2 {
+  margin-block: 20px 30px;
+}
+.walkthrough .section-label {
+  font: 12px / 1.4 var(--mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+details[open] {
+  padding-bottom: 22px;
+}
+summary {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  padding-block: 24px;
+  font:
+    600 clamp(21px, 2vw, 32px) / 1.22 Inter,
+    sans-serif;
+  letter-spacing: -0.03em;
+  cursor: pointer;
+}
+summary:hover {
+  text-decoration: underline;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary span {
+  font: 14px var(--mono);
+}
+summary::after {
+  margin-left: auto;
+  font: 25px var(--mono);
+  content: "+";
+}
+details[open] summary::after {
+  content: "−";
+}
+.product-page section[id] {
+  scroll-margin-top: 24px;
+}
+.product-page .source {
+  margin-block: 12px 24px;
+}
+@media (min-width: 941px) {
+  .product-page section:not(:has(.study)) h2 em {
+    display: block;
+  }
+}
+.product-page section h2 + p {
+  margin-top: 24px;
+}
+.product-page header .actions {
+  gap: 8px 24px;
+}
+.product-page .product-page-links {
+  gap: 4px 24px;
+}
+.study canvas {
+  display: block;
+  width: 100%;
+  height: clamp(300px, 34vw, 560px);
+  touch-action: none;
+  cursor: grab;
+  mix-blend-mode: multiply;
+  filter: grayscale(1);
+}
+.study canvas[aria-hidden] {
+  visibility: hidden;
+}
+
+@media (max-width: 940px) {
+  .product-page section,
+  .walkthrough {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .walkthrough header {
+    position: static;
+  }
+  .product-heading {
+    grid-template-columns: 1.15fr 1fr;
+    gap: 3%;
+  }
   .product-page section {
+    padding-block: 42px;
+  }
+  .product-page .exploded-stack {
+    width: min(100%, 420px);
+  }
+}
+@media (max-width: 740px) {
+  .product-heading {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 30px;
+    align-items: start;
+  }
+  .product-heading img {
+    align-self: center;
+    width: min(95%, 360px);
+  }
+  .product-page h1 {
+    font-size: clamp(55px, 17vw, 88px);
+  }
+  .product-page {
+    padding-block: 32px 50px;
+  }
+  .product-page-intro {
+    margin-block: 20px;
+  }
+  summary {
+    gap: 12px;
+  }
+}
+.parts-list {
+  width: 100%;
+  border-collapse: collapse;
+}
+.parts-list thead th {
+  padding: 0 24px 14px 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.parts-list tbody th,
+.parts-list td {
+  padding: 18px 24px 18px 0;
+  font-size: 15px;
+  vertical-align: baseline;
+  text-align: left;
+}
+.parts-list tbody th {
+  width: 38%;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 600;
+}
+.part-link {
+  text-decoration-color: #544f4866;
+}
+.part-link:hover {
+  text-decoration-color: currentcolor;
+}
+.parts-list td {
+  padding-right: 0;
+  color: var(--muted);
+}
+.exploded-stack {
+  display: block;
+  width: 100%;
+  max-width: 600px;
+  height: auto;
+  margin: 22px auto 0;
+}
+.stack-axis {
+  stroke: var(--muted);
+  stroke-dasharray: 10 4 2 4;
+}
+.stack-plate polygon {
+  stroke: var(--ink);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.plate-top {
+  fill: var(--paper);
+}
+.plate-left {
+  fill: var(--plate-left);
+}
+.plate-right {
+  fill: var(--plate-right);
+}
+.stack-plate .plate-inset {
+  fill: none;
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.stack-leader {
+  stroke: var(--ink);
+}
+.stack-anchor {
+  fill: var(--ink);
+}
+.stack-tool-name {
+  font-family: var(--book);
+  font-size: 36px;
+  font-style: italic;
+  fill: var(--ink);
+}
+.stack-part-name {
+  font-family: var(--mono);
+  font-size: 22px;
+  fill: var(--ink);
+}
+@media (max-width: 560px) {
+  .parts-list thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .parts-list tbody th,
+  .parts-list td {
+    display: block;
+    width: 100%;
+    padding: 12px 0;
+  }
+  .parts-list tbody th {
+    padding-bottom: 0;
+    border: none;
+  }
+}
+.experiments {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 11%;
+  padding-bottom: clamp(52px, 7vw, 120px);
+}
+.product-page .experiments section {
+  display: block;
+  padding: 0;
+}
+.experiments img {
+  display: block;
+  width: min(95%, 415px);
+  height: auto;
+  margin: 0 auto 28px;
+}
+@media (max-width: 740px) {
+  .experiments {
     grid-template-columns: 1fr;
-    gap: 16px;
+    gap: 48px;
   }
 }

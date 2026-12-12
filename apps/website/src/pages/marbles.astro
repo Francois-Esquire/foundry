@@ -1,45 +1,52 @@
 ---
+import prePush from "../../../documentation/marbles/get-started/_example/pre-push.ts?raw";
+import quickstart from "../../../documentation/marbles/get-started/quickstart.md?raw";
 import Arrow from "../components/arrow.astro";
+import Snippet from "../components/marbles-snippet.astro";
+import ProductHeader from "../components/product-header.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
+
+const docs = `${site.docs}marbles`;
 ---
-<SiteLayout
-  title="Marbles — Foundry"
-  description="Write local TypeScript automations with Marbles: compose steps and workflows, bring coding agents in where judgment helps, and keep human approvals."
->
+<SiteLayout title="Marbles — Foundry" description="Write local TypeScript workflows that run commands, ask coding agents for help, and pause for your approval.">
   <article class="wrap product-page">
-    <header>
-      <p class="section-label">Marbles</p>
-      <h1>Make work you can inspect and change.</h1>
-      <p class="product-page-intro">Keep your automation in <code>.foundry/marbles/</code>. A pre-push workflow can run lint and tests alongside an agent review, then wait for a person to approve the push.</p>
-      <a class="button" href={`${site.docs}marbles/get-started/quickstart`}>Start with Marbles <Arrow /></a>
-    </header>
+    <ProductHeader slug="marbles" intro="Run the routine checks in code. Ask Claude Code or Codex to review the tricky parts. With Marbles, both are steps in one local TypeScript workflow.">
+      <a class="button" href={`${docs}/get-started/quickstart`}>Start with Marbles <Arrow /></a>
+      <a class="text-link" href="/ranch/">Visit the Ranch <Arrow /></a>
+    </ProductHeader>
     <section>
-      <h2>Start with a task</h2>
       <div>
-        <p>A task records work to be done. An observer can react when a task changes, check its current state, and record an outcome. The guide shows how an observer can queue a run when a task is ready.</p>
-        <a class="text-link" href={`${site.docs}marbles/get-started/outer-loop`}>Build the outer loop <Arrow /></a>
+        <h2>Start with <em>one step.</em></h2>
+        <p>Count the files in your project. All you need is the CLI and a few lines of TypeScript.</p>
+        <p>Install it with <code>bun add --global @foundry.sh/marbles</code> and save this file in <code>.foundry/marbles/</code>.</p>
+        <a class="text-link" href={`${docs}/get-started/installation`}>Installation and editor setup <Arrow /></a>
+      </div>
+      <div>
+        <Snippet source={quickstart} label="inventory.ts" path="apps/documentation/marbles/get-started/quickstart.md" start="import { feed, step, workspace }" end="});" />
+        <p>Run <code>marbles trigger inventory</code> from the project root. You’ll see the count in your terminal. Another step can use the same number as input.</p>
       </div>
     </section>
     <section>
-      <h2>Compose the work</h2>
       <div>
-        <p>A step can run a shell command or ask a coding agent to review a diff. A workflow puts those steps in order or runs them in parallel. Open the dashboard to inspect each result.</p>
-        <a class="text-link" href={`${site.docs}marbles/concepts`}>Explore the concepts <Arrow /></a>
+        <h2>What needs <em>a second look?</em></h2>
+        <p>Lint and tests give you exit codes. Spotting a missing test case takes judgment. Let an agent read the diff while the commands run.</p>
+        <a class="text-link" href="/#marbles">Try the pre-push example <Arrow /></a>
+      </div>
+      <div>
+        <Snippet source={prePush} path="apps/documentation/marbles/get-started/_example/pre-push.ts" start="export const reviewer =" end=");" />
+        <p>Only the review spends model tokens. Marbles stores run history on disk. If you use a hosted model, its provider receives the requests you send.</p>
       </div>
     </section>
     <section>
-      <h2>Grow into a factory floor</h2>
+      <h2>Next time the files change.</h2>
       <div>
-        <p>Development, maintenance, and improvement can each have their own workflows. The Software Factory guide connects those loops with shared records and human ownership.</p>
-        <a class="text-link" href={`${site.docs}marbles/use-cases/software-factory`}>Visit the factory floor <Arrow /></a>
-      </div>
-    </section>
-    <section>
-      <h2>Run it where you need it</h2>
-      <div>
-        <p>Run a definition from the CLI, embed an engine in a Bun program, or dispatch work from an MCP client. The embedding guides show the same step through each path.</p>
-        <a class="text-link" href={`${site.docs}marbles/reference/embedding`}>Read the embedding guides <Arrow /></a>
+        <p>Have a monitor watch the source directory and start the same checks when it changes. Or take the workflow a step further and let an issue kick off a fix on <a href="/ranch/">the Ranch</a>.</p>
+        <div class="product-page-links">
+          <a class="text-link" href={`${docs}/get-started/outer-loop`}>Set up the outer loop <Arrow /></a>
+          <a class="text-link" href={`${docs}/reference/embedding`}>Embed Marbles <Arrow /></a>
+          <a class="text-link" href={`${site.repository}/tree/main/apps/marbles`}>Browse source <Arrow /></a>
+        </div>
       </div>
     </section>
   </article>

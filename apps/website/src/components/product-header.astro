@@ -1,0 +1,18 @@
+---
+import { products } from "../site";
+
+interface Props {
+  intro: string;
+  slug: (typeof products)[number]["slug"];
+}
+const { slug, intro } = Astro.props;
+const product = products.find((item) => item.slug === slug);
+---
+<header class="product-heading">
+  <div>
+    <h1>{product?.name}</h1>
+    <p class="product-page-intro">{intro}</p>
+    <div class="actions"><slot /></div>
+  </div>
+  <img src={`/art/${slug}.webp`} alt="" width="1650" height="1100" fetchpriority="high" />
+</header>
