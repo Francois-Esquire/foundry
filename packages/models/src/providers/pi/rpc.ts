@@ -116,6 +116,10 @@ export class PiRpc {
     });
   }
 
+  get settled(): Promise<void> {
+    return this.peer.settled;
+  }
+
   get stderrTail(): string {
     return this.peer.stderrTail;
   }

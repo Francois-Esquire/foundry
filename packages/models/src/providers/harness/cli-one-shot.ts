@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { recordChild } from "@foundry/lib/node/spawn-record";
+import { recordGroup } from "@foundry/lib/node/spawn-record";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -41,22 +41,12 @@ function appendBounded(
   chunks.push(chunk);
 }
 
-function signalProcessTree(
-  pid: number | undefined,
-  detached: boolean,
-  signal: NodeJS.Signals,
-  fallback: () => void
+function safeKillChild(
+  kill: (signal?: NodeJS.Signals) => boolean,
+  signal: NodeJS.Signals
 ): void {
-  if (detached && pid !== undefined && process.platform !== "win32") {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      ignore();
-    }
-  }
   try {
-    fallback();
+    kill(signal);
   } catch {
     ignore();
   }
@@ -82,7 +72,10 @@ export async function runCliOneShot(
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    recordChild(child);
+    const stopGroup = recordGroup(child, {
+      graceMs: KILL_GRACE_MS,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -94,7 +87,8 @@ export async function runCliOneShot(
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     let terminationTimer: ReturnType<typeof setTimeout> | undefined;
-    let pendingFailure: Error | undefined;
+    let terminationTask: Promise<void> | undefined;
+    const closedDeferred = Promise.withResolvers<void>();
 
     const clearTimers = () => {
       if (timeoutTimer !== undefined) {
@@ -112,57 +106,85 @@ export async function runCliOneShot(
       options.signal?.removeEventListener("abort", onAbort);
     };
 
+    const destroyStreams = () => {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+
     const finishReject = (error: Error) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimers();
+      if (!closed) {
+        destroyStreams();
+      }
       reject(error);
     };
 
-    const terminateChild = () => {
-      if (closed) {
-        return;
+    const terminateTree = (): Promise<void> => {
+      if (terminationTask !== undefined) {
+        return terminationTask;
       }
-      signalProcessTree(child.pid, detached, "SIGTERM", () =>
-        child.kill("SIGTERM")
-      );
+      if (detached) {
+        terminationTask = stopGroup().then(ignore, ignore);
+        return terminationTask;
+      }
+      if (closed) {
+        terminationTask = Promise.resolve();
+        return terminationTask;
+      }
+      safeKillChild((sig) => child.kill(sig), "SIGTERM");
       killTimer ??= setTimeout(() => {
         if (!closed) {
-          signalProcessTree(child.pid, detached, "SIGKILL", () =>
-            child.kill("SIGKILL")
-          );
+          safeKillChild((sig) => child.kill(sig), "SIGKILL");
         }
       }, KILL_GRACE_MS);
       killTimer.unref();
+      terminationTask = new Promise<void>((done) => {
+        const complete = () => {
+          if (killTimer !== undefined) {
+            clearTimeout(killTimer);
+            killTimer = undefined;
+          }
+          if (terminationTimer !== undefined) {
+            clearTimeout(terminationTimer);
+            terminationTimer = undefined;
+          }
+          done();
+        };
+        terminationTimer = setTimeout(() => {
+          if (!closed) {
+            safeKillChild((sig) => child.kill(sig), "SIGKILL");
+          }
+          complete();
+        }, TERMINATION_WAIT_MS);
+        terminationTimer.unref();
+        closedDeferred.promise.then(complete, complete);
+      });
+      return terminationTask;
     };
 
-    const fail = (error: Error, waitForExit = true) => {
+    const fail = (error: Error, waitForTermination = true) => {
       if (settled || failing) {
         return;
       }
       failing = true;
-      pendingFailure = error;
       if (timeoutTimer !== undefined) {
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
       }
       options.signal?.removeEventListener("abort", onAbort);
-      terminateChild();
-      if (!waitForExit || closed) {
+      if (!waitForTermination) {
         finishReject(error);
         return;
       }
-      terminationTimer = setTimeout(() => {
-        if (!closed) {
-          signalProcessTree(child.pid, detached, "SIGKILL", () =>
-            child.kill("SIGKILL")
-          );
-        }
-        finishReject(error);
-      }, TERMINATION_WAIT_MS);
-      terminationTimer.unref();
+      terminateTree().then(
+        () => finishReject(error),
+        () => finishReject(error)
+      );
     };
 
     const onAbort = () => {
@@ -203,26 +225,32 @@ export async function runCliOneShot(
 
     child.once("error", () => {
       closed = true;
+      closedDeferred.resolve();
       fail(new Error(`Failed to spawn ${options.label} process.`), false);
     });
 
     child.once("close", (exitCode, signal) => {
       closed = true;
-      if (pendingFailure !== undefined) {
-        finishReject(pendingFailure);
-        return;
-      }
-      if (settled) {
+      closedDeferred.resolve();
+      if (failing || settled) {
         return;
       }
       settled = true;
       clearTimers();
-      resolve({
+      const result: CliOneShotResult = {
         exitCode,
         signal,
         stderr: Buffer.concat(stderrChunks).toString("utf8"),
         stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-      });
+      };
+      if (!detached) {
+        resolve(result);
+        return;
+      }
+      stopGroup().then(
+        () => resolve(result),
+        () => resolve(result)
+      );
     });
   });
 }

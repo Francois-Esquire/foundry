@@ -7,8 +7,16 @@ import {
   nodeStartedAt,
   processAlive,
 } from "@foundry/lib/node/process-identity";
-import { createClaudeCodeTextGenerator } from "@foundry/models/providers/claude-code";
+import {
+  claudeCodeModels,
+  createClaudeCodeDriver,
+  createClaudeCodeTextGenerator,
+  spawnRecordedCli,
+} from "@foundry/models/providers/claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runCliOneShot } from "../../providers/harness/cli-one-shot";
+import { collect, runOptions } from "../helpers/fake-app-server";
+import { createScriptedClaudeQuery } from "../helpers/fake-claude-query";
 import {
   createManagedCliScript,
   fakeCodexCli,
@@ -703,4 +711,322 @@ setInterval(() => {}, 60_000);
       false
     );
   });
+
+  it("kills SIGTERM-ignoring grandchildren in runCliOneShot before settling on normal exit, abort, and timeout", async () => {
+    const readyDir = mkdtempSync(join(tmpdir(), "models-oneshot-tree-"));
+    tempDirs.push(readyDir);
+
+    const makeGrandchildFixture = (
+      name: string,
+      grandchildPidFile: string,
+      parentBehavior: "exit" | "hang"
+    ) =>
+      createManagedCliScript({
+        name,
+        pollMs: 5000,
+        script: (watchdog) => `
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+process.on("SIGTERM", () => {});
+const child = spawn(
+  process.execPath,
+  ["--input-type=module", "-e", ${JSON.stringify(
+    grandchildCode(
+      watchdog,
+      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
+      `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid), "utf8");`
+    )
+  )}],
+  { stdio: "ignore" }
+);
+child.unref();
+${
+  parentBehavior === "exit"
+    ? `
+const deadline = Date.now() + 5000;
+while (!existsSync(${JSON.stringify(grandchildPidFile)}) && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 15));
+}
+process.stdout.write('{"ok":true}');
+process.exit(0);
+`
+    : "setInterval(() => {}, 60_000);"
+}
+`,
+        watchDir: false,
+      });
+
+    const readPidFile = async (filePath: string): Promise<number> => {
+      let pid: number | undefined;
+      await vi.waitFor(
+        () => {
+          expect(existsSync(filePath)).toBe(true);
+          const raw = readFileSync(filePath, "utf8").trim();
+          expect(raw.length).toBeGreaterThan(0);
+          pid = Number(raw);
+        },
+        { interval: 20, timeout: 4000 }
+      );
+      if (pid === undefined) {
+        throw new Error(`Expected PID in ${filePath}`);
+      }
+      return pid;
+    };
+
+    const normalPidFile = join(readyDir, "normal-grandchild.pid");
+    const normalFixture = makeGrandchildFixture(
+      "oneshot-normal-exit",
+      normalPidFile,
+      "exit"
+    );
+    registerCleanup(() => normalFixture.remove({ graceMs: 100 }));
+
+    const normalResult = await runCliOneShot({
+      args: [],
+      binPath: normalFixture.bin,
+      cwd: readyDir,
+      env: process.env,
+      label: "OneShotNormal",
+      stdin: "",
+      timeoutMs: 10_000,
+    });
+    expect(normalResult.exitCode, "normal exit code").toBe(0);
+    expect(normalResult.stdout, "normal stdout").toBe('{"ok":true}');
+    const normalGrandchildPid = await readPidFile(normalPidFile);
+    expect(
+      killZeroCode(normalGrandchildPid),
+      "normal exit killed SIGTERM-ignoring grandchild before resolving"
+    ).toBe("ESRCH");
+
+    const abortPidFile = join(readyDir, "abort-grandchild.pid");
+    const abortFixture = makeGrandchildFixture(
+      "oneshot-abort",
+      abortPidFile,
+      "hang"
+    );
+    registerCleanup(() => abortFixture.remove({ graceMs: 100 }));
+    const controller = new AbortController();
+    const abortOutcome = runCliOneShot({
+      args: [],
+      binPath: abortFixture.bin,
+      cwd: readyDir,
+      env: process.env,
+      label: "OneShotAbort",
+      signal: controller.signal,
+      stdin: "",
+      timeoutMs: 15_000,
+    }).then(
+      () => "completed",
+      (error: Error) => error.message
+    );
+    const abortParentPid = await waitForFixturePid(() => abortFixture.pids());
+    const abortGrandchildPid = await readPidFile(abortPidFile);
+    expect(
+      [processAlive(abortParentPid), processAlive(abortGrandchildPid)],
+      "abort parent and grandchild alive before abort"
+    ).toEqual([true, true]);
+    controller.abort(new Error("abort tree"));
+    expect(await abortOutcome, "abort rejects with reason").toBe("abort tree");
+    expect(
+      [killZeroCode(abortParentPid), killZeroCode(abortGrandchildPid)],
+      "abort killed parent and grandchild before rejecting"
+    ).toEqual(["ESRCH", "ESRCH"]);
+
+    const timeoutPidFile = join(readyDir, "timeout-grandchild.pid");
+    const timeoutFixture = makeGrandchildFixture(
+      "oneshot-timeout",
+      timeoutPidFile,
+      "hang"
+    );
+    registerCleanup(() => timeoutFixture.remove({ graceMs: 100 }));
+    const timeoutOutcome = runCliOneShot({
+      args: [],
+      binPath: timeoutFixture.bin,
+      cwd: readyDir,
+      env: process.env,
+      label: "OneShotTimeout",
+      stdin: "",
+      timeoutMs: 800,
+    }).then(
+      () => "completed",
+      (error: Error) => error.message
+    );
+    const timeoutParentPid = await waitForFixturePid(() =>
+      timeoutFixture.pids()
+    );
+    const timeoutGrandchildPid = await readPidFile(timeoutPidFile);
+    expect(await timeoutOutcome, "timeout rejects with exact message").toBe(
+      "OneShotTimeout request timed out."
+    );
+    expect(
+      [killZeroCode(timeoutParentPid), killZeroCode(timeoutGrandchildPid)],
+      "timeout killed parent and grandchild before rejecting"
+    ).toEqual(["ESRCH", "ESRCH"]);
+  }, 20_000);
+
+  it("awaits recordGroup termination before removing cwd in claudeCodeModels and before resolving createClaudeCodeDriver.close()", async () => {
+    const readyDir = mkdtempSync(join(tmpdir(), "models-claude-group-"));
+    tempDirs.push(readyDir);
+    const modelsCwdFile = join(readyDir, "models-cwd.txt");
+    const modelsGrandchildPidFile = join(readyDir, "models-grandchild.pid");
+    const modelsCwdAliveOnSigtermFile = join(
+      readyDir,
+      "models-cwd-on-sigterm.txt"
+    );
+
+    const claudeModelsFixture = createManagedCliScript({
+      name: "claude-models-group",
+      pollMs: 5000,
+      script: (watchdog) => `
+import { spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+const cwd = process.cwd();
+writeFileSync(${JSON.stringify(modelsCwdFile)}, cwd, "utf8");
+const gc = spawn(
+  process.execPath,
+  ["--input-type=module", "-e", ${JSON.stringify(
+    grandchildCode(
+      watchdog,
+      `import { existsSync, writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {\n  writeFileSync(${JSON.stringify(modelsCwdAliveOnSigtermFile)}, String(existsSync(process.cwd())), "utf8");\n});`,
+      `writeFileSync(${JSON.stringify(modelsGrandchildPidFile)}, String(process.pid), "utf8");`
+    )
+  )}],
+  { cwd, stdio: "ignore" }
+);
+gc.unref();
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", async (chunk) => {
+  buffer += chunk;
+  let nl = buffer.indexOf("\\n");
+  while (nl >= 0) {
+    const line = buffer.slice(0, nl);
+    buffer = buffer.slice(nl + 1);
+    if (line.trim()) {
+      const msg = JSON.parse(line);
+      if (msg.type === "control_request") {
+        const deadline = Date.now() + 5000;
+        while (!existsSync(${JSON.stringify(modelsGrandchildPidFile)}) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        const response =
+          msg.request?.subtype === "initialize"
+            ? {
+                account: {},
+                agents: [],
+                available_output_styles: [],
+                commands: [],
+                models: [{ value: "sonnet" }],
+                output_style: "default",
+              }
+            : {};
+        process.stdout.write(
+          JSON.stringify({
+            response: { request_id: msg.request_id, response, subtype: "success" },
+            type: "control_response",
+          }) + "\\n"
+        );
+      }
+    }
+    nl = buffer.indexOf("\\n");
+  }
+});
+`,
+      watchDir: false,
+    });
+    registerCleanup(() => claudeModelsFixture.remove({ graceMs: 100 }));
+
+    const listed = await claudeCodeModels({
+      binPath: claudeModelsFixture.bin,
+      env: { HOME: readyDir, PATH: process.env.PATH ?? "" },
+    });
+    expect(
+      listed.map((row) => row.id),
+      "claudeCodeModels listed models"
+    ).toEqual(["sonnet"]);
+    const recordedCwd = readFileSync(modelsCwdFile, "utf8").trim();
+    const modelsGrandchildPid = Number(
+      readFileSync(modelsGrandchildPidFile, "utf8").trim()
+    );
+    expect(
+      existsSync(recordedCwd),
+      "claudeCodeModels removed temporary cwd after group stop"
+    ).toBe(false);
+    expect(
+      readFileSync(modelsCwdAliveOnSigtermFile, "utf8").trim(),
+      "temporary cwd still existed while recordGroup signalled process group"
+    ).toBe("true");
+    expect(
+      killZeroCode(modelsGrandchildPid),
+      "SIGTERM-ignoring grandchild dead before claudeCodeModels resolved"
+    ).toBe("ESRCH");
+
+    const driverGrandchildPidFile = join(readyDir, "driver-grandchild.pid");
+    const driverFixture = createManagedCliScript({
+      name: "claude-driver-group",
+      pollMs: 5000,
+      script: (watchdog) => `
+import { spawn } from "node:child_process";
+process.on("SIGTERM", () => {});
+spawn(
+  process.execPath,
+  ["--input-type=module", "-e", ${JSON.stringify(
+    grandchildCode(
+      watchdog,
+      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
+      `writeFileSync(${JSON.stringify(driverGrandchildPidFile)}, String(process.pid), "utf8");`
+    )
+  )}],
+  { stdio: "ignore" }
+);
+setInterval(() => {}, 60_000);
+`,
+      watchDir: false,
+    });
+    registerCleanup(() => driverFixture.remove({ graceMs: 100 }));
+
+    let spawnedPid: number | undefined;
+    const driver = createClaudeCodeDriver({
+      agentId: "agent-group-close",
+      createQuery: ({ options: sdkOptions }) =>
+        createScriptedClaudeQuery(async () => {
+          const spawned = sdkOptions?.spawnClaudeCodeProcess?.({
+            args: [],
+            command: driverFixture.bin,
+            cwd: readyDir,
+            env: process.env as Record<string, string>,
+            signal: new AbortController().signal,
+          });
+          spawnedPid = (spawned as { readonly pid?: number } | undefined)?.pid;
+          await new Promise(() => undefined);
+        }).query,
+      cwd: readyDir,
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: (request) => spawnRecordedCli(request),
+    });
+    const stream = await driver.run(runOptions());
+    const consumed = collect(stream).catch(() => []);
+    await vi.waitFor(
+      () => {
+        expect(spawnedPid).toBeDefined();
+        expect(existsSync(driverGrandchildPidFile)).toBe(true);
+      },
+      { interval: 20, timeout: 4000 }
+    );
+    const driverGrandchildPid = Number(
+      readFileSync(driverGrandchildPidFile, "utf8").trim()
+    );
+    expect(
+      [processAlive(spawnedPid as number), processAlive(driverGrandchildPid)],
+      "driver child and grandchild alive before close()"
+    ).toEqual([true, true]);
+
+    await driver.close?.();
+    await consumed;
+
+    expect(
+      [killZeroCode(spawnedPid as number), killZeroCode(driverGrandchildPid)],
+      "createClaudeCodeDriver.close() awaited full process group termination"
+    ).toEqual(["ESRCH", "ESRCH"]);
+  }, 20_000);
 });

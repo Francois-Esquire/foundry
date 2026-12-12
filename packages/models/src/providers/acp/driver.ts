@@ -1017,6 +1017,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       if (processAbort === initAbort) {
         processAbort = undefined;
       }
+      await liveConnection.settled.catch(() => undefined);
       throw error;
     }
   };

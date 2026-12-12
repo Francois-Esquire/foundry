@@ -51,7 +51,10 @@ export async function openCodexAppServer({
     abortController.abort();
     connection?.close();
     try {
-      await stopGroup?.();
+      await Promise.all([
+        connection?.settled.catch(() => undefined),
+        stopGroup?.().catch(() => undefined),
+      ]);
     } finally {
       cleanupHome();
     }
@@ -84,7 +87,7 @@ export async function openCodexAppServer({
       });
     } else {
       const child = spawn(binPath, ["app-server"], {
-        detached: true,
+        detached: process.platform !== "win32",
         env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,

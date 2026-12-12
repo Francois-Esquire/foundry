@@ -37,6 +37,10 @@ export class AppServerConnection {
     });
   }
 
+  get settled(): Promise<void> {
+    return this.peer.settled;
+  }
+
   request(method: string, params: unknown): Promise<unknown> {
     return this.peer.request(method, params).catch((error: unknown) => {
       if (error instanceof JsonRpcError) {

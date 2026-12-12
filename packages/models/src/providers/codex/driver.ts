@@ -390,11 +390,16 @@ export function createCodexDriver(
       supportedRuntimeModes: CODEX_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
+      const liveConnection = connection;
       const liveEvents = events;
       releaseAllPermits();
-      connection?.close();
+      liveConnection?.close();
       processAbort?.abort();
-      await liveEvents?.close();
+      try {
+        await liveEvents?.close();
+      } finally {
+        await liveConnection?.settled.catch(() => undefined);
+      }
     },
     id: "codex",
     async interrupt() {
@@ -493,8 +498,10 @@ export function createCodexDriver(
         updateTurn(turn);
         return queue.stream;
       } catch (error) {
-        connection?.close();
+        const liveConnection = connection;
+        liveConnection?.close();
         finishTurn();
+        await liveConnection?.settled.catch(() => undefined);
         throw error;
       }
     },

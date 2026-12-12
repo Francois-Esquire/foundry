@@ -9,9 +9,9 @@ import {
   type HermesUpstreamProvider,
 } from "~/host/local/hermes";
 import {
+  GUEST_SECURITY_ENVIRONMENT,
   type GuestAuthOptions,
   type GuestDescriptor,
-  TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver } from "~/lib/sandbox";
 
@@ -20,7 +20,7 @@ export const HERMES_PREBAKED_EXECUTABLE = "/opt/foundry/bin/hermes-acp";
 export const HERMES_RESERVED_ENVIRONMENT: readonly string[] = [
   ...new Set([
     ...HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
-    ...TRANSPORT_TRUST_ENVIRONMENT,
+    ...GUEST_SECURITY_ENVIRONMENT,
   ]),
 ];
 

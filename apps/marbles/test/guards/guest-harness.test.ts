@@ -11,6 +11,10 @@ import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createAntigravityGuestDescriptor,
+  createAntigravityGuestDriver,
+} from "~/host/guest/antigravity";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import {
   createCursorGuestDescriptor,
@@ -21,8 +25,15 @@ import {
   createHermesGuestDescriptor,
   createHermesGuestDriver,
 } from "~/host/guest/hermes";
+import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
-import { CLI_HARNESSES, type CliHarness } from "~/lib/managers/cli-harnesses";
+import {
+  CLI_HARNESSES,
+  type CliHarness,
+  type GuestDescriptor,
+  PROCESS_INJECTION_ENVIRONMENT,
+  reservedEnvironmentFor,
+} from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import {
   createSandboxSession,
@@ -475,4 +486,208 @@ describe("guest harness spawn and environment guards", () => {
       }
     }
   );
+
+  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses and empty custom guest descriptors", async () => {
+    const expectedProcessInjectionVars = [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "LD_AUDIT",
+      "LD_DEBUG",
+      "LD_ORIGIN_PATH",
+      "DYLD_INSERT_LIBRARIES",
+      "DYLD_LIBRARY_PATH",
+      "DYLD_FRAMEWORK_PATH",
+      "DYLD_FALLBACK_LIBRARY_PATH",
+      "DYLD_FALLBACK_FRAMEWORK_PATH",
+      "NODE_OPTIONS",
+      "BUN_OPTIONS",
+      "PYTHONSTARTUP",
+      "PYTHONPATH",
+    ] as const;
+
+    expect(
+      [...PROCESS_INJECTION_ENVIRONMENT],
+      "shared PROCESS_INJECTION_ENVIRONMENT contains all dynamic-loader and runtime-injection keys"
+    ).toEqual([...expectedProcessInjectionVars]);
+    expect(
+      reservedEnvironmentFor("direct"),
+      "non-guest direct harness keeps empty reservedEnvironment"
+    ).toEqual([]);
+
+    const customGuest: GuestDescriptor<{ readonly apiKey: string }> = {
+      authenticate: async () => ({ apiKey: "custom-key" }),
+      env: () => ({}),
+      prebakedExecutable: "/opt/foundry/bin/custom-cli",
+      provisioning: "prebaked",
+      reservedEnvironment: [],
+      stateDir: "custom",
+    };
+
+    const targets: readonly {
+      readonly auth: unknown;
+      readonly executable: string;
+      readonly execution?: Execution;
+      readonly guest?: GuestDescriptor<unknown>;
+      readonly harness: string;
+      readonly modelId: string;
+    }[] = [
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/claude",
+        harness: "claude-code",
+        modelId: "sonnet",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/codex",
+        harness: "codex",
+        modelId: "gpt-5.5",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/pi/pi",
+        harness: "pi",
+        modelId: "anthropic/claude-sonnet-4-5",
+      },
+      {
+        auth: {
+          apiKey: "k",
+          authMethodId: "gemini-api-key",
+          kind: "apiKey",
+        },
+        executable: "/opt/foundry/bin/agy",
+        execution: {
+          driver: createAntigravityGuestDriver(),
+          env: { GEMINI_API_KEY: "k" },
+          guest: createAntigravityGuestDescriptor(),
+          harness: "antigravity",
+        },
+        guest: createAntigravityGuestDescriptor(),
+        harness: "antigravity",
+        modelId: "gemini-2.5-pro",
+      },
+      {
+        auth: {
+          apiKey: "k",
+          envKey: "OPENROUTER_API_KEY",
+          kind: "apiKey",
+        },
+        executable: "/opt/foundry/bin/hermes-acp",
+        execution: {
+          driver: createHermesGuestDriver(),
+          env: { OPENROUTER_API_KEY: "k" },
+          guest: createHermesGuestDescriptor(),
+          harness: "hermes",
+        },
+        guest: createHermesGuestDescriptor(),
+        harness: "hermes",
+        modelId: "openrouter:anthropic/claude-sonnet-4.6",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/foundry-cursor-worker",
+        execution: {
+          driver: createCursorGuestDriver(),
+          env: { CURSOR_API_KEY: "k" },
+          guest: createCursorGuestDescriptor(),
+          harness: "cursor",
+        },
+        guest: createCursorGuestDescriptor(),
+        harness: "cursor",
+        modelId: "composer-1",
+      },
+      {
+        auth: { apiKey: "custom-key" },
+        executable: "/opt/foundry/bin/custom-cli",
+        execution: {
+          driver: FIRST_PARTY_DRIVERS.codex,
+          env: {},
+          guest: customGuest,
+          harness: "custom-cli",
+        },
+        guest: customGuest,
+        harness: "custom-cli",
+        modelId: "custom-model",
+      },
+    ];
+
+    for (const target of targets) {
+      for (const envKey of expectedProcessInjectionVars) {
+        const execSpy = vi.fn(() => ({ exitCode: 0, stderr: "", stdout: "" }));
+        const spawnSpy = vi.fn(() => fakePipedProcess());
+        const runtime = createFakeDriver({ exec: execSpy, spawn: spawnSpy });
+        const containers = createContainers({
+          defaults: { env: { [envKey]: "/tmp/injected" } },
+          driver: runtime,
+          instanceLabel: `injection-guard-${target.harness}-${envKey}`,
+          store: new MemoryContainerStore(),
+        });
+        const container = await containers.start({ image: "fixture" });
+        try {
+          const settings: SandboxSessionSettings = {
+            agentId: "agent-guard",
+            container,
+            drivers: FIRST_PARTY_DRIVERS,
+            ...(target.execution === undefined
+              ? {}
+              : { execution: target.execution }),
+            guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
+            harness: target.harness,
+            hostCwd: "/host/project",
+            instructions: "be safe",
+            modelId: target.modelId,
+            options: {
+              authority: { authorization: createMemoryAuthorization() },
+              sandbox: {} as SandboxHandle,
+            },
+            prepareGuest: vi.fn(),
+            provider: target.harness,
+            sessionId: "session-injection-guard",
+            signal: new AbortController().signal,
+            store: new MemorySessionStore(),
+            write: () => undefined,
+          };
+
+          await expect(
+            createSandboxSession(settings),
+            `${target.harness}: createSandboxSession blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          await expect(
+            prepareGuest(container, {
+              auth: target.auth,
+              ...(target.guest === undefined ? {} : { guest: target.guest }),
+              harness: target.harness,
+              sessionId: "session-injection-guard",
+              signal: new AbortController().signal,
+            }),
+            `${target.harness}: prepareGuest blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          const spawn = guestSpawn(settings, {
+            HOME: "/var/lib/foundry/sessions/x",
+          });
+          await expect(
+            spawn([target.executable], {
+              cwd: "/workspace",
+              env: {},
+              signal: new AbortController().signal,
+            }),
+            `${target.harness}: guestSpawn blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          expect(
+            execSpy,
+            `${target.harness}/${envKey}: container.commands.exec never ran`
+          ).not.toHaveBeenCalled();
+          expect(
+            spawnSpy,
+            `${target.harness}/${envKey}: container.processes.spawn never ran`
+          ).not.toHaveBeenCalled();
+        } finally {
+          await containers.shutdown();
+        }
+      }
+    }
+  });
 });

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessPermissionRequest } from "@foundry/core/agents";
 import { Models, ModelsEventEmitter } from "@foundry/models";
+import { createAcpDriver } from "@foundry/models/drivers/acp";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { createCodexDriver } from "@foundry/models/providers/codex";
 import { createPiDriver } from "@foundry/models/providers/pi";
@@ -13,6 +14,7 @@ import {
   drainDeliveryOnExit,
 } from "../providers/harness/cli-process";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
+import { FakeAcpPeer } from "./helpers/fake-acp";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
 import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
 import { ManagedProcessScope } from "./helpers/fake-cli";
@@ -571,5 +573,178 @@ describe("CLI line transport", () => {
     } finally {
       await scope.dispose();
     }
+  });
+
+  it("awaits async child.kill() in CliLineChannel and drivers before cleanup/close and bounds hanging kills", async () => {
+    const killDeferred = Promise.withResolvers<void>();
+    const channelChild: CliProcess = {
+      exited: new Promise(() => undefined),
+      kill: vi.fn(() => killDeferred.promise),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
+    };
+    const channel = new CliLineChannel(channelChild, {
+      killSettleTimeoutMs: 500,
+      label: "AsyncKill",
+      maxLineBytes: 1024,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    let channelSettled = false;
+    const settledTask = channel.settled.then(() => {
+      channelSettled = true;
+    });
+    channel.close(new Error("close"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      channelSettled,
+      "CliLineChannel.settled waits for async kill()"
+    ).toBe(false);
+    killDeferred.resolve();
+    await settledTask;
+    expect(channelSettled, "CliLineChannel.settled resolves after kill()").toBe(
+      true
+    );
+
+    const exitedChild: CliProcess = {
+      exited: Promise.resolve({ exitCode: 0 }),
+      kill: vi.fn(),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      }),
+    };
+    const exitedChannel = new CliLineChannel(exitedChild, {
+      killSettleTimeoutMs: 500,
+      label: "ExitedCloseKill",
+      maxLineBytes: 1024,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    await exitedChannel.settled;
+    exitedChannel.close(new Error("explicit close"));
+    await exitedChannel.settled;
+    expect(
+      exitedChild.kill,
+      "already-exited child is not killed even on subsequent close()"
+    ).not.toHaveBeenCalled();
+
+    const hangingChild: CliProcess = {
+      exited: new Promise(() => undefined),
+      kill: vi.fn(() => new Promise<void>(() => undefined)),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
+    };
+    const hangingChannel = new CliLineChannel(hangingChild, {
+      killSettleTimeoutMs: 40,
+      label: "HangingKill",
+      maxLineBytes: 1024,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    hangingChannel.close(new Error("close hanging"));
+    await hangingChannel.settled;
+    expect(
+      hangingChild.kill,
+      "hanging kill bounded without deadlock"
+    ).toHaveBeenCalledOnce();
+
+    const piOrder: string[] = [];
+    const piKill = Promise.withResolvers<void>();
+    const piChild = new FakePi();
+    const originalPiKill = piChild.kill.bind(piChild);
+    piChild.kill = () => {
+      piOrder.push("kill:start");
+      originalPiKill();
+      return piKill.promise.then(() => {
+        piOrder.push("kill:done");
+      });
+    };
+    const piDriver = createPiDriver({
+      agentId: "agent-pi-close",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: async () => piChild,
+      writeExtension: async () => ({
+        cleanup: async () => {
+          piOrder.push("extension:cleanup");
+        },
+        path: "/state/host.mjs",
+      }),
+    });
+    await piDriver.run(runOptions({ profile: PROFILE }));
+    let piClosed = false;
+    const piCloseTask = piDriver.close?.().then(() => {
+      piClosed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      [piClosed, piOrder],
+      "Pi close awaits async kill before extension cleanup"
+    ).toEqual([false, ["kill:start"]]);
+    piKill.resolve();
+    await piCloseTask;
+    expect(
+      [piClosed, piOrder],
+      "Pi close runs extension cleanup only after kill finishes"
+    ).toEqual([true, ["kill:start", "kill:done", "extension:cleanup"]]);
+
+    const codexKill = Promise.withResolvers<void>();
+    const codexChild = new FakeAppServer();
+    const originalCodexKill = codexChild.kill.bind(codexChild);
+    codexChild.kill = () => {
+      originalCodexKill();
+      return codexKill.promise;
+    };
+    const codexDriver = createCodexDriver({
+      agentId: "agent-codex-close",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => codexChild,
+    });
+    await codexDriver.run(runOptions({ profile: PROFILE }));
+    let codexClosed = false;
+    const codexCloseTask = codexDriver.close?.().then(() => {
+      codexClosed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(codexClosed, "Codex close waits for async child.kill()").toBe(false);
+    codexKill.resolve();
+    await codexCloseTask;
+    expect(codexClosed, "Codex close resolves after async child.kill()").toBe(
+      true
+    );
+
+    const acpKill = Promise.withResolvers<void>();
+    const acpPeer = new FakeAcpPeer();
+    const originalAcpKill = acpPeer.kill.bind(acpPeer);
+    acpPeer.kill = () => {
+      originalAcpKill();
+      return acpKill.promise;
+    };
+    const acpDriver = createAcpDriver({
+      agentId: "agent-acp-close",
+      binPath: "/opt/acp",
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: async () => acpPeer,
+    });
+    await acpDriver.run(runOptions({ profile: PROFILE }));
+    let acpClosed = false;
+    const acpCloseTask = acpDriver.close?.().then(() => {
+      acpClosed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(acpClosed, "ACP close waits for async child.kill()").toBe(false);
+    acpKill.resolve();
+    await acpCloseTask;
+    expect(acpClosed, "ACP close resolves after async child.kill()").toBe(true);
   });
 });

@@ -96,6 +96,8 @@ export type {
 export {
   CLI_HARNESS_IDS,
   CLI_HARNESSES,
+  GUEST_SECURITY_ENVIRONMENT,
+  PROCESS_INJECTION_ENVIRONMENT,
   TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 export { TurnLimitUnsupportedError } from "~/lib/managers/session-options";

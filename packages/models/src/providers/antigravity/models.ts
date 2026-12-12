@@ -125,7 +125,7 @@ function defaultSpawn(): CliSpawn {
     }
     const child = spawn(command, args, {
       cwd,
-      detached: true,
+      detached: process.platform !== "win32",
       env: { ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

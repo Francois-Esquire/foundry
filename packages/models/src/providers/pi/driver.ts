@@ -118,9 +118,13 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       current?.abort.abort();
       current?.rpc?.close();
       if (current) {
-        await current.cleanup();
-        if (active === current) {
-          active = undefined;
+        try {
+          await current.rpc?.settled.catch(() => undefined);
+        } finally {
+          await current.cleanup();
+          if (active === current) {
+            active = undefined;
+          }
         }
       }
     },
@@ -142,6 +146,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       }
       let extensionCleanup: (() => Promise<void> | void) | undefined;
       let extensionCleanupRequested = false;
+      let extensionCleanupTask: Promise<void> | undefined;
       const runCleanup = async (fn: () => Promise<void> | void) => {
         try {
           await fn();
@@ -163,10 +168,15 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       };
       const cleanupExtension = async () => {
         extensionCleanupRequested = true;
+        if (extensionCleanupTask !== undefined) {
+          await extensionCleanupTask;
+          return;
+        }
         const fn = extensionCleanup;
         extensionCleanup = undefined;
         if (fn) {
-          await runCleanup(fn);
+          extensionCleanupTask = runCleanup(fn);
+          await extensionCleanupTask;
         }
       };
       const state = {
@@ -247,10 +257,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
-        if (active === state) {
-          active = undefined;
+        try {
+          await state.rpc?.settled.catch(() => undefined);
+        } finally {
+          if (active === state) {
+            active = undefined;
+          }
+          await cleanupExtension();
         }
-        await cleanupExtension();
         throw normalized;
       }
       return {
@@ -262,10 +276,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
             events.releaseAll();
             state.rpc?.close();
             state.abort.abort();
-            if (active === state) {
-              active = undefined;
+            try {
+              await state.rpc?.settled.catch(() => undefined);
+            } finally {
+              if (active === state) {
+                active = undefined;
+              }
+              await cleanupExtension();
             }
-            await cleanupExtension();
           }
         },
       };

@@ -164,8 +164,31 @@ export const TRANSPORT_TRUST_ENVIRONMENT = [
   "all_proxy",
   "no_proxy",
   "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
+] as const;
+
+export const PROCESS_INJECTION_ENVIRONMENT = [
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "LD_DEBUG",
+  "LD_ORIGIN_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
+  "DYLD_FALLBACK_FRAMEWORK_PATH",
+  "NODE_OPTIONS",
+  "BUN_OPTIONS",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+] as const;
+
+export const GUEST_SECURITY_ENVIRONMENT = [
+  ...TRANSPORT_TRUST_ENVIRONMENT,
+  ...PROCESS_INJECTION_ENVIRONMENT,
 ] as const;
 
 export const CLI_HARNESSES: {
@@ -207,7 +230,7 @@ export const CLI_HARNESSES: {
       "CLAUDE_CODE_USE_BEDROCK",
       "CLAUDE_CODE_USE_VERTEX",
       "CLAUDE_CODE_USE_FOUNDRY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: CLAUDE_STATE_DIR,
   },
@@ -235,7 +258,7 @@ export const CLI_HARNESSES: {
       "OPENAI_BASE_URL",
       "AZURE_OPENAI_ENDPOINT",
       "AZURE_OPENAI_API_KEY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: CODEX_STATE_DIR,
   },
@@ -286,7 +309,7 @@ export const CLI_HARNESSES: {
       "AZURE_OPENAI_API_KEY",
       "GOOGLE_GEMINI_BASE_URL",
       "FOUNDRY_PI_API_KEY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: "pi",
     usesHostCodingTools: true,
@@ -327,7 +350,14 @@ export function reservedEnvironmentFor(
     ? CLI_HARNESSES[harness].reservedEnvironment
     : undefined;
   if (builtin === undefined) {
-    return guest?.reservedEnvironment ?? [];
+    return guest === undefined
+      ? []
+      : [
+          ...new Set([
+            ...GUEST_SECURITY_ENVIRONMENT,
+            ...guest.reservedEnvironment,
+          ]),
+        ];
   }
   if (guest === undefined) {
     return builtin;
