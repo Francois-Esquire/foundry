@@ -305,13 +305,22 @@ function sanitizePromptError(label: string, error: unknown): never {
   throw error;
 }
 
-async function awaitChildExit(child: CliProcess): Promise<void> {
+async function awaitWithDeadline(
+  task: Promise<unknown>,
+  timeoutMs: number
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, PROCESS_EXIT_WAIT_MS);
+    timer = setTimeout(resolve, timeoutMs);
   });
   try {
-    await Promise.race([child.exited.catch(() => undefined), deadline]);
+    await Promise.race([
+      task.then(
+        () => undefined,
+        () => undefined
+      ),
+      deadline,
+    ]);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -541,10 +550,18 @@ export function createAcpTextGenerator(
         state.activeSettle?.cancel();
         cleanup();
         connection?.close(new Error(`${label} completed.`));
-        await killChild?.();
-        await connection?.settled.catch(() => undefined);
+        const pending: Promise<unknown>[] = [];
+        if (killChild !== undefined) {
+          pending.push(killChild());
+        }
+        if (connection !== undefined) {
+          pending.push(connection.settled.catch(() => undefined));
+        }
         if (child !== undefined) {
-          await awaitChildExit(child);
+          pending.push(child.exited.catch(() => undefined));
+        }
+        if (pending.length > 0) {
+          await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);
         }
       }
     } finally {

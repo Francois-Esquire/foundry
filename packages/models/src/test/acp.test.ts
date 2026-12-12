@@ -4085,6 +4085,26 @@ describe("the generic ACP turn driver", () => {
       "tempDir still removed when child.kill() throws synchronously"
     ).toBe(false);
 
+    let stalledStdinCwd = "";
+    const stalledStdinGen = createAcpTextGenerator({
+      executable: "/opt/fake-acp",
+      spawn: async (_argv, spawnOptions) => {
+        stalledStdinCwd = spawnOptions.cwd;
+        const peer = new FakeAcpPeer();
+        peer.stallStdinWrites = true;
+        return peer;
+      },
+      timeoutMs: 40,
+    });
+    await expect(
+      stalledStdinGen.generate({ prompt: "Stalled stdin" }),
+      "bounded cleanup deadline prevents hang when stdin.write stalls indefinitely"
+    ).rejects.toThrow("timed out");
+    expect(
+      existsSync(stalledStdinCwd),
+      "tempDir removed after bounded cleanup deadline on stalled stdin"
+    ).toBe(false);
+
     const scriptDir = await mkdtemp(join(tmpdir(), "foundry-acp-real-gen-"));
     const previousHostSecret = process.env.FOUNDRY_TEST_HOST_SECRET;
     process.env.FOUNDRY_TEST_HOST_SECRET = "super-secret-host-token";

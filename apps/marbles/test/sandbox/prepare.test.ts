@@ -648,6 +648,97 @@ describe("guest CLI preparation", () => {
         "cache invalidates after another descriptor overwrites the same executable path"
       ).rejects.toThrow("does not match expected version 2.0.0");
 
+      sharedVersion = "2.0.0";
+      let copyInInterceptor:
+        | ((
+            files: Readonly<Record<string, Uint8Array | string>>
+          ) => Promise<void>)
+        | undefined;
+      const partialContainer = {
+        ...container,
+        files: {
+          ...container.files,
+          copyIn: async (
+            files: Readonly<Record<string, Uint8Array | string>>
+          ) => {
+            if (copyInInterceptor !== undefined) {
+              const hook = copyInInterceptor;
+              copyInInterceptor = undefined;
+              await hook(files);
+              return;
+            }
+            await container.files.copyIn(files);
+          },
+        },
+      };
+      const partialFirst = await prepareGuest(partialContainer, {
+        auth: { token: "p1" },
+        guest: sharedPrebaked,
+        harness: "shared-a",
+        sessionId: "shared-partial-1",
+        signal: new AbortController().signal,
+      });
+      expect(partialFirst.executable).toBe("/opt/foundry/bin/shared");
+
+      copyInInterceptor = async (files) => {
+        await container.files.copyIn({
+          "/opt/foundry/bin/shared":
+            files["/opt/foundry/bin/shared"] ?? new Uint8Array(),
+        });
+        sharedVersion = "8.8.8";
+        throw new Error("companion file copy failed mid-batch");
+      };
+      const partialOverwriter: GuestDescriptor<{ readonly token: string }> = {
+        artifact: () => ({
+          executable: "/opt/foundry/bin/shared",
+          files: [
+            {
+              executable: true,
+              member: "shared",
+              path: "/opt/foundry/bin/shared",
+            },
+            {
+              executable: false,
+              member: "companion.dat",
+              path: "/opt/foundry/bin/companion.dat",
+            },
+          ],
+          packageName: "@example/shared-partial",
+          version: "8.8.8",
+        }),
+        env: (state, auth) => ({
+          SHARED_P_HOME: `${state}/shared-p`,
+          SHARED_P_TOKEN: auth.token,
+        }),
+        expectedVersion: "8.8.8",
+        reservedEnvironment: ["SHARED_P_TOKEN"],
+        stateDir: "shared-p",
+      };
+      await expect(
+        prepareGuest(partialContainer, {
+          auth: { token: "p2" },
+          download: async () => ({
+            "/opt/foundry/bin/companion.dat": new Uint8Array([1]),
+            "/opt/foundry/bin/shared": new Uint8Array([8, 8, 8]),
+          }),
+          guest: partialOverwriter,
+          harness: "shared-partial",
+          sessionId: "shared-partial-2",
+          signal: new AbortController().signal,
+        }),
+        "mid-batch copyIn failure propagates original transfer error"
+      ).rejects.toThrow("companion file copy failed mid-batch");
+      await expect(
+        prepareGuest(partialContainer, {
+          auth: { token: "p3" },
+          guest: sharedPrebaked,
+          harness: "shared-a",
+          sessionId: "shared-partial-3",
+          signal: new AbortController().signal,
+        }),
+        "mid-batch copyIn failure still invalidates cached executable generation"
+      ).rejects.toThrow("does not match expected version 2.0.0");
+
       writeFileSync(join(archiveDir, "cli"), "#!/bin/sh\necho 1.0.0\n");
       const tarballPath = join(archiveDir, "cli.tar.gz");
       execFileSync("tar", ["-czf", tarballPath, "-C", archiveDir, "cli"]);

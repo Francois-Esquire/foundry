@@ -444,11 +444,14 @@ async function prepareArtifactGuest(
       options.signal,
       descriptor.releaseBaseURL
     );
-    await container.files.copyIn(files);
-    bumpPathGenerations(container, [
-      ...Object.keys(files),
-      artifact.executable,
-    ]);
+    try {
+      await container.files.copyIn(files);
+    } finally {
+      bumpPathGenerations(container, [
+        ...Object.keys(files),
+        artifact.executable,
+      ]);
+    }
     for (const file of artifact.files) {
       await exec(["chmod", file.executable ? "755" : "644", file.path]);
     }
