@@ -200,7 +200,6 @@ export const GENERATION_METHODS = {
   host: "host",
   liveWork: "liveWork",
   load: "load",
-  recover: "recover",
   retire: "retire",
   start: "start",
   stop: "stop",

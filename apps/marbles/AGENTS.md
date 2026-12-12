@@ -219,11 +219,11 @@ Source responsibilities and dependency boundaries:
   `defineProvider`, collected in its catalog; `createEngine` merges them.
 - `src/database/` is the Marbles database: one SQLite file at the state
   root, `<state>/marbles.db`, that every process on the machine opens at
-  once. `open.ts` has one way in per role: `initializeDatabase`, for
-  whoever holds the state root's process lock (the Marbles process for its
-  lifetime, any other writer of a workspace's state only while it makes
-  the database current, through `openHostDatabase` and `writeAsHost` in
-  `open.ts`), creates it (WAL, busy timeout, foreign keys) and
+  once. `open.ts` has one way in per role: `initializeDatabase`, serialized
+  across processes under `locks/db-init` through `openHostDatabase` and
+  `writeAsHost` in `open.ts` (while non-daemon callers refuse to migrate when
+  another live Marbles process holds `locks/process`, falling back to
+  `openDatabase` instead), creates it (WAL, busy timeout, foreign keys) and
   migrates it; `openDatabase` (a handle kept open, as a host keeps one) and
   `writeDatabase` (one piece of work) write only to a file that is there
   and current; `readDatabase` reads through a read-only connection and never
@@ -308,8 +308,8 @@ Source responsibilities and dependency boundaries:
   `marbles_execution_observations`, so recording one costs the same however
   many its run has; and what pruning removed, `marbles_execution_gaps`,
   counted once the queue has removed the pruned jobs, in the transaction
-  that deletes whatever annex rows remain. Its readers
-  (`readExecution`, `queuedRuns`) project a run from the queue's tables.
+  that deletes whatever annex rows remain. `readExecution` projects a run from
+  the queue's tables.
   The run store's `onCommit` hook deletes a removed job's rows in the
   commit that records `job.removed`. `automations.ts` is the triggers agents created, one
   row of `marbles_automations` each, an edit a transaction that reads
@@ -457,8 +457,8 @@ Source responsibilities and dependency boundaries:
   retiring is replaced when it exits. A suspended run is nobody's to hand
   over: any generation answers it, the resolved run is unowned in the
   queue, and the live generation that is not retiring starts it
-  (`Engine.takeHanded` answers for queued runs handed over only). A
-  retiring generation does not wait for its
+  (handed-over queued runs are picked up directly through `@foundry/queue`'s
+  store watcher). A retiring generation does not wait for its
   suspended runs. A generation that was current and died is
   replaced after a bounded backoff, and only a candidate that does not
   load has its fingerprint refused. A generation whose daemon is gone (a
@@ -471,11 +471,11 @@ Source responsibilities and dependency boundaries:
   records it retiring while its
   process is alive, and leaves its running and queued runs to it, since
   their owner is alive;
-  the sweep records it exited once its pid and start prove it gone, and a
-  record without a start, which proves nothing, shows in `marbles status`
-  as "cannot tell". A queued run whose owner is proved gone is adopted by
-  the current generation as it starts, or through the sweep
-  (`Engine.adoptQueued`), both the queue's `recover`. The fingerprint
+  the daemon's generation sweep records it exited once its pid and start prove
+  it gone, and a record without a start, which proves nothing, shows in
+  `marbles status` as "cannot tell". A queued run whose owner is proved gone is
+  adopted by the active generation as it starts or on its periodic
+  `Engine.recoverRuns()` loop, both using the queue's `recover`. The fingerprint
   (`process/fingerprint.ts`) is taken before a generation loads: every
   file under each workspace's root, by relative path and content, and
   every file the generation reports reading outside it (`read` in
@@ -494,7 +494,9 @@ Source responsibilities and dependency boundaries:
   before the current host builds the view (the tables beside `RUN_METHODS`
   in `daemon.ts`); every signal to a generation first proves its pid and start. The rest is the wire protocol (`protocol.ts`,
   `channel.ts`); the validated daemon command contract (`contract.ts`,
-  `contract-schemas.ts`) and route handlers (`routes/`); workspace resolution
+  `contract-schemas.ts`) and route handlers (`routes/resources.ts`,
+  `routes/workspaces.ts`, with canonical domain commands dispatched directly in
+  `generation.ts`); workspace resolution
   (`resolve.ts`) and portable client-side scope resolution (`scope.ts`); the
   client (`client.ts`), which joins the running daemon or starts one; and the
   claim (`instance.ts`). Apart from the generation and

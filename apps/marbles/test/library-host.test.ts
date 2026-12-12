@@ -12,7 +12,11 @@ import { lockHolder } from "@foundry/lib/node/file-lock";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IncompatibleDatabaseError, MIGRATIONS } from "~/database/migrate";
-import { initializeDatabase, readDatabase } from "~/database/open";
+import {
+  initializeDatabase,
+  openHostDatabase,
+  readDatabase,
+} from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { type Daemon, startDaemon } from "~/process/daemon";
@@ -161,7 +165,7 @@ await host.close();
     expect(lockHolder(dbInitLock(state))).toBeUndefined();
   });
 
-  it("does not collide with locks/process held by a running Marbles process", async () => {
+  it("never migrates while a Marbles process holds the state root, while daemonOwned generations serialize under locks/db-init", async () => {
     const state = join(scratch(), "state");
     await current(state);
     const script = join(scratch(), "daemon-claim.ts");
@@ -184,9 +188,23 @@ setInterval(() => undefined, 1000);
         });
         daemon.once("exit", (code) => failed(new Error(`exited ${code}`)));
       });
-      const workspace = workspaceState(state, scratch());
-      await recordWorkspace(state, workspace, null);
-      expect((await readWorkspace(state, workspace.id))?.id).toBe(workspace.id);
+      const next = newerBuild(scratch());
+      await expect(
+        recordWorkspace(state, workspaceState(state, scratch()), null, {
+          migrations: next,
+          wait: 200,
+        })
+      ).rejects.toBeInstanceOf(IncompatibleDatabaseError);
+      expect(await applied(state)).toBe(journalLength(MIGRATIONS));
+      expect(lockHolder(processLock(state))).toBe(daemon.pid);
+      expect(lockHolder(dbInitLock(state))).toBeUndefined();
+
+      const generationDb = await openHostDatabase(state, {
+        daemonOwned: true,
+        migrations: next,
+      });
+      generationDb.close();
+      expect(await applied(state, next)).toBe(journalLength(next));
       expect(lockHolder(processLock(state))).toBe(daemon.pid);
       expect(lockHolder(dbInitLock(state))).toBeUndefined();
     } finally {

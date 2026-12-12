@@ -146,7 +146,6 @@ export class Launcher {
   readonly #live = new Map<string, Promise<void>>();
   readonly #launching = new Set<Promise<void>>();
   readonly #dispatching = new Set<string>();
-  readonly #reportedAdopted = new Set<string>();
   readonly #reportedUnrunnable = new Set<string>();
   readonly #waiters = new Set<{
     readonly inRun: boolean;
@@ -405,7 +404,7 @@ export class Launcher {
     const ownedBefore = new Set(this.executions.owned().map((run) => run.id));
     const summary = await this.#requireQueue().recover();
     for (const id of summary.adopted) {
-      if (ownedBefore.has(id) || this.#reportedAdopted.has(id)) {
+      if (ownedBefore.has(id)) {
         continue;
       }
       const run = this.executions.get(id) ?? (await this.executions.peek(id));
@@ -421,7 +420,6 @@ export class Launcher {
         }
         continue;
       }
-      this.#reportedAdopted.add(id);
       this.#options.print(`[run] ${run.name} queued again ${id}`);
     }
     for (const id of summary.interrupted) {

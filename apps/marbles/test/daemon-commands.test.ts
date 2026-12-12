@@ -1,14 +1,22 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { connect as connectSocket } from "node:net";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { writeAsHost } from "~/database/open";
+import { readDatabase, writeAsHost } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
+import { marblesGenerations } from "~/database/tables";
+import { stateDatabase } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import { connect } from "~/process/client";
 import {
@@ -20,6 +28,8 @@ import { type Daemon, startDaemon } from "~/process/daemon";
 import { testHome } from "./helpers/home";
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
+const DAEMON_IMPORT_RE =
+  /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
 
 const daemons: Daemon[] = [];
 
@@ -215,6 +225,15 @@ describe("daemon validated command interface", () => {
           extra: true,
           tasks: [{ title: "bad" }],
           workspace: summary.id,
+        })
+      ).rejects.toMatchObject({
+        code: "invalid_argument",
+        name: "DaemonCommandError",
+      });
+      await expect(
+        wire.request("runs.launch", {
+          name: 42,
+          workspace: "ghost",
         })
       ).rejects.toMatchObject({
         code: "invalid_argument",
@@ -448,36 +467,36 @@ describe("daemon validated command interface", () => {
     daemons.push(daemon);
     const client = await connect({ layout: home.layout, start: false });
     try {
-      expect(await client.command("workspaces.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(
-        await client.command("workspaces.list", { hostedOnly: true })
-      ).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(await client.command("tasks.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(await client.command("runs.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(await client.command("sessions.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(await client.command("artifacts.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
-      expect(await client.command("sandboxes.list", {})).toEqual({
-        items: [],
-        total: 0,
-      });
+      const [
+        workspaces,
+        hostedWorkspaces,
+        tasks,
+        runs,
+        sessions,
+        artifacts,
+        sandboxes,
+      ] = await Promise.all([
+        client.command("workspaces.list", {}),
+        client.command("workspaces.list", { hostedOnly: true }),
+        client.command("tasks.list", {}),
+        client.command("runs.list", {}),
+        client.command("sessions.list", {}),
+        client.command("artifacts.list", {}),
+        client.command("sandboxes.list", {}),
+      ]);
+      expect(workspaces).toEqual({ items: [], total: 0 });
+      expect(hostedWorkspaces).toEqual({ items: [], total: 0 });
+      expect(tasks).toEqual({ items: [], total: 0 });
+      expect(runs).toEqual({ items: [], total: 0 });
+      expect(sessions).toEqual({ items: [], total: 0 });
+      expect(artifacts).toEqual({ items: [], total: 0 });
+      expect(sandboxes).toEqual({ items: [], total: 0 });
+
+      const generationRows = await readDatabase(
+        stateDatabase(home.layout.state),
+        (database) => database.select().from(marblesGenerations)
+      );
+      expect(generationRows).toHaveLength(1);
       await expect(
         client.command("workspaces.get", { id: "missing-workspace" })
       ).rejects.toMatchObject({
@@ -557,21 +576,79 @@ describe("daemon validated command interface", () => {
   }, 90_000);
 
   it("keeps daemon.ts free of domain resource and execution shim imports", () => {
-    const daemonSource = readFileSync(
-      join(import.meta.dirname, "..", "src", "process", "daemon.ts"),
-      "utf8"
-    );
-    for (const forbidden of [
-      "routes/resources",
-      "routes/execution",
-      "ResourceView",
-      "DatabaseSessionStore",
-      "SqliteTaskStore",
-      "readToolOutputsFromDatabase",
-      "queuedRuns",
-      "queuedRunsOwnedBy",
-    ]) {
-      expect(daemonSource, forbidden).not.toContain(forbidden);
+    const srcRoot = resolvePath(import.meta.dirname, "..", "src");
+    const daemonFile = resolvePath(srcRoot, "process", "daemon.ts");
+    const forbiddenSpecifiers = new Set([
+      "~/process/routes/resources",
+      "~/process/routes/execution",
+      "~/database/sessions",
+      "~/database/tool-outputs",
+      "@foundry/tasks/store/sqlite",
+    ]);
+    const visited = new Set<string>();
+    const queue = [daemonFile];
+    const violations: string[] = [];
+
+    const resolveLocal = (
+      fromFile: string,
+      specifier: string
+    ): string | null => {
+      let base: string;
+      if (specifier.startsWith("~/")) {
+        base = resolvePath(srcRoot, specifier.slice(2));
+      } else if (specifier.startsWith(".")) {
+        base = resolvePath(dirname(fromFile), specifier);
+      } else {
+        return null;
+      }
+      const direct = statSync(base, { throwIfNoEntry: false });
+      if (direct?.isFile()) {
+        return base.endsWith(".ts") || base.endsWith(".tsx") ? base : null;
+      }
+      const candidates = direct?.isDirectory()
+        ? [join(base, "index.ts"), join(base, "index.tsx")]
+        : [`${base}.ts`, `${base}.tsx`];
+      for (const candidate of candidates) {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return candidate;
+        }
+      }
+      return null;
+    };
+
+    while (queue.length > 0) {
+      const file = queue.pop();
+      if (file === undefined || visited.has(file)) {
+        continue;
+      }
+      visited.add(file);
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(DAEMON_IMPORT_RE)) {
+        const specifier = match[1] ?? match[2];
+        if (specifier === undefined) {
+          continue;
+        }
+        if (forbiddenSpecifiers.has(specifier)) {
+          violations.push(`${file} -> ${specifier}`);
+          continue;
+        }
+        if (file === daemonFile && specifier === "~/database/resources") {
+          violations.push(`${file} -> ${specifier}`);
+          continue;
+        }
+        if (file === daemonFile && specifier === "~/database/open") {
+          continue;
+        }
+        const next = resolveLocal(file, specifier);
+        if (next !== null && !visited.has(next)) {
+          queue.push(next);
+        }
+      }
     }
+
+    const daemonSource = readFileSync(daemonFile, "utf8");
+    expect(violations).toEqual([]);
+    expect(daemonSource).not.toContain("queuedRuns");
+    expect(daemonSource).not.toContain("queuedRunsOwnedBy");
   });
 });

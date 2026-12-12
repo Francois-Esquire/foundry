@@ -36,6 +36,8 @@ import {
   DaemonCommandError,
   dispatchCommand,
   isCommandMethod,
+  isDaemonLifecycleCommand,
+  isWorkspaceExecutionCommand,
 } from "~/process/contract";
 import {
   type SetupDraftParams,
@@ -77,7 +79,6 @@ import {
 import { canonicalWorkspacePlacement } from "~/process/resolve";
 import {
   recordedSummary,
-  requireHostedWorkspace,
   workspaceLifecycleCommands,
 } from "~/process/routes/workspaces";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
@@ -170,12 +171,6 @@ interface Client {
   readonly subscriptions: Set<string>;
 }
 
-const DAEMON_OWNED_COMMANDS = new Set<CommandMethod>([
-  "workspaces.attach",
-  "workspaces.detach",
-  "workspaces.reload",
-]);
-
 const RUN_METHODS = new Set<CommandMethod>([
   "runs.abort",
   "runs.cancel",
@@ -188,29 +183,6 @@ const RUN_METHODS = new Set<CommandMethod>([
 const HELD_METHODS = new Set<CommandMethod>(["activities.stop", "feed.answer"]);
 
 const GATHERING_METHODS = new Set<CommandMethod>(["dashboard.snapshot"]);
-
-const WORKSPACE_EXECUTION_METHODS = new Set<CommandMethod>([
-  "activities.stop",
-  "dashboard.snapshot",
-  "feed.answer",
-  "provider.usage",
-  "runs.abort",
-  "runs.cancel",
-  "runs.dispatchAgent",
-  "runs.dispatchWorkflow",
-  "runs.launch",
-  "runs.pause",
-  "runs.resume",
-  "runs.roll",
-  "runs.send",
-  "runs.steer",
-  "tasks.create",
-  "tasks.remove",
-  "tasks.update",
-  "triggers.delete",
-  "triggers.setEnabled",
-  "workspaces.describe",
-]);
 
 function rawField(params: unknown, key: string): string | undefined {
   if (typeof params !== "object" || params === null) {
@@ -325,7 +297,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   });
   let database: MarblesDatabase;
   try {
-    database = await openHostDatabase(layout.state);
+    database = await openHostDatabase(layout.state, { daemonOwned: true });
   } catch (error) {
     try {
       claim.release();
@@ -1317,36 +1289,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }, SOURCE_POLL_MS);
   poll.unref();
 
-  async function recoverCurrent(): Promise<void> {
-    const target = current;
-    if (
-      target === undefined ||
-      target.role !== "current" ||
-      target.exit !== undefined ||
-      !target.channel?.open
-    ) {
-      return;
-    }
-    await settledStart(target);
-    if (current !== target || target.role !== "current") {
-      return;
-    }
-    await ask(target, GENERATION_METHODS.recover).catch(() => undefined);
-  }
-
   let sweeping: Promise<void> | undefined;
-  function sweepTick(withRecovery = false): Promise<void> {
+  function sweepTick(): Promise<void> {
     if (sweeping !== undefined) {
       return sweeping;
     }
     if (stopping) {
       return Promise.resolve();
     }
-    const done = Promise.all([
-      endGoneGenerations(),
-      withRecovery ? recoverCurrent() : undefined,
-    ])
-      .then(() => undefined)
+    const done = endGoneGenerations()
       .catch(() => undefined)
       .finally(() => {
         sweeping = undefined;
@@ -1544,10 +1495,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     setState(entry, "ready", { pid: target.child.pid ?? -1 });
     await recordHosts(target);
     return entry.summary;
-  }
-
-  function knownWorkspace(id: string): Promise<Hosted> {
-    return requireHostedWorkspace(id, hosted, registry);
   }
 
   async function drainEverywhere(
@@ -1836,6 +1783,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }
 
   async function ensureStandby(): Promise<Generation> {
+    if (stopping) {
+      throw new DaemonCommandError(
+        "not_ready",
+        "the Marbles process is stopping; retry once it has exited"
+      );
+    }
     if (standby !== undefined && standby.exit === undefined) {
       return standby;
     }
@@ -1855,6 +1808,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           READY_TIMEOUT_MS,
           "starting the engine generation"
         );
+        if (stopping) {
+          await stopGeneration(candidate);
+          throw new DaemonCommandError(
+            "not_ready",
+            "the Marbles process is stopping; retry once it has exited"
+          );
+        }
+        if (current !== undefined && current.exit === undefined) {
+          await stopGeneration(candidate);
+          return current;
+        }
         standby = candidate;
         return candidate;
       } catch (error) {
@@ -1884,7 +1848,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     if (hosted.size === 0) {
-      await switchGenerations("serving domain commands");
+      await switchGenerations("serving domain commands", {}, () =>
+        Promise.resolve(
+          (current === undefined || current.exit !== undefined) &&
+            hosted.size === 0
+        )
+      );
       if (current !== undefined && current.exit === undefined) {
         return current;
       }
@@ -2020,11 +1989,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       method === "workspaces.describe"
         ? rawField(params, "id")
         : rawField(params, "workspace");
-    if (workspaceId === undefined) {
+    const workspace =
+      workspaceId === undefined ? undefined : hosted.get(workspaceId);
+    if (workspaceId === undefined || workspace === undefined) {
       const target = await ensureDomainGeneration();
       return await ask(target, method, generationCommandEnvelope(params));
     }
-    const workspace = await knownWorkspace(workspaceId);
     if (workspace.detaching !== undefined && commandStartsWork(method)) {
       throw new DaemonCommandError(
         "not_ready",
@@ -2081,19 +2051,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         "the Marbles process is stopping; retry once it has exited"
       );
     }
-    if (DAEMON_OWNED_COMMANDS.has(method)) {
-      const lifecycleMethod = method as
-        | "workspaces.attach"
-        | "workspaces.detach"
-        | "workspaces.reload";
-      return await dispatchCommand(lifecycleMethod, params, lifecycleHandlers, {
+    if (isDaemonLifecycleCommand(method)) {
+      return await dispatchCommand(method, params, lifecycleHandlers, {
         acceptingWork: !stopping,
       });
     }
     if (method === "runs.get") {
       return await routeRunGet(params);
     }
-    if (WORKSPACE_EXECUTION_METHODS.has(method)) {
+    if (isWorkspaceExecutionCommand(method)) {
       return await routeExecutionCommand(method, params);
     }
     const target = await ensureDomainGeneration();
@@ -2299,7 +2265,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     pid: process.pid,
     pollNow: () => pollTick(),
     socket: layout.socket,
-    sweepNow: () => sweepTick(true),
+    sweepNow: () => sweepTick(),
   };
 }
 

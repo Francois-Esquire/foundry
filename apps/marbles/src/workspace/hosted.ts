@@ -58,6 +58,7 @@ export interface StagedWorkspaces {
 export interface HostedWorkspacesOptions {
   readonly artifacts: string;
   readonly askable?: boolean;
+  readonly daemonOwned?: boolean;
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (root: string, line: string) => void;
   readonly read?: (root: string, file: string) => void;
@@ -97,7 +98,10 @@ export class HostedWorkspaces {
   static async open(
     options: HostedWorkspacesOptions
   ): Promise<HostedWorkspaces> {
-    const database = await openHostDatabase(options.state);
+    const database = await openHostDatabase(
+      options.state,
+      options.daemonOwned === true ? { daemonOwned: true } : undefined
+    );
     refuseUnnamedWork();
     return new HostedWorkspaces(options, database);
   }

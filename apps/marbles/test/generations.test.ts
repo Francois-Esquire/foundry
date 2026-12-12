@@ -1105,12 +1105,16 @@ describe("engine generations", () => {
         }),
       fixture.summary.id
     );
-    for (let sweep = 0; sweep < 3; sweep += 1) {
-      await fixture.daemon.sweepNow();
-    }
-    const left = lines.filter(
-      (line) => line.includes("rn-unrunnable") && line.includes("left queued")
-    );
+    const reported = () =>
+      lines.filter(
+        (line) => line.includes("rn-unrunnable") && line.includes("left queued")
+      );
+    await vi.waitFor(() => expect(reported()).toHaveLength(1), {
+      interval: 100,
+      timeout: 15_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const left = reported();
     expect(left).toHaveLength(1);
     expect(left[0]).toContain('no task named "gone-task" is registered here');
     const rows = await executions(fixture, fixture.summary.id);
@@ -1152,24 +1156,24 @@ describe("engine generations", () => {
       writeFileSync(busy, "");
       process.kill(first, "SIGKILL");
       await gone(first);
-      await vi.waitFor(async () => {
-        await fixture.daemon.sweepNow();
-        expect(lines.join("\n")).toContain(
-          "[recovery] injected SQLITE_BUSY during orphan take"
-        );
-      });
+      await vi.waitFor(
+        () =>
+          expect(lines.join("\n")).toContain(
+            "[recovery] injected SQLITE_BUSY during orphan take"
+          ),
+        { interval: 100, timeout: 15_000 }
+      );
       expect(
         logged(fixture).filter((line) => line.startsWith("where "))
       ).toEqual([]);
 
-      await fixture.daemon.sweepNow();
       await vi.waitFor(
         () =>
           expect(
             logged(fixture).filter((line) => line.startsWith("where ")),
             lines.join("\n")
           ).toEqual([`where ${String(current.pid)}`]),
-        { interval: 50, timeout: 30_000 }
+        { interval: 100, timeout: 30_000 }
       );
       expect(lines.some((line) => line.includes("where queued again"))).toBe(
         true

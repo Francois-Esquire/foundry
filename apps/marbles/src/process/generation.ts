@@ -9,10 +9,10 @@ import { RunNotFoundError } from "~/model/errors";
 import { Channel, socketTransport } from "~/process/channel";
 import {
   type CommandHandlers,
-  type CommandMethod,
   DaemonCommandError,
   dispatchCommand,
-  isCommandMethod,
+  type GenerationCommandMethod,
+  isGenerationCommand,
 } from "~/process/contract";
 import {
   type SetupDraftParams,
@@ -34,7 +34,10 @@ import {
   startParamsSchema,
 } from "~/process/protocol";
 import { resourceCommands } from "~/process/routes/resources";
-import { workspaceReadCommands } from "~/process/routes/workspaces";
+import {
+  requireHostedWorkspace,
+  workspaceReadCommands,
+} from "~/process/routes/workspaces";
 import { envFilesLoaded } from "~/process/runtime";
 import { insideState } from "~/state/workspace";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
@@ -53,23 +56,6 @@ interface GenerationArgs {
   readonly spawned: string;
   readonly state: string;
   readonly token: string;
-}
-
-type GenerationCommandMethod = Exclude<
-  CommandMethod,
-  "workspaces.attach" | "workspaces.detach" | "workspaces.reload"
->;
-
-const DAEMON_ONLY_COMMANDS: ReadonlySet<CommandMethod> = new Set([
-  "workspaces.attach",
-  "workspaces.detach",
-  "workspaces.reload",
-]);
-
-function isGenerationCommand(
-  method: string
-): method is GenerationCommandMethod {
-  return isCommandMethod(method) && !DAEMON_ONLY_COMMANDS.has(method);
 }
 
 function parseArgs(argv: readonly string[]): GenerationArgs {
@@ -176,8 +162,11 @@ interface Ticking {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   let hosted: HostedWorkspaces | undefined;
+  let registry: WorkspaceRegistry | undefined;
   let opening: Promise<HostedWorkspaces> | undefined;
   let staged: StagedWorkspaces | undefined;
+  const acceptWorkspace = (workspaceId: string) =>
+    insideState(args.state, workspaceId);
   const ticking = new Map<string, Ticking>();
   const loops = new Set<Ticking>();
   let retiring: Promise<void> | undefined;
@@ -274,6 +263,7 @@ async function main(): Promise<void> {
     opening ??= HostedWorkspaces.open({
       artifacts: args.artifacts,
       askable: true,
+      daemonOwned: true,
       prepare(engine: Engine) {
         registerSetupStep(engine);
       },
@@ -292,6 +282,10 @@ async function main(): Promise<void> {
     }).then(
       (opened) => {
         hosted = opened;
+        registry = new WorkspaceRegistry({
+          acceptWorkspace,
+          database: opened.database,
+        });
         return opened;
       },
       (error: unknown) => {
@@ -302,58 +296,15 @@ async function main(): Promise<void> {
     return opening;
   };
 
-  const hostOf = (
-    all: HostedWorkspaces,
-    id: string
-  ): GenerationHost | undefined => all.list().find((each) => each.id === id);
-
-  const requireHost = async (
-    all: HostedWorkspaces,
-    registry: WorkspaceRegistry,
-    id: string
-  ): Promise<GenerationHost> => {
-    const host = hostOf(all, id);
-    if (host !== undefined) {
-      return host;
-    }
-    const recorded = await registry.read(id);
-    if (recorded === undefined) {
-      throw new DaemonCommandError(
-        "not_found",
-        `no workspace "${id}" is known`
-      );
-    }
-    throw new DaemonCommandError(
-      "not_hosted",
-      `no workspace "${id}" is hosted`,
-      {
-        hint: `Run \`marbles start\` in ${recorded.root}.`,
-      }
-    );
-  };
+  const liveHostsOf = (all: HostedWorkspaces): Map<string, GenerationHost> =>
+    new Map(all.list().map((host) => [host.id, host] as const));
 
   const hostedMapOf = (
-    all: HostedWorkspaces,
     context?: GenerationCommandContext
-  ): Map<string, WorkspaceSummary> => {
-    if (context?.hosted !== undefined) {
-      return new Map(
-        context.hosted.map((summary) => [summary.id, summary] as const)
-      );
-    }
-    return new Map(
-      all.list().map((host) => [
-        host.id,
-        {
-          config: host.config,
-          id: host.id,
-          pid: process.pid,
-          root: host.root,
-          state: "ready" as const,
-        },
-      ])
+  ): Map<string, WorkspaceSummary> =>
+    new Map(
+      (context?.hosted ?? []).map((summary) => [summary.id, summary] as const)
     );
-  };
 
   const dispatchGenerationCommand = async (
     method: GenerationCommandMethod,
@@ -363,25 +314,24 @@ async function main(): Promise<void> {
       raw ?? {}
     );
     const all = await open();
-    const acceptWorkspace = (workspaceId: string) =>
-      insideState(args.state, workspaceId);
-    const registry = new WorkspaceRegistry({
-      acceptWorkspace,
-      database: all.database,
-    });
-    const hostedMap = hostedMapOf(all, context);
-    const hostFor = (id: string) => requireHost(all, registry, id);
+    const workspaceRegistry =
+      registry ??
+      new WorkspaceRegistry({ acceptWorkspace, database: all.database });
+    const liveHosts = liveHostsOf(all);
+    const hostedMap = hostedMapOf(context);
+    const hostFor = (id: string) =>
+      requireHostedWorkspace(id, liveHosts, workspaceRegistry);
     const handlers: Pick<CommandHandlers, GenerationCommandMethod> = {
       ...resourceCommands({
         acceptWorkspace,
         database: all.database,
-        getHost: (id) => hostOf(all, id),
+        getHost: (id) => liveHosts.get(id),
         hosted: hostedMap,
-        registry,
+        registry: workspaceRegistry,
       }),
       ...workspaceReadCommands({
         hosted: hostedMap,
-        registry,
+        registry: workspaceRegistry,
         stateRoot: args.state,
       }),
       async "activities.stop"({ activityId, sessionId, workspace }) {
@@ -608,29 +558,6 @@ async function main(): Promise<void> {
     await Promise.all(handing);
   };
 
-  const recoverNow = async (): Promise<void> => {
-    if (
-      retiring !== undefined ||
-      stopping !== undefined ||
-      hosted === undefined
-    ) {
-      return;
-    }
-    for (const host of hosted.list()) {
-      if (unhosting.has(host.id)) {
-        continue;
-      }
-      try {
-        await host.engine.recoverRuns();
-      } catch (error) {
-        notify(GENERATION_NOTIFICATIONS.line, {
-          line: `[recovery] ${error instanceof Error ? error.message : String(error)}`,
-          root: host.root,
-        });
-      }
-    }
-  };
-
   const liveWork = async (raw: unknown): Promise<unknown> => {
     const { id } = workspaceIdSchema.parse(raw);
     const { engine } = workspaces().get(id);
@@ -701,8 +628,6 @@ async function main(): Promise<void> {
           return unhost(raw);
         case GENERATION_METHODS.retire:
           return retire(raw);
-        case GENERATION_METHODS.recover:
-          return recoverNow();
         case GENERATION_METHODS.liveWork:
           return liveWork(raw);
         default:

@@ -36,17 +36,26 @@ import {
   runSummaryFromRecord,
 } from "~/lib/runs/projection";
 import { isRunId, type RunRecord, readRun, readRuns } from "~/lib/runs/records";
-import type { WorkspaceSummary } from "~/model/connection";
+import type {
+  RunInfo,
+  RunListQuery,
+  RunPage,
+  WorkspaceSummary,
+} from "~/model/connection";
 import { RunNotFoundError } from "~/model/errors";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
 import { RemoteError } from "~/process/protocol";
-import type { GenerationHost } from "~/workspace/host";
+
+interface LiveRunHost {
+  getRun(runId: string): Promise<RunInfo>;
+  listRuns(query?: RunListQuery): Promise<RunPage>;
+}
 
 interface ResourceCommandDeps {
   readonly acceptWorkspace: (id: string) => boolean;
   readonly database: StoreDatabase;
-  readonly getHost: (id: string) => GenerationHost | undefined;
+  readonly getHost: (id: string) => LiveRunHost | undefined;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
 }
