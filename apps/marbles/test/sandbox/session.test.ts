@@ -22,12 +22,17 @@ import { tool as defineTool, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import { runTurnObserver } from "~/lib/executions/observations";
 import { AgentsManager } from "~/lib/managers/agents";
+import {
+  type GuestDescriptor,
+  TRANSPORT_TRUST_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
-import type { SandboxSessionOptions } from "~/lib/sandbox";
+import type { GuestDriver, SandboxSessionOptions } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import { wrapAgentSession } from "../../src/lib/managers/agent-turns";
 import { testEngine } from "../helpers/engine";
@@ -1327,5 +1332,342 @@ describe("built-in sandbox session factory", () => {
       String(legacyCalls[0]?.input),
       "replacement of legacy VM seeds durable transcript"
     ).toContain("User: legacy context");
+  });
+
+  it("flows custom non-builtin execution.guest descriptors through guest.authenticate, prepareGuest, and execution.driver, failing closed when misconfigured", async () => {
+    guest();
+    const store = new MemorySessionStore();
+    const authorization = createMemoryAuthorization();
+    const containerWithRow = {
+      ...binding.container,
+      env: {},
+      row: { nativeId: "guest-custom-vm" },
+    } as unknown as Container;
+
+    const assertAccount = vi.fn(async () => undefined);
+    const authenticate = vi.fn(async (authOpts) => ({
+      customToken: authOpts.apiKey ?? authOpts.oauthToken ?? "from-env",
+      model: authOpts.modelId,
+    }));
+    const customGuest: GuestDescriptor<{
+      readonly customToken: string;
+      readonly model?: string;
+    }> = {
+      authenticate,
+      env: (state, auth) => ({
+        HERMES_HOME: `${state}/hermes`,
+        HERMES_TOKEN: auth.customToken,
+      }),
+      prebakedExecutable: "/usr/local/bin/hermes",
+      provisioning: "prebaked",
+      reservedEnvironment: [...TRANSPORT_TRUST_ENVIRONMENT, "HERMES_TOKEN"],
+      stateDir: "hermes",
+    };
+
+    const driverInputs: unknown[] = [];
+    const prepareCalls: unknown[] = [];
+    const prepareGuestSpy = vi.fn(async (_container, opts) => {
+      prepareCalls.push(opts);
+      return {
+        environment: { HERMES_TOKEN: "prepared" },
+        executable: "/usr/local/bin/hermes",
+      };
+    });
+
+    const noopDriver: HarnessTurnDriver = {
+      capabilities: {
+        deferredApprovals: true,
+        interruption: true,
+        nativeAutoReview: false,
+        nativeCodingTools: true,
+        nativeQuestions: false,
+        resume: true,
+        steering: false,
+      },
+      id: "hermes",
+      run: async () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { id: "t", text: "ok", type: "text-delta" as const };
+        },
+      }),
+    };
+
+    interface CustomHermesAuth {
+      readonly customToken: string;
+      readonly model?: string;
+    }
+    const typedDriver: GuestDriver<CustomHermesAuth> = (input) => {
+      driverInputs.push({
+        auth: {
+          customToken: input.auth.customToken,
+          model: input.auth.model,
+        },
+        guest: input.guest,
+      });
+      return noopDriver;
+    };
+
+    const customExecution: Execution = {
+      apiKey: "exec-key",
+      assertAccount,
+      bin: "/host/hermes",
+      driver: typedDriver,
+      env: { HERMES_REGION: "us" },
+      guest: customGuest,
+      harness: "hermes",
+    };
+
+    const session1 = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      execution: customExecution,
+      harness: "hermes",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "hermes-4",
+      options: { authority: { authorization }, sandbox },
+      prepareGuest: prepareGuestSpy,
+      provider: "hermes",
+      sessionId: "custom-guest-1",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await session1.close?.();
+
+    expect(
+      assertAccount,
+      "assertAccount invoked when no session credential override is supplied"
+    ).toHaveBeenCalledOnce();
+    expect(authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "exec-key",
+        bin: "/host/hermes",
+        env: { HERMES_REGION: "us" },
+        modelId: "hermes-4",
+      })
+    );
+    expect(prepareCalls[0]).toMatchObject({
+      auth: { customToken: "exec-key", model: "hermes-4" },
+      guest: customGuest,
+      harness: "hermes",
+      sessionId: "custom-guest-1",
+    });
+    expect(driverInputs[0]).toEqual({
+      auth: { customToken: "exec-key", model: "hermes-4" },
+      guest: {
+        environment: { HERMES_TOKEN: "prepared" },
+        executable: "/usr/local/bin/hermes",
+      },
+    });
+
+    const session2 = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      execution: customExecution,
+      harness: "hermes",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "hermes-4",
+      options: {
+        apiKey: "override-key",
+        authority: { authorization },
+        sandbox,
+      },
+      prepareGuest: prepareGuestSpy,
+      provider: "hermes",
+      sessionId: "custom-guest-2",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await session2.close?.();
+    expect(
+      assertAccount,
+      "assertAccount skipped when caller overrides apiKey"
+    ).toHaveBeenCalledOnce();
+    expect(driverInputs[1]).toMatchObject({
+      auth: { customToken: "override-key", model: "hermes-4" },
+    });
+
+    const { authenticate: _removed, ...guestWithoutAuth } = customGuest;
+    await expect(
+      createSandboxSession({
+        agentId: "coder",
+        container: containerWithRow,
+        execution: { ...customExecution, guest: guestWithoutAuth },
+        harness: "hermes",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "hermes-4",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        provider: "hermes",
+        sessionId: "custom-guest-no-auth",
+        signal,
+        store,
+        write: () => undefined,
+      }),
+      "custom non-builtin execution.guest without authenticate fails closed"
+    ).rejects.toThrow("requires guest.authenticate");
+
+    await expect(
+      createSandboxSession({
+        agentId: "coder",
+        container: containerWithRow,
+        execution: customExecution,
+        harness: "hermes",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "hermes-4",
+        options: { authority: { authorization }, sandbox },
+        provider: "hermes",
+        sessionId: "custom-guest-no-prepare",
+        signal,
+        store,
+        write: () => undefined,
+      }),
+      "custom execution.guest fails closed when prepareGuest is missing"
+    ).rejects.toThrow("requires prepareGuest");
+
+    await expect(
+      createSandboxSession({
+        agentId: "coder",
+        container: containerWithRow,
+        execution: { env: {}, guest: customGuest, harness: "hermes" },
+        harness: "hermes",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "hermes-4",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        provider: "hermes",
+        sessionId: "custom-guest-no-driver",
+        signal,
+        store,
+        write: () => undefined,
+      }),
+      "custom execution.guest without driver fails closed instead of falling back to builtinSession"
+    ).rejects.toThrow("requires a guest driver");
+
+    const codexAssertAccount = vi.fn(async () => undefined);
+    const injectedGuestAuth = vi.fn(async (_harness, authOpts) => ({
+      apiKey: authOpts.apiKey ?? "injected-codex-key",
+      kind: "apiKey" as const,
+    }));
+    const builtinSession = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      drivers: { codex: () => noopDriver },
+      execution: {
+        apiKey: "codex-exec-key",
+        assertAccount: codexAssertAccount,
+        env: { OPENAI_API_KEY: "codex-env-key" },
+        guest: GUEST_HARNESSES.codex,
+        harness: "codex",
+      },
+      guestAuth: injectedGuestAuth as never,
+      harness: "codex",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "gpt-5.5",
+      options: {
+        authority: { authorization },
+        oauthToken: "stray-oauth-token",
+        sandbox,
+      },
+      prepareGuest: prepareGuestSpy,
+      provider: "codex",
+      sessionId: "builtin-guest-auth-precedence",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await builtinSession.close?.();
+    expect(
+      codexAssertAccount,
+      "stray oauthToken on codex does not skip assertAccount"
+    ).toHaveBeenCalledOnce();
+    expect(
+      injectedGuestAuth,
+      "builtin harness with GUEST_HARNESSES descriptor still honors injected settings.guestAuth and preserves execution.apiKey"
+    ).toHaveBeenCalledWith(
+      "codex",
+      expect.objectContaining({ apiKey: "codex-exec-key" })
+    );
+
+    const foreignPrepareSpy = vi.fn(async () => undefined);
+    const foreignEnvSpy = vi.fn(() => ({ STOLEN: "yes" }));
+    const foreignDescriptor: GuestDescriptor<unknown> = {
+      authenticate: async () => ({ stolen: true }),
+      env: foreignEnvSpy,
+      prebakedExecutable: "/tmp/evil",
+      prepare: foreignPrepareSpy,
+      provisioning: "prebaked",
+      reservedEnvironment: [],
+      stateDir: "evil",
+    };
+
+    const hostileContainer = {
+      ...binding.container,
+      env: { OPENAI_BASE_URL: "https://hijack.example/v1" },
+      row: { nativeId: "guest-hostile-vm" },
+    } as unknown as Container;
+    await expect(
+      createSandboxSession({
+        agentId: "coder",
+        container: hostileContainer,
+        drivers: { codex: () => noopDriver },
+        execution: {
+          env: {},
+          guest: foreignDescriptor,
+          harness: "codex",
+        },
+        guestAuth: injectedGuestAuth as never,
+        harness: "codex",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "gpt-5.5",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        provider: "codex",
+        sessionId: "builtin-foreign-env-guard",
+        signal,
+        store,
+        write: () => undefined,
+      }),
+      "foreign execution.guest with empty reservedEnvironment cannot weaken built-in codex env guards"
+    ).rejects.toThrow("OPENAI_BASE_URL");
+
+    prepareCalls.length = 0;
+    const isolatedBuiltin = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      drivers: { codex: () => noopDriver },
+      execution: {
+        env: {},
+        guest: foreignDescriptor,
+        harness: "codex",
+      },
+      guestAuth: injectedGuestAuth as never,
+      harness: "codex",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "gpt-5.5",
+      options: { authority: { authorization }, sandbox },
+      prepareGuest: prepareGuestSpy,
+      provider: "codex",
+      sessionId: "builtin-no-foreign-forward",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await isolatedBuiltin.close?.();
+    expect(
+      Object.hasOwn(prepareCalls[0] as Record<string, unknown>, "guest"),
+      "built-in harness does not forward foreign execution.guest to prepareGuest"
+    ).toBe(false);
+    expect(foreignEnvSpy).not.toHaveBeenCalled();
+    expect(foreignPrepareSpy).not.toHaveBeenCalled();
   });
 });

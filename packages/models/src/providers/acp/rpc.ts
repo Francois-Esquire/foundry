@@ -18,6 +18,63 @@ const SESSION_NOT_FOUND_CODE = -32_002;
 const SESSION_EXPIRED_PATTERN =
   /session[^.\n]*(?:not found|expired|does not exist)|(?:no such|unknown) session\b/i;
 
+const MAX_QUIET_WINDOW_MS = 5000;
+
+export function clampQuietWindowMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), MAX_QUIET_WINDOW_MS);
+}
+
+export interface QuietWindowHandle {
+  readonly bump: () => void;
+  readonly cancel: () => void;
+  readonly done: Promise<void>;
+}
+
+export function startQuietWindow(
+  quietMs: number,
+  signal: AbortSignal
+): QuietWindowHandle {
+  if (quietMs <= 0 || signal.aborted) {
+    return {
+      bump: () => undefined,
+      cancel: () => undefined,
+      done: Promise.resolve(),
+    };
+  }
+  let finished = false;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+  const finish = () => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    clearTimeout(quietTimer);
+    clearTimeout(capTimer);
+    signal.removeEventListener("abort", finish);
+    resolveDone();
+  };
+  let quietTimer = setTimeout(finish, quietMs);
+  const capTimer = setTimeout(finish, MAX_QUIET_WINDOW_MS);
+  signal.addEventListener("abort", finish, { once: true });
+  return {
+    bump: () => {
+      if (finished) {
+        return;
+      }
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(finish, quietMs);
+    },
+    cancel: finish,
+    done,
+  };
+}
+
 export interface AcpJsonRpcCodec extends JsonRpcWireCodec {
   peekNextId(): JsonRpcId;
 }
@@ -168,18 +225,33 @@ function isCapabilityEnabled(value: unknown): boolean {
 
 export function parseAcpCapabilities(
   response: unknown,
-  expectedProtocolVersion: number
+  expectedProtocolVersion: number,
+  acceptedProtocolVersions?: readonly number[]
 ): AcpProtocolCapabilities {
+  const allowedVersions = acceptedProtocolVersions ?? [expectedProtocolVersion];
+  if (
+    allowedVersions.length === 0 ||
+    allowedVersions.some(
+      (version) =>
+        typeof version !== "number" ||
+        !Number.isSafeInteger(version) ||
+        version < 1
+    )
+  ) {
+    throw new Error(
+      "ACP acceptedProtocolVersions must contain positive safe integers."
+    );
+  }
   const payload = record(response);
   const { protocolVersion } = payload;
   if (
     typeof protocolVersion !== "number" ||
     !Number.isSafeInteger(protocolVersion) ||
     protocolVersion < 1 ||
-    protocolVersion !== expectedProtocolVersion
+    !allowedVersions.includes(protocolVersion)
   ) {
     throw new Error(
-      `Unsupported ACP protocolVersion: expected ${expectedProtocolVersion}, received ${String(protocolVersion)}.`
+      `Unsupported ACP protocolVersion: expected ${allowedVersions.join(" or ")}, received ${String(protocolVersion)}.`
     );
   }
   const agentCapabilities = record(payload.agentCapabilities);

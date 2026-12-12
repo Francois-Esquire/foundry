@@ -8,10 +8,7 @@ import type {
 import type { Dialect } from "@foundry/prompts";
 import type { Account } from "@foundry/usage";
 import type { z } from "zod";
-import type {
-  CliHarness,
-  CliHarnessDescriptor,
-} from "~/lib/managers/cli-harnesses";
+import type { GuestDescriptor } from "~/lib/managers/cli-harnesses";
 import {
   describeIssues,
   type ProviderEntryRecord,
@@ -59,7 +56,7 @@ export interface Execution {
   readonly bin?: string;
   readonly driver?: GuestDriver;
   readonly env: Readonly<Record<string, string>>;
-  readonly guest?: CliHarnessDescriptor<CliHarness>;
+  readonly guest?: GuestDescriptor<unknown>;
   readonly harness: string;
   readonly localDriver?: LocalDriver;
 }

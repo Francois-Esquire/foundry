@@ -21,6 +21,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import {
+  isolatedAccountDir,
+  localSpawn,
+  writePrivateFileAtomic,
+} from "~/host/local/drivers";
 import { layout as foundryLayout } from "~/layout";
 import { guardExecution } from "~/lib/providers/account";
 import { ProviderConfiguration } from "~/lib/providers/index";
@@ -1483,5 +1488,96 @@ else process.stdout.write(payload);`
     await configModels.dispose();
 
     await models.dispose();
+  });
+
+  it("exports hardened localSpawn, writePrivateFileAtomic, and widened isolatedAccountDir for custom namespaces", async () => {
+    const root = tempDir("marbles-local-seams-");
+    const env = { FOUNDRY_HOME: root, HOME: root };
+
+    const hermesA = isolatedAccountDir("hermes", "secret-1", env);
+    const hermesA2 = isolatedAccountDir("hermes", "secret-1", env);
+    const hermesB = isolatedAccountDir("hermes", "secret-2", env);
+    const antigravity = isolatedAccountDir("antigravity-1", "secret-1", env);
+
+    expect(hermesA).toBe(hermesA2);
+    expect(hermesA).not.toBe(hermesB);
+    expect(hermesA).not.toBe(antigravity);
+    expect(hermesA).toContain("/accounts/hermes/");
+    expect(antigravity).toContain("/accounts/antigravity-1/");
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask check for 0o700 private directory.
+    expect(lstatSync(hermesA).mode & 0o777).toBe(0o700);
+
+    for (const invalid of [
+      "",
+      "../evil",
+      "a/b",
+      "Hermes",
+      "foo_bar",
+      "foo bar",
+      ".hidden",
+    ]) {
+      expect(
+        () => isolatedAccountDir(invalid, "secret-1", env),
+        `rejects invalid namespace "${invalid}"`
+      ).toThrow("Invalid account namespace");
+    }
+
+    writePrivateFileAtomic(hermesA, "auth.json", '{"token":"v1"}\n');
+    expect(readFileSync(join(hermesA, "auth.json"), "utf8")).toBe(
+      '{"token":"v1"}\n'
+    );
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask check for 0o600 private file.
+    expect(lstatSync(join(hermesA, "auth.json")).mode & 0o777).toBe(0o600);
+    writePrivateFileAtomic(hermesA, "auth.json", '{"token":"v2"}\n');
+    expect(readFileSync(join(hermesA, "auth.json"), "utf8")).toBe(
+      '{"token":"v2"}\n'
+    );
+
+    const symlinkTarget = join(root, "outside.txt");
+    writeFileSync(symlinkTarget, "keep");
+    symlinkSync(symlinkTarget, join(hermesA, "link.json"));
+    expect(() =>
+      writePrivateFileAtomic(hermesA, "link.json", "overwrite")
+    ).toThrow("unsafe account file");
+
+    for (const badName of ["", ".", "..", "a/b", "a\\b", "bad\0name"]) {
+      expect(
+        () => writePrivateFileAtomic(hermesA, badName, "x"),
+        `rejects invalid fileName "${badName}"`
+      ).toThrow("Invalid private file name");
+    }
+
+    const spawner = localSpawn({
+      BASE_VAR: "base-wins",
+      PATH: process.env.PATH ?? "",
+    });
+    const proc = await spawner(
+      [
+        process.execPath,
+        "-e",
+        "process.stdout.write(JSON.stringify({ base: process.env.BASE_VAR, extra: process.env.EXTRA_VAR }))",
+      ],
+      {
+        cwd: root,
+        env: { BASE_VAR: "driver-loses", EXTRA_VAR: "kept" },
+        signal: new AbortController().signal,
+      }
+    );
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let stdout = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      stdout += decoder.decode(value, { stream: true });
+    }
+    const exit = await proc.exited;
+    expect(exit.exitCode).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({
+      base: "base-wins",
+      extra: "kept",
+    });
   });
 });

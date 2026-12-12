@@ -74,6 +74,17 @@ export interface AcpClientInfo {
   readonly version: string;
 }
 
+export interface AcpSessionMetaContext {
+  readonly initResult: Record<string, unknown>;
+  readonly instructions?: string;
+}
+
+export interface AcpConfigOptionValue {
+  readonly category?: string;
+  readonly configId?: string;
+  readonly value: string;
+}
+
 export interface AcpMcpBridgeContext {
   readonly agentId: string;
   readonly capabilities: AcpProtocolCapabilities;
@@ -115,8 +126,11 @@ export type AcpMcpBridgeFactory = (
 ) => Promise<AcpMcpBridgeSession>;
 
 export interface AcpDriverOptions {
+  readonly acceptedProtocolVersions?: readonly number[];
   readonly agentId: string;
   readonly argv?: readonly string[];
+  readonly authenticateEagerly?: boolean;
+  readonly authMethodId?: string;
   readonly binPath: string;
   readonly capabilities?: Partial<
     Omit<HarnessCapabilities, "supportedRuntimeModes">
@@ -124,6 +138,7 @@ export interface AcpDriverOptions {
     readonly supportedRuntimeModes?: readonly RuntimeMode[];
   };
   readonly clientInfo?: AcpClientInfo;
+  readonly configOptions?: readonly AcpConfigOptionValue[];
   readonly createMcpBridge?: AcpMcpBridgeFactory;
   readonly cwd: string;
   readonly env?: Readonly<Record<string, string>>;
@@ -141,9 +156,16 @@ export interface AcpDriverOptions {
   readonly modeConfigOption?: AcpModeConfigOption;
   readonly modelConfigId?: string;
   readonly modelId?: string;
+  readonly postLoadDrainMs?: number;
+  readonly postPromptSettleMs?: number;
   readonly preferResumeSession?: boolean;
   readonly protocolVersion?: number;
   readonly runtimeModeMap?: Partial<Record<RuntimeMode, string>>;
-  readonly sessionMeta?: Readonly<Record<string, unknown>>;
+  readonly sessionMeta?:
+    | Readonly<Record<string, unknown>>
+    | ((
+        context: AcpSessionMetaContext
+      ) => Readonly<Record<string, unknown>> | undefined);
+  readonly skipPromptInstructionsWhenMetaApplied?: boolean;
   readonly spawn: CliSpawn;
 }

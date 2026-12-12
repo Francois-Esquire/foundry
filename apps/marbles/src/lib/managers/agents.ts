@@ -1237,6 +1237,7 @@ async function openSandboxSession(
   const { source } = site;
   const guest = Boolean(
     execution?.driver ??
+      execution?.guest ??
       deps.sandboxGuest?.drivers?.[executor.harness] ??
       isCliHarness(executor.harness)
   );
