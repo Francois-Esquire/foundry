@@ -1,15 +1,18 @@
 ---
+import Arrow from "../components/arrow.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 ---
-
 <SiteLayout title="Page not found — Foundry" noindex>
-  <section class="wrap missing-page">
-    <h1>This page isn't here.</h1>
-    <p>The address may have changed. Head home to explore Foundry, or find the tools in the documentation.</p>
-    <div class="missing-links">
-      <a class="button" href="/">Back to Foundry</a>
-      <a class="text-link" href={site.docs}>Open documentation</a>
+  <section class="wrap product-page product-heading">
+    <div>
+      <h1>Off the <em>map.</em></h1>
+      <p class="product-page-intro">We couldn’t find that page. Head back to the park or look up a guide in the documentation.</p>
+      <div class="actions">
+        <a class="button" href="/">Back to Foundry <Arrow /></a>
+        <a class="text-link" href={site.docs}>Open documentation <Arrow /></a>
+      </div>
     </div>
+    <img src="/art/glider.webp" width="1650" height="1100" alt="" />
   </section>
 </SiteLayout>

@@ -6,9 +6,9 @@
   "scripts": {
     "clean": "rm -rf .blume .cache .turbo dist public/spyglass/examples/foundry",
     "dev": "bun run docs:dev",
-    "docs:build": "bun scripts/build-example.ts && blume build",
+    "docs:build": "bun scripts/prepare-brand.ts && bun scripts/build-example.ts && blume build",
     "docs:check": "blume validate --strict",
-    "docs:dev": "bun scripts/build-example.ts && blume dev",
+    "docs:dev": "bun scripts/prepare-brand.ts && bun scripts/build-example.ts && blume dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

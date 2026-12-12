@@ -1,3 +1,4 @@
+import { cloudInk } from "./clouds.wgsl";
 import { paperGrain, washDensity } from "../shaders/illustration/paper.wgsl";
 import { gradientNoise } from "../shaders/noise/gradient.wgsl";
 import { LatticeOrigin } from "../shaders/noise/lattice.wgsl";
@@ -9,6 +10,7 @@ struct Params {
   ink: f32,
   cloudOpacity: f32,
   wind: f32,
+  fixedView: u32,
   paper: vec4f,
   camRight: vec4f,
   camUp: vec4f,
@@ -651,7 +653,18 @@ fn paintGroundFold(
   return color;
 }
 
+fn paintSky(uv: vec2f, pixel: f32) -> vec4f {
+  let screen = (uv - vec2f(0.5, 0.41)) * vec2f(params.aspect, -1.0) * 1.87;
+  let ray = unproject(screen);
+  let wash = cloudInk(ray, uv, params.time * params.wind) * 0.91;
+  let sky = mix(paperColor(), inkColor(), wash * (1.0 - smoothstep(0.64, 0.90, uv.y)));
+  let tooth = (hash21(floor(uv / pixel)) - 0.5) * 0.032;
+  return vec4f(mix(sky + tooth, paperColor(), smoothstep(0.84, 1.0, uv.y)), 1.0);
+}
+
 @fragment fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let pixel = fwidth(uv.y);
+  if (params.fixedView == 1u) { return paintSky(uv, pixel); }
   // Upper 2 folds (uv.y in 0..0.67) share the sky-dome aspect ratio; Fold 3 holds the meadow & marbles.
   let skyUv = vec2f(uv.x, uv.y * 1.5);
   let skyAspect = params.aspect * 1.5;

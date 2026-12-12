@@ -1,0 +1,102 @@
+---
+import source from "../../../documentation/marbles/get-started/_example/pre-push.ts?raw";
+import { site } from "../site";
+import Arrow from "./arrow.astro";
+import Snippet from "./marbles-snippet.astro";
+
+const path = "apps/documentation/marbles/get-started/_example/pre-push.ts";
+const guides = `${site.docs}marbles/get-started/`;
+const codex = source.replace(
+  'name: "diff-reviewer",',
+  'name: "diff-reviewer",\n  provider: "codex",'
+);
+if (codex === source) {
+  throw new Error("Missing diff reviewer in the pre-push example");
+}
+const checks = [
+  {
+    body: "runs each command and keeps its exit code.",
+    end: "const tests =",
+    name: "Define the steps",
+    primitive: "step",
+    start: "import { agent",
+  },
+  {
+    body: "tells the reviewer what to look for and which lines to cite.",
+    end: ");",
+    name: "Give the agent a job",
+    primitive: "agent",
+    start: "export const reviewer =",
+  },
+  {
+    body: "runs all three checks in parallel and collects the results.",
+    name: "Compose the workflow",
+    primitive: "workflow",
+    start: "const verdict =",
+  },
+  {
+    body: "Start pre-push in your terminal and read the verdict.",
+    name: "Run the workflow",
+    primitive: "CLI",
+  },
+  {
+    body: "Let Claude Code ask Codex for a second opinion through Marbles.",
+    name: "Call it over MCP",
+    primitive: "MCP",
+  },
+];
+---
+<section class="example wrap" id="marbles" aria-labelledby="example-heading">
+  <h2 id="example-heading">Before you push.</h2>
+  <p class="lead">“Run lint, run the tests, and review my diff.” Give that request a name once. Next time, just ask for <code>pre-push</code>.</p>
+  <fieldset>
+    <legend>Explore the pre-push workflow</legend>
+    {checks.map(({name,body,start,end,primitive},index) => (
+      <label>
+        <input type="radio" aria-label={name} aria-controls={`source-${primitive}`} name="check" checked={index === 0} />
+        <span class="step-title">
+          <svg aria-hidden="true" class="glass" viewBox="0 0 32 32" fill="none" stroke="currentColor">
+            <circle cx="16" cy="16" r="14" stroke-width="1.4"/>
+            <g transform={`rotate(${index*65} 16 16)`}>
+              <path d="M4 21C15 17 10 3 27 9C18 8 26 27 4 21Z" fill="currentColor"/>
+              <path d="M7 23Q20 28 26 15M5 19C10 17 12 6 21 6" stroke-width=".8"/>
+            </g>
+            <path d="M4 18Q6 27 15 28M19 4Q28 7 28 15" stroke-width=".8"/>
+            <ellipse cx="9" cy="10" rx="2" ry="3.5" transform="rotate(36 9 10)" fill="var(--paper)" stroke="none"/>
+          </svg>
+          <span>{name}</span>
+          <code>{start ? primitive + "()" : primitive}</code>
+        </span>
+        <span class="step-copy">{start && <code>{primitive}() </code>}{body}</span>
+      </label>
+      <div class="example-source" id={`source-${primitive}`}>
+        {start && <Snippet path={path} source={source} start={start} end={end} label=".foundry/marbles/pre-push.ts" />}
+        {primitive === "CLI" && (
+          <div class="invocation">
+            <h3>In your terminal</h3>
+            <p>After <a href={`${guides}installation`}>setup</a>, save the workflow as <code>.foundry/marbles/pre-push.ts</code>. From the root of your project, check that Marbles sees it, then run it.</p>
+            <pre><code>marbles list</code><code>marbles trigger pre-push</code></pre>
+            <p>You’ll get the lint and test results alongside the reviewer’s notes. Only the review needs a model.</p>
+            <a class="text-link" href={`${guides}marbles-ui`}>Inspect a run <Arrow /></a>
+          </div>
+        )}
+        {primitive === "MCP" && (
+          <div class="invocation">
+            <h3>From Claude Code</h3>
+            <p>Set <code>provider: "codex"</code> on the reviewer and sign in to Codex. Register Marbles once from your terminal, then start it in your project.</p>
+            <pre><code>claude mcp add --scope user marbles -- marbles mcp</code><code>marbles start</code></pre>
+            <blockquote>“Run pre-push and tell me what Codex found.”</blockquote>
+            <p>Claude calls <code>enqueue_workflow</code> with <code>name: "pre-push"</code>, then uses the run ID with <code>get</code> to read the result.</p>
+            <a class="text-link" href={`${guides}mcp-shortcuts`}>Connect your harness <Arrow /></a>
+          </div>
+        )}
+      </div>
+    ))}
+  </fieldset>
+  <div class="example-run">
+    <a class="text-link" href={`${guides}quickstart#add-an-agent-review`}>Setup guide <Arrow /></a>
+    <a class="text-link down" download="pre-push.ts" href={`data:text/plain;charset=utf-8,${encodeURIComponent(source)}`}>Download the workflow <Arrow /></a>
+    <a class="text-link down codex" download="pre-push.ts" href={`data:text/plain;charset=utf-8,${encodeURIComponent(codex)}`}>Download Codex example <Arrow /></a>
+  </div>
+  <p class="review-permissions">The reviewer inherits your harness’s permissions. The prompt asks it to leave files alone. <a href={`${site.docs}marbles/concepts/security`}>Set read-only access</a> in your harness to enforce that.</p>
+</section>

@@ -80,8 +80,11 @@ needs:
   another toolchain.
 - `zod` and `ai` installed in the project (`ai` supplies `Output.object`).
 
-Work in a repository you can afford to experiment in. The factory pushes
-branches and opens pull requests only after you approve in the dashboard.
+Work in a test repository. The builder and the verification commands run
+before you approve delivery. A worktree gives the builder a separate checkout
+with shared Git metadata. For untrusted issues or code,
+[sandbox the agent sessions and test commands](/marbles/concepts/security)
+before running the workflow.
 
 A hosted workspace runs up to four runs at once, so four tasks can be on
 the floor together, each with its own agent session. Each build holds an

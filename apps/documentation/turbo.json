@@ -2,7 +2,13 @@
   "extends": ["//"],
   "tasks": {
     "docs:build": {
-      "dependsOn": ["@foundry.sh/spyglass#build"]
+      "dependsOn": ["@foundry.sh/spyglass#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/website/public/apple-touch-icon.png",
+        "$TURBO_ROOT$/apps/website/public/favicon.svg",
+        "$TURBO_ROOT$/apps/website/public/foundry.svg"
+      ]
     },
     "docs:dev": {
       "cache": false,

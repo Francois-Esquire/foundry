@@ -24,11 +24,14 @@ const ship = step("factory-ship")
       await sendBack(task, `Declined at review: ${outcome.note}`);
       return { shipped: false };
     }
-    const head = (await run.exec(["git", "rev-parse", branch])).stdout.trim();
+    const destination = `refs/heads/${branch}`;
+    const head = (
+      await run.exec(["git", "rev-parse", destination])
+    ).stdout.trim();
     if (head !== commit) {
       throw new Error("The branch moved after approval.");
     }
-    await run.exec(["git", "push", "--set-upstream", "origin", branch]);
+    await run.exec(["git", "push", "origin", `${commit}:${destination}`]);
     const open = await run.exec(
       ["gh", "pr", "view", branch, "--json", "url", "--jq", ".url"],
       { check: false }

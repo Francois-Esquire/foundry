@@ -1,38 +1,59 @@
 export const site = {
   description:
-    "Foundry builds Marbles and the local, open-source TypeScript libraries that power it.",
+    "Open-source tools for automating work, building desktop apps, and exploring code.",
   docs: "https://francois-esquire.github.io/foundry/",
   repository: "https://github.com/Francois-Esquire/foundry",
 };
 
+export const products = [
+  {
+    description:
+      "Write TypeScript workflows that run commands, call coding agents, and wait for your approval.",
+    name: "Marbles",
+    slug: "marbles",
+  },
+  {
+    description:
+      "Build small desktop apps, edit their source, and try each version in a sandbox.",
+    name: "Works",
+    slug: "works",
+  },
+  {
+    description:
+      "Explore a map of your codebase. Pick a file to see what it imports and what depends on it.",
+    name: "Spyglass",
+    slug: "spyglass",
+  },
+] as const;
+
 export const navigation = [
-  { href: "/tools/", label: "Tools" },
-  { href: "/research/", label: "Research" },
+  ...products.map(({ name, slug }) => ({ href: `/${slug}/`, label: name })),
+  { href: "/ranch/", label: "The Ranch" },
 ];
 
 export const libraries = [
   {
-    description: "Steps, workflows, runs, and queues.",
+    description: "Runs workflows and records step results.",
     path: "workflows",
   },
   {
-    description: "Agent sessions, tools, and authorization.",
+    description: "Gives agents tools and keeps their conversations.",
     path: "agents",
   },
   {
-    description: "One registry for providers, CLI harnesses, and local models.",
+    description: "Looks up providers and local models.",
     path: "models",
   },
   {
-    description: "A durable catalog over your files.",
+    description: "Gives a run access to files and Git worktrees.",
     path: "workspaces",
   },
   {
-    description: "Versioned outputs with a stable identity.",
+    description: "Keeps versions of each output.",
     path: "artifacts",
   },
   {
-    description: "A portable filesystem and command runner.",
+    description: "Runs commands and reads and writes files.",
     path: "sandbox",
   },
 ];

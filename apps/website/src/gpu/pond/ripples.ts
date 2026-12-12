@@ -1,19 +1,14 @@
 import type { WaterSample } from "../shaders/water/waves";
 import type { NavigationBounds } from "./bounds";
-import {
-  DEFAULT_BOUNDS,
-  pondRadius,
-  WATER_OFFSET,
-  WATER_PROJECTION,
-} from "./bounds";
+import { DEFAULT_BOUNDS, pondRadius, WATER_OFFSET } from "./bounds";
 import type { FloatState } from "./buoyancy";
 import type { Boat } from "./motion";
 import { configureWind, createWind, sampleWind } from "./wind";
 
-const RIPPLE_SIZE = 96;
+const ROWS = 96;
 const RIPPLE_SPAN = 8.6;
 export const SIMULATION_STEP = 1 / 120;
-const WAVE_STEP = (1.45 * SIMULATION_STEP) ** 2;
+
 const HULL_DISPLACEMENT = 0.45;
 const WAVE_COUPLING = 1.5;
 // Bound the stylized pressure head so fast turns cannot overwhelm buoyancy.
@@ -22,9 +17,13 @@ const PRESSURE_RESPONSE = 1 - Math.exp(-SIMULATION_STEP * 12);
 const PRESSURE_GAIN = 0.065;
 
 export function createRipples(bounds = DEFAULT_BOUNDS) {
-  const cells = RIPPLE_SIZE * RIPPLE_SIZE;
+  // The wide pond needs enough samples across the beam even when the
+  // boat sails vertically. Keep the allocation stable during resizes.
+  const columns = bounds.fullCanvas ? 160 : ROWS;
+  const cells = columns * ROWS;
   const r = {
     centerZ: 0,
+    columns,
     damping: new Float32Array(cells),
     data: new Float32Array(cells * 2),
     height: new Float32Array(cells),
@@ -37,8 +36,9 @@ export function createRipples(bounds = DEFAULT_BOUNDS) {
     previous: new Float32Array(cells),
     spanX: RIPPLE_SPAN,
     spanZ: RIPPLE_SPAN,
+    waveStep: 0,
     wet: new Uint8Array(cells),
-    wind: createWind(RIPPLE_SIZE),
+    wind: createWind(ROWS, columns),
     windExposure: new Float32Array(cells),
   };
   configureRipples(r, bounds);
@@ -51,9 +51,11 @@ export function configureRipples(r: Ripples, bounds: NavigationBounds): void {
     ? Math.max(RIPPLE_SPAN, bounds.height * bounds.aspect + 2)
     : RIPPLE_SPAN;
   r.spanZ = bounds.fullCanvas
-    ? Math.max(RIPPLE_SPAN, bounds.height / WATER_PROJECTION + 2)
+    ? Math.max(RIPPLE_SPAN, bounds.height / bounds.projection + 2)
     : RIPPLE_SPAN;
-  r.centerZ = bounds.fullCanvas ? -WATER_OFFSET / WATER_PROJECTION : 0;
+  r.centerZ = bounds.fullCanvas ? -WATER_OFFSET / bounds.projection : 0;
+  // In the shallow park pond the boat can outrun its own pressure waves.
+  r.waveStep = ((bounds.fullCanvas ? 0.96 : 1.45) * SIMULATION_STEP) ** 2;
   r.height.fill(0);
   r.previous.fill(0);
   r.next.fill(0);
@@ -64,24 +66,24 @@ export function configureRipples(r: Ripples, bounds: NavigationBounds): void {
   r.hullLoad.fill(0);
   r.data.fill(0);
   r.initialized = false;
-  for (let z = 0; z < RIPPLE_SIZE; z += 1) {
-    for (let x = 0; x < RIPPLE_SIZE; x += 1) {
-      const wx = (x / (RIPPLE_SIZE - 1) - 0.5) * r.spanX;
-      const wz = (z / (RIPPLE_SIZE - 1) - 0.5) * r.spanZ + r.centerZ;
+  for (let z = 0; z < ROWS; z += 1) {
+    for (let x = 0; x < r.columns; x += 1) {
+      const wx = (x / (r.columns - 1) - 0.5) * r.spanX;
+      const wz = (z / (ROWS - 1) - 0.5) * r.spanZ + r.centerZ;
       const shore = bounds.fullCanvas
         ? Math.min(
             r.spanX / 2 - Math.abs(wx),
             r.spanZ / 2 - Math.abs(wz - r.centerZ)
           )
         : pondRadius(Math.atan2(wz, wx)) - Math.hypot(wx, wz);
-      const i = z * RIPPLE_SIZE + x;
+      const i = z * r.columns + x;
       r.wet[i] = shore > 0 ? 1 : 0;
       r.damping[i] = Math.exp(
         -SIMULATION_STEP * (0.85 + 8 * Math.max(0, 1 - shore / 0.45))
       );
     }
   }
-  configureWind(r.wind, RIPPLE_SIZE, r.spanX, r.spanZ, r.centerZ, r.wet);
+  configureWind(r.wind, ROWS, r.spanX, r.spanZ, r.centerZ, r.wet);
 }
 
 /** Seed the full surface, including its velocity, before the first frame. */
@@ -98,45 +100,56 @@ export function initializeWater(
 }
 
 export function rippleGrid(r: Ripples): number[] {
-  return [RIPPLE_SIZE, r.spanX, r.spanZ, r.centerZ];
+  return [r.columns, ROWS, r.spanX, r.spanZ];
 }
 
 /** A finger-sized depression with a raised rim, released into the wave solver.
  * Updating both time slices adds displacement without an artificial velocity spike.
  */
-export function disturbRipples(r: Ripples, x: number, z: number): void {
-  const cellX = r.spanX / (RIPPLE_SIZE - 1);
-  const cellZ = r.spanZ / (RIPPLE_SIZE - 1);
+export function disturbRipples(
+  r: Ripples,
+  x: number,
+  z: number,
+  pressure = 1
+): void {
+  const cellX = r.spanX / (r.columns - 1);
+  const cellZ = r.spanZ / (ROWS - 1);
   const radius = Math.max(0.24, Math.max(cellX, cellZ) * 1.5);
   const centerX = (x + r.spanX / 2) / cellX;
   const centerZ = (z - r.centerZ + r.spanZ / 2) / cellZ;
   let localPeak = 0;
   for (
     let iz = Math.max(1, Math.floor(centerZ - (2 * radius) / cellZ));
-    iz <= Math.min(RIPPLE_SIZE - 2, Math.ceil(centerZ + (2 * radius) / cellZ));
+    iz <= Math.min(ROWS - 2, Math.ceil(centerZ + (2 * radius) / cellZ));
     iz += 1
   ) {
     for (
       let ix = Math.max(1, Math.floor(centerX - (2 * radius) / cellX));
-      ix <=
-      Math.min(RIPPLE_SIZE - 2, Math.ceil(centerX + (2 * radius) / cellX));
+      ix <= Math.min(r.columns - 2, Math.ceil(centerX + (2 * radius) / cellX));
       ix += 1
     ) {
       localPeak = Math.max(
         localPeak,
         Math.abs(
-          r.height[iz * RIPPLE_SIZE + ix] -
-            r.wind.current[iz * RIPPLE_SIZE + ix]
+          r.height[iz * r.columns + ix] - r.wind.current[iz * r.columns + ix]
         )
       );
     }
   }
   // Repeated taps in one spot weaken as the water is already displaced.
   // Scale the whole impulse together to preserve its depression/rim balance.
-  const strength = Math.max(0, 1 - localPeak / 0.075);
-  for (let iz = 1; iz < RIPPLE_SIZE - 1; iz += 1) {
-    for (let ix = 1; ix < RIPPLE_SIZE - 1; ix += 1) {
-      const i = iz * RIPPLE_SIZE + ix;
+  const strength = pressure * Math.max(0, 1 - localPeak / 0.075);
+  for (
+    let iz = Math.max(1, Math.floor(centerZ - (4 * radius) / cellZ));
+    iz <= Math.min(ROWS - 2, Math.ceil(centerZ + (4 * radius) / cellZ));
+    iz += 1
+  ) {
+    for (
+      let ix = Math.max(1, Math.floor(centerX - (4 * radius) / cellX));
+      ix <= Math.min(r.columns - 2, Math.ceil(centerX + (4 * radius) / cellX));
+      ix += 1
+    ) {
+      const i = iz * r.columns + ix;
       if (!r.wet[i]) {
         continue;
       }
@@ -185,8 +198,7 @@ function laplacian(
   };
   return (
     (difference(i - 1) + difference(i + 1)) / (cellX * cellX) +
-    (difference(i - RIPPLE_SIZE) + difference(i + RIPPLE_SIZE)) /
-      (cellZ * cellZ)
+    (difference(i - r.columns) + difference(i + r.columns)) / (cellZ * cellZ)
   );
 }
 
@@ -196,8 +208,8 @@ function updateHull(
   floating: FloatState,
   wakeStrength: number
 ): void {
-  const cellX = r.spanX / (RIPPLE_SIZE - 1);
-  const cellZ = r.spanZ / (RIPPLE_SIZE - 1);
+  const cellX = r.spanX / (r.columns - 1);
+  const cellZ = r.spanZ / (ROWS - 1);
   const c = Math.cos(boat.heading);
   const s = Math.sin(boat.heading);
   // The waterline plane uses the same roll-then-pitch transform as the hull.
@@ -229,11 +241,22 @@ function updateHull(
       ) / 0.12
     )
   );
-  for (let z = 1; z < RIPPLE_SIZE - 1; z += 1) {
-    for (let x = 1; x < RIPPLE_SIZE - 1; x += 1) {
-      const i = z * RIPPLE_SIZE + x;
+  for (let z = 1; z < ROWS - 1; z += 1) {
+    for (let x = 1; x < r.columns - 1; x += 1) {
+      const i = z * r.columns + x;
       const dx = x * cellX - r.spanX / 2 - boat.x;
       const dz = z * cellZ - r.spanZ / 2 + r.centerZ - boat.z;
+      // Outside the wind shelter all hull terms vanish. Let the last
+      // pressure samples release before skipping a cell the boat has left.
+      if (dx * dx + dz * dz > 3.24) {
+        r.next[i] = 0;
+        r.occupancy[i] = 0;
+        r.windExposure[i] = 1;
+        r.pressure[i] = 0;
+        r.olderPressure[i] = 0;
+        r.hullLoad[i] = 0;
+        continue;
+      }
       const along = dx * c + dz * s;
       const across = dz * c - dx * s;
       // Match the pointed bow and fuller stern of the rendered hull.
@@ -303,27 +326,24 @@ export function advanceRipples(
   strength: number,
   wakeStrength = 1
 ): void {
-  const cellX = r.spanX / (RIPPLE_SIZE - 1);
-  const cellZ = r.spanZ / (RIPPLE_SIZE - 1);
+  const cellX = r.spanX / (r.columns - 1);
+  const cellZ = r.spanZ / (ROWS - 1);
   const { wind } = r;
   wind.strength +=
     (strength - wind.strength) * (1 - Math.exp(-SIMULATION_STEP * 4));
   sampleWind(wind, wind.next, time, wind.strength);
   updateHull(r, boat, floating, wakeStrength);
   // Full-canvas water has open, driven edges beyond the visible viewport.
-  for (let edge = 0; edge < RIPPLE_SIZE; edge += 1) {
-    for (const i of [
-      edge,
-      (RIPPLE_SIZE - 1) * RIPPLE_SIZE + edge,
-      edge * RIPPLE_SIZE,
-      edge * RIPPLE_SIZE + RIPPLE_SIZE - 1,
-    ]) {
-      r.next[i] = wind.next[i];
-    }
-  }
-  for (let z = 1; z < RIPPLE_SIZE - 1; z += 1) {
-    for (let x = 1; x < RIPPLE_SIZE - 1; x += 1) {
-      const i = z * RIPPLE_SIZE + x;
+  const lastRow = (ROWS - 1) * r.columns;
+  r.next.set(wind.next.subarray(0, r.columns));
+  r.next.set(wind.next.subarray(lastRow), lastRow);
+  for (let z = 1; z < ROWS - 1; z += 1) {
+    const first = z * r.columns;
+    const last = first + r.columns - 1;
+    r.next[first] = wind.next[first];
+    r.next[last] = wind.next[last];
+    for (let x = 1; x < r.columns - 1; x += 1) {
+      const i = z * r.columns + x;
       if (!r.wet[i]) {
         r.next[i] = 0;
         continue;
@@ -335,11 +355,11 @@ export function advanceRipples(
         wind.next[i] -
         wind.current[i] -
         (wind.current[i] - wind.previous[i]) * damping -
-        WAVE_STEP * laplacian(r, wind.current, i, cellX, cellZ, false);
+        r.waveStep * laplacian(r, wind.current, i, cellX, cellZ, false);
       r.next[i] +=
         r.height[i] +
         (r.height[i] - r.previous[i]) * damping +
-        WAVE_STEP *
+        r.waveStep *
           (laplacian(r, r.height, i, cellX, cellZ, true, true) +
             laplacian(r, r.hullLoad, i, cellX, cellZ, true)) +
         drive * r.windExposure[i];
@@ -360,35 +380,32 @@ export function advanceRipples(
 export function sampleRipples(r: Ripples, x: number, z: number): WaterSample {
   const gx = Math.max(
     0,
-    Math.min(RIPPLE_SIZE - 1.001, (x / r.spanX + 0.5) * (RIPPLE_SIZE - 1))
+    Math.min(r.columns - 1.001, (x / r.spanX + 0.5) * (r.columns - 1))
   );
   const gz = Math.max(
     0,
-    Math.min(
-      RIPPLE_SIZE - 1.001,
-      ((z - r.centerZ) / r.spanZ + 0.5) * (RIPPLE_SIZE - 1)
-    )
+    Math.min(ROWS - 1.001, ((z - r.centerZ) / r.spanZ + 0.5) * (ROWS - 1))
   );
   const ix = Math.floor(gx);
   const iz = Math.floor(gz);
   const fx = gx - ix;
   const fz = gz - iz;
-  const i = iz * RIPPLE_SIZE + ix;
+  const i = iz * r.columns + ix;
   const a = r.height[i];
   const b = r.height[i + 1];
-  const c = r.height[i + RIPPLE_SIZE];
-  const d = r.height[i + RIPPLE_SIZE + 1];
+  const c = r.height[i + r.columns];
+  const d = r.height[i + r.columns + 1];
   const height =
     (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
   const before =
     (r.previous[i] * (1 - fx) + r.previous[i + 1] * fx) * (1 - fz) +
-    (r.previous[i + RIPPLE_SIZE] * (1 - fx) +
-      r.previous[i + RIPPLE_SIZE + 1] * fx) *
+    (r.previous[i + r.columns] * (1 - fx) +
+      r.previous[i + r.columns + 1] * fx) *
       fz;
   return {
     height,
-    slopeX: (((b - a) * (1 - fz) + (d - c) * fz) * (RIPPLE_SIZE - 1)) / r.spanX,
-    slopeZ: (((c - a) * (1 - fx) + (d - b) * fx) * (RIPPLE_SIZE - 1)) / r.spanZ,
+    slopeX: (((b - a) * (1 - fz) + (d - c) * fz) * (r.columns - 1)) / r.spanX,
+    slopeZ: (((c - a) * (1 - fx) + (d - b) * fx) * (ROWS - 1)) / r.spanZ,
     velocity: (height - before) / SIMULATION_STEP,
   };
 }
@@ -396,7 +413,8 @@ export function sampleRipples(r: Ripples, x: number, z: number): WaterSample {
 export function rippleData(r: Ripples): Float32Array<ArrayBuffer> {
   for (let i = 0; i < r.height.length; i += 1) {
     r.data[i * 2] = r.height[i];
-    r.data[i * 2 + 1] = (r.height[i] - r.previous[i]) / SIMULATION_STEP;
+    // Separate the disturbed water from the wind for ink shading.
+    r.data[i * 2 + 1] = r.height[i] - r.wind.current[i];
   }
   return r.data;
 }

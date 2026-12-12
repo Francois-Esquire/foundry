@@ -1,15 +1,10 @@
 <div align="center">
 
 <a href="https://foundry.sh">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.png" />
-    <img alt="Foundry — Tools that come apart. On purpose." src="docs/assets/readme-hero-light.png" width="100%" />
-  </picture>
+  <img alt="Foundry home" src="apps/website/public/foundry.png" width="84" height="84" />
 </a>
 
-<br />
-<br />
+# Foundry
 
 Foundry builds Marbles, a local TypeScript runtime for workflows that use coding agents.<br />
 The MIT-licensed libraries behind it live in this repository.
@@ -121,6 +116,14 @@ Works runs desktop apps in sandboxes. Spyglass maps the packages and files in a 
 ---
 
 ## How it comes apart
+
+<a href="https://foundry.sh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.png" />
+    <img alt="Foundry — Tools that come apart. On purpose." src="docs/assets/readme-hero-light.png" width="100%" />
+  </picture>
+</a>
 
 Foundry is structured into strictly acyclic tiers ([ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0002](docs/adr/0002-unified-authorization-control-plane.md), [ADR-0003](docs/adr/0003-domain-crud-and-store-conventions.md)). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports. Portable utilities such as the core path resolver also run on Deno. OS adapters live under `./node` and provider integrations under `./providers/*`.
 

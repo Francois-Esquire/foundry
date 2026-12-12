@@ -14,7 +14,9 @@ const manifest = JSON.parse(
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const sha = git("rev-parse", "HEAD");
-const clean = git("status", "--porcelain", "--", ".", "../../LICENSE") === "";
+const icon = "../../apps/website/public/foundry.png";
+const clean =
+  git("status", "--porcelain", "--", ".", "../../LICENSE", icon) === "";
 
 await rm(staging, { force: true, recursive: true });
 await mkdir(staging, { recursive: true });
@@ -38,6 +40,7 @@ for (const path of [".vscodeignore", "README.md", "syntaxes"]) {
   await cp(resolve(root, path), resolve(staging, path), { recursive: true });
 }
 await cp(resolve(root, "../../LICENSE"), resolve(staging, "LICENSE"));
+await cp(resolve(root, icon), resolve(staging, basename(icon)));
 const changelog = file(resolve(root, "CHANGELOG.md"));
 if (await changelog.exists()) {
   await cp(resolve(root, "CHANGELOG.md"), resolve(staging, "CHANGELOG.md"));
@@ -54,6 +57,7 @@ await writeFile(
       displayName: manifest.displayName,
       engines: manifest.engines,
       homepage: manifest.homepage,
+      icon: basename(icon),
       keywords: manifest.keywords,
       license: manifest.license,
       main: manifest.main,
