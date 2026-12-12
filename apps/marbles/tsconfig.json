@@ -16,6 +16,7 @@
       ],
       "@foundry.sh/marbles/providers/codex": ["./src/providers/codex.ts"],
       "@foundry.sh/marbles/providers/gateway": ["./src/providers/gateway.ts"],
+      "@foundry.sh/marbles/providers/hermes": ["./src/providers/hermes.ts"],
       "@foundry.sh/marbles/providers/pi": ["./src/providers/pi.ts"],
       "@foundry.sh/marbles/providers/vercel": ["./src/providers/vercel.ts"]
     },

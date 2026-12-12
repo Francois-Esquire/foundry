@@ -31,15 +31,20 @@
       "import": "./src/providers/codex.ts",
       "default": "./src/providers/codex.ts"
     },
-    "./providers/pi": {
-      "types": "./dist/src/providers/pi.d.ts",
-      "import": "./src/providers/pi.ts",
-      "default": "./src/providers/pi.ts"
-    },
     "./providers/gateway": {
       "types": "./dist/src/providers/gateway.d.ts",
       "import": "./src/providers/gateway.ts",
       "default": "./src/providers/gateway.ts"
+    },
+    "./providers/hermes": {
+      "types": "./dist/src/providers/hermes.d.ts",
+      "import": "./src/providers/hermes.ts",
+      "default": "./src/providers/hermes.ts"
+    },
+    "./providers/pi": {
+      "types": "./dist/src/providers/pi.d.ts",
+      "import": "./src/providers/pi.ts",
+      "default": "./src/providers/pi.ts"
     },
     "./providers/vercel": {
       "types": "./dist/src/providers/vercel.d.ts",
@@ -60,6 +65,11 @@
       "types": "./dist/src/drivers/codex.d.ts",
       "import": "./src/drivers/codex.ts",
       "default": "./src/drivers/codex.ts"
+    },
+    "./drivers/hermes": {
+      "types": "./dist/src/drivers/hermes.d.ts",
+      "import": "./src/drivers/hermes.ts",
+      "default": "./src/drivers/hermes.ts"
     },
     "./drivers/pi": {
       "types": "./dist/src/drivers/pi.d.ts",

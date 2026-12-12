@@ -43,6 +43,10 @@
       "types": "./dist/providers/gateway.d.ts",
       "default": "./dist/providers/gateway.js"
     },
+    "./providers/hermes": {
+      "types": "./dist/providers/hermes.d.ts",
+      "default": "./dist/providers/hermes.js"
+    },
     "./providers/pi": {
       "types": "./dist/providers/pi.d.ts",
       "default": "./dist/providers/pi.js"

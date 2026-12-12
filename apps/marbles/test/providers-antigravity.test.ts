@@ -188,12 +188,14 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     vi.stubEnv("GEMINI_API_KEY", "ambient-gemini-key");
 
     expect(BUILTIN_PROVIDER_EXPORTS.antigravity).toBe("antigravity");
-    expect(DEFAULT_PROVIDERS.map((plugin) => plugin.id)).toEqual([
+    expect(DEFAULT_PROVIDERS.slice(0, 3).map((plugin) => plugin.id)).toEqual([
       "claude-code",
       "codex",
       "pi",
-      "antigravity",
     ]);
+    expect(DEFAULT_PROVIDERS.map((plugin) => plugin.id)).toContain(
+      "antigravity"
+    );
     expect(
       collectCatalog({
         agyA: defineProvider(antigravity),

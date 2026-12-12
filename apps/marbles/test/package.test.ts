@@ -419,6 +419,7 @@ const PROVIDER_ENTRIES = [
   "providers/claude-code",
   "providers/codex",
   "providers/gateway",
+  "providers/hermes",
   "providers/pi",
   "providers/vercel",
 ];
@@ -779,6 +780,7 @@ import { antigravity } from "@foundry.sh/marbles/providers/antigravity";
 import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { codex } from "@foundry.sh/marbles/providers/codex";
 import { gateway } from "@foundry.sh/marbles/providers/gateway";
+import { hermes } from "@foundry.sh/marbles/providers/hermes";
 import { pi } from "@foundry.sh/marbles/providers/pi";
 import { vercel } from "@foundry.sh/marbles/providers/vercel";
 import { z } from "zod";
@@ -793,7 +795,7 @@ const acme: ProviderPlugin<z.infer<typeof settings>> = defineProvider({
   label: "Acme",
   settings,
 });
-const all: readonly ProviderPlugin[] = [acme, antigravity, claudeCode, codex, gateway, pi, vercel];
+const all: readonly ProviderPlugin[] = [acme, antigravity, claudeCode, codex, gateway, hermes, pi, vercel];
 // @ts-expect-error A provider needs create().
 defineProvider({ catalog: () => [], id: "broken", label: "Broken", settings });
 console.log(all.length);

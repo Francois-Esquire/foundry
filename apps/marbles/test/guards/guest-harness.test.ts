@@ -13,6 +13,10 @@ import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS, guestSpawn } from "~/host/guest/drivers";
+import {
+  createHermesGuestDescriptor,
+  createHermesGuestDriver,
+} from "~/host/guest/hermes";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import { CLI_HARNESSES, type CliHarness } from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
@@ -293,6 +297,74 @@ describe("guest harness spawn and environment guards", () => {
       await containers.shutdown();
     }
   });
+
+  it.each([
+    ["HERMES_YOLO_MODE", "1"],
+    ["OPENROUTER_BASE_URL", "https://hijack.example/v1"],
+    ["CUSTOM_BASE_URL", "https://hijack.example/v1"],
+    ["GOOGLE_API_KEY", "sk-google-rogue"],
+  ] as const)(
+    "refuses to launch hermes when container spec.env defines reserved variable %s",
+    async (envKey, envValue) => {
+      const spawnSpy = vi.fn(() => fakePipedProcess());
+      const runtime = createFakeDriver({ spawn: spawnSpy });
+      const containers = createContainers({
+        defaults: { env: { [envKey]: envValue } },
+        driver: runtime,
+        instanceLabel: `hermes-guard-${envKey}`,
+        store: new MemoryContainerStore(),
+      });
+      const container = await containers.start({ image: "fixture" });
+      try {
+        const guest = createHermesGuestDescriptor();
+        const execution: Execution = {
+          driver: createHermesGuestDriver(),
+          env: { OPENROUTER_API_KEY: "or-key" },
+          guest,
+          harness: "hermes",
+        };
+        const settings: SandboxSessionSettings = {
+          agentId: "agent-guard",
+          container,
+          execution,
+          harness: "hermes",
+          hostCwd: "/host/project",
+          instructions: "be safe",
+          modelId: "openrouter:anthropic/claude-sonnet-4.6",
+          options: {
+            authority: { authorization: createMemoryAuthorization() },
+            sandbox: {} as SandboxHandle,
+          },
+          prepareGuest: vi.fn(),
+          provider: "hermes",
+          sessionId: "session-hermes-guard",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        };
+
+        await expect(
+          createSandboxSession(settings),
+          "createSandboxSession refuses hermes launch"
+        ).rejects.toThrow(envKey);
+
+        const spawn = guestSpawn(settings, {
+          HOME: "/var/lib/foundry/sessions/x",
+        });
+        await expect(
+          spawn(["/opt/foundry/bin/hermes-acp"], {
+            cwd: "/workspace",
+            env: {},
+            signal: new AbortController().signal,
+          }),
+          "guestSpawn refuses hermes launch"
+        ).rejects.toThrow(envKey);
+        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+      } finally {
+        await containers.shutdown();
+      }
+    }
+  );
 
   it("authenticates directly through the harness descriptor options object", async () => {
     await expect(

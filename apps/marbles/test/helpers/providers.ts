@@ -7,8 +7,15 @@ import { stateDatabase } from "~/layout";
 import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";
+import { fakeHermes } from "./hermes";
 
-const TEST_PROVIDERS = ["claude-code", "codex", "pi", "antigravity"] as const;
+const TEST_PROVIDERS = [
+  "claude-code",
+  "codex",
+  "pi",
+  "antigravity",
+  "hermes",
+] as const;
 
 export const PROVIDERS_TEMPLATE_ENV = "MARBLES_TEST_PROVIDERS_DB";
 
@@ -26,6 +33,9 @@ export async function makeProvidersTemplate(
   }
   if (ids.includes("codex")) {
     bins.set("codex", fakeCodex(dir));
+  }
+  if (ids.includes("hermes")) {
+    bins.set("hermes", fakeHermes(dir));
   }
   const opened = await initializeDatabase(file);
   try {
