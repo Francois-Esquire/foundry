@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.0.5](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.4...spyglass-v0.0.5) (2026-12-12)
+
+
+### Features
+
+* **agents:** unify authorization checkpoint, ApprovalHook, and AI SDK v7 toolApproval ([#274](https://github.com/Francois-Esquire/foundry/issues/274)) ([ce93546](https://github.com/Francois-Esquire/foundry/commit/ce935461ea61f08a7ef817d64ac176abc7fba635))
+* **control-plane:** retire CLI AI SDK shims and migrate Claude Code directly onto Agent SDK ([#277](https://github.com/Francois-Esquire/foundry/issues/277)) ([0249d0c](https://github.com/Francois-Esquire/foundry/commit/0249d0c15a65a8026ad00034688f3e9b02d77f03))
+* **core,models,agents:** add control-plane contracts, TextGenerator, and denied tool_result translation ([#273](https://github.com/Francois-Esquire/foundry/issues/273)) ([aa366c0](https://github.com/Francois-Esquire/foundry/commit/aa366c0f23c109f7d38fa12affb817e5dc4e0aca))
+* **harness:** extract JsonRpcPeer, open harness descriptors, guest env guard, and turn driver contract suite ([#271](https://github.com/Francois-Esquire/foundry/issues/271)) ([c07460c](https://github.com/Francois-Esquire/foundry/commit/c07460c83ed2d4cb7e8947021c96cd8ebf1f60e3))
+
+
+### Bug Fixes
+
+* **deps:** relax consumer peers and omit adapter SDK copies ([#253](https://github.com/Francois-Esquire/foundry/issues/253)) ([948039f](https://github.com/Francois-Esquire/foundry/commit/948039f75d35ef53b72c8bb85fe577441d24f42d))
+* **lib,models,marbles:** harden process-group teardown and unify sandbox process-injection env blocklist ([#287](https://github.com/Francois-Esquire/foundry/issues/287)) ([0426e69](https://github.com/Francois-Esquire/foundry/commit/0426e69d521e0362512347a1f4c0740fc39b8823))
+
+
+### Performance Improvements
+
+* **spyglass:** speed up Spyglass tests, WASM dev builds, and CI caching ([#247](https://github.com/Francois-Esquire/foundry/issues/247)) ([024ec9e](https://github.com/Francois-Esquire/foundry/commit/024ec9ef2083b4ac7cd4b21a509ba25f99142330))
+
 ## [0.0.4](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.3...spyglass-v0.0.4) (2026-12-05)
 
 
