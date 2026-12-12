@@ -18,7 +18,7 @@ import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { JsonRpcPeer } from "../harness/json-rpc";
 import { nonEmpty, record } from "../harness/payload";
 import { validateFlexibleSchema } from "../harness/tool-exec";
-import { resolveCursorApiKey } from "./auth";
+import { resolveBoundCursorBackendUrl, resolveCursorApiKey } from "./auth";
 import { defaultCursorWorkerCommand, defaultCursorWorkerSpawn } from "./driver";
 
 const DEFAULT_TEXT_GENERATION_TIMEOUT_MS = 180_000;
@@ -178,7 +178,15 @@ export function createCursorTextGenerator(
         "Cursor text generation requires CURSOR_API_KEY or a stored Grok Build login."
       );
     }
-    return { apiKey, modelId };
+    const backendUrl =
+      resolved === undefined
+        ? undefined
+        : resolveBoundCursorBackendUrl(resolved, config.env);
+    return {
+      apiKey,
+      ...(backendUrl === undefined ? {} : { backendUrl }),
+      modelId,
+    };
   };
 
   const invoke = async (
@@ -186,20 +194,26 @@ export function createCursorTextGenerator(
     schema?: unknown
   ): Promise<TextGenerationResult> => {
     request.signal?.throwIfAborted();
-    const { apiKey, modelId } = await resolveRequestAuth(request);
+    const { apiKey, backendUrl, modelId } = await resolveRequestAuth(request);
     request.signal?.throwIfAborted();
     const { argv, executable } = resolveCommand();
-    const tempCwd = await mkdtemp(join(tmpdir(), "foundry-cursor-text-cwd-"));
-    const tempStateRoot = await mkdtemp(
-      join(tmpdir(), "foundry-cursor-text-state-")
-    );
     const { cleanup, controller } = createRunTimeoutController(
       request.signal,
       timeoutMs
     );
+    const spawnEnv =
+      backendUrl === undefined
+        ? (config.env ?? {})
+        : { ...(config.env ?? {}), CURSOR_BACKEND_URL: backendUrl };
+    let tempCwd: string | undefined;
+    let tempStateRoot: string | undefined;
     let child: CliProcess | undefined;
     let peer: JsonRpcPeer | undefined;
     try {
+      tempCwd = await mkdtemp(join(tmpdir(), "foundry-cursor-text-cwd-"));
+      tempStateRoot = await mkdtemp(
+        join(tmpdir(), "foundry-cursor-text-state-")
+      );
       await Promise.all([chmod(tempCwd, 0o700), chmod(tempStateRoot, 0o700)]);
       controller.signal.throwIfAborted();
       const prompt =
@@ -208,7 +222,7 @@ export function createCursorTextGenerator(
           : `${request.prompt}\n\nReturn only JSON matching this schema: ${JSON.stringify(schema)}`;
       child = await spawnFn([executable, ...argv], {
         cwd: tempCwd,
-        env: config.env ?? {},
+        env: spawnEnv,
         signal: controller.signal,
       });
       peer = new JsonRpcPeer(child, {
@@ -248,12 +262,14 @@ export function createCursorTextGenerator(
     } finally {
       cleanup();
       await teardownWorkerProcess(child, peer);
-      await Promise.all([
-        rm(tempCwd, { force: true, recursive: true }).catch(() => undefined),
-        rm(tempStateRoot, { force: true, recursive: true }).catch(
-          () => undefined
-        ),
-      ]);
+      const cleanupPaths = [tempCwd, tempStateRoot].filter(
+        (dir): dir is string => dir !== undefined
+      );
+      await Promise.all(
+        cleanupPaths.map((dir) =>
+          rm(dir, { force: true, recursive: true }).catch(() => undefined)
+        )
+      );
     }
   };
 

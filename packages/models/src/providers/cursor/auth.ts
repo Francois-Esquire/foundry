@@ -55,6 +55,11 @@ export function validateCursorBackendUrl(raw?: string): string {
   if (parsed.username || parsed.password) {
     throw new Error("Cursor backend URL must not embed credentials.");
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error(
+      "Cursor backend URL must not include query or fragment parameters."
+    );
+  }
   return parsed.href.replace(TRAILING_SLASHES, "");
 }
 
@@ -174,6 +179,25 @@ export async function resolveCursorApiKey(
     backendUrl,
     source: "stored",
   };
+}
+
+export function resolveBoundCursorBackendUrl(
+  resolved: ResolvedCursorCredentials,
+  env?: Readonly<Record<string, string | undefined>>
+): string | undefined {
+  if (resolved.source !== "stored" || resolved.backendUrl === undefined) {
+    return undefined;
+  }
+  const configured = nonEmpty(env?.CURSOR_BACKEND_URL);
+  if (configured !== undefined) {
+    const normalized = validateCursorBackendUrl(configured);
+    if (normalized !== resolved.backendUrl) {
+      throw new Error(
+        "Refusing to send stored Grok Build credentials to a different backend URL."
+      );
+    }
+  }
+  return resolved.backendUrl;
 }
 
 export async function loginCursorSdk(

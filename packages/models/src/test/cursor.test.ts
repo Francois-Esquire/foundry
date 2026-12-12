@@ -53,6 +53,7 @@ const CONCURRENT_TURN_ERROR = /already has an active turn/;
 const AMBIENT_ORIGIN_ERROR = /non-default backend URL|different backend URL/;
 const OVERSIZED_RESPONSE_ERROR = /exceeded maximum allowed size/;
 const MISSING_WORKER_ERROR = /Cursor worker entrypoint could not be located/;
+const QUERY_FRAGMENT_ERROR = /query or fragment/;
 const HTTPS_ERROR = /HTTPS/;
 const CURSOR_SDK_IMPORT = /(?:from|import\()\s*["']@cursor\/sdk/;
 const NODE_BUILTIN_IMPORT = /(?:from|import\()\s*["']node:/;
@@ -678,6 +679,38 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     expect(raceWorkers, "only one worker spawned").toHaveLength(1);
     await raceDriver.close?.();
 
+    const spawnStarted = Promise.withResolvers<void>();
+    const spawnGate = Promise.withResolvers<FakeCursorWorker>();
+    const earlyInterruptDriver = createCursorDriver({
+      agentId: "agent-early-int",
+      cwd: "/workspace",
+      executable: "/opt/foundry/bin/foundry-cursor-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        spawnStarted.resolve();
+        return await spawnGate.promise;
+      },
+    });
+    const earlyRunPromise = earlyInterruptDriver.run(
+      runOptions({ input: "never send", profile: AUTO_PROFILE })
+    );
+    await spawnStarted.promise;
+    await earlyInterruptDriver.interrupt?.();
+    const lateWorker = new FakeCursorWorker();
+    spawnGate.resolve(lateWorker);
+    const earlyStream = await earlyRunPromise;
+    const earlyParts = (await collect(earlyStream)) as StreamPart[];
+    expect(earlyParts, "early interrupt emits abort").toContainEqual({
+      type: "abort",
+    });
+    expect(
+      lateWorker.requests.some((req) => req.method === "send"),
+      "early interrupt never dispatches send"
+    ).toBe(false);
+    expect(lateWorker.killed, "early interrupt kills spawned worker").toBe(
+      true
+    );
+
     const expiredDriver = createCursorDriver({
       agentId: "agent-expired",
       cwd: "/workspace",
@@ -1247,6 +1280,18 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       () => validateCursorBackendUrl("http://evil.example.com"),
       "rejects non-HTTPS non-loopback endpoint"
     ).toThrow(HTTPS_ERROR);
+    expect(
+      () => validateCursorBackendUrl("https://api.cursor.com?x=1"),
+      "rejects query string in backend URL"
+    ).toThrow(QUERY_FRAGMENT_ERROR);
+    expect(
+      () => validateCursorBackendUrl("https://api.cursor.com#frag"),
+      "rejects fragment in backend URL"
+    ).toThrow(QUERY_FRAGMENT_ERROR);
+    expect(
+      validateCursorBackendUrl("https://proxy.example.com/cursor/"),
+      "preserves pathname prefix in backend URL"
+    ).toBe("https://proxy.example.com/cursor");
 
     let secretFetchCalled = false;
     await expect(
@@ -1353,6 +1398,34 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
         cursorApiKey({ CURSOR_API_KEY: "env-k" }),
         "reads CURSOR_API_KEY"
       ).toBe("env-k");
+
+      const tgEnvs: Readonly<Record<string, string>>[] = [];
+      const storedTextGen = createCursorTextGenerator({
+        credentialsPath: credsFile,
+        executable: "fake-worker",
+        modelId: "composer-1",
+        spawn: async (_argv, opts) => {
+          tgEnvs.push(opts.env);
+          return new FakeCursorWorker();
+        },
+      });
+      await storedTextGen.generate({ prompt: "bound backend check" });
+      expect(
+        tgEnvs[0]?.CURSOR_BACKEND_URL,
+        "text generator propagates stored backendUrl to worker env"
+      ).toBe("https://custom.cursor.example.com");
+
+      const mismatchedTextGen = createCursorTextGenerator({
+        credentialsPath: credsFile,
+        env: { CURSOR_BACKEND_URL: "https://other.example.com" },
+        executable: "fake-worker",
+        modelId: "composer-1",
+        spawn: async () => new FakeCursorWorker(),
+      });
+      await expect(
+        mismatchedTextGen.generate({ prompt: "mismatch" }),
+        "text generator rejects mismatched CURSOR_BACKEND_URL with stored credentials"
+      ).rejects.toThrow(AMBIENT_ORIGIN_ERROR);
 
       const provider = cursorProvider({
         config: { available: true },

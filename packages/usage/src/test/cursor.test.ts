@@ -3,6 +3,7 @@ import {
   createCursor,
   DEFAULT_CURSOR_API_ENDPOINT,
   exchangeCursorApiKey,
+  normalizeCursorApiEndpoint,
   readCursorLimits,
 } from "@foundry/usage/providers/cursor";
 import { describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { describe, expect, it } from "vitest";
 const DEFAULT_ENDPOINT_ERROR = /default Cursor endpoint/;
 const AMBIENT_ENDPOINT_ERROR = /non-default Cursor endpoint/;
 const OVERSIZED_ERROR = /exceeded maximum allowed size/;
+const QUERY_FRAGMENT_ERROR = /query or fragment/;
 
 describe("Cursor usage provider", () => {
   it("exchanges CURSOR_API_KEY on default origin with redirect: error and maps monthly plan usage windows", async () => {
@@ -222,5 +224,71 @@ describe("Cursor usage provider", () => {
         usedPercent: 80,
       }),
     ]);
+
+    expect(
+      () => normalizeCursorApiEndpoint("https://api2.cursor.sh?foo=1"),
+      "rejects query string in API endpoint"
+    ).toThrow(QUERY_FRAGMENT_ERROR);
+    expect(
+      () => normalizeCursorApiEndpoint("https://api2.cursor.sh#frag"),
+      "rejects fragment in API endpoint"
+    ).toThrow(QUERY_FRAGMENT_ERROR);
+    expect(
+      normalizeCursorApiEndpoint("https://proxy.example.com/cursor/"),
+      "preserves pathname prefix in API endpoint"
+    ).toBe("https://proxy.example.com/cursor");
+
+    const explicitKeyCalls: string[] = [];
+    const explicitKeyProvider = createCursor({
+      env: { CURSOR_AUTH_TOKEN: "ambient-shadow-token" },
+      fetch: async (input, init) => {
+        const url = String(input);
+        const auth = new Headers(init?.headers).get("authorization");
+        explicitKeyCalls.push(`${url}|${auth ?? ""}`);
+        if (url.endsWith("/auth/exchange_user_api_key")) {
+          return new Response(
+            JSON.stringify({ accessToken: "from-explicit-api-key" }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ planUsage: { totalPercentUsed: 15 } }),
+          { status: 200 }
+        );
+      },
+    });
+    const explicitUsage = createUsage();
+    explicitUsage.add(
+      explicitKeyProvider({ apiKey: "explicit-key-only", name: "explicit-key" })
+    );
+    const [explicitSnap] = await explicitUsage.query();
+    expect(explicitSnap?.failed).toBeUndefined();
+    expect(
+      explicitKeyCalls,
+      "explicit apiKey is not shadowed by ambient CURSOR_AUTH_TOKEN"
+    ).toEqual([
+      `${DEFAULT_CURSOR_API_ENDPOINT}/auth/exchange_user_api_key|Bearer explicit-key-only`,
+      `${DEFAULT_CURSOR_API_ENDPOINT}/aiserver.v1.DashboardService/GetCurrentPeriodUsage|Bearer from-explicit-api-key`,
+    ]);
+
+    let bodyCancelled = false;
+    await expect(
+      readCursorLimits({
+        authToken: "tok-stall",
+        fetch: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                bodyCancelled = true;
+              },
+              start: () => undefined,
+            }),
+            { status: 200 }
+          ),
+        timeoutMs: 30,
+      }),
+      "aborts stalled response body when timeoutMs expires"
+    ).rejects.toThrow();
+    expect(bodyCancelled, "stalled reader cancelled on timeout").toBe(true);
   });
 });

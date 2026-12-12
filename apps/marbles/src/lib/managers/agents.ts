@@ -1509,20 +1509,6 @@ async function openLocalDriverSession(
       nativeAutoReview: driver.capabilities.nativeAutoReview === true,
       supportedRuntimeModes: driver.capabilities.supportedRuntimeModes,
     });
-    const enforcedDriver = await guardCodexDriverPolicy(
-      executor.harness,
-      driver,
-      {
-        agentId: definition.id,
-        authorization: controls.authorization,
-        hasCallerApprovalHook: options.authority?.approvalHook !== undefined,
-        ...(controls.principalAttributes === undefined
-          ? {}
-          : { principalAttributes: controls.principalAttributes }),
-        profile: controls.profile,
-        sessionId: id,
-      }
-    );
     const tools = composeTools(
       skillRegistry?.tools,
       mcpTools,
@@ -1534,6 +1520,21 @@ async function openLocalDriverSession(
               sessionId: id,
             }),
           }
+    );
+    const enforcedDriver = await guardCodexDriverPolicy(
+      executor.harness,
+      driver,
+      {
+        agentId: definition.id,
+        attachedHostTools: Object.keys(tools),
+        authorization: controls.authorization,
+        hasCallerApprovalHook: options.authority?.approvalHook !== undefined,
+        ...(controls.principalAttributes === undefined
+          ? {}
+          : { principalAttributes: controls.principalAttributes }),
+        profile: controls.profile,
+        sessionId: id,
+      }
     );
     const session = createDriverSession(
       {

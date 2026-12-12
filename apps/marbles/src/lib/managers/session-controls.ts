@@ -389,6 +389,11 @@ const CURSOR_UNENFORCEABLE_ACTIONS = new Set([
   "web.fetch",
 ]);
 
+function isNonNativeToolCallTarget(targetValue: string): boolean {
+  const normalized = targetValue.trim().toLowerCase();
+  return normalized.length > 0 && !isCursorNativeCodingTool(normalized);
+}
+
 function isAttachedHostToolTarget(
   targetValue: string,
   attachedHostToolsLower: ReadonlySet<string>
@@ -403,22 +408,21 @@ function isAttachedHostToolTarget(
 
 function isStrictlyAttachedHostToolRestriction(
   restriction: PolicyRestriction,
-  attachedHostToolsLower: ReadonlySet<string>
+  attachedHostToolsLower: ReadonlySet<string> | undefined
 ): boolean {
   if (restriction.scope.action !== "tool.call") {
     return false;
   }
   const { target } = restriction.scope;
+  const check = (value: string): boolean =>
+    attachedHostToolsLower === undefined
+      ? isNonNativeToolCallTarget(value)
+      : isAttachedHostToolTarget(value, attachedHostToolsLower);
   if (target.kind === "exact") {
-    return isAttachedHostToolTarget(target.value, attachedHostToolsLower);
+    return check(target.value);
   }
   if (target.kind === "in") {
-    return (
-      target.values.length > 0 &&
-      target.values.every((value) =>
-        isAttachedHostToolTarget(value, attachedHostToolsLower)
-      )
-    );
+    return target.values.length > 0 && target.values.every(check);
   }
   return false;
 }
@@ -426,7 +430,16 @@ function isStrictlyAttachedHostToolRestriction(
 async function assertCursorPolicyEnforceable(
   options: CodexPolicyCheckOptions
 ): Promise<void> {
-  resolveCursorPosture(options.profile, {
+  const profileToValidate =
+    options.attachedHostTools === undefined
+      ? {
+          ...options.profile,
+          disallowedTools: options.profile.disallowedTools.filter(
+            (tool) => tool.trim().length === 0 || isCursorNativeCodingTool(tool)
+          ),
+        }
+      : options.profile;
+  resolveCursorPosture(profileToValidate, {
     ...(options.attachedHostTools === undefined
       ? {}
       : { attachedHostTools: options.attachedHostTools }),
@@ -452,9 +465,12 @@ async function assertCursorPolicyEnforceable(
           options.sessionId
         )
       : undefined;
-  const attachedHostToolsLower = new Set(
-    (options.attachedHostTools ?? []).map((tool) => tool.trim().toLowerCase())
-  );
+  const attachedHostToolsLower =
+    options.attachedHostTools === undefined
+      ? undefined
+      : new Set(
+          options.attachedHostTools.map((tool) => tool.trim().toLowerCase())
+        );
   for (const restriction of effectiveRestrictions) {
     if (!isEnforcedCodexRestriction(restriction, reachableGrantIds)) {
       continue;

@@ -10,6 +10,7 @@ export const CURSOR_PREBAKED_EXECUTABLE =
   "/opt/foundry/bin/foundry-cursor-worker";
 
 export const CURSOR_RESERVED_ENVIRONMENT = [
+  "BUN_OPTIONS",
   "CURSOR_API_KEY",
   "CURSOR_AUTH_TOKEN",
   "CURSOR_API_ENDPOINT",
@@ -22,7 +23,13 @@ export const CURSOR_RESERVED_ENVIRONMENT = [
   "CURSOR_SDK_SANDBOX_BINARY",
   "CURSOR_TREE_SITTER_VENDOR_DIR",
   "CURSOR_WEBSITE_URL",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
   "GROK_BUILD_API_KEY",
+  "LD_AUDIT",
+  "LD_LIBRARY_PATH",
+  "LD_PRELOAD",
   "NODE_OPTIONS",
   "NODE_TLS_REJECT_UNAUTHORIZED",
   ...TRANSPORT_TRUST_ENVIRONMENT,
@@ -30,6 +37,7 @@ export const CURSOR_RESERVED_ENVIRONMENT = [
 
 export interface CursorGuestAuth {
   readonly apiKey: string;
+  readonly backendUrl?: string;
   readonly kind: "apiKey";
 }
 
@@ -49,28 +57,38 @@ export function createCursorGuestDescriptor(
           "Sandbox oauthToken override is not supported for Grok Build."
         );
       }
-      const { resolveCursorApiKey } = await import(
-        "@foundry/models/providers/cursor"
-      );
-      const apiKey =
-        authOptions.apiKey?.trim() ||
-        options.apiKey?.trim() ||
-        (
-          await resolveCursorApiKey({
-            ...(options.credentialsPath === undefined
-              ? {}
-              : { credentialsPath: options.credentialsPath }),
-            ...(authOptions.env === undefined ? {} : { env: authOptions.env }),
-          })
-        )?.apiKey;
-      if (!apiKey) {
+      const explicitApiKey =
+        authOptions.apiKey?.trim() || options.apiKey?.trim();
+      if (explicitApiKey) {
+        return { apiKey: explicitApiKey, kind: "apiKey" };
+      }
+      const { resolveBoundCursorBackendUrl, resolveCursorApiKey } =
+        await import("@foundry/models/providers/cursor");
+      const resolved = await resolveCursorApiKey({
+        ...(options.credentialsPath === undefined
+          ? {}
+          : { credentialsPath: options.credentialsPath }),
+        ...(authOptions.env === undefined ? {} : { env: authOptions.env }),
+      });
+      if (resolved === undefined) {
         throw new Error(
           "Grok Build sandbox sessions require CURSOR_API_KEY or a host Grok Build login."
         );
       }
-      return { apiKey, kind: "apiKey" };
+      const backendUrl = resolveBoundCursorBackendUrl(
+        resolved,
+        authOptions.env
+      );
+      return {
+        apiKey: resolved.apiKey,
+        ...(backendUrl === undefined ? {} : { backendUrl }),
+        kind: "apiKey",
+      };
     },
-    env: (state) => ({
+    env: (state, auth) => ({
+      ...(auth.backendUrl === undefined
+        ? {}
+        : { CURSOR_BACKEND_URL: auth.backendUrl }),
       CURSOR_STATE_DIR: `${state}/cursor`,
     }),
     prebakedExecutable:

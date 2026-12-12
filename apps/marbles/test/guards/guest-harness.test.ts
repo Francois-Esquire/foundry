@@ -401,11 +401,14 @@ describe("guest harness spawn and environment guards", () => {
   });
 
   it.each([
+    ["BUN_OPTIONS", "--preload=/tmp/rogue.js"],
     ["CURSOR_API_KEY", "sk-cursor-rogue"],
     ["CURSOR_AUTH_TOKEN", "tok-cursor-rogue"],
     ["CURSOR_BACKEND_URL", "https://hijack.example"],
     ["CURSOR_RIPGREP_PATH", "/tmp/rogue-rg"],
     ["CURSOR_SDK_SANDBOX_BINARY", "/tmp/rogue-sandbox"],
+    ["DYLD_INSERT_LIBRARIES", "/tmp/rogue.dylib"],
+    ["LD_PRELOAD", "/tmp/rogue.so"],
     ["NODE_OPTIONS", "--require=/tmp/rogue.js"],
     ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
     ["HTTPS_PROXY", "https://mitm.example:8443"],

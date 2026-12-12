@@ -25,6 +25,7 @@ export {
   loginCursorSdk,
   type ResolvedCursorCredentials,
   readStoredCursorCredentials,
+  resolveBoundCursorBackendUrl,
   resolveCursorApiKey,
   type StoredCursorCredentials,
   validateCursorBackendUrl,

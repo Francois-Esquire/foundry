@@ -54,12 +54,18 @@ export const createCursor = (machine: CursorMachine = {}) => {
       const explicitEndpoint =
         text(options.apiEndpoint) ?? text(machine.apiEndpoint);
       const explicitAuthToken = text(options.authToken);
+      const explicitApiKey = text(options.apiKey);
       const apiEndpoint = explicitEndpoint ?? text(env.CURSOR_API_ENDPOINT);
-      const authToken = explicitAuthToken ?? text(env.CURSOR_AUTH_TOKEN);
+      const authToken =
+        explicitAuthToken ??
+        (explicitApiKey === undefined
+          ? text(env.CURSOR_AUTH_TOKEN)
+          : undefined);
       const apiKey =
-        text(options.apiKey) ??
-        text(env.CURSOR_API_KEY) ??
-        text(env.GROK_BUILD_API_KEY);
+        explicitApiKey ??
+        (explicitAuthToken === undefined
+          ? (text(env.CURSOR_API_KEY) ?? text(env.GROK_BUILD_API_KEY))
+          : undefined);
       return {
         allowCustomEndpoint:
           explicitEndpoint !== undefined && explicitAuthToken !== undefined,

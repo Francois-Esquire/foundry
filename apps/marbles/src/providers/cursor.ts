@@ -28,6 +28,7 @@ import { providerInstalled } from "~/providers/installed";
 const SETTINGS = z.strictObject({
   apiEndpoint: z.httpUrl().optional(),
   apiKey: credentialReference.optional(),
+  authToken: credentialReference.optional(),
   backendUrl: z.httpUrl().optional(),
   credentialsPath: z
     .string()
@@ -82,6 +83,9 @@ export const cursor = configurableProvider<CursorSettings>(
       const env = cursorEnvironment(host, settings);
       const explicitApiKey = settings.apiKey
         ? credential(host, settings.apiKey)
+        : undefined;
+      const explicitAuthToken = settings.authToken
+        ? credential(host, settings.authToken)
         : undefined;
       const sdkInstalled = providerInstalled("@cursor/sdk");
       const textGenerator = createCatalogTextGenerator(
@@ -146,6 +150,9 @@ export const cursor = configurableProvider<CursorSettings>(
             ? {}
             : { apiEndpoint: settings.apiEndpoint }),
           ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+          ...(explicitAuthToken === undefined
+            ? {}
+            : { authToken: explicitAuthToken }),
           env,
           name: id,
         }),
@@ -196,7 +203,7 @@ export const cursor = configurableProvider<CursorSettings>(
         signal,
       });
     },
-    secrets: ["apiKey"],
+    secrets: ["apiKey", "authToken"],
     settings: SETTINGS,
   },
   { [DEFAULT_PROVIDER]: { value: true } }

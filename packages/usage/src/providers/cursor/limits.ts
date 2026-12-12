@@ -145,5 +145,5 @@ export async function readCursorLimits(
       `Grok Build usage request failed with HTTP ${response.status}.`
     );
   }
-  return decodeCursorUsageReading(await readBoundedJson(response));
+  return decodeCursorUsageReading(await readBoundedJson(response, signal));
 }

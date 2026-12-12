@@ -105,6 +105,7 @@ export function createCursorDriver(
   let running = false;
   let acceptingEvents = false;
   let deferredInterrupt = false;
+  let interruptRequested = false;
   let removeTurnAbort: (() => void) | undefined;
   let turnSettled: PromiseWithResolvers<void> | undefined;
   const seenHostToolCallIds = new Set<string>();
@@ -113,6 +114,7 @@ export function createCursorDriver(
     running = false;
     acceptingEvents = false;
     deferredInterrupt = false;
+    interruptRequested = false;
     activeSendId = undefined;
     currentRun = undefined;
     seenHostToolCallIds.clear();
@@ -292,6 +294,10 @@ export function createCursorDriver(
         signal: processAbort.signal,
       }
     );
+    if (interruptRequested) {
+      await Promise.resolve(child.kill()).catch(() => undefined);
+      return;
+    }
     events = createCursorEvents({
       agentId: options.agentId,
       isAccepting: () => acceptingEvents,
@@ -441,6 +447,40 @@ export function createCursorDriver(
         : { nativeCodingTools: options.nativeCodingTools }),
     });
 
+  const abortForEarlyInterrupt = async (): Promise<boolean> => {
+    if (!interruptRequested) {
+      return false;
+    }
+    const livePeer = peer;
+    queue?.push({ type: "abort" });
+    livePeer?.close(new Error("Cursor turn interrupted."));
+    processAbort?.abort();
+    if (livePeer !== undefined) {
+      await livePeer.settled.catch(() => undefined);
+    }
+    finishTurn();
+    return true;
+  };
+
+  const cancelSentTurn = async (
+    livePeer: JsonRpcPeer,
+    sendId: string
+  ): Promise<void> => {
+    const settled = turnSettled?.promise;
+    const cancelAccepted = await livePeer
+      .request("cancel", { sendId }, { timeoutMs: WORKER_CLOSE_TIMEOUT_MS })
+      .then(
+        () => true,
+        () => false
+      );
+    if (cancelAccepted && settled !== undefined && running) {
+      await awaitWithTimeout(settled, WORKER_CANCEL_GRACE_MS);
+    }
+    if (peer === livePeer && running) {
+      livePeer.close(new Error("Cursor turn interrupted."));
+    }
+  };
+
   const dispatchTurn = async (
     livePeer: JsonRpcPeer,
     run: DriverRun,
@@ -454,7 +494,13 @@ export function createCursorDriver(
       posture,
       customTools
     );
+    if (await abortForEarlyInterrupt()) {
+      return;
+    }
     await run.onSessionId(nativeAgentId as string);
+    if (await abortForEarlyInterrupt()) {
+      return;
+    }
     sendCounter += 1;
     const requestedSendId = `send-${sendCounter}`;
     activeSendId = requestedSendId;
@@ -468,8 +514,13 @@ export function createCursorDriver(
         sessionId: workerSessionId,
       })
     );
-    if (running) {
-      activeSendId = nonEmpty(sent.sendId) ?? requestedSendId;
+    if (!running) {
+      return;
+    }
+    const finalSendId = nonEmpty(sent.sendId) ?? requestedSendId;
+    activeSendId = finalSendId;
+    if (interruptRequested) {
+      await cancelSentTurn(livePeer, finalSendId);
     }
   };
 
@@ -494,19 +545,12 @@ export function createCursorDriver(
       if (!running) {
         return;
       }
+      interruptRequested = true;
       const livePeer = peer;
       const sendId = activeSendId;
-      const settled = turnSettled?.promise;
       if (livePeer && sendId) {
-        const cancelAccepted = await livePeer
-          .request("cancel", { sendId }, { timeoutMs: WORKER_CLOSE_TIMEOUT_MS })
-          .then(
-            () => true,
-            () => false
-          );
-        if (cancelAccepted && settled !== undefined && running) {
-          await awaitWithTimeout(settled, WORKER_CANCEL_GRACE_MS);
-        }
+        await cancelSentTurn(livePeer, sendId);
+        return;
       }
       if (livePeer && peer === livePeer && running) {
         livePeer.close(new Error("Cursor turn interrupted."));
@@ -520,21 +564,28 @@ export function createCursorDriver(
       running = true;
       acceptingEvents = false;
       deferredInterrupt = false;
+      interruptRequested = false;
       seenHostToolCallIds.clear();
       turnSettled = Promise.withResolvers<void>();
+      queue = eventStream<StreamPart>();
       let rpcTouched = false;
 
       try {
         const posture = resolveTurnPosture(run);
         const text = inputText(run.input);
         const customTools = await serializeHostTools(run);
+        if (await abortForEarlyInterrupt()) {
+          return queue.stream;
+        }
         run.signal.throwIfAborted();
         currentRun = run;
-        queue = eventStream<StreamPart>();
         rpcTouched = true;
 
         if (!peer) {
           await startWorker(run);
+        }
+        if (await abortForEarlyInterrupt()) {
+          return queue.stream;
         }
         const livePeer = peer;
         if (!livePeer) {
