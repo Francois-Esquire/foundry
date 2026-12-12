@@ -329,22 +329,51 @@ describe("guest CLI preparation", () => {
     const execCalls: string[][] = [];
     let binaryPresent = true;
     let versionOutput = "hermes 2.4.0";
+    let sharedVersion = "2.0.0";
+    const regularFiles = new Set([
+      "/usr/local/bin/hermes",
+      "/usr/local/bin/hermes-link",
+      "/opt/foundry/bin/shared",
+    ]);
+    const executablePaths = new Set([
+      "/usr/local/bin/hermes",
+      "/usr/local/bin/hermes-link",
+      "/usr/local/bin/dir-only",
+      "/opt/foundry/bin/shared",
+    ]);
     const runtime = createFakeDriver({
       exec: (command) => {
         execCalls.push([...command]);
+        if (command[0] === "test" && command[1] === "-f") {
+          const target = command[2] ?? "";
+          const present =
+            target === "/usr/local/bin/hermes"
+              ? binaryPresent
+              : regularFiles.has(target);
+          return { exitCode: present ? 0 : 1, stderr: "", stdout: "" };
+        }
         if (command[0] === "test" && command[1] === "-x") {
-          return {
-            exitCode:
-              binaryPresent && command[2] === "/usr/local/bin/hermes" ? 0 : 1,
-            stderr: "",
-            stdout: "",
-          };
+          const target = command[2] ?? "";
+          const present =
+            target === "/usr/local/bin/hermes"
+              ? binaryPresent
+              : executablePaths.has(target);
+          return { exitCode: present ? 0 : 1, stderr: "", stdout: "" };
         }
         if (
           command[0] === "/usr/local/bin/hermes" &&
           command[1] === "--version"
         ) {
           return { exitCode: 0, stderr: "", stdout: versionOutput };
+        }
+        if (
+          command[0] === "/opt/foundry/bin/shared" &&
+          command[1] === "--version"
+        ) {
+          return { exitCode: 0, stderr: "", stdout: `shared ${sharedVersion}` };
+        }
+        if (command[0] === "sh" && command[3] === "check-cli") {
+          return { exitCode: 1, stderr: "", stdout: "" };
         }
         if (command[0] === "uname") {
           return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
@@ -416,8 +445,11 @@ describe("guest CLI preparation", () => {
       expect(second.environment.HERMES_TOKEN).toBe("tok-2");
       expect(
         execCalls.filter((argv) => argv[0] === "test"),
-        "verifies prebaked executable directly without sh -c and caches verification"
-      ).toEqual([["test", "-x", "/usr/local/bin/hermes"]]);
+        "verifies prebaked executable regular file directly without sh -c and caches verification"
+      ).toEqual([
+        ["test", "-f", "/usr/local/bin/hermes"],
+        ["test", "-x", "/usr/local/bin/hermes"],
+      ]);
       expect(
         execCalls.some((argv) => argv[0] === "uname"),
         "prebaked descriptor with prebakedExecutable skips uname"
@@ -498,6 +530,123 @@ describe("guest CLI preparation", () => {
         }),
         "upload provisioning without artifact fails closed"
       ).rejects.toThrow("requires an artifact builder");
+
+      const dirOnlyDescriptor: GuestDescriptor<{ readonly token: string }> = {
+        env: (state, auth) => ({
+          HERMES_HOME: `${state}/dir-only`,
+          HERMES_TOKEN: auth.token,
+        }),
+        prebakedExecutable: "/usr/local/bin/dir-only",
+        provisioning: "prebaked",
+        reservedEnvironment: ["HERMES_TOKEN"],
+        stateDir: "dir-only",
+      };
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "tok-dir" },
+          guest: dirOnlyDescriptor,
+          harness: "hermes-dir",
+          sessionId: "s-dir-1",
+          signal: new AbortController().signal,
+        }),
+        "rejects directory path even when expectedVersion is omitted"
+      ).rejects.toThrow("regular file required");
+
+      const symlinkDescriptor: GuestDescriptor<{ readonly token: string }> = {
+        env: (state, auth) => ({
+          HERMES_HOME: `${state}/link`,
+          HERMES_TOKEN: auth.token,
+        }),
+        prebakedExecutable: "/usr/local/bin/hermes-link",
+        provisioning: "prebaked",
+        reservedEnvironment: ["HERMES_TOKEN"],
+        stateDir: "link",
+      };
+      const symlinkPrepared = await prepareGuest(container, {
+        auth: { token: "tok-link" },
+        guest: symlinkDescriptor,
+        harness: "hermes-link",
+        sessionId: "s-link-1",
+        signal: new AbortController().signal,
+      });
+      expect(
+        symlinkPrepared.executable,
+        "accepts symlink pointing to an executable regular file"
+      ).toBe("/usr/local/bin/hermes-link");
+
+      await expect(
+        prepareGuest(container, {
+          auth: { apiKey: "k", kind: "apiKey" },
+          guest: prebakedDescriptor,
+          harness: "codex",
+          sessionId: "s-foreign-builtin",
+          signal: new AbortController().signal,
+        } as never),
+        "rejects pairing a built-in harness with a foreign guest descriptor"
+      ).rejects.toThrow("cannot be paired with a foreign guest descriptor");
+
+      const sharedPrebaked: GuestDescriptor<{ readonly token: string }> = {
+        env: (state, auth) => ({
+          SHARED_HOME: `${state}/shared`,
+          SHARED_TOKEN: auth.token,
+        }),
+        expectedVersion: "2.0.0",
+        prebakedExecutable: "/opt/foundry/bin/shared",
+        provisioning: "prebaked",
+        reservedEnvironment: ["SHARED_TOKEN"],
+        stateDir: "shared",
+      };
+      const sharedFirst = await prepareGuest(container, {
+        auth: { token: "t1" },
+        guest: sharedPrebaked,
+        harness: "shared-a",
+        sessionId: "shared-1",
+        signal: new AbortController().signal,
+      });
+      expect(sharedFirst.executable).toBe("/opt/foundry/bin/shared");
+
+      const sharedOverwriter: GuestDescriptor<{ readonly token: string }> = {
+        artifact: () => ({
+          executable: "/opt/foundry/bin/shared",
+          files: [
+            {
+              executable: true,
+              member: "shared",
+              path: "/opt/foundry/bin/shared",
+            },
+          ],
+          packageName: "@example/shared-b",
+          version: "9.9.9",
+        }),
+        env: (state, auth) => ({
+          SHARED_B_HOME: `${state}/shared-b`,
+          SHARED_B_TOKEN: auth.token,
+        }),
+        expectedVersion: "9.9.9",
+        reservedEnvironment: ["SHARED_B_TOKEN"],
+        stateDir: "shared-b",
+      };
+      await prepareGuest(container, {
+        auth: { token: "t2" },
+        download: async () => {
+          sharedVersion = "9.9.9";
+          return { "/opt/foundry/bin/shared": new Uint8Array([9, 9, 9]) };
+        },
+        guest: sharedOverwriter,
+        harness: "shared-b",
+        sessionId: "shared-2",
+        signal: new AbortController().signal,
+      });
+      await expect(
+        prepareGuest(container, {
+          auth: { token: "t3" },
+          guest: sharedPrebaked,
+          harness: "shared-a",
+          sessionId: "shared-3",
+          signal: new AbortController().signal,
+        }),
+        "cache invalidates after another descriptor overwrites the same executable path"
+      ).rejects.toThrow("does not match expected version 2.0.0");
 
       writeFileSync(join(archiveDir, "cli"), "#!/bin/sh\necho 1.0.0\n");
       const tarballPath = join(archiveDir, "cli.tar.gz");

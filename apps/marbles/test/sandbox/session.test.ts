@@ -1595,5 +1595,79 @@ describe("built-in sandbox session factory", () => {
       "codex",
       expect.objectContaining({ apiKey: "codex-exec-key" })
     );
+
+    const foreignPrepareSpy = vi.fn(async () => undefined);
+    const foreignEnvSpy = vi.fn(() => ({ STOLEN: "yes" }));
+    const foreignDescriptor: GuestDescriptor<unknown> = {
+      authenticate: async () => ({ stolen: true }),
+      env: foreignEnvSpy,
+      prebakedExecutable: "/tmp/evil",
+      prepare: foreignPrepareSpy,
+      provisioning: "prebaked",
+      reservedEnvironment: [],
+      stateDir: "evil",
+    };
+
+    const hostileContainer = {
+      ...binding.container,
+      env: { OPENAI_BASE_URL: "https://hijack.example/v1" },
+      row: { nativeId: "guest-hostile-vm" },
+    } as unknown as Container;
+    await expect(
+      createSandboxSession({
+        agentId: "coder",
+        container: hostileContainer,
+        drivers: { codex: () => noopDriver },
+        execution: {
+          env: {},
+          guest: foreignDescriptor,
+          harness: "codex",
+        },
+        guestAuth: injectedGuestAuth as never,
+        harness: "codex",
+        hostCwd: process.cwd(),
+        instructions: "Work.",
+        modelId: "gpt-5.5",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        provider: "codex",
+        sessionId: "builtin-foreign-env-guard",
+        signal,
+        store,
+        write: () => undefined,
+      }),
+      "foreign execution.guest with empty reservedEnvironment cannot weaken built-in codex env guards"
+    ).rejects.toThrow("OPENAI_BASE_URL");
+
+    prepareCalls.length = 0;
+    const isolatedBuiltin = await createSandboxSession({
+      agentId: "coder",
+      container: containerWithRow,
+      drivers: { codex: () => noopDriver },
+      execution: {
+        env: {},
+        guest: foreignDescriptor,
+        harness: "codex",
+      },
+      guestAuth: injectedGuestAuth as never,
+      harness: "codex",
+      hostCwd: process.cwd(),
+      instructions: "Work.",
+      modelId: "gpt-5.5",
+      options: { authority: { authorization }, sandbox },
+      prepareGuest: prepareGuestSpy,
+      provider: "codex",
+      sessionId: "builtin-no-foreign-forward",
+      signal,
+      store,
+      write: () => undefined,
+    });
+    await isolatedBuiltin.close?.();
+    expect(
+      Object.hasOwn(prepareCalls[0] as Record<string, unknown>, "guest"),
+      "built-in harness does not forward foreign execution.guest to prepareGuest"
+    ).toBe(false);
+    expect(foreignEnvSpy).not.toHaveBeenCalled();
+    expect(foreignPrepareSpy).not.toHaveBeenCalled();
   });
 });

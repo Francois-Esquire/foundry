@@ -228,10 +228,55 @@ interface PrepareDynamicGuestOptions<H extends string = string>
   readonly harness: DynamicHarness<H>;
 }
 
+interface CachedPreparedExecutable {
+  readonly executable: string;
+  readonly generation: number;
+}
+
+const containerPathGenerations = new WeakMap<Container, Map<string, number>>();
+
 const preparedHarnesses = new WeakMap<
   Container,
-  WeakMap<GuestDescriptor<unknown>, Map<string, string>>
+  WeakMap<GuestDescriptor<unknown>, Map<string, CachedPreparedExecutable>>
 >();
+
+function currentPathGeneration(container: Container, path: string): number {
+  return containerPathGenerations.get(container)?.get(path) ?? 0;
+}
+
+function bumpPathGenerations(
+  container: Container,
+  paths: readonly string[]
+): void {
+  let generations = containerPathGenerations.get(container);
+  if (generations === undefined) {
+    generations = new Map();
+    containerPathGenerations.set(container, generations);
+  }
+  for (const path of new Set(paths)) {
+    generations.set(path, (generations.get(path) ?? 0) + 1);
+  }
+}
+
+function getCachedPreparedExecutable(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  cacheKey: string
+): string | undefined {
+  const cached = preparedHarnesses
+    .get(container)
+    ?.get(descriptor)
+    ?.get(cacheKey);
+  if (cached === undefined) {
+    return undefined;
+  }
+  if (
+    cached.generation !== currentPathGeneration(container, cached.executable)
+  ) {
+    return undefined;
+  }
+  return cached.executable;
+}
 
 function cachePreparedExecutable(
   container: Container,
@@ -249,7 +294,10 @@ function cachePreparedExecutable(
     cached = new Map();
     byDescriptor.set(descriptor, cached);
   }
-  cached.set(cacheKey, executable);
+  cached.set(cacheKey, {
+    executable,
+    generation: currentPathGeneration(container, executable),
+  });
 }
 
 function assertValidStateDir(stateDir: string): void {
@@ -297,20 +345,23 @@ async function preparePrebakedGuest(
   );
   const cacheKey = `${options.harness}:${options.provisioning}:${validExecutable}:${descriptor.expectedVersion ?? ""}`;
   await exec(["mkdir", "-p", `${options.state}/${descriptor.stateDir}`]);
-  const cached = preparedHarnesses
-    .get(container)
-    ?.get(descriptor)
-    ?.get(cacheKey);
+  const cached = getCachedPreparedExecutable(container, descriptor, cacheKey);
   if (cached !== undefined) {
     return cached;
   }
-  const exists = await container.commands.exec(
-    ["test", "-x", validExecutable],
+  const regularFile = await container.commands.exec(
+    ["test", "-f", validExecutable],
     { signal: options.signal }
   );
-  if (exists.exitCode !== 0) {
+  const executableFile =
+    regularFile.exitCode === 0
+      ? await container.commands.exec(["test", "-x", validExecutable], {
+          signal: options.signal,
+        })
+      : { exitCode: 1 };
+  if (regularFile.exitCode !== 0 || executableFile.exitCode !== 0) {
     throw new Error(
-      `Pre-baked guest CLI for "${options.harness}" is missing or not executable at "${validExecutable}".`
+      `Pre-baked guest CLI for "${options.harness}" is missing or not executable (regular file required) at "${validExecutable}".`
     );
   }
   if (descriptor.expectedVersion !== undefined) {
@@ -344,10 +395,7 @@ async function prepareArtifactGuest(
   exec: (argv: string[]) => Promise<string>
 ): Promise<string> {
   const cacheKey = `${options.harness}:${options.provisioning}:${descriptor.expectedVersion ?? ""}`;
-  const cached = preparedHarnesses
-    .get(container)
-    ?.get(descriptor)
-    ?.get(cacheKey);
+  const cached = getCachedPreparedExecutable(container, descriptor, cacheKey);
   if (cached !== undefined) {
     await exec(["mkdir", "-p", `${options.state}/${descriptor.stateDir}`]);
     return cached;
@@ -397,6 +445,10 @@ async function prepareArtifactGuest(
       descriptor.releaseBaseURL
     );
     await container.files.copyIn(files);
+    bumpPathGenerations(container, [
+      ...Object.keys(files),
+      artifact.executable,
+    ]);
     for (const file of artifact.files) {
       await exec(["chmod", file.executable ? "755" : "644", file.path]);
     }
@@ -445,6 +497,15 @@ export async function prepareGuest(
     }
     return result.stdout;
   };
+  if (
+    isCliHarness(options.harness) &&
+    options.guest !== undefined &&
+    options.guest !== CLI_HARNESSES[options.harness]
+  ) {
+    throw new Error(
+      `Built-in harness "${options.harness}" cannot be paired with a foreign guest descriptor.`
+    );
+  }
   const descriptor =
     options.guest ??
     (isCliHarness(options.harness)

@@ -319,17 +319,31 @@ export function isGuestArchitecture(name: string): name is GuestArchitecture {
   return Object.hasOwn(NPM_ARCHITECTURE, name);
 }
 
+export function reservedEnvironmentFor(
+  harness: string,
+  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
+): readonly string[] {
+  const builtin = isCliHarness(harness)
+    ? CLI_HARNESSES[harness].reservedEnvironment
+    : undefined;
+  if (builtin === undefined) {
+    return guest?.reservedEnvironment ?? [];
+  }
+  if (guest === undefined) {
+    return builtin;
+  }
+  return [...new Set([...builtin, ...guest.reservedEnvironment])];
+}
+
 export function assertSafeContainerEnvironment(
   harness: string,
   containerEnv: Readonly<Record<string, string>>,
   guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
 ): void {
-  const descriptor =
-    guest ?? (isCliHarness(harness) ? CLI_HARNESSES[harness] : undefined);
-  if (descriptor === undefined) {
+  const reservedEnvironment = reservedEnvironmentFor(harness, guest);
+  if (reservedEnvironment.length === 0) {
     return;
   }
-  const { reservedEnvironment } = descriptor;
   const conflicts = reservedEnvironment.filter(
     (key) => Object.hasOwn(containerEnv, key) && containerEnv[key] !== undefined
   );

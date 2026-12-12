@@ -11,10 +11,9 @@ import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
 import {
   assertSafeContainerEnvironment,
-  CLI_HARNESSES,
   type CliHarness,
   type GuestAuth,
-  isCliHarness,
+  reservedEnvironmentFor,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
@@ -187,23 +186,22 @@ function assertSafeSpawnEnvironment(
   baseEnvironment: Readonly<Record<string, string>>,
   driverEnvironment?: Readonly<Record<string, string>>
 ): void {
-  const descriptor =
-    settings.execution?.guest ??
-    (isCliHarness(settings.harness)
-      ? CLI_HARNESSES[settings.harness]
-      : undefined);
-  if (descriptor === undefined) {
+  const reservedEnvironment = reservedEnvironmentFor(
+    settings.harness,
+    settings.execution?.guest
+  );
+  if (reservedEnvironment.length === 0) {
     return;
   }
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,
-    descriptor
+    settings.execution?.guest
   );
   if (!driverEnvironment) {
     return;
   }
-  const conflicts = descriptor.reservedEnvironment.filter(
+  const conflicts = reservedEnvironment.filter(
     (key) =>
       Object.hasOwn(driverEnvironment, key) &&
       driverEnvironment[key] !== undefined &&

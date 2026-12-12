@@ -389,7 +389,9 @@ async function prepareGuestForDriver(
   }
   const guest = await prepare(container, {
     auth,
-    ...(descriptor === undefined ? {} : { guest: descriptor }),
+    ...(!isCliHarness(harness) && descriptor !== undefined
+      ? { guest: descriptor }
+      : {}),
     harness,
     sessionId: settings.sessionId,
     signal: settings.signal,
@@ -401,12 +403,10 @@ function usesHostCodingToolsFor(
   harness: string,
   execution: Execution | undefined
 ): boolean {
-  if (execution?.guest?.usesHostCodingTools !== undefined) {
-    return execution.guest.usesHostCodingTools;
+  if (isCliHarness(harness)) {
+    return CLI_HARNESSES[harness].usesHostCodingTools ?? false;
   }
-  return isCliHarness(harness)
-    ? (CLI_HARNESSES[harness].usesHostCodingTools ?? false)
-    : false;
+  return execution?.guest?.usesHostCodingTools ?? false;
 }
 
 function sandboxProviderInstanceId(

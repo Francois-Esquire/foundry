@@ -45,6 +45,38 @@ const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
 const PROCESS_EXIT_WAIT_MS = 2000;
 const SINGLE_JSON_FENCE_PATTERN =
   /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
+const SAFE_INHERITED_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "TERM",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+] as const;
+
+function resolveGeneratorEnv(
+  configured: Readonly<Record<string, string>> | undefined
+): Record<string, string> {
+  if (configured !== undefined) {
+    return { ...configured };
+  }
+  const inherited: Record<string, string> = {};
+  for (const key of SAFE_INHERITED_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) {
+      inherited[key] = value;
+    }
+  }
+  return inherited;
+}
 
 export interface AcpTextGeneratorOptions {
   readonly acceptedProtocolVersions?: readonly number[];
@@ -86,7 +118,7 @@ function defaultSpawn(): CliSpawn {
     const child = spawn(command, args, {
       cwd,
       detached: true,
-      env: { ...process.env, ...env },
+      env: { ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -436,79 +468,86 @@ export function createAcpTextGenerator(
   ): Promise<TextGenerationResult> => {
     request.signal?.throwIfAborted();
     const tempDir = await mkdtemp(join(tmpdir(), "foundry-acp-text-"));
-    await chmod(tempDir, 0o700);
-    const { cleanup, controller } = createRunAbort(
-      request.signal,
-      config.timeoutMs,
-      label
-    );
-    const state: TextSessionState = {
-      acceptingEvents: false,
-      activeSessionId: undefined,
-      activeSettle: undefined,
-      chunks: [],
-      latestUsage: undefined,
-      promptResponseWatermark: undefined,
-    };
-    let child: CliProcess | undefined;
-    let killChild: (() => Promise<void>) | undefined;
-    let connection: AcpConnection | undefined;
-
     try {
-      const rawChild = await spawnFn(
-        [config.executable, ...(config.argv ?? [])],
-        {
-          cwd: tempDir,
-          env: config.env ?? {},
+      await chmod(tempDir, 0o700);
+      const { cleanup, controller } = createRunAbort(
+        request.signal,
+        config.timeoutMs,
+        label
+      );
+      const state: TextSessionState = {
+        acceptingEvents: false,
+        activeSessionId: undefined,
+        activeSettle: undefined,
+        chunks: [],
+        latestUsage: undefined,
+        promptResponseWatermark: undefined,
+      };
+      let child: CliProcess | undefined;
+      let killChild: (() => Promise<void>) | undefined;
+      let connection: AcpConnection | undefined;
+
+      try {
+        const rawChild = await spawnFn(
+          [config.executable, ...(config.argv ?? [])],
+          {
+            cwd: tempDir,
+            env: resolveGeneratorEnv(config.env),
+            signal: controller.signal,
+          }
+        );
+        let killPromise: Promise<void> | undefined;
+        const killOnce = (): Promise<void> => {
+          if (killPromise === undefined) {
+            killPromise = Promise.resolve()
+              .then(() => rawChild.kill())
+              .catch(() => undefined);
+          }
+          return killPromise;
+        };
+        killChild = killOnce;
+        child = {
+          ...rawChild,
+          kill: killOnce,
+        };
+        const liveConnection = new AcpConnection(child, {
+          label,
+          onClose: () => {
+            state.activeSettle?.cancel();
+          },
+          onMessage: (method, params, id, seq) => {
+            handleIncomingRpc(liveConnection, state, method, params, id, seq);
+          },
           signal: controller.signal,
+        });
+        connection = liveConnection;
+        return await runSession(
+          liveConnection,
+          state,
+          tempDir,
+          request,
+          schema,
+          controller.signal
+        );
+      } catch (error) {
+        if (
+          controller.signal.aborted &&
+          controller.signal.reason instanceof Error
+        ) {
+          throw controller.signal.reason;
         }
-      );
-      let killPromise: Promise<void> | undefined;
-      const killOnce = (): Promise<void> => {
-        killPromise ??= Promise.resolve(rawChild.kill()).catch(() => undefined);
-        return killPromise;
-      };
-      killChild = killOnce;
-      child = {
-        ...rawChild,
-        kill: killOnce,
-      };
-      const liveConnection = new AcpConnection(child, {
-        label,
-        onClose: () => {
-          state.activeSettle?.cancel();
-        },
-        onMessage: (method, params, id, seq) => {
-          handleIncomingRpc(liveConnection, state, method, params, id, seq);
-        },
-        signal: controller.signal,
-      });
-      connection = liveConnection;
-      return await runSession(
-        liveConnection,
-        state,
-        tempDir,
-        request,
-        schema,
-        controller.signal
-      );
-    } catch (error) {
-      if (
-        controller.signal.aborted &&
-        controller.signal.reason instanceof Error
-      ) {
-        throw controller.signal.reason;
+        throw error;
+      } finally {
+        state.activeSettle?.cancel();
+        cleanup();
+        connection?.close(new Error(`${label} completed.`));
+        await killChild?.();
+        await connection?.settled.catch(() => undefined);
+        if (child !== undefined) {
+          await awaitChildExit(child);
+        }
       }
-      throw error;
     } finally {
-      state.activeSettle?.cancel();
-      cleanup();
-      connection?.close(new Error(`${label} completed.`));
-      await killChild?.();
-      await connection?.settled.catch(() => undefined);
-      if (child !== undefined) {
-        await awaitChildExit(child);
-      }
       await rm(tempDir, { force: true, recursive: true }).catch(
         () => undefined
       );

@@ -3646,6 +3646,131 @@ describe("the generic ACP turn driver", () => {
       "interrupt during postPromptSettleMs emits abort rather than finish"
     ).toMatchObject({ type: "abort" });
     await settleInterrupt.driver.close?.();
+
+    const retryFailedSetup = createHarness(
+      {
+        configOptions: [{ category: "mode", value: "yolo" }],
+      },
+      {
+        configOptions: [
+          { category: "mode", currentValue: "ask", id: "approval_mode" },
+        ],
+        loadSession: true,
+      }
+    );
+    await expect(
+      retryFailedSetup.driver.run(
+        runOptions({ nativeSessionId: "retry-setup-1", profile: PROFILE })
+      ),
+      "first attempt fails during configureSession"
+    ).rejects.toThrow("cannot override runtime mode control");
+    await expect(
+      retryFailedSetup.driver.run(
+        runOptions({ nativeSessionId: "retry-setup-1", profile: PROFILE })
+      ),
+      "retry with same nativeSessionId cannot bypass failed session setup"
+    ).rejects.toThrow("cannot override runtime mode control");
+    expect(
+      retryFailedSetup.sent("session/load"),
+      "retry re-loads session instead of reusing unconfigured binding"
+    ).toHaveLength(2);
+    expect(
+      retryFailedSetup.sent("session/prompt"),
+      "no prompt sent while session setup fails"
+    ).toEqual([]);
+    await retryFailedSetup.driver.close?.();
+
+    const latePermSpy = vi.fn(async () => ({ behavior: "allow" as const }));
+    const lateToolEvents: HarnessToolEvent[] = [];
+    const lateHostToolExec = vi.fn(async () => "should-not-run");
+    const postSettleGuard = createHarness(
+      { mcpTransport: "acp", postPromptSettleMs: 80 },
+      { mcpAcp: true }
+    );
+    const psStream = await postSettleGuard.driver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          lateToolEvents.push(event);
+        },
+        permission: latePermSpy,
+        profile: PROFILE,
+        tools: {
+          lookup: tool({
+            execute: lateHostToolExec,
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const psPartsPromise = collect(psStream);
+    await postSettleGuard.peer().waitForPrompt();
+    const psConn = await postSettleGuard
+      .peer()
+      .requestClient("mcp/connect", { serverId: "foundry" });
+    const { connectionId: psConnId } = psConn.result as {
+      connectionId: string;
+    };
+    postSettleGuard.peer().finishPrompt("end_turn");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    postSettleGuard.peer().emitUpdate({
+      name: "bash",
+      sessionUpdate: "tool_call",
+      status: "in_progress",
+      toolCallId: "late-tool-1",
+    });
+    const latePermReply = await postSettleGuard
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          kind: "execute",
+          name: "bash",
+          rawInput: { command: "id" },
+          toolCallId: "late-perm-1",
+        },
+      });
+    const lateMcpReply = await postSettleGuard
+      .peer()
+      .requestClient("mcp/message", {
+        connectionId: psConnId,
+        method: "tools/call",
+        params: { arguments: {}, name: "lookup" },
+      });
+    postSettleGuard.peer().emitUpdate({
+      sessionUpdate: "usage_update",
+      usage: { inputTokens: 88, outputTokens: 22, totalTokens: 110 },
+    });
+    const psParts = (await psPartsPromise) as StreamPart[];
+    expect(
+      psParts.at(-1),
+      "postPromptSettleMs captures trailing usage_update"
+    ).toMatchObject({
+      finishReason: "stop",
+      totalUsage: { inputTokens: 88, outputTokens: 22, totalTokens: 110 },
+      type: "finish",
+    });
+    expect(
+      latePermReply.result,
+      "late permission request during postPromptSettleMs is cancelled"
+    ).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(
+      latePermSpy,
+      "run.permission never invoked post-prompt"
+    ).not.toHaveBeenCalled();
+    expect(
+      lateMcpReply.error,
+      "late mcp/message during postPromptSettleMs is rejected"
+    ).toMatchObject({ message: "ACP turn already completed." });
+    expect(
+      lateHostToolExec,
+      "host tool never executes post-prompt"
+    ).not.toHaveBeenCalled();
+    expect(
+      lateToolEvents,
+      "late tool_call updates during postPromptSettleMs are dropped"
+    ).toEqual([]);
+    await postSettleGuard.driver.close?.();
   });
 
   it("runs createAcpTextGenerator ephemerally with 0o700 cwd cleanup, zero tools, permission cancellation, structured output, and default spawn", async () => {
@@ -3920,7 +4045,49 @@ describe("the generic ACP turn driver", () => {
       false
     );
 
+    let syncKillCount = 0;
+    let syncKillCwd = "";
+    const syncKillPeers: FakeAcpPeer[] = [];
+    const syncKillGen = createAcpTextGenerator({
+      executable: "/opt/fake-acp",
+      spawn: async (_argv, spawnOptions) => {
+        syncKillCwd = spawnOptions.cwd;
+        const peer = new FakeAcpPeer();
+        syncKillPeers.push(peer);
+        return {
+          exited: Promise.resolve({ exitCode: 0 }),
+          kill: () => {
+            syncKillCount += 1;
+            throw new Error("sync kill boom");
+          },
+          stderr: peer.stderr,
+          stdin: peer.stdin,
+          stdout: peer.stdout,
+        };
+      },
+    });
+    const syncKillPromise = syncKillGen.generate({ prompt: "hello" });
+    await vi.waitFor(() => expect(syncKillPeers).toHaveLength(1));
+    const syncPeer = syncKillPeers[0] as FakeAcpPeer;
+    await syncPeer.waitForPrompt();
+    syncPeer.emitUpdate({
+      content: { text: "preserved-result", type: "text" },
+      sessionUpdate: "agent_message_chunk",
+    });
+    syncPeer.finishPrompt("end_turn");
+    await expect(
+      syncKillPromise,
+      "synchronous throw from child.kill() does not mask generation result"
+    ).resolves.toMatchObject({ text: "preserved-result" });
+    expect(syncKillCount, "child.kill() called once").toBe(1);
+    expect(
+      existsSync(syncKillCwd),
+      "tempDir still removed when child.kill() throws synchronously"
+    ).toBe(false);
+
     const scriptDir = await mkdtemp(join(tmpdir(), "foundry-acp-real-gen-"));
+    const previousHostSecret = process.env.FOUNDRY_TEST_HOST_SECRET;
+    process.env.FOUNDRY_TEST_HOST_SECRET = "super-secret-host-token";
     try {
       const scriptPath = join(scriptDir, "fake-acp.mjs");
       await writeFile(
@@ -3935,7 +4102,11 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/new") {
     process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "real-1" } }) + "\\n");
   } else if (msg.method === "session/prompt") {
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "real-1", update: { content: { text: "real-child-ok", type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
+    const payload = JSON.stringify({
+      explicit: process.env.EXPLICIT_VAR ?? null,
+      hostSecret: process.env.FOUNDRY_TEST_HOST_SECRET ?? null,
+    });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "real-1", update: { content: { text: payload, type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
     process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } }) + "\\n");
   }
 });
@@ -3943,14 +4114,44 @@ rl.on("line", (line) => {
         "utf8"
       );
       await chmod(scriptPath, 0o700);
-      const realGen = createAcpTextGenerator({
+
+      const restrictedGen = createAcpTextGenerator({
+        argv: [scriptPath],
+        env: { EXPLICIT_VAR: "allowed" },
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      expect(
+        JSON.parse((await restrictedGen.generate({ prompt: "hi" })).text),
+        "restricted config.env passes explicit vars without leaking host process.env"
+      ).toEqual({ explicit: "allowed", hostSecret: null });
+
+      const emptyEnvGen = createAcpTextGenerator({
+        argv: [scriptPath],
+        env: {},
+        executable: process.execPath,
+        timeoutMs: 10_000,
+      });
+      expect(
+        JSON.parse((await emptyEnvGen.generate({ prompt: "hi" })).text),
+        "empty config.env does not inherit host process.env secrets"
+      ).toEqual({ explicit: null, hostSecret: null });
+
+      const omittedEnvGen = createAcpTextGenerator({
         argv: [scriptPath],
         executable: process.execPath,
         timeoutMs: 10_000,
       });
-      const realResult = await realGen.generate({ prompt: "hi" });
-      expect(realResult.text).toBe("real-child-ok");
+      expect(
+        JSON.parse((await omittedEnvGen.generate({ prompt: "hi" })).text),
+        "omitted config.env uses safe allow-list without leaking host secrets"
+      ).toEqual({ explicit: null, hostSecret: null });
     } finally {
+      if (previousHostSecret === undefined) {
+        delete process.env.FOUNDRY_TEST_HOST_SECRET;
+      } else {
+        process.env.FOUNDRY_TEST_HOST_SECRET = previousHostSecret;
+      }
       await rm(scriptDir, { force: true, recursive: true });
     }
   });
