@@ -39,10 +39,23 @@ export fn cloudInk(ray: vec3f, uv: vec2f, windTime: f32) -> f32 {
   let vapor = billows(p, 0.62);
   let shade = billows(p * 1.4 + vec2f(-0.08, 0.13), 0.74);
   let drift = 0.037 * sin(0.064 * windTime);
-  let q = uv - vec2f(drift, 0.0);
-  let east = cumulus((q - vec2f(1.01, 0.42)) * vec2f(8.2, 6.0), vapor, shade);
-  let west = cumulus((q - vec2f(-0.038, 0.197)) * vec2f(-7.2, 6.2), vapor, shade);
-  let distant = cumulus((q - vec2f(0.547, 0.717)) * vec2f(11.2, 13.2), shade, vapor);
+  // Curve the lower edges of the clouds around the view straight overhead.
+  let offset = uv - vec2f(0.5, 0.41);
+  let q = uv + offset * dot(offset, offset) * 0.58 - vec2f(drift, 0.0);
+  let east = cumulus((q - vec2f(1.085, 0.403)) * vec2f(8.2, 6.0), vapor, shade);
+  let west = cumulus((q - vec2f(-0.136, 0.241)) * vec2f(-7.2, 6.2), vapor, shade);
+  let distant = cumulus((q - vec2f(0.515, 0.75)) * vec2f(11.2, 13.2), shade, vapor);
   let haze = max(0.0, 0.009 + 0.082 * vapor) * (1.0 - smoothstep(0.1, 0.7, uv.y));
-  return haze + max(max(east, west), distant * 0.67);
+  // Fine windblown streaks trace the curvature above the kite.
+  let arc = (uv - vec2f(0.617 + drift, 0.025)) * vec2f(1.55, 1.0);
+  let radius = length(arc) + 0.026 * vapor;
+  let edge = radius - 0.371;
+  let sweep = smoothstep(0.02, 0.34, -arc.x) * (1.0 - smoothstep(0.13, 0.34, arc.y));
+  let taper = 0.024 + 0.07 * sweep;
+  let veil = (1.0 - smoothstep(0.0, taper, abs(edge))) * (0.032 + 0.13 * shade);
+  let tuft = edge + shade * 0.046;
+  let streaks = (1.0 - smoothstep(0.0, 0.015, abs(tuft))) * max(0.0, 0.041 + 0.43 * vapor) +
+                (1.0 - smoothstep(0.0, 0.005, abs(tuft - 0.016 - vapor * 0.08))) * max(0.0, 0.028 - 0.25 * shade);
+  let cirrus = sweep * (max(0.0, veil) + streaks);
+  return haze + max(max(east * 0.76, west * 0.68), distant * 0.36) + cirrus;
 }

@@ -20,6 +20,7 @@
 .sky-art {
   overflow: hidden;
   background: url("/art/kite.jpg") center / 100% 100% no-repeat;
+  isolation: isolate;
 }
 .sky-art .birds {
   position: absolute;
@@ -51,6 +52,9 @@
 }
 .sky-art:has(.sky-tug:enabled) {
   background-image: url("/art/sky.jpg");
+}
+.kite-flight {
+  z-index: 1;
 }
 .kite-flight,
 .kite-flight svg {

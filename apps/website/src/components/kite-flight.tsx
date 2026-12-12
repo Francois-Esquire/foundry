@@ -153,19 +153,7 @@ export function KiteFlight() {
         strokeLinejoin="round"
         width="100%"
       >
-        <defs>
-          <pattern
-            height="3"
-            id="sail-hatch"
-            patternTransform="rotate(-44)"
-            patternUnits="userSpaceOnUse"
-            width="3"
-          >
-            <rect fill="#605d57" height="3" width="3" />
-            <path d="M0 0V3" strokeWidth="1.6" />
-          </pattern>
-        </defs>
-        <path data-part="string" opacity="0.83" />
+        <path data-part="string" opacity="0.82" strokeWidth="0.9" />
         <path
           className="kite-line"
           data-part="string"
@@ -174,9 +162,14 @@ export function KiteFlight() {
         />
         <path data-part="ribbon" />
         <path data-part="bows" fill="currentColor" strokeWidth=".65" />
-        <path data-part="sail" fill="var(--paper)" strokeWidth="1.65" />
-        <path data-part="panels" fill="url(#sail-hatch)" />
-        <path data-part="frame" strokeWidth=".9" />
+        <path data-part="sail" fill="var(--paper)" strokeWidth="1.4" />
+        <path
+          data-part="panels"
+          fill="currentColor"
+          opacity="0.085"
+          stroke="none"
+        />
+        <path data-part="frame" strokeWidth="1" />
       </svg>
       <button
         aria-label="Tug the kite string"

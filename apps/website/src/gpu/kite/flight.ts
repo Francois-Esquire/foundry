@@ -17,23 +17,21 @@ const middle = (a: Point, b: Point) => ({
 export function createFlight(width: number, height: number, bank: Point) {
   const narrow = width <= 740;
   const scale = Math.min(height, width * (narrow ? 0.93 : 0.79));
+  const size = clamp(scale * 0.056, 30, 58) / scale;
   const knot = {
     x: width - (253 * bank.x) / 1440,
     y: height - (335 * bank.y) / 450,
   };
   const home = {
-    x: width * (narrow ? 0.375 : 0.712),
-    y: height * (narrow ? 0.309 : 0.202),
+    x: width * (narrow ? 0.56 : 0.737),
+    y: Math.max(narrow ? 109 : 106, height * (narrow ? 0.244 : 0.147)),
   };
   const pos = { x: 0, y: 0, z: 1 };
   const vel = origin();
-  const tail = Array.from({ length: 19 }, (_, i) => ({
-    x: i * 0.007,
-    y: 0.06 + i * 0.006,
-    z: 1,
-  }));
+  const tail = Array.from({ length: 17 }, origin);
+  const segment = size * 0.153;
   let time = 0;
-  let roll = 0.36;
+  let roll = -1.08;
   let grip: Grip | undefined;
   let tension = 0;
   const screen = (p: Vec3) => ({
@@ -42,11 +40,11 @@ export function createFlight(width: number, height: number, bank: Point) {
   });
 
   const limitX = (width * (narrow ? 0.11 : 0.577) - home.x) / scale;
-  const limitY = ((narrow ? 71 : 0.105 * height) - home.y) / scale + 0.048;
+  const limitY = (clamp(width * 0.061, 72, 90) - home.y) / scale + size * 0.52;
   function destination() {
-    const gust = Math.sin(time * 0.63) * 0.04 + Math.sin(time * 1.39) * 0.013;
+    const gust = Math.sin(time * 0.63) * 0.03 + Math.sin(time * 1.39) * 0.009;
     let x = gust;
-    let y = 0.019 * Math.sin(time * 1.01) - gust * 0.2;
+    let y = 0.014 * Math.sin(time * 1.01) - gust * 0.18;
     let z = 1 + 0.053 * Math.sin(time * 0.79);
     if (grip) {
       const strength = grip.line ? 0.74 : 1;
@@ -82,7 +80,7 @@ export function createFlight(width: number, height: number, bank: Point) {
       ((knot.y - home.y) * pos.z) / scale - 0.058
     );
     const tilt =
-      0.36 + 0.12 * Math.sin(time * 1.31) - clamp(vel.x * 1.1, -0.73, 0.73);
+      -1.08 + 0.16 * Math.sin(time * 1.31) - clamp(vel.x * 1.1, -0.73, 0.73);
     roll += (tilt - roll) * (1 - Math.exp(-dt * 7));
     tension = grip ? 1 : tension * Math.exp(-dt * 2.8);
   }
@@ -104,23 +102,35 @@ export function createFlight(width: number, height: number, bank: Point) {
         z: pos.z + z * Math.cos(yaw) - u * Math.sin(yaw),
       };
     }
-    const point = (u: number, v: number, d = 0) => pair(screen(local(u, v, d)));
-    const top = point(0, -0.05),
-      left = point(-0.047, -0.013, 0.015),
-      right = point(0.047, -0.013, 0.015);
-    const spar = point(0, -0.018, -0.006);
-    const foot = local(0, 0.067);
+    const point = (u: number, v: number, d = 0) =>
+      pair(screen(local(u * size, v * size, d * size)));
+    const top = point(0, -0.46),
+      left = point(-0.45, -0.09, 0.1),
+      right = point(0.45, -0.09, 0.1);
+    const spar = point(0, -0.13, -0.04);
+    const foot = local(0, 0.62 * size);
     const bottom = pair(screen(foot));
-    const bridle = screen(local(0, 0.013, -0.038));
-    const center = middle(bridle, knot);
+    const bridle = screen(local(0, 0.18 * size, -0.2 * size));
+    const rise = knot.y - bridle.y;
     const bow =
-      0.076 * scale * (1 - tension) * (1 + 0.2 * Math.sin(1.3 * time));
+      Math.min(width * (narrow ? 0.3 : 0.19), rise * 0.69) *
+      (1 - tension) *
+      (1 + 0.09 * Math.sin(1.3 * time));
+    const taut = (knot.x - bridle.x) * tension;
+    const bend = {
+      x: bridle.x + taut * 0.22 - bow,
+      y: bridle.y + rise * 0.22,
+    };
+    const turn = {
+      x: knot.x - taut * 0.53 - bow * 0.97,
+      y: knot.y - rise * 0.53,
+    };
     const hand = grip?.line
       ? { x: grip.startPoint.x + grip.x, y: grip.startPoint.y + grip.y }
       : undefined;
     const string = hand
       ? `M${pair(bridle)} L${pair(hand)} ${pair(knot)}`
-      : `M${pair(bridle)} Q${pair({ x: center.x - bow * 2, y: center.y + bow * 0.7 })} ${pair(knot)}`;
+      : `M${pair(bridle)} C${pair(bend)} ${pair(turn)} ${pair(knot)}`;
 
     tail[0] = foot;
     let ribbon = `M${bottom}`,
@@ -128,35 +138,41 @@ export function createFlight(width: number, height: number, bank: Point) {
     for (let i = 1; i < tail.length; i += 1) {
       const prev = tail[i - 1],
         node = tail[i];
-      const wave = Math.sin(time * 3.8 - i * 0.57);
-      node.x += dt * (0.16 + wave * 0.04);
-      node.y += dt * (0.113 + Math.cos(time * 2.65 - i * 0.43) * 0.113);
-      node.z += dt * wave * 0.055;
+      const wave = Math.sin(time * 3.35 - i * 0.5);
+      if (dt === 0) {
+        node.x = prev.x - segment;
+        node.y = prev.y + segment * (0.07 - i * 0.056);
+        node.z = prev.z;
+      } else {
+        node.x -= dt * (0.21 + wave * 0.035);
+        node.y += dt * (0.025 - i * 0.012 + 0.06 * wave);
+        node.z += dt * wave * 0.036;
+      }
       const dx = node.x - prev.x,
         dy = node.y - prev.y,
         dz = node.z - prev.z;
-      const k = 0.009 / Math.max(0.000_01, Math.hypot(dx, dy, dz));
+      const k = segment / Math.max(0.000_01, Math.hypot(dx, dy, dz));
       node.x = prev.x + dx * k;
       node.y = prev.y + dy * k;
       node.z = prev.z + dz * k;
       const a = screen(prev),
         b = screen(node);
       ribbon += ` Q${pair(a)} ${pair(middle(a, b))}`;
-      if (i % 5 === 3) {
-        const u = (b.x - a.x) * 0.94,
-          v = (b.y - a.y) * 0.94;
+      if (i % 5 === 2) {
+        const u = (b.x - a.x) * 0.93,
+          v = (b.y - a.y) * 0.93;
         const wing = (sign: number) =>
-          `M${pair(b)} l${sign * v - u * 0.43},${-sign * u - v * 0.43} l${0.86 * u},${0.86 * v}Z`;
+          `M${pair(b)} l${sign * v - u * 0.37},${-sign * u - v * 0.37} q${u * 0.36 - sign * v * 0.42},${v * 0.36 + sign * u * 0.42} ${0.72 * u},${0.72 * v}Z`;
         bows += wing(1) + wing(-1);
       }
     }
     return {
       bows,
       center: screen(pos),
-      frame: `M${top} L${bottom} M${left} L${spar} ${right} M${spar} L${pair(bridle)} ${point(0, 0.044)}`,
+      frame: `M${top} L${bottom} M${left} Q${spar} ${right} M${spar} L${pair(bridle)} ${point(0, 0.43)}`,
       panels: `M${top}L${right} ${spar}Z M${left}L${spar} ${bottom}Z`,
       ribbon,
-      sail: `M${top} L${right} ${bottom} ${left}Z`,
+      sail: `M${top} Q${point(0.21, -0.23)} ${right} Q${point(0.18, 0.24)} ${bottom} Q${point(-0.21, 0.29)} ${left} Q${point(-0.22, -0.24)} ${top}Z`,
       string,
     };
   }

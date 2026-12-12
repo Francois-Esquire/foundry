@@ -26,7 +26,7 @@ The Astro site builds static HTML. The scanner and the sketches use React. Navig
 ## Editorial guardrails
 
 - Earlier slogans (`"Make something your way"`, `"Always in the making"`, `"We're crafting the tools for crafting"`, `"We're starting with code"`) are retired. Avoid `"your way"` and other generic lines that could describe any product.
-- The printer metaphor is rejected.
+- The wooden printing block is Foundry’s emblem. Keep the park as the setting for the story.
 
 ## Capabilities and constraints
 

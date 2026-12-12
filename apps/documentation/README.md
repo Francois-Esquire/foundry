@@ -12,6 +12,7 @@ Foundry's documentation site, built with [Blume](https://github.com/haydenblease
   - [`research/works/`](research/works/index.md) — Foundry Works desktop harness and Modules.
   - [`research/spyglass/`](research/spyglass/index.md) — Spyglass workspace analysis and codebase map viewer.
 - [`components/`](components/) and [`lib/`](lib/) — reading tools and client-side SVG annotation layer (see [`LAYOUT.md`](LAYOUT.md) and [`annotation-sharing.md`](annotation-sharing.md)).
+- [`scripts/prepare-brand.ts`](scripts/prepare-brand.ts) — prepares the [Foundry emblem](../website/DESIGN.md#foundry-emblem) and browser icons from the website before dev and build.
 - [`scripts/build-example.ts`](scripts/build-example.ts) — generates the static Spyglass map of this repository into `public/spyglass/examples/foundry/` before dev and build.
 
 ## Commands

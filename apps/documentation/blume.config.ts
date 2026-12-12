@@ -61,6 +61,7 @@ export default defineConfig({
     owner: "Francois-Esquire",
     repo: "foundry",
   },
+  logo: "/foundry.svg",
   navigation: {
     actions: [{ href: "https://foundry.sh", label: "foundry.sh" }],
     tabs: [
@@ -476,7 +477,9 @@ export default defineConfig({
     },
   ],
   seo: {
+    og: { logo: "/favicon.svg" },
     organization: {
+      logo: "https://foundry.sh/foundry.png",
       name: "Foundry",
       sameAs: ["https://github.com/Francois-Esquire/foundry"],
       url: "https://foundry.sh",

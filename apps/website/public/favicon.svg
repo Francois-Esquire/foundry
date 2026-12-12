@@ -1,7 +1,15 @@
-<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
   <title>Foundry</title>
-  <path
-    d="m2 10 17-9 17 9-17 9zM2 13l15 8v18L2 31zm18 8 16-8v7l-9 4.5v3L34 24v7l-14 7z"
-    fill="#1c1a17"
+  <rect
+    fill="#f4f1ea"
+    height="30"
+    rx="4"
+    stroke="#1c1a17"
+    stroke-width="2"
+    width="30"
+    x="1"
+    y="1"
   />
+  <rect fill="#1c1a17" height="24" rx="2" width="24" x="4" y="4" />
+  <path d="M7 7h18v5H14v3h7v4h-7v6H7Z" fill="#f4f1ea" />
 </svg>

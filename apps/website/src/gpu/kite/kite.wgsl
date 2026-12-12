@@ -654,7 +654,7 @@ fn paintGroundFold(
 }
 
 fn paintSky(uv: vec2f, pixel: f32) -> vec4f {
-  let screen = (uv - 0.5) * vec2f(params.aspect, -1.0) * 1.42;
+  let screen = (uv - vec2f(0.5, 0.41)) * vec2f(params.aspect, -1.0) * 1.87;
   let ray = unproject(screen);
   let wash = cloudInk(ray, uv, params.time * params.wind) * 0.91;
   let sky = mix(paperColor(), inkColor(), wash * (1.0 - smoothstep(0.64, 0.90, uv.y)));

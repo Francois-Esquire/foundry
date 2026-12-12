@@ -73,10 +73,6 @@
     gap: clamp(12px, 4vw, 24px);
     margin-left: clamp(16px, 5vw, 36px);
   }
-  .paper .wordmark img {
-    width: 28px;
-    height: 28px;
-  }
   .paper .resources {
     gap: 14px;
   }
