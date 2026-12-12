@@ -11,6 +11,11 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./providers/acp": {
+      "types": "./dist/src/providers/acp.d.ts",
+      "import": "./src/providers/acp.ts",
+      "default": "./src/providers/acp.ts"
+    },
     "./providers/claude-code": {
       "types": "./dist/src/providers/claude-code.d.ts",
       "import": "./src/providers/claude-code.ts",
@@ -35,6 +40,11 @@
       "types": "./dist/src/providers/vercel.d.ts",
       "import": "./src/providers/vercel.ts",
       "default": "./src/providers/vercel.ts"
+    },
+    "./drivers/acp": {
+      "types": "./dist/src/drivers/acp.d.ts",
+      "import": "./src/drivers/acp.ts",
+      "default": "./src/drivers/acp.ts"
     },
     "./drivers/codex": {
       "types": "./dist/src/drivers/codex.d.ts",
