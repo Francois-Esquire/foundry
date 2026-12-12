@@ -1,0 +1,61 @@
+---
+import { render } from "astro:content";
+import Arrow from "../../components/arrow.astro";
+import Panorama from "../../components/panorama.astro";
+import SiteLayout from "../../layouts/site-layout.astro";
+import {
+  chapterName,
+  headline,
+  type Note,
+  noteUrl,
+  numberOf,
+  publishedNotes,
+} from "../../notes";
+import "../../styles/notes.css";
+
+export async function getStaticPaths() {
+  const notes = await publishedNotes();
+  return notes.map((entry, i) => ({
+    params: { slug: entry.id },
+    props: { next: notes[i + 1], note: entry, previous: notes[i - 1] },
+  }));
+}
+interface Props {
+  next?: Note;
+  note: Note;
+  previous?: Note;
+}
+const { note, previous, next } = Astro.props;
+const { title, subtitle, description, illustration, panorama } = note.data;
+const { Content, headings } = await render(note);
+const sections = headings.filter((h) => h.depth === 2);
+---
+<SiteLayout title={`${headline(note)} — Field Notes`} description={description} article={note} ogImage={`${noteUrl(note)}cover.png`} ogImageAlt={headline(note)}>
+  <article>
+    <header class:list={["cover",{"panoramic":panorama}]}>
+      <div class="wrap">
+        <div>
+          <a class="back text-link" href="/field-notes/"><Arrow /> Field Notes <span class="folio"> / {numberOf(note)}</span></a>
+          <h1>{title} {subtitle && <em>{subtitle}</em>}</h1>
+          <p class="deck">{description}</p>
+        </div>
+        {!panorama && <img src={illustration} alt="" />}
+      </div>
+      {panorama && <Panorama src={panorama} />}
+    </header>
+    {sections.length>1 && <nav class="sections wrap" aria-label="In this chapter">
+      {sections.map(h=><a href={`#${h.slug}`}>{h.text}</a>)}
+    </nav>}
+    <div class="prose"><Content /></div>
+  </article>
+  <nav class="turn-page wrap" aria-label="Field Notes">
+    <a class="back" href={previous?noteUrl(previous):"/field-notes/"} rel={previous?"prev":undefined}>
+      <span><Arrow /> {previous?numberOf(previous):"Field Notes"}</span>
+      {previous?chapterName(previous):"Contents"}
+    </a>
+    <a href={next?noteUrl(next):"/field-notes/"} rel={next?"next":undefined}>
+      <span>{next?numberOf(next):"Field Notes"} <Arrow /></span>
+      {next?chapterName(next):"Contents"}
+    </a>
+  </nav>
+</SiteLayout>

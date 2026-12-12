@@ -1,0 +1,10 @@
+import { step } from "@foundry.sh/marbles";
+import { readPage } from "./practice";
+
+export const tomorrow = step("tomorrow").do(async () => {
+  const page = await readPage();
+  return page.split(/\r?\n/)
+    .filter(line => line.startsWith("- [ ] "))
+    .map(line => line.slice(6).trim())
+    .filter(Boolean);
+});

@@ -1,0 +1,39 @@
+---
+title: The well runs dry.
+description: Find out how far a week’s allowance will stretch.
+chapter: 8
+exercise: Measure out the water
+topics: [Budgets, Models, Routing]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/pail.svg
+---
+
+import "./study.css";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import { Trough } from "./trough";
+
+It’s Tuesday. The week’s allowance is gone. On the bright side, we’ve had forty-seven excellent summaries of the same three-line shopping list.
+
+## Measure out the water
+
+You can carry up to six pails. You need two of them for Friday. Today’s round takes one, unless you ask an agent to check the first pass.
+
+<Figure caption="Try a second pass, then lower the water level. Each pail stands for one estimated run. The last two are set aside for later." wide>
+  <Trough client:visible />
+</Figure>
+
+<MarginNote label="A dipstick" side="left">
+  A reading can be late or missing. Decide what happens when you can’t get one.
+</MarginNote>
+
+Before an expensive chore, [check the remaining allowance](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage). Marbles can read a provider’s reported quota or a budget you register. That reading helps you decide whether to start. It can’t reserve the water or guarantee what the run will cost.
+
+## Follow the leak
+
+Look at your last few runs. Which one read the same material twice? Which needed a second opinion? Which would have worked with [a little ordinary code](/field-notes/the-software-you-never-ship/)?
+
+Try letting the cheap, predictable part go first. Skip the model when the notebook hasn’t changed. For an unfamiliar page, [route the harder judgment](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) to a model that’s done well on your exercises.
+
+I’d happily pay for a second look at a promise I’m about to make. The bicycle bell can go straight on the list.

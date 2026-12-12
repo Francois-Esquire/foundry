@@ -1,0 +1,60 @@
+---
+title: You don’t need permission to automate.
+description: What’s yours to automate? Set up a sandbox and check what it can reach.
+chapter: 2
+exercise: Set up a sandbox
+topics: [Personal automation, Sandboxes, Permissions]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/blocks.webp
+---
+
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./practice.txt?raw";
+
+When I was little, the best part of getting a new appliance was getting the box. By supper it had windows, a front door and a perfectly good reason to keep it in the middle of the living room.
+
+## Whose box is it?
+
+You can make a tool for yourself on a computer you own. You don’t need to persuade anybody else to want one.
+
+The moment your experiment involves a shared machine, someone else’s notes, a company account or a message sent on someone’s behalf, check what you’re allowed to do first. A sandbox can limit what a program touches. It can’t give you consent.
+
+<MarginNote label="Shop local. Run local." side="left">
+  Today’s exercise needs no model account. Later, if you choose a hosted model, check which parts of the job you’re sending away.
+</MarginNote>
+
+For today, we’ll give a program a single page of make-believe errands. It can leave the rest of the house alone.
+
+## Set up a sandbox
+
+Use a new, empty folder on your own machine. Follow [Marbles setup](https://francois-esquire.github.io/foundry/marbles/get-started/installation) through **Create your workspace entry**. You should have one file, `.foundry/marbles/index.ts`. From that folder, run `marbles list`.
+
+Install the optional [microsandbox runtime](https://github.com/superradcompany/microsandbox) alongside Marbles. For a global Bun install, use `bun add --global microsandbox@0.8.4`. This example needs an Apple silicon Mac or Linux with KVM. The first run may need the internet to fetch the guest image. If you’ve already started Marbles in this folder, run `marbles stop` here before trying the new runtime.
+
+Read the following file before saving it as `.foundry/marbles/practice.ts`. Marbles imports these files on your computer, even when you’re just listing them.
+
+<Snippet download="practice.ts" source={source} />
+
+Follow the page through the code. The [sandbox](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes) gets a copy of the text in `files`. No folder from your computer is mounted. The guest has its network switched off.
+
+<MarginNote label="Follow the command">
+  Only the command passed to `run.exec` with `sandbox: yard` runs inside. The surrounding TypeScript still runs with your permissions. A new directory or a Git worktree alone won’t isolate it.
+</MarginNote>
+
+## Check what came through
+
+From the project root, run **`marbles trigger practice`**. You should get four lines back, starting with the library books.
+
+Now make a file called `notebook.md` in the project root. Write *Buy popcorn* in it. Run the step again. Where’s the popcorn?
+
+<details>
+  <summary>Look inside the box</summary>
+
+  You’ll still see the four original lines. The command read the page we put inside the guest. Change *film* to *popcorn* in the example’s `files` instead and run it again. This time the answer changes.
+</details>
+
+If the guest won’t start, keep the boundary in place. Check the [runtime requirements](https://docs.microsandbox.dev/sdk/typescript/sandbox) and the error from Marbles. A socket path error on macOS can mean the runtime needs a shorter private `MSB_HOME` directory. Restart your practice workspace’s Marbles process after changing it.
+
+Keep this little yard for the next two experiments. You can also [try the notebook in the browser](/field-notes/the-software-you-never-ship/#edit-the-notebook) without installing anything.

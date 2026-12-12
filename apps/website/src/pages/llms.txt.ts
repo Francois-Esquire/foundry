@@ -1,9 +1,10 @@
 import type { APIRoute } from "astro";
+import { headline, noteUrl, publishedNotes } from "../notes";
 import { libraries, site } from "../site";
 
 const TRAILING_SLASH = /\/$/;
 
-export const GET: APIRoute = ({ site: siteOrigin }) => {
+export const GET: APIRoute = async ({ site: siteOrigin }) => {
   const origin = siteOrigin
     ? siteOrigin.toString().replace(TRAILING_SLASH, "")
     : "https://foundry.sh";
@@ -27,7 +28,8 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 ## Website Pages
 
 - [Home](${origin}/): Foundry's open-source tools.
-- [The Ranch](${origin}/ranch/): Follow a GitHub issue through a Marbles workflow to a human-approved pull request.
+- [Field Notes](${origin}/field-notes/): A practical guide to personal automation and agent husbandry.
+${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
 - [Works](${origin}/works/): Build sandboxed desktop apps.
 - [Spyglass](${origin}/spyglass/): Explore a TypeScript workspace.
 - [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.

@@ -1,0 +1,66 @@
+---
+title: Back at the Ranch.
+panorama: /art/range.webp
+description: Follow one bug from the first report to the decision to open a pull request.
+chapter: 13
+exercise: Review the change
+topics: [Workflows, Approvals, Review, Agent husbandry]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/barn.webp
+---
+
+import "./study.css";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import Excerpt from "./excerpt.astro";
+import { Run } from "./run";
+import { site } from "../../../site";
+
+The first time we came through this gate, we had a single sheet of paper and a question about Saturday. This morning there’s a note from a customer. They exported a hundred orders and got ninety-nine.
+
+## Take the morning round
+
+Make the report a task. Give one agent room to reproduce the problem and propose a change. Keep the [fence](/field-notes/the-gate-was-open/) around what it can reach and leave enough [water](/field-notes/the-well-runs-dry/) for another attempt.
+
+The agent has a theory about the last row. A test can tell us whether all hundred orders made it out. A reviewer might think to ask what happens when there are no orders at all.
+
+<MarginNote label="An old exercise" side="left">
+  Save the empty export alongside the missing last row. Those two examples belong in the drawer with the tripod.
+</MarginNote>
+
+## Review the change
+
+Start with the brief. Read the patch. Check the evidence. Then try a run where somebody objects.
+
+<Figure caption="Practice on a sample change. Inspect the brief, patch and checks. Make a decision when both checks pass. Nothing leaves this page." wide>
+  <Run client:visible />
+</Figure>
+
+In this [working example](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory), the builder uses a separate Git checkout. Tests and a review run against the same commit. After three unsuccessful attempts, the task comes back to its owner.
+
+<details>
+  <summary>Walk through the Marbles steps</summary>
+
+  First, check that the builder left a new commit and a clean checkout. A worktree shares Git history. Use a sandbox for untrusted work.
+
+  <Excerpt stage="build" />
+
+  Run the tests and the review in parallel. Keep their findings together for the next attempt.
+
+  <Excerpt stage="verify" />
+
+  Approval belongs to the exact commit you inspected. Stop if the branch has moved.
+
+  <Excerpt stage="deliver" />
+
+  <a className="text-link" href={site.docs+"marbles/use-cases/software-factory"}>Open the full workflow →</a>
+</details>
+
+## Before you head in
+
+Which parts would you trust to run again tonight? Which ones should wait until you’ve had your coffee?
+
+The machine can count the rows every morning for the rest of its life. I’m glad somebody was curious enough to try an empty file. Tomorrow that question becomes a test, and we get to spend our curiosity on something else.
+
+There’s a knock at the door. It’s Jo. She’s brought the projector.

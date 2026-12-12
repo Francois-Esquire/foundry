@@ -1,0 +1,21 @@
+---
+import Guide from "../../components/notes/guide.astro";
+import { chapterName, noteUrl, numberOf, publishedNotes } from "../../notes";
+
+const notes = await publishedNotes();
+---
+<Guide>
+  <ol aria-label="Chapters">
+    {notes.map(entry=>(
+      <li>
+        <a href={noteUrl(entry)}>
+          <span class="folio">{numberOf(entry)}</span>
+          <div>
+            <h2>{chapterName(entry)}</h2>
+            <p>{entry.data.description}</p>
+          </div>
+        </a>
+      </li>
+    ))}
+  </ol>
+</Guide>

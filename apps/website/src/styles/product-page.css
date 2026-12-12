@@ -25,8 +25,7 @@
   font-size: clamp(17px, 1.42vw, 22px);
   line-height: 1.6;
 }
-.product-page section,
-.walkthrough {
+.product-page section {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
   gap: 7%;
@@ -36,7 +35,6 @@
   font-size: clamp(36px, 3.3vw, 56px);
   line-height: 1.08;
 }
-.walkthrough p,
 .product-page section p {
   margin-bottom: 16px;
   font-size: clamp(16px, 1.22vw, 19px);
@@ -47,23 +45,6 @@
 }
 .product-page section > div {
   min-width: 0;
-}
-.walkthrough {
-  padding-block: clamp(64px, 8vw, 150px);
-}
-.walkthrough header {
-  position: sticky;
-  top: 40px;
-  align-self: start;
-}
-.walkthrough h2 {
-  margin-block: 20px 30px;
-}
-.walkthrough .section-label {
-  font: 12px / 1.4 var(--mono);
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
 }
 details[open] {
   padding-bottom: 22px;
@@ -130,13 +111,9 @@ details[open] summary::after {
 }
 
 @media (max-width: 940px) {
-  .product-page section,
-  .walkthrough {
+  .product-page section {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
-  }
-  .walkthrough header {
-    position: static;
   }
   .product-heading {
     grid-template-columns: 1.15fr 1fr;

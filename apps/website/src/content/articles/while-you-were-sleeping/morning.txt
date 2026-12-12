@@ -1,0 +1,7 @@
+import { schedule } from "@foundry.sh/marbles";
+import { tomorrow } from "./tomorrow";
+
+export const morning = schedule(tomorrow).at({
+  hour: 7,
+  minute: 30,
+});

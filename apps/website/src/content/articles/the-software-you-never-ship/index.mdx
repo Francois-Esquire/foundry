@@ -1,0 +1,49 @@
+---
+title: The software you never ship.
+description: Turn a page of errands into a little tool with an audience of one.
+chapter: 3
+exercise: Edit the notebook
+topics: [Steps, Personal automation, Sandboxes]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/notebook.svg
+---
+
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./tomorrow.txt?raw";
+import { List } from "./list";
+import "./list.css";
+
+I have a piece of software with exactly one user. He’s particularly demanding, changes his mind frequently and has never paid me a dollar.
+
+Every evening, he’d like to know what he forgot to do today.
+
+## Edit the notebook
+
+Here’s the page we left in [the sandbox](/field-notes/personal-automation/#set-up-a-sandbox). Each morning I put a little box beside anything I intend to finish. At night I copy the unchecked lines onto a fresh page.
+
+<MarginNote label="Your pencil" side="left">
+  Put an x in the box beside the film. Give Jo a box of her own.
+</MarginNote>
+
+<Figure caption="Edit today’s page. Your edits stay in this tab and disappear when you reload.">
+  <List client:visible />
+</Figure>
+
+You just taught a computer my entire filing system. Keep the lines that begin with `- [ ] `. I’ve spent longer choosing a pencil.
+
+## Give the rule a name
+
+Save this next to [practice.ts](/field-notes/personal-automation/#set-up-a-sandbox) as `.foundry/marbles/tomorrow.ts`. The first file supplies the page. Our new [step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps) decides which lines to keep.
+
+<Snippet download="tomorrow.ts" source={source} />
+
+Run **`marbles trigger tomorrow`** from the project root. You should get the film and the bicycle bell. Change the sample page in `practice.ts` and try again. The browser copy and your local copy are independent.
+
+## Live with it for a week
+
+Give it a few invented chores of your own. See which convention sticks. You might prefer a star to a box. You can make that decision this afternoon and release the new version to your entire audience before dinner.
+
+The first thing my user complained about was having to remember to run it.

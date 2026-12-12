@@ -1,6 +1,6 @@
 # foundry.sh
 
-The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, Works, Spyglass, and the Ranch. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
+The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, Works and Spyglass, and includes the Field Notes guide. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
 
 From the repository root:
 
@@ -34,6 +34,51 @@ added, load and validate them through Varlock.
 
 The Astro config isolates Vite caches by command so type generation cannot replace the
 live preview's development React runtime.
+
+## Adding a chapter to Field Notes
+
+Read [the editorial plan](./FIELD-NOTES.md) for the narrative and reading order.
+Create `src/content/articles/<slug>/index.mdx`. The folder name becomes
+`/field-notes/<slug>/`. Give the chapter a place in the guide and a small
+exercise readers can try. For example, a draft might begin like this.
+
+```mdx
+---
+title: Where did I leave off?
+description: Leave yourself a bookmark when a task stops halfway through.
+chapter: 14
+exercise: Leave a bookmark
+topics: [Artifacts, Personal automation]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/notebook.svg
+draft: true
+---
+
+The train just pulled into your station. You have a minute to pack up.
+
+## Leave a bookmark
+
+Write down the last thing you checked and the first thing you’ll try next.
+```
+
+- Put the illustration in `public/art/`. For a landscape, add
+  `panorama: /art/range.webp` with a 5:1 drawing. Use `subtitle` for an
+  italic second headline line and `shortTitle` for a shorter name in the
+  contents and page links.
+- Match `exercise` to one level-two heading so Things to try opens there.
+  Reuse the topic names in the index when they apply. The section links come from level-two headings. Import `MarginNote` and
+  `Figure` from `../../../components/notes/` for asides and exercises.
+  A margin note can sit on either side and flows inline on smaller screens.
+  A figure takes a `caption` and an optional `wide` flag. Give
+  `marbles-snippet.astro` a repository `path` or a `download` filename.
+- Keep interactive components and their CSS beside the chapter. The kite
+  exercise shows how to embed a React sketch with `client:visible` and
+  leave a useful drawing when scripting is unavailable.
+- Remove `draft: true` to include the chapter in the next build. The contents
+  and page links follow `chapter` order. Social cards, the sitemap and
+  `llms.txt` use the same collection. Only the feed at `/field-notes/rss.xml`
+  uses publication dates for ordering. A future date does not delay publication.
 
 ## Deployment
 

@@ -2,12 +2,14 @@
 import Arrow from "../components/arrow.astro";
 import { PondFooter } from "../components/pond-footer";
 import Wordmark from "../components/wordmark.astro";
+import { headline, type Note } from "../notes";
 import { navigation, site } from "../site";
 import "../styles/global.css";
 import "../styles/product-page.css";
 import "../styles/paper.css";
 
 interface Props {
+  article?: Note;
   description?: string;
   noindex?: boolean;
   ogImage?: string;
@@ -16,6 +18,7 @@ interface Props {
 }
 
 const {
+  article,
   title = "Foundry — Open-source local tools",
   description = site.description,
   noindex = false,
@@ -26,6 +29,7 @@ const home = Astro.url.pathname === "/";
 const primary = [
   { href: "/marbles/", label: "Marbles" },
   { href: "/research/", label: "Research" },
+  { href: "/field-notes/", label: "Field Notes" },
 ];
 const siteOrigin = Astro.site ?? "https://foundry.sh";
 const origin = Astro.site
@@ -33,10 +37,7 @@ const origin = Astro.site
   : "https://foundry.sh";
 const canonical = new URL(Astro.url.pathname, siteOrigin);
 const ogImageUrl = new URL(ogImage, siteOrigin).href;
-const isMarblesSurface =
-  home ||
-  Astro.url.pathname === "/ranch/" ||
-  Astro.url.pathname === "/marbles/";
+const isMarblesSurface = home || Astro.url.pathname === "/marbles/";
 
 const graph: Record<string, unknown>[] = [
   {
@@ -70,6 +71,19 @@ const graph: Record<string, unknown>[] = [
   },
 ];
 
+if (article) {
+  graph.push({
+    "@type": "TechArticle",
+    author: { "@type": "Person", name: article.data.author },
+    datePublished: article.data.published.toISOString(),
+    description,
+    headline: headline(article),
+    image: ogImageUrl,
+    mainEntityOfPage: { "@id": `${canonical.href}#webpage` },
+    publisher: { "@id": `${origin}/#organization` },
+    url: canonical.href,
+  });
+}
 if (isMarblesSurface) {
   graph.push({
     "@id": `${origin}/#marbles`,
@@ -101,7 +115,7 @@ if (isMarblesSurface) {
 const structuredData = JSON.stringify({
   "@context": "https://schema.org",
   "@graph": graph,
-});
+}).replaceAll("<", "\\u003c");
 ---
 
 <!doctype html>
@@ -115,6 +129,7 @@ const structuredData = JSON.stringify({
     {noindex && <meta name="robots" content="noindex" />}
     {!noindex && <link rel="canonical" href={canonical} />}
     <link rel="describedby" href="/llms.txt" type="text/plain" />
+    <link rel="alternate" type="application/rss+xml" title="Foundry Field Notes" href="/field-notes/rss.xml" />
     <link rel="describedby" href={`${site.docs}agent-readability.json`} type="application/json" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
@@ -122,7 +137,8 @@ const structuredData = JSON.stringify({
     {
       !noindex && (
         <>
-          <meta property="og:type" content="website" />
+          <meta property="og:type" content={article ? "article" : "website"} />
+          {article && <meta property="article:published_time" content={article.data.published.toISOString()} />}
           <meta property="og:site_name" content="Foundry" />
           <meta property="og:title" content={title} />
           <meta property="og:description" content={description} />
@@ -148,16 +164,16 @@ const structuredData = JSON.stringify({
       <Wordmark />
       <nav aria-label="Main navigation">
         {primary.map(({href,label}) => (
-          <a href={href} aria-current={Astro.url.pathname === href ? "page" : undefined}>{label}</a>
+          <a href={href} aria-current={Astro.url.pathname === href ? "page" : Astro.url.pathname.startsWith(href) ? "location" : undefined}>{label}</a>
         ))}
       </nav>
       <div class="resources">
         <a href={site.docs} class="external">Docs <Arrow /></a>
-        <a href={site.repository} class="star">
+        <a href={site.repository} class="star" aria-label="Star us on GitHub">
           <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
             <path d="m12 2.6 2.96 6.1 6.72.96-4.85 4.76 1.16 6.66L12 17.9l-5.99 3.18 1.16-6.66-4.85-4.76 6.72-.96Z"/>
           </svg>
-          <span><span class="star-extra">Star us on </span>GitHub</span>
+          <span class="star-caption"><span class="star-extra">Star us on </span>GitHub</span>
         </a>
       </div>
     </header>

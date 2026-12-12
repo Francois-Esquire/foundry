@@ -3,20 +3,22 @@ import { Code } from "astro:components";
 import { site } from "../site";
 import Arrow from "./arrow.astro";
 
-interface Props {
+type Props = {
   end?: string;
   label?: string;
-  path: string;
+  lang?: "ts" | "tsx";
   source: string;
   start?: string;
-}
+} & ({ download: string; path?: never } | { path: string; download?: never });
 
 const {
   source,
   path,
   start,
   end,
-  label = path.split("/").at(-1),
+  download,
+  lang = "ts",
+  label = download ?? path?.split("/").at(-1),
 } = Astro.props;
 const lines = source.trimEnd().split("\n");
 const first = start
@@ -32,6 +34,9 @@ if (first < 0 || last < first) {
 
 const excerpt = lines.slice(first, last + 1);
 const code = excerpt.map((line) => line.slice(indent)).join("\n");
+const href = download
+  ? `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`
+  : `${site.repository}/blob/main/${path}#L${first + 1}-L${last + 1}`;
 
 const ink = {
   bg: "#f4f1ea",
@@ -59,9 +64,9 @@ const ink = {
 ---
 <figure class="source" style={`counter-reset: source-line ${first}`}>
   <figcaption>
-    <a class="external" href={`${site.repository}/blob/main/${path}#L${first+1}-L${last+1}`}>
-      {label} <Arrow />
+    <a class:list={["external",{down:download}]} href={href} download={download}>
+      {download && "Download "}{label} <Arrow />
     </a>
   </figcaption>
-  <Code code={code} lang="ts" theme={ink} />
+  <Code code={code} lang={lang} theme={ink} />
 </figure>

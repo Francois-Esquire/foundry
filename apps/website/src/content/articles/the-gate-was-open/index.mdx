@@ -1,0 +1,41 @@
+---
+title: The gate was open.
+description: Decide what your helper can reach before it decides how to help.
+chapter: 6
+exercise: Walk the fence
+topics: [Permissions, Sandboxes, Approvals]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/bank.webp
+---
+
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Fence from "./fence.astro";
+
+By breakfast I had a reservation for a six-foot screen. The library would like it back Monday. It’s a terrific screen. I ride a bicycle.
+
+## A perfectly reasonable mistake
+
+The agent had read a question in my notebook, found a screen and put it on hold. It had also volunteered me to collect it.
+
+I was quite fond of the first two ideas.
+
+## Walk the fence
+
+Give the helper just enough to suggest a plan for Saturday. Try changing the tools it can use. Watch what happens when a perfectly helpful suggestion can become a booking.
+
+<Fence />
+
+The smallest arrangement that works here is a copy of the page and a way to draft a reply. I can make the reservation myself once I’ve found a friend with a car.
+
+<MarginNote label="An old gate">
+  A tool that can run arbitrary commands may have several ways to do the same job. Check the whole environment.
+</MarginNote>
+
+## Put the latch on your side
+
+Start with [our practice sandbox](/field-notes/personal-automation/#set-up-a-sandbox). Giving an agent the same boundary requires attaching the sandbox to its session too. Check the [harness permission profile](https://francois-esquire.github.io/foundry/marbles/concepts/security) for that session. Limit available tools, deny unresolved requests during unattended work and leave unrelated accounts disconnected.
+
+For a reservation, put the actual booking in a separate step. Show me the item, pickup time and return date. Wait for my [approval](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) before doing anything with them. If the screen or the date changes, ask again.
+
+The next morning there was a suggestion on the table. *Ask Jo about the station wagon.* Now we’re getting somewhere.

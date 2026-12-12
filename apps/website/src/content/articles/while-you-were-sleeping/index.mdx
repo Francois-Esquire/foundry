@@ -1,0 +1,44 @@
+---
+title: While you were sleeping.
+description: Set a morning round and see what deserves your attention when you wake up.
+chapter: 4
+exercise: Move the clock
+topics: [Schedules, Artifacts, Feed, Monitors]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/clock.svg
+---
+
+import Snippet from "../../../components/marbles-snippet.astro";
+import Figure from "../../../components/notes/figure.astro";
+import Clock from "./clock";
+import source from "./morning.txt?raw";
+import "./clock.css";
+
+At bedtime on Friday we had a white sheet, two extension cords and a promise of a projector. By breakfast on Saturday we had two projectors and no sheet.
+
+## Move the clock
+
+You left at six. Wind the clock forward. Imagine you’re going to read just one thing before heading out the door.
+
+<Figure caption="A made-up evening in the neighborhood. Move through the messages and see which plans still hold.">
+  <Clock client:visible />
+</Figure>
+
+A list of everything that happened would make you read the entire conversation twice. A useful briefing gives you a decision to make and a way to check the evidence.
+
+## Set a morning round
+
+Start small. Once the [notebook step](/field-notes/the-software-you-never-ship/#give-the-rule-a-name) works by hand, save this beside it as `morning.ts`.
+
+<Snippet download="morning.ts" source={source} />
+
+Check `marbles list` for the daily 07:30 entry. Run `marbles start` in the practice workspace and keep the computer awake and Marbles running when the time comes. Look for the run in [the dashboard](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui). To retire the schedule, move `morning.ts` out of the module folder and check the list again.
+
+The [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) runs the same little checklist on local time. A [monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) makes sense when you care about a change more than the hour.
+
+## What changed overnight?
+
+Our [morning briefing](https://francois-esquire.github.io/foundry/marbles/use-cases/productivity) takes the next step. It records when you left, checks authorized sources, saves a versioned report as an artifact and puts the result in the Feed. It tells you which sources it couldn’t check. A silent inbox and an unreachable inbox look awfully similar over coffee.
+
+The clock above used a script. To make sense of a message like *I might have a spare*, we’ll need to try a little judgment.

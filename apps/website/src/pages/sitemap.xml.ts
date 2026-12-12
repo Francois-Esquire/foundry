@@ -1,11 +1,14 @@
 import type { APIRoute } from "astro";
-
+import { noteUrl, publishedNotes } from "../notes";
 import { navigation } from "../site";
 
-export const GET: APIRoute = ({ site }) => {
+export const GET: APIRoute = async ({ site }) => {
   const urls = [
     "/",
     ...navigation.map(({ href }) => href),
+    ...(await publishedNotes()).map(noteUrl),
+    "/field-notes/try/",
+    "/field-notes/topics/",
     "/tools/",
     "/research/",
   ]

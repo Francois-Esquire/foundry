@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import mdx from "@astrojs/mdx";
 import react from "@astrojs/react";
 import { wgslVitePlugin } from "@vgpu/wgsl/loader-vite";
 import { defineConfig } from "astro/config";
@@ -6,6 +7,7 @@ import { noNodeBuiltins } from "./no-node-builtins";
 
 export default defineConfig({
   integrations: [
+    mdx(),
     react(),
     {
       hooks: {
@@ -23,6 +25,12 @@ export default defineConfig({
     },
   ],
   output: "static",
+  redirects: {
+    "/blog/": "/field-notes/",
+    "/blog/teaching-a-kite-to-fly/": "/field-notes/teaching-a-kite-to-fly/",
+    "/blog/the-ranch/": "/field-notes/the-ranch/",
+    "/ranch/": "/field-notes/the-ranch/",
+  },
   site: "https://foundry.sh",
   trailingSlash: "always",
   vite: {

@@ -1,0 +1,33 @@
+---
+import { render } from "astro:content";
+import Guide from "../../components/notes/guide.astro";
+import { chapterName, noteUrl, numberOf, publishedNotes } from "../../notes";
+
+const exercises = await Promise.all(
+  (await publishedNotes()).map(async (entry) => {
+    const { headings } = await render(entry);
+    const section = headings.find(
+      (h) => h.depth === 2 && h.text === entry.data.exercise
+    );
+    if (!section) {
+      throw new Error(`Missing exercise heading for ${entry.id}`);
+    }
+    return { entry, href: `${noteUrl(entry)}#${section.slug}` };
+  })
+);
+---
+<Guide>
+  <ol aria-label="Things to try">
+    {exercises.map(({entry,href})=>(
+      <li>
+        <a href={href}>
+          <span class="folio">{numberOf(entry)}</span>
+          <div>
+            <h2>{entry.data.exercise}</h2>
+            <p>{chapterName(entry)}</p>
+          </div>
+        </a>
+      </li>
+    ))}
+  </ol>
+</Guide>

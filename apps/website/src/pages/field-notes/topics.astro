@@ -1,0 +1,19 @@
+---
+import Guide from "../../components/notes/guide.astro";
+import { chapterName, noteUrl, numberOf, publishedNotes } from "../../notes";
+
+const notes = await publishedNotes();
+const topics = Array.from(
+  new Set(notes.flatMap((entry) => entry.data.topics))
+).sort();
+---
+<Guide>
+  <dl class="topics">
+    {topics.map(topic=>(
+      <div>
+        <dt>{topic}</dt>
+        <dd>{notes.filter(entry=>entry.data.topics.includes(topic)).map(entry=><a href={noteUrl(entry)}><span class="folio">{numberOf(entry)}</span> {chapterName(entry)}</a>)}</dd>
+      </div>
+    ))}
+  </dl>
+</Guide>

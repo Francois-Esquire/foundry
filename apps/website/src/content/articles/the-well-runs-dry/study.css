@@ -1,0 +1,33 @@
+.trough {
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+}
+.trough svg {
+  width: min(100%, 550px);
+}
+.trough label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font:
+    15px Inter,
+    sans-serif;
+}
+.trough input {
+  accent-color: var(--ink);
+}
+.trough input[type="range"] {
+  width: min(40vw, 235px);
+}
+.trough p {
+  font: italic 26px / 1.24 var(--book);
+  text-align: center;
+}
+astro-island[ssr] .trough label,
+.trough span {
+  display: none;
+}
+astro-island[ssr] .trough span {
+  display: block;
+}

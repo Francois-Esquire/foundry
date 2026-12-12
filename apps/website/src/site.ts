@@ -28,7 +28,7 @@ export const products = [
 
 export const navigation = [
   ...products.map(({ name, slug }) => ({ href: `/${slug}/`, label: name })),
-  { href: "/ranch/", label: "The Ranch" },
+  { href: "/field-notes/", label: "Field Notes" },
 ];
 
 export const libraries = [
