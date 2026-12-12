@@ -13,10 +13,8 @@ import { Artifacts } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { readDatabase, writeAsHost } from "~/database/open";
+import { writeAsHost } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
-import { marblesGenerations } from "~/database/tables";
-import { stateDatabase } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import { connect } from "~/process/client";
 import {
@@ -25,6 +23,7 @@ import {
   dispatchCommand,
 } from "~/process/contract";
 import { type Daemon, startDaemon } from "~/process/daemon";
+import { readProcessGenerations } from "~/process/instance";
 import { testHome } from "./helpers/home";
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
@@ -492,11 +491,7 @@ describe("daemon validated command interface", () => {
       expect(artifacts).toEqual({ items: [], total: 0 });
       expect(sandboxes).toEqual({ items: [], total: 0 });
 
-      const generationRows = await readDatabase(
-        stateDatabase(home.layout.state),
-        (database) => database.select().from(marblesGenerations)
-      );
-      expect(generationRows).toHaveLength(1);
+      expect(readProcessGenerations(home.layout.state)).toHaveLength(1);
       await expect(
         client.command("workspaces.get", { id: "missing-workspace" })
       ).rejects.toMatchObject({

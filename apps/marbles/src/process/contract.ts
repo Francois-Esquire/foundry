@@ -371,60 +371,6 @@ const DAEMON_COMMANDS = {
 } as const;
 
 export type CommandMethod = keyof typeof DAEMON_COMMANDS;
-export type DaemonLifecycleCommandMethod =
-  | "workspaces.attach"
-  | "workspaces.detach"
-  | "workspaces.reload";
-export type GenerationCommandMethod = Exclude<
-  CommandMethod,
-  DaemonLifecycleCommandMethod
->;
-
-const DAEMON_LIFECYCLE_COMMANDS: ReadonlySet<string> =
-  new Set<DaemonLifecycleCommandMethod>([
-    "workspaces.attach",
-    "workspaces.detach",
-    "workspaces.reload",
-  ]);
-
-const WORKSPACE_EXECUTION_COMMANDS: ReadonlySet<CommandMethod> = new Set([
-  "activities.stop",
-  "dashboard.snapshot",
-  "feed.answer",
-  "provider.usage",
-  "runs.abort",
-  "runs.cancel",
-  "runs.dispatchAgent",
-  "runs.dispatchWorkflow",
-  "runs.launch",
-  "runs.pause",
-  "runs.resume",
-  "runs.roll",
-  "runs.send",
-  "runs.steer",
-  "tasks.create",
-  "tasks.remove",
-  "tasks.update",
-  "triggers.delete",
-  "triggers.setEnabled",
-  "workspaces.describe",
-]);
-
-export function isDaemonLifecycleCommand(
-  method: string
-): method is DaemonLifecycleCommandMethod {
-  return DAEMON_LIFECYCLE_COMMANDS.has(method);
-}
-
-export function isGenerationCommand(
-  method: string
-): method is GenerationCommandMethod {
-  return isCommandMethod(method) && !DAEMON_LIFECYCLE_COMMANDS.has(method);
-}
-
-export function isWorkspaceExecutionCommand(method: CommandMethod): boolean {
-  return WORKSPACE_EXECUTION_COMMANDS.has(method);
-}
 
 export type CommandWireInput<K extends CommandMethod> = z.input<
   (typeof DAEMON_COMMANDS)[K]["input"]

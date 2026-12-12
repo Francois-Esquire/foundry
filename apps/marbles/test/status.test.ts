@@ -5,7 +5,6 @@ import { Sessions } from "@foundry/agents/session";
 import { Tasks } from "@foundry/tasks";
 import { describe, expect, it } from "vitest";
 import { workspaceLines } from "~/cli/format/status";
-import { GenerationRecords } from "~/database/generations";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -13,6 +12,7 @@ import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
+import { claimProcess } from "~/process/instance";
 import { startedAt } from "~/process/spawned";
 import { readStatus } from "~/process/status";
 import { writeJson } from "~/state/json";
@@ -212,39 +212,37 @@ describe("readStatus", () => {
       (await readStatus(state)).workspaces.find(
         (workspace) => workspace.id === "ws2"
       );
-    const database = await initializeDatabase(stateDatabase(state));
+    const claim = claimProcess(state, { host: "daemon" });
     try {
-      const generations = new GenerationRecords({
-        database: database.database,
-        liveness: NODE_OWNER_LIVENESS,
-      });
-      const dead = await generations.begin("before");
-      await generations.spawned(dead, spawnSync("true").pid, null);
-      await generations.mark(dead, "current");
+      claim.updateGenerations([
+        {
+          id: "1",
+          pid: spawnSync("true").pid,
+          role: "current",
+          started: "linux:never-this-start",
+        },
+      ]);
       expect(await hosted()).toMatchObject({
         alive: false,
         host: null,
         pid: null,
       });
 
-      await generations.mark(dead, "exited");
-      const live = await generations.begin("after");
-      await generations.spawned(live, process.pid, null);
-      await generations.identify(live, startedAt(process.pid) ?? null);
-      await generations.mark(live, "current");
-      expect(await hosted()).toMatchObject({
-        alive: false,
-        host: null,
-        pid: null,
-      });
-      await generations.hosting(live, ["ws2"]);
+      claim.updateGenerations([
+        {
+          id: "2",
+          pid: process.pid,
+          role: "current",
+          started: startedAt(process.pid) ?? null,
+        },
+      ]);
       expect(await hosted()).toMatchObject({
         alive: true,
         host: "generation",
         pid: process.pid,
       });
       expect((await readStatus(state)).generations).toEqual([
-        { alive: true, number: live, pid: process.pid, state: "current" },
+        { alive: true, number: 2, pid: process.pid, state: "current" },
       ]);
       expect(
         (await readStatus(state)).workspaces.find(
@@ -252,45 +250,48 @@ describe("readStatus", () => {
         )
       ).toMatchObject({ alive: false, host: null });
     } finally {
-      database.close();
+      claim.release();
     }
   });
 
-  it("records a retiring generation whose process is proved gone as exited, and shows one with no recorded start as cannot tell", async () => {
+  it("drops retiring generations proved gone and shows one with no recorded start as cannot tell", async () => {
     const { state } = await layout();
-    const database = await initializeDatabase(stateDatabase(state));
+    const claim = claimProcess(state, { host: "daemon" });
     try {
-      const generations = new GenerationRecords({
-        database: database.database,
-        liveness: NODE_OWNER_LIVENESS,
-      });
       const dead = spawnSync("true").pid;
-      const proved = await generations.begin("proved");
-      await generations.spawned(proved, dead, null);
-      await generations.identify(proved, "linux:never-this-start");
-      await generations.mark(proved, "retiring");
       const unprovedPid = spawnSync("true").pid;
-      const unproved = await generations.begin("unproved");
-      await generations.spawned(unproved, unprovedPid, null);
-      await generations.mark(unproved, "retiring");
-      const alive = await generations.begin("alive");
-      await generations.spawned(alive, process.pid, null);
-      await generations.identify(alive, startedAt(process.pid) ?? null);
-      await generations.mark(alive, "retiring");
+      claim.updateGenerations([
+        {
+          id: "3",
+          pid: process.pid,
+          role: "retiring",
+          started: startedAt(process.pid) ?? null,
+        },
+        {
+          id: "2",
+          pid: unprovedPid,
+          role: "retiring",
+          started: null,
+        },
+        {
+          id: "1",
+          pid: dead,
+          role: "retiring",
+          started: "linux:never-this-start",
+        },
+      ]);
 
-      expect(await generations.endGone()).toEqual([proved]);
       expect((await readStatus(state)).generations).toEqual([
-        { alive: true, number: alive, pid: process.pid, state: "retiring" },
+        { alive: true, number: 3, pid: process.pid, state: "retiring" },
         {
           alive: false,
-          number: unproved,
+          number: 2,
           pid: unprovedPid,
           state: "cannot tell",
         },
       ]);
-      expect(await generations.endGone()).toEqual([]);
     } finally {
-      database.close();
+      claim.release();
     }
   });
 

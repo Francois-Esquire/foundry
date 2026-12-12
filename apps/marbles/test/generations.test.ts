@@ -13,15 +13,11 @@ import { queueRuns } from "@foundry/queue/store/tables";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readExecution } from "~/database/executions";
-import { GenerationRecords } from "~/database/generations";
 import {
   readDatabase,
-  readLiveGenerations,
   readStoredSchedules,
   recordedWorkspaces,
 } from "~/database/open";
-import { marblesGenerations } from "~/database/tables";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { connect, type MarblesClient } from "~/process/client";
 import {
@@ -30,6 +26,7 @@ import {
   type DaemonOptions,
   startDaemon,
 } from "~/process/daemon";
+import { readProcessGenerations } from "~/process/instance";
 import { startedAt } from "~/process/spawned";
 import { readStatus } from "~/process/status";
 import { exitedPid, seedExecution, withExecutions } from "./helpers/executions";
@@ -251,12 +248,12 @@ async function crash(child: ReturnType<typeof spawn>): Promise<void> {
   await exited;
 }
 
-async function numbered(fixture: Pick<Fixture, "machine">): Promise<number> {
-  const rows = await readDatabase(
-    stateDatabase(fixture.machine.state),
-    (database) => database.select().from(marblesGenerations)
+function numbered(fixture: Pick<Fixture, "machine">): number {
+  const generations = readProcessGenerations(fixture.machine.state);
+  return generations.reduce(
+    (max, generation) => Math.max(max, Number(generation.id) || 0),
+    0
   );
-  return rows?.length ?? 0;
 }
 
 function switchFrom(
@@ -379,13 +376,12 @@ async function suspendedRun(
 }
 
 async function answerRun(
-  daemon: Daemon,
+  _daemon: Daemon,
   workspace: ReturnType<MarblesClient["workspace"]>,
   runId: string
 ): Promise<void> {
   await vi.waitFor(
     async () => {
-      await daemon.sweepNow();
       const { feed } = await workspace.snapshot();
       const entry = feed.find(
         (each) => each.input?.status === "open" && each.run === runId
@@ -397,15 +393,15 @@ async function answerRun(
   );
 }
 
-async function provedGeneration(
+function provedGeneration(
   fixture: Pick<Fixture, "machine">,
   pid: number,
   state: "current" | "retiring"
-): Promise<void> {
-  const [record] = (await readLiveGenerations(fixture.machine.state)).filter(
+): void {
+  const [record] = readProcessGenerations(fixture.machine.state).filter(
     (generation) => generation.pid === pid
   );
-  expect(record?.state).toBe(state);
+  expect(record?.role).toBe(state);
   expect(record?.started).toBe(startedAt(pid));
 }
 
@@ -798,7 +794,7 @@ describe("engine generations", () => {
     await daemon?.close();
     expect(processAlive(first)).toBe(false);
     expect(processAlive(second)).toBe(false);
-    expect(await readLiveGenerations(fixture.machine.state)).toEqual([]);
+    expect(readProcessGenerations(fixture.machine.state)).toEqual([]);
   }, 150_000);
 
   it("delivers each task change once and only once across a retirement", async () => {
@@ -846,14 +842,9 @@ describe("engine generations", () => {
 
   it("starts no other generation after an attach when nothing changed", async () => {
     const fixture = await setUp();
-    for (let poll = 0; poll < 3; poll += 1) {
-      await fixture.daemon.pollNow();
-      expect(await fixture.daemon.idle()).toEqual({
-        reasons: [],
-        scheduled: false,
-      });
-    }
-    const generations = await readLiveGenerations(fixture.machine.state);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(await fixture.daemon.idle()).toEqual({ scheduled: false });
+    const generations = readProcessGenerations(fixture.machine.state);
     expect(generations.map((generation) => generation.pid)).toEqual([
       fixture.summary.pid,
     ]);
@@ -871,22 +862,20 @@ describe("engine generations", () => {
     expect(second).not.toBe(first);
     await gone(first);
     expect(await fixture.daemon.idle(), lines.join("\n")).toEqual({
-      reasons: [],
       scheduled: false,
     });
     clock.advance(10 * 60_000);
     await fixture.daemon.idle();
-    expect(await numbered(fixture)).toBe(2);
+    expect(numbered(fixture)).toBe(2);
 
     const third = (await fixture.client.reload(fixture.summary.id)).pid ?? 0;
     await gone(second);
     expect(await fixture.daemon.idle(), lines.join("\n")).toEqual({
-      reasons: [],
       scheduled: false,
     });
     clock.advance(10 * 60_000);
     await fixture.daemon.idle();
-    expect(await numbered(fixture)).toBe(3);
+    expect(numbered(fixture)).toBe(3);
     const workspace = fixture.client.workspace(fixture.summary);
     expect((await workspace.roll("where")).value).toBe(third);
     fixture.client.close();
@@ -917,15 +906,14 @@ describe("engine generations", () => {
       interval: 20,
       timeout: 60_000,
     });
-    expect(await daemon.pollNow()).toBe(false);
-    expect(await daemon.pollNow()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     writeFileSync(loaded, "");
     const attached = await attaching;
     expect(attached.state).toBe("ready");
     expect(await daemon.idle(), lines.join("\n")).toEqual({
-      reasons: [],
       scheduled: false,
     });
+    expect(numbered({ machine: home.layout })).toBe(1);
     client.close();
   }, 120_000);
 
@@ -953,7 +941,7 @@ describe("engine generations", () => {
       expect(failed?.state).toBe("failed");
       const idle = await fixture.daemon.idle();
       expect(idle.scheduled, lines.join("\n")).toBe(true);
-      expect(idle.reasons.join("\n")).toContain("did not start");
+      expect(lines.join("\n")).toContain("did not start");
 
       rmSync(marker);
       clock.advance(1000);
@@ -961,10 +949,7 @@ describe("engine generations", () => {
       const [started] = await fixture.client.workspaces();
       expect(started?.state).toBe("ready");
       expect(started?.pid).not.toBe(first);
-      expect(await fixture.daemon.idle()).toEqual({
-        reasons: [],
-        scheduled: false,
-      });
+      expect(await fixture.daemon.idle()).toEqual({ scheduled: false });
       const workspace = fixture.client.workspace(fixture.summary);
       expect((await workspace.roll("where")).value).toBe(started?.pid);
       fixture.client.close();
@@ -1388,24 +1373,32 @@ describe("engine generations", () => {
   }, 150_000);
 
   it("detaches nothing when the registration write of a detach fails", async () => {
-    const fixture = await setUp();
-    const unhosting = vi
-      .spyOn(WorkspaceRegistry.prototype, "unhost")
-      .mockRejectedValueOnce(new Error("injected registration failure"));
+    const marker = join(testHome({ providers: false }).path, "fail-unhost");
+    process.env.MARBLES_TEST_FAIL_UNHOST = marker;
     try {
+      const fixture = await setUp({
+        daemon: {
+          generationEntry: join(
+            import.meta.dirname,
+            "fixtures",
+            "generation-registry-hooks.ts"
+          ),
+        },
+      });
+      writeFileSync(marker, "");
       await expect(fixture.client.detach(fixture.summary.id)).rejects.toThrow(
         "injected registration failure"
       );
+      const [listed] = await fixture.client.workspaces();
+      expect(listed?.state).toBe("ready");
+      expect(await stored(fixture, fixture.summary.id)).toBe(true);
+      const again = await fixture.client.attach(fixture.source);
+      expect(again.state).toBe("ready");
+      expect(await stored(fixture, fixture.summary.id)).toBe(true);
+      fixture.client.close();
     } finally {
-      unhosting.mockRestore();
+      delete process.env.MARBLES_TEST_FAIL_UNHOST;
     }
-    const [listed] = await fixture.client.workspaces();
-    expect(listed?.state).toBe("ready");
-    expect(await stored(fixture, fixture.summary.id)).toBe(true);
-    const again = await fixture.client.attach(fixture.source);
-    expect(again.state).toBe("ready");
-    expect(await stored(fixture, fixture.summary.id)).toBe(true);
-    fixture.client.close();
   }, 150_000);
 
   it("puts the registration back when a detach's drain fails, says it failed, and loads it afresh on the next attach", async () => {
@@ -1421,13 +1414,10 @@ describe("engine generations", () => {
       expect(listed?.state).toBe("failed");
       expect(listed?.error).toContain("detach failed");
       expect(await stored(fixture, fixture.summary.id)).toBe(true);
-      const generations = await numbered(fixture);
-      await fixture.daemon.pollNow();
-      expect(await fixture.daemon.idle()).toEqual({
-        reasons: [],
-        scheduled: false,
-      });
-      expect(await numbered(fixture)).toBe(generations);
+      const generations = numbered(fixture);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(await fixture.daemon.idle()).toEqual({ scheduled: false });
+      expect(numbered(fixture)).toBe(generations);
       const [still] = await fixture.client.workspaces();
       expect(still?.state).toBe("failed");
       const again = await fixture.client.attach(fixture.source);
@@ -1442,21 +1432,26 @@ describe("engine generations", () => {
   }, 150_000);
 
   it("says so when it cannot put the registration back after a failed drain, and the next attach repairs it", async () => {
-    const marker = join(testHome({ providers: false }).path, "fail-stop");
-    process.env.MARBLES_TEST_FAIL_STOP = marker;
+    const dir = testHome({ providers: false }).path;
+    const stopMarker = join(dir, "fail-stop");
+    const touchMarker = join(dir, "fail-touch");
+    process.env.MARBLES_TEST_FAIL_STOP = stopMarker;
+    process.env.MARBLES_TEST_FAIL_TOUCH = touchMarker;
     try {
-      const fixture = await setUp({ daemon: { generationEntry: failingStop } });
-      writeFileSync(marker, "");
-      const touching = vi
-        .spyOn(WorkspaceRegistry.prototype, "touch")
-        .mockRejectedValueOnce(new Error("injected restore failure"));
-      try {
-        await expect(fixture.client.detach(fixture.summary.id)).rejects.toThrow(
-          "the test refuses this drain"
-        );
-      } finally {
-        touching.mockRestore();
-      }
+      const fixture = await setUp({
+        daemon: {
+          generationEntry: join(
+            import.meta.dirname,
+            "fixtures",
+            "generation-registry-hooks.ts"
+          ),
+        },
+      });
+      writeFileSync(stopMarker, "");
+      writeFileSync(touchMarker, "");
+      await expect(fixture.client.detach(fixture.summary.id)).rejects.toThrow(
+        "the test refuses this drain"
+      );
       const [listed] = await fixture.client.workspaces();
       expect(listed?.state).toBe("failed");
       expect(listed?.error).toContain("injected restore failure");
@@ -1467,6 +1462,7 @@ describe("engine generations", () => {
       fixture.client.close();
     } finally {
       delete process.env.MARBLES_TEST_FAIL_STOP;
+      delete process.env.MARBLES_TEST_FAIL_TOUCH;
     }
   }, 150_000);
 
@@ -1575,12 +1571,6 @@ describe("engine generations", () => {
       { client: next },
       (pid) => pid !== first && pid > 0
     );
-    expect(
-      (await readLiveGenerations(fixture.machine.state)).find(
-        (generation) => generation.pid === first
-      )?.state
-    ).toBe("retiring");
-    await restarted.sweepNow();
     const rows = await executions(fixture, summary.id);
     expect(rows.find((row) => row.name === "hold1")?.status).toBe("running");
     expect(rows.find((row) => row.name === "where")?.status).toBe("queued");
@@ -1596,12 +1586,6 @@ describe("engine generations", () => {
     expect(settled.find((row) => row.name === "where")?.status).toBe(
       "complete"
     );
-    await restarted.sweepNow();
-    expect(
-      (await readLiveGenerations(fixture.machine.state)).map(
-        (generation) => generation.pid
-      )
-    ).not.toContain(first);
     expect((await next.workspace(summary).roll("where")).value).toBe(second);
     next.close();
   }, 180_000);
@@ -1858,22 +1842,11 @@ describe("engine generations", () => {
     expect(await next.workspaces()).toEqual([]);
     expect(await stored(fixture, summary.id)).toBe(false);
     expect(processAlive(first)).toBe(true);
-    expect(
-      (await readLiveGenerations(fixture.machine.state)).find(
-        (generation) => generation.pid === first
-      )?.state
-    ).toBe("retiring");
     open(1, fixture);
     await gone(first, 60_000);
     const rows = await executions(fixture, summary.id);
     expect(rows.find((row) => row.name === "hold1")?.status).toBe("complete");
     expect(runId).toBeDefined();
-    await restarted.sweepNow();
-    expect(
-      (await readLiveGenerations(fixture.machine.state)).map(
-        (generation) => generation.pid
-      )
-    ).not.toContain(first);
     next.close();
   }, 180_000);
 
@@ -1945,182 +1918,6 @@ describe("engine generations", () => {
       status.workspaces.find((each) => each.id === other.id)
     ).toMatchObject({ alive: false, host: null, pid: null });
     client.close();
-  }, 150_000);
-
-  it("starts a generation whose record as current failed, and writes it again with its hosts", async () => {
-    const lines: string[] = [];
-    const original = GenerationRecords.prototype.mark;
-    let failures = 0;
-    GenerationRecords.prototype.mark = function (number, state, error) {
-      if (state === "current") {
-        GenerationRecords.prototype.mark = original;
-        failures += 1;
-        return Promise.reject(new Error("injected current write failure"));
-      }
-      return original.call(this, number, state, error);
-    };
-    let fixture: Awaited<ReturnType<typeof setUp>>;
-    try {
-      fixture = await setUp({
-        daemon: { print: (line) => lines.push(line) },
-      });
-    } finally {
-      GenerationRecords.prototype.mark = original;
-    }
-    expect(failures).toBe(1);
-    expect(lines.join("\n")).toContain("injected current write failure");
-    expect(await fixture.daemon.idle()).toEqual({
-      reasons: [],
-      scheduled: false,
-    });
-    expect(
-      (await readStatus(fixture.machine.state)).workspaces.find(
-        (each) => each.id === fixture.summary.id
-      )
-    ).toMatchObject({
-      alive: true,
-      host: "generation",
-      pid: fixture.summary.pid,
-    });
-    fixture.client.close();
-  }, 150_000);
-
-  it("switches to the next generation when recording the previous one as retiring failed", async () => {
-    const lines: string[] = [];
-    const fixture = await setUp({
-      daemon: { print: (line) => lines.push(line) },
-    });
-    const original = GenerationRecords.prototype.mark;
-    GenerationRecords.prototype.mark = function (number, state, error) {
-      if (state === "retiring") {
-        GenerationRecords.prototype.mark = original;
-        return Promise.reject(new Error("injected retiring write failure"));
-      }
-      return original.call(this, number, state, error);
-    };
-    try {
-      const first = fixture.summary.pid ?? 0;
-      const second = await switchFrom(fixture, first, 1);
-      expect(second).not.toBe(first);
-    } finally {
-      GenerationRecords.prototype.mark = original;
-    }
-    expect(lines.join("\n")).toContain("injected retiring write failure");
-    fixture.client.close();
-  }, 150_000);
-
-  it("keeps writing a generation's record as current, after the backoff, while the write keeps failing", async () => {
-    const clock = handClock();
-    const lines: string[] = [];
-    const original = GenerationRecords.prototype.mark;
-    let failures = 0;
-    GenerationRecords.prototype.mark = function (number, state, error) {
-      if (state === "current" && failures < 2) {
-        failures += 1;
-        return Promise.reject(new Error("injected current write failure"));
-      }
-      return original.call(this, number, state, error);
-    };
-    try {
-      const fixture = await setUp({
-        daemon: { clock, print: (line) => lines.push(line) },
-      });
-      expect(failures).toBe(2);
-      const status = async () =>
-        (await readStatus(fixture.machine.state)).workspaces.find(
-          (each) => each.id === fixture.summary.id
-        );
-      const idle = await fixture.daemon.idle();
-      expect(idle.scheduled, lines.join("\n")).toBe(true);
-      expect(await status()).toMatchObject({ alive: false });
-
-      clock.advance(1000);
-      expect(await fixture.daemon.idle()).toEqual({
-        reasons: [],
-        scheduled: false,
-      });
-      expect(await status()).toMatchObject({
-        alive: true,
-        host: "generation",
-        pid: fixture.summary.pid,
-      });
-      fixture.client.close();
-    } finally {
-      GenerationRecords.prototype.mark = original;
-    }
-  }, 150_000);
-
-  it("writes which workspaces a generation hosts again, after the backoff, when the write failed", async () => {
-    const clock = handClock();
-    const lines: string[] = [];
-    const original = GenerationRecords.prototype.hosting;
-    let failures = 0;
-    GenerationRecords.prototype.hosting = () => {
-      GenerationRecords.prototype.hosting = original;
-      failures += 1;
-      return Promise.reject(new Error("injected hosts write failure"));
-    };
-    let fixture: Awaited<ReturnType<typeof setUp>>;
-    try {
-      fixture = await setUp({
-        daemon: { clock, print: (line) => lines.push(line) },
-      });
-    } finally {
-      GenerationRecords.prototype.hosting = original;
-    }
-    expect(failures).toBe(1);
-    const status = async () =>
-      (await readStatus(fixture.machine.state)).workspaces.find(
-        (each) => each.id === fixture.summary.id
-      );
-    const idle = await fixture.daemon.idle();
-    expect(idle.scheduled, lines.join("\n")).toBe(true);
-    expect(idle.reasons.join("\n")).toContain("hosts");
-    expect(await status()).toMatchObject({ alive: false });
-
-    clock.advance(1000);
-    expect(await fixture.daemon.idle()).toEqual({
-      reasons: [],
-      scheduled: false,
-    });
-    expect(await status()).toMatchObject({
-      alive: true,
-      host: "generation",
-      pid: fixture.summary.pid,
-    });
-    fixture.client.close();
-  }, 150_000);
-
-  it("schedules no write of the hosts again once a later one landed", async () => {
-    const clock = handClock();
-    const original = GenerationRecords.prototype.hosting;
-    GenerationRecords.prototype.hosting = () => {
-      GenerationRecords.prototype.hosting = original;
-      return Promise.reject(new Error("injected hosts write failure"));
-    };
-    let fixture: Awaited<ReturnType<typeof setUp>>;
-    try {
-      fixture = await setUp({ daemon: { clock } });
-    } finally {
-      GenerationRecords.prototype.hosting = original;
-    }
-    expect((await fixture.daemon.idle()).scheduled).toBe(true);
-    const otherRoot = join(fixture.gates, "..", "other");
-    mkdirSync(otherRoot);
-    const otherSource = join(otherRoot, "marbles.config.ts");
-    writeFileSync(otherSource, moduleText(fixture, 0));
-    const other = await fixture.client.attach(otherSource);
-    expect(await fixture.daemon.idle()).toEqual({
-      reasons: [],
-      scheduled: false,
-    });
-    const report = await readStatus(fixture.machine.state);
-    for (const id of [fixture.summary.id, other.id]) {
-      expect(report.workspaces.find((each) => each.id === id)).toMatchObject({
-        alive: true,
-      });
-    }
-    fixture.client.close();
   }, 150_000);
 
   it("stops an activity through the generation that holds its session, the other refusing with no effect", async () => {

@@ -1,20 +1,17 @@
+import { existsSync } from "node:fs";
+import { connect as connectSocket, type Socket } from "node:net";
+import { join } from "node:path";
 import {
   isGone,
   type ProcessState,
   processState,
 } from "@foundry/lib/node/process-identity";
-import { desc, inArray } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readObserverStatus } from "~/database/changes";
-import type { GenerationRecord, GenerationState } from "~/database/generations";
 import { readDatabase } from "~/database/open";
 import type { RunResource, Shown, StoredResource } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
-import {
-  marblesGenerations,
-  marblesRecoveries,
-  marblesWorkspaces,
-} from "~/database/tables";
+import { marblesRecoveries, marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
@@ -24,9 +21,19 @@ import { recoveryReportSchema } from "~/lib/recovery/report";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
 import type { MonitorFailure } from "~/lib/schedule/store";
+import { Channel, socketTransport } from "~/process/channel";
+import { MAX_LIST_LIMIT } from "~/process/contract-schemas";
 import type { ProcessStatus } from "~/process/instance";
-import { readProcess } from "~/process/instance";
+import { readProcess, readProcessGenerations } from "~/process/instance";
+import {
+  DAEMON_METHODS,
+  type StewardGeneration,
+  stewardStatusSchema,
+} from "~/process/protocol";
+import { isRecord } from "~/state/json";
 import { insideState } from "~/state/workspace";
+
+type GenerationState = "loading" | "current" | "retiring" | "failed" | "exited";
 
 export interface StatusReport {
   readonly generations: readonly GenerationStatus[];
@@ -94,6 +101,11 @@ interface Shows {
   readonly sessions: number;
 }
 
+interface LiveStewardInfo {
+  readonly generations: readonly StewardGeneration[];
+  readonly readyWorkspaces?: ReadonlyMap<string, number>;
+}
+
 const NOTHING_SHOWN: Shows = {
   artifacts: 0,
   delivery: { failedDeliveries: [], observers: [] },
@@ -104,86 +116,192 @@ const NOTHING_SHOWN: Shows = {
 };
 
 const RECENT = 5;
+const STATUS_TIMEOUT_MS = 2000;
+
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("status query timed out")), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+function dialSocket(path: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = connectSocket(path);
+    socket.once("connect", () => {
+      socket.off("error", reject);
+      resolve(socket);
+    });
+    socket.once("error", reject);
+  });
+}
+
+function parseReadyWorkspaces(raw: unknown): Map<string, number> | undefined {
+  if (!(isRecord(raw) && Array.isArray(raw.items))) {
+    return undefined;
+  }
+  const ready = new Map<string, number>();
+  for (const entry of raw.items) {
+    if (
+      isRecord(entry) &&
+      typeof entry.id === "string" &&
+      entry.state === "ready" &&
+      typeof entry.pid === "number"
+    ) {
+      ready.set(entry.id, entry.pid);
+    }
+  }
+  return ready;
+}
+
+async function fetchReadyWorkspaces(
+  channel: Channel
+): Promise<Map<string, number> | undefined> {
+  const ready = new Map<string, number>();
+  let cursor: number | undefined;
+  for (;;) {
+    const listed = await within(
+      channel.request("workspaces.list", {
+        ...(cursor === undefined ? {} : { cursor }),
+        hostedOnly: true,
+        limit: MAX_LIST_LIMIT,
+      }),
+      STATUS_TIMEOUT_MS
+    );
+    const page = parseReadyWorkspaces(listed);
+    if (page === undefined) {
+      return undefined;
+    }
+    for (const [id, pid] of page) {
+      ready.set(id, pid);
+    }
+    const nextCursor =
+      isRecord(listed) && typeof listed.nextCursor === "number"
+        ? listed.nextCursor
+        : undefined;
+    if (
+      nextCursor === undefined ||
+      (cursor !== undefined && nextCursor <= cursor)
+    ) {
+      return ready;
+    }
+    cursor = nextCursor;
+  }
+}
+
+async function queryLiveSteward(
+  stateRoot: string,
+  proc: ProcessStatus | undefined
+): Promise<LiveStewardInfo | undefined> {
+  const socketPath = proc?.socket ?? join(stateRoot, "marbles.sock");
+  if (!existsSync(socketPath)) {
+    return undefined;
+  }
+  let channel: Channel | undefined;
+  try {
+    const socket = await within(dialSocket(socketPath), STATUS_TIMEOUT_MS);
+    channel = new Channel(socketTransport(socket));
+    const status = stewardStatusSchema.parse(
+      await within(channel.request(DAEMON_METHODS.status), STATUS_TIMEOUT_MS)
+    );
+    const hasCurrent = status.generations.some(
+      (generation) => generation.role === "current"
+    );
+    let readyWorkspaces: Map<string, number> | undefined;
+    if (hasCurrent) {
+      try {
+        readyWorkspaces = await fetchReadyWorkspaces(channel);
+      } catch {
+        readyWorkspaces = undefined;
+      }
+    }
+    return {
+      generations: status.generations,
+      ...(readyWorkspaces === undefined ? {} : { readyWorkspaces }),
+    };
+  } catch {
+    return undefined;
+  } finally {
+    channel?.close();
+  }
+}
 
 export async function readStatus(stateRoot: string): Promise<StatusReport> {
-  const durable = await asBusy(() =>
-    readDatabase(stateDatabase(stateRoot), async (database) => {
-      const rootView = new ResourceView({ database });
-      const listed = (await rootView.all("workspace")).filter(({ ref }) =>
-        insideState(stateRoot, ref.id)
-      );
-      const hostedRows = await database
-        .select({
-          hosted: marblesWorkspaces.hosted,
-          id: marblesWorkspaces.id,
-        })
-        .from(marblesWorkspaces);
-      const hostedById = new Map(hostedRows.map((row) => [row.id, row.hosted]));
-      const generationRows = await database
-        .select()
-        .from(marblesGenerations)
-        .where(
-          inArray(marblesGenerations.state, ["loading", "current", "retiring"])
-        )
-        .orderBy(desc(marblesGenerations.number));
-      const live: GenerationRecord[] = generationRows.map((row) => ({
-        error: row.error,
-        fingerprint: row.fingerprint,
-        number: row.number,
-        pid: row.pid,
-        started: row.started,
-        state: row.state,
-        workspaces: row.workspaces,
-      }));
-      const recoveryRows = await database.select().from(marblesRecoveries);
-      const recoveryById = new Map<string, RecoveryReport>();
-      for (const row of recoveryRows) {
-        const parsed = recoveryReportSchema.safeParse({
-          at: row.at,
-          steps: row.steps,
-        });
-        if (parsed.success) {
-          recoveryById.set(row.scope, parsed.data);
+  const proc = readProcess(stateRoot);
+  const [durable, liveSteward] = await Promise.all([
+    asBusy(() =>
+      readDatabase(stateDatabase(stateRoot), async (database) => {
+        const rootView = new ResourceView({ database });
+        const listed = (await rootView.all("workspace")).filter(({ ref }) =>
+          insideState(stateRoot, ref.id)
+        );
+        const hostedRows = await database
+          .select({
+            hosted: marblesWorkspaces.hosted,
+            id: marblesWorkspaces.id,
+          })
+          .from(marblesWorkspaces);
+        const hostedById = new Map(
+          hostedRows.map((row) => [row.id, row.hosted])
+        );
+        const recoveryRows = await database.select().from(marblesRecoveries);
+        const recoveryById = new Map<string, RecoveryReport>();
+        for (const row of recoveryRows) {
+          const parsed = recoveryReportSchema.safeParse({
+            at: row.at,
+            steps: row.steps,
+          });
+          if (parsed.success) {
+            recoveryById.set(row.scope, parsed.data);
+          }
         }
-      }
-      const shows = new Map<string, Shows>();
-      for (const { ref } of listed) {
-        const view = new ResourceView({
-          database,
-          scope: { workspace: ref.id },
-        });
-        shows.set(ref.id, {
-          artifacts: await view.count("artifact"),
-          delivery: await readObserverStatus(database, ref.id),
-          recovery: recoveryById.get(ref.id) ?? null,
-          runs: await view.runs(),
-          schedules: await storedSchedules(
+        const shows = new Map<string, Shows>();
+        for (const { ref } of listed) {
+          const view = new ResourceView({
             database,
-            ref.id,
-            NODE_OWNER_LIVENESS
-          ),
-          sessions: await view.count("session"),
-        });
-      }
-      return { hostedById, listed, live, shows };
-    })
-  );
+            scope: { workspace: ref.id },
+          });
+          shows.set(ref.id, {
+            artifacts: await view.count("artifact"),
+            delivery: await readObserverStatus(database, ref.id),
+            recovery: recoveryById.get(ref.id) ?? null,
+            runs: await view.runs(),
+            schedules: await storedSchedules(
+              database,
+              ref.id,
+              NODE_OWNER_LIVENESS
+            ),
+            sessions: await view.count("session"),
+          });
+        }
+        return { hostedById, listed, shows };
+      })
+    ),
+    queryLiveSteward(stateRoot, proc),
+  ]);
   const records = durable?.listed ?? [];
-  const live = durable?.live ?? [];
-  const generations = live.map(generationStatus);
-  const index = generations.findIndex(
+  const rawGenerations =
+    liveSteward?.generations ?? readProcessGenerations(stateRoot);
+  const daemonAlive = liveSteward !== undefined || proc?.alive === true;
+  const generations = rawGenerations
+    .map((entry) => generationStatus(entry, daemonAlive))
+    .filter((entry) => entry.alive || entry.state === "cannot tell");
+  const currentGen = generations.find(
     (generation) => generation.state === "current" && generation.alive
   );
-  const current =
-    index === -1
+  const current: CurrentHost | undefined =
+    currentGen === undefined
       ? undefined
       : {
-          pid: live[index]?.pid ?? 0,
-          workspaces: live[index]?.workspaces ?? [],
+          pid: currentGen.pid,
+          ...(liveSteward?.readyWorkspaces === undefined
+            ? {}
+            : { readyWorkspaces: liveSteward.readyWorkspaces }),
         };
   return {
     generations,
-    process: readProcess(stateRoot) ?? null,
+    process: proc ?? null,
     root: stateRoot,
     workspaces: records.map((record) =>
       readWorkspaceStatus(
@@ -196,17 +314,41 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
   };
 }
 
-function generationStatus(record: GenerationRecord): GenerationStatus {
+function parseGenerationNumber(id: string): number {
+  const parsed = Number(id);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function generationStateFor(
+  role: StewardGeneration["role"],
+  daemonAlive: boolean
+): GenerationState {
+  if (role === "candidate") {
+    return "loading";
+  }
+  if (!daemonAlive && role === "current") {
+    return "retiring";
+  }
+  return role;
+}
+
+function generationStatus(
+  record: StewardGeneration,
+  daemonAlive: boolean
+): GenerationStatus {
   const seen = processOf(record);
   return {
     alive: seen === "running",
-    number: record.number,
+    number: parseGenerationNumber(record.id),
     pid: record.pid,
-    state: seen === "unknown" ? "cannot tell" : record.state,
+    state:
+      seen === "unknown"
+        ? "cannot tell"
+        : generationStateFor(record.role, daemonAlive),
   };
 }
 
-function processOf(record: GenerationRecord): ProcessState {
+function processOf(record: StewardGeneration): ProcessState {
   if (record.pid <= 0) {
     return "gone";
   }
@@ -218,7 +360,20 @@ function processOf(record: GenerationRecord): ProcessState {
 
 interface CurrentHost {
   readonly pid: number;
-  readonly workspaces: readonly string[];
+  readonly readyWorkspaces?: ReadonlyMap<string, number>;
+}
+
+function readyPidFor(
+  current: CurrentHost | undefined,
+  id: string,
+  hosted: boolean
+): number | undefined {
+  if (current === undefined || !hosted) {
+    return undefined;
+  }
+  return current.readyWorkspaces === undefined
+    ? current.pid
+    : current.readyWorkspaces.get(id);
 }
 
 function readWorkspaceStatus(
@@ -227,21 +382,19 @@ function readWorkspaceStatus(
   hosted: boolean,
   shows: Shows
 ): WorkspaceStatus {
-  const host =
-    hosted && current?.workspaces.includes(record.id) === true
-      ? current
-      : undefined;
+  const readyPid = readyPidFor(current, record.id, hosted);
+  const alive = readyPid !== undefined;
   return {
-    alive: host !== undefined,
+    alive,
     artifacts: shows.artifacts,
     config: record.config,
     failedDeliveries: shows.delivery.failedDeliveries,
-    host: host === undefined ? null : "generation",
+    host: alive ? "generation" : null,
     hosted,
     id: record.id,
     lastSeen: record.lastSeen,
     observers: shows.delivery.observers,
-    pid: host?.pid ?? null,
+    pid: alive ? readyPid : null,
     recovery: shows.recovery,
     root: record.root,
     runs: runsStatus(shows.runs),
