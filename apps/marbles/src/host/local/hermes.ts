@@ -25,7 +25,7 @@ export const HERMES_UPSTREAM_ENV_KEY_LIST: readonly HermesUpstreamEnvKey[] = [
   "XAI_API_KEY",
 ];
 
-export const HERMES_CREDENTIAL_ENV_KEYS = [
+const HERMES_CREDENTIAL_ENV_KEYS = [
   ...HERMES_UPSTREAM_ENV_KEY_LIST,
   "GOOGLE_API_KEY",
   "ANTHROPIC_TOKEN",
@@ -55,7 +55,7 @@ export const HERMES_CREDENTIAL_ENV_KEYS = [
   "TENCENT_API_KEY",
 ] as const;
 
-export const HERMES_ENDPOINT_ENV_KEYS = [
+const HERMES_ENDPOINT_ENV_KEYS = [
   "OPENAI_BASE_URL",
   "OPENROUTER_BASE_URL",
   "CUSTOM_BASE_URL",
@@ -97,17 +97,6 @@ export const HERMES_STRIPPED_ACCOUNT_ENV_KEYS: readonly string[] = [
     ...HERMES_ENDPOINT_ENV_KEYS,
   ]),
 ];
-
-const HERMES_HOME_STRIPPED_ENV_KEYS: ReadonlySet<string> = new Set([
-  "HERMES_YOLO_MODE",
-  "HERMES_INFERENCE_PROVIDER",
-  "HERMES_INFERENCE_MODEL",
-  "HERMES_CA_BUNDLE",
-  "REQUESTS_CA_BUNDLE",
-  "CURL_CA_BUNDLE",
-  ...HERMES_CREDENTIAL_ENV_KEYS,
-  ...HERMES_ENDPOINT_ENV_KEYS,
-]);
 
 const HERMES_DOTENV_NEUTRALIZED_KEYS: readonly string[] = [
   ...new Set([
@@ -217,7 +206,7 @@ export function localHermesEnvironment(
   if (options.hermesHome !== undefined) {
     const scoped: Record<string, string> = {};
     for (const [name, value] of Object.entries(env)) {
-      if (!HERMES_HOME_STRIPPED_ENV_KEYS.has(name)) {
+      if (!HERMES_STRIPPED_ACCOUNT_ENV_SET.has(name)) {
         scoped[name] = value;
       }
     }

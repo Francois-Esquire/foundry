@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { accessSync, constants, type Stats, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { TextGenerator } from "@foundry/models";
 import {
   createHermesTextGenerator,
@@ -14,8 +16,6 @@ import {
 } from "~/host/guest/hermes";
 import {
   createLocalHermesDriver,
-  HERMES_CREDENTIAL_ENV_KEYS,
-  HERMES_ENDPOINT_ENV_KEYS,
   HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
   type HermesUpstreamEnvKey,
   type HermesUpstreamProvider,
@@ -23,7 +23,6 @@ import {
   resolveHermesUpstreamEnvKey,
   resolveHermesUpstreamProvider,
 } from "~/host/local/hermes";
-import { which } from "~/host/which";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -40,6 +39,17 @@ const HERMES_AGENT_BANNER_PATTERN = /\bhermes agent\b/i;
 const HERMES_ACP_SUBCOMMAND_PATTERN = /\bacp\b/;
 const JAVASCRIPT_ENGINE_PATTERN = /\bjavascript\b/i;
 const HERMES_PROBE_TIMEOUT_MS = 2000;
+const HERMES_PROBE_CACHE_LIMIT = 64;
+const HERMES_PROBE_ENV_KEYS = [
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "SYSTEMROOT",
+  "SystemRoot",
+  "PATHEXT",
+] as const;
+
+const hermesProbeCache = new Map<string, boolean>();
 
 const SETTINGS = BIN.extend({
   apiKey: credentialReference.optional(),
@@ -58,38 +68,89 @@ const SETTINGS = BIN.extend({
 
 type HermesSettings = z.infer<typeof SETTINGS>;
 
-const HERMES_HOME_ACCOUNT_STRIP: readonly string[] = [
-  "HERMES_YOLO_MODE",
-  "HERMES_INFERENCE_PROVIDER",
-  "HERMES_INFERENCE_MODEL",
-  "HERMES_CA_BUNDLE",
-  "REQUESTS_CA_BUNDLE",
-  "CURL_CA_BUNDLE",
-  ...HERMES_CREDENTIAL_ENV_KEYS,
-  ...HERMES_ENDPOINT_ENV_KEYS,
-];
+function probeEnvironment(
+  env: Readonly<Record<string, string>>
+): Record<string, string> {
+  const allowed: Record<string, string> = { HOME: tmpdir() };
+  for (const key of HERMES_PROBE_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) {
+      allowed[key] = value;
+    }
+  }
+  return allowed;
+}
 
-function isHermesAgentBinary(binPath: string): boolean {
+function statExecutable(candidate: string): Stats | null {
+  try {
+    accessSync(candidate, constants.X_OK);
+    const stat = statSync(candidate);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+function executableCandidates(
+  name: string,
+  pathEnv: string
+): readonly { readonly path: string; readonly stat: Stats }[] {
+  const results: { path: string; stat: Stats }[] = [];
+  const seen = new Set<string>();
+  for (const dir of pathEnv.split(delimiter)) {
+    if (dir === "") {
+      continue;
+    }
+    const candidate = resolve(join(dir, name));
+    if (seen.has(candidate)) {
+      continue;
+    }
+    seen.add(candidate);
+    const stat = statExecutable(candidate);
+    if (stat !== null) {
+      results.push({ path: candidate, stat });
+    }
+  }
+  return results;
+}
+
+function isHermesAgentBinary(
+  binPath: string,
+  env: Readonly<Record<string, string>>,
+  stat: Stats
+): boolean {
   if (HERMES_ACP_BIN_PATTERN.test(binPath.trim())) {
     return true;
   }
+  const cacheKey = `${binPath}\0${stat.mtimeMs}\0${stat.size}`;
+  const cached = hermesProbeCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
   const probed = spawnSync(binPath, ["--help"], {
+    cwd: tmpdir(),
     encoding: "utf8",
+    env: probeEnvironment(env),
     stdio: ["ignore", "pipe", "pipe"],
     timeout: HERMES_PROBE_TIMEOUT_MS,
     windowsHide: true,
   });
-  if (probed.error !== undefined || probed.status !== 0) {
-    return false;
+  let valid = false;
+  if (probed.error === undefined && probed.status === 0) {
+    const output = `${probed.stdout ?? ""}\n${probed.stderr ?? ""}`;
+    valid =
+      HERMES_AGENT_BANNER_PATTERN.test(output) ||
+      (HERMES_ACP_SUBCOMMAND_PATTERN.test(output) &&
+        !JAVASCRIPT_ENGINE_PATTERN.test(output));
   }
-  const output = `${probed.stdout ?? ""}\n${probed.stderr ?? ""}`;
-  if (HERMES_AGENT_BANNER_PATTERN.test(output)) {
-    return true;
+  if (hermesProbeCache.size >= HERMES_PROBE_CACHE_LIMIT) {
+    const oldest = hermesProbeCache.keys().next().value;
+    if (oldest !== undefined) {
+      hermesProbeCache.delete(oldest);
+    }
   }
-  return (
-    HERMES_ACP_SUBCOMMAND_PATTERN.test(output) &&
-    !JAVASCRIPT_ENGINE_PATTERN.test(output)
-  );
+  hermesProbeCache.set(cacheKey, valid);
+  return valid;
 }
 
 function resolveHermesBinary(
@@ -99,15 +160,17 @@ function resolveHermesBinary(
   if (settings.binPath) {
     return settings.binPath;
   }
-  const path = env.PATH || "";
-  const standalone = which("hermes-acp", path);
-  if (standalone !== null) {
-    return standalone;
+  const pathEnv = env.PATH || "";
+  const [standalone] = executableCandidates("hermes-acp", pathEnv);
+  if (standalone !== undefined) {
+    return standalone.path;
   }
-  const candidate = which("hermes", path);
-  return candidate !== null && isHermesAgentBinary(candidate)
-    ? candidate
-    : null;
+  for (const candidate of executableCandidates("hermes", pathEnv)) {
+    if (isHermesAgentBinary(candidate.path, env, candidate.stat)) {
+      return candidate.path;
+    }
+  }
+  return null;
 }
 
 function resolveHermesAccount(
@@ -142,7 +205,7 @@ function resolveHermesAccount(
     };
   }
   if (settings.hermesHome !== undefined) {
-    const stripped = withoutVariables(host, HERMES_HOME_ACCOUNT_STRIP);
+    const stripped = withoutVariables(host, HERMES_STRIPPED_ACCOUNT_ENV_KEYS);
     return {
       env: { ...stripped, HERMES_HOME: settings.hermesHome },
       ...(upstreamProvider === undefined ? {} : { upstreamProvider }),

@@ -123,6 +123,11 @@ describe("marbles providers CLI", () => {
           label: "Antigravity",
           reason: "agy not on PATH",
         },
+        {
+          id: "hermes",
+          label: "Hermes",
+          reason: "hermes-acp or Hermes Agent CLI not on PATH",
+        },
       ],
     });
 
@@ -200,6 +205,11 @@ describe("marbles providers CLI", () => {
           id: "antigravity",
           label: "Antigravity",
           reason: "agy not on PATH",
+        },
+        {
+          id: "hermes",
+          label: "Hermes",
+          reason: "hermes-acp or Hermes Agent CLI not on PATH",
         },
       ],
     });
@@ -325,7 +335,7 @@ describe("marbles providers CLI", () => {
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
-    ).toEqual(["pi", "antigravity"]);
+    ).toEqual(["pi", "antigravity", "hermes"]);
 
     // 2. Concurrent initialize between discovery and save reports configured: true
     const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));

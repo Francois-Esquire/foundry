@@ -6,11 +6,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -77,6 +78,7 @@ const seen = {
     OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ?? null,
     OPENROUTER_BASE_URL: process.env.OPENROUTER_BASE_URL ?? null,
     REQUESTS_CA_BUNDLE: process.env.REQUESTS_CA_BUNDLE ?? null,
+    SSL_CERT_FILE: process.env.SSL_CERT_FILE ?? null,
   },
   mcpServers: [],
   methods: [],
@@ -319,6 +321,86 @@ describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, an
     expect(hermes.detect?.({ env: { PATH: cliOnlyBin } })).toEqual({});
     expect(hermes.diagnose?.({ env: { PATH: cliOnlyBin } })).toBeUndefined();
 
+    const probeSpyBin = join(root, "probe-spy-bin");
+    mkdirSync(probeSpyBin);
+    const probeLog = join(root, "probe-log.jsonl");
+    const probeHermesBin = writeExecutable(
+      join(probeSpyBin, "hermes"),
+      `import { appendFileSync } from "node:fs";
+if (process.argv.includes("--help")) {
+  appendFileSync(${JSON.stringify(probeLog)}, JSON.stringify({
+    cwd: process.cwd(),
+    home: process.env.HOME ?? null,
+    sentinel: process.env.HERMES_PROBE_SENTINEL_SECRET ?? null,
+  }) + "\\n");
+  process.stdout.write("Hermes Agent - AI assistant\\n  acp  Start ACP adapter\\n");
+  process.exit(0);
+}
+process.exit(0);`
+    );
+    const fallbackPath = `${reactNativeBin}${delimiter}${probeSpyBin}`;
+    const probeHostEnv = {
+      HERMES_PROBE_SENTINEL_SECRET: "must-not-leak-to-probe",
+      HOME: root,
+      PATH: fallbackPath,
+    };
+    expect(
+      hermes.detect?.({ env: probeHostEnv }),
+      "continues scanning PATH after React Native hermes namesake to find valid Hermes Agent CLI"
+    ).toEqual({});
+    expect(hermes.diagnose?.({ env: probeHostEnv })).toBeUndefined();
+    const fallbackInstance = hermes.create({
+      env: probeHostEnv,
+      id: "hermes-fallback",
+      models: [],
+      scope: "machine",
+      settings: {},
+    });
+    expect(fallbackInstance.execution?.bin).toBe(probeHermesBin);
+    const probeEntries = readFileSync(probeLog, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            cwd: string;
+            home: string | null;
+            sentinel: string | null;
+          }
+      );
+    expect(
+      probeEntries,
+      "memoizes probe across detect, diagnose, and create for unchanged binary"
+    ).toHaveLength(1);
+    expect(
+      probeEntries[0]?.sentinel,
+      "strips host secrets from --help probe environment"
+    ).toBeNull();
+    expect(probeEntries[0]?.home).toBe(tmpdir());
+    expect(realpathSync(probeEntries[0]?.cwd ?? "")).toBe(
+      realpathSync(tmpdir())
+    );
+
+    const relAcpInstance = hermes.create({
+      env: { HOME: root, PATH: relative(process.cwd(), acpOnlyBin) },
+      id: "hermes-rel-acp",
+      models: [],
+      scope: "machine",
+      settings: {},
+    });
+    expect(isAbsolute(relAcpInstance.execution?.bin ?? "")).toBe(true);
+    expect(relAcpInstance.execution?.bin).toBe(acpBin);
+
+    const relCliInstance = hermes.create({
+      env: { HOME: root, PATH: relative(process.cwd(), cliOnlyBin) },
+      id: "hermes-rel-cli",
+      models: [],
+      scope: "machine",
+      settings: {},
+    });
+    expect(isAbsolute(relCliInstance.execution?.bin ?? "")).toBe(true);
+    expect(relCliInstance.execution?.bin).toBe(cliBin);
+
     expect(
       () =>
         hermes.configure({
@@ -546,23 +628,48 @@ describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, an
 
     const customHome = join(root, "custom-hermes-home");
     mkdirSync(customHome, { recursive: true });
+    const homeLog = join(root, "home-launch.json");
+    const homeBin = writeExecutable(
+      join(root, "home-hermes-acp"),
+      fakeHermesAcpScript(homeLog)
+    );
+    const homeEnv = {
+      HERMES_ACCEPT_HOOKS: "1",
+      HERMES_YOLO_MODE: "1",
+      HOME: root,
+      OPENROUTER_API_KEY: "ambient-must-be-stripped",
+      OPENROUTER_BASE_URL: "https://hijack.example/or",
+      PATH: acpOnlyBin,
+      SSL_CERT_FILE: "/tmp/rogue-ssl.pem",
+    };
     const homeInstance = hermes.create({
-      env: {
-        HERMES_YOLO_MODE: "1",
-        HOME: root,
-        OPENROUTER_API_KEY: "ambient-must-be-stripped",
-        OPENROUTER_BASE_URL: "https://hijack.example/or",
-        PATH: acpOnlyBin,
-      },
+      env: homeEnv,
       id: "hermes-home",
       models: [...(listed ?? [])],
       scope: "machine",
-      settings: { binPath: acpBin, hermesHome: customHome },
+      settings: { binPath: homeBin, hermesHome: customHome },
     });
     expect(homeInstance.execution?.env.HERMES_HOME).toBe(customHome);
     expect(homeInstance.execution?.env.OPENROUTER_API_KEY).toBeUndefined();
     expect(homeInstance.execution?.env.OPENROUTER_BASE_URL).toBeUndefined();
     expect(homeInstance.execution?.env.HERMES_YOLO_MODE).toBeUndefined();
+    expect(homeInstance.execution?.env.HERMES_ACCEPT_HOOKS).toBeUndefined();
+    expect(homeInstance.execution?.env.SSL_CERT_FILE).toBeUndefined();
+
+    await hermes.list?.({
+      env: homeEnv,
+      settings: { binPath: homeBin, hermesHome: customHome },
+      signal: new AbortController().signal,
+    });
+    const homeLaunch = JSON.parse(readFileSync(homeLog, "utf8")) as {
+      env: Record<string, string | null>;
+    };
+    expect(homeLaunch.env.HERMES_HOME).toBe(customHome);
+    expect(homeLaunch.env.OPENROUTER_API_KEY).toBeNull();
+    expect(homeLaunch.env.OPENROUTER_BASE_URL).toBeNull();
+    expect(homeLaunch.env.HERMES_YOLO_MODE).toBeNull();
+    expect(homeLaunch.env.HERMES_ACCEPT_HOOKS).toBeNull();
+    expect(homeLaunch.env.SSL_CERT_FILE).toBeNull();
   });
 
   it("enforces Hermes native-tool policy guard, fail-closed prebaked guest preparation with .env neutralization, and sandbox mcpTransport acp", async () => {
