@@ -1,0 +1,198 @@
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import {
+  createCursorTextGenerator,
+  cursorApiKey,
+  cursorModels,
+  cursorProvider,
+  defaultCursorCredentialsPath,
+  resolveCursorApiKey,
+} from "@foundry/models/providers/cursor";
+import { cursor as cursorUsage } from "@foundry/usage/providers/cursor";
+import { z } from "zod";
+import {
+  createCursorGuestDescriptor,
+  createCursorGuestDriver,
+} from "~/host/guest/cursor";
+import { createLocalCursorDriver } from "~/host/local/cursor";
+import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
+import { configurableProvider } from "~/lib/providers/plugins";
+import {
+  createCatalogTextGenerator,
+  credentialReference,
+  withoutVariables,
+} from "~/providers/cli";
+import { credential } from "~/providers/credential";
+import { providerInstalled } from "~/providers/installed";
+
+const SETTINGS = z.strictObject({
+  apiEndpoint: z.httpUrl().optional(),
+  apiKey: credentialReference.optional(),
+  backendUrl: z.httpUrl().optional(),
+  credentialsPath: z
+    .string()
+    .refine(isAbsolute, "credentialsPath must be absolute")
+    .optional(),
+  workerPath: z
+    .string()
+    .refine(isAbsolute, "workerPath must be absolute")
+    .optional(),
+});
+
+type CursorSettings = z.infer<typeof SETTINGS>;
+
+function cursorEnvironment(
+  host: Readonly<Record<string, string>>,
+  settings: CursorSettings
+): Readonly<Record<string, string>> {
+  if (!(settings.apiKey || settings.backendUrl || settings.apiEndpoint)) {
+    return host;
+  }
+  const base = settings.apiKey
+    ? withoutVariables(host, [
+        "CURSOR_API_KEY",
+        "CURSOR_AUTH_TOKEN",
+        "GROK_BUILD_API_KEY",
+      ])
+    : host;
+  return {
+    ...base,
+    ...(settings.apiKey
+      ? { CURSOR_API_KEY: credential(host, settings.apiKey) }
+      : {}),
+    ...(settings.backendUrl ? { CURSOR_BACKEND_URL: settings.backendUrl } : {}),
+    ...(settings.apiEndpoint
+      ? { CURSOR_API_ENDPOINT: settings.apiEndpoint }
+      : {}),
+  };
+}
+
+function hasLocalCursorAuth(env: Readonly<Record<string, string>>): boolean {
+  return (
+    cursorApiKey(env) !== undefined ||
+    existsSync(defaultCursorCredentialsPath(env))
+  );
+}
+
+export const cursor = configurableProvider<CursorSettings>(
+  {
+    accountEnv: ["HOME", "CURSOR_*", "GROK_BUILD_*"],
+    catalog: () => [],
+    create: ({ defaults, env: host, id, models, settings }) => {
+      const env = cursorEnvironment(host, settings);
+      const explicitApiKey = settings.apiKey
+        ? credential(host, settings.apiKey)
+        : undefined;
+      const sdkInstalled = providerInstalled("@cursor/sdk");
+      const textGenerator = createCatalogTextGenerator(
+        createCursorTextGenerator({
+          ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+          ...(settings.credentialsPath === undefined
+            ? {}
+            : { credentialsPath: settings.credentialsPath }),
+          env,
+          ...(settings.workerPath === undefined
+            ? {}
+            : { executable: settings.workerPath }),
+        }),
+        models,
+        defaults?.text
+      );
+      const provider = Object.assign(
+        cursorProvider({
+          config: {
+            ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+            available: sdkInstalled && models.length > 0,
+            ...(settings.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: settings.credentialsPath }),
+            ...(settings.workerPath === undefined
+              ? {}
+              : { executable: settings.workerPath }),
+          },
+          env,
+          id,
+          models: [...models],
+          ...(defaults ? { defaults } : {}),
+        }),
+        { textGenerator }
+      );
+      return {
+        execution: {
+          ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+          driver: createCursorGuestDriver(),
+          env,
+          guest: createCursorGuestDescriptor({
+            ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+            ...(settings.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: settings.credentialsPath }),
+          }),
+          harness: "cursor",
+          localDriver: createLocalCursorDriver({
+            ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+            ...(settings.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: settings.credentialsPath }),
+            ...(settings.workerPath === undefined
+              ? {}
+              : { workerPath: settings.workerPath }),
+          }),
+        },
+        provider,
+        textGenerator,
+        usage: cursorUsage({
+          ...(settings.apiEndpoint === undefined
+            ? {}
+            : { apiEndpoint: settings.apiEndpoint }),
+          ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+          env,
+          name: id,
+        }),
+      };
+    },
+    detect: ({ env }) =>
+      providerInstalled("@cursor/sdk") && hasLocalCursorAuth(env) ? {} : null,
+    diagnose: ({ env }) => {
+      const missing: string[] = [];
+      if (!providerInstalled("@cursor/sdk")) {
+        missing.push("@cursor/sdk not installed");
+      }
+      if (!hasLocalCursorAuth(env)) {
+        missing.push("CURSOR_API_KEY not set and no Grok Build login found");
+      }
+      return missing.length > 0 ? missing.join("; ") : undefined;
+    },
+    id: "cursor",
+    label: "Grok Build",
+    list: async ({ env: host, settings, signal }) => {
+      if (!providerInstalled("@cursor/sdk")) {
+        return [];
+      }
+      const env = cursorEnvironment(host, settings);
+      const apiKey = await resolveCursorApiKey({
+        ...(settings.credentialsPath === undefined
+          ? {}
+          : { credentialsPath: settings.credentialsPath }),
+        env,
+      });
+      if (apiKey === undefined) {
+        return [];
+      }
+      return await cursorModels({
+        apiKey,
+        ...(settings.backendUrl === undefined
+          ? {}
+          : { backendUrl: settings.backendUrl }),
+        env,
+        signal,
+      });
+    },
+    secrets: ["apiKey"],
+    settings: SETTINGS,
+  },
+  { [DEFAULT_PROVIDER]: { value: true } }
+);
+
+// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factory.
+export { cursorProvider } from "@foundry/models/providers/cursor";

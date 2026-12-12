@@ -1,0 +1,462 @@
+import {
+  type HarnessTurnDriver,
+  SessionExpiredError,
+  type StreamPart,
+} from "@foundry/core/agents";
+import { asSchema } from "ai";
+import type { CliSpawn } from "../../providers/harness/cli-process";
+import { eventStream } from "../../providers/harness/event-stream";
+import { type JsonRpcId, JsonRpcPeer } from "../../providers/harness/json-rpc";
+import { inputText, nonEmpty, record } from "../../providers/harness/payload";
+import { executeAuthorizedTool } from "../../providers/harness/tool-exec";
+import type { DriverRun } from "../../providers/harness/tool-report";
+import { createCursorEvents } from "./events";
+import { CURSOR_CAPABILITIES, resolveCursorPosture } from "./policy";
+import {
+  CURSOR_METHOD_NOT_FOUND_CODE,
+  type CursorWorkerCustomTool,
+  type CursorWorkerToolCallResult,
+  createCursorWorkerCodec,
+  isCursorSessionExpiredError,
+} from "./protocol";
+
+const WORKER_CLOSE_TIMEOUT_MS = 1000;
+
+export interface CursorDriverOptions {
+  readonly agentId: string;
+  readonly apiKey?: string;
+  readonly argv?: readonly string[];
+  readonly cwd: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly executable: string;
+  readonly hasCallerApprovalHook?: boolean;
+  readonly inMicrosandbox?: boolean;
+  readonly instructions?: string;
+  readonly modelId: string;
+  readonly nativeCodingTools?: boolean;
+  readonly spawn: CliSpawn;
+  readonly stateRoot?: string;
+}
+
+async function serializeHostTools(
+  run: DriverRun
+): Promise<readonly CursorWorkerCustomTool[] | undefined> {
+  if (!run.tools) {
+    return undefined;
+  }
+  const entries = Object.entries(run.tools);
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const serialized: CursorWorkerCustomTool[] = [];
+  for (const [name, tool] of entries) {
+    if (!tool.execute) {
+      throw new Error(`Cursor host tool ${name} requires an execute function.`);
+    }
+    const rawSchema = await asSchema(tool.inputSchema).jsonSchema;
+    const inputSchema =
+      typeof rawSchema === "object" &&
+      rawSchema !== null &&
+      !Array.isArray(rawSchema)
+        ? (rawSchema as Record<string, unknown>)
+        : { properties: {}, type: "object" };
+    serialized.push({
+      description:
+        typeof tool.description === "string" ? tool.description : name,
+      inputSchema,
+      name,
+    });
+  }
+  return serialized;
+}
+
+export function createCursorDriver(
+  options: CursorDriverOptions
+): HarnessTurnDriver {
+  let peer: JsonRpcPeer | undefined;
+  let events: ReturnType<typeof createCursorEvents> | undefined;
+  let processAbort: AbortController | undefined;
+  let currentRun: DriverRun | undefined;
+  let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
+  let workerSessionId: string | undefined;
+  let nativeAgentId: string | undefined;
+  let activeSendId: string | undefined;
+  let lastPostureKey: string | undefined;
+  let sendCounter = 0;
+  let running = false;
+  let acceptingEvents = false;
+  let deferredInterrupt = false;
+  let removeTurnAbort: (() => void) | undefined;
+
+  const finishTurn = () => {
+    running = false;
+    acceptingEvents = false;
+    deferredInterrupt = false;
+    activeSendId = undefined;
+    removeTurnAbort?.();
+    removeTurnAbort = undefined;
+    queue?.close();
+  };
+
+  const cancelActiveSend = () => {
+    const livePeer = peer;
+    const sendId = activeSendId;
+    if (livePeer && sendId) {
+      livePeer.request("cancel", { sendId }).catch(() => undefined);
+    }
+  };
+
+  const handleHostToolCall = async (
+    livePeer: JsonRpcPeer,
+    liveEvents: ReturnType<typeof createCursorEvents>,
+    run: DriverRun,
+    signal: AbortSignal,
+    params: Record<string, unknown>,
+    id: JsonRpcId
+  ) => {
+    const toolName = nonEmpty(params.toolName) ?? "unknown";
+    const callId = nonEmpty(params.callId) ?? String(id);
+    const args = record(params.args);
+    const result = await executeAuthorizedTool({
+      agentId: options.agentId,
+      input: args,
+      onDeferredInterrupt: () => {
+        deferredInterrupt = true;
+        cancelActiveSend();
+      },
+      recordStep: liveEvents.recordStep,
+      report: liveEvents.report,
+      run,
+      signal,
+      streamingUnsupportedMessage:
+        "Streaming host tools are not supported by Cursor.",
+      toolCallId: callId,
+      toolName,
+    });
+    const response: CursorWorkerToolCallResult = {
+      isError: !result.success,
+      text: result.text,
+    };
+    await livePeer.respond(id, response).catch(() => undefined);
+  };
+
+  const isActiveSendNotification = (
+    params: Record<string, unknown>
+  ): boolean => {
+    if (!acceptingEvents || activeSendId === undefined) {
+      return false;
+    }
+    const sendId = nonEmpty(params.sendId);
+    return sendId === undefined || sendId === activeSendId;
+  };
+
+  const handleWorkerRequest = async (
+    livePeer: JsonRpcPeer,
+    liveEvents: ReturnType<typeof createCursorEvents>,
+    run: DriverRun,
+    baseSignal: AbortSignal,
+    method: string,
+    params: Record<string, unknown>,
+    id: JsonRpcId
+  ): Promise<void> => {
+    if (method === "host/toolCall") {
+      const signal = running
+        ? AbortSignal.any([run.signal, baseSignal])
+        : baseSignal;
+      await handleHostToolCall(livePeer, liveEvents, run, signal, params, id);
+      return;
+    }
+    await livePeer
+      .respondError(id, {
+        code: CURSOR_METHOD_NOT_FOUND_CODE,
+        message: `Unsupported Cursor worker host request: ${method}`,
+      })
+      .catch(() => undefined);
+  };
+
+  const receive = async (
+    method: string,
+    params: Record<string, unknown>,
+    id?: JsonRpcId
+  ) => {
+    if (!(peer && events && currentRun && processAbort)) {
+      return;
+    }
+    if (id !== undefined) {
+      await handleWorkerRequest(
+        peer,
+        events,
+        currentRun,
+        processAbort.signal,
+        method,
+        params,
+        id
+      );
+      return;
+    }
+    if (!isActiveSendNotification(params)) {
+      return;
+    }
+    if (method === "cursor/delta") {
+      await events.receiveDelta(params.update);
+    } else if (method === "cursor/runDone") {
+      events.receiveRunDone(params);
+      finishTurn();
+    }
+  };
+
+  const startWorker = async (run: DriverRun) => {
+    processAbort = new AbortController();
+    const initAbort = processAbort;
+    const onInitAbort = () => initAbort.abort(run.signal.reason);
+    run.signal.addEventListener("abort", onInitAbort, { once: true });
+    removeTurnAbort = () =>
+      run.signal.removeEventListener("abort", onInitAbort);
+    if (run.signal.aborted) {
+      onInitAbort();
+    }
+    const child = await options.spawn(
+      [options.executable, ...(options.argv ?? [])],
+      {
+        cwd: options.cwd,
+        env: options.env ?? {},
+        signal: processAbort.signal,
+      }
+    );
+    events = createCursorEvents({
+      agentId: options.agentId,
+      isAccepting: () => acceptingEvents,
+      isDeferredInterrupt: () => deferredInterrupt,
+      push: (part) => {
+        if (acceptingEvents) {
+          queue?.push(part);
+        }
+      },
+      run,
+      stop: (error) => {
+        peer?.close(error);
+      },
+    });
+    peer = new JsonRpcPeer(child, {
+      codec: createCursorWorkerCodec(),
+      invalidLineMessage: "Cursor worker emitted invalid JSON-RPC 2.0 frame.",
+      label: "Cursor worker",
+      onClose: (error) => {
+        processAbort?.abort(error);
+        peer = undefined;
+        events = undefined;
+        workerSessionId = undefined;
+        nativeAgentId = undefined;
+        lastPostureKey = undefined;
+        if (running) {
+          queue?.push({ error, type: "error" });
+        }
+        finishTurn();
+      },
+      onMessage: receive,
+      receiveErrorMessage: "Cursor worker host request failed.",
+      signal: processAbort.signal,
+    });
+  };
+
+  const buildOpenPayload = (
+    resumeId: string | undefined,
+    posture: ReturnType<typeof resolveCursorPosture>,
+    customTools: readonly CursorWorkerCustomTool[] | undefined
+  ): Record<string, unknown> => ({
+    ...(resumeId === undefined ? {} : { agentId: resumeId }),
+    ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+    autoReview: posture.autoReview,
+    ...(customTools === undefined ? {} : { customTools }),
+    cwd: options.cwd,
+    ...(options.instructions === undefined
+      ? {}
+      : { instructions: options.instructions }),
+    model: { id: options.modelId },
+    operation: resumeId === undefined ? "create" : "resume",
+    sandboxOptions: posture.sandboxOptions,
+    settingSources: posture.settingSources,
+    ...(options.stateRoot === undefined
+      ? {}
+      : { stateRoot: options.stateRoot }),
+  });
+
+  const ensureSessionOpen = async (
+    livePeer: JsonRpcPeer,
+    run: DriverRun,
+    posture: ReturnType<typeof resolveCursorPosture>,
+    customTools: readonly CursorWorkerCustomTool[] | undefined
+  ): Promise<boolean> => {
+    const postureKey = `${posture.mode}:${String(posture.autoReview)}:${String(posture.sandboxOptions.enabled)}`;
+    if (
+      workerSessionId !== undefined &&
+      lastPostureKey !== undefined &&
+      lastPostureKey !== postureKey
+    ) {
+      await livePeer
+        .request("closeSession", { sessionId: workerSessionId })
+        .catch(() => undefined);
+      workerSessionId = undefined;
+    }
+    if (workerSessionId !== undefined) {
+      return false;
+    }
+    const resumeId = nativeAgentId ?? run.nativeSessionId;
+    let opened: Record<string, unknown>;
+    try {
+      opened = record(
+        await livePeer.request(
+          "open",
+          buildOpenPayload(resumeId, posture, customTools)
+        )
+      );
+    } catch (error) {
+      if (resumeId !== undefined && isCursorSessionExpiredError(error)) {
+        nativeAgentId = undefined;
+        workerSessionId = undefined;
+        lastPostureKey = undefined;
+        // biome-ignore lint/style/useErrorCause: Raw worker diagnostics are intentionally withheld.
+        throw new SessionExpiredError(resumeId);
+      }
+      throw error;
+    }
+    const sessionId = nonEmpty(opened.sessionId);
+    const agentId = nonEmpty(opened.agentId);
+    if (!(sessionId && agentId)) {
+      throw new Error("Cursor worker did not return a session and agent id.");
+    }
+    workerSessionId = sessionId;
+    nativeAgentId = agentId;
+    lastPostureKey = postureKey;
+    return resumeId === undefined;
+  };
+
+  const formatPrompt = (text: string, createdSession: boolean): string => {
+    const instructions = options.instructions?.trim();
+    return createdSession && instructions ? `${instructions}\n\n${text}` : text;
+  };
+
+  const bindTurnAbort = (
+    livePeer: JsonRpcPeer,
+    signal: AbortSignal
+  ): boolean => {
+    removeTurnAbort?.();
+    const onAbort = () => {
+      if (running && acceptingEvents) {
+        queue?.push({ type: "abort" });
+      }
+      cancelActiveSend();
+      livePeer.close(new Error("Cursor turn canceled."));
+      finishTurn();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeTurnAbort = () => signal.removeEventListener("abort", onAbort);
+    if (signal.aborted) {
+      onAbort();
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    capabilities: CURSOR_CAPABILITIES,
+    async close() {
+      const livePeer = peer;
+      if (livePeer && !livePeer.closed) {
+        await livePeer
+          .request("close", {}, { timeoutMs: WORKER_CLOSE_TIMEOUT_MS })
+          .catch(() => undefined);
+      }
+      livePeer?.close(new Error("Cursor driver closed."));
+      processAbort?.abort();
+      if (livePeer) {
+        await livePeer.settled.catch(() => undefined);
+      }
+      finishTurn();
+    },
+    id: "cursor",
+    async interrupt() {
+      if (!running) {
+        return;
+      }
+      const livePeer = peer;
+      const sendId = activeSendId;
+      if (livePeer && sendId) {
+        await livePeer.request("cancel", { sendId }).catch(() => undefined);
+      }
+      if (livePeer && peer === livePeer && running) {
+        livePeer.close(new Error("Cursor turn interrupted."));
+      }
+    },
+    async run(run) {
+      if (running) {
+        throw new Error("Cursor driver already has an active turn.");
+      }
+      run.signal.throwIfAborted();
+      const posture = resolveCursorPosture(run.profile, {
+        ...(options.hasCallerApprovalHook === undefined
+          ? {}
+          : { hasCallerApprovalHook: options.hasCallerApprovalHook }),
+        ...(options.inMicrosandbox === undefined
+          ? {}
+          : { inMicrosandbox: options.inMicrosandbox }),
+        ...(options.nativeCodingTools === undefined
+          ? {}
+          : { nativeCodingTools: options.nativeCodingTools }),
+      });
+      const text = inputText(run.input);
+      const customTools = await serializeHostTools(run);
+      running = true;
+      acceptingEvents = false;
+      deferredInterrupt = false;
+      currentRun = run;
+      queue = eventStream<StreamPart>();
+
+      try {
+        if (!peer) {
+          await startWorker(run);
+        }
+        const livePeer = peer;
+        if (!livePeer) {
+          throw new Error("Cursor worker exited during initialization.");
+        }
+        events?.setRun(run);
+        if (bindTurnAbort(livePeer, run.signal)) {
+          return queue.stream;
+        }
+        const createdSession = await ensureSessionOpen(
+          livePeer,
+          run,
+          posture,
+          customTools
+        );
+        await run.onSessionId(nativeAgentId as string);
+        sendCounter += 1;
+        const requestedSendId = `send-${sendCounter}`;
+        activeSendId = requestedSendId;
+        acceptingEvents = true;
+        const sent = record(
+          await livePeer.request("send", {
+            ...(customTools === undefined ? {} : { customTools }),
+            message: formatPrompt(text, createdSession),
+            model: { id: options.modelId },
+            sendId: requestedSendId,
+            sessionId: workerSessionId,
+          })
+        );
+        activeSendId = nonEmpty(sent.sendId) ?? requestedSendId;
+        return queue.stream;
+      } catch (error) {
+        peer?.close();
+        finishTurn();
+        throw error;
+      }
+    },
+    async steer(input) {
+      if (!(peer && activeSendId && running)) {
+        throw new Error("Cursor has no active turn to steer.");
+      }
+      await peer.request("steer", { sendId: activeSendId, text: input });
+    },
+  };
+}

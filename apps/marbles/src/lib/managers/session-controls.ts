@@ -20,6 +20,10 @@ import {
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/agents/harness";
+import {
+  CURSOR_NATIVE_CODING_TOOLS,
+  isCursorNativeCodingTool,
+} from "@foundry/models/drivers/cursor";
 
 export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
@@ -375,6 +379,53 @@ async function assertHermesPolicyEnforceable(
   }
 }
 
+async function assertCursorPolicyEnforceable(
+  options: CodexPolicyCheckOptions
+): Promise<void> {
+  if (options.hasCallerApprovalHook) {
+    throw new Error(
+      `Cursor runtime mode "${options.profile.runtimeMode ?? "auto"}" routes native coding tool approvals natively and cannot enforce a caller approvalHook on native coding tools.`
+    );
+  }
+  const disallowedNative = options.profile.disallowedTools.find((tool) =>
+    isCursorNativeCodingTool(tool)
+  );
+  if (disallowedNative !== undefined) {
+    throw new Error(
+      `Cursor cannot enforce deny restriction "${disallowedNative}" on native coding tools through @cursor/sdk. Remove this restriction or use Claude Code.`
+    );
+  }
+  const effectiveRestrictions = await loadEffectiveCodexRestrictions(options);
+  const nativeRequests = codexNativeRequests(
+    options,
+    CURSOR_NATIVE_CODING_TOOLS
+  );
+  const needsGrantPaths = effectiveRestrictions.some(
+    (restriction) =>
+      (restriction.kind === "deny" ||
+        restriction.kind === "require-direct-grant") &&
+      restriction.appliesUnder !== undefined
+  );
+  const reachableGrantIds =
+    needsGrantPaths && nativeRequests[0] !== undefined
+      ? await collectReachableGrantIds(
+          options.authorization,
+          nativeRequests[0].principal,
+          options.sessionId
+        )
+      : undefined;
+  for (const restriction of effectiveRestrictions) {
+    if (!isEnforcedCodexRestriction(restriction, reachableGrantIds)) {
+      continue;
+    }
+    if (restrictionMatchesAny(restriction, nativeRequests)) {
+      throw new Error(
+        `Cursor cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on native coding tools through @cursor/sdk. Remove this restriction or use Claude Code.`
+      );
+    }
+  }
+}
+
 export async function guardCodexDriverPolicy(
   harness: string,
   driver: HarnessTurnDriver,
@@ -385,6 +436,8 @@ export async function guardCodexDriverPolicy(
     | undefined;
   if (harness === "codex") {
     check = assertCodexPolicyEnforceable;
+  } else if (harness === "cursor") {
+    check = assertCursorPolicyEnforceable;
   } else if (
     harness === "hermes" &&
     driver.capabilities.nativeCodingTools !== false
