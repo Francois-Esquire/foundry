@@ -26,18 +26,25 @@ const {
   ogImageAlt = "Foundry. An ink drawing of a kite tied to a wooden fence.",
 } = Astro.props;
 const home = Astro.url.pathname === "/";
-const primary = [
-  { href: "/marbles/", label: "Marbles" },
-  { href: "/research/", label: "Research" },
-  { href: "/field-notes/", label: "Field Notes" },
-];
+const currentPath = Astro.url.pathname;
+const research =
+  currentPath.startsWith("/works/") || currentPath.startsWith("/spyglass/");
+
+function current(href: string) {
+  if (currentPath === href) {
+    return "page";
+  }
+  if (currentPath.startsWith(href) || (href === "/research/" && research)) {
+    return "location";
+  }
+}
 const siteOrigin = Astro.site ?? "https://foundry.sh";
 const origin = Astro.site
   ? Astro.site.toString().replace(/\/$/, "")
   : "https://foundry.sh";
 const canonical = new URL(Astro.url.pathname, siteOrigin);
 const ogImageUrl = new URL(ogImage, siteOrigin).href;
-const isMarblesSurface = home || Astro.url.pathname === "/marbles/";
+const isMarblesSurface = Astro.url.pathname === "/marbles/";
 
 const graph: Record<string, unknown>[] = [
   {
@@ -163,8 +170,8 @@ const structuredData = JSON.stringify({
     <header class="site-header wrap">
       <Wordmark />
       <nav aria-label="Main navigation">
-        {primary.map(({href,label}) => (
-          <a href={href} aria-current={Astro.url.pathname === href ? "page" : Astro.url.pathname.startsWith(href) ? "location" : undefined}>{label}</a>
+        {navigation.map(({href,label}) => (
+          <a href={href} aria-current={current(href)}>{label}</a>
         ))}
       </nav>
       <div class="resources">
@@ -186,12 +193,21 @@ const structuredData = JSON.stringify({
           <Wordmark />
           <p>Open source under the <a href={`${site.repository}/blob/main/LICENSE`}>MIT license</a>.</p>
         </div>
-        <nav aria-label="Footer navigation">
-          {navigation.map(({href,label}) => <a href={href}>{label}</a>)}
+        <nav aria-label="Foundry">
+          <h2>Foundry</h2>
+          <a href="/marbles/">Marbles</a>
+          <a href="/prompts/">Prompts</a>
+          <a href="/research/">Research</a>
+        </nav>
+        <nav aria-label="Field Notes">
+          <h2>Field Notes</h2>
+          <a href="/field-notes/">Contents</a>
+          <a href="/field-notes/try/">Things to try</a>
+          <a href="/field-notes/topics/">Subject index</a>
         </nav>
         <nav aria-label="Resources">
-          <a href="/tools/">Tools &amp; libraries</a>
-          <a href="/research/">Research</a>
+          <h2>Resources</h2>
+          <a href="/tools/">Tools &amp; Libraries</a>
           <a href={site.docs}>Documentation</a>
           <a href={site.repository}>GitHub</a>
         </nav>

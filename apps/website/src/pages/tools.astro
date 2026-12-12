@@ -2,16 +2,17 @@
 import Arrow from "../components/arrow.astro";
 import ExplodedStack from "../components/exploded-stack.astro";
 import SiteLayout from "../layouts/site-layout.astro";
-import { libraries, products, site } from "../site";
+import { libraries, site } from "../site";
 ---
 <SiteLayout title="Tools and libraries — Foundry" description="Explore Foundry’s tools and the TypeScript libraries behind Marbles.">
   <article class="wrap product-page">
     <header class="product-heading">
       <div>
         <h1>Tools <em>&amp; libraries</em></h1>
-        <p class="product-page-intro">Take Marbles apart to see the libraries underneath, or try one of the other tools in our MIT-licensed repository.</p>
+        <p class="product-page-intro">Take Marbles apart, follow a prompt through three different harnesses, or trace a file through the codebase.</p>
         <div class="actions">
-          {products.map(({name,slug}) => <a href={`/${slug}/`} class="text-link">{name} <Arrow /></a>)}
+          <a href="/marbles/" class="text-link">Marbles <Arrow /></a>
+          <a href="/prompts/" class="text-link">Prompts <Arrow /></a>
         </div>
       </div>
       <img src="/art/blocks.webp" alt="" width="1650" height="1100" />
@@ -35,7 +36,14 @@ import { libraries, products, site } from "../site";
       <h2>Write a prompt once.</h2>
       <div>
         <p>The <code>prompt</code> tag in <code>@foundry.sh/marbles</code> lets you refer to a skill or file in a prompt. Marbles formats the reference for the provider you choose.</p>
-        <a class="text-link" href={`${site.docs}prompts`}>Write portable prompts <Arrow /></a>
+        <a class="text-link" href="/prompts/">Write portable prompts <Arrow /></a>
+      </div>
+    </section>
+    <section>
+      <h2>Follow <em>an import.</em></h2>
+      <div>
+        <p>Which parts of Marbles depend on the workflow engine? We built Spyglass to explore questions like this. Pick a file on the map and follow its imports from one library to the next.</p>
+        <a class="text-link" href="/research/#spyglass">Find Spyglass in Research <Arrow /></a>
       </div>
     </section>
   </article>

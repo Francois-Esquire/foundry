@@ -65,13 +65,18 @@
     margin-left: 32px;
   }
 }
+@media (max-width: 820px) {
+  .paper .star-extra {
+    display: none;
+  }
+}
 @media (max-width: 740px) {
   .paper {
     --header: 72px;
   }
   .paper .site-header nav {
-    gap: clamp(12px, 4vw, 24px);
-    margin-left: clamp(16px, 5vw, 36px);
+    gap: clamp(12px, 2.4vw, 20px);
+    margin-left: clamp(12px, 3vw, 30px);
   }
   .paper .resources {
     gap: 14px;
@@ -81,29 +86,40 @@
     border: 0;
   }
 }
-@media (max-width: 520px) {
+@media (max-width: 600px) {
   .paper .site-header .external svg,
   .paper .star-caption {
     display: none;
   }
-
-  .paper .site-header nav,
-  .paper .resources {
-    gap: clamp(10px, 3.3vw, 15px);
-  }
-  .paper .site-header nav {
-    margin-left: clamp(10px, 3.6vw, 16px);
-  }
-  .paper .site-header a {
-    white-space: nowrap;
-  }
-}
-@media (max-width: 385px) {
   .paper .site-header.wrap {
     width: 94%;
   }
+  .paper .site-header nav,
+  .paper .resources {
+    gap: clamp(7px, 2.3vw, 14px);
+  }
+  .paper .site-header nav {
+    margin-left: clamp(8px, 2.8vw, 16px);
+  }
   .paper .site-header :is(nav, .resources) a {
-    font-size: clamp(12px, 3.5vw, 13px);
+    font-size: clamp(11px, 3.2vw, 14px);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 350px) {
+  .paper .site-header .wordmark img {
+    width: 24px;
+    height: 24px;
+  }
+  .paper .site-header nav,
+  .paper .resources {
+    gap: 6px;
+  }
+  .paper .site-header nav {
+    margin-left: 7px;
+  }
+  .paper .site-header .star svg {
+    width: 14px;
   }
 }
 .paper .source {

@@ -30,8 +30,7 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 - [Home](${origin}/): Foundry's open-source tools.
 - [Field Notes](${origin}/field-notes/): A practical guide to personal automation and agent husbandry.
 ${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
-- [Works](${origin}/works/): Build sandboxed desktop apps.
-- [Spyglass](${origin}/spyglass/): Explore a TypeScript workspace.
+- [Prompts](${origin}/prompts/): Write a portable prompt for Claude Code, Codex, and Pi.
 - [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.
 - [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
 - [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.

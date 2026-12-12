@@ -1,6 +1,6 @@
 export const site = {
   description:
-    "Open-source tools for automating work, building desktop apps, and exploring code.",
+    "Open-source tools and primitives for building with AI. Piece together workflows with Marbles, write portable prompts, and explore Foundry Research.",
   docs: "https://francois-esquire.github.io/foundry/",
   repository: "https://github.com/Francois-Esquire/foundry",
 };
@@ -27,9 +27,11 @@ export const products = [
 ] as const;
 
 export const navigation = [
-  ...products.map(({ name, slug }) => ({ href: `/${slug}/`, label: name })),
+  { href: "/marbles/", label: "Marbles" },
+  { href: "/prompts/", label: "Prompts" },
   { href: "/field-notes/", label: "Field Notes" },
-];
+  { href: "/research/", label: "Research" },
+] as const;
 
 export const libraries = [
   {

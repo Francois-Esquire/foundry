@@ -10,7 +10,8 @@ export const GET: APIRoute = async ({ site }) => {
     "/field-notes/try/",
     "/field-notes/topics/",
     "/tools/",
-    "/research/",
+    "/spyglass/",
+    "/works/",
   ]
     .map((path) => `<url><loc>${new URL(path, site)}</loc></url>`)
     .join("");

@@ -12,16 +12,17 @@ Foundry makes open-source tools that people can take apart and adapt. The site g
 
 ## Pages
 
-- The homepage introduces Marbles through a pre-push workflow. Readers can inspect the commands, reviewer, and workflow in the same TypeScript example. Show how the step, agent, and workflow primitives put repeatable decisions in code. Show how to run it from a terminal or from Claude Code over MCP with Codex as the reviewer. Let the outer loop lead into the Ranch, then Research. Link to the library diagram on Tools.
+- The homepage introduces Foundry’s open-source tools and primitives. Marbles leads with a pre-push workflow. Readers can inspect the commands, reviewer, and workflow in the same TypeScript example. Show how the step, agent, and workflow primitives put repeatable decisions in code. Show how to run it from a terminal or from Claude Code over MCP with Codex as the reviewer. Let a toy marble run introduce automation and human approval. The barn opens Field Notes. Follow it with Prompts and Tools & Libraries, then the hopscotch quickstart.
+- Prompts shows the same request in Claude Code, Codex and Pi. Use the workspace renderer and link to the extension installation guide.
 - Marbles runs TypeScript workflows locally. Start with a file count that needs no model credentials. Explain that a hosted provider receives the requests an agent sends.
 - [Field Notes](./FIELD-NOTES.md) is a practical guide to life on the Ranch. Begin with personal automation, build a habit of looking after one agent and bring those habits to a team. The software delivery example closes the guide.
-- Works is a desktop research app. Its playground leads to the notes Module, the source editor, and sandboxed releases. Explain the checkout and Microsandbox requirements.
+- Works is a desktop research app. Its playground leads to the starter Module, the source editor, and sandboxed releases. Explain the checkout and Microsandbox requirements.
 - Spyglass maps TypeScript workspaces. Visitors can explore Foundry’s map, scan a public GitHub repository in the browser, or follow the local setup guide.
-- Tools keeps the shared library list and exploded drawing together. Research links to Works and Spyglass and hosts the optional WebGPU sketches.
+- Tools keeps the shared library list and exploded drawing together and points to Spyglass in Research. Research links to Works and Spyglass and hosts the optional WebGPU sketches.
 
 ## Delivery
 
-The Astro site builds static HTML. The scanner and the sketches use React. Navigation, copy, illustrations, and code examples work without JavaScript. The primary navigation links to Marbles, Research and Field Notes, with Docs and GitHub on the right. The sitemap also includes Works, Spyglass, the guide and all its chapters, and Tools. The scanner and 404 page stay out of the index.
+The Astro site builds static HTML. The scanner and the sketches use React. Navigation, copy, illustrations, and code examples work without JavaScript. The primary navigation links to Marbles, Prompts, Field Notes and Research, with Docs and GitHub on the right. The sitemap also includes Works, Spyglass, the guide and all its chapters, and Tools. The scanner and 404 page stay out of the index.
 
 ## Editorial guardrails
 

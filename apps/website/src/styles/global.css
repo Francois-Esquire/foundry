@@ -179,12 +179,25 @@ nav,
   font-size: clamp(17px, 1.4vw, 22px);
 }
 .footer-links {
-  grid-template-columns: 2fr 1fr 1fr;
+  grid-template-columns: 1.55fr 1fr 1fr 1fr;
   padding-block: 68px 16px;
 }
 .footer-links p {
   margin-top: 18px;
   font-size: 14px;
+}
+.footer-links h2 {
+  margin-bottom: 12px;
+  font: italic clamp(21px, 2vw, 29px) / 1.25 var(--book);
+  letter-spacing: -0.02em;
+}
+.footer-links nav a {
+  padding-block: 8px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.footer-links nav a:hover {
+  text-decoration: underline;
 }
 .footer-links nav {
   flex-direction: column;
@@ -201,10 +214,7 @@ nav,
   }
 }
 @media (max-width: 740px) {
-  .star-extra {
-    display: none;
-  }
-  .site-header :is(nav, .resources) a {
+  .site-header :where(nav, .resources) a {
     font-size: 14px;
   }
   .button,
@@ -221,16 +231,22 @@ nav,
     gap: 28px;
   }
   .footer-links {
-    grid-template-columns: 1fr 1fr;
-    gap: 24px 8px;
+    grid-template-columns: 1fr 1.1fr 1.25fr;
+    gap: 28px 10px;
     padding-top: 44px;
+  }
+  .footer-links h2 {
+    font-size: clamp(17px, 4.5vw, 24px);
+  }
+  .footer-links nav a {
+    font-size: clamp(12px, 3.2vw, 15px);
   }
   .footer-links > div {
     grid-column: 1 / -1;
   }
 }
 @media (max-width: 370px) {
-  .site-header :is(nav, .resources) a {
+  .site-header :where(nav, .resources) a {
     font-size: 13px;
   }
   .actions {

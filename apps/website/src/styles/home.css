@@ -112,9 +112,13 @@
   line-height: 1.56;
   color: #3a3631;
 }
-.sky strong {
+.sky :where(p) a {
   font-weight: 600;
   color: var(--ink);
+  text-decoration: none;
+}
+.sky :where(p) a:hover {
+  text-decoration: underline;
 }
 @media (max-width: 890px) {
   .sky h1 {
@@ -328,63 +332,147 @@
   font: italic clamp(23px, 2.1vw, 32px) / 1.22 var(--book);
   letter-spacing: -0.02em;
 }
-.outer-loop,
-.first-run {
+.spread,
+.first-run,
+.automation {
   display: grid;
-  grid-template-columns: 1.12fr 1fr;
-  gap: 8%;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 0 8%;
   align-items: center;
   padding-block: clamp(56px, 6.5vw, 108px);
 }
-.outer-loop > img,
-.court > img {
+.spread > img,
+.court > img,
+.wooden-run {
   display: block;
   width: 100%;
   height: auto;
 }
-.outer-loop h2 {
-  margin-left: -0.36em;
-  font-size: clamp(40px, 4.6vw, 80px);
+.spread .actions,
+.parts .text-link {
+  margin-top: 12px;
 }
-.outer-loop > div {
+.parts p {
+  max-width: 42ch;
+}
+.parts img {
+  width: 115%;
+  margin-left: -8%;
+}
+.automation {
+  grid-template-areas: "track intro" "track controls" "ending ending";
+}
+.invitation {
+  grid-area: intro;
+  align-self: end;
+}
+.track {
+  grid-area: track;
+  text-align: center;
+}
+.triggers {
+  grid-area: controls;
+  align-self: start;
   min-width: 0;
 }
-.outer-loop:has(details[open]) {
-  align-items: start;
+.automation .handoff {
+  grid-area: ending;
+  max-width: 38ch;
+  margin: clamp(55px, 7vw, 120px) auto 0;
+  font: italic clamp(26px, 2.5vw, 40px) / 1.28 var(--book);
+  text-align: center;
+  text-wrap: balance;
 }
-@media (min-width: 741px) {
-  .outer-loop:has(details[open]) > img {
-    margin-top: 20px;
-  }
-}
-.outer-loop details {
+.playback {
+  display: block;
+  width: 100%;
   padding: 0;
-  margin-top: 8px;
+  font-family: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  background: none;
   border: none;
 }
-.outer-loop summary {
-  gap: 12px;
-  width: fit-content;
-  padding-block: 14px;
-  font:
-    600 15px / 1.4 Inter,
-    sans-serif;
-  color: var(--ink);
-  letter-spacing: 0;
-  cursor: pointer;
+.playback:disabled {
+  cursor: default;
 }
-.outer-loop summary::after {
-  font-size: 18px;
+.playback:where(:disabled) .text-link {
+  display: none;
 }
-.outer-loop details[open] summary {
-  color: var(--ink);
+.playback[aria-disabled] {
+  cursor: progress;
 }
-.outer-loop summary:hover {
+.playback:where(:hover) .text-link {
   text-decoration: underline;
 }
-.outer-loop :where(details) p {
-  margin-top: 0;
-  font-size: 16px;
+.track [role="status"] {
+  display: block;
+  min-height: 2.7em;
+  font: italic clamp(18px, 1.4vw, 22px) / 1.35 var(--book);
+  color: var(--muted);
+}
+.triggers fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 20px 0 8px;
+  border: none;
+}
+.triggers legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.triggers label {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 5px 12px;
+  align-items: center;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.triggers input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+.triggers span {
+  font: italic clamp(23px, 2vw, 32px) / 1.15 var(--book);
+}
+.triggers input:checked + span {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.triggers small {
+  grid-column: 2;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.triggers:has([value="observe"]:not(:checked)) .observe,
+.triggers:has([value="monitor"]:not(:checked)) .monitor,
+.triggers:has([value="schedule"]:not(:checked)) .schedule {
+  display: none;
+}
+.triggers details {
+  padding: 0;
+}
+.triggers summary {
+  gap: 12px;
+  width: fit-content;
+  padding-block: 12px;
+  font-size: 15px;
+  letter-spacing: 0;
+}
+.triggers summary::after {
+  font-size: 18px;
+}
+.triggers :where(details) p {
+  margin-top: 6px;
+  font-size: 15px;
 }
 .frontier {
   display: grid;
@@ -414,25 +502,6 @@
   width: 45%;
   height: auto;
   pointer-events: none;
-}
-.research-note {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 6%;
-  padding-block: clamp(48px, 6vw, 112px);
-}
-.research-note h2 {
-  margin-bottom: 6px;
-  font-size: clamp(31px, 2.8vw, 46px);
-  font-style: italic;
-}
-.research-note p {
-  margin-top: 6px;
-  font-size: clamp(16px, 1.2vw, 19px);
-}
-.research-note p a {
-  font-weight: 600;
-  color: var(--ink);
 }
 .first-run p {
   max-width: 41ch;
@@ -554,19 +623,42 @@
   .example label:not(:has(:checked)) + .example-source {
     display: none;
   }
-  .outer-loop,
+  .automation,
   .first-run,
-  .research-note {
-    grid-template-columns: 1fr;
-    gap: 28px;
+  .spread {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 26px;
+    padding-block: 40px;
   }
-  .outer-loop {
-    padding-block: 24px 40px;
+  .automation {
+    grid-template-areas: "intro" "controls" "track" "ending";
+    gap: 14px;
+    padding-top: 24px;
   }
-  .outer-loop > img,
+  .automation .handoff {
+    margin-top: 40px;
+  }
+  .triggers fieldset {
+    margin-top: 0;
+  }
+  .triggers label {
+    padding-block: 8px;
+  }
+  .triggers small {
+    font-size: 14px;
+  }
+  .track,
+  .spread > img,
   .court {
     justify-self: center;
     width: min(100%, 425px);
+    margin: 0;
+  }
+  .parts img {
+    grid-row: 1;
+  }
+  .telephone .actions {
+    gap: 0 18px;
   }
   .example-run {
     gap: 0 16px;
@@ -590,12 +682,6 @@
   .frontier h2 em {
     display: block;
     margin-top: 8px;
-  }
-  .research-note {
-    gap: 14px;
-  }
-  .research-note h2 {
-    margin: 0;
   }
   .first-run {
     padding-block: 30px 46px;

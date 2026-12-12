@@ -10,6 +10,7 @@
         "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/quickstart.md",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/outer-loop.md",
+        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/outer-loop.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/pre-push.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/use-cases/software-factory/_example/**"
       ]
@@ -28,6 +29,7 @@
         "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/quickstart.md",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/outer-loop.md",
+        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/outer-loop.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/pre-push.ts",
         "$TURBO_ROOT$/apps/documentation/marbles/use-cases/software-factory/_example/**"
       ]
