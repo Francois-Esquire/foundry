@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
 import type { ProviderModelDefinition } from "../../model-definition";
 import { AcpConnection, parseAcpCapabilities } from "../acp/rpc";
 import type { AcpClientInfo } from "../acp/types";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
+import { recordManagedProcess } from "../harness/record-process";
 import { HERMES_KNOWN_PROVIDER_NAMES, resolveHermesArgv } from "./driver";
 
 const DEFAULT_PROTOCOL_VERSION = 1;
@@ -34,12 +34,12 @@ function defaultSpawn(): CliSpawn {
     }
     const child = spawn(command, args, {
       cwd,
-      detached: true,
+      detached: process.platform !== "win32",
       env: { ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-    const stop = recordGroup(child, { signal });
+    const stop = recordManagedProcess(child, { signal });
     const handle = nodeCliProcess(child);
     return {
       ...handle,

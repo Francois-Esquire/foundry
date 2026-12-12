@@ -7,7 +7,7 @@ import {
   validateHarnessProfile,
 } from "@foundry/core/agents";
 import { sha256Hex } from "@foundry/lib/digest";
-import type { CliSpawn } from "../harness/cli-process";
+import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
 import { toolReporter } from "../harness/tool-report";
@@ -51,7 +51,40 @@ export interface PiDriverOptions {
 }
 
 const NATIVE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const LATE_KILL_SETTLE_TIMEOUT_MS = 8000;
 const ignore = (): void => undefined;
+
+async function waitBounded(
+  promise: Promise<void>,
+  timeoutMs: number
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, timeoutMs);
+  });
+  try {
+    await Promise.race([promise.then(ignore, ignore), deadline]);
+    return !timedOut;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function killSpawnedChildBounded(child: CliProcess): Promise<void> {
+  let killPromise: Promise<void>;
+  try {
+    killPromise = Promise.resolve(child.kill("SIGTERM")).then(ignore, ignore);
+  } catch {
+    return;
+  }
+  await waitBounded(killPromise, LATE_KILL_SETTLE_TIMEOUT_MS);
+}
 const NATIVE_TOOLS = new Set([
   "read",
   "bash",
@@ -100,6 +133,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         abort: AbortController;
         cleanup: () => Promise<void>;
         rpc?: PiRpc;
+        spawning?: Promise<void>;
       }
     | undefined;
   return {
@@ -117,8 +151,25 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       const current = active;
       current?.abort.abort();
       current?.rpc?.close();
-      if (current) {
-        await current.cleanup();
+      if (!current) {
+        return;
+      }
+      let spawnCompleted = true;
+      try {
+        if (current.spawning !== undefined) {
+          spawnCompleted = await waitBounded(
+            current.spawning,
+            LATE_KILL_SETTLE_TIMEOUT_MS
+          );
+        }
+        if (spawnCompleted) {
+          current.rpc?.close();
+          await current.rpc?.settled.catch(() => undefined);
+        }
+      } finally {
+        if (spawnCompleted) {
+          await current.cleanup();
+        }
         if (active === current) {
           active = undefined;
         }
@@ -142,6 +193,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       }
       let extensionCleanup: (() => Promise<void> | void) | undefined;
       let extensionCleanupRequested = false;
+      let extensionCleanupTask: Promise<void> | undefined;
       const runCleanup = async (fn: () => Promise<void> | void) => {
         try {
           await fn();
@@ -163,16 +215,22 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
       };
       const cleanupExtension = async () => {
         extensionCleanupRequested = true;
+        if (extensionCleanupTask !== undefined) {
+          await extensionCleanupTask;
+          return;
+        }
         const fn = extensionCleanup;
         extensionCleanup = undefined;
         if (fn) {
-          await runCleanup(fn);
+          extensionCleanupTask = runCleanup(fn);
+          await extensionCleanupTask;
         }
       };
       const state = {
         abort: new AbortController(),
         cleanup: cleanupExtension,
         rpc: undefined as PiRpc | undefined,
+        spawning: undefined as Promise<void> | undefined,
       };
       active = state;
       const signal = AbortSignal.any([run.signal, state.abort.signal]);
@@ -218,21 +276,33 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         const prepared = await preparePiLaunch(options, run, signal);
         await registerExtensionCleanup(prepared.cleanup);
         signal.throwIfAborted();
-        const child = await options.spawn(prepared.argv, {
-          cwd: options.cwd,
-          env: options.env ?? {},
-          signal,
-        });
-        state.rpc = new PiRpc(
-          child,
-          signal,
-          async (event) => {
-            if (!finished) {
-              await events.receive(event);
-            }
-          },
-          (error) => finish(error)
-        );
+        const spawnDeferred = Promise.withResolvers<void>();
+        state.spawning = spawnDeferred.promise;
+        try {
+          const child = await options.spawn(prepared.argv, {
+            cwd: options.cwd,
+            env: options.env ?? {},
+            signal,
+          });
+          try {
+            state.rpc = new PiRpc(
+              child,
+              signal,
+              async (event) => {
+                if (!finished) {
+                  await events.receive(event);
+                }
+              },
+              (error) => finish(error)
+            );
+          } catch (error) {
+            await killSpawnedChildBounded(child);
+            throw error;
+          }
+        } finally {
+          spawnDeferred.resolve();
+        }
+        signal.throwIfAborted();
         await startPiTurn(state.rpc, run, () => {
           startupPhase = false;
         });
@@ -247,10 +317,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         events.releaseAll();
         state.rpc?.close();
         state.abort.abort();
-        if (active === state) {
-          active = undefined;
+        try {
+          await state.rpc?.settled.catch(() => undefined);
+        } finally {
+          if (active === state) {
+            active = undefined;
+          }
+          await cleanupExtension();
         }
-        await cleanupExtension();
         throw normalized;
       }
       return {
@@ -262,10 +336,14 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
             events.releaseAll();
             state.rpc?.close();
             state.abort.abort();
-            if (active === state) {
-              active = undefined;
+            try {
+              await state.rpc?.settled.catch(() => undefined);
+            } finally {
+              if (active === state) {
+                active = undefined;
+              }
+              await cleanupExtension();
             }
-            await cleanupExtension();
           }
         },
       };

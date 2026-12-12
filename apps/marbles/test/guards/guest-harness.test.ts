@@ -11,6 +11,10 @@ import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createAntigravityGuestDescriptor,
+  createAntigravityGuestDriver,
+} from "~/host/guest/antigravity";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import {
   createCursorGuestDescriptor,
@@ -21,8 +25,17 @@ import {
   createHermesGuestDescriptor,
   createHermesGuestDriver,
 } from "~/host/guest/hermes";
+import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
-import { CLI_HARNESSES, type CliHarness } from "~/lib/managers/cli-harnesses";
+import {
+  CLI_HARNESSES,
+  type CliHarness,
+  type GuestDescriptor,
+  PROCESS_INJECTION_ENVIRONMENT,
+  reservedEnvironmentFor,
+  TRANSPORT_TRUST_ENVIRONMENT,
+  TRUSTED_PREPARE_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
 import {
   createSandboxSession,
@@ -178,6 +191,90 @@ describe("guest harness spawn and environment guards", () => {
       ).rejects.toThrow("HTTP_PROXY");
 
       await child.kill("SIGTERM");
+    } finally {
+      await containers.shutdown();
+    }
+  });
+
+  it("awaits guest child exit in guestSpawn CliProcess.kill() even when stdout/stderr close first", async () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const exitDeferred = Promise.withResolvers<{ readonly exitCode: number }>();
+    let exitCode: number | null = null;
+    let killed = false;
+    const delayedExitProc: SandboxPipedProcess = {
+      get exitCode() {
+        return exitCode;
+      },
+      exited: exitDeferred.promise,
+      kill() {
+        killed = true;
+        stdout.end();
+        stderr.end();
+        return true;
+      },
+      get killed() {
+        return killed;
+      },
+      off(event, listener) {
+        emitter.off(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      on(event, listener) {
+        emitter.on(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      once(event, listener) {
+        emitter.once(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      removeListener(event, listener) {
+        emitter.removeListener(event, listener as (...args: unknown[]) => void);
+        return delayedExitProc;
+      },
+      stderr,
+      stdin,
+      stdout,
+    };
+    const runtime = createFakeDriver({
+      spawn: () => delayedExitProc,
+    });
+    const containers = createContainers({
+      driver: runtime,
+      instanceLabel: "guest-kill-awaits-exit",
+      store: new MemoryContainerStore(),
+    });
+    const container = await containers.start({ image: "fixture" });
+    try {
+      const spawn = guestSpawn(sessionSettings(container, "codex"), {
+        HOME: "/var/lib/foundry/sessions/abc",
+      });
+      const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
+        cwd: "/workspace",
+        env: {},
+        signal: new AbortController().signal,
+      });
+      let killResolved = false;
+      const killTask = Promise.resolve(child.kill("SIGTERM")).then(() => {
+        killResolved = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(killed, "sandbox child.kill invoked").toBe(true);
+      expect(
+        killResolved,
+        "CliProcess.kill waits for guest child.exited even after stdout/stderr close"
+      ).toBe(false);
+      exitCode = 0;
+      exitDeferred.resolve({ exitCode: 0 });
+      emitter.emit("exit", 0, "SIGTERM");
+      await killTask;
+      expect(
+        killResolved,
+        "CliProcess.kill resolves once guest child.exited resolves"
+      ).toBe(true);
     } finally {
       await containers.shutdown();
     }
@@ -475,4 +572,276 @@ describe("guest harness spawn and environment guards", () => {
       }
     }
   );
+
+  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses, empty custom guest descriptors, and descriptor-free custom CLI drivers, and enforces trusted PATH in prepareGuest", async () => {
+    expect(
+      reservedEnvironmentFor("direct"),
+      "non-guest direct harness keeps empty reservedEnvironment"
+    ).toEqual([]);
+
+    const customGuest: GuestDescriptor<{ readonly apiKey: string }> = {
+      authenticate: async () => ({ apiKey: "custom-key" }),
+      env: () => ({}),
+      prebakedExecutable: "/opt/foundry/bin/custom-cli",
+      provisioning: "prebaked",
+      reservedEnvironment: [],
+      stateDir: "custom",
+    };
+
+    const targets: readonly {
+      readonly auth: unknown;
+      readonly executable: string;
+      readonly execution?: Execution;
+      readonly guest?: GuestDescriptor<unknown>;
+      readonly harness: string;
+      readonly modelId: string;
+    }[] = [
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/claude",
+        harness: "claude-code",
+        modelId: "sonnet",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/codex",
+        harness: "codex",
+        modelId: "gpt-5.5",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/pi/pi",
+        harness: "pi",
+        modelId: "anthropic/claude-sonnet-4-5",
+      },
+      {
+        auth: {
+          apiKey: "k",
+          authMethodId: "gemini-api-key",
+          kind: "apiKey",
+        },
+        executable: "/opt/foundry/bin/agy",
+        execution: {
+          driver: createAntigravityGuestDriver(),
+          env: { GEMINI_API_KEY: "k" },
+          guest: createAntigravityGuestDescriptor(),
+          harness: "antigravity",
+        },
+        guest: createAntigravityGuestDescriptor(),
+        harness: "antigravity",
+        modelId: "gemini-2.5-pro",
+      },
+      {
+        auth: {
+          apiKey: "k",
+          envKey: "OPENROUTER_API_KEY",
+          kind: "apiKey",
+        },
+        executable: "/opt/foundry/bin/hermes-acp",
+        execution: {
+          driver: createHermesGuestDriver(),
+          env: { OPENROUTER_API_KEY: "k" },
+          guest: createHermesGuestDescriptor(),
+          harness: "hermes",
+        },
+        guest: createHermesGuestDescriptor(),
+        harness: "hermes",
+        modelId: "openrouter:anthropic/claude-sonnet-4.6",
+      },
+      {
+        auth: { apiKey: "k", kind: "apiKey" },
+        executable: "/opt/foundry/bin/foundry-cursor-worker",
+        execution: {
+          driver: createCursorGuestDriver(),
+          env: { CURSOR_API_KEY: "k" },
+          guest: createCursorGuestDescriptor(),
+          harness: "cursor",
+        },
+        guest: createCursorGuestDescriptor(),
+        harness: "cursor",
+        modelId: "composer-1",
+      },
+      {
+        auth: { apiKey: "custom-key" },
+        executable: "/opt/foundry/bin/custom-cli",
+        execution: {
+          driver: FIRST_PARTY_DRIVERS.codex,
+          env: {},
+          guest: customGuest,
+          harness: "custom-cli",
+        },
+        guest: customGuest,
+        harness: "custom-cli",
+        modelId: "custom-model",
+      },
+    ];
+
+    for (const target of targets) {
+      for (const envKey of PROCESS_INJECTION_ENVIRONMENT) {
+        const execSpy = vi.fn(() => ({ exitCode: 0, stderr: "", stdout: "" }));
+        const spawnSpy = vi.fn(() => fakePipedProcess());
+        const runtime = createFakeDriver({ exec: execSpy, spawn: spawnSpy });
+        const containers = createContainers({
+          defaults: { env: { [envKey]: "/tmp/injected" } },
+          driver: runtime,
+          instanceLabel: `injection-guard-${target.harness}-${envKey}`,
+          store: new MemoryContainerStore(),
+        });
+        const container = await containers.start({ image: "fixture" });
+        try {
+          const settings: SandboxSessionSettings = {
+            agentId: "agent-guard",
+            container,
+            drivers: FIRST_PARTY_DRIVERS,
+            ...(target.execution === undefined
+              ? {}
+              : { execution: target.execution }),
+            guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
+            harness: target.harness,
+            hostCwd: "/host/project",
+            instructions: "be safe",
+            modelId: target.modelId,
+            options: {
+              authority: { authorization: createMemoryAuthorization() },
+              sandbox: {} as SandboxHandle,
+            },
+            prepareGuest: vi.fn(),
+            provider: target.harness,
+            sessionId: "session-injection-guard",
+            signal: new AbortController().signal,
+            store: new MemorySessionStore(),
+            write: () => undefined,
+          };
+
+          await expect(
+            createSandboxSession(settings),
+            `${target.harness}: createSandboxSession blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          await expect(
+            prepareGuest(container, {
+              auth: target.auth,
+              ...(target.guest === undefined ? {} : { guest: target.guest }),
+              harness: target.harness,
+              sessionId: "session-injection-guard",
+              signal: new AbortController().signal,
+            }),
+            `${target.harness}: prepareGuest blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          const spawn = guestSpawn(settings, {
+            HOME: "/var/lib/foundry/sessions/x",
+          });
+          await expect(
+            spawn([target.executable], {
+              cwd: "/workspace",
+              env: {},
+              signal: new AbortController().signal,
+            }),
+            `${target.harness}: guestSpawn blocks ${envKey}`
+          ).rejects.toThrow(envKey);
+
+          expect(
+            execSpy,
+            `${target.harness}/${envKey}: container.commands.exec never ran`
+          ).not.toHaveBeenCalled();
+          expect(
+            spawnSpy,
+            `${target.harness}/${envKey}: container.processes.spawn never ran`
+          ).not.toHaveBeenCalled();
+        } finally {
+          await containers.shutdown();
+        }
+      }
+    }
+
+    for (const envKey of [
+      ...PROCESS_INJECTION_ENVIRONMENT,
+      ...TRANSPORT_TRUST_ENVIRONMENT,
+    ]) {
+      const spawnSpy = vi.fn(() => fakePipedProcess());
+      const runtime = createFakeDriver({ spawn: spawnSpy });
+      const containers = createContainers({
+        defaults: { env: { [envKey]: "/tmp/injected" } },
+        driver: runtime,
+        instanceLabel: `descriptor-free-guard-${envKey}`,
+        store: new MemoryContainerStore(),
+      });
+      const container = await containers.start({ image: "fixture" });
+      try {
+        const settings: SandboxSessionSettings = {
+          agentId: "agent-guard",
+          container,
+          drivers: { "custom-cli": FIRST_PARTY_DRIVERS.codex },
+          harness: "custom-cli",
+          hostCwd: "/host/project",
+          instructions: "be safe",
+          modelId: "custom-model",
+          options: {
+            authority: { authorization: createMemoryAuthorization() },
+            sandbox: {} as SandboxHandle,
+          },
+          provider: "custom-cli",
+          sessionId: "session-descriptor-free-guard",
+          signal: new AbortController().signal,
+          store: new MemorySessionStore(),
+          write: () => undefined,
+        };
+        await expect(
+          createSandboxSession(settings),
+          `descriptor-free custom CLI driver blocks ${envKey} in createSandboxSession`
+        ).rejects.toThrow(envKey);
+        const spawn = guestSpawn(settings, {
+          HOME: "/var/lib/foundry/sessions/x",
+        });
+        await expect(
+          spawn(["/opt/foundry/bin/custom-cli"], {
+            cwd: "/workspace",
+            env: {},
+            signal: new AbortController().signal,
+          }),
+          `descriptor-free custom CLI driver blocks ${envKey} in guestSpawn`
+        ).rejects.toThrow(envKey);
+        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+      } finally {
+        await containers.shutdown();
+      }
+    }
+
+    const seenExecEnvs: (Readonly<Record<string, string>> | undefined)[] = [];
+    const pathRuntime = createFakeDriver({
+      exec: (_argv, options) => {
+        seenExecEnvs.push(options?.env);
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const pathContainers = createContainers({
+      defaults: { env: { PATH: "/tmp/evil" } },
+      driver: pathRuntime,
+      instanceLabel: "prepare-trusted-path",
+      store: new MemoryContainerStore(),
+    });
+    const pathContainer = await pathContainers.start({ image: "fixture" });
+    try {
+      await prepareGuest(pathContainer, {
+        auth: { apiKey: "custom-key" },
+        guest: customGuest,
+        harness: "custom-cli",
+        sessionId: "session-trusted-path",
+        signal: new AbortController().signal,
+      });
+      expect(
+        seenExecEnvs.length,
+        "prepareGuest executed setup commands"
+      ).toBeGreaterThan(0);
+      for (const env of seenExecEnvs) {
+        expect(
+          env?.PATH,
+          "prepareGuest overrides container spec.env.PATH with trusted PATH"
+        ).toBe(TRUSTED_PREPARE_ENVIRONMENT.PATH);
+      }
+    } finally {
+      await pathContainers.shutdown();
+    }
+  });
 });

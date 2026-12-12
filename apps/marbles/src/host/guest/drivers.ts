@@ -14,6 +14,7 @@ import {
   type CliHarness,
   type GuestAuth,
   reservedEnvironmentFor,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
@@ -165,8 +166,11 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   });
   return {
     exited,
-    kill: (signal) => {
-      child.kill(signal);
+    kill: async (signal) => {
+      if (child.exitCode === null) {
+        child.kill(signal);
+        await exited.catch(() => undefined);
+      }
     },
     stderr: readableFromSandbox(child.stderr),
     stdin: writableFromSandbox(child.stdin),
@@ -346,7 +350,9 @@ export const FIRST_PARTY_DRIVERS: {
         return {
           cleanup: async () => {
             await settings.container.commands
-              .exec(["rm", "-f", path])
+              .exec(["rm", "-f", path], {
+                environment: TRUSTED_PREPARE_ENVIRONMENT,
+              })
               .catch(() => undefined);
           },
           path,

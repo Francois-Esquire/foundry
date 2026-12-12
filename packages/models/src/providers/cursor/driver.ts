@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { HarnessTurnDriver } from "@foundry/core/agents";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
 import {
   type CursorDriverOptions,
   createCursorDriver,
 } from "../../drivers/cursor";
 import type { CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
+import { recordManagedProcess } from "../harness/record-process";
 
 export interface NodeCursorDriverOptions
   extends Omit<CursorDriverOptions, "executable" | "spawn"> {
@@ -56,12 +56,12 @@ export function defaultCursorWorkerSpawn(): CliSpawn {
     }
     const child = spawn(command, args, {
       cwd,
-      detached: true,
+      detached: process.platform !== "win32",
       env: { ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-    const stop = recordGroup(child, { signal });
+    const stop = recordManagedProcess(child, { signal });
     const handle = nodeCliProcess(child);
     return {
       ...handle,

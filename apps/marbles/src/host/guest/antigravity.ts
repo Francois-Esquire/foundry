@@ -2,9 +2,9 @@ import type { AntigravityAuthMethod } from "@foundry/models/drivers/antigravity"
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import { guestSpawn } from "~/host/guest/drivers";
 import {
+  GUEST_SECURITY_ENVIRONMENT,
   type GuestAuthOptions,
   type GuestDescriptor,
-  TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver } from "~/lib/sandbox";
 
@@ -26,7 +26,7 @@ export const ANTIGRAVITY_RESERVED_ENVIRONMENT = [
   "CLOUDSDK_CORE_PROJECT",
   "GEMINI_HOME",
   "AGY_ACP_CCPA_PROJECT",
-  ...TRANSPORT_TRUST_ENVIRONMENT,
+  ...GUEST_SECURITY_ENVIRONMENT,
 ] as const;
 
 const SANDBOX_OAUTH_REFUSED_MESSAGE =

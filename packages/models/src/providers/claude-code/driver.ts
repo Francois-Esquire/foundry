@@ -21,6 +21,7 @@ import {
   isClaudeSessionExpiredError,
   safeClose,
 } from "./events";
+import { trackRecordedCliSpawner } from "./spawn";
 import { createClaudeTools } from "./tools";
 
 const MAX_STDERR_TAIL_CHARS = 4096;
@@ -358,6 +359,9 @@ function buildClaudeSdkOptions(params: {
 export function createClaudeCodeDriver(
   options: ClaudeCodeDriverOptions
 ): HarnessTurnDriver {
+  const recordedSpawner = trackRecordedCliSpawner(
+    options.spawnClaudeCodeProcess
+  );
   let activeQuery: Query | undefined;
   let promptQueue: PromptQueue | undefined;
   let active: AbortController | undefined;
@@ -382,7 +386,11 @@ export function createClaudeCodeDriver(
       if (activeQuery) {
         safeClose(activeQuery);
       }
-      await activities?.close();
+      try {
+        await activities?.close();
+      } finally {
+        await recordedSpawner.stopAll();
+      }
     },
     id: "claude-code",
     async interrupt() {
@@ -425,18 +433,25 @@ export function createClaudeCodeDriver(
       let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
       const stderrCapture = createResumedStderrCapture({
         resumed: run.nativeSessionId !== undefined,
-        spawn: options.spawnClaudeCodeProcess,
+        spawn: recordedSpawner.spawn,
         upstreamStderr: options.settings?.stderr,
       });
       const finish = async () => {
         promptQueue?.close();
+        if (activeQuery) {
+          safeClose(activeQuery);
+        }
         tools.cleanup();
-        await mcpServer?.close().catch(() => undefined);
-        await runActivities.endTurn();
-        run.signal.removeEventListener("abort", forwardAbort);
-        active = undefined;
-        activeQuery = undefined;
-        promptQueue = undefined;
+        try {
+          await mcpServer?.close().catch(() => undefined);
+          await runActivities.endTurn();
+        } finally {
+          await recordedSpawner.stopAll();
+          run.signal.removeEventListener("abort", forwardAbort);
+          active = undefined;
+          activeQuery = undefined;
+          promptQueue = undefined;
+        }
       };
       try {
         abort.signal.throwIfAborted();

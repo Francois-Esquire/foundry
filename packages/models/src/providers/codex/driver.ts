@@ -75,6 +75,18 @@ export function createCodexDriver(
   >();
   const subscribedChildren = new Set<string>();
   const finishedTurns = new Set<string>();
+  const settlingConnections = new Set<Promise<void>>();
+
+  const trackSettling = (target: AppServerConnection | undefined): void => {
+    if (target === undefined) {
+      return;
+    }
+    const settled = target.settled.catch(() => undefined);
+    settlingConnections.add(settled);
+    settled.finally(() => {
+      settlingConnections.delete(settled);
+    });
+  };
 
   const releasePermit = (toolCallId: string) => {
     const held = heldPermits.get(toolCallId);
@@ -349,15 +361,24 @@ export function createCodexDriver(
         }
       },
     });
-    connection = new AppServerConnection(
+    let liveConnection: AppServerConnection | undefined;
+    let closedDuringConstruction = false;
+    liveConnection = new AppServerConnection(
       child,
       processAbort.signal,
       receive,
-      async (error) => {
+      (error) => {
+        if (liveConnection === undefined) {
+          closedDuringConstruction = true;
+        } else {
+          trackSettling(liveConnection);
+        }
         const closedEvents = events;
         processAbort?.abort(error);
-        connection = undefined;
-        events = undefined;
+        if (liveConnection !== undefined && connection === liveConnection) {
+          connection = undefined;
+          events = undefined;
+        }
         subscribedChildren.clear();
         childTurns.clear();
         finishedTurns.clear();
@@ -366,15 +387,20 @@ export function createCodexDriver(
           queue?.push({ error, type: "error" });
         }
         finishTurn();
-        await closedEvents?.close();
+        closedEvents?.close().catch(() => undefined);
       }
     );
-    await connection.request("initialize", {
+    if (closedDuringConstruction) {
+      trackSettling(liveConnection);
+    } else {
+      connection = liveConnection;
+    }
+    await liveConnection.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "foundry", title: "Foundry", version: "0.1.0" },
     });
-    connection.notify("initialized");
-    await authenticate(connection, options);
+    liveConnection.notify("initialized");
+    await authenticate(liveConnection, options);
   };
 
   return {
@@ -390,11 +416,20 @@ export function createCodexDriver(
       supportedRuntimeModes: CODEX_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
+      const liveConnection = connection;
       const liveEvents = events;
       releaseAllPermits();
-      connection?.close();
+      trackSettling(liveConnection);
+      liveConnection?.close();
       processAbort?.abort();
-      await liveEvents?.close();
+      try {
+        await liveEvents?.close();
+      } finally {
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
+      }
     },
     id: "codex",
     async interrupt() {
@@ -493,8 +528,14 @@ export function createCodexDriver(
         updateTurn(turn);
         return queue.stream;
       } catch (error) {
-        connection?.close();
+        const liveConnection = connection;
+        trackSettling(liveConnection);
+        liveConnection?.close();
         finishTurn();
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
         throw error;
       }
     },

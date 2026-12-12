@@ -381,6 +381,23 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   const cancelTimers = new Set<ReturnType<typeof setTimeout>>();
   const bridgeClosePromises = new WeakMap<AcpMcpBridgeSession, Promise<void>>();
   const activeBridgeCloses = new Set<Promise<void>>();
+  const settlingConnections = new Set<Promise<void>>();
+
+  const trackSettling = (target: AcpConnection | undefined): void => {
+    if (target === undefined) {
+      return;
+    }
+    const settled = target.settled.catch(() => undefined);
+    settlingConnections.add(settled);
+    settled.finally(() => {
+      settlingConnections.delete(settled);
+    });
+  };
+
+  const suspendAllBridges = (): void => {
+    activeMcpBridge?.suspend?.();
+    reusableAcpBridge?.suspend?.();
+  };
 
   const clearCancelTimers = () => {
     for (const timer of cancelTimers) {
@@ -502,9 +519,39 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     return Promise.all(tasks).then(() => undefined);
   };
 
+  const deferClosingOwnedBridges = (settled: Promise<void>): void => {
+    const targets = new Set<AcpMcpBridgeSession>();
+    if (activeMcpBridge !== undefined) {
+      targets.add(activeMcpBridge);
+      activeMcpBridge = undefined;
+    }
+    if (reusableAcpBridge !== undefined) {
+      targets.add(reusableAcpBridge);
+      reusableAcpBridge = undefined;
+      reusableBridgeOwnerToken = undefined;
+    }
+    if (targets.size === 0) {
+      return;
+    }
+    for (const bridge of targets) {
+      bridge.suspend?.();
+    }
+    const deferredClose = settled
+      .catch(() => undefined)
+      .then(() =>
+        Promise.all([...targets].map((bridge) => closeBridge(bridge)))
+      )
+      .then(() => undefined);
+    activeBridgeCloses.add(deferredClose);
+    deferredClose.finally(() => {
+      activeBridgeCloses.delete(deferredClose);
+    });
+  };
+
   const finishTurn = (
     expectedToken?: number,
-    bridgeToTeardown?: AcpMcpBridgeSession
+    bridgeToTeardown?: AcpMcpBridgeSession,
+    deferBridgeClose = false
   ) => {
     if (expectedToken !== undefined && turnToken !== expectedToken) {
       return;
@@ -534,6 +581,10 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     queue = undefined;
     closingQueue?.close();
     done?.();
+    if (deferBridgeClose) {
+      suspendAllBridges();
+      return;
+    }
     teardownTurnBridge(bridgeToTeardown ?? activeMcpBridge, owningToken).catch(
       () => undefined
     );
@@ -944,35 +995,42 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       stop: (error) => connection?.close(error),
     });
 
-    const liveConnection = new AcpConnection(child, {
+    let liveConnection: AcpConnection | undefined;
+    let closedDuringConstruction = false;
+    liveConnection = new AcpConnection(child, {
       label: driverId,
       onClose: (error) => {
+        if (liveConnection === undefined) {
+          closedDuringConstruction = true;
+        } else {
+          trackSettling(liveConnection);
+        }
         const closedEvents = events;
-        if (connection === liveConnection) {
+        if (liveConnection !== undefined && connection === liveConnection) {
           connection = undefined;
           protocolCapabilities = undefined;
           initResult = {};
           resetSessionBinding();
           instructionsSentSessions.clear();
+          deferClosingOwnedBridges(liveConnection.settled);
         }
         cancelQuietWindow();
         if (processAbort === initAbort) {
           initAbort.abort(error);
           processAbort = undefined;
         }
-        closeAllBridges().catch(() => undefined);
         if (running) {
           if (deferredInterrupt) {
-            finishTurn();
+            finishTurn(undefined, undefined, true);
           } else if (cancelRequested || currentRun?.signal.aborted) {
             queue?.push({
               reason: `${driverId} turn interrupted.`,
               type: "abort",
             });
-            finishTurn();
+            finishTurn(undefined, undefined, true);
           } else {
             queue?.push({ error, type: "error" });
-            finishTurn();
+            finishTurn(undefined, undefined, true);
           }
         }
         closedEvents?.close().catch(() => undefined);
@@ -980,6 +1038,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       onMessage: receive,
       signal: initAbort.signal,
     });
+    if (closedDuringConstruction) {
+      trackSettling(liveConnection);
+    }
 
     try {
       const requestedVersion =
@@ -1013,10 +1074,15 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       protocolCapabilities = parsedCapabilities;
       initResult = parsedInitResult;
     } catch (error) {
+      trackSettling(liveConnection);
       liveConnection.close(new Error(`${driverId} initialization failed.`));
       if (processAbort === initAbort) {
         processAbort = undefined;
       }
+      await Promise.all([
+        liveConnection.settled.catch(() => undefined),
+        ...settlingConnections,
+      ]);
       throw error;
     }
   };
@@ -1026,12 +1092,31 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     turnBridge: AcpMcpBridgeSession | undefined,
     locallyCreatedBridge: AcpMcpBridgeSession | undefined
   ): Promise<void> => {
-    if (!sessionConfigured && activeSessionId !== undefined) {
+    const deferBridgeClose =
+      connection === undefined && settlingConnections.size > 0;
+    const shouldCloseReusable =
+      !sessionConfigured && activeSessionId !== undefined;
+    const capturedReusable = shouldCloseReusable
+      ? reusableAcpBridge
+      : undefined;
+    const shouldTeardownTurn = turnToken === expectedToken;
+    const pendingSettling = deferBridgeClose ? [...settlingConnections] : [];
+    if (shouldCloseReusable) {
       resetSessionBinding();
-      await closeBridge(reusableAcpBridge);
     }
-    if (turnToken === expectedToken) {
-      finishTurn(expectedToken, turnBridge);
+    if (deferBridgeClose) {
+      suspendAllBridges();
+      turnBridge?.suspend?.();
+      locallyCreatedBridge?.suspend?.();
+    }
+    if (shouldTeardownTurn) {
+      finishTurn(expectedToken, turnBridge, deferBridgeClose);
+    }
+    if (pendingSettling.length > 0) {
+      await Promise.all(pendingSettling);
+    }
+    await closeBridge(capturedReusable);
+    if (shouldTeardownTurn || deferBridgeClose) {
       await teardownTurnBridge(turnBridge, expectedToken);
     }
     if (
@@ -1048,12 +1133,20 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       const liveConnection = connection;
       const liveEvents = events;
       const liveProcessAbort = processAbort;
-      finishTurn();
+      suspendAllBridges();
+      finishTurn(undefined, undefined, true);
+      trackSettling(liveConnection);
       liveConnection?.close(new Error(`${driverId} connection closed.`));
       liveProcessAbort?.abort();
-      await closeAllBridges();
-      await liveEvents?.close();
-      await liveConnection?.settled.catch(() => undefined);
+      try {
+        await liveEvents?.close();
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
+      } finally {
+        await closeAllBridges();
+      }
     },
     id: driverId,
     async interrupt() {
@@ -1536,6 +1629,10 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                   `${driverId} turn canceled.`,
                   true
                 );
+              }
+              if (connection !== liveConnection || liveConnection.closed) {
+                turnBridge?.suspend?.();
+                await liveConnection.settled.catch(() => undefined);
               }
               await teardownTurnBridge(turnBridge, expectedToken);
             }

@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
 import {
   ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS,
   type AntigravityAuthMethod,
@@ -19,6 +18,7 @@ import type { AcpProtocolCapabilities } from "../acp/types";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { nodeCliProcess } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
+import { recordManagedProcess } from "../harness/record-process";
 import { resolveAntigravityGeminiHome } from "./driver";
 
 const DEFAULT_PROTOCOL_VERSION = 1;
@@ -125,12 +125,12 @@ function defaultSpawn(): CliSpawn {
     }
     const child = spawn(command, args, {
       cwd,
-      detached: true,
+      detached: process.platform !== "win32",
       env: { ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-    const stop = recordGroup(child, { signal });
+    const stop = recordManagedProcess(child, { signal });
     const handle = nodeCliProcess(child);
     return {
       ...handle,

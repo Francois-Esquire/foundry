@@ -699,7 +699,7 @@ describe("the Pi native driver", () => {
           pi.child.closeStdout();
         },
         [{ error: new Error("Pi process exited."), type: "error" }],
-        false,
+        true,
       ],
       [
         "process error",
@@ -707,7 +707,7 @@ describe("the Pi native driver", () => {
           pi.child.emitError(new Error("secret"));
         },
         [{ error: new Error("Pi transport failed."), type: "error" }],
-        false,
+        true,
       ],
       [
         "stdin error",

@@ -1,8 +1,8 @@
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import { guestSpawn } from "~/host/guest/drivers";
 import {
+  GUEST_SECURITY_ENVIRONMENT,
   type GuestDescriptor,
-  TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver } from "~/lib/sandbox";
 
@@ -10,7 +10,6 @@ export const CURSOR_PREBAKED_EXECUTABLE =
   "/opt/foundry/bin/foundry-cursor-worker";
 
 export const CURSOR_RESERVED_ENVIRONMENT = [
-  "BUN_OPTIONS",
   "CURSOR_API_KEY",
   "CURSOR_AUTH_TOKEN",
   "CURSOR_API_ENDPOINT",
@@ -23,16 +22,8 @@ export const CURSOR_RESERVED_ENVIRONMENT = [
   "CURSOR_SDK_SANDBOX_BINARY",
   "CURSOR_TREE_SITTER_VENDOR_DIR",
   "CURSOR_WEBSITE_URL",
-  "DYLD_FRAMEWORK_PATH",
-  "DYLD_INSERT_LIBRARIES",
-  "DYLD_LIBRARY_PATH",
   "GROK_BUILD_API_KEY",
-  "LD_AUDIT",
-  "LD_LIBRARY_PATH",
-  "LD_PRELOAD",
-  "NODE_OPTIONS",
-  "NODE_TLS_REJECT_UNAUTHORIZED",
-  ...TRANSPORT_TRUST_ENVIRONMENT,
+  ...GUEST_SECURITY_ENVIRONMENT,
 ] as const;
 
 export interface CursorGuestAuth {

@@ -250,6 +250,7 @@ export function recordGroup(
     }
   };
   let stopping: Promise<GroupStopResult> | undefined;
+  let onAbort: (() => void) | undefined;
   const stop = (): Promise<GroupStopResult> => {
     stopping ??= stopGroup(pid, system, {
       graceMs: options.graceMs ?? GROUP_GRACE_MS,
@@ -265,17 +266,26 @@ export function recordGroup(
           );
         }
       },
-    }).then((emptied) => {
-      if (emptied && record !== undefined && started !== undefined) {
-        forgetRecord(record, { pid, started });
-      }
-      return { emptied, saved };
-    });
+    })
+      .then((emptied) => {
+        if (emptied && record !== undefined && started !== undefined) {
+          forgetRecord(record, { pid, started });
+        }
+        return { emptied, saved };
+      })
+      .finally(() => {
+        if (onAbort !== undefined) {
+          options.signal?.removeEventListener("abort", onAbort);
+        }
+      });
     return stopping;
   };
-  options.signal?.addEventListener("abort", () => stop().catch(() => false), {
-    once: true,
-  });
+  if (options.signal !== undefined) {
+    onAbort = () => {
+      stop().catch(() => false);
+    };
+    options.signal.addEventListener("abort", onAbort, { once: true });
+  }
   child.once("exit", () => {
     reaped = true;
     stop().catch(() => false);
