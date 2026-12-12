@@ -358,5 +358,46 @@ describe("Antigravity usage provider", () => {
       existsSync(observedIsolatedHome),
       "temporary isolated HOME is removed after scoped usage read"
     ).toBe(false);
+
+    const envHome = await tempHome();
+    await mkdir(join(envHome, ".gemini", "antigravity-acp"), {
+      recursive: true,
+    });
+    let observedMachineEnvHome = "";
+    let observedMachineGeminiHome = "";
+    const envOnlyProvider = createAntigravity({
+      binPath: "/opt/agy",
+      env: { HOME: envHome, PATH: "/usr/bin" },
+      spawn: (_command, _args, opts) => {
+        observedMachineEnvHome = opts.env.HOME ?? "";
+        observedMachineGeminiHome = opts.env.GEMINI_HOME ?? "";
+        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
+      },
+      timeoutMs: 2000,
+    });
+    expect(
+      await envOnlyProvider.defaultAccount(),
+      "detect honors machine.env.HOME when machine.home is omitted"
+    ).toBeDefined();
+    expect((await envOnlyProvider().limits()).limits).toHaveLength(3);
+    expect(observedMachineEnvHome).toBe(envHome);
+    expect(observedMachineGeminiHome).toBe(join(envHome, ".gemini"));
+
+    let observedSyncedHome = "";
+    const homeOverrideProvider = createAntigravity({
+      binPath: "/opt/agy",
+      env: { HOME: home, PATH: "/usr/bin" },
+      home: envHome,
+      spawn: (_command, _args, opts) => {
+        observedSyncedHome = opts.env.HOME ?? "";
+        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
+      },
+      timeoutMs: 2000,
+    });
+    expect((await homeOverrideProvider().limits()).limits).toHaveLength(3);
+    expect(
+      observedSyncedHome,
+      "unscoped usageEnvOf syncs HOME to credential.home"
+    ).toBe(envHome);
   });
 });

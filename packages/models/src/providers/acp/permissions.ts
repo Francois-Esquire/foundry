@@ -286,10 +286,12 @@ function resolveConfigOptionTarget(
 } {
   const explicitId = nonEmpty(entry.configId);
   const category = nonEmpty(entry.category);
-  const matched =
-    explicitId === undefined
-      ? currentOptions.find((option) => option.category === category)
-      : currentOptions.find((option) => option.id === explicitId);
+  let matched: Record<string, unknown> | undefined;
+  if (explicitId !== undefined) {
+    matched = currentOptions.find((option) => option.id === explicitId);
+  } else if (category !== undefined) {
+    matched = currentOptions.find((option) => option.category === category);
+  }
   const targetConfigId = nonEmpty(matched?.id) ?? explicitId;
   const isRestrictedMode =
     category === "mode" ||
@@ -315,7 +317,7 @@ function shouldSkipConfigOption(
     return false;
   }
   const allowed = extractSelectOptionValues(matched.options);
-  return allowed.length > 0 && !allowed.includes(entry.value);
+  return !allowed.includes(entry.value);
 }
 
 export async function applyAcpConfigOptions(

@@ -60,6 +60,35 @@ const thoughtLevelCache = new Map<
   Map<string, AntigravityThinkingConfig | null>
 >();
 
+const AGENT_PLATFORM_CONTEXT_KEYS = [
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+] as const;
+
+function agentPlatformFingerprint(
+  env: Readonly<Record<string, string | undefined>> | undefined
+): string {
+  const hash = createHash("sha256");
+  hash.update("agent-platform");
+  for (const key of AGENT_PLATFORM_CONTEXT_KEYS) {
+    hash.update(`\0${key}=${env?.[key]?.trim() ?? ""}`);
+  }
+  const cloudKeys = Object.keys(env ?? {})
+    .filter((key) => key.toUpperCase().startsWith("GOOGLE_CLOUD_"))
+    .sort();
+  for (const key of cloudKeys) {
+    const value = env?.[key]?.trim();
+    if (value) {
+      hash.update(`\0${key}=${value}`);
+    }
+  }
+  return hash.digest("hex");
+}
+
 function credentialFingerprint(
   authMethodId: AntigravityAuthMethod,
   env: Readonly<Record<string, string | undefined>> | undefined
@@ -70,9 +99,7 @@ function credentialFingerprint(
       .digest("hex");
   }
   if (authMethodId === "agent-platform") {
-    return createHash("sha256")
-      .update(`agent-platform:${env?.GOOGLE_API_KEY?.trim() ?? ""}`)
-      .digest("hex");
+    return agentPlatformFingerprint(env);
   }
   return authMethodId;
 }

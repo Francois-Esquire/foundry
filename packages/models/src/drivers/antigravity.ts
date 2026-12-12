@@ -313,14 +313,11 @@ function directServerPrefixes(serverName: string): readonly string[] {
   return trimmed === normalized ? [trimmed] : [trimmed, normalized];
 }
 
-function isMatchingDirectToolName(
-  candidate: string | undefined,
+function matchesDirectQualifiedName(
+  candidate: string,
   serverName: string,
   toolName: string
 ): boolean {
-  if (candidate === undefined) {
-    return true;
-  }
   for (const prefix of directServerPrefixes(serverName)) {
     if (
       candidate === `mcp_${prefix}_${toolName}` ||
@@ -330,6 +327,51 @@ function isMatchingDirectToolName(
     }
   }
   return false;
+}
+
+function hasMatchingMetaServerProvenance(
+  meta: Record<string, unknown>,
+  serverName: string
+): boolean {
+  const kiro = record(meta.kiro);
+  const gooseToolCall = record(record(meta.goose).toolCall);
+  const candidates = [
+    nonEmpty(meta.serverId),
+    nonEmpty(meta.mcpServer),
+    nonEmpty(meta.serverName),
+    nonEmpty(meta.server),
+    nonEmpty(kiro.serverName),
+    nonEmpty(gooseToolCall.extensionName),
+  ];
+  return candidates.some(
+    (candidate) =>
+      candidate !== undefined && matchesServerName(candidate, serverName)
+  );
+}
+
+function isCorroboratedDirectFoundryTool(
+  toolCall: AcpPermissionToolCall,
+  serverName: string,
+  toolName: string
+): boolean {
+  const callName = nonEmpty(toolCall.name);
+  const meta = record(toolCall._meta);
+  const metaToolName = nonEmpty(meta.toolName);
+  const hasMetaServer = hasMatchingMetaServerProvenance(meta, serverName);
+  if (
+    callName !== undefined &&
+    !matchesDirectQualifiedName(callName, serverName, toolName)
+  ) {
+    return false;
+  }
+  if (
+    metaToolName !== undefined &&
+    !matchesDirectQualifiedName(metaToolName, serverName, toolName) &&
+    !(hasMetaServer && metaToolName === toolName)
+  ) {
+    return false;
+  }
+  return callName !== undefined || metaToolName !== undefined || hasMetaServer;
 }
 
 function isMatchingProxiedName(
@@ -415,8 +457,6 @@ export function matchAntigravityFoundryMcpTool(
   if (directBody === undefined) {
     return undefined;
   }
-  const callName = nonEmpty(toolCall.name);
-  const metaToolName = nonEmpty(record(toolCall._meta).toolName);
   for (const prefix of directServerPrefixes(serverName)) {
     const head = `${prefix}_`;
     if (!directBody.startsWith(head)) {
@@ -426,8 +466,7 @@ export function matchAntigravityFoundryMcpTool(
     if (
       toolName.length > 0 &&
       registeredTools.has(toolName) &&
-      isMatchingDirectToolName(callName, serverName, toolName) &&
-      isMatchingDirectToolName(metaToolName, serverName, toolName)
+      isCorroboratedDirectFoundryTool(toolCall, serverName, toolName)
     ) {
       return toolName;
     }

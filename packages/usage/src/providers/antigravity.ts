@@ -94,7 +94,8 @@ const shouldStripUsageEnvKey = (key: string): boolean => {
 const usageEnvOf = (
   env: Env,
   geminiHome: string,
-  isolatedHome?: string
+  home: string,
+  isolated = false
 ): Record<string, string> => {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
@@ -102,9 +103,11 @@ const usageEnvOf = (
       result[key] = value;
     }
   }
-  if (isolatedHome !== undefined) {
-    result.HOME = isolatedHome;
-    result.USERPROFILE = isolatedHome;
+  result.HOME = home;
+  if (isolated || env.USERPROFILE !== undefined) {
+    result.USERPROFILE = home;
+  }
+  if (isolated) {
     result.SSH_CONNECTION = env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
   }
   result.GEMINI_HOME = geminiHome;
@@ -183,7 +186,7 @@ const readScopedAntigravityLimits = async (params: {
     return await readAntigravityLimits({
       ...(params.binPath ? { binPath: params.binPath } : {}),
       cwd: tempHome,
-      env: usageEnvOf(params.env, isolatedGemini, tempHome),
+      env: usageEnvOf(params.env, isolatedGemini, tempHome, true),
       ...(params.signal ? { signal: params.signal } : {}),
       spawn: params.spawn,
       timeoutMs: params.timeoutMs,
@@ -195,8 +198,8 @@ const readScopedAntigravityLimits = async (params: {
 
 export const createAntigravity = (machine: AntigravityMachine = {}) => {
   const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
-  const homeOf = (override?: Env): string =>
-    machine.home ?? (override?.HOME?.trim() || homedir());
+  const homeOf = (env: Env): string =>
+    machine.home ?? (env.HOME?.trim() || homedir());
   const defaultGeminiDirOf = (home: string) =>
     expandHome(join(home, ".gemini"), home);
   const geminiDirOf = (configDir: string | undefined, env: Env, home: string) =>
@@ -209,7 +212,7 @@ export const createAntigravity = (machine: AntigravityMachine = {}) => {
     billing: (credential) => credential.detected?.billing,
     credential: (options: AntigravityOptions): AntigravityCredential => {
       const env = envOf(options.env);
-      const home = homeOf(options.env);
+      const home = homeOf(env);
       const auth = options.auth ?? machine.auth ?? "login";
       const detected =
         options.authMethod !== undefined || auth === "env"
@@ -233,7 +236,7 @@ export const createAntigravity = (machine: AntigravityMachine = {}) => {
     },
     detect: async () => {
       const env = envOf();
-      const home = homeOf();
+      const home = homeOf(env);
       const geminiDir = geminiDirOf(undefined, env, home);
       return (await exists(join(geminiDir, "antigravity-acp"))) ||
         (await exists(join(geminiDir, "antigravity-cli")))
@@ -266,7 +269,7 @@ export const createAntigravity = (machine: AntigravityMachine = {}) => {
       return await readAntigravityLimits({
         ...(credential.binPath ? { binPath: credential.binPath } : {}),
         cwd: credential.home,
-        env: usageEnvOf(env, credential.configDir),
+        env: usageEnvOf(env, credential.configDir, credential.home),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
         spawn,
         timeoutMs,

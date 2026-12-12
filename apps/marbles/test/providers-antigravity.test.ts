@@ -548,6 +548,39 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       authenticateAntigravityGuest({ oauthToken: "host-oauth-token" }),
       "refuses oauthToken override in sandbox"
     ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
+    await expect(
+      authenticateAntigravityGuest({
+        apiKey: "   ",
+        env: { GEMINI_API_KEY: "must-not-fall-back" },
+      }),
+      "blank explicit guest apiKey fails closed instead of falling through to env"
+    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
+
+    const googleOnlyInstance = antigravity.create({
+      env: {
+        GOOGLE_API_KEY: "sandbox-google-only",
+        HOME: "/Users/me",
+        PATH: "",
+      },
+      id: "antigravity-platform",
+      models: [],
+      scope: "workspace",
+      settings: { binPath: "/opt/foundry/bin/agy" },
+    });
+    expect(googleOnlyInstance.execution?.apiKey).toBeUndefined();
+    expect(
+      await googleOnlyInstance.execution?.guest?.authenticate?.({
+        ...(googleOnlyInstance.execution.apiKey === undefined
+          ? {}
+          : { apiKey: googleOnlyInstance.execution.apiKey }),
+        env: googleOnlyInstance.execution.env,
+      }),
+      "GOOGLE_API_KEY-only instance with no auth setting resolves agent-platform in sandbox"
+    ).toEqual({
+      apiKey: "sandbox-google-only",
+      authMethodId: "agent-platform",
+      kind: "apiKey",
+    });
 
     const geminiAuth = await authenticateAntigravityGuest({
       env: { GEMINI_API_KEY: "sandbox-gemini-key" },

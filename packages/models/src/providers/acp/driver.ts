@@ -764,6 +764,26 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     }
   };
 
+  const observeModeUpdate = (params: Record<string, unknown>): void => {
+    const update = record(params.update);
+    if (nonEmpty(update.sessionUpdate) !== "current_mode_update") {
+      return;
+    }
+    const reportedModeId =
+      nonEmpty(update.currentModeId) ?? nonEmpty(update.modeId);
+    if (reportedModeId === undefined || reportedModeId === activeModeId) {
+      return;
+    }
+    activeModeId = reportedModeId;
+    if (
+      options.resolveRuntimeModeId !== undefined ||
+      options.runtimeModeMap !== undefined ||
+      options.modeConfigOption !== undefined
+    ) {
+      appliedRuntimeMode = "unknown";
+    }
+  };
+
   const receiveSessionUpdate = (
     params: Record<string, unknown>,
     seq?: number
@@ -771,6 +791,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     if (activeSessionId === undefined || params.sessionId !== activeSessionId) {
       return;
     }
+    observeModeUpdate(params);
     const afterPrompt =
       promptResponseWatermark !== undefined &&
       seq !== undefined &&

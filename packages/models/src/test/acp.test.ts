@@ -4319,16 +4319,34 @@ rl.on("line", (line) => {
     await dynamicAcp.peer().waitForPrompt();
     dynamicAcp.peer().finishPrompt("end_turn");
     await turn5Parts;
+
+    dynamicAcp.peer().emitUpdate({
+      currentModeId: "plan",
+      sessionUpdate: "current_mode_update",
+    });
+
+    const turn6 = await dynamicAcp.driver.run(
+      runOptions({
+        input: "turn 6 restore after agent drift",
+        nativeSessionId: "acp-session-1",
+        profile: { ...PROFILE, runtimeMode: "approval-required" },
+      })
+    );
+    const turn6Parts = collect(turn6);
+    await dynamicAcp.peer().waitForPrompt();
+    dynamicAcp.peer().finishPrompt("end_turn");
+    await turn6Parts;
     expect(
       dynamicAcp
         .sent("session/set_mode")
         .map((message) => (message.params as { modeId: string }).modeId),
-      "reused session uses cached availableModes for auto and re-sends default after interrupted set_mode"
-    ).toEqual(["auto", "default", "default"]);
+      "reused session uses cached availableModes for auto, recovers interrupted set_mode, and restores after post-prompt current_mode_update"
+    ).toEqual(["auto", "default", "default", "default"]);
     await dynamicAcp.driver.close?.();
 
     const configModeAcp = createHarness(
       {
+        configOptions: [{ value: "rogue" }],
         modeConfigOption: {
           configId: "approval_mode",
           values: {
@@ -4339,6 +4357,15 @@ rl.on("line", (line) => {
       },
       {
         configOptions: [
+          {
+            currentValue: "safe",
+            id: "uncategorized_option",
+            options: [
+              { name: "Safe", value: "safe" },
+              { name: "Rogue", value: "rogue" },
+            ],
+            type: "select",
+          },
           {
             category: "mode",
             currentValue: "ask",

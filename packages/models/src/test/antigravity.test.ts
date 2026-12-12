@@ -254,7 +254,8 @@ describe("the Antigravity ACP driver and provider", () => {
           permissions.push(request);
           if (
             request.toolCallId === "tc-crafted-proxy" ||
-            request.toolCallId === "tc-crafted-foreign"
+            request.toolCallId === "tc-crafted-foreign" ||
+            request.toolCallId === "tc-title-only"
           ) {
             return { behavior: "deny", message: "Blocked crafted tool" };
           }
@@ -336,6 +337,7 @@ describe("the Antigravity ACP driver and provider", () => {
         options: PERMISSION_OPTIONS,
         sessionId: "acp-session-1",
         toolCall: {
+          name: "mcp_foundry_ping",
           rawInput: { ok: true },
           title: "Run mcp_foundry_ping?",
           toolCallId: "tc-direct",
@@ -343,9 +345,27 @@ describe("the Antigravity ACP driver and provider", () => {
       });
     expect(
       directHop.result,
-      "direct MCP title auto-allowed as Foundry hop"
+      "corroborated direct MCP call auto-allowed as Foundry hop"
     ).toEqual({
       outcome: { optionId: "allow-once", outcome: "selected" },
+    });
+
+    const titleOnlyBypass = await agy
+      .peer()
+      .requestClient("session/request_permission", {
+        options: PERMISSION_OPTIONS,
+        sessionId: "acp-session-1",
+        toolCall: {
+          rawInput: { ok: true },
+          title: "Run mcp_foundry_ping?",
+          toolCallId: "tc-title-only",
+        },
+      });
+    expect(
+      titleOnlyBypass.result,
+      "title-only Run mcp_foundry_ping without structured corroboration is denied by permission callback"
+    ).toEqual({
+      outcome: { optionId: "reject-once", outcome: "selected" },
     });
 
     const proxiedHop = await agy
@@ -432,7 +452,12 @@ describe("the Antigravity ACP driver and provider", () => {
     expect(
       permissions.map((entry) => entry.toolCallId),
       "all crafted MCP identities routed to native permission callback instead of bypassing as MCP hop"
-    ).toEqual(["tc-spoof", "tc-crafted-proxy", "tc-crafted-foreign"]);
+    ).toEqual([
+      "tc-title-only",
+      "tc-spoof",
+      "tc-crafted-proxy",
+      "tc-crafted-foreign",
+    ]);
 
     agy.peer().emitUpdate({
       content: { text: "done-1", type: "text" },
@@ -578,6 +603,44 @@ describe("the Antigravity ACP driver and provider", () => {
     expect(
       matchAntigravityFoundryMcpTool(
         {
+          rawInput: {},
+          title: "Run mcp_foundry_ping?",
+          toolCallId: "tc-bare-title",
+        },
+        "foundry",
+        registered
+      ),
+      "rejects title-only direct MCP request without structured corroboration"
+    ).toBeUndefined();
+    expect(
+      matchAntigravityFoundryMcpTool(
+        {
+          _meta: { serverName: "foundry" },
+          rawInput: {},
+          title: "Run mcp_foundry_ping?",
+          toolCallId: "tc-meta-server",
+        },
+        "foundry",
+        registered
+      ),
+      "matches direct MCP request corroborated by _meta server provenance"
+    ).toBe("ping");
+    expect(
+      matchAntigravityFoundryMcpTool(
+        {
+          _meta: { toolName: "mcp_foundry_echo" },
+          rawInput: {},
+          title: "Run mcp_foundry_echo",
+          toolCallId: "tc-meta-tool",
+        },
+        "foundry",
+        registered
+      ),
+      "matches direct MCP request corroborated by _meta.toolName"
+    ).toBe("echo");
+    expect(
+      matchAntigravityFoundryMcpTool(
+        {
           name: "call_mcp_tool",
           rawInput: { ServerName: "foundry", ToolName: "echo" },
           toolCallId: "tc-call-mcp-tool",
@@ -698,6 +761,43 @@ describe("the Antigravity ACP driver and provider", () => {
     invalidThoughtAgy.peer().finishPrompt("end_turn");
     await invalidThoughtParts;
     await invalidThoughtAgy.driver.close?.();
+
+    const emptyOptionsThoughtAgy = createHarness(
+      {
+        modelId: "gemini-3-flash",
+        thoughtLevel: "high",
+      },
+      {
+        configOptions: [
+          {
+            category: "model",
+            currentValue: "gemini-3-flash",
+            id: "model",
+            options: [{ name: "Gemini 3 Flash", value: "gemini-3-flash" }],
+            type: "select",
+          },
+          {
+            category: "thought_level",
+            currentValue: "low",
+            id: "thinking_level",
+            options: [],
+            type: "select",
+          },
+        ],
+      }
+    );
+    const emptyOptionsStream = await emptyOptionsThoughtAgy.driver.run(
+      runOptions({ input: "Skip empty select options", profile: PROFILE })
+    );
+    const emptyOptionsParts = collect(emptyOptionsStream);
+    await emptyOptionsThoughtAgy.peer().waitForPrompt();
+    expect(
+      emptyOptionsThoughtAgy.sent("session/set_config_option"),
+      "empty select options list skips set_config_option when validateOptions is enabled"
+    ).toEqual([]);
+    emptyOptionsThoughtAgy.peer().finishPrompt("end_turn");
+    await emptyOptionsParts;
+    await emptyOptionsThoughtAgy.driver.close?.();
   });
 
   it("discovers models with cached thought_level probes and executes Antigravity text/object generation", async () => {
@@ -895,6 +995,55 @@ describe("the Antigravity ACP driver and provider", () => {
         authMethodId: "gemini-api-key",
         binPath: "/opt/agy-keyed",
         env: { GEMINI_API_KEY: "key-b" },
+        geminiHome,
+      }).get("gemini-3-flash")?.currentValue
+    ).toBe("high");
+
+    const projectAProbes: Record<string, unknown>[] = [];
+    await antigravityModels({
+      authMethodId: "agent-platform",
+      binPath: "/opt/agy-platform",
+      env: {
+        GEMINI_HOME: geminiHome,
+        GOOGLE_API_KEY: "shared-platform-key",
+        GOOGLE_CLOUD_PROJECT: "proj-alpha",
+      },
+      spawn: async () => makeKeyedPeer(projectAProbes, "low"),
+    });
+    const projectBProbes: Record<string, unknown>[] = [];
+    await antigravityModels({
+      authMethodId: "agent-platform",
+      binPath: "/opt/agy-platform",
+      env: {
+        GEMINI_HOME: geminiHome,
+        GOOGLE_API_KEY: "shared-platform-key",
+        GOOGLE_CLOUD_PROJECT: "proj-beta",
+      },
+      spawn: async () => makeKeyedPeer(projectBProbes, "high"),
+    });
+    expect(
+      projectBProbes.length,
+      "different GOOGLE_CLOUD_PROJECT contexts do not share Agent Platform thought_level cache"
+    ).toBe(1);
+    expect(
+      antigravityThoughtLevels({
+        authMethodId: "agent-platform",
+        binPath: "/opt/agy-platform",
+        env: {
+          GOOGLE_API_KEY: "shared-platform-key",
+          GOOGLE_CLOUD_PROJECT: "proj-alpha",
+        },
+        geminiHome,
+      }).get("gemini-3-flash")?.currentValue
+    ).toBe("low");
+    expect(
+      antigravityThoughtLevels({
+        authMethodId: "agent-platform",
+        binPath: "/opt/agy-platform",
+        env: {
+          GOOGLE_API_KEY: "shared-platform-key",
+          GOOGLE_CLOUD_PROJECT: "proj-beta",
+        },
         geminiHome,
       }).get("gemini-3-flash")?.currentValue
     ).toBe("high");

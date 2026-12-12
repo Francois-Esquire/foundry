@@ -8,7 +8,7 @@ import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";
 
-const TEST_PROVIDERS = ["antigravity", "claude-code", "codex", "pi"] as const;
+const TEST_PROVIDERS = ["claude-code", "codex", "pi", "antigravity"] as const;
 
 export const PROVIDERS_TEMPLATE_ENV = "MARBLES_TEST_PROVIDERS_DB";
 

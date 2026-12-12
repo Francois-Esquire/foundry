@@ -104,7 +104,9 @@ export const antigravity = configurableProvider<AntigravitySettings>(
       );
       return {
         execution: {
-          ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
+          ...(settings.apiKey !== undefined && account.apiKey !== undefined
+            ? { apiKey: account.apiKey }
+            : {}),
           ...(path === null ? {} : { bin: path }),
           driver: createAntigravityGuestDriver(
             settings.thoughtLevel === undefined

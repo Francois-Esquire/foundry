@@ -36,11 +36,18 @@ export function authenticateAntigravityGuest(
   options: GuestAuthOptions,
   configuredAuthMethod?: AntigravityAuthMethod
 ): Promise<AntigravityGuestAuth> {
-  if (options.oauthToken !== undefined) {
+  if (
+    options.oauthToken !== undefined ||
+    configuredAuthMethod === "oauth-personal" ||
+    configuredAuthMethod === "oauth-business"
+  ) {
     return Promise.reject(new Error(SANDBOX_OAUTH_REFUSED_MESSAGE));
   }
-  const explicitKey = options.apiKey?.trim();
-  if (explicitKey) {
+  if (options.apiKey !== undefined) {
+    const explicitKey = options.apiKey.trim();
+    if (!explicitKey) {
+      return Promise.reject(new Error(SANDBOX_OAUTH_REFUSED_MESSAGE));
+    }
     return Promise.resolve({
       apiKey: explicitKey,
       authMethodId:
@@ -49,12 +56,6 @@ export function authenticateAntigravityGuest(
           : "gemini-api-key",
       kind: "apiKey",
     });
-  }
-  if (
-    configuredAuthMethod === "oauth-personal" ||
-    configuredAuthMethod === "oauth-business"
-  ) {
-    return Promise.reject(new Error(SANDBOX_OAUTH_REFUSED_MESSAGE));
   }
   const geminiKey = options.env?.GEMINI_API_KEY?.trim();
   const googleKey = options.env?.GOOGLE_API_KEY?.trim();
