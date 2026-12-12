@@ -53,28 +53,37 @@ const zero = { x: 0, y: 0 };
 
 export function createTether(radius: number) {
   let cursor: Point | undefined;
-  let held = false;
+  let heldAt: number | undefined;
   let contact = 0.5;
   let offset = zero;
   let resting: Curve | undefined;
 
-  function displacement(curve: Curve) {
+  function displacement(curve: Curve, blend: number) {
     if (!cursor) {
       return zero;
     }
     let strength = 1;
-    if (!held) {
+    let t = heldAt;
+    if (t === undefined) {
       // Measure from the free string so the pointer can always escape.
-      const { gap, t } = nearest(curve, cursor);
+      const { gap, t: nearestT } = nearest(curve, cursor);
       if (gap >= radius) {
         return zero;
       }
+      t = nearestT;
       const reach = Math.min(1, 2 - (2 * gap) / radius);
       strength =
         reach * reach * (3 - 2 * reach) * Math.min(1, t * 8, (1 - t) * 8);
-      contact = t;
     }
-    const rest = split(curve, contact).point;
+    const rest = split(curve, t).point;
+    if (blend === 1 || distance(offset, zero) < 1) {
+      contact = t;
+    } else if (distance(split(curve, contact).point, rest) > radius) {
+      // Let a distant bend relax in place before catching a new span.
+      return zero;
+    } else {
+      contact += (t - contact) * blend;
+    }
     return {
       x: (cursor.x - rest.x) * strength,
       y: (cursor.y - rest.y) * strength,
@@ -84,9 +93,10 @@ export function createTether(radius: number) {
   function draw(curve: Curve, dt: number) {
     resting = curve;
     const [start, bend, turn, end] = curve;
-    const target = displacement(curve);
-    const rate = held ? 46 : 14;
-    offset = dt ? mix(offset, target, 1 - Math.exp(-rate * dt)) : target;
+    const rate = heldAt === undefined ? 14 : 46;
+    const blend = dt ? 1 - Math.exp(-rate * dt) : 1;
+    const target = displacement(curve, blend);
+    offset = mix(offset, target, blend);
     const pull = Math.hypot(offset.x, offset.y);
     if (pull < 0.05) {
       offset = zero;
@@ -123,18 +133,15 @@ export function createTether(radius: number) {
     },
     draw,
     grab(point: Point) {
-      if (resting) {
-        contact = nearest(resting, point).t;
-      }
-      contact = Math.max(0.04, Math.min(0.96, contact));
+      const t = resting ? nearest(resting, point).t : contact;
+      heldAt = Math.max(0.04, Math.min(0.96, t));
       cursor = point;
-      held = true;
     },
     move(point?: Point) {
       cursor = point;
     },
     release() {
-      held = false;
+      heldAt = undefined;
       cursor = undefined;
     },
   };

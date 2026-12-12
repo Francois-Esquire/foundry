@@ -7,6 +7,7 @@ type Grip = Point & { line: boolean; start: Vec3; startPoint: Point };
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 const origin = () => ({ x: 0, y: 0, z: 0 });
+const nearestDepth = 0.75;
 const pair = ({ x, y }: Point) => `${x.toFixed(2)},${y.toFixed(2)}`;
 const middle = (a: Point, b: Point) => ({
   x: (a.x + b.x) / 2,
@@ -56,7 +57,8 @@ export function createFlight(width: number, height: number, bank: Point) {
       const strength = grip.line ? 0.74 : 1;
       x = grip.start.x + (grip.x * strength) / scale;
       y = grip.start.y + (grip.y * strength) / scale;
-      z = grip.start.z - Math.min(0.2, Math.hypot(grip.x, grip.y) / scale);
+      const pull = Math.min(0.2, Math.hypot(grip.x, grip.y) / scale);
+      z = Math.max(nearestDepth, grip.start.z - pull);
     }
     return {
       x: clamp(x, limitX, (width * 0.91 - home.x) / scale) * z,
@@ -75,6 +77,8 @@ export function createFlight(width: number, height: number, bank: Point) {
         ((target[axis] - pos[axis]) * stiffness - vel[axis] * damping) * dt;
       pos[axis] = moving ? pos[axis] + vel[axis] * dt : target[axis];
     }
+    // A tug can carry the spring past its target, even between grabs.
+    pos.z = clamp(pos.z, nearestDepth, 1.25);
     pos.x = clamp(
       pos.x,
       limitX * pos.z,

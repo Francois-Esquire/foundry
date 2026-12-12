@@ -12,12 +12,7 @@ export function KiteFlight() {
     }
     const paths = root.querySelectorAll<SVGPathElement>("path[data-part]");
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
-    const create = () =>
-      createFlight(root.clientWidth, root.clientHeight, {
-        x: bank.clientWidth,
-        y: bank.clientHeight,
-      });
-    let flight = create();
+    let flight: ReturnType<typeof createFlight> | undefined;
     let visible = true;
     let last = 0;
     let frame = 0;
@@ -27,6 +22,9 @@ export function KiteFlight() {
       startY = 0;
 
     const paint = (dt: number) => {
+      if (!flight) {
+        return;
+      }
       const drawing = flight.draw(dt);
       for (const path of paths) {
         const part = path.dataset.part as Exclude<
@@ -38,6 +36,9 @@ export function KiteFlight() {
       button.style.transform = `translate(${drawing.center.x}px,${drawing.center.y}px) translate(-50%,-50%)`;
     };
     const update = (now: number) => {
+      if (!flight) {
+        return;
+      }
       const dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
       last = now;
       flight.advance(dt, true);
@@ -47,21 +48,43 @@ export function KiteFlight() {
     const refresh = () => {
       cancelAnimationFrame(frame);
       last = 0;
-      if (!visible || document.hidden) {
+      if (!(flight && visible) || document.hidden) {
         return;
       }
-      if (motion.matches) {
-        paint(0);
-      } else {
+      if (motion.matches && pointer === undefined) {
+        flight.hover();
+      }
+      button.title = motion.matches
+        ? "Drag the kite or pull its string"
+        : "Move near the string to catch it, or drag to pull";
+      paint(0);
+      if (!motion.matches) {
         frame = requestAnimationFrame(update);
       }
     };
+    const cancelGrip = () => {
+      const id = pointer;
+      pointer = undefined;
+      moved = false;
+      if (id !== undefined && root.hasPointerCapture(id)) {
+        root.releasePointerCapture(id);
+      }
+    };
     const resize = new ResizeObserver(() => {
-      flight = create();
-      paint(0);
+      cancelGrip();
+      const width = root.clientWidth;
+      const height = root.clientHeight;
+      // Enabling the control switches the bank from fallback to live sizing.
+      button.disabled = !(width && height);
+      flight = button.disabled
+        ? undefined
+        : createFlight(width, height, {
+            x: bank.clientWidth,
+            y: bank.clientHeight,
+          });
+      refresh();
     });
     resize.observe(root);
-    resize.observe(bank);
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       refresh();
@@ -72,17 +95,18 @@ export function KiteFlight() {
       return { x: event.clientX - rect.left, y: event.clientY - rect.top };
     };
     const hover = (event?: PointerEvent) => {
-      if (pointer !== undefined || event?.pointerType === "touch") {
+      if (
+        motion.matches ||
+        pointer !== undefined ||
+        event?.pointerType === "touch"
+      ) {
         return;
       }
-      flight.hover(event && !event.buttons ? at(event) : undefined);
-      if (motion.matches) {
-        paint(0);
-      }
+      flight?.hover(event && !event.buttons ? at(event) : undefined);
     };
     const leave = () => hover();
     const press = (event: PointerEvent) => {
-      if (!event.isPrimary || event.button !== 0) {
+      if (!(flight && event.isPrimary) || event.button !== 0) {
         return;
       }
       pointer = event.pointerId;
@@ -93,7 +117,7 @@ export function KiteFlight() {
       flight.grab(at(event), event.target !== button);
     };
     const drag = (event: PointerEvent) => {
-      if (event.pointerId !== pointer) {
+      if (!flight || event.pointerId !== pointer) {
         return;
       }
       moved ||= Math.hypot(event.clientX - startX, event.clientY - startY) > 3;
@@ -107,6 +131,9 @@ export function KiteFlight() {
       }
     };
     const tug = () => {
+      if (!flight) {
+        return;
+      }
       if (motion.matches) {
         flight.shift();
         paint(0);
@@ -115,7 +142,7 @@ export function KiteFlight() {
       }
     };
     const release = (event: PointerEvent) => {
-      if (pointer !== event.pointerId) {
+      if (!flight || pointer !== event.pointerId) {
         return;
       }
       pointer = undefined;
@@ -146,11 +173,10 @@ export function KiteFlight() {
     button.addEventListener("click", click, options);
     document.addEventListener("visibilitychange", refresh, options);
     motion.addEventListener("change", refresh, options);
-    paint(0);
-    button.disabled = false;
-    refresh();
     return () => {
       events.abort();
+      cancelGrip();
+      button.disabled = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
       resize.disconnect();
@@ -190,7 +216,6 @@ export function KiteFlight() {
         aria-label="Tug the kite string"
         className="sky-tug"
         disabled
-        title="Move near the string to catch it, or drag to pull"
         type="button"
       />
     </div>
