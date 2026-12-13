@@ -362,12 +362,12 @@ describe("local driver and control-plane routing", () => {
           "native CLI local session rejects compaction"
         ).rejects.toThrow("manage their own compaction");
 
-        const approve = vi.fn(async () => ({
-          approved: true,
+        const approvalHook = vi.fn(async () => ({
+          decision: "allow" as const,
           lifetime: "once" as const,
         }));
         const first = await manager.session(definition, {
-          authority: { approve },
+          authority: { approvalHook },
           cwd: "/custom/local/cwd",
         });
         expect(
@@ -403,7 +403,10 @@ describe("local driver and control-plane routing", () => {
         );
         expect(mcpResult, "MCP tool executed").toBe("mcp:hello-mcp");
         expect(mcpCalls).toEqual(["hello-mcp"]);
-        expect(approve, "human approve gated MCP tool").toHaveBeenCalledOnce();
+        expect(
+          approvalHook,
+          "approvalHook gated MCP tool"
+        ).toHaveBeenCalledOnce();
         if (nativeQuestions) {
           expect(
             seenTools[0],

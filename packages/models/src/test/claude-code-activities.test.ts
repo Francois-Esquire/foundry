@@ -4,7 +4,6 @@ import type {
   SDKTaskNotificationMessage,
   SDKTaskProgressMessage,
   SDKTaskStartedMessage,
-  SessionCronSummary,
   StopHookInput,
   SubagentStartHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -27,75 +26,88 @@ import type {
   HarnessActivityObservationOptions,
   HarnessActivityPopulationSnapshot,
 } from "@foundry/core/agents";
-import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { describe, expect, it } from "vitest";
 import { collect, runOptions } from "./helpers/fake-app-server";
-import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
+import {
+  claudeHook,
+  createScriptedClaudeDriver,
+  type FakeClaudeQueryHandlers,
+} from "./helpers/fake-claude-query";
 
 type BackgroundTasksChangedMessage = Extract<
   SDKMessage,
   { type: "system"; subtype: "background_tasks_changed" }
 >;
-type HookBackgroundTask = NonNullable<
-  StopHookInput["background_tasks"]
->[number];
 
-type Script = (
+type ActivityScript = (
   settings: Options,
   emit: (message: SDKMessage) => Promise<void>
-) =>
-  | Promise<
-      readonly { delta: string; id: string; type: "text-delta" }[] | undefined
-    >
-  | undefined;
+) => Promise<string | undefined> | undefined;
+
+interface Observation {
+  readonly activity: HarnessActivity;
+  readonly options?: HarnessActivityObservationOptions;
+}
 
 const UUID = "00000000-0000-4000-8000-000000000001" as const;
-const unregistered = () => Promise.reject(new Error("hook not registered"));
+const HOOK_BASE = {
+  cwd: "/workspace",
+  session_id: "sdk-session",
+  transcript_path: "/tmp/transcript.jsonl",
+};
 
-function scripted(
-  script: Script,
-  handlers: {
-    readonly interrupt?: () => Promise<void>;
-    readonly stopTask?: (taskId: string) => Promise<void>;
-  } = {}
-) {
-  const driver = createClaudeCodeDriver({
-    agentId: "agent-1",
-    createQuery: ({ options }) =>
-      createScriptedClaudeQuery(async (emit) => {
-        const parts = (await script(options ?? {}, emit)) ?? [];
-        for (const part of parts) {
-          await emit({
-            event: {
-              delta: { text: part.delta, type: "text_delta" },
-              index: 0,
-              type: "content_block_delta",
-            },
-            parent_tool_use_id: null,
-            type: "stream_event",
-          } as never);
-        }
-      }, handlers).query,
-    cwd: "/workspace",
-    modelId: "sonnet",
-    spawnClaudeCodeProcess: () => {
-      throw new Error("unused");
-    },
-  });
-  return { driver };
-}
+const taskStarted = (
+  task_id: string,
+  patch: Partial<SDKTaskStartedMessage>
+): SDKTaskStartedMessage => ({
+  description: "Task",
+  session_id: "sdk-1",
+  subtype: "task_started",
+  task_id,
+  type: "system",
+  uuid: UUID,
+  ...patch,
+});
 
-function invokeHook(
-  settings: Options,
-  name: "PostToolUse" | "SubagentStart" | "SubagentStop" | "Stop",
-  data: Record<string, unknown>
-): Promise<unknown> {
-  return (
-    (settings.hooks?.[name]?.[0]?.hooks[0] ?? unregistered) as (
-      payload: Record<string, unknown>
-    ) => Promise<unknown>
-  )(data);
-}
+const taskProgress = (
+  task_id: string,
+  patch: Partial<SDKTaskProgressMessage>
+): SDKTaskProgressMessage => ({
+  description: "Progress",
+  session_id: "sdk-1",
+  subtype: "task_progress",
+  task_id,
+  type: "system",
+  usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
+  uuid: UUID,
+  ...patch,
+});
+
+const taskDone = (
+  task_id: string,
+  status: SDKTaskNotificationMessage["status"],
+  patch: Partial<SDKTaskNotificationMessage> = {}
+): SDKTaskNotificationMessage => ({
+  output_file: `/tmp/${task_id}`,
+  session_id: "sdk-1",
+  status,
+  subtype: "task_notification",
+  summary: "Done",
+  task_id,
+  type: "system",
+  uuid: UUID,
+  ...patch,
+});
+
+const bgChanged = (
+  tasks: BackgroundTasksChangedMessage["tasks"]
+): BackgroundTasksChangedMessage => ({
+  session_id: "sdk-1",
+  subtype: "background_tasks_changed",
+  tasks,
+  type: "system",
+  uuid: UUID,
+});
 
 function postToolUse<Input, Output>(
   settings: Options,
@@ -103,95 +115,126 @@ function postToolUse<Input, Output>(
   toolInput: Input,
   toolResponse: Output
 ): Promise<unknown> {
-  return invokeHook(settings, "PostToolUse", {
-    cwd: "/workspace",
+  return claudeHook(settings, "PostToolUse", {
+    ...HOOK_BASE,
     hook_event_name: "PostToolUse",
-    session_id: "sdk-session",
     tool_input: toolInput,
     tool_name: toolName,
     tool_response: toolResponse,
     tool_use_id: `use-${toolName}`,
-    transcript_path: "/tmp/transcript.jsonl",
   });
+}
+
+const stopHook = (
+  settings: Options,
+  patch: Partial<StopHookInput>
+): Promise<unknown> =>
+  claudeHook(settings, "Stop", {
+    ...HOOK_BASE,
+    hook_event_name: "Stop",
+    stop_hook_active: false,
+    ...patch,
+  } satisfies StopHookInput);
+
+const subagentStartHook = (
+  settings: Options,
+  agent_id: string,
+  agent_type: string
+): Promise<unknown> =>
+  claudeHook(settings, "SubagentStart", {
+    ...HOOK_BASE,
+    agent_id,
+    agent_type,
+    hook_event_name: "SubagentStart",
+  } satisfies SubagentStartHookInput);
+
+function activityHarness(
+  script: ActivityScript,
+  handlers: FakeClaudeQueryHandlers = {}
+) {
+  const observations: Observation[] = [];
+  const snapshots: HarnessActivityPopulationSnapshot[] = [];
+  const { driver } = createScriptedClaudeDriver(
+    async (settings, { emit }) => {
+      const text = await script(settings, emit);
+      if (text !== undefined) {
+        await emit({
+          event: {
+            delta: { text, type: "text_delta" },
+            index: 0,
+            type: "content_block_delta",
+          },
+          parent_tool_use_id: null,
+          type: "stream_event",
+        } as never);
+      }
+    },
+    {},
+    handlers
+  );
+  const runTurn = async (sessionId: string) =>
+    collect(
+      await driver.run(
+        runOptions({
+          onActivity: async (activity, options) => {
+            observations.push({ activity, options });
+          },
+          onActivitySnapshot: async (snapshot) => {
+            snapshots.push(snapshot);
+          },
+          sessionId,
+        })
+      )
+    );
+  const firstOf = (nativeId: string) =>
+    observations.find((item) => item.activity.nativeId === nativeId);
+  const latestOf = (nativeId: string) =>
+    observations.findLast((item) => item.activity.nativeId === nativeId);
+  return { driver, firstOf, latestOf, observations, runTurn, snapshots };
 }
 
 describe("Claude Code native activities", () => {
   it("tracks stable cross-turn identity, typed fields, authoritative snapshots, ambient filtering, and subagent stopping", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const snapshots: HarnessActivityPopulationSnapshot[] = [];
     const stoppedTasks: string[] = [];
     let turnNumber = 0;
-    const { driver } = scripted(
+    const h = activityHarness(
       async (settings, emit) => {
         turnNumber += 1;
         if (turnNumber === 1) {
-          const ambientStart: SDKTaskStartedMessage = {
-            ambient: true,
-            description: "Ambient helper",
-            session_id: "sdk-1",
-            subtype: "task_started",
-            task_id: "amb-1",
-            task_type: "local_bash",
-            type: "system",
-            uuid: UUID,
-          };
-          const ambientProgress: SDKTaskProgressMessage = {
-            description: "Still ambient",
-            session_id: "sdk-1",
-            subtype: "task_progress",
-            task_id: "amb-1",
-            type: "system",
-            usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
-            uuid: UUID,
-          };
-          const ambientDone: SDKTaskNotificationMessage = {
-            ambient: true,
-            output_file: "/tmp/amb-1",
-            session_id: "sdk-1",
-            status: "completed",
-            subtype: "task_notification",
-            summary: "Ambient done",
-            task_id: "amb-1",
-            type: "system",
-            uuid: UUID,
-          };
-          await emit(ambientStart);
-          await emit(ambientProgress);
-          await emit(ambientDone);
+          await emit(
+            taskStarted("amb-1", {
+              ambient: true,
+              description: "Ambient helper",
+              task_type: "local_bash",
+            })
+          );
+          await emit(taskProgress("amb-1", { description: "Still ambient" }));
+          await emit(
+            taskDone("amb-1", "completed", {
+              ambient: true,
+              summary: "Ambient done",
+            })
+          );
 
-          const fgStart: SDKTaskStartedMessage = {
-            description: "Foreground worker",
-            is_backgrounded: false,
-            prompt: "Inspect foreground files",
-            run_id: "run-001",
-            session_id: "sdk-1",
-            subtype: "task_started",
-            task_id: "fg-1",
-            task_type: "local_agent",
-            type: "system",
-            uuid: UUID,
-          };
-          const bgStart: SDKTaskStartedMessage = {
-            description: "Run test server",
-            is_backgrounded: true,
-            run_id: "run-001",
-            session_id: "sdk-1",
-            subtype: "task_started",
-            task_id: "bg-1",
-            task_type: "local_bash",
-            type: "system",
-            uuid: UUID,
-          };
-          await emit(fgStart);
-          await emit(bgStart);
-
-          const bgSnapshot1: BackgroundTasksChangedMessage = {
-            session_id: "sdk-1",
-            subtype: "background_tasks_changed",
-            tasks: [
+          await emit(
+            taskStarted("fg-1", {
+              description: "Foreground worker",
+              is_backgrounded: false,
+              prompt: "Inspect foreground files",
+              run_id: "run-001",
+              task_type: "local_agent",
+            })
+          );
+          await emit(
+            taskStarted("bg-1", {
+              description: "Run test server",
+              is_backgrounded: true,
+              run_id: "run-001",
+              task_type: "local_bash",
+            })
+          );
+          await emit(
+            bgChanged([
               {
                 ambient: true,
                 description: "Ambient background task",
@@ -210,40 +253,22 @@ describe("Claude Code native activities", () => {
                 task_id: "bg-2",
                 task_type: "monitor",
               },
-            ],
-            type: "system",
-            uuid: UUID,
-          };
-          const bgSnapshot2: BackgroundTasksChangedMessage = {
-            session_id: "sdk-1",
-            subtype: "background_tasks_changed",
-            tasks: [
+            ])
+          );
+          await emit(
+            bgChanged([
               {
                 description: "Run test server",
                 run_id: "run-001",
                 task_id: "bg-1",
                 task_type: "local_bash",
               },
-            ],
-            type: "system",
-            uuid: UUID,
-          };
-          await emit(bgSnapshot1);
-          await emit(bgSnapshot2);
+            ])
+          );
 
-          const subagentStart: SubagentStartHookInput = {
-            agent_id: "sub-stop",
-            agent_type: "Explore",
-            cwd: "/workspace",
-            hook_event_name: "SubagentStart",
-            session_id: "sdk-1",
-            transcript_path: "/tmp/transcript.jsonl",
-          };
-          await invokeHook(settings, "SubagentStart", subagentStart);
-          await driver.stopActivity?.(
-            observations.findLast(
-              (item) => item.activity.nativeId === "sub-stop"
-            )?.activity.id ?? ""
+          await subagentStartHook(settings, "sub-stop", "Explore");
+          await h.driver.stopActivity?.(
+            h.latestOf("sub-stop")?.activity.id ?? ""
           );
 
           await postToolUse<BashInput, BashOutput>(
@@ -313,31 +338,26 @@ describe("Claude Code native activities", () => {
               recurring: true,
             }
           );
-
-          const hookBackground: HookBackgroundTask = {
-            command: "bun run dev",
-            description: "Dev server",
-            id: "bash-1",
-            status: "running",
-            type: "shell",
-          };
-          const hookCron: SessionCronSummary = {
-            id: "cron-durable",
-            prompt: "Check build health",
-            recurring: true,
-            schedule: "*/10 * * * *",
-          };
-          const stopHook: StopHookInput = {
-            background_tasks: [hookBackground],
-            cwd: "/workspace",
-            hook_event_name: "Stop",
-            session_crons: [hookCron],
-            session_id: "sdk-1",
-            stop_hook_active: false,
-            transcript_path: "/tmp/transcript.jsonl",
-          };
-          await invokeHook(settings, "Stop", stopHook);
-          return [{ delta: "turn 1", id: "t-1", type: "text-delta" }];
+          await stopHook(settings, {
+            background_tasks: [
+              {
+                command: "bun run dev",
+                description: "Dev server",
+                id: "bash-1",
+                status: "running",
+                type: "shell",
+              },
+            ],
+            session_crons: [
+              {
+                id: "cron-durable",
+                prompt: "Check build health",
+                recurring: true,
+                schedule: "*/10 * * * *",
+              },
+            ],
+          });
+          return "turn 1";
         }
 
         await postToolUse<TaskStopInput, TaskStopOutput>(
@@ -363,7 +383,7 @@ describe("Claude Code native activities", () => {
           { id: "never-seen-cron" },
           { id: "never-seen-cron" }
         );
-        return [{ delta: "turn 2", id: "t-2", type: "text-delta" }];
+        return "turn 2";
       },
       {
         stopTask: async (id: string) => {
@@ -372,28 +392,11 @@ describe("Claude Code native activities", () => {
       }
     );
 
-    const firstOf = (nativeId: string) =>
-      observations.find((item) => item.activity.nativeId === nativeId);
-    const latestOf = (nativeId: string) =>
-      observations.findLast((item) => item.activity.nativeId === nativeId);
-
-    const turn1 = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-stable",
-      })
-    );
-    expect(await collect(turn1), "turn 1 output").toEqual([
+    expect(await h.runTurn("session-stable"), "turn 1 output").toEqual([
       { id: "text-1", text: "turn 1", type: "text-delta" },
     ]);
-
     expect(
-      observations.some(
+      h.observations.some(
         (item) =>
           item.activity.nativeId === "amb-1" ||
           item.activity.nativeId === "amb-2"
@@ -402,11 +405,11 @@ describe("Claude Code native activities", () => {
     ).toBe(false);
     expect(stoppedTasks, "subagent stopped via stopTask").toEqual(["sub-stop"]);
     expect(
-      firstOf("fg-1")?.options,
+      h.firstOf("fg-1")?.options,
       "foreground task carries executionOrder, reopen, and no background population"
     ).toEqual({ executionOrder: "run-001", reopen: true });
     expect(
-      firstOf("bg-1")?.options,
+      h.firstOf("bg-1")?.options,
       "background task carries executionOrder, reopen, and background population"
     ).toEqual({
       executionOrder: "run-001",
@@ -414,7 +417,7 @@ describe("Claude Code native activities", () => {
       reopen: true,
     });
     expect(
-      snapshots.filter((entry) => entry.population === "background-tasks"),
+      h.snapshots.filter((entry) => entry.population === "background-tasks"),
       "background snapshots declare authoritative liveIds"
     ).toEqual([
       {
@@ -434,7 +437,7 @@ describe("Claude Code native activities", () => {
       },
     ]);
     expect(
-      firstOf("bash-1")?.activity,
+      h.firstOf("bash-1")?.activity,
       "background Bash typed fields and stop-derived actions"
     ).toMatchObject({
       actions: ["stop"],
@@ -446,7 +449,7 @@ describe("Claude Code native activities", () => {
       stop: { available: true },
     });
     expect(
-      firstOf("mon-1")?.activity,
+      h.firstOf("mon-1")?.activity,
       "Monitor typed fields with deadline"
     ).toMatchObject({
       command: "tail -f app.log",
@@ -455,11 +458,11 @@ describe("Claude Code native activities", () => {
       startedAt: expect.any(Number),
     });
     expect(
-      firstOf("mon-persist")?.activity.deadline,
+      h.firstOf("mon-persist")?.activity.deadline,
       "persistent MonitorOutput omits deadline"
     ).toBeUndefined();
     expect(
-      firstOf("cron-durable")?.activity,
+      h.firstOf("cron-durable")?.activity,
       "durable CronCreate trusts output.durable"
     ).toMatchObject({
       actions: [],
@@ -472,42 +475,30 @@ describe("Claude Code native activities", () => {
       stop: { available: false, reason: expect.any(String) },
     });
     expect(
-      firstOf("cron-durable")?.options,
+      h.firstOf("cron-durable")?.options,
       "durable cron does not join session-crons population"
     ).toBeUndefined();
     expect(
-      firstOf("cron-session")?.activity.lifetime,
+      h.firstOf("cron-session")?.activity.lifetime,
       "durable input with durable:false output stays session-scoped"
     ).toBe("session");
     expect(
-      firstOf("cron-session")?.options,
+      h.firstOf("cron-session")?.options,
       "session-scoped cron joins session-crons population"
     ).toEqual({ population: "session-crons" });
     expect(
-      snapshots.filter((entry) => entry.population === "session-crons"),
+      h.snapshots.filter((entry) => entry.population === "session-crons"),
       "Stop hook emits authoritative session-crons snapshot excluding durable cron"
     ).toEqual([{ liveIds: [], population: "session-crons" }]);
 
-    const bg1IdTurn1 = firstOf("bg-1")?.activity.id;
-    const durableIdTurn1 = firstOf("cron-durable")?.activity.id;
+    const bg1IdTurn1 = h.firstOf("bg-1")?.activity.id;
+    const durableIdTurn1 = h.firstOf("cron-durable")?.activity.id;
 
-    const turn2 = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-stable",
-      })
-    );
-    expect(await collect(turn2), "turn 2 output").toEqual([
+    expect(await h.runTurn("session-stable"), "turn 2 output").toEqual([
       { id: "text-1", text: "turn 2", type: "text-delta" },
     ]);
-
     expect(
-      latestOf("bg-1")?.activity,
+      h.latestOf("bg-1")?.activity,
       "TaskStop cancels bg-1 with stable id"
     ).toMatchObject({
       actions: [],
@@ -519,7 +510,7 @@ describe("Claude Code native activities", () => {
       summary: "Stopped background task",
     });
     expect(
-      latestOf("cron-durable")?.activity,
+      h.latestOf("cron-durable")?.activity,
       "CronDelete cancels durable schedule with stable id"
     ).toMatchObject({
       actions: [],
@@ -529,18 +520,15 @@ describe("Claude Code native activities", () => {
       stop: { available: false, reason: "Activity has already ended." },
     });
     expect(
-      observations.some((item) => item.activity.nativeId === "never-seen-cron"),
+      h.observations.some(
+        (item) => item.activity.nativeId === "never-seen-cron"
+      ),
       "CronDelete for unseen cron publishes no phantom activity"
     ).toBe(false);
   });
 
   it("correlates ScheduleWakeup and Stop hook session_crons into one activity", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const snapshots: HarnessActivityPopulationSnapshot[] = [];
-    const { driver } = scripted(async (settings) => {
+    const h = activityHarness(async (settings) => {
       await postToolUse<ScheduleWakeupInput, ScheduleWakeupOutput>(
         settings,
         "ScheduleWakeup",
@@ -556,9 +544,7 @@ describe("Claude Code native activities", () => {
           wasClamped: false,
         }
       );
-      const stopWhilePending: StopHookInput = {
-        cwd: "/workspace",
-        hook_event_name: "Stop",
+      await stopHook(settings, {
         session_crons: [
           {
             id: "wake-cron-1",
@@ -567,41 +553,25 @@ describe("Claude Code native activities", () => {
             schedule: "15 10 2 12 *",
           },
         ],
-        session_id: "sdk-wake",
-        stop_hook_active: false,
-        transcript_path: "/tmp/transcript.jsonl",
-      };
-      await invokeHook(settings, "Stop", stopWhilePending);
+      });
       await postToolUse<CronDeleteInput, CronDeleteOutput>(
         settings,
         "CronDelete",
         { id: "wake-cron-1" },
         { endedLoopWakeup: true, id: "wake-cron-1" }
       );
-      return [{ delta: "done", id: "t-1", type: "text-delta" }];
+      return "done";
     });
 
-    const stream = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-wake",
-      })
-    );
-    expect(await collect(stream), "output").toEqual([
+    expect(await h.runTurn("session-wake"), "output").toEqual([
       { id: "text-1", text: "done", type: "text-delta" },
     ]);
-
-    const ids = new Set(observations.map((entry) => entry.activity.id));
-    expect([...ids], "single correlated activity id").toEqual([
-      JSON.stringify(["session-wake", "schedule-wakeup"]),
-    ]);
     expect(
-      snapshots,
+      [...new Set(h.observations.map((entry) => entry.activity.id))],
+      "single correlated activity id"
+    ).toEqual([JSON.stringify(["session-wake", "schedule-wakeup"])]);
+    expect(
+      h.snapshots,
       "session_crons snapshot includes the correlated wakeup id"
     ).toEqual([
       {
@@ -610,7 +580,7 @@ describe("Claude Code native activities", () => {
       },
     ]);
     expect(
-      observations.at(-1)?.activity,
+      h.observations.at(-1)?.activity,
       "CronDelete with hook cron id cancels the correlated wakeup"
     ).toMatchObject({
       actions: [],
@@ -623,80 +593,47 @@ describe("Claude Code native activities", () => {
   });
 
   it("reopens a resumed task on a newer run_id while rejecting stale frames of an older run", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const { driver } = scripted(async (_settings, emit) => {
-      await emit({
-        description: "Run 1",
-        is_backgrounded: true,
-        run_id: "run-001",
-        session_id: "sdk-resume",
-        subtype: "task_started",
-        task_id: "task-resume",
-        task_type: "local_agent",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        output_file: "/tmp/run-1",
-        run_id: "run-001",
-        session_id: "sdk-resume",
-        status: "completed",
-        subtype: "task_notification",
-        summary: "Run 1 done",
-        task_id: "task-resume",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Run 2 resumed",
-        is_backgrounded: true,
-        run_id: "run-002",
-        session_id: "sdk-resume",
-        subtype: "task_started",
-        task_id: "task-resume",
-        task_type: "local_agent",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Stale run 1 progress",
-        run_id: "run-001",
-        session_id: "sdk-resume",
-        subtype: "task_progress",
-        task_id: "task-resume",
-        type: "system",
-        usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
-        uuid: UUID,
-      });
-      await emit({
-        output_file: "/tmp/run-1-late",
-        run_id: "run-001",
-        session_id: "sdk-resume",
-        status: "failed",
-        subtype: "task_notification",
-        summary: "Stale failure",
-        task_id: "task-resume",
-        type: "system",
-        uuid: UUID,
-      });
-      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+    const h = activityHarness(async (_settings, emit) => {
+      await emit(
+        taskStarted("task-resume", {
+          description: "Run 1",
+          is_backgrounded: true,
+          run_id: "run-001",
+          task_type: "local_agent",
+        })
+      );
+      await emit(
+        taskDone("task-resume", "completed", {
+          run_id: "run-001",
+          summary: "Run 1 done",
+        })
+      );
+      await emit(
+        taskStarted("task-resume", {
+          description: "Run 2 resumed",
+          is_backgrounded: true,
+          run_id: "run-002",
+          task_type: "local_agent",
+        })
+      );
+      await emit(
+        taskProgress("task-resume", {
+          description: "Stale run 1 progress",
+          run_id: "run-001",
+        })
+      );
+      await emit(
+        taskDone("task-resume", "failed", {
+          run_id: "run-001",
+          summary: "Stale failure",
+        })
+      );
+      return "ok";
     });
-
-    const stream = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        sessionId: "session-resume",
-      })
-    );
-    await collect(stream);
+    await h.runTurn("session-resume");
 
     expect(
-      observations.map(({ activity, options }) => ({
+      h.observations.map(({ activity, options }) => ({
         endedAt: activity.endedAt !== undefined,
         executionOrder: options?.executionOrder,
         status: activity.status,
@@ -732,85 +669,45 @@ describe("Claude Code native activities", () => {
   });
 
   it("leaves a SubagentStart with unknown population untouched by unrelated background_tasks_changed", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const snapshots: HarnessActivityPopulationSnapshot[] = [];
-    const { driver } = scripted(async (settings, emit) => {
-      await invokeHook(settings, "SubagentStart", {
-        agent_id: "fg-sub",
-        agent_type: "Explore",
-        cwd: "/workspace",
-        hook_event_name: "SubagentStart",
-        session_id: "sdk-fg",
-        transcript_path: "/tmp/transcript.jsonl",
-      } satisfies SubagentStartHookInput);
-      await emit({
-        session_id: "sdk-fg",
-        subtype: "background_tasks_changed",
-        tasks: [
+    const h = activityHarness(async (settings, emit) => {
+      await subagentStartHook(settings, "fg-sub", "Explore");
+      await emit(
+        bgChanged([
           {
             description: "Unrelated bg task",
             task_id: "bg-other",
             task_type: "local_bash",
           },
-        ],
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Foreground explore",
-        is_backgrounded: false,
-        run_id: "run-fg-1",
-        session_id: "sdk-fg",
-        subtype: "task_started",
-        task_id: "fg-sub",
-        task_type: "local_agent",
-        type: "system",
-        uuid: UUID,
-      });
-      await invokeHook(settings, "Stop", {
-        agent_id: "fg-sub",
-        agent_type: "Explore",
-        cwd: "/workspace",
-        hook_event_name: "Stop",
-        session_id: "sdk-fg",
-        stop_hook_active: false,
-        transcript_path: "/tmp/transcript.jsonl",
-      } satisfies StopHookInput);
-      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+        ])
+      );
+      await emit(
+        taskStarted("fg-sub", {
+          description: "Foreground explore",
+          is_backgrounded: false,
+          run_id: "run-fg-1",
+          task_type: "local_agent",
+        })
+      );
+      await stopHook(settings, { agent_id: "fg-sub", agent_type: "Explore" });
+      return "ok";
     });
+    await h.runTurn("session-fg");
 
-    const stream = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-fg",
-      })
-    );
-    await collect(stream);
-
-    const fgObservations = observations.filter(
-      (entry) => entry.activity.nativeId === "fg-sub"
-    );
     expect(
-      fgObservations.map(({ activity, options }) => ({
-        population: options?.population,
-        status: activity.status,
-        title: activity.title,
-      })),
+      h.observations
+        .filter((entry) => entry.activity.nativeId === "fg-sub")
+        .map(({ activity, options }) => ({
+          population: options?.population,
+          status: activity.status,
+          title: activity.title,
+        })),
       "foreground subagent stays active and never joins background population"
     ).toEqual([
       { population: undefined, status: "running", title: "Explore" },
       { population: undefined, status: "running", title: "Foreground explore" },
       { population: undefined, status: "unknown", title: "Foreground explore" },
     ]);
-    expect(snapshots, "snapshot only lists known background task").toEqual([
+    expect(h.snapshots, "snapshot only lists known background task").toEqual([
       {
         liveIds: [JSON.stringify(["session-fg", "bg-other"])],
         population: "background-tasks",
@@ -819,11 +716,7 @@ describe("Claude Code native activities", () => {
   });
 
   it("keeps a background shell completed without run_id finished when a stale ordered frame arrives", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const { driver } = scripted(async (settings, emit) => {
+    const h = activityHarness(async (settings, emit) => {
       await postToolUse<BashInput, BashOutput>(
         settings,
         "Bash",
@@ -839,55 +732,31 @@ describe("Claude Code native activities", () => {
           stdout: "",
         }
       );
-      await emit({
-        output_file: "/tmp/shell-1",
-        session_id: "sdk-shell",
-        status: "completed",
-        subtype: "task_notification",
-        summary: "Build finished",
-        task_id: "shell-1",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Stale build progress",
-        run_id: "run-001",
-        session_id: "sdk-shell",
-        subtype: "task_progress",
-        task_id: "shell-1",
-        type: "system",
-        usage: { duration_ms: 10, tool_uses: 1, total_tokens: 10 },
-        uuid: UUID,
-      });
-      await emit({
-        session_id: "sdk-shell",
-        subtype: "background_tasks_changed",
-        tasks: [
+      await emit(
+        taskDone("shell-1", "completed", { summary: "Build finished" })
+      );
+      await emit(
+        taskProgress("shell-1", {
+          description: "Stale build progress",
+          run_id: "run-001",
+        })
+      );
+      await emit(
+        bgChanged([
           {
             description: "Stale build snapshot",
             run_id: "run-001",
             task_id: "shell-1",
             task_type: "local_bash",
           },
-        ],
-        type: "system",
-        uuid: UUID,
-      });
-      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+        ])
+      );
+      return "ok";
     });
-
-    const stream = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        sessionId: "session-shell",
-      })
-    );
-    await collect(stream);
+    await h.runTurn("session-shell");
 
     expect(
-      observations.map(({ activity }) => ({
+      h.observations.map(({ activity }) => ({
         endedAt: activity.endedAt !== undefined,
         status: activity.status,
       })),
@@ -899,26 +768,17 @@ describe("Claude Code native activities", () => {
   });
 
   it("ends an already published task when a later frame marks it ambient, with or without population membership", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const { driver } = scripted(async (_settings, emit) => {
-      await emit({
-        description: "Background task turning ambient",
-        is_backgrounded: true,
-        run_id: "run-bg-1",
-        session_id: "sdk-amb",
-        subtype: "task_started",
-        task_id: "bg-turn-amb",
-        task_type: "local_bash",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        session_id: "sdk-amb",
-        subtype: "background_tasks_changed",
-        tasks: [
+    const h = activityHarness(async (_settings, emit) => {
+      await emit(
+        taskStarted("bg-turn-amb", {
+          description: "Background task turning ambient",
+          is_backgrounded: true,
+          run_id: "run-bg-1",
+          task_type: "local_bash",
+        })
+      );
+      await emit(
+        bgChanged([
           {
             ambient: true,
             description: "Background task turning ambient",
@@ -926,69 +786,42 @@ describe("Claude Code native activities", () => {
             task_id: "bg-turn-amb",
             task_type: "local_bash",
           },
-        ],
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Suppressed background progress",
-        run_id: "run-bg-2",
-        session_id: "sdk-amb",
-        subtype: "task_progress",
-        task_id: "bg-turn-amb",
-        type: "system",
-        usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
-        uuid: UUID,
-      });
+        ])
+      );
+      await emit(
+        taskProgress("bg-turn-amb", {
+          description: "Suppressed background progress",
+          run_id: "run-bg-2",
+        })
+      );
 
-      await emit({
-        description: "Foreground task turning ambient",
-        is_backgrounded: false,
-        run_id: "run-fg-1",
-        session_id: "sdk-amb",
-        subtype: "task_started",
-        task_id: "fg-turn-amb",
-        task_type: "local_agent",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        ambient: true,
-        output_file: "/tmp/fg-turn-amb",
-        run_id: "run-fg-1",
-        session_id: "sdk-amb",
-        status: "completed",
-        subtype: "task_notification",
-        summary: "Now ambient",
-        task_id: "fg-turn-amb",
-        type: "system",
-        uuid: UUID,
-      });
-      await emit({
-        description: "Suppressed foreground progress",
-        run_id: "run-fg-2",
-        session_id: "sdk-amb",
-        subtype: "task_progress",
-        task_id: "fg-turn-amb",
-        type: "system",
-        usage: { duration_ms: 5, tool_uses: 1, total_tokens: 5 },
-        uuid: UUID,
-      });
-      return [{ delta: "ok", id: "t-1", type: "text-delta" }];
+      await emit(
+        taskStarted("fg-turn-amb", {
+          description: "Foreground task turning ambient",
+          is_backgrounded: false,
+          run_id: "run-fg-1",
+          task_type: "local_agent",
+        })
+      );
+      await emit(
+        taskDone("fg-turn-amb", "completed", {
+          ambient: true,
+          run_id: "run-fg-1",
+          summary: "Now ambient",
+        })
+      );
+      await emit(
+        taskProgress("fg-turn-amb", {
+          description: "Suppressed foreground progress",
+          run_id: "run-fg-2",
+        })
+      );
+      return "ok";
     });
-
-    const stream = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        sessionId: "session-amb",
-      })
-    );
-    await collect(stream);
+    await h.runTurn("session-amb");
 
     const statesFor = (nativeId: string) =>
-      observations
+      h.observations
         .filter((entry) => entry.activity.nativeId === nativeId)
         .map(({ activity }) => ({
           actions: activity.actions,
@@ -996,74 +829,48 @@ describe("Claude Code native activities", () => {
           status: activity.status,
           stop: activity.stop,
         }));
-
+    const expectedTransition = [
+      {
+        actions: ["stop"],
+        endedAt: false,
+        status: "running",
+        stop: { available: true },
+      },
+      {
+        actions: [],
+        endedAt: true,
+        status: "cancelled",
+        stop: { available: false, reason: "Activity has already ended." },
+      },
+    ];
     expect(
       statesFor("bg-turn-amb"),
       "background task ends terminally when marked ambient and suppresses later frames"
-    ).toEqual([
-      {
-        actions: ["stop"],
-        endedAt: false,
-        status: "running",
-        stop: { available: true },
-      },
-      {
-        actions: [],
-        endedAt: true,
-        status: "cancelled",
-        stop: { available: false, reason: "Activity has already ended." },
-      },
-    ]);
+    ).toEqual(expectedTransition);
     expect(
       statesFor("fg-turn-amb"),
       "foreground task without population ends terminally when marked ambient and suppresses later frames"
-    ).toEqual([
-      {
-        actions: ["stop"],
-        endedAt: false,
-        status: "running",
-        stop: { available: true },
-      },
-      {
-        actions: [],
-        endedAt: true,
-        status: "cancelled",
-        stop: { available: false, reason: "Activity has already ended." },
-      },
-    ]);
+    ).toEqual(expectedTransition);
   });
 
   it("forwards an ordered resumed task after a post-restart unordered terminal frame and reconciles unknown background tasks on empty snapshot", async () => {
-    const observations: {
-      readonly activity: HarnessActivity;
-      readonly options?: HarnessActivityObservationOptions;
-    }[] = [];
-    const snapshots: HarnessActivityPopulationSnapshot[] = [];
     let turnNumber = 0;
-    const { driver } = scripted(async (settings, emit) => {
+    const h = activityHarness(async (settings, emit) => {
       turnNumber += 1;
       if (turnNumber === 1) {
-        await emit({
-          output_file: "/tmp/restarted-1",
-          session_id: "sdk-restart",
-          status: "completed",
-          subtype: "task_notification",
-          summary: "Prior run finished",
-          task_id: "resumed-after-restart",
-          type: "system",
-          uuid: UUID,
-        });
-        await emit({
-          description: "Resumed run 2",
-          is_backgrounded: true,
-          run_id: "run-002",
-          session_id: "sdk-restart",
-          subtype: "task_started",
-          task_id: "resumed-after-restart",
-          task_type: "local_agent",
-          type: "system",
-          uuid: UUID,
-        });
+        await emit(
+          taskDone("resumed-after-restart", "completed", {
+            summary: "Prior run finished",
+          })
+        );
+        await emit(
+          taskStarted("resumed-after-restart", {
+            description: "Resumed run 2",
+            is_backgrounded: true,
+            run_id: "run-002",
+            task_type: "local_agent",
+          })
+        );
         await postToolUse<BashInput, BashOutput>(
           settings,
           "Bash",
@@ -1079,33 +886,15 @@ describe("Claude Code native activities", () => {
             stdout: "",
           }
         );
-        return [{ delta: "turn 1", id: "t-1", type: "text-delta" }];
+        return "turn 1";
       }
-      await emit({
-        session_id: "sdk-restart",
-        subtype: "background_tasks_changed",
-        tasks: [],
-        type: "system",
-        uuid: UUID,
-      });
-      return [{ delta: "turn 2", id: "t-2", type: "text-delta" }];
+      await emit(bgChanged([]));
+      return "turn 2";
     });
 
-    const turn1 = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-restart-reopen",
-      })
-    );
-    await collect(turn1);
-
+    await h.runTurn("session-restart-reopen");
     expect(
-      observations
+      h.observations
         .filter((item) => item.activity.nativeId === "resumed-after-restart")
         .map(({ activity, options }) => ({
           executionOrder: options?.executionOrder,
@@ -1119,24 +908,13 @@ describe("Claude Code native activities", () => {
       { executionOrder: undefined, status: "unknown", title: "Resumed run 2" },
     ]);
 
-    const turn2 = await driver.run(
-      runOptions({
-        onActivity: async (activity, options) => {
-          observations.push({ activity, options });
-        },
-        onActivitySnapshot: async (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        sessionId: "session-restart-reopen",
-      })
-    );
-    await collect(turn2);
-
-    expect(snapshots, "empty authoritative snapshot emitted on turn 2").toEqual(
-      [{ liveIds: [], population: "background-tasks" }]
-    );
+    await h.runTurn("session-restart-reopen");
     expect(
-      observations.filter(
+      h.snapshots,
+      "empty authoritative snapshot emitted on turn 2"
+    ).toEqual([{ liveIds: [], population: "background-tasks" }]);
+    expect(
+      h.observations.filter(
         (item) =>
           item.activity.nativeId === "shell-unknown" &&
           item.activity.status === "unknown"

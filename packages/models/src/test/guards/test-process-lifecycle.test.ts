@@ -22,19 +22,38 @@ import { createScriptedClaudeQuery } from "../helpers/fake-claude-query";
 import {
   createManagedCliScript,
   fakeCodexCli,
+  type ManagedCliScript,
   type ManagedCliWatchdog,
   ManagedProcessScope,
 } from "../helpers/fake-cli";
 
 const WATCHDOG_URL = new URL("../fixtures/child-watchdog.ts", import.meta.url)
   .href;
+const SLEEPER = "setInterval(() => {}, 60_000);";
+const SIGTERM_SLEEPER = `process.on("SIGTERM", () => {});\n${SLEEPER}`;
+const SIGNAL_POLL_SCRIPT = `
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+const marker = join(process.argv[2], "never-created");
+const poll = () => {
+  if (existsSync(marker)) process.exit(0);
+  setTimeout(poll, 20);
+};
+poll();
+`;
 
 const cleanups: (() => Promise<void> | void)[] = [];
 const tempDirs: string[] = [];
 
-function registerCleanup(fn: () => Promise<void> | void): void {
+const registerCleanup = (fn: () => Promise<void> | void): void => {
   cleanups.push(fn);
-}
+};
+
+const makeTempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
 
 function killZeroCode(pid: number): string | null {
   try {
@@ -52,34 +71,40 @@ function assertDirectProcessGone(pid: number, label: string): void {
   expect(nodeStartedAt(pid), `${label}: not listed or zombie`).toBeNull();
 }
 
-function isDescendantDeadOrZombie(pid: number): boolean {
-  if (killZeroCode(pid) === "ESRCH") {
-    return nodeStartedAt(pid) === null;
-  }
-  return (
-    nodeStartedAt(pid) === null &&
-    lookProcesses([pid])?.get(pid)?.exited === true
-  );
-}
+const isDescendantDeadOrZombie = (pid: number): boolean =>
+  killZeroCode(pid) === "ESRCH"
+    ? nodeStartedAt(pid) === null
+    : nodeStartedAt(pid) === null &&
+      lookProcesses([pid])?.get(pid)?.exited === true;
 
-function assertProcessGone(pid: number, label: string): void {
+const assertProcessGone = (pid: number, label: string): void => {
   expect(
     isDescendantDeadOrZombie(pid),
     `${label}: ESRCH or exited zombie with null startedAt`
   ).toBe(true);
-}
+};
+
+const assertFixtureFilesRemoved = (
+  fixture: Pick<ManagedCliScript, "ledgerFile" | "root">,
+  label: string
+): void => {
+  expect(existsSync(fixture.root), `${label}: fixture root removed`).toBe(
+    false
+  );
+  expect(existsSync(fixture.ledgerFile), `${label}: ledger removed`).toBe(
+    false
+  );
+};
 
 async function waitForDirectProcessGone(
   pid: number,
   label: string,
   timeoutMs = 3000
 ): Promise<void> {
-  await vi.waitFor(
-    () => {
-      assertDirectProcessGone(pid, label);
-    },
-    { interval: 25, timeout: timeoutMs }
-  );
+  await vi.waitFor(() => assertDirectProcessGone(pid, label), {
+    interval: 25,
+    timeout: timeoutMs,
+  });
 }
 
 async function waitForDescendantGone(
@@ -97,10 +122,7 @@ async function waitForDescendantGone(
       if (Date.now() < esrchGraceDeadline) {
         throw new Error(`${label}: waiting for ESRCH`);
       }
-      expect(
-        isDescendantDeadOrZombie(pid),
-        `${label}: exited or ESRCH with null startedAt`
-      ).toBe(true);
+      assertProcessGone(pid, label);
     },
     { interval: 25, timeout: timeoutMs }
   );
@@ -108,12 +130,13 @@ async function waitForDescendantGone(
 
 async function waitForFixturePid(
   pids: () => number[],
+  exclude?: number,
   timeoutMs = 3000
 ): Promise<number> {
   let pid: number | undefined;
   await vi.waitFor(
     () => {
-      const current = pids();
+      const current = pids().filter((id) => id !== exclude);
       expect(current.length).toBeGreaterThan(0);
       [pid] = current;
     },
@@ -124,6 +147,29 @@ async function waitForFixturePid(
   }
   return pid;
 }
+
+async function readPidFile(
+  filePath: string,
+  timeoutMs = 4000
+): Promise<number> {
+  let pid: number | undefined;
+  await vi.waitFor(
+    () => {
+      expect(existsSync(filePath)).toBe(true);
+      const raw = readFileSync(filePath, "utf8").trim();
+      expect(raw.length).toBeGreaterThan(0);
+      pid = Number(raw);
+    },
+    { interval: 20, timeout: timeoutMs }
+  );
+  if (pid === undefined) {
+    throw new Error(`Expected PID in ${filePath}`);
+  }
+  return pid;
+}
+
+const waitForLedger = (fixture: Pick<ManagedCliScript, "ledgerFile">) =>
+  vi.waitFor(() => expect(existsSync(fixture.ledgerFile)).toBe(true));
 
 function grandchildCode(
   watchdog: Pick<
@@ -150,8 +196,49 @@ function grandchildCode(
       pollMs: watchdog.pollMs,
     })});`,
     afterWatchdog,
-    "setInterval(() => {}, 60_000);",
+    SLEEPER,
   ].join("\n");
+}
+
+function makeGrandchildTreeFixture(
+  name: string,
+  grandchildPidFile: string,
+  parentBehavior: "exit" | "hang" = "hang"
+): ManagedCliScript {
+  const fixture = createManagedCliScript({
+    name,
+    pollMs: 5000,
+    script: (watchdog) => `
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+process.on("SIGTERM", () => {});
+const child = spawn(
+  process.execPath,
+  ["--input-type=module", "-e", ${JSON.stringify(
+    grandchildCode(
+      watchdog,
+      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
+      `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid), "utf8");`
+    )
+  )}],
+  { stdio: "ignore" }
+);
+child.unref();
+${
+  parentBehavior === "exit"
+    ? `const deadline = Date.now() + 5000;
+while (!existsSync(${JSON.stringify(grandchildPidFile)}) && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 15));
+}
+process.stdout.write('{"ok":true}');
+process.exit(0);`
+    : SLEEPER
+}
+`,
+    watchDir: false,
+  });
+  registerCleanup(() => fixture.remove({ graceMs: 100 }));
+  return fixture;
 }
 
 afterEach(async () => {
@@ -174,9 +261,7 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
       })
     );
     const pid = await waitForFixturePid(() => fake.pids());
-    await vi.waitFor(() => {
-      expect(existsSync(fake.ledgerFile)).toBe(true);
-    });
+    await waitForLedger(fake);
     expect(processAlive(pid), "detached codex child alive before remove").toBe(
       true
     );
@@ -184,16 +269,13 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
     await fake.remove();
 
     assertDirectProcessGone(pid, "codex listHang child after remove");
-    expect(existsSync(fake.root), "fixture root removed").toBe(false);
-    expect(existsSync(fake.ledgerFile), "out-of-band ledger removed").toBe(
-      false
-    );
+    assertFixtureFilesRemoved(fake, "codex listHang");
   });
 
-  it("reaps live child process when an assertion fails before fixture cleanup", async () => {
+  it("reaps live child process when an assertion fails inside a local try/finally cleanup block", async () => {
     const fixture = createManagedCliScript({
       name: "assert-fail",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     registerCleanup(() => fixture.remove());
     fixture.track(
@@ -203,9 +285,7 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
       })
     );
     const pid = await waitForFixturePid(() => fixture.pids());
-    await vi.waitFor(() => {
-      expect(existsSync(fixture.ledgerFile)).toBe(true);
-    });
+    await waitForLedger(fixture);
     expect(processAlive(pid), "child running before assertion failure").toBe(
       true
     );
@@ -226,14 +306,13 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
       pid,
       "child after assertion-failure finally cleanup"
     );
-    expect(existsSync(fixture.root), "fixture root removed").toBe(false);
-    expect(existsSync(fixture.ledgerFile), "ledger removed").toBe(false);
+    assertFixtureFilesRemoved(fixture, "assert-fail");
   });
 
   it("terminates child processes on AbortController cancellation and timeoutMs expiration", async () => {
     const fixture = createManagedCliScript({
       name: "cancel-timeout",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     registerCleanup(() => fixture.remove());
 
@@ -246,7 +325,6 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
         () => "completed",
         (error: Error) => error.message
       );
-
     const timeoutPid = await waitForFixturePid(() => fixture.pids());
     expect(await timedOutOutcome, "timeoutMs rejects").toContain("timed out");
     await waitForDirectProcessGone(timeoutPid, "timed-out child");
@@ -261,20 +339,7 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
         () => "completed",
         (error: Error) => error.message
       );
-
-    let cancelPid: number | undefined;
-    await vi.waitFor(
-      () => {
-        const current = fixture.pids().filter((pid) => pid !== timeoutPid);
-        expect(current.length).toBeGreaterThan(0);
-        [cancelPid] = current;
-      },
-      { interval: 20, timeout: 3000 }
-    );
-    if (cancelPid === undefined) {
-      throw new Error("Expected cancelled child PID");
-    }
-
+    const cancelPid = await waitForFixturePid(() => fixture.pids(), timeoutPid);
     controller.abort(new Error("user cancelled"));
     expect(await abortedOutcome, "AbortController rejects").toContain(
       "user cancelled"
@@ -288,16 +353,7 @@ describe("OS-level test subprocess lifecycle guarantees", () => {
   it("stops a fixture polling a never-created signal file via remove(), bounded maxLifetimeMs, and paused stdin EOF", async () => {
     const removedFixture = createManagedCliScript({
       name: "signal-remove",
-      script: `
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-const marker = join(process.argv[2], "never-created");
-const poll = () => {
-  if (existsSync(marker)) process.exit(0);
-  setTimeout(poll, 20);
-};
-poll();
-`,
+      script: SIGNAL_POLL_SCRIPT,
     });
     registerCleanup(() => removedFixture.remove());
     removedFixture.track(
@@ -317,16 +373,7 @@ poll();
       maxLifetimeMs: 450,
       name: "signal-ttl",
       pollMs: 25,
-      script: `
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-const marker = join(process.argv[2], "never-created");
-const poll = () => {
-  if (existsSync(marker)) process.exit(0);
-  setTimeout(poll, 20);
-};
-poll();
-`,
+      script: SIGNAL_POLL_SCRIPT,
     });
     registerCleanup(() => ttlFixture.remove());
     ttlFixture.track(
@@ -336,18 +383,14 @@ poll();
       })
     );
     const ttlPid = await waitForFixturePid(() => ttlFixture.pids());
-    await waitForDirectProcessGone(
-      ttlPid,
-      "signal-waiter after maxLifetimeMs",
-      3000
-    );
+    await waitForDirectProcessGone(ttlPid, "signal-waiter after maxLifetimeMs");
     await ttlFixture.remove();
     expect(existsSync(ttlFixture.root), "ttl fixture root removed").toBe(false);
 
     const pausedStdinFixture = createManagedCliScript({
       exitOnStdinEnd: true,
       name: "paused-stdin-exit",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     registerCleanup(() => pausedStdinFixture.remove());
     const pausedChild = pausedStdinFixture.track(
@@ -357,9 +400,7 @@ poll();
       })
     );
     const pausedPid = await waitForFixturePid(() => pausedStdinFixture.pids());
-    await vi.waitFor(() => {
-      expect(existsSync(pausedStdinFixture.ledgerFile)).toBe(true);
-    });
+    await waitForLedger(pausedStdinFixture);
     expect(
       processAlive(pausedPid),
       "paused-stdin child alive before stdin end"
@@ -367,8 +408,7 @@ poll();
     pausedChild.stdin.end();
     await waitForDirectProcessGone(
       pausedPid,
-      "paused-stdin child exits autonomously on stdin EOF",
-      3000
+      "paused-stdin child exits autonomously on stdin EOF"
     );
     await pausedStdinFixture.remove();
   }, 15_000);
@@ -377,27 +417,16 @@ poll();
     const watched = createManagedCliScript({
       name: "watchdir-exit",
       pollMs: 25,
-      script: `
-process.on("SIGTERM", () => {});
-setInterval(() => {}, 60_000);
-`,
+      script: SIGTERM_SLEEPER,
     });
     registerCleanup(() => watched.remove());
-    watched.track(
-      spawn(watched.bin, [], {
-        detached: true,
-        stdio: "ignore",
-      })
-    );
+    watched.track(spawn(watched.bin, [], { detached: true, stdio: "ignore" }));
     const watchedPid = await waitForFixturePid(() => watched.pids());
-    await vi.waitFor(() => {
-      expect(existsSync(watched.ledgerFile)).toBe(true);
-    });
+    await waitForLedger(watched);
     rmSync(watched.root, { force: true, recursive: true });
     await waitForDirectProcessGone(
       watchedPid,
-      "watchDir child after root deletion",
-      3000
+      "watchDir child after root deletion"
     );
     await watched.remove();
     expect(existsSync(watched.ledgerFile), "watched ledger removed").toBe(
@@ -407,17 +436,11 @@ setInterval(() => {}, 60_000);
     const ledgerBacked = createManagedCliScript({
       name: "ledger-survives-root-rm",
       pollMs: 5000,
-      script: `
-process.on("SIGTERM", () => {});
-setInterval(() => {}, 60_000);
-`,
+      script: SIGTERM_SLEEPER,
       watchDir: false,
     });
     registerCleanup(() => ledgerBacked.remove({ graceMs: 100 }));
-    spawn(ledgerBacked.bin, [], {
-      detached: true,
-      stdio: "ignore",
-    });
+    spawn(ledgerBacked.bin, [], { detached: true, stdio: "ignore" });
     const ledgerPid = await waitForFixturePid(() => ledgerBacked.pids());
     rmSync(ledgerBacked.root, { force: true, recursive: true });
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -446,8 +469,7 @@ setInterval(() => {}, 60_000);
     });
     registerCleanup(() => fallback.remove({ graceMs: 100 }));
 
-    const readyDir = mkdtempSync(join(tmpdir(), "models-sigkill-ready-"));
-    tempDirs.push(readyDir);
+    const readyDir = makeTempDir("models-sigkill-ready-");
     const readyFile = join(readyDir, "grandchild.pid");
 
     const runnerCode = `
@@ -480,10 +502,7 @@ const childSource = [
   "setInterval(() => {}, 60_000);",
 ].join("\\n");
 
-const c = spawn(process.execPath, ["--input-type=module", "-e", childSource], {
-  detached: true,
-  stdio: "ignore",
-});
+const c = spawn(process.execPath, ["--input-type=module", "-e", childSource], { detached: true, stdio: "ignore" });
 c.unref();
 
 const deadline = Date.now() + 5000;
@@ -531,7 +550,6 @@ setInterval(() => {}, 60_000);
       readonly gPid: number;
       readonly rPid: number;
     };
-
     expect(
       [processAlive(rPid), processAlive(cPid), processAlive(gPid)],
       "runner, detached child, and detached grandchild are all alive before SIGKILL"
@@ -543,70 +561,30 @@ setInterval(() => {}, 60_000);
     process.kill(rPid, "SIGKILL");
     await runnerExited;
 
-    await waitForDirectProcessGone(rPid, "killed mini-runner", 3000);
+    await waitForDirectProcessGone(rPid, "killed mini-runner");
     await waitForDescendantGone(
       cPid,
-      "detached SIGTERM-ignoring child after parent SIGKILL",
-      3000
+      "detached SIGTERM-ignoring child after parent SIGKILL"
     );
     await waitForDescendantGone(
       gPid,
-      "detached stdio:ignore SIGTERM-ignoring grandchild after parent SIGKILL",
-      3000
+      "detached stdio:ignore SIGTERM-ignoring grandchild after parent SIGKILL"
     );
   }, 15_000);
 
   it("escalates SIGTERM to SIGKILL for a SIGTERM-ignoring child and grandchild before removing root", async () => {
-    const readyDir = mkdtempSync(join(tmpdir(), "models-sigterm-ready-"));
-    tempDirs.push(readyDir);
+    const readyDir = makeTempDir("models-sigterm-ready-");
     const grandchildPidFile = join(readyDir, "grandchild.pid");
-
-    const fixture = createManagedCliScript({
-      name: "ignore-sigterm-tree",
-      pollMs: 5000,
-      script: (watchdog) => `
-import { spawn } from "node:child_process";
-process.on("SIGTERM", () => {});
-spawn(
-  process.execPath,
-  ["--input-type=module", "-e", ${JSON.stringify(
-    grandchildCode(
-      watchdog,
-      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
-      `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid), "utf8");`
-    )
-  )}],
-  { stdio: "ignore" }
-);
-setInterval(() => {}, 60_000);
-`,
-      watchDir: false,
-    });
-    registerCleanup(() => fixture.remove({ graceMs: 100 }));
+    const fixture = makeGrandchildTreeFixture(
+      "ignore-sigterm-tree",
+      grandchildPidFile
+    );
 
     const child = fixture.track(
-      spawn(fixture.bin, [], {
-        detached: true,
-        stdio: "ignore",
-      })
+      spawn(fixture.bin, [], { detached: true, stdio: "ignore" })
     );
-
     const childPid = await waitForFixturePid(() => fixture.pids());
-
-    let grandchildPid: number | undefined;
-    await vi.waitFor(
-      () => {
-        expect(existsSync(grandchildPidFile)).toBe(true);
-        const raw = readFileSync(grandchildPidFile, "utf8").trim();
-        expect(raw.length).toBeGreaterThan(0);
-        grandchildPid = Number(raw);
-      },
-      { interval: 20, timeout: 3000 }
-    );
-    if (grandchildPid === undefined) {
-      throw new Error("Expected grandchild PID");
-    }
-
+    const grandchildPid = await readPidFile(grandchildPidFile, 3000);
     expect(
       [
         processAlive(childPid),
@@ -627,22 +605,17 @@ setInterval(() => {}, 60_000);
       "SIGTERM-ignoring grandchild after SIGKILL",
       2000
     );
-    expect(existsSync(fixture.root), "fixture root removed after SIGKILL").toBe(
-      false
-    );
-    expect(existsSync(fixture.ledgerFile), "ledger removed after SIGKILL").toBe(
-      false
-    );
+    assertFixtureFilesRemoved(fixture, "after SIGKILL");
   });
 
   it("isolates concurrent independent fixtures so removing A leaves B alive and intact", async () => {
     const fixtureA = createManagedCliScript({
       name: "concurrent-a",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     const fixtureB = createManagedCliScript({
       name: "concurrent-b",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     registerCleanup(() => fixtureA.remove());
     registerCleanup(() => fixtureB.remove());
@@ -653,22 +626,13 @@ setInterval(() => {}, 60_000);
     fixtureB.track(
       spawn(fixtureB.bin, [], { detached: true, stdio: "ignore" })
     );
-
     const pidA = await waitForFixturePid(() => fixtureA.pids());
     const pidB = await waitForFixturePid(() => fixtureB.pids());
-    await vi.waitFor(() => {
-      expect(existsSync(fixtureA.ledgerFile)).toBe(true);
-      expect(existsSync(fixtureB.ledgerFile)).toBe(true);
-    });
+    await Promise.all([waitForLedger(fixtureA), waitForLedger(fixtureB)]);
 
     await fixtureA.remove();
-
     assertDirectProcessGone(pidA, "fixture A child after fixtureA.remove()");
-    expect(existsSync(fixtureA.root), "fixture A root removed").toBe(false);
-    expect(existsSync(fixtureA.ledgerFile), "fixture A ledger removed").toBe(
-      false
-    );
-
+    assertFixtureFilesRemoved(fixtureA, "fixture A");
     expect(
       [
         processAlive(pidB),
@@ -680,18 +644,14 @@ setInterval(() => {}, 60_000);
     ).toEqual([true, true, true, true]);
 
     await fixtureB.remove();
-
     assertDirectProcessGone(pidB, "fixture B child after fixtureB.remove()");
-    expect(existsSync(fixtureB.root), "fixture B root removed").toBe(false);
-    expect(existsSync(fixtureB.ledgerFile), "fixture B ledger removed").toBe(
-      false
-    );
+    assertFixtureFilesRemoved(fixtureB, "fixture B");
   });
 
   it("handles concurrent, repeated, and unused remove() calls idempotently", async () => {
     const fixture = createManagedCliScript({
       name: "idempotent-live",
-      script: "setInterval(() => {}, 60_000);",
+      script: SLEEPER,
     });
     registerCleanup(() => fixture.remove());
     fixture.track(spawn(fixture.bin, [], { detached: true, stdio: "ignore" }));
@@ -699,12 +659,8 @@ setInterval(() => {}, 60_000);
 
     await Promise.all([fixture.remove(), fixture.remove()]);
     await fixture.remove();
-
     assertDirectProcessGone(pid, "child after repeated remove calls");
-    expect(existsSync(fixture.root), "live fixture root removed").toBe(false);
-    expect(existsSync(fixture.ledgerFile), "live fixture ledger removed").toBe(
-      false
-    );
+    assertFixtureFilesRemoved(fixture, "live fixture");
 
     const unused = createManagedCliScript({
       name: "idempotent-unused",
@@ -714,82 +670,18 @@ setInterval(() => {}, 60_000);
 
     await Promise.all([unused.remove(), unused.remove()]);
     await unused.remove();
-
-    expect(existsSync(unused.root), "unused fixture root removed").toBe(false);
-    expect(existsSync(unused.ledgerFile), "unused fixture ledger removed").toBe(
-      false
-    );
+    assertFixtureFilesRemoved(unused, "unused fixture");
   });
 
   it("kills SIGTERM-ignoring grandchildren in runCliOneShot before settling on normal exit, abort, and timeout", async () => {
-    const readyDir = mkdtempSync(join(tmpdir(), "models-oneshot-tree-"));
-    tempDirs.push(readyDir);
-
-    const makeGrandchildFixture = (
-      name: string,
-      grandchildPidFile: string,
-      parentBehavior: "exit" | "hang"
-    ) =>
-      createManagedCliScript({
-        name,
-        pollMs: 5000,
-        script: (watchdog) => `
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-process.on("SIGTERM", () => {});
-const child = spawn(
-  process.execPath,
-  ["--input-type=module", "-e", ${JSON.stringify(
-    grandchildCode(
-      watchdog,
-      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
-      `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid), "utf8");`
-    )
-  )}],
-  { stdio: "ignore" }
-);
-child.unref();
-${
-  parentBehavior === "exit"
-    ? `
-const deadline = Date.now() + 5000;
-while (!existsSync(${JSON.stringify(grandchildPidFile)}) && Date.now() < deadline) {
-  await new Promise((resolve) => setTimeout(resolve, 15));
-}
-process.stdout.write('{"ok":true}');
-process.exit(0);
-`
-    : "setInterval(() => {}, 60_000);"
-}
-`,
-        watchDir: false,
-      });
-
-    const readPidFile = async (filePath: string): Promise<number> => {
-      let pid: number | undefined;
-      await vi.waitFor(
-        () => {
-          expect(existsSync(filePath)).toBe(true);
-          const raw = readFileSync(filePath, "utf8").trim();
-          expect(raw.length).toBeGreaterThan(0);
-          pid = Number(raw);
-        },
-        { interval: 20, timeout: 4000 }
-      );
-      if (pid === undefined) {
-        throw new Error(`Expected PID in ${filePath}`);
-      }
-      return pid;
-    };
+    const readyDir = makeTempDir("models-oneshot-tree-");
 
     const normalPidFile = join(readyDir, "normal-grandchild.pid");
-    const normalFixture = makeGrandchildFixture(
+    const normalFixture = makeGrandchildTreeFixture(
       "oneshot-normal-exit",
       normalPidFile,
       "exit"
     );
-    registerCleanup(() => normalFixture.remove({ graceMs: 100 }));
-
     const normalResult = await runCliOneShot({
       args: [],
       binPath: normalFixture.bin,
@@ -799,21 +691,20 @@ process.exit(0);
       stdin: "",
       timeoutMs: 10_000,
     });
-    expect(normalResult.exitCode, "normal exit code").toBe(0);
-    expect(normalResult.stdout, "normal stdout").toBe('{"ok":true}');
-    const normalGrandchildPid = await readPidFile(normalPidFile);
+    expect(
+      [normalResult.exitCode, normalResult.stdout],
+      "normal exit result"
+    ).toEqual([0, '{"ok":true}']);
     assertProcessGone(
-      normalGrandchildPid,
+      await readPidFile(normalPidFile),
       "normal exit killed SIGTERM-ignoring grandchild before resolving"
     );
 
     const abortPidFile = join(readyDir, "abort-grandchild.pid");
-    const abortFixture = makeGrandchildFixture(
+    const abortFixture = makeGrandchildTreeFixture(
       "oneshot-abort",
-      abortPidFile,
-      "hang"
+      abortPidFile
     );
-    registerCleanup(() => abortFixture.remove({ graceMs: 100 }));
     const controller = new AbortController();
     const abortOutcome = runCliOneShot({
       args: [],
@@ -843,12 +734,10 @@ process.exit(0);
     );
 
     const timeoutPidFile = join(readyDir, "timeout-grandchild.pid");
-    const timeoutFixture = makeGrandchildFixture(
+    const timeoutFixture = makeGrandchildTreeFixture(
       "oneshot-timeout",
-      timeoutPidFile,
-      "hang"
+      timeoutPidFile
     );
-    registerCleanup(() => timeoutFixture.remove({ graceMs: 100 }));
     const timeoutOutcome = runCliOneShot({
       args: [],
       binPath: timeoutFixture.bin,
@@ -879,8 +768,7 @@ process.exit(0);
   }, 20_000);
 
   it("awaits recordGroup termination before removing cwd in claudeCodeModels and before resolving createClaudeCodeDriver.close()", async () => {
-    const readyDir = mkdtempSync(join(tmpdir(), "models-claude-group-"));
-    tempDirs.push(readyDir);
+    const readyDir = makeTempDir("models-claude-group-");
     const modelsCwdFile = join(readyDir, "models-cwd.txt");
     const modelsGrandchildPidFile = join(readyDir, "models-grandchild.pid");
     const modelsCwdAliveOnSigtermFile = join(
@@ -923,23 +811,10 @@ process.stdin.on("data", async (chunk) => {
         while (!existsSync(${JSON.stringify(modelsGrandchildPidFile)}) && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 15));
         }
-        const response =
-          msg.request?.subtype === "initialize"
-            ? {
-                account: {},
-                agents: [],
-                available_output_styles: [],
-                commands: [],
-                models: [{ value: "sonnet" }],
-                output_style: "default",
-              }
-            : {};
-        process.stdout.write(
-          JSON.stringify({
-            response: { request_id: msg.request_id, response, subtype: "success" },
-            type: "control_response",
-          }) + "\\n"
-        );
+        const response = msg.request?.subtype === "initialize"
+          ? { account: {}, agents: [], available_output_styles: [], commands: [], models: [{ value: "sonnet" }], output_style: "default" }
+          : {};
+        process.stdout.write(JSON.stringify({ response: { request_id: msg.request_id, response, subtype: "success" }, type: "control_response" }) + "\\n");
       }
     }
     nl = buffer.indexOf("\\n");
@@ -958,12 +833,8 @@ process.stdin.on("data", async (chunk) => {
       listed.map((row) => row.id),
       "claudeCodeModels listed models"
     ).toEqual(["sonnet"]);
-    const recordedCwd = readFileSync(modelsCwdFile, "utf8").trim();
-    const modelsGrandchildPid = Number(
-      readFileSync(modelsGrandchildPidFile, "utf8").trim()
-    );
     expect(
-      existsSync(recordedCwd),
+      existsSync(readFileSync(modelsCwdFile, "utf8").trim()),
       "claudeCodeModels removed temporary cwd after group stop"
     ).toBe(false);
     expect(
@@ -971,65 +842,59 @@ process.stdin.on("data", async (chunk) => {
       "temporary cwd still existed while recordGroup signalled process group"
     ).toBe("true");
     assertProcessGone(
-      modelsGrandchildPid,
+      Number(readFileSync(modelsGrandchildPidFile, "utf8").trim()),
       "SIGTERM-ignoring grandchild dead before claudeCodeModels resolved"
     );
 
-    const driverGrandchildPidFile = join(readyDir, "driver-grandchild.pid");
-    const driverFixture = createManagedCliScript({
-      name: "claude-driver-group",
-      pollMs: 5000,
-      script: (watchdog) => `
-import { spawn } from "node:child_process";
-process.on("SIGTERM", () => {});
-spawn(
-  process.execPath,
-  ["--input-type=module", "-e", ${JSON.stringify(
-    grandchildCode(
-      watchdog,
-      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
-      `writeFileSync(${JSON.stringify(driverGrandchildPidFile)}, String(process.pid), "utf8");`
-    )
-  )}],
-  { stdio: "ignore" }
-);
-setInterval(() => {}, 60_000);
-`,
-      watchDir: false,
-    });
-    registerCleanup(() => driverFixture.remove({ graceMs: 100 }));
+    const spawnRecordedWithClaude = (
+      agentId: string,
+      fixture: ManagedCliScript,
+      afterSpawn: (
+        emit: (msg: never) => Promise<void>,
+        pid: number | undefined
+      ) => Promise<void>
+    ) =>
+      createClaudeCodeDriver({
+        agentId,
+        createQuery: ({ options: sdkOptions }) =>
+          createScriptedClaudeQuery(async (emit) => {
+            const spawned = sdkOptions?.spawnClaudeCodeProcess?.({
+              args: [],
+              command: fixture.bin,
+              cwd: readyDir,
+              env: process.env as Record<string, string>,
+              signal: new AbortController().signal,
+            });
+            await afterSpawn(
+              emit,
+              (spawned as { readonly pid?: number } | undefined)?.pid
+            );
+          }).query,
+        cwd: readyDir,
+        modelId: "sonnet",
+        spawnClaudeCodeProcess: (request) => spawnRecordedCli(request),
+      });
 
+    const driverGrandchildPidFile = join(readyDir, "driver-grandchild.pid");
+    const driverFixture = makeGrandchildTreeFixture(
+      "claude-driver-group",
+      driverGrandchildPidFile
+    );
     let spawnedPid: number | undefined;
-    const driver = createClaudeCodeDriver({
-      agentId: "agent-group-close",
-      createQuery: ({ options: sdkOptions }) =>
-        createScriptedClaudeQuery(async () => {
-          const spawned = sdkOptions?.spawnClaudeCodeProcess?.({
-            args: [],
-            command: driverFixture.bin,
-            cwd: readyDir,
-            env: process.env as Record<string, string>,
-            signal: new AbortController().signal,
-          });
-          spawnedPid = (spawned as { readonly pid?: number } | undefined)?.pid;
-          await new Promise(() => undefined);
-        }).query,
-      cwd: readyDir,
-      modelId: "sonnet",
-      spawnClaudeCodeProcess: (request) => spawnRecordedCli(request),
+    const driver = spawnRecordedWithClaude(
+      "agent-group-close",
+      driverFixture,
+      async (_emit, pid) => {
+        spawnedPid = pid;
+        await new Promise(() => undefined);
+      }
+    );
+    const consumed = collect(await driver.run(runOptions())).catch(() => []);
+    await vi.waitFor(() => expect(spawnedPid).toBeDefined(), {
+      interval: 20,
+      timeout: 4000,
     });
-    const stream = await driver.run(runOptions());
-    const consumed = collect(stream).catch(() => []);
-    await vi.waitFor(
-      () => {
-        expect(spawnedPid).toBeDefined();
-        expect(existsSync(driverGrandchildPidFile)).toBe(true);
-      },
-      { interval: 20, timeout: 4000 }
-    );
-    const driverGrandchildPid = Number(
-      readFileSync(driverGrandchildPidFile, "utf8").trim()
-    );
+    const driverGrandchildPid = await readPidFile(driverGrandchildPidFile);
     expect(
       [processAlive(spawnedPid as number), processAlive(driverGrandchildPid)],
       "driver child and grandchild alive before close()"
@@ -1037,7 +902,6 @@ setInterval(() => {}, 60_000);
 
     await driver.close?.();
     await consumed;
-
     assertProcessGone(
       spawnedPid as number,
       "createClaudeCodeDriver.close() terminated parent"
@@ -1048,77 +912,40 @@ setInterval(() => {}, 60_000);
     );
 
     const turnGrandchildPidFile = join(readyDir, "turn-grandchild.pid");
-    const turnFixture = createManagedCliScript({
-      name: "claude-turn-finish",
-      pollMs: 5000,
-      script: (watchdog) => `
-import { spawn } from "node:child_process";
-process.on("SIGTERM", () => {});
-spawn(
-  process.execPath,
-  ["--input-type=module", "-e", ${JSON.stringify(
-    grandchildCode(
-      watchdog,
-      'import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});',
-      `writeFileSync(${JSON.stringify(turnGrandchildPidFile)}, String(process.pid), "utf8");`
-    )
-  )}],
-  { stdio: "ignore" }
-);
-setInterval(() => {}, 60_000);
-`,
-      watchDir: false,
-    });
-    registerCleanup(() => turnFixture.remove({ graceMs: 100 }));
-
-    let turnPid: number | undefined;
-    const turnDriver = createClaudeCodeDriver({
-      agentId: "agent-turn-finish",
-      createQuery: ({ options: sdkOptions }) =>
-        createScriptedClaudeQuery(async (emit) => {
-          const spawned = sdkOptions?.spawnClaudeCodeProcess?.({
-            args: [],
-            command: turnFixture.bin,
-            cwd: readyDir,
-            env: process.env as Record<string, string>,
-            signal: new AbortController().signal,
-          });
-          turnPid = (spawned as { readonly pid?: number } | undefined)?.pid;
-          await vi.waitFor(
-            () => {
-              expect(existsSync(turnGrandchildPidFile)).toBe(true);
-            },
-            { interval: 20, timeout: 4000 }
-          );
-          await emit({
-            is_error: false,
-            stop_reason: "end_turn",
-            subtype: "success",
-            type: "result",
-            usage: { input_tokens: 1, output_tokens: 1 },
-          } as never);
-        }).query,
-      cwd: readyDir,
-      modelId: "sonnet",
-      spawnClaudeCodeProcess: (request) => spawnRecordedCli(request),
-    });
-    await collect(await turnDriver.run(runOptions()));
-    const turnGrandchildPid = Number(
-      readFileSync(turnGrandchildPidFile, "utf8").trim()
+    const turnFixture = makeGrandchildTreeFixture(
+      "claude-turn-finish",
+      turnGrandchildPidFile
     );
+    let turnPid: number | undefined;
+    const turnDriver = spawnRecordedWithClaude(
+      "agent-turn-finish",
+      turnFixture,
+      async (emit, pid) => {
+        turnPid = pid;
+        await readPidFile(turnGrandchildPidFile);
+        await emit({
+          is_error: false,
+          stop_reason: "end_turn",
+          subtype: "success",
+          type: "result",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        } as never);
+      }
+    );
+    await collect(await turnDriver.run(runOptions()));
     assertProcessGone(
       turnPid as number,
       "normal Claude turn completion stopped recorded parent"
     );
     assertProcessGone(
-      turnGrandchildPid,
+      Number(readFileSync(turnGrandchildPidFile, "utf8").trim()),
       "normal Claude turn completion stopped recorded grandchild"
     );
 
     const concurrentFixture = createManagedCliScript({
       name: "claude-concurrent-stop",
       pollMs: 5000,
-      script: "process.on('SIGTERM', () => {}); setInterval(() => {}, 60_000);",
+      script: SIGTERM_SLEEPER,
       watchDir: false,
     });
     registerCleanup(() => concurrentFixture.remove({ graceMs: 100 }));
@@ -1134,48 +961,50 @@ setInterval(() => {}, 60_000);
       concurrentFixture.pids()
     );
     expect(concurrentPid).toBe(concurrentChild.pid);
-    const firstStop = spawner.stopAll();
-    const secondStop = spawner.stopAll().then(() => {
-      assertProcessGone(
-        concurrentPid,
-        "second concurrent stopAll() waited for in-flight teardown"
-      );
-    });
-    await Promise.all([firstStop, secondStop]);
+    await Promise.all([
+      spawner.stopAll(),
+      spawner.stopAll().then(() => {
+        assertProcessGone(
+          concurrentPid,
+          "second concurrent stopAll() waited for in-flight teardown"
+        );
+      }),
+    ]);
 
     const sharedAbort = new AbortController();
     const added: EventListenerOrEventListenerObject[] = [];
     const removed: EventListenerOrEventListenerObject[] = [];
-    const addSpy = vi.spyOn(sharedAbort.signal, "addEventListener");
-    const removeSpy = vi.spyOn(sharedAbort.signal, "removeEventListener");
-    addSpy.mockImplementation((type, listener, opts) => {
-      if (type === "abort" && listener !== null) {
-        added.push(listener);
+    vi.spyOn(sharedAbort.signal, "addEventListener").mockImplementation(
+      (type, listener, opts) => {
+        if (type === "abort" && listener !== null) {
+          added.push(listener);
+        }
+        AbortSignal.prototype.addEventListener.call(
+          sharedAbort.signal,
+          type,
+          listener,
+          opts
+        );
       }
-      AbortSignal.prototype.addEventListener.call(
-        sharedAbort.signal,
-        type,
-        listener,
-        opts
-      );
-    });
-    removeSpy.mockImplementation((type, listener, opts) => {
-      if (type === "abort" && listener !== null) {
-        removed.push(listener);
+    );
+    vi.spyOn(sharedAbort.signal, "removeEventListener").mockImplementation(
+      (type, listener, opts) => {
+        if (type === "abort" && listener !== null) {
+          removed.push(listener);
+        }
+        AbortSignal.prototype.removeEventListener.call(
+          sharedAbort.signal,
+          type,
+          listener,
+          opts
+        );
       }
-      AbortSignal.prototype.removeEventListener.call(
-        sharedAbort.signal,
-        type,
-        listener,
-        opts
-      );
-    });
+    );
     const quickChild = spawn(process.execPath, ["-e", "process.exit(0)"], {
       detached: process.platform !== "win32",
       stdio: "ignore",
     });
-    const stopQuick = recordGroup(quickChild, { signal: sharedAbort.signal });
-    await stopQuick();
+    await recordGroup(quickChild, { signal: sharedAbort.signal })();
     expect(added.length, "abort listener registered").toBe(1);
     expect(removed, "recordGroup removed abort listener on settle").toEqual(
       added

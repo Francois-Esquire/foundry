@@ -27,7 +27,7 @@ export function runOptions(patch: Partial<Run> = {}): Run {
   };
 }
 
-export class FakeAppServer implements CliProcess {
+export class FakeCliProcess implements CliProcess {
   readonly stdin: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -35,19 +35,16 @@ export class FakeAppServer implements CliProcess {
     readonly exitCode: number | null;
     readonly signal?: string | null;
   }>;
-  readonly resumeResponses = new Map<string, Record<string, unknown>>();
   readonly messages: Record<string, unknown>[] = [];
-  onModelList?: (message: Record<string, unknown>) => void;
   killed = false;
   stderrCanceled = false;
   private buffer = "";
   private nextWriteError: Error | undefined;
-  private holdInterrupt: ((reply: () => void) => void) | undefined;
   private readonly decoder = new TextDecoder("utf-8");
   private readonly encoder = new TextEncoder();
   private stderrController!: ReadableStreamDefaultController<Uint8Array>;
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
-  private readonly exitDeferred = Promise.withResolvers<{
+  protected readonly exitDeferred = Promise.withResolvers<{
     readonly exitCode: number | null;
     readonly signal?: string | null;
   }>();
@@ -79,15 +76,65 @@ export class FakeAppServer implements CliProcess {
         this.buffer = lines.pop() ?? "";
         for (const line of lines) {
           if (line.trim()) {
-            this.handleMessage(JSON.parse(line) as Record<string, unknown>);
+            this.onLine(JSON.parse(line) as Record<string, unknown>);
           }
         }
       },
     });
   }
 
-  private handleMessage(message: Record<string, unknown>): void {
+  protected onLine(message: Record<string, unknown>): void {
     this.messages.push(message);
+  }
+
+  emitExit(exitCode: number | null = 0, signal: string | null = null): void {
+    this.exitDeferred.resolve({ exitCode, signal });
+  }
+
+  emitStderr(text: string): void {
+    this.stderrController.enqueue(this.encoder.encode(text));
+  }
+
+  emitError(error: Error): void {
+    this.exitDeferred.reject(error);
+  }
+
+  closeStdout(): void {
+    this.stdoutController.close();
+  }
+
+  errorStdout(error: Error): void {
+    this.stdoutController.error(error);
+  }
+
+  failNextWrite(error: Error): void {
+    this.nextWriteError = error;
+  }
+
+  send(message: unknown): void {
+    this.sendRaw(`${JSON.stringify(message)}\n`);
+  }
+
+  sendRaw(text: string): void {
+    this.stdoutController.enqueue(this.encoder.encode(text));
+  }
+
+  sendBytes(bytes: Uint8Array): void {
+    this.stdoutController.enqueue(bytes);
+  }
+
+  kill(): void {
+    this.killed = true;
+  }
+}
+
+export class FakeAppServer extends FakeCliProcess {
+  readonly resumeResponses = new Map<string, Record<string, unknown>>();
+  onModelList?: (message: Record<string, unknown>) => void;
+  private holdInterrupt: ((reply: () => void) => void) | undefined;
+
+  protected override onLine(message: Record<string, unknown>): void {
+    super.onLine(message);
     switch (message.method) {
       case "initialize":
       case "account/login/start":
@@ -129,30 +176,6 @@ export class FakeAppServer implements CliProcess {
     });
   }
 
-  emitExit(exitCode: number | null = 0, signal: string | null = null): void {
-    this.exitDeferred.resolve({ exitCode, signal });
-  }
-
-  emitStderr(text: string): void {
-    this.stderrController.enqueue(this.encoder.encode(text));
-  }
-
-  emitError(error: Error): void {
-    this.exitDeferred.reject(error);
-  }
-
-  closeStdout(): void {
-    this.stdoutController.close();
-  }
-
-  errorStdout(error: Error): void {
-    this.stdoutController.error(error);
-  }
-
-  failNextWrite(error: Error): void {
-    this.nextWriteError = error;
-  }
-
   private threadResult(message: Record<string, unknown>) {
     const params = message.params as Record<string, unknown>;
     return (
@@ -160,22 +183,6 @@ export class FakeAppServer implements CliProcess {
         thread: { id: "thread-1" },
       }
     );
-  }
-
-  send(message: unknown): void {
-    this.sendRaw(`${JSON.stringify(message)}\n`);
-  }
-
-  sendRaw(text: string): void {
-    this.stdoutController.enqueue(this.encoder.encode(text));
-  }
-
-  sendBytes(bytes: Uint8Array): void {
-    this.stdoutController.enqueue(bytes);
-  }
-
-  kill(): void {
-    this.killed = true;
   }
 }
 

@@ -381,14 +381,17 @@ describe("built-in sandbox session factory", () => {
     const store = new MemorySessionStore();
     const onApprovalRequest = vi.fn();
     const write = vi.fn();
-    let answer!: (value: { approved: boolean; lifetime: "persistent" }) => void;
-    const approve = vi.fn(
-      () =>
-        new Promise<{ approved: boolean; lifetime: "persistent" }>(
-          (resolve) => {
-            answer = resolve;
-          }
-        )
+    let answer!: (value: { decision: "allow"; lifetime: "persistent" }) => void;
+    const approvalHook = vi.fn(
+      async (context: { publishLive: () => Promise<void> }) => {
+        await context.publishLive();
+        return await new Promise<{
+          decision: "allow";
+          lifetime: "persistent";
+        }>((resolve) => {
+          answer = resolve;
+        });
+      }
     );
     const profile = {
       allowedTools: [],
@@ -398,7 +401,7 @@ describe("built-in sandbox session factory", () => {
       unresolved: "ask" as const,
     };
     const options = {
-      authority: { approve, authorization, onApprovalRequest },
+      authority: { approvalHook, authorization, onApprovalRequest },
       profile,
     };
     const harness = await session(
@@ -407,7 +410,7 @@ describe("built-in sandbox session factory", () => {
       { store, write }
     );
     const pending = harness.generate("check");
-    await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(approvalHook).toHaveBeenCalledOnce());
     expect(fake.exec).not.toHaveBeenCalled();
     expect(onApprovalRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -419,7 +422,7 @@ describe("built-in sandbox session factory", () => {
     expect(write).toHaveBeenCalledWith(
       expect.objectContaining({ type: "harness-approval" })
     );
-    answer({ approved: true, lifetime: "persistent" });
+    answer({ decision: "allow", lifetime: "persistent" });
     const reply = await pending;
     expect(reply.status).toBe("complete");
     expect(fake.exec).toHaveBeenCalledOnce();
@@ -429,7 +432,7 @@ describe("built-in sandbox session factory", () => {
     );
     const reopened = await session(nextModel, options, { store });
     await reopened.generate("check again");
-    expect(approve).toHaveBeenCalledOnce();
+    expect(approvalHook).toHaveBeenCalledOnce();
     expect(fake.exec).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(nextModel.doStreamCalls[0]?.prompt)).not.toContain(
       "tool-approval-request"
@@ -440,8 +443,19 @@ describe("built-in sandbox session factory", () => {
     const fake = guest();
     const authorization = createMemoryAuthorization();
     const store = new MemorySessionStore();
-    const approve = vi.fn(() => new Promise<never>(() => undefined));
-    const options = { authority: { approve, authorization } };
+    const prompted = vi.fn(() => new Promise<never>(() => undefined));
+    const options = {
+      authority: {
+        approvalHook: (context: {
+          profile: { mode: string; unresolved: string };
+        }) =>
+          context.profile.mode === "attended" &&
+          context.profile.unresolved === "ask"
+            ? prompted()
+            : { decision: "defer" as const },
+        authorization,
+      },
+    };
     const harness = await session(
       model([{ input: { command: "bun test" }, name: "bash" }]),
       options,
@@ -458,7 +472,7 @@ describe("built-in sandbox session factory", () => {
       type: "tool_result",
     });
     expect(fake.exec).not.toHaveBeenCalled();
-    expect(approve).not.toHaveBeenCalled();
+    expect(prompted).not.toHaveBeenCalled();
     const request = (await store.listMessages("session"))
       .flatMap((message) => message.parts)
       .find((part) => part.type === "tool_approval_request");
@@ -488,11 +502,11 @@ describe("built-in sandbox session factory", () => {
     const fake = guest();
     const authorization = createMemoryAuthorization();
     const controller = new AbortController();
-    const approve = vi.fn(() => new Promise<never>(() => undefined));
+    const approvalHook = vi.fn(() => new Promise<never>(() => undefined));
     const harness = await session(
       model([{ input: { command: "bun test" }, name: "bash" }]),
       {
-        authority: { approve, authorization },
+        authority: { approvalHook, authorization },
         profile: {
           allowedTools: [],
           disallowedTools: [],
@@ -503,7 +517,7 @@ describe("built-in sandbox session factory", () => {
       }
     );
     const pending = harness.generate("check", { signal: controller.signal });
-    await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(approvalHook).toHaveBeenCalledOnce());
     controller.abort(new Error("cancelled approval"));
     await pending;
     expect(fake.exec).not.toHaveBeenCalled();

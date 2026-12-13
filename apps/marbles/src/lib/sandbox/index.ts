@@ -11,7 +11,6 @@ import type {
 } from "@foundry/agents/harness";
 import {
   createBuiltinCodingHarness,
-  createHarnessPermission,
   createHarnessQuestionTool,
   DEFAULT_ALLOWED_SKILL_TOOLS,
 } from "@foundry/agents/harness";
@@ -93,11 +92,7 @@ const BUILTIN_SCHEDULED_PROFILE: HarnessPermissionProfile = {
 
 export type SandboxAuthority = Pick<
   HarnessAuthoritySettings,
-  | "approvalHook"
-  | "approve"
-  | "authorization"
-  | "onApprovalRequest"
-  | "principalAttributes"
+  "approvalHook" | "authorization" | "onApprovalRequest" | "principalAttributes"
 >;
 
 export interface SandboxSessionOptions extends SandboxAgentOptions {
@@ -122,6 +117,7 @@ export interface SandboxSessionSettings {
   hostCwd: string;
   hostToolsForSession?: (sessionId: string) => ToolSet;
   instructions: string;
+  interactiveApprovalHook?: ApprovalHook;
   model?: AgentModel;
   modelId: string;
   observe?: ObserveTurn;
@@ -148,7 +144,7 @@ export interface SandboxSessionSettings {
 interface SessionShared {
   readonly approvals: Pick<
     SandboxAuthority,
-    "approvalHook" | "approve" | "onApprovalRequest"
+    "approvalHook" | "onApprovalRequest"
   >;
   readonly hostTools: ToolSet;
 }
@@ -178,7 +174,6 @@ export async function createSandboxSession(
       ...(authority.approvalHook
         ? { approvalHook: authority.approvalHook }
         : {}),
-      ...(authority.approve ? { approve: authority.approve } : {}),
       async onApprovalRequest(request) {
         settings.write({ request, type: "harness-approval" });
         await authority.onApprovalRequest?.(request);
@@ -211,6 +206,7 @@ function builtinSession(
     autoApprovalHook: settings.autoApprovalHook,
     callerHook: approvals.approvalHook,
     ceiling: settings.runtimeModeCeiling,
+    interactiveHook: settings.interactiveApprovalHook,
     nativeAutoReview: false,
     profileForMode: (mode) =>
       withDefaultSkillTools(options.profile ?? BUILTIN_SCHEDULED_PROFILE, mode),
@@ -219,22 +215,10 @@ function builtinSession(
   });
   const { authorization, principalAttributes } = options.authority;
   const delegated = (settings.delegation?.depth ?? 0) > 0;
-  const permission = createHarnessPermission({
-    agentId: settings.agentId,
-    ...(settings.authoritySessionId === undefined
-      ? {}
-      : { authoritySessionId: settings.authoritySessionId }),
-    authorization,
-    ...(principalAttributes === undefined ? {} : { principalAttributes }),
-    profile,
-    ...(delegated ? { skipProfileGrants: true } : {}),
-    store: settings.store,
-    ...approvals,
-    ...(approvalHook === undefined ? {} : { approvalHook }),
-  });
   return createBuiltinCodingHarness(
     {
       agentId: settings.agentId,
+      ...(approvalHook === undefined ? {} : { approvalHook }),
       ...(settings.authoritySessionId === undefined
         ? {}
         : { authoritySessionId: settings.authoritySessionId }),
@@ -244,12 +228,16 @@ function builtinSession(
       maxSteps: profile.maxSteps,
       model,
       ...(settings.observe ? { observe: settings.observe } : {}),
-      permission: (request) =>
-        permission({
-          ...request,
-          activityId: request.activityId ?? settings.parentActivityId,
-        }),
+      ...(approvals.onApprovalRequest === undefined
+        ? {}
+        : { onApprovalRequest: approvals.onApprovalRequest }),
+      ...(settings.parentActivityId === undefined
+        ? {}
+        : { parentActivityId: settings.parentActivityId }),
+      ...(principalAttributes === undefined ? {} : { principalAttributes }),
+      profile,
       sessionId: settings.sessionId,
+      ...(delegated ? { skipProfileGrants: true } : {}),
       store: settings.store,
       tools: {
         ...hostTools,
@@ -365,7 +353,6 @@ async function cliSession(
 
   return await openDriverSession({
     agentId: settings.agentId,
-    ...(approvals.approve === undefined ? {} : { approve: approvals.approve }),
     ...(settings.authoritySessionId === undefined
       ? {}
       : { authoritySessionId: settings.authoritySessionId }),
@@ -381,6 +368,9 @@ async function cliSession(
       ? {}
       : { callerApprovalHook: approvals.approvalHook }),
     compaction: options.compaction,
+    ...(settings.interactiveApprovalHook === undefined
+      ? {}
+      : { interactiveApprovalHook: settings.interactiveApprovalHook }),
     createDriver: async () => {
       const reserved = [
         ...(settings.execution?.guest?.reservedEnvironment ?? []),

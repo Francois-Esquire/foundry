@@ -396,7 +396,7 @@ export class ModuleAuthoring {
     try {
       await seedWorkspace(loan.container, source, signal);
       await this.#runner({
-        approve: live.inputs.approval(callbacks),
+        approvalHook: live.inputs.approval(callbacks),
         container: loan.container,
         context,
         maxSteps: limits.maxSteps,

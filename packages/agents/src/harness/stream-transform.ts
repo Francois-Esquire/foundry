@@ -26,6 +26,11 @@ import type {
 import { normalizeUsage } from "../session/metadata";
 import { keptValue, stringifyValue } from "../session/serialize";
 
+import {
+  createDenialLog,
+  type DenialLog,
+  readToolDenialReason,
+} from "./denials";
 import { createEventQueue } from "./event-queue";
 import type { PartPolicy } from "./part-policy";
 import { applyPartPolicy } from "./part-policy";
@@ -56,6 +61,7 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
   clock?: () => number;
   commit?: (message: SessionMessage) => Promise<SessionMessage>;
   deadlineMs?: number;
+  denials?: DenialLog;
   discardEvents?: boolean;
   handlers?: StreamHandlers;
   isQuestionTool?: (toolName: string) => boolean;
@@ -74,24 +80,6 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
 }
 
 type AccumulatingPart = Extract<SessionPart, { type: "text" | "reasoning" }>;
-
-type DeniedReasonReader = (
-  toolCallId: string,
-  output?: unknown
-) => string | undefined;
-
-const deniedReasonReaders = new WeakMap<
-  AsyncIterable<StreamPart>,
-  DeniedReasonReader
->();
-
-export function bindDeniedReasonReader(
-  source: AsyncIterable<StreamPart>,
-  reader: DeniedReasonReader
-): AsyncIterable<StreamPart> {
-  deniedReasonReaders.set(source, reader);
-  return source;
-}
 
 const CANCELLED = Symbol("stream-cancelled");
 
@@ -229,12 +217,11 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
     let finish: FinishPart | undefined;
-    const deniedReasons = new Map<string, string>();
+    const denials = options.denials ?? createDenialLog();
     let hasApprovalRequest = false;
     let hasDeferredQuestion = false;
     let yielded = false;
     let unkept: Error | undefined;
-    let takeDeniedReason: DeniedReasonReader | undefined;
 
     const flushOpen = async (bestEffort = false) => {
       if (open === undefined || options.partPolicy === undefined) {
@@ -427,10 +414,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     const toolOutputDenied = async (
       part: Extract<SdkStreamPart, { type: "tool-output-denied" }>
     ) => {
-      const reason =
-        deniedReasons.get(part.toolCallId) ??
-        takeDeniedReason?.(part.toolCallId);
-      deniedReasons.delete(part.toolCallId);
+      const reason = denials.take(part.toolCallId);
       const stored = await append({
         ...(reason === undefined ? {} : { reason }),
         status: "denied",
@@ -524,7 +508,8 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const kept = keptToolResult(part, (error) => {
         unkept ??= error;
       });
-      const deniedReason = takeDeniedReason?.(part.toolCallId, part.output);
+      const loggedReason = denials.take(part.toolCallId);
+      const deniedReason = readToolDenialReason(part.output) ?? loggedReason;
       if (deniedReason !== undefined) {
         await emitDeniedToolResult(part, kept, deniedReason);
         return;
@@ -629,7 +614,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           break;
         case "tool-approval-response":
           if (!part.approved && part.reason !== undefined) {
-            deniedReasons.set(part.toolCall.toolCallId, part.reason);
+            denials.record(part.toolCall.toolCallId, part.reason);
           }
           break;
         case "tool-output-denied":
@@ -732,7 +717,6 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       if (resolved === undefined) {
         return;
       }
-      takeDeniedReason = deniedReasonReaders.get(resolved);
       const iterator = resolved[Symbol.asyncIterator]();
       activeIterator = iterator;
       let streamDone = false;

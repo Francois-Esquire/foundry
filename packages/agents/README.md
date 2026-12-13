@@ -135,12 +135,15 @@ compaction: {
 The same thing without a conversation. Use it when the caller owns history.
 
 ```typescript
-type AgentHarnessSettings = Omit<LoopAgentSettings, "toolsContext"> & {
+type AgentHarnessSettings = Omit<LoopAgentSettings, "toolApproval" | "toolsContext"> & {
   toolsContext?: Record<string, unknown>; // the one object every tool receives as `context`
   sessionId?: string; // fixed at construction; default: context.sessionId, else a fresh UUID
   authorization?: Authorization; // default: empty, fail-closed Authorization (no grants)
   authoritySessionId?: string;
-  permission?: HarnessPermissionCallback; // live approval, claimed before execution
+  approvalHook?: ApprovalHook; // live approval hook, evaluated before execution
+  onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
+  parentActivityId?: string;
+  profile?: HarnessPermissionProfile;
   agentId?: string; // default: "agent"
   agentGeneration?: number;
 };
@@ -209,7 +212,7 @@ must set `agentId`, `authorization`, `tools`, and `maxSteps`.
 Runs an external CLI harness — a `HarnessTurnDriver` — behind the same
 `HarnessSession` surface. Its native activity, tool events, and approvals are
 persisted to `settings.store`, and its permission requests are decided against
-`settings.authorization` (asking the host's `approve` callback when one is set).
+`settings.authorization` (calling `settings.approvalHook` when one is set).
 Requires `agentId`, `authorization`, `profile`, `store`, and `model` (a `ModelRoute`).
 
 ---
@@ -640,11 +643,10 @@ const harness = new AgentHarness({ agentId: "coder", authorization, model });
 ```
 
 `AgentHarness` defaults to an empty, fail-closed `Authorization` instance with
-no grants. Without a `permission` callback, `authorization.check()` runs in
-`needsApproval` (repeatable and side-effect-free), while
-`authorization.authorize()` claims the invocation immediately before execution
-— keyed by a stable `invocationId` — and wires `permit.signal` into the tool's
-`abortSignal`, releasing the permit in `finally`.
+no grants. Tool calls pass through one `ToolCheckpoint` (`authorization.check()`
+→ optional `approvalHook` → `authorization.authorize()`), keyed by a stable
+`invocationId`, wiring `permit.signal` into the tool's `abortSignal` and
+releasing the permit in `finally`.
 
 `explainCapability` is the human framing an approval dialog shows;
 `describeCapability` is the flat line an audit log wants. This entry is

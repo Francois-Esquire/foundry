@@ -215,7 +215,6 @@ type SessionAuthorityOverride = Partial<
   Pick<
     HarnessAuthoritySettings,
     | "approvalHook"
-    | "approve"
     | "authorization"
     | "onApprovalRequest"
     | "principalAttributes"

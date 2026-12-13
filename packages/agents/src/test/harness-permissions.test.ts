@@ -4,6 +4,7 @@ import {
   capabilityToAccessRequest,
   capabilityToScope,
   createMemoryAuthorization,
+  HOST_APPROVER,
 } from "@foundry/agents/authorization";
 import {
   type ApprovalHook,
@@ -16,17 +17,13 @@ import {
   createHarnessActivityRecorder,
   createHarnessPermission,
   DEFAULT_ALLOWED_SKILL_TOOLS,
-  type DriverSessionSettings,
+  type HarnessActivity,
   type HarnessActivityEvent,
   type HarnessAuthoritySettings,
-  type HarnessPermissionProfile,
   type HarnessPermissionRequest,
-  type HarnessTurnDriver,
   redactHarnessDetail,
   redactHarnessSummary,
-  reduceHarnessActivities,
   resolveHarnessApproval,
-  type StreamPart,
   summarizeHarnessInput,
 } from "@foundry/agents/harness";
 import { Sessions } from "@foundry/agents/session";
@@ -34,6 +31,17 @@ import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { describe, expect, it, vi } from "vitest";
+import {
+  activitiesOf,
+  bash,
+  driverSettings,
+  forever,
+  nativeDriver,
+  partsOf,
+  profile,
+  releasePermit,
+  withStoreFaults,
+} from "./fixtures/harness";
 import {
   createPermissiveAuthorization,
   denyAction,
@@ -44,114 +52,40 @@ import { textDelta } from "./helpers/stream-parts";
 
 const sqlite = libsqlDatabases("memory");
 
-type RunOptions = Parameters<HarnessTurnDriver["run"]>[0];
-
-type Script = (
-  options: RunOptions
-) => Promise<readonly StreamPart[]> | readonly StreamPart[];
-
-const done: Script = () => [textDelta("done")];
-
-function nativeDriver(
-  scripts: Script[] = [],
-  extra: Partial<HarnessTurnDriver> = {}
+async function authority(
+  mode: "scheduled" | "attended" = "scheduled",
+  overrides: Partial<HarnessAuthoritySettings> = {}
 ) {
-  const received: RunOptions[] = [];
-  const driver: HarnessTurnDriver = {
-    capabilities: { interruption: true, steering: false },
-    id: "native",
-    async run(options) {
-      received.push(options);
-      const scripted = (scripts.shift() ?? done)(options);
-      const parts = Array.isArray(scripted) ? scripted : await scripted;
-      return {
-        async *[Symbol.asyncIterator]() {
-          for (const part of parts) {
-            yield part;
-          }
-        },
-      };
-    },
-    ...extra,
-  };
-  return { driver, received };
-}
-
-function profile(
-  overrides: Partial<HarnessPermissionProfile> = {}
-): HarnessPermissionProfile {
-  return {
-    allowedTools: [],
-    disallowedTools: [],
-    maxSteps: 10,
-    mode: "scheduled",
-    unresolved: "deny",
-    ...overrides,
-  };
-}
-
-function settings(
-  overrides: Partial<DriverSessionSettings> = {}
-): DriverSessionSettings {
-  return {
+  const authorization = createMemoryAuthorization();
+  const store = new MemorySessionStore();
+  await new Sessions({ store }).createSession({ id: "session" });
+  const config: HarnessAuthoritySettings = {
+    agentGeneration: 2,
     agentId: "coder",
-    authorization: createMemoryAuthorization(),
-    model: { harness: "native", id: "model" },
-    profile: profile(),
-    sessionId: "session",
-    store: new MemorySessionStore(),
+    authorization,
+    profile: profile({ mode, unresolved: "ask" }),
+    store,
     ...overrides,
   };
+  return { authorization, config, store };
 }
 
-async function partsOf(store: SessionStore, sessionId: string) {
-  return (await store.listMessages(sessionId)).flatMap(
-    (message) => message.parts
-  );
-}
+const secret = () => bash("echo API_KEY=private-value", "call-1");
 
-async function activitiesOf(store: SessionStore, sessionId: string) {
-  return reduceHarnessActivities(await store.listMessages(sessionId));
-}
-
-function bash(
-  command: string,
+const toolReq = (
+  toolName: string,
   toolCallId: string,
   overrides: Partial<HarnessPermissionRequest> = {}
-): HarnessPermissionRequest {
-  return {
-    input: { command },
-    sessionId: "session",
-    signal: new AbortController().signal,
-    toolCallId,
-    toolName: "Bash",
-    ...overrides,
-  };
-}
+): HarnessPermissionRequest => ({
+  input: {},
+  sessionId: "session",
+  signal: new AbortController().signal,
+  toolCallId,
+  toolName,
+  ...overrides,
+});
 
-const forever = () => new Promise<never>(() => undefined);
-
-describe("harness permission", () => {
-  async function authority(
-    mode: "scheduled" | "attended" = "scheduled",
-    overrides: Partial<HarnessAuthoritySettings> = {}
-  ) {
-    const authorization = createMemoryAuthorization();
-    const store = new MemorySessionStore();
-    await new Sessions({ store }).createSession({ id: "session" });
-    const config: HarnessAuthoritySettings = {
-      agentGeneration: 2,
-      agentId: "coder",
-      authorization,
-      profile: profile({ mode, unresolved: "ask" }),
-      store,
-      ...overrides,
-    };
-    return { authorization, config, store };
-  }
-
-  const secret = () => bash("echo API_KEY=private-value", "call-1");
-
+describe("harness permissions and approval hooks", () => {
   it("awaits deferred request publication before returning the denial", async () => {
     let publish!: () => void;
     let published = false;
@@ -171,24 +105,40 @@ describe("harness permission", () => {
     expect(finished, "waits for publication").toBe(false);
     publish();
     expect(await pending, "denied").toMatchObject({ behavior: "deny" });
+
+    const failing = await authority("scheduled", {
+      onApprovalRequest: () => Promise.reject(new Error("publish boom")),
+    });
+    await expect(
+      createHarnessPermission(failing.config)(secret()),
+      "deferred publication failure rejects"
+    ).rejects.toThrow("publish boom");
+    expect(
+      await failing.authorization.listGrants({ state: "pending" }),
+      "failed deferred publication revokes pending grant"
+    ).toHaveLength(0);
   });
 
   it("asks an attended approver live, remembers its answers, and cancels abandoned asks", async () => {
     const answers: unknown[] = [];
     const published: string[] = [];
-    let respond: (request: { title?: string }) => Promise<{
-      approved: boolean;
-      lifetime?: "session" | "persistent" | "once";
-      reason?: string;
-    }> = () => Promise.resolve({ approved: true, lifetime: "session" });
+    let respond: (request: { title?: string }) => Promise<
+      | {
+          decision: "allow";
+          lifetime?: "session" | "persistent" | "once";
+          reason?: string;
+        }
+      | { decision: "deny"; reason?: string }
+    > = () => Promise.resolve({ decision: "allow", lifetime: "session" });
     const { authorization, config, store } = await authority("attended", {
-      approve: (request) => {
+      approvalHook: async (request) => {
+        await request.publishLive();
         answers.push({
           input: request.input,
           inputSummary: request.inputSummary,
           title: request.title,
         });
-        return respond(request);
+        return await respond(request);
       },
       onApprovalRequest: (request) => {
         published.push(JSON.stringify(request));
@@ -206,9 +156,7 @@ describe("harness permission", () => {
       firstAllowed.behavior === "allow" && firstAllowed.signal,
       "returns live permit signal"
     ).toBeInstanceOf(AbortSignal);
-    if (firstAllowed.behavior === "allow") {
-      firstAllowed.release?.();
-    }
+    releasePermit(firstAllowed);
     expect(answers, "exact input to approver only").toEqual([
       {
         input: { command: "echo API_KEY=private-value" },
@@ -216,15 +164,12 @@ describe("harness permission", () => {
         title: "Run token=[redacted]",
       },
     ]);
-    const secondAllowed = await createHarnessPermission(config)(
-      bash("echo again", "call-2")
-    );
-    expect(secondAllowed, "session grant remembered").toMatchObject({
-      behavior: "allow",
-    });
-    if (secondAllowed.behavior === "allow") {
-      secondAllowed.release?.();
-    }
+    expect(
+      releasePermit(
+        await createHarnessPermission(config)(bash("echo again", "call-2"))
+      ),
+      "session grant remembered"
+    ).toMatchObject({ behavior: "allow" });
     expect(answers, "no second ask").toHaveLength(1);
     expect(
       (await authorization.listGrants({ state: "active" })).some(
@@ -236,26 +181,27 @@ describe("harness permission", () => {
     ).toBe(true);
 
     const other = await authority("attended", {
-      approve: (request) => respond(request),
+      approvalHook: async (request) => {
+        await request.publishLive();
+        return await respond(request);
+      },
     });
-    respond = () => Promise.resolve({ approved: false, reason: "Not now." });
+    const otherPerm = () => createHarnessPermission(other.config);
+    respond = () => Promise.resolve({ decision: "deny", reason: "Not now." });
     expect(
-      await createHarnessPermission(other.config)(bash("ls", "call-3")),
+      await otherPerm()(bash("ls", "call-3")),
       "denied with reason"
     ).toEqual({ behavior: "deny", message: "Not now." });
-    respond = () => Promise.resolve({ approved: false });
+    respond = () => Promise.resolve({ decision: "deny" });
     expect(
-      await createHarnessPermission(other.config)(bash("ls", "call-4")),
+      await otherPerm()(bash("ls", "call-4")),
       "denied without reason"
     ).toEqual({ behavior: "deny", message: "Denied by approver." });
-    respond = () => Promise.resolve({ approved: true });
-    const onceAllowed = await createHarnessPermission(other.config)(
-      bash("ls", "call-5")
-    );
-    expect(onceAllowed, "approved once").toMatchObject({ behavior: "allow" });
-    if (onceAllowed.behavior === "allow") {
-      onceAllowed.release?.();
-    }
+    respond = () => Promise.resolve({ decision: "allow" });
+    expect(
+      releasePermit(await otherPerm()(bash("ls", "call-5"))),
+      "approved once"
+    ).toMatchObject({ behavior: "allow" });
     expect(
       (await partsOf(other.store, "session"))
         .filter((part) => part.type === "tool_approval_response")
@@ -265,7 +211,7 @@ describe("harness permission", () => {
 
     respond = () => Promise.reject(new Error("approver crashed: secret-stack"));
     expect(
-      await createHarnessPermission(other.config)(bash("ls", "call-6")),
+      await otherPerm()(bash("ls", "call-6")),
       "approver failure fails closed without leaking internal error"
     ).toEqual({ behavior: "deny", message: "Approval hook failed." });
 
@@ -275,7 +221,7 @@ describe("harness permission", () => {
       return forever();
     };
     const controller = new AbortController();
-    const abandoned = createHarnessPermission(other.config)(
+    const abandoned = otherPerm()(
       bash("ls", "call-7", { signal: controller.signal })
     );
     const rejected = expect(abandoned, "abandoned").rejects.toThrow(
@@ -317,9 +263,10 @@ describe("harness permission", () => {
   it("keeps explicit policy denials ahead of profiles and grants", async () => {
     const asked: string[] = [];
     const { authorization, config } = await authority("attended", {
-      approve: (request) => {
+      approvalHook: async (request) => {
+        await request.publishLive();
         asked.push(request.toolName);
-        return Promise.resolve({ approved: true });
+        return { decision: "allow" };
       },
     });
     await grantCapability(
@@ -390,27 +337,27 @@ describe("harness permission", () => {
     ).toMatchObject({ kind: "ask" });
   });
 
-  it("resolves approvals without their recorded request and refuses foreign ones", async () => {
+  it("resolves deferred approvals across capability kinds, enforces session/persistent lifetimes, and refuses foreign grants", async () => {
     const { authorization, config } = await authority();
-    await createHarnessPermission(config)(secret());
+    const permission = () => createHarnessPermission(config);
+    await permission()(secret());
     const [pending] = await authorization.listGrants({ state: "pending" });
     if (!pending) {
       throw new Error("No pending grant.");
     }
     await new Sessions({ store: config.store }).createSession({ id: "other" });
+    await expect(
+      resolveHarnessApproval(config, "other", pending.id, { approved: true }),
+      "deferred approval refuses once lifetime"
+    ).rejects.toThrow("requires a session or persistent grant");
     await resolveHarnessApproval(config, "other", pending.id, {
       approved: true,
       lifetime: "session",
     });
-    const afterResolve = await createHarnessPermission(config)(
-      bash("ls", "after")
-    );
-    expect(afterResolve, "session grant from attributes").toMatchObject({
-      behavior: "allow",
-    });
-    if (afterResolve.behavior === "allow") {
-      afterResolve.release?.();
-    }
+    expect(
+      releasePermit(await permission()(bash("ls", "after"))),
+      "session grant from attributes"
+    ).toMatchObject({ behavior: "allow" });
 
     const capabilities = [
       {
@@ -452,17 +399,14 @@ describe("harness permission", () => {
     ] as const;
 
     for (const [index, entry] of capabilities.entries()) {
-      await createHarnessPermission(config)({
-        capability: entry.capability,
-        input: {},
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: entry.source,
-        toolCallId: `cap-${index}`,
-        toolName: entry.toolName,
-      });
+      await permission()(
+        toolReq(entry.toolName, `cap-${index}`, {
+          capability: entry.capability,
+          source: entry.source,
+        })
+      );
       const [targetGrant] = await authorization.listGrants({
-        invocationId: `coder:session:cap-${index}`,
+        invocationId: `coder@2:session:cap-${index}`,
         state: "pending",
       });
       expect(targetGrant, `${entry.capability.kind} pending`).toBeDefined();
@@ -470,30 +414,19 @@ describe("harness permission", () => {
         approved: true,
         lifetime: "persistent",
       });
-      const allowed = await createHarnessPermission(config)({
-        capability: entry.capability,
-        input: {},
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: entry.source,
-        toolCallId: `cap-after-${index}`,
-        toolName: entry.toolName,
-      });
-      expect(allowed, `${entry.capability.kind} resolved`).toMatchObject({
-        behavior: "allow",
-      });
-      if (allowed.behavior === "allow") {
-        allowed.release?.();
-      }
+      expect(
+        releasePermit(
+          await permission()(
+            toolReq(entry.toolName, `cap-after-${index}`, {
+              capability: entry.capability,
+              source: entry.source,
+            })
+          )
+        ),
+        `${entry.capability.kind} resolved`
+      ).toMatchObject({ behavior: "allow" });
     }
 
-    await expect(
-      resolveHarnessApproval(config, "session", "missing", {
-        approved: true,
-        lifetime: "persistent",
-      }),
-      "unknown approval"
-    ).rejects.toThrow("does not belong");
     const external = await authorization.request({
       holder: agentPrincipalMatcher("coder", 2),
       invocationId: "external",
@@ -508,63 +441,58 @@ describe("harness permission", () => {
       approved: true,
       lifetime: "persistent",
     });
-    const grepAllowed = await createHarnessPermission(config)({
-      ...bash("ls", "grep"),
-      input: { pattern: "x" },
-      toolName: "grep",
-    });
-    expect(grepAllowed, "capability from grant scope").toMatchObject({
-      behavior: "allow",
-    });
-    if (grepAllowed.behavior === "allow") {
-      grepAllowed.release?.();
-    }
+    expect(
+      releasePermit(
+        await permission()(toolReq("grep", "grep", { input: { pattern: "x" } }))
+      ),
+      "capability from grant scope"
+    ).toMatchObject({ behavior: "allow" });
+
     const shared = await createPermissiveAuthorization({
       actions: ["tool.call"],
     });
     const [anyone] = await shared.listGrants({ state: "active" });
-    await expect(
-      resolveHarnessApproval(
+    for (const [label, targetConfig, grantId] of [
+      ["unknown approval", config, "missing"],
+      [
+        "grant held by anyone",
         { ...config, authorization: shared },
-        "session",
         anyone?.id ?? "",
-        { approved: true, lifetime: "persistent" }
-      ),
-      "grant held by anyone"
-    ).rejects.toThrow("does not belong");
+      ],
+      [
+        "unversioned agent",
+        { ...config, agentGeneration: undefined },
+        pending.id,
+      ],
+      ["other agent", { ...config, agentId: "someone" }, pending.id],
+    ] as const) {
+      await expect(
+        resolveHarnessApproval(targetConfig, "session", grantId, {
+          approved: true,
+          lifetime: "persistent",
+        }),
+        label
+      ).rejects.toThrow("does not belong");
+    }
+
     const broken = await authority("scheduled", {
       profile: profile({ allowedTools: ["Bash(ls"], unresolved: "ask" }),
     });
-    const permission = createHarnessPermission(broken.config);
+    const brokenPerm = createHarnessPermission(broken.config);
     for (const attempt of ["first", "retry"]) {
       await expect(
-        permission(bash("ls", attempt)),
+        brokenPerm(bash("ls", attempt)),
         `invalid profile ${attempt}`
       ).rejects.toThrow("Invalid harness permission rule");
     }
-    await expect(
-      resolveHarnessApproval(
-        { ...config, agentGeneration: undefined },
-        "session",
-        pending.id,
-        { approved: true, lifetime: "persistent" }
-      ),
-      "unversioned agent"
-    ).rejects.toThrow("does not belong");
-    await expect(
-      resolveHarnessApproval(
-        { ...config, agentId: "someone" },
-        "session",
-        pending.id,
-        { approved: true, lifetime: "persistent" }
-      ),
-      "other agent"
-    ).rejects.toThrow("does not belong");
   });
 
   it("denies unresolved requests outright when the profile says deny", async () => {
     const { authorization, config } = await authority("attended", {
-      approve: () => Promise.resolve({ approved: true }),
+      approvalHook: (request) =>
+        request.profile.unresolved === "ask"
+          ? { decision: "allow" }
+          : { decision: "defer" },
       profile: profile({ mode: "attended", unresolved: "deny" }),
     });
     expect(
@@ -581,18 +509,15 @@ describe("harness permission", () => {
     ).toHaveLength(1);
   });
 
-  it("composes approval hooks, enforces deny restrictions on updatedInput, and supports default skill grants", async () => {
+  it("composes approval hooks, enforces deny restrictions on updatedInput, and keeps automated hooks silent until deferred", async () => {
     const order: string[] = [];
     const deferredEvents: { approvalMode: string; toolName: string }[] = [];
     const autoApprove: ApprovalHook = (context) => {
       order.push(`auto:${context.toolName}`);
-      if (
-        context.toolName === "Bash" &&
+      return context.toolName === "Bash" &&
         (context.input as { command?: string }).command === "echo safe"
-      ) {
-        return { decision: "allow", reason: "auto-approved" };
-      }
-      return { decision: "defer" };
+        ? { decision: "allow", reason: "auto-approved" }
+        : { decision: "defer" };
     };
     const validator: ApprovalHook = (context) => {
       order.push(`validator:${context.toolName}`);
@@ -636,23 +561,14 @@ describe("harness permission", () => {
       "load_skill",
     ]);
     for (const skillTool of DEFAULT_ALLOWED_SKILL_TOOLS) {
-      const skillAllowed = await permission({
-        input: {},
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: "skill",
-        toolCallId: `skill-${skillTool}`,
-        toolName: skillTool,
-      });
       expect(
-        skillAllowed,
+        releasePermit(
+          await permission(
+            toolReq(skillTool, `skill-${skillTool}`, { source: "skill" })
+          )
+        ),
         `${skillTool} allowed by default profile`
-      ).toMatchObject({
-        behavior: "allow",
-      });
-      if (skillAllowed.behavior === "allow") {
-        skillAllowed.release?.();
-      }
+      ).toMatchObject({ behavior: "allow" });
     }
     expect(order, "default skill grants never hit hooks").toEqual([]);
 
@@ -661,34 +577,20 @@ describe("harness permission", () => {
     });
     const defaultSkillPerm = createHarnessPermission(defaultSkillAuth.config);
     for (const skillTool of DEFAULT_ALLOWED_SKILL_TOOLS) {
-      const skillRes = await defaultSkillPerm({
-        input: {},
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: "skill",
-        toolCallId: `def-skill-${skillTool}`,
-        toolName: skillTool,
-      });
       expect(
-        skillRes,
+        releasePermit(
+          await defaultSkillPerm(
+            toolReq(skillTool, `def-skill-${skillTool}`, { source: "skill" })
+          )
+        ),
         `default profile allows skill:${skillTool}`
-      ).toMatchObject({
-        behavior: "allow",
-      });
-      if (skillRes.behavior === "allow") {
-        skillRes.release?.();
-      }
-      for (const nonSkillSource of ["declared", "mcp"] as const) {
+      ).toMatchObject({ behavior: "allow" });
+      for (const source of ["declared", "mcp"] as const) {
         expect(
-          await defaultSkillPerm({
-            input: {},
-            sessionId: "session",
-            signal: new AbortController().signal,
-            source: nonSkillSource,
-            toolCallId: `def-${nonSkillSource}-${skillTool}`,
-            toolName: skillTool,
-          }),
-          `default profile asks for ${nonSkillSource}:${skillTool}`
+          await defaultSkillPerm(
+            toolReq(skillTool, `def-${source}-${skillTool}`, { source })
+          ),
+          `default profile asks for ${source}:${skillTool}`
         ).toMatchObject({
           behavior: "deny",
           deferred: true,
@@ -696,69 +598,11 @@ describe("harness permission", () => {
         });
       }
     }
-    const bareAllowCompiled = compileHarnessProfile(
-      profile({ allowedTools: ["load_skill"] }),
-      { agentId: "coder", sessionId: "session" }
-    );
-    expect(
-      bareAllowCompiled.grants[0]?.scope,
-      "user-authored bare rule keeps no source constraint"
-    ).toEqual({
-      action: "tool.call",
-      target: { kind: "exact", value: "load_skill" },
-    });
 
-    const reconcileAuth = await createMemoryAuthorization();
-    await applyHarnessProfile(
-      reconcileAuth,
-      profile({ allowedTools: ["skill:list_skills"] }),
-      { agentId: "coder", sessionId: "reconcile-skill-session" }
-    );
-    await applyHarnessProfile(reconcileAuth, createDefaultHarnessProfile(), {
-      agentId: "coder",
-      sessionId: "reconcile-skill-session",
-    });
-    const activeAfterSwitch = await reconcileAuth.listGrants({
-      sessionId: "reconcile-skill-session",
-      state: "active",
-    });
     expect(
-      activeAfterSwitch.map((grant) => grant.scope),
-      "switching from explicit skill:list_skills to default profile replaces unrestricted grant with source-scoped defaults"
-    ).toEqual([
-      {
-        action: "tool.call",
-        constraints: { source: { op: "eq", value: "skill" } },
-        target: { kind: "exact", value: "list_skills" },
-      },
-      {
-        action: "tool.call",
-        constraints: { source: { op: "eq", value: "skill" } },
-        target: { kind: "exact", value: "load_skill" },
-      },
-    ]);
-    const revokedAfterSwitch = await reconcileAuth.listGrants({
-      sessionId: "reconcile-skill-session",
-      state: "revoked",
-    });
-    expect(
-      revokedAfterSwitch.map((grant) => grant.scope),
-      "explicit skill:list_skills grant is revoked during reconciliation"
-    ).toEqual([
-      {
-        action: "tool.call",
-        target: { kind: "exact", value: "skill:list_skills" },
-      },
-    ]);
-
-    const autoResult = await permission(bash("echo safe", "hook-1"));
-    expect(autoResult, "first hook settles allow").toMatchObject({
-      behavior: "allow",
-    });
-    if (autoResult.behavior === "allow") {
-      autoResult.release?.();
-    }
-
+      releasePermit(await permission(bash("echo safe", "hook-1"))),
+      "first hook settles allow"
+    ).toMatchObject({ behavior: "allow" });
     expect(
       await permission(bash("rm -rf /", "hook-2")),
       "validator hook denies"
@@ -766,7 +610,6 @@ describe("harness permission", () => {
       behavior: "deny",
       message: "Validator rejected destructive rm.",
     });
-
     expect(
       await permission(bash("echo rewrite-blocked", "hook-3")),
       "updatedInput cannot bypass deny restriction"
@@ -774,16 +617,13 @@ describe("harness permission", () => {
       behavior: "deny",
       message: "Denied by harness profile.",
     });
-
-    const rewritten = await permission(bash("echo rewrite-safe", "hook-4"));
-    expect(rewritten, "safe updatedInput allowed").toMatchObject({
+    expect(
+      releasePermit(await permission(bash("echo rewrite-safe", "hook-4"))),
+      "safe updatedInput allowed"
+    ).toMatchObject({
       behavior: "allow",
       updatedInput: { command: "echo sanitized" },
     });
-    if (rewritten.behavior === "allow") {
-      rewritten.release?.();
-    }
-
     expect(
       await permission(bash("echo needs-human", "hook-5")),
       "deferred hook interrupts when unresolved is ask"
@@ -806,6 +646,21 @@ describe("harness permission", () => {
         kind: "web.fetch",
       }),
     });
+    const resolveFetch = (input: unknown) => ({
+      domain: new URL((input as { url: string }).url).hostname,
+      kind: "web.fetch" as const,
+    });
+    const fetchReq = (
+      url: string,
+      toolCallId: string,
+      extra: Partial<HarnessPermissionRequest> = {}
+    ) =>
+      toolReq("fetch", toolCallId, {
+        capability: { domain: new URL(url).hostname, kind: "web.fetch" },
+        input: { url },
+        source: "declared",
+        ...extra,
+      });
     const fetchPermission = createHarnessPermission({
       ...config,
       approvalHook: ({ input }) => ({
@@ -816,46 +671,27 @@ describe("harness permission", () => {
             : { url: "https://good.example.com" },
       }),
     });
-    const resolveFetch = (input: unknown) => ({
-      domain: new URL((input as { url: string }).url).hostname,
-      kind: "web.fetch" as const,
-    });
     expect(
-      await fetchPermission({
-        capability: { domain: "start.example.com", kind: "web.fetch" },
-        input: { url: "https://start.example.com" },
-        resolveCapability: resolveFetch,
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: "declared",
-        toolCallId: "fetch-blocked",
-        toolName: "fetch",
-      }),
+      await fetchPermission(
+        fetchReq("https://start.example.com", "fetch-blocked", {
+          resolveCapability: resolveFetch,
+        })
+      ),
       "dynamic capability updatedInput re-checks deny restriction"
-    ).toEqual({
-      behavior: "deny",
-      message: "External domain blocked.",
-    });
-    const fetchAllowed = await fetchPermission({
-      capability: { domain: "other.example.com", kind: "web.fetch" },
-      input: { url: "https://other.example.com" },
-      resolveCapability: resolveFetch,
-      sessionId: "session",
-      signal: new AbortController().signal,
-      source: "declared",
-      toolCallId: "fetch-ok",
-      toolName: "fetch",
-    });
+    ).toEqual({ behavior: "deny", message: "External domain blocked." });
     expect(
-      fetchAllowed,
+      releasePermit(
+        await fetchPermission(
+          fetchReq("https://other.example.com", "fetch-ok", {
+            resolveCapability: resolveFetch,
+          })
+        )
+      ),
       "dynamic capability updatedInput re-scopes and permits"
     ).toMatchObject({
       behavior: "allow",
       updatedInput: { url: "https://good.example.com" },
     });
-    if (fetchAllowed.behavior === "allow") {
-      fetchAllowed.release?.();
-    }
 
     const mutateAuth = await authority("attended", {
       approvalHook: (context) => {
@@ -867,21 +703,15 @@ describe("harness permission", () => {
       }),
     });
     const originalCall = bash("echo safe-command", "mutate-1");
-    const mutateRes = await createHarnessPermission(mutateAuth.config)(
-      originalCall
-    );
     expect(
-      mutateRes,
+      releasePermit(
+        await createHarnessPermission(mutateAuth.config)(originalCall)
+      ),
       "in-place input mutation cannot alter request"
-    ).toMatchObject({
-      behavior: "allow",
-    });
+    ).toMatchObject({ behavior: "allow" });
     expect(originalCall.input, "original input stays isolated").toEqual({
       command: "echo safe-command",
     });
-    if (mutateRes.behavior === "allow") {
-      mutateRes.release?.();
-    }
 
     const noResolverAuth = await authority("attended", {
       approvalHook: () => ({
@@ -890,15 +720,9 @@ describe("harness permission", () => {
       }),
     });
     expect(
-      await createHarnessPermission(noResolverAuth.config)({
-        capability: { domain: "ok.example.com", kind: "web.fetch" },
-        input: { url: "https://ok.example.com" },
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: "declared",
-        toolCallId: "fetch-no-resolver",
-        toolName: "fetch",
-      }),
+      await createHarnessPermission(noResolverAuth.config)(
+        fetchReq("https://ok.example.com", "fetch-no-resolver")
+      ),
       "non-tool.call updatedInput without resolveCapability fails closed"
     ).toEqual({
       behavior: "deny",
@@ -916,23 +740,15 @@ describe("harness permission", () => {
       }),
     });
     expect(
-      await createHarnessPermission(throwingResolverAuth.config)({
-        capability: { domain: "ok.example.com", kind: "web.fetch" },
-        input: { url: "https://ok.example.com" },
-        resolveCapability: () => {
-          throw new Error("internal URL parser exploded");
-        },
-        sessionId: "session",
-        signal: new AbortController().signal,
-        source: "declared",
-        toolCallId: "fetch-bad-resolver",
-        toolName: "fetch",
-      }),
+      await createHarnessPermission(throwingResolverAuth.config)(
+        fetchReq("https://ok.example.com", "fetch-bad-resolver", {
+          resolveCapability: () => {
+            throw new Error("internal URL parser exploded");
+          },
+        })
+      ),
       "throwing resolveCapability fails closed without leaking error"
-    ).toEqual({
-      behavior: "deny",
-      message: "Approval hook failed.",
-    });
+    ).toEqual({ behavior: "deny", message: "Approval hook failed." });
     expect(
       await throwingResolverAuth.authorization.listGrants({ state: "pending" }),
       "pending grant revoked when resolver throws"
@@ -987,16 +803,14 @@ describe("harness permission", () => {
     expect(Object.isFrozen(frozenRes), "authentic allow result is frozen").toBe(
       true
     );
-    if (frozenRes.behavior === "allow") {
-      frozenRes.release?.();
-    }
+    releasePermit(frozenRes);
 
     const persistFailAuth = await authority("attended", {
       approvalHook: () => ({ decision: "deny", reason: "nope" }),
     });
-    vi.spyOn(persistFailAuth.store, "transaction").mockRejectedValueOnce(
-      new Error("disk full")
-    );
+    persistFailAuth.config.store = withStoreFaults(persistFailAuth.store, {
+      transaction: () => Promise.reject(new Error("disk full")),
+    });
     await expect(
       createHarnessPermission(persistFailAuth.config)(
         bash("echo persist-fail", "persist-fail")
@@ -1017,10 +831,7 @@ describe("harness permission", () => {
         input: { fn: () => "x" },
       }),
       "non-cloneable input fails closed"
-    ).toEqual({
-      behavior: "deny",
-      message: "Approval hook failed.",
-    });
+    ).toEqual({ behavior: "deny", message: "Approval hook failed." });
     expect(
       await nonCloneAuth.authorization.listGrants({ state: "pending" }),
       "pending grant revoked on non-cloneable input"
@@ -1030,16 +841,17 @@ describe("harness permission", () => {
     const abortPersistAuth = await authority("attended", {
       approvalHook: () => ({ decision: "allow", lifetime: "persistent" }),
     });
-    const realTransaction = abortPersistAuth.store.transaction.bind(
-      abortPersistAuth.store
-    );
-    vi.spyOn(abortPersistAuth.store, "transaction").mockImplementationOnce(
-      async (work) => {
-        const result = await realTransaction(work);
-        abortPersistController.abort(new Error("cancelled during persist"));
+    let failOnce = true;
+    abortPersistAuth.config.store = withStoreFaults(abortPersistAuth.store, {
+      transaction: async (work) => {
+        const result = await abortPersistAuth.store.transaction(work);
+        if (failOnce) {
+          failOnce = false;
+          abortPersistController.abort(new Error("cancelled during persist"));
+        }
         return result;
-      }
-    );
+      },
+    });
     await expect(
       createHarnessPermission(abortPersistAuth.config)(
         bash("echo abort-persist", "abort-persist", {
@@ -1057,8 +869,10 @@ describe("harness permission", () => {
       "pending grant revoked after abort during persistence"
     ).toHaveLength(0);
   });
+});
 
-  it("compiles and reconciles profile rules", async () => {
+describe("harness profile compilation and reconciliation", () => {
+  it("compiles and reconciles profile rules and default skill scopes", async () => {
     expect(
       [
         "Read",
@@ -1097,6 +911,7 @@ describe("harness permission", () => {
     expect(() => compileHarnessRule("Bash(a*b*)"), "inner wildcard").toThrow(
       "only a trailing wildcard"
     );
+
     const compiled = compileHarnessProfile(
       profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
       { agentId: "coder", sessionId: "session" }
@@ -1111,6 +926,16 @@ describe("harness permission", () => {
     expect(compiled.restrictions, "restriction").toMatchObject([
       { kind: "deny", reason: "Denied by harness profile." },
     ]);
+    expect(
+      compileHarnessProfile(profile({ allowedTools: ["load_skill"] }), {
+        agentId: "coder",
+        sessionId: "session",
+      }).grants[0]?.scope,
+      "user-authored bare rule keeps no source constraint"
+    ).toEqual({
+      action: "tool.call",
+      target: { kind: "exact", value: "load_skill" },
+    });
 
     const authorization = createMemoryAuthorization();
     const options = { agentGeneration: 1, agentId: "coder", sessionId: "s" };
@@ -1147,6 +972,92 @@ describe("harness permission", () => {
       ),
       "old grant revoked"
     ).toEqual(["harness-profile:s:coder:1:allow:0:Read"]);
+
+    await applyHarnessProfile(
+      authorization,
+      profile({ allowedTools: [], disallowedTools: [] }),
+      options
+    );
+    expect(
+      await authorization.listGrants({ sessionId: "s", state: "active" }),
+      "removing allow rule revokes grant"
+    ).toHaveLength(0);
+    await applyHarnessProfile(
+      authorization,
+      profile({ allowedTools: ["Read", "Grep"], disallowedTools: [] }),
+      options
+    );
+    const reenabled = await authorization.listGrants({
+      sessionId: "s",
+      state: "active",
+    });
+    expect(
+      reenabled,
+      "re-enabling previously revoked allow restores grant"
+    ).toHaveLength(2);
+    const idsBeforeReorder = reenabled.map((g) => g.id).sort();
+    await applyHarnessProfile(
+      authorization,
+      profile({ allowedTools: ["Grep", "Read"], disallowedTools: [] }),
+      options
+    );
+    expect(
+      (await authorization.listGrants({ sessionId: "s", state: "active" }))
+        .map((g) => g.id)
+        .sort(),
+      "reordering allow rules keeps existing active grants without churning"
+    ).toEqual(idsBeforeReorder);
+
+    const reconcileAuth = createMemoryAuthorization();
+    const skillOpts = {
+      agentId: "coder",
+      sessionId: "reconcile-skill-session",
+    };
+    await applyHarnessProfile(
+      reconcileAuth,
+      profile({ allowedTools: ["skill:list_skills"] }),
+      skillOpts
+    );
+    await applyHarnessProfile(
+      reconcileAuth,
+      createDefaultHarnessProfile(),
+      skillOpts
+    );
+    expect(
+      (
+        await reconcileAuth.listGrants({
+          sessionId: skillOpts.sessionId,
+          state: "active",
+        })
+      ).map((grant) => grant.scope),
+      "switching from explicit skill:list_skills to default profile replaces unrestricted grant with source-scoped defaults"
+    ).toEqual([
+      {
+        action: "tool.call",
+        constraints: { source: { op: "eq", value: "skill" } },
+        target: { kind: "exact", value: "list_skills" },
+      },
+      {
+        action: "tool.call",
+        constraints: { source: { op: "eq", value: "skill" } },
+        target: { kind: "exact", value: "load_skill" },
+      },
+    ]);
+    expect(
+      (
+        await reconcileAuth.listGrants({
+          sessionId: skillOpts.sessionId,
+          state: "revoked",
+        })
+      ).map((grant) => grant.scope),
+      "explicit skill:list_skills grant is revoked during reconciliation"
+    ).toEqual([
+      {
+        action: "tool.call",
+        target: { kind: "exact", value: "skill:list_skills" },
+      },
+    ]);
+
     await applyHarnessProfile(
       authorization,
       profile({ allowedTools: ["Read"] }),
@@ -1175,23 +1086,129 @@ describe("harness permission", () => {
       await createHarnessPermission(skipped.config)(bash("ls", "skip")),
       "profile grants skipped"
     ).toMatchObject({ behavior: "deny" });
-  });
 
-  it.each<[string, unknown, string]>([
-    ["string", "secret", "[string: 6 characters]"],
-    ["null", null, "[null]"],
-    ["number", 7, "[number]"],
-    ["array", ["a", "b"], "[array: 2 items]"],
-    [
-      "object",
-      { command: "secret", token: "secret" },
-      "fields: command, token",
-    ],
-  ])("summarizes %s input without values", (_, input, summary) => {
-    expect(summarizeHarnessInput(input), "summary").toBe(summary);
-  });
+    const extRevokeAuth = createMemoryAuthorization();
+    const extOpts = { agentId: "ext-rev-agent", sessionId: "ext-rev-s" };
+    await applyHarnessProfile(
+      extRevokeAuth,
+      profile({ allowedTools: ["echo"] }),
+      extOpts
+    );
+    const [issuedGrant] = await extRevokeAuth.listGrants({
+      sessionId: extOpts.sessionId,
+      state: "active",
+    });
+    expect(issuedGrant, "profile allow grant issued").toBeDefined();
+    await extRevokeAuth.revoke(
+      { grantId: issuedGrant?.id as never, kind: "grant" },
+      "Admin emergency revoke"
+    );
+    await applyHarnessProfile(
+      extRevokeAuth,
+      profile({ allowedTools: ["echo"] }),
+      extOpts
+    );
+    expect(
+      await extRevokeAuth.listGrants({
+        sessionId: extOpts.sessionId,
+        state: "active",
+      }),
+      "externally revoked profile grant is not resurrected on next turn"
+    ).toEqual([]);
 
-  it("redacts secrets in summaries and previews", () => {
+    const dupAuth = createMemoryAuthorization();
+    const dupOpts = { agentId: "dup-rev-agent", sessionId: "dup-rev-s" };
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    await dupAuth.grant({
+      canDelegate: true,
+      holder: agentPrincipalMatcher(dupOpts.agentId),
+      issuanceKey: `harness-profile:${dupOpts.sessionId}:${dupOpts.agentId}::allow:1:echo`,
+      issuer: HOST_APPROVER,
+      requestedBy: agentPrincipal(dupOpts.agentId),
+      scope: { action: "tool.call", target: { kind: "exact", value: "echo" } },
+      sessionId: dupOpts.sessionId,
+    });
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    const [keptDupGrant] = await dupAuth.listGrants({
+      sessionId: dupOpts.sessionId,
+      state: "active",
+    });
+    expect(
+      keptDupGrant,
+      "single kept grant remains after duplicate cleanup"
+    ).toBeDefined();
+    await dupAuth.revoke(
+      { grantId: keptDupGrant?.id as never, kind: "grant" },
+      "Admin revoked kept grant"
+    );
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    expect(
+      await dupAuth.listGrants({
+        sessionId: dupOpts.sessionId,
+        state: "active",
+      }),
+      "duplicate cleanup revocation never masks a later admin revocation of the kept grant"
+    ).toEqual([]);
+
+    const abortDuringPublish = new AbortController();
+    const publishGate = Promise.withResolvers<void>();
+    const publishEntered = Promise.withResolvers<void>();
+    const deferredAbort = await authority("scheduled", {
+      onApprovalRequest: async () => {
+        publishEntered.resolve();
+        await publishGate.promise;
+      },
+      profile: profile({ mode: "scheduled", unresolved: "ask" }),
+    });
+    const abortPending = createHarnessPermission(deferredAbort.config)({
+      ...bash("echo aborted-publish", "abort-pub"),
+      signal: abortDuringPublish.signal,
+    });
+    await publishEntered.promise;
+    abortDuringPublish.abort(new Error("turn cancelled"));
+    publishGate.resolve();
+    await expect(
+      abortPending,
+      "cancellation during deferred publish rejects"
+    ).rejects.toThrow("turn cancelled");
+    expect(
+      await deferredAbort.authorization.listGrants({
+        sessionId: "session-1",
+        state: "pending",
+      }),
+      "cancelled deferred publish revokes pending grant"
+    ).toEqual([]);
+  });
+});
+
+describe("harness input summarization and redaction", () => {
+  it("summarizes inputs without values and redacts secrets across summaries, previews, headers, URLs, flags, and continuations", () => {
+    for (const [label, input, summary] of [
+      ["string", "secret", "[string: 6 characters]"],
+      ["null", null, "[null]"],
+      ["number", 7, "[number]"],
+      ["array", ["a", "b"], "[array: 2 items]"],
+      [
+        "object",
+        { command: "secret", token: "secret" },
+        "fields: command, token",
+      ],
+    ] as const) {
+      expect(summarizeHarnessInput(input), label).toBe(summary);
+    }
+
     const command = `echo ${"x".repeat(300)}; token=private-value; rm -rf /workspace`;
     expect(redactHarnessSummary(command), "default limit").toHaveLength(240);
     const preview = redactHarnessSummary(command, Number.POSITIVE_INFINITY);
@@ -1249,320 +1266,237 @@ describe("harness permission", () => {
     expect(shellSecrets, "keeps unrelated monkey assignment").toContain(
       "monkey=banana"
     );
+
+    const detailCases: readonly (readonly [string, string])[] = [
+      [
+        '-H "Authorization: Bearer bearer-header-secret"',
+        '-H "Authorization: [redacted]"',
+      ],
+      [
+        "-H 'Proxy-Authorization: Basic cHJveHk6c2VjcmV0'",
+        "-H 'Proxy-Authorization: [redacted]'",
+      ],
+      ["Authorization: Bearer tok-unquoted-123", "Authorization: [redacted]"],
+      [
+        "use Bearer standalone-bearer-token for api",
+        "use Bearer [redacted] for api",
+      ],
+      ["-H 'Cookie: a=1; b=2'", "-H 'Cookie: [redacted]'"],
+      [
+        '-H "Set-Cookie: sid=secret-val; Path=/; HttpOnly"',
+        '-H "Set-Cookie: [redacted]"',
+      ],
+      ["Cookie: sid=abc", "Cookie: [redacted]"],
+      [
+        "Cookie: a=1; b=secret-2\nHost: example.com",
+        "Cookie: [redacted]\nHost: example.com",
+      ],
+      [
+        "Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure",
+        "Set-Cookie: [redacted]",
+      ],
+      [
+        'curl --cookie "sid=abc" https://example.com',
+        "curl --cookie [redacted] https://example.com",
+      ],
+      [
+        "curl --cookie='a=1; b=2' https://example.com",
+        "curl --cookie=[redacted] https://example.com",
+      ],
+      [
+        "curl -b sid=abc https://example.com",
+        "curl -b [redacted] https://example.com",
+      ],
+      [
+        'curl -b "a=1; b=2" https://example.com',
+        "curl -b [redacted] https://example.com",
+      ],
+      [
+        "curl -b /tmp/cookies.txt https://example.com",
+        "curl -b /tmp/cookies.txt https://example.com",
+      ],
+      [
+        "curl --cookie ./cookies.jar https://example.com",
+        "curl --cookie ./cookies.jar https://example.com",
+      ],
+      ["git checkout -b feat/new-branch", "git checkout -b feat/new-branch"],
+      [
+        "psql postgres://app:secret@db/prod",
+        "psql postgres://[redacted]@db/prod",
+      ],
+      [
+        "mysql://root:s3cr3t@127.0.0.1:3306/app",
+        "mysql://[redacted]@127.0.0.1:3306/app",
+      ],
+      ["redis://:pw@host:6379/0", "redis://[redacted]@host:6379/0"],
+      [
+        "amqp://guest:rabbitpw@broker.internal/vhost",
+        "amqp://[redacted]@broker.internal/vhost",
+      ],
+      [
+        "git clone https://ghp_xxx@github.com/org/repo",
+        "git clone https://[redacted]@github.com/org/repo",
+      ],
+      [
+        "https://user:pa@ss@example.com/api",
+        "https://[redacted]@example.com/api",
+      ],
+      [
+        "https://user:p@a@s@example.com?owner=dev@example.com",
+        "https://[redacted]@example.com?owner=dev@example.com",
+      ],
+      ["https://example.com/@scope/pkg", "https://example.com/@scope/pkg"],
+      [
+        "https://example.com/users?email=ops@example.com",
+        "https://example.com/users?email=ops@example.com",
+      ],
+      [
+        "git clone git@github.com:org/repo.git",
+        "git clone git@github.com:org/repo.git",
+      ],
+      [
+        "curl -u admin:supersecret https://example.com",
+        "curl -u [redacted] https://example.com",
+      ],
+      [
+        "deploy --token tok-flag-secret --password 'pass space secret'",
+        "deploy --token [redacted] --password [redacted]",
+      ],
+      [
+        "OPENAI_API_KEY=sk-proj-secret123 GITHUB_TOKEN=ghp_secret456",
+        "OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted]",
+      ],
+      [
+        'deploy --password ""TOPSECRET --region us-east-1',
+        "deploy --password [redacted] --region us-east-1",
+      ],
+      ["deploy --token 'tok'\"en\"tail next", "deploy --token [redacted] next"],
+      [
+        "API_TOKEN=''abc123 run; echo done",
+        "API_TOKEN=[redacted] run; echo done",
+      ],
+      ['export API_KEY="sk-live-123', "export API_KEY=[redacted]"],
+      ['export API_KEY="sk-live with spaces', "export API_KEY=[redacted]"],
+      ["api_key='sk-unterminated", "api_key=[redacted]"],
+      ["token=`cat f`x next", "token=[redacted] next"],
+      ['TOKEN=abc"def', "TOKEN=[redacted]"],
+      [
+        'curl -u "admin:"password123 https://example.com',
+        "curl -u [redacted] https://example.com",
+      ],
+      [
+        'curl -u "admin":password123 https://example.com',
+        "curl -u [redacted] https://example.com",
+      ],
+      [
+        'curl --cookie "sid="sessionToken123 https://example.com',
+        "curl --cookie [redacted] https://example.com",
+      ],
+      [
+        'curl --cookie "sid"=sessionToken123 https://example.com',
+        "curl --cookie [redacted] https://example.com",
+      ],
+      [
+        "tool --password first\\ second next",
+        "tool --password [redacted] next",
+      ],
+      ["API_KEY=first\\ second next", "API_KEY=[redacted] next"],
+      ["API_KEY=abc,def next", "API_KEY=[redacted] next"],
+      ["api_key: abc, other: 1", "api_key: [redacted], other: 1"],
+      [
+        "curl -u admin:first\\ second https://example.com",
+        "curl -u [redacted] https://example.com",
+      ],
+      [
+        "curl -b sid=first\\ second https://example.com",
+        "curl -b [redacted] https://example.com",
+      ],
+      ["API_KEY=prefix\\\nremainingPart next", "API_KEY=[redacted] next"],
+      ["API_KEY=prefix\\\r\nremainingPart next", "API_KEY=[redacted] next"],
+      [
+        "tool --password first\\\nsecond next",
+        "tool --password [redacted] next",
+      ],
+      [
+        "curl -u admin:first\\\nsecond https://example.com",
+        "curl -u [redacted] https://example.com",
+      ],
+      ['API_KEY="first\\\nsecond" next', "API_KEY=[redacted] next"],
+      ["API_KEY=secret\nNEXT=plain", "API_KEY=[redacted]\nNEXT=plain"],
+      ["git push -u origin main", "git push -u origin main"],
+      [
+        "PWD=/workspace monkey=banana https://example.com/plain",
+        "PWD=/workspace monkey=banana https://example.com/plain",
+      ],
+    ];
+    for (const [input, expected] of detailCases) {
+      expect(redactHarnessDetail(input, Number.POSITIVE_INFINITY), input).toBe(
+        expected
+      );
+    }
+  });
+});
+
+describe("harness activity persistence and ordering", () => {
+  const act = (
+    id: string,
+    overrides: Partial<HarnessActivity> = {}
+  ): HarnessActivity => ({
+    id,
+    kind: "task",
+    lifetime: "session",
+    status: "running",
+    title: id,
+    ...overrides,
   });
 
-  it.each<readonly [string, string, string]>([
-    [
-      "quoted authorization header",
-      '-H "Authorization: Bearer bearer-header-secret"',
-      '-H "Authorization: [redacted]"',
-    ],
-    [
-      "quoted proxy authorization header",
-      "-H 'Proxy-Authorization: Basic cHJveHk6c2VjcmV0'",
-      "-H 'Proxy-Authorization: [redacted]'",
-    ],
-    [
-      "unquoted authorization header",
-      "Authorization: Bearer tok-unquoted-123",
-      "Authorization: [redacted]",
-    ],
-    [
-      "standalone bearer scheme",
-      "use Bearer standalone-bearer-token for api",
-      "use Bearer [redacted] for api",
-    ],
-    [
-      "quoted cookie header",
-      "-H 'Cookie: a=1; b=2'",
-      "-H 'Cookie: [redacted]'",
-    ],
-    [
-      "quoted set-cookie header",
-      '-H "Set-Cookie: sid=secret-val; Path=/; HttpOnly"',
-      '-H "Set-Cookie: [redacted]"',
-    ],
-    ["unquoted cookie header", "Cookie: sid=abc", "Cookie: [redacted]"],
-    [
-      "unquoted multi-pair cookie header",
-      "Cookie: a=1; b=secret-2\nHost: example.com",
-      "Cookie: [redacted]\nHost: example.com",
-    ],
-    [
-      "unquoted set-cookie header with attributes",
-      "Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure",
-      "Set-Cookie: [redacted]",
-    ],
-    [
-      "curl --cookie quoted string",
-      'curl --cookie "sid=abc" https://example.com',
-      "curl --cookie [redacted] https://example.com",
-    ],
-    [
-      "curl --cookie equals string",
-      "curl --cookie='a=1; b=2' https://example.com",
-      "curl --cookie=[redacted] https://example.com",
-    ],
-    [
-      "curl -b unquoted string",
-      "curl -b sid=abc https://example.com",
-      "curl -b [redacted] https://example.com",
-    ],
-    [
-      "curl -b quoted multi-cookie string",
-      'curl -b "a=1; b=2" https://example.com',
-      "curl -b [redacted] https://example.com",
-    ],
-    [
-      "curl -b cookie file path preserved",
-      "curl -b /tmp/cookies.txt https://example.com",
-      "curl -b /tmp/cookies.txt https://example.com",
-    ],
-    [
-      "curl --cookie file path preserved",
-      "curl --cookie ./cookies.jar https://example.com",
-      "curl --cookie ./cookies.jar https://example.com",
-    ],
-    [
-      "git checkout -b branch preserved",
-      "git checkout -b feat/new-branch",
-      "git checkout -b feat/new-branch",
-    ],
-    [
-      "postgres URL user and password",
-      "psql postgres://app:secret@db/prod",
-      "psql postgres://[redacted]@db/prod",
-    ],
-    [
-      "mysql URL user and password",
-      "mysql://root:s3cr3t@127.0.0.1:3306/app",
-      "mysql://[redacted]@127.0.0.1:3306/app",
-    ],
-    [
-      "redis URL password-only empty user",
-      "redis://:pw@host:6379/0",
-      "redis://[redacted]@host:6379/0",
-    ],
-    [
-      "amqp URL credentials",
-      "amqp://guest:rabbitpw@broker.internal/vhost",
-      "amqp://[redacted]@broker.internal/vhost",
-    ],
-    [
-      "https URL token-only userinfo",
-      "git clone https://ghp_xxx@github.com/org/repo",
-      "git clone https://[redacted]@github.com/org/repo",
-    ],
-    [
-      "URL password containing @",
-      "https://user:pa@ss@example.com/api",
-      "https://[redacted]@example.com/api",
-    ],
-    [
-      "URL password containing multiple @ before query",
-      "https://user:p@a@s@example.com?owner=dev@example.com",
-      "https://[redacted]@example.com?owner=dev@example.com",
-    ],
-    [
-      "plain URL with @ in path preserved",
-      "https://example.com/@scope/pkg",
-      "https://example.com/@scope/pkg",
-    ],
-    [
-      "plain URL with @ in query preserved",
-      "https://example.com/users?email=ops@example.com",
-      "https://example.com/users?email=ops@example.com",
-    ],
-    [
-      "scp-style git URL without scheme preserved",
-      "git clone git@github.com:org/repo.git",
-      "git clone git@github.com:org/repo.git",
-    ],
-    [
-      "user password flag",
-      "curl -u admin:supersecret https://example.com",
-      "curl -u [redacted] https://example.com",
-    ],
-    [
-      "secret flag",
-      "deploy --token tok-flag-secret --password 'pass space secret'",
-      "deploy --token [redacted] --password [redacted]",
-    ],
-    [
-      "secret environment assignment",
-      "OPENAI_API_KEY=sk-proj-secret123 GITHUB_TOKEN=ghp_secret456",
-      "OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted]",
-    ],
-    [
-      "secret flag value after an empty quoted fragment",
-      'deploy --password ""TOPSECRET --region us-east-1',
-      "deploy --password [redacted] --region us-east-1",
-    ],
-    [
-      "secret flag value built from adjacent quoted fragments",
-      "deploy --token 'tok'\"en\"tail next",
-      "deploy --token [redacted] next",
-    ],
-    [
-      "secret assignment value after an empty quoted fragment",
-      "API_TOKEN=''abc123 run; echo done",
-      "API_TOKEN=[redacted] run; echo done",
-    ],
-    [
-      "unterminated double-quoted secret assignment",
-      'export API_KEY="sk-live-123',
-      "export API_KEY=[redacted]",
-    ],
-    [
-      "unterminated double-quoted secret with spaces",
-      'export API_KEY="sk-live with spaces',
-      "export API_KEY=[redacted]",
-    ],
-    [
-      "unterminated single-quoted secret assignment",
-      "api_key='sk-unterminated",
-      "api_key=[redacted]",
-    ],
-    [
-      "backtick secret assignment with trailing fragment",
-      "token=`cat f`x next",
-      "token=[redacted] next",
-    ],
-    [
-      "mid-word unterminated quote in secret assignment",
-      'TOKEN=abc"def',
-      "TOKEN=[redacted]",
-    ],
-    [
-      "curl -u with adjacent quoted and unquoted fragments",
-      'curl -u "admin:"password123 https://example.com',
-      "curl -u [redacted] https://example.com",
-    ],
-    [
-      "curl -u with colon outside quotes",
-      'curl -u "admin":password123 https://example.com',
-      "curl -u [redacted] https://example.com",
-    ],
-    [
-      "curl --cookie with adjacent quoted and unquoted fragments",
-      'curl --cookie "sid="sessionToken123 https://example.com',
-      "curl --cookie [redacted] https://example.com",
-    ],
-    [
-      "curl --cookie with equals outside quotes",
-      'curl --cookie "sid"=sessionToken123 https://example.com',
-      "curl --cookie [redacted] https://example.com",
-    ],
-    [
-      "cli password flag with backslash-escaped space",
-      "tool --password first\\ second next",
-      "tool --password [redacted] next",
-    ],
-    [
-      "secret assignment with backslash-escaped space",
-      "API_KEY=first\\ second next",
-      "API_KEY=[redacted] next",
-    ],
-    [
-      "secret assignment containing unspaced comma",
-      "API_KEY=abc,def next",
-      "API_KEY=[redacted] next",
-    ],
-    [
-      "prose key-value secret stops at comma-space delimiter",
-      "api_key: abc, other: 1",
-      "api_key: [redacted], other: 1",
-    ],
-    [
-      "curl -u with backslash-escaped space",
-      "curl -u admin:first\\ second https://example.com",
-      "curl -u [redacted] https://example.com",
-    ],
-    [
-      "curl -b with backslash-escaped space",
-      "curl -b sid=first\\ second https://example.com",
-      "curl -b [redacted] https://example.com",
-    ],
-    [
-      "multiline secret assignment with backslash-newline continuation",
-      "API_KEY=prefix\\\nremainingPart next",
-      "API_KEY=[redacted] next",
-    ],
-    [
-      "multiline secret assignment with CRLF continuation",
-      "API_KEY=prefix\\\r\nremainingPart next",
-      "API_KEY=[redacted] next",
-    ],
-    [
-      "multiline cli password flag with backslash-newline continuation",
-      "tool --password first\\\nsecond next",
-      "tool --password [redacted] next",
-    ],
-    [
-      "multiline curl -u with backslash-newline continuation",
-      "curl -u admin:first\\\nsecond https://example.com",
-      "curl -u [redacted] https://example.com",
-    ],
-    [
-      "multiline double-quoted secret with line continuation",
-      'API_KEY="first\\\nsecond" next',
-      "API_KEY=[redacted] next",
-    ],
-    [
-      "plain newline still terminates secret assignment",
-      "API_KEY=secret\nNEXT=plain",
-      "API_KEY=[redacted]\nNEXT=plain",
-    ],
-    [
-      "git push -u upstream preserved",
-      "git push -u origin main",
-      "git push -u origin main",
-    ],
-    [
-      "non-secret PWD and monkey assignments preserved",
-      "PWD=/workspace monkey=banana https://example.com/plain",
-      "PWD=/workspace monkey=banana https://example.com/plain",
-    ],
-  ])("redacts %s", (_label, input, expected) => {
-    expect(redactHarnessDetail(input, Number.POSITIVE_INFINITY)).toBe(expected);
-  });
+  const makeClock = () => {
+    let now = 1000;
+    return () => {
+      now += 100;
+      return now;
+    };
+  };
+
+  const openRecorder = (
+    store: SessionStore,
+    sessionId: string,
+    clock?: () => number
+  ) =>
+    createHarnessActivityRecorder({
+      agentId: "agent-1",
+      ...(clock ? { clock } : {}),
+      harness: "native",
+      sessionId,
+      store,
+    });
 
   it("persists redacted command and prompt through the activity recorder without leaking secrets", async () => {
     const store = new MemorySessionStore();
     await new Sessions({ store }).createSession({ id: "sess-redact-act" });
-    const record = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      harness: "native",
-      sessionId: "sess-redact-act",
-      store,
-    });
-    const command = [
-      "OPENAI_API_KEY=sk-live-secret",
-      "psql postgres://app:pg-secret@db/prod",
-      "redis-cli -u redis://:redis-pw@cache:6379",
-      "git clone https://ghp_token_secret@github.com/org/repo",
-      "curl https://user:pa@ss-secret@example.com/v1",
-      "-H 'Authorization: Bearer bearer-secret'",
-      "-H 'Cookie: sid=cookie-header-secret; b=pair-secret'",
-      '--cookie "sid=cookie-flag-secret"',
-      "-b sid=short-cookie-secret",
-      "--token cli-token-secret",
-    ].join(" && ");
-    const prompt = [
-      "Cookie: sid=prompt-cookie-secret",
-      "Set-Cookie: sid=set-cookie-secret; Path=/; HttpOnly",
-      "amqp://guest:amqp-secret@mq/vhost",
-    ].join("\n");
-
-    await record({
-      command,
-      id: "act-redact",
-      kind: "task",
-      lifetime: "session",
-      prompt,
-      status: "running",
-      title: "Secret check",
-    });
+    const record = openRecorder(store, "sess-redact-act");
+    await record(
+      act("act-redact", {
+        command: [
+          "OPENAI_API_KEY=sk-live-secret",
+          "psql postgres://app:pg-secret@db/prod",
+          "redis-cli -u redis://:redis-pw@cache:6379",
+          "git clone https://ghp_token_secret@github.com/org/repo",
+          "curl https://user:pa@ss-secret@example.com/v1",
+          "-H 'Authorization: Bearer bearer-secret'",
+          "-H 'Cookie: sid=cookie-header-secret; b=pair-secret'",
+          '--cookie "sid=cookie-flag-secret"',
+          "-b sid=short-cookie-secret",
+          "--token cli-token-secret",
+        ].join(" && "),
+        prompt: [
+          "Cookie: sid=prompt-cookie-secret",
+          "Set-Cookie: sid=set-cookie-secret; Path=/; HttpOnly",
+          "amqp://guest:amqp-secret@mq/vhost",
+        ].join("\n"),
+        title: "Secret check",
+      })
+    );
 
     const [persisted] = await activitiesOf(store, "sess-redact-act");
     const serialized = JSON.stringify(persisted);
@@ -1591,130 +1525,59 @@ describe("harness permission", () => {
   it("keeps finished tasks without prior execution order closed on late ordered frames and restores persisted order across recreated recorders", async () => {
     const db = await sqlite.open();
     const store1 = new SqliteSessionStore({ database: db, scope: "ws" });
-    await new Sessions({ store: store1 }).createSession({
-      id: "sess-order-restart",
-    });
-    let now = 1000;
-    const clock = () => {
-      now += 100;
-      return now;
-    };
-    const recorder1 = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      clock,
-      harness: "native",
-      sessionId: "sess-order-restart",
-      store: store1,
-    });
-
-    await recorder1({
-      command: "npm test",
-      id: "bg-shell",
-      kind: "task",
-      lifetime: "session",
-      status: "running",
-      stop: { available: true },
-      title: "Background shell",
-    });
-    await recorder1({
-      id: "bg-shell",
-      kind: "task",
-      lifetime: "session",
-      status: "complete",
-      title: "Background shell",
-    });
-    const lateShell = await recorder1(
-      {
-        id: "bg-shell",
-        kind: "task",
-        lifetime: "session",
-        status: "running",
+    const sessionId = "sess-order-restart";
+    await new Sessions({ store: store1 }).createSession({ id: sessionId });
+    const clock = makeClock();
+    const recorder1 = openRecorder(store1, sessionId, clock);
+    const shell = (overrides: Partial<HarnessActivity> = {}) =>
+      act("bg-shell", {
         stop: { available: true },
-        summary: "Stale progress with order",
         title: "Background shell",
-      },
-      { executionOrder: "run-001", population: "background-tasks" }
-    );
+        ...overrides,
+      });
+    const worker = (overrides: Partial<HarnessActivity> = {}) =>
+      act("resumable-task", {
+        kind: "subagent",
+        stop: { available: true },
+        title: "Resumable worker",
+        ...overrides,
+      });
+
+    await recorder1(shell({ command: "npm test" }));
+    await recorder1(shell({ status: "complete", stop: undefined }));
     expect(
-      lateShell,
+      await recorder1(shell({ summary: "Stale progress with order" }), {
+        executionOrder: "run-001",
+        population: "background-tasks",
+      }),
       "late ordered progress dropped on finished shell"
     ).toBeUndefined();
 
-    await recorder1(
-      {
-        id: "resumable-task",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        title: "Resumable worker",
-      },
-      { executionOrder: "run-001", population: "background-tasks" }
-    );
-    await recorder1(
-      {
-        id: "resumable-task",
-        kind: "subagent",
-        lifetime: "session",
-        status: "complete",
-        title: "Resumable worker",
-      },
-      { executionOrder: "run-001" }
-    );
-
-    const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
-    const recorder2 = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      clock,
-      harness: "native",
-      sessionId: "sess-order-restart",
-      store: store2,
+    await recorder1(worker(), {
+      executionOrder: "run-001",
+      population: "background-tasks",
+    });
+    await recorder1(worker({ status: "complete", stop: undefined }), {
+      executionOrder: "run-001",
     });
 
-    const staleSameRun = await recorder2(
-      {
-        id: "resumable-task",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        summary: "Stale run-001 after restart",
-        title: "Resumable worker",
-      },
-      { executionOrder: "run-001" }
-    );
-    expect(
-      staleSameRun,
-      "same-run frame after restart dropped"
-    ).toBeUndefined();
+    const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
+    const recorder2 = openRecorder(store2, sessionId, clock);
 
-    const staleEarlierRun = await recorder2(
-      {
-        id: "resumable-task",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        summary: "Stale run-000 after restart",
-        title: "Resumable worker",
-      },
-      { executionOrder: "run-000" }
-    );
-    expect(
-      staleEarlierRun,
-      "older-run frame after restart dropped"
-    ).toBeUndefined();
+    for (const [label, order] of [
+      ["same-run frame after restart dropped", "run-001"],
+      ["older-run frame after restart dropped", "run-000"],
+    ] as const) {
+      expect(
+        await recorder2(worker({ summary: `Stale ${order} after restart` }), {
+          executionOrder: order,
+        }),
+        label
+      ).toBeUndefined();
+    }
 
     const reopened = await recorder2(
-      {
-        id: "resumable-task",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        summary: "Resumed run-002 after restart",
-        title: "Resumable worker",
-      },
+      worker({ summary: "Resumed run-002 after restart" }),
       { executionOrder: "run-002", population: "background-tasks" }
     );
     expect(
@@ -1733,108 +1596,68 @@ describe("harness permission", () => {
       "HarnessActivityEvent omits executionOrder"
     ).toBe(false);
 
-    const reduced = await activitiesOf(store2, "sess-order-restart");
+    const reduced = await activitiesOf(store2, sessionId);
     expect(
       reduced.find((item) => item.id === "bg-shell"),
       "background shell remains complete"
-    ).toMatchObject({
-      revision: 2,
-      status: "complete",
-    });
+    ).toMatchObject({ revision: 2, status: "complete" });
     expect(
       reduced.find((item) => item.id === "resumable-task"),
       "resumed task is active at rev 3"
-    ).toMatchObject({
-      revision: 3,
-      status: "running",
-    });
+    ).toMatchObject({ revision: 3, status: "running" });
   });
 
   it("persists order advances on identical fields, reconciles unknown activities, protects promoted sandbox activities, survives write failures, refreshes terminal endedAt, and validates message shapes", async () => {
     const db = await sqlite.open();
     const store1 = new SqliteSessionStore({ database: db, scope: "ws" });
-    await new Sessions({ store: store1 }).createSession({
-      id: "sess-recorder-hardening",
-    });
-    let now = 1000;
-    const clock = () => {
-      now += 100;
-      return now;
-    };
-    const recorder1 = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      clock,
-      harness: "native",
-      sessionId: "sess-recorder-hardening",
-      store: store1,
-    });
+    const sessionId = "sess-recorder-hardening";
+    await new Sessions({ store: store1 }).createSession({ id: sessionId });
+    const clock = makeClock();
+    const recorder1 = openRecorder(store1, sessionId, clock);
 
+    const sameWorker = act("same-fields", {
+      kind: "subagent",
+      startedAt: 1000,
+      stop: { available: true },
+      title: "Worker",
+    });
+    await recorder1(sameWorker, { executionOrder: "01" });
+    await recorder1(sameWorker, { executionOrder: "03" });
     await recorder1(
-      {
-        id: "same-fields",
-        kind: "subagent",
-        lifetime: "session",
-        startedAt: 1000,
-        status: "running",
-        stop: { available: true },
-        title: "Worker",
-      },
-      { executionOrder: "01" }
-    );
-    await recorder1(
-      {
-        id: "same-fields",
-        kind: "subagent",
-        lifetime: "session",
-        startedAt: 1000,
-        status: "running",
-        stop: { available: true },
-        title: "Worker",
-      },
-      { executionOrder: "03" }
-    );
-
-    await recorder1(
-      {
-        id: "restart-bg",
-        kind: "task",
-        lifetime: "session",
-        status: "running",
+      act("restart-bg", {
         stop: { available: true },
         title: "Background across restart",
-      },
+      }),
       { population: "background-tasks" }
     );
-    await recorder1({
-      id: "unordered-reopen",
-      kind: "subagent",
-      lifetime: "session",
-      status: "complete",
-      title: "Unordered finished task",
-    });
+    await recorder1(
+      act("unordered-reopen", {
+        kind: "subagent",
+        status: "complete",
+        title: "Unordered finished task",
+      })
+    );
 
     const store2 = new SqliteSessionStore({ database: db, scope: "ws" });
-    const recorder2 = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      clock,
-      harness: "native",
-      sessionId: "sess-recorder-hardening",
-      store: store2,
-    });
+    const recorder2 = openRecorder(store2, sessionId, clock);
     expect(
       await recorder2(
-        {
-          id: "same-fields",
+        act("same-fields", {
           kind: "subagent",
-          lifetime: "session",
           status: "failed",
           title: "Worker",
-        },
+        }),
         { executionOrder: "02" }
       ),
       "stale order 02 rejected after order 03 persisted with identical visible fields"
     ).toBeUndefined();
 
+    const completedMatch = {
+      actions: [],
+      endedAt: expect.any(Number),
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
+    };
     const reconciledRestart = await recorder2.reconcileSnapshot({
       liveIds: [],
       population: "background-tasks",
@@ -1842,26 +1665,17 @@ describe("harness permission", () => {
     expect(
       reconciledRestart.find((item) => item.id === "restart-bg"),
       "empty snapshot after restart reconciles persisted population member"
-    ).toMatchObject({
-      actions: [],
-      endedAt: expect.any(Number),
-      status: "complete",
-      stop: { available: false, reason: "Activity has already ended." },
-    });
+    ).toMatchObject(completedMatch);
 
-    const reopenedWithoutPriorOrder = await recorder2(
-      {
-        id: "unordered-reopen",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        title: "Unordered finished task",
-      },
-      { executionOrder: "run-002", reopen: true }
-    );
     expect(
-      reopenedWithoutPriorOrder,
+      await recorder2(
+        act("unordered-reopen", {
+          kind: "subagent",
+          stop: { available: true },
+          title: "Unordered finished task",
+        }),
+        { executionOrder: "run-002", reopen: true }
+      ),
       "explicit reopen with executionOrder reopens finished task without prior order"
     ).toMatchObject({
       actions: ["stop"],
@@ -1869,28 +1683,16 @@ describe("harness permission", () => {
       stop: { available: true },
     });
 
-    await recorder2(
-      {
-        id: "bg-to-fg",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        title: "Mode switch worker",
-      },
-      { executionOrder: "r1", population: "background-tasks" }
-    );
-    await recorder2(
-      {
-        id: "bg-to-fg",
-        kind: "subagent",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        title: "Mode switch worker",
-      },
-      { executionOrder: "r2" }
-    );
+    const modeSwitch = act("bg-to-fg", {
+      kind: "subagent",
+      stop: { available: true },
+      title: "Mode switch worker",
+    });
+    await recorder2(modeSwitch, {
+      executionOrder: "r1",
+      population: "background-tasks",
+    });
+    await recorder2(modeSwitch, { executionOrder: "r2" });
     expect(
       await recorder2.reconcileSnapshot({
         liveIds: [],
@@ -1899,61 +1701,48 @@ describe("harness permission", () => {
       "newer execution without population clears previous population membership"
     ).toEqual([]);
     expect(
-      (await activitiesOf(store2, "sess-recorder-hardening")).find(
+      (await activitiesOf(store2, sessionId)).find(
         (item) => item.id === "bg-to-fg"
       ),
       "reopened foreground execution remains running after empty background snapshot"
     ).toMatchObject({ status: "running" });
 
     await recorder2(
-      {
-        id: "bg-unknown",
-        kind: "task",
-        lifetime: "session",
-        status: "running",
+      act("bg-unknown", {
         stop: { available: true },
         title: "Background build",
-      },
+      }),
       { population: "background-tasks" }
     );
-    await recorder2({
-      id: "bg-unknown",
-      kind: "task",
-      lifetime: "session",
-      status: "unknown",
-      title: "Background build",
-    });
-    const reconciledUnknown = await recorder2.reconcileSnapshot({
-      liveIds: [],
-      population: "background-tasks",
-    });
+    await recorder2(
+      act("bg-unknown", { status: "unknown", title: "Background build" })
+    );
     expect(
-      reconciledUnknown.find((item) => item.id === "bg-unknown"),
+      (
+        await recorder2.reconcileSnapshot({
+          liveIds: [],
+          population: "background-tasks",
+        })
+      ).find((item) => item.id === "bg-unknown"),
       "authoritative empty snapshot completes unknown population member"
-    ).toMatchObject({
-      actions: [],
-      endedAt: expect.any(Number),
-      status: "complete",
-      stop: { available: false, reason: "Activity has already ended." },
-    });
+    ).toMatchObject(completedMatch);
 
     await recorder2(
-      {
-        id: "promoted-cron",
+      act("promoted-cron", {
         kind: "schedule",
-        lifetime: "session",
         status: "waiting",
         title: "Cron job",
-      },
+      }),
       { population: "session-crons" }
     );
-    await recorder2({
-      id: "promoted-cron",
-      kind: "schedule",
-      lifetime: "sandbox",
-      status: "waiting",
-      title: "Cron job",
-    });
+    await recorder2(
+      act("promoted-cron", {
+        kind: "schedule",
+        lifetime: "sandbox",
+        status: "waiting",
+        title: "Cron job",
+      })
+    );
     expect(
       await recorder2.reconcileSnapshot({
         liveIds: [],
@@ -1962,31 +1751,22 @@ describe("harness permission", () => {
       "promoted sandbox activity is excluded from session population snapshot"
     ).toEqual([]);
     expect(
-      (await activitiesOf(store2, "sess-recorder-hardening")).find(
+      (await activitiesOf(store2, sessionId)).find(
         (item) => item.id === "promoted-cron"
       ),
       "promoted sandbox activity remains waiting"
     ).toMatchObject({ lifetime: "sandbox", status: "waiting" });
 
     await recorder2(
-      {
+      act("direct-terminal", {
         endedAt: 1500,
-        id: "direct-terminal",
-        kind: "task",
-        lifetime: "session",
         status: "complete",
         title: "One-shot",
-      },
+      }),
       { executionOrder: "r1" }
     );
     const secondRunFailed = await recorder2(
-      {
-        id: "direct-terminal",
-        kind: "task",
-        lifetime: "session",
-        status: "failed",
-        title: "One-shot",
-      },
+      act("direct-terminal", { status: "failed", title: "One-shot" }),
       { executionOrder: "r2" }
     );
     expect(
@@ -1997,38 +1777,17 @@ describe("harness permission", () => {
     const inner = new MemorySessionStore();
     await new Sessions({ store: inner }).createSession({ id: "sess-retry" });
     const commitFailures: Error[] = [];
-    const flakyStore: SessionStore = {
-      commit: async (write) => {
+    const flakyStore = withStoreFaults(inner, {
+      beforeCommit: () => {
         const failure = commitFailures.shift();
         if (failure !== undefined) {
           throw failure;
         }
-        return inner.commit(write);
       },
-      getMessage: (id) => inner.getMessage(id),
-      getMessages: (ids) => inner.getMessages(ids),
-      getSession: (id) => inner.getSession(id),
-      listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
-      listMessages: (sessionId) => inner.listMessages(sessionId),
-      listMessagesPage: (sessionId, query) =>
-        inner.listMessagesPage(sessionId, query),
-    };
-    const retryRecorder = createHarnessActivityRecorder({
-      agentId: "agent-1",
-      clock,
-      harness: "native",
-      sessionId: "sess-retry",
-      store: flakyStore,
     });
+    const retryRecorder = openRecorder(flakyStore, "sess-retry", clock);
     await retryRecorder(
-      {
-        id: "retry-bg",
-        kind: "task",
-        lifetime: "session",
-        status: "running",
-        stop: { available: true },
-        title: "Retryable task",
-      },
+      act("retry-bg", { stop: { available: true }, title: "Retryable task" }),
       { population: "background-tasks" }
     );
     commitFailures.push(new Error("transient write failure"));
@@ -2039,63 +1798,48 @@ describe("harness permission", () => {
       }),
       "transient write failure surfaces"
     ).rejects.toThrow("transient write failure");
-    const retried = await retryRecorder.reconcileSnapshot({
-      liveIds: [],
-      population: "background-tasks",
-    });
     expect(
-      retried.find((item) => item.id === "retry-bg"),
+      (
+        await retryRecorder.reconcileSnapshot({
+          liveIds: [],
+          population: "background-tasks",
+        })
+      ).find((item) => item.id === "retry-bg"),
       "retrying snapshot after write failure still reconciles the activity"
     ).toMatchObject({ status: "complete" });
 
-    await expect(
-      new Sessions({ store: inner }).appendMessage({
-        parts: [
-          {
-            event: {
-              agentId: "agent-1",
-              harness: "native",
-              id: "bad-stop",
-              kind: "task",
-              lifetime: "session",
-              revision: 1,
-              sessionId: "sess-retry",
-              status: "running",
-              stop: { available: "yes" as never },
-              title: "Malformed stop",
+    const sessions = new Sessions({ store: inner });
+    for (const [label, patch] of [
+      [
+        "store rejects malformed stop control",
+        { id: "bad-stop", stop: { available: "yes" as never } },
+      ],
+      ["store rejects negative startedAt", { id: "bad-time", startedAt: -5 }],
+    ] as const) {
+      await expect(
+        sessions.appendMessage({
+          parts: [
+            {
+              event: {
+                agentId: "agent-1",
+                harness: "native",
+                kind: "task",
+                lifetime: "session",
+                revision: 1,
+                sessionId: "sess-retry",
+                status: "running",
+                title: label,
+                ...patch,
+              },
+              type: "harness_activity",
             },
-            type: "harness_activity",
-          },
-        ],
-        role: "system",
-        sessionId: "sess-retry",
-      }),
-      "store rejects malformed stop control"
-    ).rejects.toThrow();
-    await expect(
-      new Sessions({ store: inner }).appendMessage({
-        parts: [
-          {
-            event: {
-              agentId: "agent-1",
-              harness: "native",
-              id: "bad-time",
-              kind: "task",
-              lifetime: "session",
-              revision: 1,
-              sessionId: "sess-retry",
-              startedAt: -5,
-              status: "running",
-              title: "Malformed timestamp",
-            },
-            type: "harness_activity",
-          },
-        ],
-        role: "system",
-        sessionId: "sess-retry",
-      }),
-      "store rejects negative startedAt"
-    ).rejects.toThrow();
+          ],
+          role: "system",
+          sessionId: "sess-retry",
+        }),
+        label
+      ).rejects.toThrow();
+    }
   });
 
   it("caps activity command and prompt with a visible truncation marker, reopens newer executions, and reconciles scoped snapshots", async () => {
@@ -2104,95 +1848,65 @@ describe("harness permission", () => {
     const mediumPrompt = `Inspect ${"b".repeat(400)} --token prompt-secret`;
     const longSummary = `summary ${"c".repeat(300)}`;
     const events: HarnessActivityEvent[] = [];
+    const detail = (overrides: Partial<HarnessActivity> = {}) =>
+      act("act-detail", {
+        stop: { available: true },
+        title: "Long command",
+        ...overrides,
+      });
 
     const { driver } = nativeDriver([
       async (options) => {
         await options.onActivity(
-          {
+          detail({
             command: longCommand,
-            id: "act-detail",
-            kind: "task",
-            lifetime: "session",
             prompt: mediumPrompt,
-            status: "running",
-            stop: { available: true },
             summary: longSummary,
-            title: "Long command",
-          },
+          }),
           { executionOrder: "run-001", population: "background-tasks" }
         );
         await options.onActivity(
-          {
-            id: "act-detail",
-            kind: "task",
-            lifetime: "session",
-            status: "complete",
-            title: "Long command",
-          },
+          detail({ status: "complete", stop: undefined }),
           { executionOrder: "run-001" }
         );
-        await options.onActivity(
-          {
-            id: "act-detail",
-            kind: "task",
-            lifetime: "session",
-            status: "running",
-            stop: { available: true },
-            summary: "Late same-run frame",
-            title: "Long command",
-          },
-          { executionOrder: "run-001" }
-        );
-        await options.onActivity(
-          {
-            id: "act-detail",
-            kind: "task",
-            lifetime: "session",
-            status: "running",
-            stop: { available: true },
-            summary: "Resumed run 2",
-            title: "Long command",
-          },
-          { executionOrder: "run-002", population: "background-tasks" }
-        );
-        await options.onActivity(
-          {
-            id: "act-detail",
-            kind: "task",
-            lifetime: "session",
-            status: "failed",
-            summary: "Stale run 1 failure",
-            title: "Long command",
-          },
-          { executionOrder: "run-001" }
-        );
-        await options.onActivity({
-          id: "fg-unknown-pop",
-          kind: "subagent",
-          lifetime: "session",
-          status: "running",
-          stop: { available: true },
-          title: "Foreground subagent",
+        await options.onActivity(detail({ summary: "Late same-run frame" }), {
+          executionOrder: "run-001",
+        });
+        await options.onActivity(detail({ summary: "Resumed run 2" }), {
+          executionOrder: "run-002",
+          population: "background-tasks",
         });
         await options.onActivity(
-          {
-            id: "bg-ephemeral",
-            kind: "task",
-            lifetime: "session",
-            status: "running",
+          detail({
+            status: "failed",
+            stop: undefined,
+            summary: "Stale run 1 failure",
+          }),
+          { executionOrder: "run-001" }
+        );
+        await options.onActivity(
+          act("fg-unknown-pop", {
+            kind: "subagent",
+            stop: { available: true },
+            title: "Foreground subagent",
+          })
+        );
+        await options.onActivity(
+          act("bg-ephemeral", {
             stop: { available: true },
             title: "Background ephemeral",
-          },
+          }),
           { population: "background-tasks" }
         );
-        await options.onActivity({
-          id: "durable-cron",
-          kind: "schedule",
-          lifetime: "sandbox",
-          status: "waiting",
-          stop: { available: false, reason: "Schedules cannot stop." },
-          title: "Durable cron",
-        });
+        await options.onActivity(
+          act("durable-cron", {
+            kind: "schedule",
+            lifetime: "sandbox",
+            status: "waiting",
+            stop: { available: false, reason: "Schedules cannot stop." },
+            title: "Durable cron",
+          })
+        );
         await options.onActivitySnapshot?.({
           liveIds: ["act-detail"],
           population: "background-tasks",
@@ -2202,7 +1916,7 @@ describe("harness permission", () => {
     ]);
 
     const session = createDriverSession(
-      settings({
+      driverSettings({
         onActivity: (event) => {
           events.push(event);
         },
@@ -2257,9 +1971,7 @@ describe("harness permission", () => {
     expect(
       byId("fg-unknown-pop"),
       "unknown population left untouched by background snapshot"
-    ).toMatchObject({
-      status: "running",
-    });
+    ).toMatchObject({ status: "running" });
     expect(
       byId("bg-ephemeral"),
       "absent background task reconciled to complete by recorder"
@@ -2273,10 +1985,6 @@ describe("harness permission", () => {
     expect(
       byId("durable-cron"),
       "durable schedule untouched by background snapshot"
-    ).toMatchObject({
-      actions: [],
-      lifetime: "sandbox",
-      status: "waiting",
-    });
+    ).toMatchObject({ actions: [], lifetime: "sandbox", status: "waiting" });
   });
 });
