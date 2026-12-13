@@ -58,7 +58,7 @@ When a step only runs one command, finish with `.exec(...)` instead of `.do()`:
 import { step } from "@foundry.sh/marbles";
 import { z } from "zod";
 
-export const tests = step("tests").exec("bun test", { check: false });
+export const tests = step("tests").exec("bun test", { throwOnError: false });
 
 export const addPackage = step("add-package")
   .input(z.object({ pkg: z.string() }))
@@ -69,14 +69,14 @@ The command string is parsed into argv tokens at load time and never passed
 through a shell. `$pkg` substitutes one validated input key as a single
 argument, so values containing spaces stay intact. The step returns
 `{ exitCode, stdout, stderr }`, and a nonzero exit fails the step unless
-`check: false`.
+`throwOnError: false`.
 
 You can also compute the command array or options per run from `input`:
 
 ```ts
 export const testIn = step("test-in")
   .input(z.object({ dir: z.string() }))
-  .exec("bun test", (input) => ({ check: false, cwd: input.dir }));
+  .exec("bun test", (input) => ({ cwd: input.dir, throwOnError: false }));
 ```
 
 Both callbacks may be async. Like `run.exec`, `.exec()` automatically executes

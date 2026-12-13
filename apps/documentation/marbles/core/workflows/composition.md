@@ -7,39 +7,60 @@ description: Compose Marbles steps in sequence or in parallel, nest workflows, s
 launch input, optionally provisions a shared execution environment, and exposes
 ambient access to results, sessions, and stats across the run.
 
-## Series and parallel trees
+## Pipeline composition
 
-Calling a step definition locks it as a node. Children run in **series** by
-default (`.series(...)`) or concurrently with `.parallel(...)`:
+Compose workflows declaratively by passing step (or sub-workflow) definitions
+directly into `.parallel(...)` and `.next(...)` — without invoking them:
 
 ```ts
 import { step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 const exit = z.object({ exitCode: z.number() });
-const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun test", { check: false });
+const lint = step("lint").exec("bun run lint", { throwOnError: false });
+const tests = step("tests").exec("bun test", { throwOnError: false });
 
 const verdict = step("verdict")
   .input(z.object({ lint: exit, tests: exit }))
   .do(({ lint, tests }) => lint.exitCode === 0 && tests.exitCode === 0);
 
-export const checks = workflow(
-  "checks",
-  verdict.parallel({ lint: lint(), tests: tests() })
-);
+export const checks = workflow("checks")
+  .parallel({ lint, tests })
+  .next(verdict);
 ```
 
-- `verdict({ a: a(), b: b() })` and `verdict.series(...)` run children in key
-  order.
-- `verdict.parallel(...)` runs children concurrently. If one parallel child
-  fails, Marbles aborts its siblings and waits for them to settle before
-  reporting the failure. A child that suspends on `run.ask` suspends the parent
-  while siblings finish.
-- Data flows strictly from children to their parent, never between siblings. If
-  two siblings need the same value, compute it in an outer step and pass it into
-  a nested workflow as literal input, or read a completed upstream step's
-  output via [`workflow.results`](#read-upstream-results).
+- **Keyed or tuple `.parallel(...)`.** Pass an object
+  `.parallel({ lint, tests })` to produce a keyed result
+  `{ lint: LintOut; tests: TestsOut }`, or pass an array
+  `.parallel([lint, tests])` to infer an exact tuple `[LintOut, TestsOut]`. If
+  one parallel branch fails, Marbles aborts its siblings and waits for them to
+  settle before reporting the failure. A branch that suspends on `run.ask`
+  suspends the parent while siblings finish.
+- **Chaining with `.next(step, mapper?)` or `.next([a, b, ...])`.** Without a
+  mapper, `.next(step)` feeds the previous stage's output (plus any unbound
+  workflow input keys) directly into `step`. Pass a mapper
+  `(results, input) => nextInput` when you want to reshape results or keep
+  previous stage `results` and original workflow `input` as two separate
+  parameters. Pass an array `.next([stepA, stepB, stepC])` to run steps in
+  series in order, threading each step's output into the next and returning the
+  last step's output. You can start a workflow with either `.parallel(...)` or
+  `.next(...)` and chain multiple stages.
+- **Binding arguments with `step.with(...)`.** Pre-bind static arguments
+  (`buildPkg.with({ name: "core" })`) or derive them from workflow input
+  (`runTests.with((input: { headSha: string }) => ({ commit: input.headSha }))`)
+  without executing the step, then pass the bound step into `.parallel(...)` or
+  `.next(...)`.
+- **Bottom-up input inference.** Any input keys required by composed steps that
+  are not already satisfied by a previous stage's output or `.with(...)` bubble
+  up into the workflow's inferred input type and runtime schema automatically
+  (exposed in `marbles trigger`, TUI forms, and MCP tool schemas). If two steps
+  require the same key with incompatible types, TypeScript reports a compile-time
+  error.
+- **Static tree and imperative escape hatch.** The resulting pipeline is a
+  standard `WorkflowDefinition` (discoverable by the catalog, runnable via
+  `.run()` / `.enqueue()`, lockable, and inspectable as a static DAG). You can
+  still use `workflow("name").do((input) => ...)` or `workflow("name", tree)`
+  when you need dynamic branching or manual `LockedNode` construction.
 
 ## Parameterized workflows and shared environments
 

@@ -36,15 +36,15 @@ working-directory tracking, and cancellation:
 import { run } from "@foundry.sh/marbles";
 
 const result = await run.exec(["bun", "run", "test"], {
-  check: false,
   cwd: "packages/core",
   environment: { CI: "1" },
+  throwOnError: false,
 });
 ```
 
 - `argv` is an array of strings and is never parsed by a shell.
 - Returns `{ exitCode, stdout, stderr }`. Nonzero exits throw `CommandError`
-  unless `check: false`.
+  unless `throwOnError: false`.
 - **Automatic sandbox drilling.** If the run has an active sandbox configured
   via `defineConfig` or `workflow().config({ sandbox })`, `run.exec` runs
   inside that sandbox automatically. Pass `{ sandbox: false }` to run on the

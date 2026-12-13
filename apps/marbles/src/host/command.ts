@@ -109,7 +109,7 @@ export function commandRunner(site: CommandSite): Exec {
     } else {
       result = await onHost(argv, options, site);
     }
-    if (result.exitCode !== 0 && options.check !== false) {
+    if (result.exitCode !== 0 && options.throwOnError !== false) {
       throw new CommandError(argv, result);
     }
     return result;

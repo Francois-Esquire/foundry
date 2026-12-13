@@ -169,7 +169,9 @@ async function runBody(
           frame
         )
       : await driveSeries(ctx.children.slice(0, node.children.length));
-  const merged: Input = { ...results, ...node.literal };
+  const merged: Input = node.mapInput
+    ? await node.mapInput(results, node.literal)
+    : { ...results, ...node.literal };
   const { definition } = node;
   const where = describe(definition, key);
   const input = (

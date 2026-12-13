@@ -13,6 +13,12 @@ export interface LockedNode<O = unknown> {
   readonly definition: AnyDefinition;
   readonly kind: "node";
   readonly literal: Readonly<Record<string, unknown>>;
+  readonly mapInput?: (
+    results: Readonly<Record<string, unknown>>,
+    literal: Readonly<Record<string, unknown>>
+  ) =>
+    | Readonly<Record<string, unknown>>
+    | Promise<Readonly<Record<string, unknown>>>;
   readonly mode: "series" | "parallel";
   readonly parsed?: boolean;
 }

@@ -57,9 +57,11 @@ describe("command steps", () => {
     });
   });
 
-  it("fails on a non-zero exit unless told not to check", async () => {
+  it("fails on a non-zero exit unless throwOnError is false", async () => {
     const fails = step("fails").exec("sh -c 'exit 3'");
-    const reports = step("reports").exec("sh -c 'exit 3'", { check: false });
+    const reports = step("reports").exec("sh -c 'exit 3'", {
+      throwOnError: false,
+    });
     const host = await start([fails, reports]);
     await expect(host.run("fails", {})).rejects.toThrow(EXITED);
     await expect(host.run("reports", {})).resolves.toMatchObject({
@@ -96,9 +98,15 @@ describe("a body's exec", () => {
   it("runs a command from a body with the same rules", async () => {
     const body = step("body").do(async () => {
       const { stdout } = await run.exec(["echo", "$HOME is not expanded"]);
-      return stdout.trim();
+      const failing = await run.exec(["sh", "-c", "exit 7"], {
+        throwOnError: false,
+      });
+      return { exitCode: failing.exitCode, stdout: stdout.trim() };
     });
     const host = await start([body]);
-    await expect(host.run("body", {})).resolves.toBe("$HOME is not expanded");
+    await expect(host.run("body", {})).resolves.toEqual({
+      exitCode: 7,
+      stdout: "$HOME is not expanded",
+    });
   });
 });
