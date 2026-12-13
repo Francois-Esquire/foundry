@@ -2,8 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentOverlay } from "../environment-overlay";
-import type { CliProcess, CliSpawn } from "../harness/cli-process";
-import { awaitWithDeadline, nodeCliSpawn } from "../harness/node-cli-process";
+import type { CliSpawn } from "../harness/cli-process";
+import {
+  awaitWithDeadline,
+  nodeCliSpawn,
+  withKillOnce,
+} from "../harness/node-cli-process";
 import { record } from "../harness/payload";
 import { AppServerConnection } from "./app-server";
 
@@ -91,17 +95,10 @@ export async function openCodexAppServer({
       env: childEnv,
       signal: abortController.signal,
     });
-    let killPromise: Promise<void> | undefined;
-    const killOnce = (): Promise<void> => {
-      killPromise ??= Promise.resolve()
-        .then(() => rawChild.kill())
-        .catch(() => undefined);
-      return killPromise;
-    };
-    killChild = killOnce;
-    const cliProcess: CliProcess = { ...rawChild, kill: killOnce };
+    const wrapped = withKillOnce(rawChild);
+    killChild = wrapped.killOnce;
     connection = new AppServerConnection(
-      cliProcess,
+      wrapped.process,
       abortController.signal,
       async () => undefined
     );

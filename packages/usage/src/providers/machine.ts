@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { withAbort } from "@foundry/lib/abort";
 
 import { mapWithConcurrency } from "../usage";
-import { MAX_TIMEOUT_MS } from "./http";
+import { createDeadline } from "./http";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -173,18 +173,11 @@ export const within = async <T>(
   message: string,
   signal?: AbortSignal
 ): Promise<T> => {
-  signal?.throwIfAborted();
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(
-    () => controller.abort(new Error(message)),
-    Math.max(1, Math.min(Math.ceil(ms), MAX_TIMEOUT_MS))
-  );
+  promise.catch(() => undefined);
+  const deadline = createDeadline(ms, () => new Error(message), signal);
   try {
-    return await withAbort(promise, controller.signal);
+    return await withAbort(promise, deadline.signal);
   } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
+    deadline.cleanup();
   }
 };

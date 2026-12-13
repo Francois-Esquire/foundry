@@ -77,7 +77,7 @@ export async function terminateProcess(
 ): Promise<void> {
   const stop = managedStops.get(child);
   if (stop) {
-    await stop();
+    await stop().catch(() => undefined);
     return;
   }
   if (hasExited()) {

@@ -124,19 +124,28 @@ export async function structuredFromText<OUTPUT>(
     readonly text?: string;
     readonly usage?: LanguageModelUsage;
   }>,
-  options?: { readonly unwrapFence?: boolean }
+  options?: { readonly includeCause?: boolean; readonly unwrapFence?: boolean }
 ): Promise<StructuredGenerationResult<OUTPUT>> {
   const rawSchema = await asSchema(request.schema).jsonSchema;
   const { candidate, text, usage } = await invoke(rawSchema);
   const errorMessage = `${label} returned invalid structured output.`;
   let value: unknown = candidate;
   if (value === undefined && typeof text === "string") {
+    let parseError: unknown;
+    let parsed = true;
     try {
       value = JSON.parse(
         options?.unwrapFence ? unwrapJsonCodeFence(text) : text
       );
-    } catch (cause) {
-      throw new Error(errorMessage, { cause });
+    } catch (error) {
+      parsed = false;
+      parseError = error;
+    }
+    if (!parsed) {
+      throw new Error(
+        errorMessage,
+        options?.includeCause === false ? undefined : { cause: parseError }
+      );
     }
   }
   const output = await validateFlexibleSchema(

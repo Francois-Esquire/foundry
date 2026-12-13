@@ -292,15 +292,19 @@ it("stops a recorded group when its call aborts or its leader exits, and forgets
     env: { FOUNDRY_ROOT: managedRoot },
     signal: managedAbort.signal,
   });
-  const managedSleep = await pidWritten(join(managedRoot, "pid"));
-  const managedStarted = nodeStartedAt(managedSleep);
-  if (typeof managedStarted === "string") {
-    leftovers.push({ pid: managedSleep, started: managedStarted });
+  try {
+    const managedSleep = await pidWritten(join(managedRoot, "pid"));
+    const managedStarted = nodeStartedAt(managedSleep);
+    if (typeof managedStarted === "string") {
+      leftovers.push({ pid: managedSleep, started: managedStarted });
+    }
+    managedAbort.abort();
+    expect(await goneSoon(managedSleep), "managed grandchild gone").toBe(true);
+    expect(await stopManaged(), "managed process group emptied").toEqual({
+      emptied: true,
+      saved: true,
+    });
+  } finally {
+    await stopManaged();
   }
-  managedAbort.abort();
-  expect(await stopManaged(), "managed process group emptied").toEqual({
-    emptied: true,
-    saved: true,
-  });
-  expect(await goneSoon(managedSleep), "managed grandchild gone").toBe(true);
 });

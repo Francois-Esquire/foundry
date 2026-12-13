@@ -355,7 +355,7 @@ export function createAcpTextGenerator(
         label,
         request,
         (schema) => invoke(request, schema),
-        { unwrapFence: true }
+        { includeCause: false, unwrapFence: true }
       );
     },
   };

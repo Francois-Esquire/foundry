@@ -205,6 +205,11 @@ export function createClaudeTools({
     requestSignal?: AbortSignal,
     rawInput?: unknown
   ): boolean => {
+    if (permits.closed || signal.aborted || requestSignal?.aborted) {
+      permit.release?.();
+      return false;
+    }
+    permits.release(toolCallId);
     if (hostName !== undefined) {
       return trackHostPermit(
         toolCallId,
@@ -314,7 +319,9 @@ export function createClaudeTools({
         request.input
       )
     ) {
-      return { decision: "deny", reason: "Tool permit was revoked." };
+      const reason = "Tool permit was revoked.";
+      await report({ ...normalizedCall, outcome: "denied", reason });
+      return { decision: "deny", reason };
     }
     return { decision: "allow", updatedInput: result.updatedInput };
   };

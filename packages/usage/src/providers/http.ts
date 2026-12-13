@@ -1,6 +1,6 @@
 import { withAbort } from "@foundry/lib/abort";
 
-export const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export type UsageFetch = (
@@ -74,6 +74,36 @@ async function readBoundedJson(
   return JSON.parse(new TextDecoder("utf-8").decode(combined));
 }
 
+export function createDeadline(
+  ms: number,
+  timeoutReason: () => unknown,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new RangeError("Timeout must be a positive finite number.");
+  }
+  const controller = new AbortController();
+  let expired = false;
+  const onAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(
+    () => {
+      expired = true;
+      controller.abort(timeoutReason());
+    },
+    Math.max(1, Math.min(Math.ceil(ms), MAX_TIMEOUT_MS))
+  );
+  return {
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+    signal: controller.signal,
+    timedOut: () => expired,
+  };
+}
+
 export async function fetchJson(options: {
   readonly body?: string | undefined;
   readonly fetch?: UsageFetch | undefined;
@@ -87,13 +117,15 @@ export async function fetchJson(options: {
   readonly timeoutMs: number;
   readonly url: string;
 }): Promise<unknown> {
-  options.signal?.throwIfAborted();
-  const timeout = AbortSignal.timeout(
-    Math.max(1, Math.min(Math.ceil(options.timeoutMs), MAX_TIMEOUT_MS))
+  const deadline = createDeadline(
+    options.timeoutMs,
+    () =>
+      options.timeoutMessage === undefined
+        ? new DOMException("The operation timed out.", "TimeoutError")
+        : new Error(options.timeoutMessage),
+    options.signal
   );
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, timeout])
-    : timeout;
+  const { signal } = deadline;
   const transport = options.fetch ?? globalThis.fetch;
   try {
     const response = await withAbort(
@@ -125,9 +157,11 @@ export async function fetchJson(options: {
     if (options.signal?.aborted) {
       throw options.signal.reason ?? error;
     }
-    if (timeout.aborted && options.timeoutMessage !== undefined) {
+    if (deadline.timedOut() && options.timeoutMessage !== undefined) {
       throw new Error(options.timeoutMessage, { cause: error });
     }
     throw error;
+  } finally {
+    deadline.cleanup();
   }
 }

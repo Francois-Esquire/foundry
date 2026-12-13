@@ -411,7 +411,14 @@ export function createCursorWorkerServer(
     const { promise } = hostCalls.register(id, method, {
       timeoutMs: TOOL_CALL_TIMEOUT_MS,
     });
-    sendFrame(codec.encodeRequest(id, method, params));
+    try {
+      sendFrame(codec.encodeRequest(id, method, params));
+    } catch (error) {
+      hostCalls.reject(
+        id,
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
     return promise;
   };
 
@@ -651,15 +658,22 @@ export function createCursorWorkerServer(
       clearActiveSendId(session, sendId);
       notify("cursor/runDone", { ...payload, sendId });
     };
-    run.wait().then(
-      (result) =>
-        finishRun({ ok: true, result: serializeRunResultPayload(result) }),
-      (error: unknown) =>
-        finishRun({
-          error: sanitizeWorkerError(error, "Cursor run failed."),
-          ok: false,
-        })
-    );
+    run
+      .wait()
+      .then((result) =>
+        finishRun({ ok: true, result: serializeRunResultPayload(result) })
+      )
+      .catch((error: unknown) => {
+        try {
+          finishRun({
+            error: sanitizeWorkerError(error, "Cursor run failed."),
+            ok: false,
+          });
+        } catch {
+          activeRuns.delete(sendId);
+          clearActiveSendId(session, sendId);
+        }
+      });
   };
 
   const buildSendOptions = (

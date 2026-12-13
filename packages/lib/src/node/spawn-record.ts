@@ -281,10 +281,14 @@ export function recordGroup(
     return stopping;
   };
   if (options.signal !== undefined) {
-    onAbort = () => {
+    if (options.signal.aborted) {
       stop().catch(() => false);
-    };
-    options.signal.addEventListener("abort", onAbort, { once: true });
+    } else {
+      onAbort = () => {
+        stop().catch(() => false);
+      };
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
   }
   child.once("exit", () => {
     reaped = true;
@@ -337,10 +341,14 @@ export function recordManagedProcess(
   if (process.platform !== "win32") {
     return recordGroup(child, options);
   }
+  if (child.pid === undefined) {
+    return () => Promise.resolve({ emptied: true, saved: true });
+  }
   recordChild(child, false, options);
   const graceMs = options.graceMs ?? GROUP_GRACE_MS;
   const killMs = options.killMs ?? GROUP_KILL_MS;
   let stopping: Promise<GroupStopResult> | undefined;
+  let onAbort: (() => void) | undefined;
   const detach = () => {
     if (onAbort) {
       options.signal?.removeEventListener("abort", onAbort);
@@ -355,7 +363,7 @@ export function recordManagedProcess(
   };
   const stop = (): Promise<GroupStopResult> => {
     stopping ??= (async (): Promise<GroupStopResult> => {
-      if (child.pid === undefined || hasProcessExited(child)) {
+      if (hasProcessExited(child)) {
         return { emptied: true, saved: true };
       }
       tryKill("SIGTERM");
@@ -369,13 +377,15 @@ export function recordManagedProcess(
     })().finally(detach);
     return stopping;
   };
-  const onAbort = options.signal
-    ? () => {
+  if (options.signal !== undefined) {
+    if (options.signal.aborted) {
+      stop().catch(() => false);
+    } else {
+      onAbort = () => {
         stop().catch(() => false);
-      }
-    : undefined;
-  if (onAbort) {
-    options.signal?.addEventListener("abort", onAbort, { once: true });
+      };
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
   }
   child.once("exit", detach);
   return stop;

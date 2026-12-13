@@ -256,10 +256,7 @@ export function writePrivateFileAtomic(
   }
   const targetPath = join(dir, fileName);
   assertSafeTargetFile(targetPath);
-  const tmpPath = join(
-    dir,
-    `.${fileName}.${randomBytes(8).toString("hex")}.tmp`
-  );
+  const tmpPath = join(dir, `.${randomBytes(8).toString("hex")}.tmp`);
   let created = false;
   try {
     const fd = openSync(tmpPath, PRIVATE_CREATE_FLAGS, 0o600);

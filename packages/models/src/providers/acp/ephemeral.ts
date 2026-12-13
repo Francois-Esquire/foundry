@@ -7,6 +7,7 @@ import {
   awaitWithDeadline,
   createTimeoutAbort,
   nodeCliSpawn,
+  withKillOnce,
 } from "../harness/node-cli-process";
 import { record } from "../harness/payload";
 import { permissionOutcomeCancelled } from "./permissions";
@@ -74,20 +75,15 @@ export async function runEphemeralAcp<T>(
     let killChild: (() => Promise<void>) | undefined;
     let connection: AcpConnection | undefined;
     try {
+      controller.signal.throwIfAborted();
       const rawChild = await spawnFn(options.argv, {
         cwd: tempDir,
         env: options.env,
         signal: controller.signal,
       });
-      let killPromise: Promise<void> | undefined;
-      const killOnce = (): Promise<void> => {
-        killPromise ??= Promise.resolve()
-          .then(() => rawChild.kill())
-          .catch(() => undefined);
-        return killPromise;
-      };
-      killChild = killOnce;
-      child = { ...rawChild, kill: killOnce };
+      const wrapped = withKillOnce(rawChild);
+      killChild = wrapped.killOnce;
+      child = wrapped.process;
       const liveConnection = new AcpConnection(child, {
         label: options.label,
         ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
@@ -140,6 +136,7 @@ export async function runEphemeralAcp<T>(
       throw error;
     } finally {
       cleanup();
+      controller.abort();
       connection?.close(
         new Error(options.closeMessage ?? `${options.label} completed.`)
       );

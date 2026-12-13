@@ -35,6 +35,29 @@ export function nodeCliSpawn(options?: NodeCliSpawnOptions): CliSpawn {
   };
 }
 
+export function withKillOnce(raw: CliProcess): {
+  readonly killOnce: () => Promise<void>;
+  readonly process: CliProcess;
+} {
+  let killPromise: Promise<void> | undefined;
+  const killOnce = (): Promise<void> => {
+    killPromise ??= Promise.resolve()
+      .then(() => raw.kill())
+      .catch(() => undefined);
+    return killPromise;
+  };
+  return {
+    killOnce,
+    process: {
+      exited: raw.exited,
+      kill: killOnce,
+      ...(raw.stderr === undefined ? {} : { stderr: raw.stderr }),
+      stdin: raw.stdin,
+      stdout: raw.stdout,
+    },
+  };
+}
+
 export async function awaitWithDeadline(
   task: Promise<unknown>,
   timeoutMs: number

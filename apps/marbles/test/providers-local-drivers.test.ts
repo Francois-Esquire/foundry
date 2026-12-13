@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { HarnessTurnDriver } from "@foundry/agents/harness";
+import type { HarnessTurnDriver, StreamPart } from "@foundry/agents/harness";
 import { Models } from "@foundry/models";
 import type { SandboxPipedProcess } from "@foundry/sandbox";
 import { MockLanguageModelV4 } from "ai/test";
@@ -123,13 +123,7 @@ async function withLocalDriver(
   }
 }
 
-async function runDriverText(
-  driver: HarnessTurnDriver,
-  input: string,
-  sessionId: string,
-  extra: Partial<Parameters<HarnessTurnDriver["run"]>[0]> = {}
-): Promise<string> {
-  const stream = await driver.run(runInput(input, sessionId, extra));
+async function collectText(stream: AsyncIterable<StreamPart>): Promise<string> {
   let text = "";
   for await (const part of stream) {
     if (part.type === "text-delta") {
@@ -276,7 +270,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (codexDriver) => {
         expect(
-          await runDriverText(codexDriver, "hello codex", "sess-codex")
+          await collectText(
+            await codexDriver.run(runInput("hello codex", "sess-codex"))
+          )
         ).toBe("codex-local-ok");
         const codexLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
           readonly configToml: string | null;
@@ -473,7 +469,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (codexSubDriver) => {
         expect(
-          await runDriverText(codexSubDriver, "hello sub", "sess-codex-sub")
+          await collectText(
+            await codexSubDriver.run(runInput("hello sub", "sess-codex-sub"))
+          )
         ).toBe("codex-local-ok");
         const subLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
           readonly env: Record<string, string | null>;
@@ -588,9 +586,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         sessionId: "sess-pi",
       },
       async (piDriver) => {
-        expect(await runDriverText(piDriver, "hello pi", "sess-pi")).toBe(
-          "pi-local-ok"
-        );
+        expect(
+          await collectText(await piDriver.run(runInput("hello pi", "sess-pi")))
+        ).toBe("pi-local-ok");
         const piLaunch = JSON.parse(readFileSync(piLog, "utf8")) as {
           readonly env: Record<string, string | null>;
           readonly extExists: boolean;
@@ -728,9 +726,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (claudeDriver) => {
         expect(
-          await runDriverText(claudeDriver, "hello claude", "sess-claude", {
-            nativeSessionId: "11111111-1111-4111-8111-111111111111",
-          })
+          await collectText(
+            await claudeDriver.run(
+              runInput("hello claude", "sess-claude", {
+                nativeSessionId: "11111111-1111-4111-8111-111111111111",
+              })
+            )
+          )
         ).toBe("claude-local-ok");
         const claudeLaunch = JSON.parse(readFileSync(claudeLog, "utf8")) as {
           readonly argv: readonly string[];
@@ -843,11 +845,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     try {
       expect(
-        await runDriverText(
-          guestClaudeDriver,
-          "hello guest claude",
-          "sess-claude-guest",
-          { nativeSessionId: "22222222-2222-4222-8222-222222222222" }
+        await collectText(
+          await guestClaudeDriver.run(
+            runInput("hello guest claude", "sess-claude-guest", {
+              nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            })
+          )
         )
       ).toBe("claude-guest-ok");
       expect(

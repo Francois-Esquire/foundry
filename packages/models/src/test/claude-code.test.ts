@@ -920,6 +920,57 @@ describe("Claude Code driver scenarios", () => {
       failing.run(runOptions()),
       "freed after a failure"
     ).rejects.toThrow("model refused");
+
+    let releasedFirst = false;
+    const dupEvents: HarnessToolEvent[] = [];
+    let secondReply: unknown;
+    const { driver: dupDriver } = scripted(async (settings) => {
+      const ctx = {
+        mcpServer: { name: "foundry", source: "sdk" },
+        toolUseID: "dup-1",
+      };
+      await ask(settings, "mcp__foundry__lookup", { q: "a" }, ctx);
+      secondReply = await ask(
+        settings,
+        "mcp__foundry__lookup",
+        { q: "b" },
+        ctx
+      );
+    });
+    await collect(
+      await dupDriver.run(
+        runOptions({
+          onToolEvent: async (e) => {
+            dupEvents.push(e);
+          },
+          permission: async ({ input }) =>
+            (input as { q?: string }).q === "a"
+              ? {
+                  behavior: "allow",
+                  release: () => {
+                    releasedFirst = true;
+                  },
+                }
+              : { behavior: "allow", updatedInput: { fn: () => undefined } },
+          tools: {
+            lookup: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({ q: z.string() }),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      [
+        releasedFirst,
+        (secondReply as { behavior?: string } | undefined)?.behavior,
+        dupEvents.some(
+          (e) => e.toolCallId === "dup-1" && e.outcome === "denied"
+        ),
+      ],
+      "rejected replacement permit releases prior permit and reports denied"
+    ).toEqual([true, "deny", true]);
   });
 
   it("refuses question answers it cannot use and cancels questions with their hook", async () => {
