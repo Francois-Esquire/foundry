@@ -82,7 +82,9 @@ export function Queue({ index, width, select, work, small, time }: QueueProps) {
       {work.map((row, i) => {
         const phase = phases[row.state];
         const label =
-          row.state === "Scheduled" ? clock(row.start) : row.jobs[row.step];
+          row.state === "Scheduled"
+            ? clock(row.start)
+            : (row.currentJob ?? row.jobs[row.step]);
         return (
           <box
             backgroundColor={!small && index === i ? ink.row : undefined}

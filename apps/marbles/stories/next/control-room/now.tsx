@@ -20,7 +20,7 @@ function Running({
   width: number;
   global: boolean;
 }) {
-  const current = row.jobs[row.step];
+  const current = row.currentJob ?? row.jobs[row.step];
   return (
     <box flexShrink={0}>
       <text fg={ink.next}>
@@ -103,7 +103,7 @@ export function Now({
           ) : (
             <text fg={ink.next}>
               <span fg={ink.live}>◉ </span>
-              {row.jobs[row.step]} · {NOW - row.start}m
+              {row.currentJob ?? row.jobs[row.step]} · {NOW - row.start}m
             </text>
           )}
         </box>
@@ -130,7 +130,9 @@ export function Now({
               />
               <text fg={phases[state].color}>
                 {phases[state].mark}{" "}
-                {state === "Scheduled" ? clock(row.start) : row.jobs[row.step]}
+                {state === "Scheduled"
+                  ? clock(row.start)
+                  : (row.currentJob ?? row.jobs[row.step])}
               </text>
             </box>
           ))}

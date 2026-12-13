@@ -1,6 +1,13 @@
 import type { Entry } from "../activity-feed/feed";
 import { ink } from "../control/ink";
 import type { Project, routes } from "../control/ledger";
+import {
+  currentRun,
+  type DocsRun,
+  push,
+  review,
+  verify,
+} from "../workflow/docs-refresh";
 export const phases = {
   Queued: { color: ink.result, mark: "○" },
   Running: { color: ink.live, mark: "◉" },
@@ -9,6 +16,7 @@ export const phases = {
 };
 export interface Work {
   agent: keyof typeof routes;
+  currentJob?: string;
   detail: string;
   end?: number;
   jobs: string[];
@@ -46,8 +54,9 @@ export const hosts = {
     sandboxes: ["crawl", "static"],
   },
 } as const;
-export function workNow(items: Entry[]): Work[] {
-  const docs = items.find((item) => item.id === "publish")?.response;
+export function workNow(items: Entry[], run: DocsRun): Work[] {
+  const checking = run.approved ? verify : review;
+  const current = run.ready ? push : checking;
   const audience = items.find((item) => item.id === "audience")?.response;
   const work: Work[] = [
     {
@@ -75,16 +84,15 @@ export function workNow(items: Entry[]): Work[] {
       workflow: "Link Review",
     },
     {
-      agent: "Operator",
-      detail: docs
-        ? "One push approved for docs/cli."
-        : "Waiting for permission to push docs/cli.",
-      jobs: ["Read flags", "Write diff", "Approve", "Push"],
+      agent: run.rows[current].agent,
+      currentJob: run.rows[current].name,
+      detail: run.rows[current].detail,
+      jobs: ["Read flags", "Write diff", "Test + review", "Push"],
       project: "foundry",
-      run: "R-214",
-      start: 17,
-      state: docs ? "Running" : "Waiting",
-      step: docs ? 3 : 2,
+      run: currentRun,
+      start: 25,
+      state: run.approved ? "Running" : "Waiting",
+      step: run.ready ? 3 : 2,
       task: "CLI reference",
       workflow: "Docs Refresh",
     },
@@ -141,7 +149,5 @@ export function workNow(items: Entry[]): Work[] {
       workflow: "Search Index",
     },
   ];
-  return work.filter(
-    (item) => !(item.run === "R-214" && docs?.startsWith("Declined"))
-  );
+  return work.filter((item) => !(item.run === currentRun && run.declined));
 }

@@ -132,17 +132,25 @@ describe("stories catalog", () => {
   });
 });
 
-test("the command menu isolates input, opens a run and respects workspace changes", async () => {
+async function controlRoom(
+  story: "Dashboard" | "QueueBoard",
+  width: number,
+  height: number,
+  scenario: string
+) {
   const script = `
     import assert from "node:assert/strict";
     import { createTestRenderer } from "@opentui/core/testing";
-    import { Dashboard } from "./stories/next/control-room/room.stories";
-    const ui = await createTestRenderer({ width: 80, height: 24, kittyKeyboard: true });
+    import { ${story} } from "./stories/next/control-room/room.stories";
+    const ui = await createTestRenderer({ width: ${width}, height: ${height}, kittyKeyboard: true });
     const { renderer, mockInput } = ui;
     async function press(key, modifiers) {
       mockInput.pressKey(key, modifiers);
       await Bun.sleep(0);
       await ui.renderOnce();
+    }
+    async function keys(...names) {
+      for(const name of names) await press(name);
     }
     async function see(text) {
       const deadline = Date.now() + 2000;
@@ -155,7 +163,30 @@ test("the command menu isolates input, opens a run and respects workspace change
       assert.fail("Missing " + text + " in " + ui.captureCharFrame());
     }
     try {
-      renderer.root.add(await Dashboard.render(renderer));
+      renderer.root.add(await ${story}.render(renderer));
+      ${scenario}
+    } finally {
+      renderer.destroy();
+    }
+  `;
+  const child = spawn([process.execPath, "--no-env-file", "-e", script], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    stderr: "pipe",
+    stdout: "ignore",
+  });
+  const [exit, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+  ]);
+  expect(exit, stderr).toBe(0);
+}
+
+test("the command menu isolates input, opens a run and respects workspace changes", async () => {
+  await controlRoom(
+    "Dashboard",
+    80,
+    24,
+    `
       await see("Review permission");
       await press("RETURN");
       const before = await see("1 Approve once");
@@ -195,8 +226,47 @@ test("the command menu isolates input, opens a run and respects workspace change
       await press(" ");
       await see("CLI reference · Run");
       await press("RETURN");
-      await see("Current job");
-      await see("Waiting for permission");
+      await see("Push needs tests and review");
+      const active = await see("Test examples · Verifier");
+      assert.ok(active.includes("│  ◉ Test examples"), "test step uses the second track");
+      assert.ok(active.includes("│  ◆ Review diff"), "review step shares the second track");
+      assert.ok(active.includes("○    Push"), "push returns to the main track");
+      await press("RETURN");
+      await see("Steer Verifier");
+      await press("s");
+      for (const key of "w1q/p") await press(key);
+      await see("w1q/p");
+      await press("ESCAPE");
+      await press("ARROW_RIGHT");
+      const decision = await see("1 Approve once");
+      assert.ok(!decision.includes("w1q/p"), "draft stayed with the Verifier");
+      await press("d");
+      await see("Select a registered workspace");
+      await press("1");
+      await see("Still waiting for Test examples");
+      await press("ARROW_LEFT");
+      await see("w1q/p");
+      await press("s");
+      await press("RETURN");
+      const sent = await see("You · steering");
+      assert.ok(sent.includes("w1q/p"), "submitted draft went to the Verifier");
+      await press("p");
+      await see("Verification complete");
+      await press("ESCAPE");
+      await see("Push is running");
+      await press("r");
+      const completed = await see("R-207");
+      assert.ok(completed.includes("│  ● Test examples"), "finished tests stay on the second track");
+      assert.ok(completed.includes("│  ● Review diff"), "finished review stays beside tests");
+      await press("RETURN");
+      const history = await see("Verification complete");
+      assert.ok(!history.includes("You · steering"), "other run has its own thread");
+      assert.ok(!history.includes("Give guidance"), "completed turns are read-only");
+      await press("ESCAPE");
+      await press("r");
+      await see("Push is running");
+      await press("ESCAPE");
+      await see("Approved once");
       await press("w");
       await press("ARROW_DOWN");
       await press("RETURN");
@@ -212,18 +282,70 @@ test("the command menu isolates input, opens a run and respects workspace change
       await press("ARROW_UP");
       await press("RETURN");
       await see("Keyboard hints");
-    } finally {
-      renderer.destroy();
-    }
-  `;
-  const child = spawn([process.execPath, "--no-env-file", "-e", script], {
-    cwd: fileURLToPath(new URL("..", import.meta.url)),
-    stderr: "pipe",
-    stdout: "ignore",
-  });
-  const [exit, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stderr).text(),
-  ]);
-  expect(exit, stderr).toBe(0);
+  `
+  );
+}, 30_000);
+
+test("Work keeps the selected run while verification finishes before review", async () => {
+  await controlRoom(
+    "QueueBoard",
+    44,
+    22,
+    `
+      await see("Cache isolation");
+      await keys("ARROW_DOWN", "ARROW_DOWN");
+      await see("Open run");
+      await press("RETURN");
+      const compact = await see("Push needs tests and review");
+      assert.ok(compact.includes("│  ◉ Test examples") && compact.includes("│  ◆ Review diff"), "compact map keeps both checks on the same track");
+      await press("RETURN");
+      await see("Give guidance");
+      await press("p");
+      await see("Verification complete");
+      await press("ESCAPE");
+      await see("Push needs review");
+      await keys("ARROW_DOWN", "RETURN");
+      await see("1 Approve once");
+      ui.resize(36, 10);
+      await see("Review diff");
+      const small = await see("From Write diff");
+      assert.ok(!small.includes("1 Approve once"), "decision is below the fold");
+      await press("1");
+      ui.resize(44, 22);
+      await see("1 Approve once");
+      await press("2");
+      await see("On hold");
+      await press("ARROW_RIGHT");
+      await see("Waiting for review");
+      await keys("ARROW_LEFT", "1");
+      await see("Approved once");
+      await press("ARROW_RIGHT");
+      await see("Operator is pushing");
+      await press("ESCAPE");
+      await see("Push is running");
+      await press("ESCAPE");
+      const queue = await see("Current job");
+      assert.ok(queue.includes("› CLI reference"), "return restores the queue selection");
+  `
+  );
+}, 30_000);
+
+test("a declined feed request stays closed when revisiting a run through history", async () => {
+  await controlRoom(
+    "Dashboard",
+    88,
+    27,
+    `
+    await see("Review permission");
+    await keys("RETURN","2");
+    await see("Declined");
+    await keys("/",..."r-207","RETURN");
+    await see("Both checks passed before the push");
+    await keys("r","ARROW_DOWN","RETURN","1");
+    const review = await see("Permission to push docs/cli was declined");
+    assert.ok(!review.includes("Approve once"),"the resolved request has no approval action");
+    await press("ARROW_RIGHT");
+    await see("Push blocked by the declined review");
+  `
+  );
 }, 30_000);

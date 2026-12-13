@@ -1,6 +1,7 @@
 import { type Filter, filters } from "../activity-feed/feed";
 import type { PaletteCommand } from "../chrome/command-palette";
 import { money, type Project, routes } from "../control/ledger";
+import { currentRun, previousRun, type RunId } from "../workflow/docs-refresh";
 import type { bandData } from "./band";
 import type { Resource } from "./collection";
 import { type Page, pages } from "./dashboard";
@@ -12,6 +13,7 @@ export interface Destination extends PaletteCommand {
   index?: number;
   page?: Page;
   preview?: readonly string[];
+  run?: RunId;
   scope?: Scope;
 }
 
@@ -85,21 +87,7 @@ export function searchItems(data: SearchData, query: string) {
       });
     }
   }
-  for (const [index, row] of data.work.entries()) {
-    items.push({
-      category: row.run === "Scheduled" ? "Schedule" : "Run",
-      id: `run${index}`,
-      index,
-      label: row.task,
-      page: "q",
-      preview: [
-        row.detail,
-        `${row.state} · ${row.workflow} · ${row.agent}`,
-        row.jobs.join(" → "),
-      ],
-      shortcut: `${row.project} · ${row.run}`,
-    });
-  }
+  items.push(...runItems(data));
   for (const [index, name] of data.agents.entries()) {
     items.push({
       category: "Agent",
@@ -209,4 +197,38 @@ export function searchItems(data: SearchData, query: string) {
     return name.includes(first) ? 2 : 3;
   };
   return matches.sort((a, b) => score(a) - score(b));
+}
+
+function runItems(data: SearchData) {
+  const items: Destination[] = [];
+  for (const [index, row] of data.work.entries()) {
+    items.push({
+      category: row.run === "Scheduled" ? "Schedule" : "Run",
+      id: `run${index}`,
+      index,
+      label: row.task,
+      page: "q",
+      preview: [
+        row.detail,
+        `${row.state} · ${row.workflow} · ${row.agent}`,
+        row.jobs.join(" → "),
+      ],
+      run: row.run === currentRun ? currentRun : undefined,
+      shortcut: `${row.project} · ${row.run}`,
+    });
+  }
+  if (data.projects.includes("foundry")) {
+    items.push({
+      category: "Run",
+      id: previousRun,
+      label: "CLI reference",
+      preview: [
+        "Completed · Docs Refresh",
+        "Pushed the reference to docs/cli.",
+      ],
+      run: previousRun,
+      shortcut: `foundry · ${previousRun}`,
+    });
+  }
+  return items;
 }

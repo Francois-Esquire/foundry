@@ -2,10 +2,14 @@ import type { BoxRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useCallback, useRef, useState } from "react";
 import { defineStories, story } from "textbook-sh";
+import { type Replay, ReplayKeys } from "../../views/replay-keys";
 import { ActivityFeed } from "../activity-feed/activity-feed";
 import { useFeed } from "../activity-feed/use-feed";
 import { ink } from "../control/ink";
 import { renderResponsive } from "../responsive-frame";
+import { currentRun, type RunId } from "../workflow/docs-refresh";
+import { useDocsRefresh } from "../workflow/use-docs-refresh";
+import { Workflow } from "../workflow/workflow";
 import { Band, bandData } from "./band";
 import {
   artifactItems,
@@ -141,15 +145,24 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
     },
     [select]
   );
+  const [run, setRun] = useState<{ id: RunId; visit: number }>();
+  const enterRun = useCallback(
+    (id: RunId) => setRun((last) => ({ id, visit: (last?.visit ?? 0) + 1 })),
+    []
+  );
+  const closeRun = useCallback(() => setRun(undefined), []);
   const menu = useWorkspace(start === "home" ? "foundry" : "all", (): void => {
     select(0);
+    closeRun();
+    docs.setEditing(false);
     feed.props.onFilter("All");
   });
   const { scope } = menu;
   const feed = useFeed(
-    !searching && page === "home" && menu.cursor === undefined,
+    !(run || searching) && page === "home" && menu.cursor === undefined,
     scope
   );
+  const docs = useDocsRefresh(feed);
   const model = forScope(scope);
   const { reports } = model;
   const band = bandData(reports);
@@ -158,7 +171,7 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
   const experiments = trials.filter(
     (t) => scope === "all" || scope === t.project
   );
-  const work = workNow(feed.items).filter(
+  const work = workNow(feed.items, docs.current).filter(
     (row) => scope === "all" || row.project === scope
   );
   const library = libraryItems(scope, projects, work);
@@ -188,11 +201,27 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
   }[page];
   const open: Open = useCallback(
     (next: Page, position = 0) => {
+      closeRun();
+      docs.setEditing(false);
       setPrevious(next === "settings" && page !== "settings" ? page : "home");
       setPage(next);
       select(position);
     },
-    [page, select]
+    [page, select, closeRun, docs.setEditing]
+  );
+  const homeOpen: Open = useCallback(
+    (next, position) => {
+      if (
+        next === "q" &&
+        position !== undefined &&
+        work[position]?.run === currentRun
+      ) {
+        enterRun(currentRun);
+      } else {
+        open(next, position);
+      }
+    },
+    [open, work, enterRun]
   );
   const other = pairs[page];
   const back = useCallback(() => open(previous), [open, previous]);
@@ -212,12 +241,23 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
       if (item.filter) {
         feed.props.onFilter(item.filter);
       }
-      if (item.page) {
+      if (item.run) {
+        docs.setEditing(false);
+        enterRun(item.run);
+      } else if (item.page) {
         open(item.page, item.index);
       }
       search.change();
     },
-    [menu.choose, menu.options, open, search.change, feed.props.onFilter]
+    [
+      menu.choose,
+      menu.options,
+      open,
+      search.change,
+      feed.props.onFilter,
+      enterRun,
+      docs.setEditing,
+    ]
   );
   const flip = useCallback(() => {
     if (other) {
@@ -238,6 +278,9 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
   function pageKey(name: string) {
     switch (name) {
       case "return":
+        if ((page === "q" || page === "t") && work[index]?.run === currentRun) {
+          enterRun(currentRun);
+        }
         if (page === "settings") {
           toggle(index);
         }
@@ -277,6 +320,9 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
       searchKey(key, search, matches, visit);
       return;
     }
+    if (run && docs.editing && menu.cursor === undefined) {
+      return;
+    }
     if (key.sequence === "/" || key.name === "/") {
       key.preventDefault();
       showSearch();
@@ -285,19 +331,25 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
     if (menu.handle(key.name)) {
       return;
     }
-    if (key.name === "escape") {
+    if (run) {
+      return;
+    }
+    pageShortcut(key.name);
+  });
+  function pageShortcut(name: string) {
+    if (name === "escape") {
       back();
       return;
     }
-    if (key.name.length === 1 && Object.hasOwn(pages, key.name)) {
-      open(key.name as Page);
+    if (name.length === 1 && Object.hasOwn(pages, name)) {
+      open(name as Page);
       return;
     }
     if (page === "home") {
       return;
     }
-    pageKey(key.name);
-  });
+    pageKey(name);
+  }
   return (
     <box backgroundColor={ink.base} height="100%" paddingX={1} width="100%">
       <box height="100%" onSizeChange={measure} width="100%">
@@ -308,7 +360,19 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
           width={width}
         />
         <box flexBasis={0} flexGrow={1} minHeight={0}>
-          {page === "home" ? (
+          {run && (
+            <Workflow
+              demo={docs}
+              enabled={!searching && menu.cursor === undefined}
+              exit={closeRun}
+              height={height}
+              hints={showHints}
+              initial={run.id}
+              key={run.visit}
+              width={width}
+            />
+          )}
+          {!run && page === "home" && (
             <Home
               feed={
                 <ActivityFeed
@@ -321,12 +385,13 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
               height={height}
               menu={menu}
               model={model}
-              open={open}
+              open={homeOpen}
               showWork={showWork}
               width={width}
               work={work}
             />
-          ) : (
+          )}
+          {!run && page !== "home" && (
             <scrollbox
               contentOptions={{ paddingRight: 1 }}
               flexGrow={1}
@@ -362,13 +427,19 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
             </scrollbox>
           )}
         </box>
-        <Footer
-          back={back}
-          hint={hint(page, other, width)}
-          page={page}
-          showHints={showHints}
-          width={width}
-        />
+        {!run && (
+          <Footer
+            back={back}
+            hint={
+              (page === "q" || page === "t") && work[index]?.run === currentRun
+                ? `↵ Open run   ${hint(page, other, width)}`
+                : hint(page, other, width)
+            }
+            page={page}
+            showHints={showHints}
+            width={width}
+          />
+        )}
         <WorkspaceOverlay menu={menu} width={width} />
         {searching && (
           <SearchOverlay
@@ -496,3 +567,49 @@ export const Preferences = example(
   "settings",
   "Adjust this session’s dashboard and shortcut hints."
 );
+
+function dashboardState(name: string, description: string, replay: Replay) {
+  return story({
+    description,
+    name,
+    render: (renderer) =>
+      renderResponsive(
+        renderer,
+        <ReplayKeys replay={replay}>
+          <Studio start="home" />
+        </ReplayKeys>
+      ),
+  });
+}
+export const GlobalDashboard = dashboardState(
+  "Dashboard · Global",
+  "Compare activity across workspaces. Press w to change scope.",
+  { keys: ["w", "up", "return"], shows: "10 tasks" }
+);
+export const WorkspacePicker = dashboardState(
+  "Dashboard · Workspace picker",
+  "Use ↑↓ to select a workspace. Enter switches scope and Esc dismisses the picker.",
+  { keys: ["w"], shows: "4 workspaces" }
+);
+export const Approval = dashboardState(
+  "Dashboard · Approval",
+  "Review the permission request in place. Search for R-214 to follow the same run.",
+  { keys: ["return"], shows: "1 Approve once" }
+);
+export const Result = dashboardState(
+  "Dashboard · Result",
+  "Follow the three completed steps. Enter folds the result.",
+  { keys: ["down", "down", "return"], shows: "Builder added a replay guard" }
+);
+export const NarrowDashboard = story({
+  description:
+    "Workspace at up to 44 columns. Open Work through search when In progress collapses.",
+  name: "Dashboard · Narrow",
+  render: (renderer) =>
+    renderResponsive(
+      renderer,
+      <box height="100%" maxWidth={44} width="100%">
+        <Studio start="home" />
+      </box>
+    ),
+});
