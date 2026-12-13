@@ -34,7 +34,6 @@ function hasControlChar(value: string): boolean {
 function assertValidBranchName(branch: string): void {
   if (
     branch === "" ||
-    branch === "@" ||
     branch.startsWith("-") ||
     branch.startsWith("/") ||
     branch.endsWith("/") ||

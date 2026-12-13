@@ -161,6 +161,10 @@ export function activeRunWorktree(): WorkspaceWorktree | null {
   return activeRunEnvironment()?.worktree ?? null;
 }
 
+export function activeRunSandboxConfigured(): boolean {
+  return activeRunEnvironment()?.sandboxConfigured ?? false;
+}
+
 export function activeRunCwd(): string | null {
   return activeExecution()?.cwd ?? activeRunEnvironment()?.cwd ?? null;
 }

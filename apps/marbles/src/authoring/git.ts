@@ -6,7 +6,11 @@ import type {
 } from "@foundry/workspaces";
 import { workspace } from "~/authoring/resources";
 import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
-import { activeRunWorktree, execInRun } from "~/lib/definitions/context";
+import {
+  activeRunSandboxConfigured,
+  activeRunWorktree,
+  execInRun,
+} from "~/lib/definitions/context";
 import type { LoadedWorkspace, WorkspaceHandle } from "~/lib/definitions/types";
 import {
   bindWorkspaceMethods,
@@ -112,12 +116,20 @@ function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
   const exec: Exec = (
     argv: readonly string[],
     options?: ExecOptions
-  ): Promise<CommandResult> =>
-    execInRun(
+  ): Promise<CommandResult> => {
+    if (options?.sandbox === undefined && activeRunSandboxConfigured()) {
+      return Promise.reject(
+        new Error(
+          `worktree.exec() cannot run inside the step's ambient sandbox because worktree "${created.root}" is not mounted in that sandbox. Pass { sandbox: false } to run on the host, or configure a declarative workflow worktree so the sandbox mounts it.`
+        )
+      );
+    }
+    return execInRun(
       argv,
       { ...options, cwd: options?.cwd ?? created.root },
       "worktree.exec()"
     );
+  };
 
   const target: Record<string | symbol, unknown> = {
     branch: created.branch,
