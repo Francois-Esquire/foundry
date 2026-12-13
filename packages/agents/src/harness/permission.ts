@@ -17,6 +17,7 @@ import type { SessionStore } from "../store";
 import {
   type ApprovalContext,
   type ApprovalHookResult,
+  fingerprintToolInput,
   grantBelongsToAgent,
   openApprovalGrant,
   persistApprovalRequest,
@@ -188,17 +189,36 @@ async function resolveUnresolved(
 
 async function hasActiveInvocationGrant(
   settings: HarnessPermissionSettings,
+  call: CheckpointCall,
   invocationId: string,
   accessRequest: AccessRequest
 ): Promise<boolean> {
-  const grants = await settings.authorization.listGrants({
-    invocationId,
-    state: "active",
-  });
+  const [grants, restrictions, inputHash] = await Promise.all([
+    settings.authorization.listGrants({
+      invocationId,
+      state: "active",
+    }),
+    settings.authorization.listRestrictions({ action: accessRequest.action }),
+    fingerprintToolInput(call.input),
+  ]);
+  const now = settings.authorization.now();
+  const authoritySessionId = settings.authoritySessionId ?? call.sessionId;
   return grants.some(
     (grant) =>
       grantBelongsToAgent(grant, settings.agentId, settings.agentGeneration) &&
-      covers(grant.scope, accessRequest, "allow")
+      (grant.sessionId === undefined ||
+        grant.sessionId === authoritySessionId) &&
+      (grant.expiresAt === undefined || grant.expiresAt > now) &&
+      (grant.usesRemaining === undefined || grant.usesRemaining > 0) &&
+      grant.requestedBy.attributes?.toolName === call.toolName &&
+      grant.requestedBy.attributes?.inputHash === inputHash &&
+      covers(grant.scope, accessRequest, "allow") &&
+      !restrictions.some(
+        (restriction) =>
+          restriction.kind === "deny" &&
+          restriction.appliesUnder === grant.id &&
+          covers(restriction.scope, accessRequest, "restrictive")
+      )
   );
 }
 
@@ -235,7 +255,12 @@ export async function acquireCheckpoint(
     (await call.needsApproval(call.input)) &&
     !(
       decision.kind === "allow" &&
-      (await hasActiveInvocationGrant(settings, invocationId, accessRequest))
+      (await hasActiveInvocationGrant(
+        settings,
+        call,
+        invocationId,
+        accessRequest
+      ))
     )
   ) {
     return {

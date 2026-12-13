@@ -221,9 +221,10 @@ async function reconcileProfileRestrictions(
 }
 
 const PROFILE_UPDATE_REVOKE_REASON = "Harness profile updated.";
+const PROFILE_DUPLICATE_REVOKE_REASON = "Harness profile duplicate grant.";
 
 interface ScopeGrantStatus {
-  readonly createdAt: number;
+  readonly at: number;
   readonly revokedReason?: string;
   readonly state: string;
 }
@@ -234,7 +235,7 @@ function recordLatestScopeState(
   next: ScopeGrantStatus
 ): void {
   const prev = latestByScope.get(key);
-  if (prev === undefined || next.createdAt >= prev.createdAt) {
+  if (prev === undefined || next.at >= prev.at) {
     latestByScope.set(key, next);
   }
 }
@@ -261,26 +262,33 @@ async function pruneStaleProfileGrants(
     }
     const key = JSON.stringify(grant.scope);
     if (grant.state !== "active") {
-      recordLatestScopeState(latestByScope, key, {
-        createdAt: grant.createdAt,
-        revokedReason: grant.revokedReason,
-        state: grant.state,
-      });
+      if (grant.revokedReason !== PROFILE_DUPLICATE_REVOKE_REASON) {
+        recordLatestScopeState(latestByScope, key, {
+          at: grant.revokedAt ?? grant.updatedAt,
+          revokedReason: grant.revokedReason,
+          state: grant.state,
+        });
+      }
       continue;
     }
-    if (!desiredByScope.has(key) || kept.has(key)) {
+    if (!desiredByScope.has(key)) {
       await authorization.revoke(
         { grantId: grant.id, kind: "grant" },
         PROFILE_UPDATE_REVOKE_REASON
       );
       recordLatestScopeState(latestByScope, key, {
-        createdAt: grant.createdAt,
+        at: authorization.now(),
         revokedReason: PROFILE_UPDATE_REVOKE_REASON,
         state: "revoked",
       });
+    } else if (kept.has(key)) {
+      await authorization.revoke(
+        { grantId: grant.id, kind: "grant" },
+        PROFILE_DUPLICATE_REVOKE_REASON
+      );
     } else {
       kept.add(key);
-      latestByScope.set(key, { createdAt: grant.createdAt, state: "active" });
+      latestByScope.set(key, { at: grant.createdAt, state: "active" });
     }
   }
   const externallyRevoked = new Set<string>();

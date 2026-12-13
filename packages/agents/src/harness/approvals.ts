@@ -168,6 +168,7 @@ export async function openApprovalGrant(
 ): Promise<{ readonly approval: AgentApprovalRequest; readonly grant: Grant }> {
   const authoritySessionId = authority.authoritySessionId ?? call.sessionId;
   const inputSummary = summarizeHarnessInput(call.input);
+  const inputHash = await fingerprintToolInput(call.input);
   const attrs: Record<string, JsonValue> = {
     ...authority.principalAttributes,
     ...(authority.agentGeneration === undefined
@@ -178,6 +179,7 @@ export async function openApprovalGrant(
       : { approvalMode: call.approvalMode }),
     ...(call.activityId === undefined ? {} : { activityId: call.activityId }),
     agentId: authority.agentId,
+    inputHash,
     inputSummary,
     recordSessionId: call.sessionId,
     sessionId: authoritySessionId,
@@ -590,6 +592,15 @@ const toBase64Url = (buffer: ArrayBuffer): string =>
     .replaceAll("/", "_")
     .replace(BASE64_PADDING, "");
 
+export async function fingerprintToolInput(input: unknown): Promise<string> {
+  return toBase64Url(
+    await crypto.subtle.digest(
+      "SHA-256",
+      textEncoder.encode(canonicalJson(input))
+    )
+  );
+}
+
 export async function signToolApproval(
   secret: string | Uint8Array,
   args: {
@@ -610,12 +621,7 @@ export async function signToolApproval(
     false,
     ["sign"]
   );
-  const inputHash = toBase64Url(
-    await crypto.subtle.digest(
-      "SHA-256",
-      textEncoder.encode(canonicalJson(args.input))
-    )
-  );
+  const inputHash = await fingerprintToolInput(args.input);
   const payload = textEncoder.encode(
     JSON.stringify([
       "ai-sdk-tool-approval-v1",

@@ -4,6 +4,7 @@ import {
   capabilityToAccessRequest,
   capabilityToScope,
   createMemoryAuthorization,
+  HOST_APPROVER,
 } from "@foundry/agents/authorization";
 import {
   type ApprovalHook,
@@ -1113,6 +1114,52 @@ describe("harness profile compilation and reconciliation", () => {
         state: "active",
       }),
       "externally revoked profile grant is not resurrected on next turn"
+    ).toEqual([]);
+
+    const dupAuth = createMemoryAuthorization();
+    const dupOpts = { agentId: "dup-rev-agent", sessionId: "dup-rev-s" };
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    await dupAuth.grant({
+      canDelegate: true,
+      holder: agentPrincipalMatcher(dupOpts.agentId),
+      issuanceKey: `harness-profile:${dupOpts.sessionId}:${dupOpts.agentId}::allow:1:echo`,
+      issuer: HOST_APPROVER,
+      requestedBy: agentPrincipal(dupOpts.agentId),
+      scope: { action: "tool.call", target: { kind: "exact", value: "echo" } },
+      sessionId: dupOpts.sessionId,
+    });
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    const [keptDupGrant] = await dupAuth.listGrants({
+      sessionId: dupOpts.sessionId,
+      state: "active",
+    });
+    expect(
+      keptDupGrant,
+      "single kept grant remains after duplicate cleanup"
+    ).toBeDefined();
+    await dupAuth.revoke(
+      { grantId: keptDupGrant?.id as never, kind: "grant" },
+      "Admin revoked kept grant"
+    );
+    await applyHarnessProfile(
+      dupAuth,
+      profile({ allowedTools: ["echo"] }),
+      dupOpts
+    );
+    expect(
+      await dupAuth.listGrants({
+        sessionId: dupOpts.sessionId,
+        state: "active",
+      }),
+      "duplicate cleanup revocation never masks a later admin revocation of the kept grant"
     ).toEqual([]);
 
     const abortDuringPublish = new AbortController();
