@@ -126,6 +126,13 @@ export type AcpMcpBridgeFactory = (
   context: AcpMcpBridgeContext
 ) => Promise<AcpMcpBridgeSession>;
 
+export interface AcpToolCallDialect {
+  readonly canonicalizeServerToken?: (
+    candidate: string,
+    serverName: string
+  ) => string | undefined;
+}
+
 export interface AcpDriverOptions {
   readonly acceptedProtocolVersions?: readonly number[];
   readonly agentId: string;
@@ -174,4 +181,5 @@ export interface AcpDriverOptions {
       ) => Readonly<Record<string, unknown>> | undefined);
   readonly skipPromptInstructionsWhenMetaApplied?: boolean;
   readonly spawn: CliSpawn;
+  readonly toolCallDialect?: AcpToolCallDialect;
 }

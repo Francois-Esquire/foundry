@@ -4,7 +4,14 @@ import type {
   RuntimeMode,
 } from "@foundry/core/agents";
 import { createAcpDriver } from "../providers/acp/driver";
-import { assertedServerTokens } from "../providers/acp/permissions";
+import {
+  hasConflictingAcpServerProvenance,
+  hasMatchingAcpMetaServer,
+  isNativeAcpToolKind,
+  matchesAcpServerName,
+  normalizeAcpServerToken,
+} from "../providers/acp/ledger";
+import { flattenAcpSelectOptions } from "../providers/acp/session";
 import type {
   AcpConfigOptionValue,
   AcpDriverOptions,
@@ -51,15 +58,6 @@ export const ANTIGRAVITY_APP_DATA_DIR = "antigravity-acp";
 
 const DIRECT_MCP_TITLE_PATTERN = /^Run mcp_([A-Za-z0-9_-]+)\??$/;
 const PROXIED_MCP_TITLE_PATTERN = /^MCP Tool ([A-Za-z0-9_-]+)\??$/;
-const NATIVE_TOOL_KINDS = new Set([
-  "delete",
-  "edit",
-  "execute",
-  "fetch",
-  "move",
-  "read",
-  "search",
-]);
 const CLOUD_STRIPPED_ENV_KEYS = new Set([
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GOOGLE_GENAI_USE_VERTEXAI",
@@ -98,6 +96,7 @@ export interface PortableAntigravityDriverOptions
     | "capabilities"
     | "resolveRuntimeModeId"
     | "runtimeModeMap"
+    | "toolCallDialect"
   > {
   readonly authMethodId?: AntigravityAuthMethod;
   readonly geminiHome?: string;
@@ -122,22 +121,16 @@ function shouldStripForAuthMethod(
   authMethod: AntigravityAuthMethod
 ): boolean {
   const upper = key.toUpperCase();
-  if (isAntigravityOAuthMethod(authMethod)) {
-    return (
-      upper === "GEMINI_API_KEY" ||
-      upper === "GOOGLE_API_KEY" ||
-      CLOUD_STRIPPED_ENV_KEYS.has(upper) ||
-      upper.startsWith("GOOGLE_CLOUD_")
-    );
+  if (authMethod === "agent-platform") {
+    return upper === "GEMINI_API_KEY";
   }
-  if (authMethod === "gemini-api-key") {
-    return (
-      upper === "GOOGLE_API_KEY" ||
-      CLOUD_STRIPPED_ENV_KEYS.has(upper) ||
-      upper.startsWith("GOOGLE_CLOUD_")
-    );
-  }
-  return upper === "GEMINI_API_KEY";
+  const isCloud =
+    upper === "GOOGLE_API_KEY" ||
+    CLOUD_STRIPPED_ENV_KEYS.has(upper) ||
+    upper.startsWith("GOOGLE_CLOUD_");
+  return isAntigravityOAuthMethod(authMethod)
+    ? upper === "GEMINI_API_KEY" || isCloud
+    : isCloud;
 }
 
 export function buildAntigravityEnvironment(
@@ -189,32 +182,6 @@ export function resolveAntigravityRuntimeModeId(
   return "default";
 }
 
-function normalizeThinkingOptions(
-  rawOptions: unknown
-): readonly AntigravityThinkingOption[] {
-  if (!Array.isArray(rawOptions)) {
-    return [];
-  }
-  const options: AntigravityThinkingOption[] = [];
-  for (const entry of rawOptions) {
-    const item = record(entry);
-    const value = nonEmpty(item.value);
-    if (value !== undefined) {
-      const description = nonEmpty(item.description);
-      options.push({
-        ...(description === undefined ? {} : { description }),
-        name: nonEmpty(item.name) ?? value,
-        value,
-      });
-      continue;
-    }
-    if (Array.isArray(item.options)) {
-      options.push(...normalizeThinkingOptions(item.options));
-    }
-  }
-  return options;
-}
-
 export function extractAntigravityThinkingConfig(
   configOptions: unknown
 ): AntigravityThinkingConfig | undefined {
@@ -237,7 +204,7 @@ export function extractAntigravityThinkingConfig(
       ...(currentValue === undefined ? {} : { currentValue }),
       id,
       ...(name === undefined ? {} : { name }),
-      options: normalizeThinkingOptions(option.options),
+      options: flattenAcpSelectOptions(option.options),
       type: "select",
     };
   }
@@ -283,33 +250,9 @@ export function buildAntigravitySessionMeta(
   };
 }
 
-function normalizeServerToken(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, "_");
-}
-
-function matchesServerName(candidate: string, serverName: string): boolean {
-  return (
-    candidate.trim() === serverName.trim() ||
-    normalizeServerToken(candidate) === normalizeServerToken(serverName)
-  );
-}
-
-function hasConflictingServerProvenance(
-  toolCall: AcpPermissionToolCall,
-  serverName: string
-): boolean {
-  const expected = normalizeServerToken(serverName);
-  return assertedServerTokens(toolCall, serverName).some(
-    (token) => token !== expected
-  );
-}
-
 function directServerPrefixes(serverName: string): readonly string[] {
   const trimmed = serverName.trim();
-  const normalized = normalizeServerToken(trimmed);
+  const normalized = normalizeAcpServerToken(trimmed);
   return trimmed === normalized ? [trimmed] : [trimmed, normalized];
 }
 
@@ -329,26 +272,6 @@ function matchesDirectQualifiedName(
   return false;
 }
 
-function hasMatchingMetaServerProvenance(
-  meta: Record<string, unknown>,
-  serverName: string
-): boolean {
-  const kiro = record(meta.kiro);
-  const gooseToolCall = record(record(meta.goose).toolCall);
-  const candidates = [
-    nonEmpty(meta.serverId),
-    nonEmpty(meta.mcpServer),
-    nonEmpty(meta.serverName),
-    nonEmpty(meta.server),
-    nonEmpty(kiro.serverName),
-    nonEmpty(gooseToolCall.extensionName),
-  ];
-  return candidates.some(
-    (candidate) =>
-      candidate !== undefined && matchesServerName(candidate, serverName)
-  );
-}
-
 function isCorroboratedDirectFoundryTool(
   toolCall: AcpPermissionToolCall,
   serverName: string,
@@ -357,7 +280,7 @@ function isCorroboratedDirectFoundryTool(
   const callName = nonEmpty(toolCall.name);
   const meta = record(toolCall._meta);
   const metaToolName = nonEmpty(meta.toolName);
-  const hasMetaServer = hasMatchingMetaServerProvenance(meta, serverName);
+  const hasMetaServer = hasMatchingAcpMetaServer(meta, serverName);
   if (
     callName !== undefined &&
     !matchesDirectQualifiedName(callName, serverName, toolName)
@@ -374,17 +297,6 @@ function isCorroboratedDirectFoundryTool(
   return callName !== undefined || metaToolName !== undefined || hasMetaServer;
 }
 
-function isMatchingProxiedName(
-  candidate: string | undefined,
-  toolName: string
-): boolean {
-  return (
-    candidate === undefined ||
-    candidate === "call_mcp_tool" ||
-    candidate === toolName
-  );
-}
-
 function matchProxiedFoundryTool(
   toolCall: AcpPermissionToolCall,
   rawInput: Record<string, unknown>,
@@ -396,29 +308,23 @@ function matchProxiedFoundryTool(
   const metaToolName = nonEmpty(record(toolCall._meta).toolName);
   const inputServer = nonEmpty(rawInput.ServerName);
   const inputTool = nonEmpty(rawInput.ToolName);
-  const proxiedMatch = PROXIED_MCP_TITLE_PATTERN.exec(title);
-  if (proxiedMatch !== null) {
-    const [, proxiedTool] = proxiedMatch;
-    return proxiedTool !== undefined &&
-      inputServer !== undefined &&
-      matchesServerName(inputServer, serverName) &&
-      inputTool === proxiedTool &&
-      (toolName === undefined || toolName === "call_mcp_tool") &&
-      isMatchingProxiedName(metaToolName, proxiedTool) &&
-      registeredTools.has(proxiedTool)
-      ? proxiedTool
-      : undefined;
+  const proxiedTool = PROXIED_MCP_TITLE_PATTERN.exec(title)?.[1];
+  let targetTool: string | undefined;
+  if (proxiedTool !== undefined) {
+    targetTool = inputTool === proxiedTool ? proxiedTool : undefined;
+  } else if (toolName === "call_mcp_tool") {
+    targetTool = inputTool;
   }
-  if (toolName === "call_mcp_tool") {
-    return inputServer !== undefined &&
-      inputTool !== undefined &&
-      matchesServerName(inputServer, serverName) &&
-      isMatchingProxiedName(metaToolName, inputTool) &&
-      registeredTools.has(inputTool)
-      ? inputTool
-      : undefined;
-  }
-  return undefined;
+  return targetTool !== undefined &&
+    inputServer !== undefined &&
+    matchesAcpServerName(inputServer, serverName) &&
+    (toolName === undefined || toolName === "call_mcp_tool") &&
+    (metaToolName === undefined ||
+      metaToolName === "call_mcp_tool" ||
+      metaToolName === targetTool) &&
+    registeredTools.has(targetTool)
+    ? targetTool
+    : undefined;
 }
 
 export function matchAntigravityFoundryMcpTool(
@@ -426,17 +332,14 @@ export function matchAntigravityFoundryMcpTool(
   serverName: string,
   registeredTools: ReadonlySet<string>
 ): string | undefined {
-  if (registeredTools.size === 0) {
-    return undefined;
-  }
-  if (toolCall.kind !== undefined && NATIVE_TOOL_KINDS.has(toolCall.kind)) {
+  if (registeredTools.size === 0 || isNativeAcpToolKind(toolCall.kind)) {
     return undefined;
   }
   const rawInput = record(toolCall.rawInput);
-  if (typeof rawInput.CommandLine === "string") {
-    return undefined;
-  }
-  if (hasConflictingServerProvenance(toolCall, serverName)) {
+  if (
+    typeof rawInput.CommandLine === "string" ||
+    hasConflictingAcpServerProvenance(toolCall, serverName)
+  ) {
     return undefined;
   }
   const title = toolCall.title?.trim() ?? "";

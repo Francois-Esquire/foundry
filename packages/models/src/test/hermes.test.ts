@@ -1,7 +1,4 @@
-import type {
-  HarnessPermissionProfile,
-  StreamPart,
-} from "@foundry/core/agents";
+import type { StreamPart } from "@foundry/core/agents";
 import {
   createHermesDriver as createPortableHermesDriver,
   encodeHermesModelId,
@@ -11,6 +8,7 @@ import {
   matchHermesFoundryMcpTool,
   resolveHermesArgv,
 } from "@foundry/models/drivers/hermes";
+import { createAcpDriver } from "@foundry/models/providers/acp";
 import {
   createHermesDriver,
   type HermesDriverOptions,
@@ -21,30 +19,25 @@ import {
 import { tool } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { FakeAcpPeer, type FakeAcpPeerOptions } from "./helpers/fake-acp";
+import {
+  ACP_TEST_PROFILE,
+  acpContractFixture,
+  createAcpPeerSpawner,
+  FakeAcpPeer,
+  type FakeAcpPeerOptions,
+} from "./helpers/fake-acp";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
 const LOOPBACK_MCP_URL_PATTERN = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;
-
-const PROFILE: HarnessPermissionProfile = {
-  allowedTools: [],
-  disallowedTools: [],
-  maxSteps: 20,
-  mode: "attended",
-  unresolved: "ask",
-};
-
-const PERMISSION_OPTIONS = [
+const HERMES_PERMISSION_OPTIONS = [
   { kind: "allow_once", name: "Allow once", optionId: "allow_once" },
   { kind: "allow_always", name: "Allow always", optionId: "allow_always" },
   { kind: "reject_once", name: "Deny", optionId: "deny" },
-];
+] as const;
 
 const HERMES_PEER_DEFAULTS: FakeAcpPeerOptions = {
-  initExtra: {
-    agentInfo: { name: "hermes-agent", version: "0.9.0" },
-  },
+  initExtra: { agentInfo: { name: "hermes-agent", version: "0.9.0" } },
   loadSession: true,
   models: {
     availableModels: [
@@ -68,102 +61,28 @@ function createHermesHarness(
   options: Partial<HermesDriverOptions> = {},
   peerOptions: FakeAcpPeerOptions = {}
 ) {
-  const peers: FakeAcpPeer[] = [];
-  const spawned: { argv: readonly string[]; cwd: string; env: unknown }[] = [];
+  const spawner = createAcpPeerSpawner({
+    ...HERMES_PEER_DEFAULTS,
+    ...peerOptions,
+  });
   const driver = createHermesDriver({
     agentId: "agent-hermes",
     binPath: "/opt/foundry/bin/hermes-acp",
     cwd: "/workspace",
-    spawn: async (argv, spawnOptions) => {
-      spawned.push({ argv, cwd: spawnOptions.cwd, env: spawnOptions.env });
-      const peer = new FakeAcpPeer({ ...HERMES_PEER_DEFAULTS, ...peerOptions });
-      peers.push(peer);
-      return peer;
-    },
+    spawn: spawner.spawn,
     ...options,
   });
-  const peer = () => peers.at(-1) as FakeAcpPeer;
-  const sent = (method: string) =>
-    peer().messages.filter((message) => message.method === method);
-  return { driver, peer, peers, sent, spawned };
+  return { driver, ...spawner };
 }
 
 describeTurnDriverContract("hermes", () => {
   const hermes = createHermesHarness(
-    {
-      mcpTransport: "acp",
-      postLoadDrainMs: 0,
-      postPromptSettleMs: 0,
-    },
+    { mcpTransport: "acp", postLoadDrainMs: 0, postPromptSettleMs: 0 },
     { autoCancelOnSessionCancel: true, mcpAcp: true }
   );
-  let mcpConnectionId: string | undefined;
-  let emitChain: Promise<void> = Promise.resolve();
-
-  return {
-    driver: hermes.driver,
-    emitLatePartAfterFinish(text) {
-      emitChain = emitChain.then(() => {
-        hermes.peer().emitUpdate({
-          content: { text, type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        });
-      });
-    },
-    emitStderr(text) {
-      hermes.peer().emitStderr(text);
-    },
-    emitTextAndFinish(text) {
-      emitChain = emitChain.then(async () => {
-        await hermes.peer().waitForPrompt();
-        hermes.peer().emitUpdate({
-          content: { text, type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        });
-        hermes.peer().finishPrompt("end_turn");
-      });
-    },
-    failProcess() {
-      hermes.peer().emitExit(1);
-    },
-    finishDeferredTurn() {
-      hermes.peer().finishPrompt("cancelled");
-    },
-    async invokeHostTool(call) {
-      await hermes.peer().waitForPrompt();
-      if (mcpConnectionId === undefined) {
-        const connected = await hermes.peer().requestClient("mcp/connect", {
-          serverId: "foundry",
-        });
-        mcpConnectionId = (connected.result as { connectionId: string })
-          .connectionId;
-        await hermes.peer().requestClient("mcp/message", {
-          connectionId: mcpConnectionId,
-          method: "initialize",
-          params: {
-            capabilities: {},
-            clientInfo: { name: "fake-hermes", version: "0.9.0" },
-            protocolVersion: "2025-03-26",
-          },
-        });
-        hermes.peer().notifyClient("mcp/message", {
-          connectionId: mcpConnectionId,
-          method: "notifications/initialized",
-        });
-      }
-      await hermes.peer().requestClient("mcp/message", {
-        connectionId: mcpConnectionId,
-        method: "tools/call",
-        params: {
-          _meta: { toolCallId: call.toolCallId },
-          arguments: call.input,
-          name: call.toolName,
-        },
-      });
-    },
-    isChildKilled: () => hermes.peers.some((entry) => entry.killed),
-    profile: PROFILE,
-  };
+  return acpContractFixture(hermes.driver, hermes, {
+    clientInfo: { name: "fake-hermes", version: "0.9.0" },
+  });
 });
 
 describe("Hermes ACP turn driver and model discovery", () => {
@@ -270,6 +189,65 @@ describe("Hermes ACP turn driver and model discovery", () => {
       ),
       "rejects conflicting foreign _meta provenance"
     ).toBeUndefined();
+    expect(
+      matchHermesFoundryMcpTool(
+        {
+          kind: "other",
+          name: "mcp__foundry__lookup",
+          rawInput: { ServerName: "other" },
+          toolCallId: "tc-5b",
+        },
+        "foundry",
+        registeredSet
+      ),
+      "standalone Hermes matcher rejects conflicting rawInput.ServerName provenance"
+    ).toBeUndefined();
+
+    const matcherOnlySpawner = createAcpPeerSpawner({ mcpAcp: true });
+    const matcherOnlyDriver = createAcpDriver({
+      agentId: "agent-hermes-matcher",
+      binPath: "/opt/acp",
+      cwd: "/workspace",
+      matchFoundryMcpTool: matchHermesFoundryMcpTool,
+      mcpTransport: "acp",
+      spawn: matcherOnlySpawner.spawn,
+    });
+    const matcherOnlyParts = collect(
+      await matcherOnlyDriver.run(
+        runOptions({
+          permission: async () => ({ behavior: "deny", message: "blocked" }),
+          profile: ACP_TEST_PROFILE,
+          tools: {
+            lookup: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      )
+    );
+    await matcherOnlySpawner.peer().waitForPrompt();
+    matcherOnlySpawner.peer().emitUpdate({
+      name: "mcp__editor_foundry_a1b2c3d4__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hermes-matcher-only-1",
+    });
+    expect(
+      (
+        await matcherOnlySpawner.peer().requestPermission(
+          {
+            name: "mcp__editor_foundry_a1b2c3d4__lookup",
+            toolCallId: "hermes-matcher-only-1",
+          },
+          { options: HERMES_PERMISSION_OPTIONS }
+        )
+      ).result,
+      "passing matchHermesFoundryMcpTool to createAcpDriver without toolCallDialect canonicalizes editor alias"
+    ).toEqual({ outcome: { optionId: "allow_once", outcome: "selected" } });
+    matcherOnlySpawner.peer().finishPrompt("end_turn");
+    await matcherOnlyParts;
+    await matcherOnlyDriver.close?.();
 
     const hermesCli = createHermesHarness({
       binPath: "/usr/local/bin/hermes",
@@ -287,7 +265,7 @@ describe("Hermes ACP turn driver and model discovery", () => {
       hermesCli.driver.run(
         runOptions({
           input: "Disallowed native tool",
-          profile: { ...PROFILE, disallowedTools: ["write_file"] },
+          profile: { ...ACP_TEST_PROFILE, disallowedTools: ["write_file"] },
         })
       ),
       "fails closed when disallowedTools targets a native Hermes tool"
@@ -297,10 +275,11 @@ describe("Hermes ACP turn driver and model discovery", () => {
       "never spawns child when native disallowedTools fails closed"
     ).toHaveLength(0);
 
-    const firstStream = await hermesCli.driver.run(
-      runOptions({ input: "Check repo", profile: PROFILE })
+    const firstPartsPromise = collect(
+      await hermesCli.driver.run(
+        runOptions({ input: "Check repo", profile: ACP_TEST_PROFILE })
+      )
     );
-    const firstPartsPromise = collect(firstStream);
     await hermesCli.peer().waitForPrompt();
 
     expect(hermesCli.spawned[0]?.argv, "hermes binary appends acp").toEqual([
@@ -319,10 +298,7 @@ describe("Hermes ACP turn driver and model discovery", () => {
       }),
     ]);
 
-    hermesCli.peer().emitUpdate({
-      content: { text: "hermes reply", type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
+    hermesCli.peer().emitText("hermes reply");
     hermesCli.peer().finishPrompt("end_turn");
     hermesCli.peer().emitUpdate({
       sessionUpdate: "usage_update",
@@ -334,9 +310,8 @@ describe("Hermes ACP turn driver and model discovery", () => {
         totalTokens: 264,
       },
     });
-    const firstParts = (await firstPartsPromise) as StreamPart[];
     expect(
-      firstParts.at(-1),
+      ((await firstPartsPromise) as StreamPart[]).at(-1),
       "postPromptSettleMs captures trailing usage_update"
     ).toMatchObject({
       finishReason: "stop",
@@ -374,16 +349,16 @@ describe("Hermes ACP turn driver and model discovery", () => {
         resumeSession: true,
       }
     );
-    const loadedStream = await loaded.driver.run(
-      runOptions({
-        input: "Continue work",
-        nativeSessionId: "hermes-sess-77",
-        profile: PROFILE,
-      })
+    const loadedPartsPromise = collect(
+      await loaded.driver.run(
+        runOptions({
+          input: "Continue work",
+          nativeSessionId: "hermes-sess-77",
+          profile: ACP_TEST_PROFILE,
+        })
+      )
     );
-    const loadedPartsPromise = collect(loadedStream);
     await loaded.peer().waitForPrompt();
-
     expect(
       loaded.sent("session/load"),
       "prefers session/load even when resumeSession is advertised"
@@ -392,15 +367,10 @@ describe("Hermes ACP turn driver and model discovery", () => {
       loaded.sent("session/resume"),
       "never calls session/resume when session/load succeeds"
     ).toHaveLength(0);
-
-    loaded.peer().emitUpdate({
-      content: { text: "fresh-live-turn", type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
+    loaded.peer().emitText("fresh-live-turn");
     loaded.peer().finishPrompt("end_turn");
-    const loadedParts = (await loadedPartsPromise) as StreamPart[];
     expect(
-      loadedParts
+      ((await loadedPartsPromise) as StreamPart[])
         .filter((part) => part.type === "text-delta")
         .map((part) => part.text),
       "postLoadDrainMs suppresses async Hermes history replay chunks"
@@ -436,7 +406,9 @@ describe("Hermes ACP turn driver and model discovery", () => {
         peerOpts
       );
       await expect(
-        h.driver.run(runOptions({ nativeSessionId, profile: PROFILE })),
+        h.driver.run(
+          runOptions({ nativeSessionId, profile: ACP_TEST_PROFILE })
+        ),
         label
       ).rejects.toMatchObject({
         code: "SESSION_EXPIRED",
@@ -454,32 +426,32 @@ describe("Hermes ACP turn driver and model discovery", () => {
       { postLoadDrainMs: 0, postPromptSettleMs: 0 },
       { mcpAcp: false, mcpHttp: false }
     );
-    const localMcpStream = await mcpLocal.driver.run(
-      runOptions({
-        permission: async (request) => {
-          permissionCalls.push(request.toolName);
-          if (request.toolName === "lookup") {
-            return {
-              behavior: "allow",
-              updatedInput: { query: "authorized-query" },
-            };
-          }
-          return { behavior: "deny", message: "Foreign tool blocked" };
-        },
-        profile: { ...PROFILE, maxSteps: 1 },
-        tools: {
-          lookup: tool({
-            description: "Look up facts",
-            execute: async (input) => {
-              executedInputs.push(input);
-              return `found:${input.query}`;
-            },
-            inputSchema: z.object({ query: z.string() }),
-          }),
-        },
-      })
+    const localMcpPartsPromise = collect(
+      await mcpLocal.driver.run(
+        runOptions({
+          permission: async (request) => {
+            permissionCalls.push(request.toolName);
+            return request.toolName === "lookup"
+              ? {
+                  behavior: "allow",
+                  updatedInput: { query: "authorized-query" },
+                }
+              : { behavior: "deny", message: "Foreign tool blocked" };
+          },
+          profile: { ...ACP_TEST_PROFILE, maxSteps: 1 },
+          tools: {
+            lookup: tool({
+              description: "Look up facts",
+              execute: async (input) => {
+                executedInputs.push(input);
+                return `found:${input.query}`;
+              },
+              inputSchema: z.object({ query: z.string() }),
+            }),
+          },
+        })
+      )
     );
-    const localMcpPartsPromise = collect(localMcpStream);
     await mcpLocal.peer().waitForPrompt();
 
     expect(
@@ -493,23 +465,25 @@ describe("Hermes ACP turn driver and model discovery", () => {
       }),
     ]);
 
-    const hermesFoundryHop = await mcpLocal
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
-          name: "mcp__editor_foundry_a1b2c3d4__lookup",
-          rawInput: { query: "raw" },
-          toolCallId: "hermes-hop-1",
-        },
-      });
-    expect(
-      hermesFoundryHop.result,
-      "auto-allows editor_foundry_<8hex> MCP transport hop"
-    ).toEqual({
-      outcome: { optionId: "allow_once", outcome: "selected" },
+    mcpLocal.peer().emitUpdate({
+      name: "mcp__editor_foundry_a1b2c3d4__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hermes-hop-1",
     });
+    expect(
+      (
+        await mcpLocal.peer().requestPermission(
+          {
+            name: "mcp__editor_foundry_a1b2c3d4__lookup",
+            rawInput: { query: "raw" },
+            toolCallId: "hermes-hop-1",
+          },
+          { options: HERMES_PERMISSION_OPTIONS }
+        )
+      ).result,
+      "auto-allows editor_foundry_<8hex> MCP hop cleanly across update and permission"
+    ).toEqual({ outcome: { optionId: "allow_once", outcome: "selected" } });
     expect(
       permissionCalls,
       "single-authority rule avoids double-prompting on Foundry MCP hop"
@@ -575,51 +549,62 @@ describe("Hermes ACP turn driver and model discovery", () => {
       toolCallId: "tc-hermes-real-1",
     });
     mcpLocal.peer().finishPrompt("end_turn");
-    const localMcpParts = (await localMcpPartsPromise) as StreamPart[];
     expect(
-      localMcpParts.at(-1),
+      ((await localMcpPartsPromise) as StreamPart[]).at(-1),
       "real Hermes mcp_foundry_<tool> wire notifications do not double-count against maxSteps: 1"
-    ).toMatchObject({
-      finishReason: "stop",
-      type: "finish",
-    });
+    ).toMatchObject({ finishReason: "stop", type: "finish" });
 
-    const foreignStream = await mcpLocal.driver.run(
-      runOptions({
-        nativeSessionId: "acp-session-1",
-        permission: async (request) => {
-          permissionCalls.push(request.toolName);
-          return { behavior: "deny", message: "Foreign tool blocked" };
-        },
-        profile: PROFILE,
-        tools: {
-          lookup: tool({
-            description: "Look up facts",
-            execute: async () => "unused",
-            inputSchema: z.object({ query: z.string() }),
-          }),
-        },
-      })
+    const foreignPartsPromise = collect(
+      await mcpLocal.driver.run(
+        runOptions({
+          nativeSessionId: "acp-session-1",
+          permission: async (request) => {
+            permissionCalls.push(request.toolName);
+            return { behavior: "deny", message: "Foreign tool blocked" };
+          },
+          profile: ACP_TEST_PROFILE,
+          tools: {
+            lookup: tool({
+              description: "Look up facts",
+              execute: async () => "unused",
+              inputSchema: z.object({ query: z.string() }),
+            }),
+          },
+        })
+      )
     );
-    const foreignPartsPromise = collect(foreignStream);
     await mcpLocal.peer().waitForPrompt();
-    const foreignHermesHop = await mcpLocal
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
-          name: "mcp__editor_other_a1b2c3d4__lookup",
-          rawInput: { query: "raw" },
-          toolCallId: "hermes-foreign-1",
-        },
-      });
     expect(
-      foreignHermesHop.result,
+      (
+        await mcpLocal.peer().requestPermission(
+          {
+            name: "mcp__editor_other_a1b2c3d4__lookup",
+            rawInput: { query: "raw" },
+            toolCallId: "hermes-foreign-1",
+          },
+          { options: HERMES_PERMISSION_OPTIONS }
+        )
+      ).result,
       "foreign editor_other_<8hex> stays gated by permission callback"
-    ).toEqual({
-      outcome: { optionId: "deny", outcome: "selected" },
+    ).toEqual({ outcome: { optionId: "deny", outcome: "selected" } });
+    mcpLocal.peer().emitUpdate({
+      name: "mcp__editor_other_a1b2c3d4__lookup",
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "hermes-foreign-claim-1",
     });
+    expect(
+      (
+        await mcpLocal.peer().requestPermission(
+          {
+            _meta: { serverName: "foundry" },
+            toolCallId: "hermes-foreign-claim-1",
+          },
+          { options: HERMES_PERMISSION_OPTIONS }
+        )
+      ).result,
+      "foreign Hermes alias stays distinct and fails closed on Foundry claim"
+    ).toEqual({ outcome: { optionId: "deny", outcome: "selected" } });
     expect(permissionCalls).toEqual([
       "lookup",
       "mcp__editor_other_a1b2c3d4__lookup",
@@ -632,18 +617,19 @@ describe("Hermes ACP turn driver and model discovery", () => {
       { mcpTransport: "stdio", postLoadDrainMs: 0, postPromptSettleMs: 0 },
       { mcpAcp: false, mcpHttp: false }
     );
-    const stdioStream = await stdioFallback.driver.run(
-      runOptions({
-        profile: { ...PROFILE, disallowedTools: ["ping"] },
-        tools: {
-          ping: tool({
-            execute: async () => "pong",
-            inputSchema: z.object({}),
-          }),
-        },
-      })
+    const stdioParts = collect(
+      await stdioFallback.driver.run(
+        runOptions({
+          profile: { ...ACP_TEST_PROFILE, disallowedTools: ["ping"] },
+          tools: {
+            ping: tool({
+              execute: async () => "pong",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      )
     );
-    const stdioParts = collect(stdioStream);
     await stdioFallback.peer().waitForPrompt();
     expect(
       stdioFallback.peer().lastMcpServers,
@@ -671,7 +657,7 @@ describe("Hermes ACP turn driver and model discovery", () => {
     await expect(
       sandboxDriver.run(
         runOptions({
-          profile: PROFILE,
+          profile: ACP_TEST_PROFILE,
           tools: {
             delegate: tool({
               execute: async () => "ok",

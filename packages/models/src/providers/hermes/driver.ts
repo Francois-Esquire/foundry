@@ -5,10 +5,16 @@ import type {
 } from "@foundry/core/agents";
 import { createAcpDriver } from "../acp/driver";
 import {
-  assertedServerTokens,
+  hasConflictingAcpServerProvenance,
   matchFoundryMcpToolCall,
-} from "../acp/permissions";
-import type { AcpDriverOptions, AcpPermissionToolCall } from "../acp/types";
+  normalizeAcpServerToken,
+  registerAcpToolMatcherDialect,
+} from "../acp/ledger";
+import type {
+  AcpDriverOptions,
+  AcpPermissionToolCall,
+  AcpToolCallDialect,
+} from "../acp/types";
 
 export const HERMES_DEFAULT_POST_PROMPT_SETTLE_MS = 250;
 export const HERMES_DEFAULT_POST_LOAD_DRAIN_MS = 100;
@@ -17,7 +23,18 @@ export const HERMES_MCP_SERVER_NAME = "foundry";
 const HERMES_ACP_BIN_PATTERN = /(?:^|[\\/])hermes-acp(?:\.(?:exe|cmd|bat))?$/i;
 const HERMES_MCP_SANITIZE_PATTERN = /[^A-Za-z0-9_]/g;
 const HERMES_EDITOR_HEX_PATTERN = /^[0-9a-f]{8}$/i;
+const HERMES_PREFIX_PATTERN = /^editor_([a-z0-9_]+)_[0-9a-f]{8}$/i;
 const WHITESPACE_PATTERN = /\s/;
+
+const HERMES_TOOL_CALL_DIALECT: AcpToolCallDialect = {
+  canonicalizeServerToken(candidate, serverName) {
+    const match = HERMES_PREFIX_PATTERN.exec(candidate.trim());
+    return match?.[1] !== undefined &&
+      normalizeAcpServerToken(match[1]) === normalizeAcpServerToken(serverName)
+      ? serverName
+      : undefined;
+  },
+};
 
 export const HERMES_KNOWN_PROVIDER_NAMES: ReadonlySet<string> = new Set([
   "ai-gateway",
@@ -139,6 +156,7 @@ export type HermesDriverOptions = Omit<
   | "modeConfigOption"
   | "preferResumeSession"
   | "runtimeModeMap"
+  | "toolCallDialect"
 > & {
   readonly binPath?: string;
   readonly upstreamProvider?: string;
@@ -235,21 +253,18 @@ export function matchHermesFoundryMcpTool(
   const canonical = matchFoundryMcpToolCall(
     toolCall,
     serverName,
-    registeredTools
+    registeredTools,
+    HERMES_TOOL_CALL_DIALECT
   );
   if (canonical !== undefined) {
     return canonical;
   }
-  if (toolCall.kind !== undefined && toolCall.kind !== "other") {
-    return undefined;
-  }
-  const normalizedServer = serverName
-    .trim()
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, "_");
   if (
-    assertedServerTokens(toolCall, serverName).some(
-      (token) => token !== normalizedServer
+    (toolCall.kind !== undefined && toolCall.kind !== "other") ||
+    hasConflictingAcpServerProvenance(
+      toolCall,
+      serverName,
+      HERMES_TOOL_CALL_DIALECT
     )
   ) {
     return undefined;
@@ -264,6 +279,11 @@ export function matchHermesFoundryMcpTool(
   }
   return matchRegisteredHermesTool(extracted, registeredTools);
 }
+
+registerAcpToolMatcherDialect(
+  matchHermesFoundryMcpTool,
+  HERMES_TOOL_CALL_DIALECT
+);
 
 function assertHermesDisallowedToolsEnforceable(
   profile: HarnessPermissionProfile,
@@ -311,6 +331,7 @@ export function createHermesDriver(
     postPromptSettleMs:
       options.postPromptSettleMs ?? HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
     preferResumeSession: false,
+    toolCallDialect: HERMES_TOOL_CALL_DIALECT,
   });
 
   return {

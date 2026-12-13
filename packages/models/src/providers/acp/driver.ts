@@ -2,6 +2,7 @@ import {
   type HarnessCapabilities,
   type HarnessTurnDriver,
   type RuntimeMode,
+  resolveRuntimeMode,
   SessionExpiredError,
   type StreamPart,
   validateHarnessProfile,
@@ -9,214 +10,34 @@ import {
 import { eventStream } from "../harness/event-stream";
 import { JsonRpcError, type JsonRpcId } from "../harness/json-rpc";
 import { inputText, nonEmpty, record } from "../harness/payload";
+import { createPermitScope, type PermitScope } from "../harness/permit-scope";
 import type { DriverRun } from "../harness/tool-report";
 import { buildAcpFinishPart, createAcpEvents, parseAcpUsage } from "./events";
+import { AcpToolCallLedger } from "./ledger";
 import {
-  type AcpPermitTracker,
-  applyAcpConfigOptions,
-  applyAcpModelSelection,
-  applyAcpRuntimeMode,
-  createAcpPermitTracker,
   handleAcpPermissionRequest,
   permissionOutcomeCancelled,
-  resolveAcpRuntimeMode,
-  resolveAcpSessionMeta,
-  supportedAcpRuntimeModes,
 } from "./permissions";
+import { isAcpSessionNotFoundError } from "./rpc";
 import {
-  AcpConnection,
+  AcpSession,
+  buildAcpPromptText,
   clampQuietWindowMs,
-  isAcpSessionNotFoundError,
-  parseAcpCapabilities,
-  type QuietWindowHandle,
-  startQuietWindow,
-} from "./rpc";
+  DEFAULT_INITIALIZE_TIMEOUT_MS,
+  sanitizeAcpPromptError,
+  supportedAcpRuntimeModes,
+} from "./session";
 import type {
   AcpDriverOptions,
   AcpMcpBridgeContext,
   AcpMcpBridgeSession,
   AcpMcpServerDescriptor,
-  AcpProtocolCapabilities,
 } from "./types";
 
 const DEFAULT_DRIVER_ID = "acp";
 const DEFAULT_SERVER_NAME = "foundry";
-const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_GRACEFUL_CANCEL_TIMEOUT_MS = 1500;
-const DEFAULT_INITIALIZE_TIMEOUT_MS = 30_000;
-const METHOD_NOT_FOUND_CODE = -32_601;
 const SERVER_ERROR_CODE = -32_000;
-
-function hasHostTools(tools: DriverRun["tools"]): boolean {
-  return tools !== undefined && Object.keys(tools).length > 0;
-}
-
-function buildPromptText(
-  run: DriverRun,
-  instructions: string | undefined,
-  includeInstructions: boolean
-): string {
-  const base = inputText(run.input);
-  const withInstructions =
-    includeInstructions && instructions && instructions.trim().length > 0
-      ? `${instructions}\n\n${base}`
-      : base;
-  if (!run.responseFormat) {
-    return withInstructions;
-  }
-  return `${withInstructions}\n\nReturn only JSON matching this schema: ${JSON.stringify(run.responseFormat.schema)}`;
-}
-
-function sessionLoadMethods(
-  capabilities: AcpProtocolCapabilities,
-  preferResume: boolean | undefined,
-  allowResume: boolean | undefined
-): readonly ("session/load" | "session/resume")[] {
-  const canResume = allowResume !== false && capabilities.resumeSession;
-  if (!(capabilities.loadSession || canResume)) {
-    return [];
-  }
-  if (preferResume && canResume) {
-    return capabilities.loadSession
-      ? ["session/resume", "session/load"]
-      : ["session/resume"];
-  }
-  if (capabilities.loadSession) {
-    return canResume ? ["session/load", "session/resume"] : ["session/load"];
-  }
-  return ["session/resume"];
-}
-
-function loadSessionAttempt(
-  connection: AcpConnection,
-  method: "session/load" | "session/resume",
-  params: Record<string, unknown>,
-  targetSessionId: string,
-  label: string,
-  canFallback: boolean
-): Promise<
-  | {
-      readonly fallback: false;
-      readonly response: Record<string, unknown>;
-      readonly sessionId: string;
-    }
-  | { readonly fallback: true }
-> {
-  return connection.requestRaw(method, params).then(
-    (raw) => {
-      if (raw === null || raw === undefined) {
-        throw new SessionExpiredError(targetSessionId);
-      }
-      const response = record(raw);
-      const returnedSessionId = nonEmpty(response.sessionId);
-      if (
-        returnedSessionId !== undefined &&
-        returnedSessionId !== targetSessionId
-      ) {
-        throw new SessionExpiredError(targetSessionId);
-      }
-      return {
-        fallback: false as const,
-        response,
-        sessionId: returnedSessionId ?? targetSessionId,
-      };
-    },
-    (error: unknown) => {
-      if (isAcpSessionNotFoundError(error)) {
-        throw new SessionExpiredError(targetSessionId);
-      }
-      if (
-        error instanceof JsonRpcError &&
-        error.code === METHOD_NOT_FOUND_CODE
-      ) {
-        if (canFallback) {
-          return { fallback: true as const };
-        }
-        throw new SessionExpiredError(targetSessionId);
-      }
-      if (error instanceof JsonRpcError) {
-        throw new Error(`${label} request ${method} failed.`);
-      }
-      throw error;
-    }
-  );
-}
-
-async function openOrLoadSession(
-  connection: AcpConnection,
-  capabilities: AcpProtocolCapabilities,
-  initResult: Record<string, unknown>,
-  options: AcpDriverOptions,
-  mcpServers: readonly AcpMcpServerDescriptor[],
-  targetSessionId: string | undefined
-): Promise<{
-  readonly loaded: boolean;
-  readonly metaApplied: boolean;
-  readonly response: Record<string, unknown>;
-  readonly sessionId: string;
-}> {
-  const label = options.id ?? DEFAULT_DRIVER_ID;
-  const resolvedMeta = resolveAcpSessionMeta(options.sessionMeta, {
-    initResult,
-    ...(options.instructions === undefined
-      ? {}
-      : { instructions: options.instructions }),
-  });
-  const meta = resolvedMeta === undefined ? {} : { _meta: resolvedMeta };
-  if (targetSessionId === undefined) {
-    const response = record(
-      await connection.request("session/new", {
-        cwd: options.cwd,
-        mcpServers,
-        ...meta,
-      })
-    );
-    const sessionId = nonEmpty(response.sessionId);
-    if (sessionId === undefined) {
-      throw new Error(`${label} did not return a session id.`);
-    }
-    return {
-      loaded: false,
-      metaApplied: resolvedMeta !== undefined,
-      response,
-      sessionId,
-    };
-  }
-
-  const methods = sessionLoadMethods(
-    capabilities,
-    options.preferResumeSession,
-    options.allowResumeSession
-  );
-  for (let index = 0; index < methods.length; index += 1) {
-    const method = methods[index];
-    if (method === undefined) {
-      continue;
-    }
-    const attempt = await loadSessionAttempt(
-      connection,
-      method,
-      {
-        cwd: options.cwd,
-        mcpServers,
-        sessionId: targetSessionId,
-        ...meta,
-      },
-      targetSessionId,
-      label,
-      index + 1 < methods.length
-    );
-    if (!attempt.fallback) {
-      return {
-        loaded: true,
-        metaApplied: resolvedMeta !== undefined,
-        response: attempt.response,
-        sessionId: attempt.sessionId,
-      };
-    }
-  }
-  throw new SessionExpiredError(targetSessionId);
-}
 
 function isMcpBridgeMethod(method: string): boolean {
   return (
@@ -237,10 +58,7 @@ function promptResultStreamPart(
     return undefined;
   }
   if (interrupted) {
-    return {
-      reason: `${driverId} turn interrupted.`,
-      type: "abort",
-    };
+    return { reason: `${driverId} turn interrupted.`, type: "abort" };
   }
   const response = record(rawResponse);
   if (response.error !== undefined && response.error !== null) {
@@ -252,60 +70,33 @@ function promptResultStreamPart(
     };
   }
   const stopReason = nonEmpty(response.stopReason);
-  if (stopReason === "cancelled") {
-    return {
-      reason: `${driverId} turn interrupted.`,
-      type: "abort",
-    };
-  }
-  const usage = parseAcpUsage(response.usage) ?? latestUsage;
-  return buildAcpFinishPart(stopReason, usage);
+  return stopReason === "cancelled"
+    ? { reason: `${driverId} turn interrupted.`, type: "abort" }
+    : buildAcpFinishPart(
+        stopReason,
+        parseAcpUsage(response.usage) ?? latestUsage
+      );
 }
 
-function safePromptFailure(driverId: string, error: unknown): Error {
-  if (error instanceof JsonRpcError) {
-    return new Error(
-      `${driverId} turn failed; raw CLI diagnostics are withheld.`
-    );
-  }
-  return error instanceof Error ? error : new Error(`${driverId} turn failed.`);
-}
-
-async function dispatchMcpBridgeMethod(
+async function invokeBridgeMethod(
   bridge: AcpMcpBridgeSession,
   method: string,
   params: Record<string, unknown>,
   isNotification: boolean
-): Promise<
-  | { readonly handled: true; readonly result: unknown }
-  | { readonly handled: false }
-> {
-  if (method === "mcp/connect") {
-    return bridge.handleConnect
-      ? { handled: true, result: await bridge.handleConnect(params) }
-      : { handled: false };
+): Promise<{ readonly handled: boolean; readonly result?: unknown }> {
+  if (method === "mcp/connect" && bridge.handleConnect) {
+    return { handled: true, result: await bridge.handleConnect(params) };
   }
-  if (method === "mcp/disconnect") {
-    return bridge.handleDisconnect
-      ? { handled: true, result: await bridge.handleDisconnect(params) }
-      : { handled: false };
+  if (method === "mcp/disconnect" && bridge.handleDisconnect) {
+    return { handled: true, result: await bridge.handleDisconnect(params) };
   }
-  if (method === "mcp/message") {
-    return bridge.handleMessage
-      ? {
-          handled: true,
-          result: (await bridge.handleMessage(params, isNotification)) ?? null,
-        }
-      : { handled: false };
+  if (method === "mcp/message" && bridge.handleMessage) {
+    return {
+      handled: true,
+      result: (await bridge.handleMessage(params, isNotification)) ?? null,
+    };
   }
   return { handled: false };
-}
-
-function isAcpTunnelBridge(bridge: AcpMcpBridgeSession): boolean {
-  return (
-    bridge.mcpServers.length > 0 &&
-    bridge.mcpServers.every((server) => server.type === "acp")
-  );
 }
 
 function abortReasonError(signal: AbortSignal, fallbackMessage: string): Error {
@@ -324,7 +115,6 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   const postLoadDrainMs = clampQuietWindowMs(options.postLoadDrainMs);
   const postPromptSettleMs = clampQuietWindowMs(options.postPromptSettleMs);
   const supportedModes = supportedAcpRuntimeModes(options);
-
   const capabilities: HarnessCapabilities = {
     deferredApprovals: true,
     deferredQuestions: false,
@@ -340,14 +130,12 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     supportedRuntimeModes: supportedModes,
   };
 
-  let connection: AcpConnection | undefined;
-  let protocolCapabilities: AcpProtocolCapabilities | undefined;
-  let initResult: Record<string, unknown> = {};
+  let session: AcpSession | undefined;
   let events: ReturnType<typeof createAcpEvents> | undefined;
   let processAbort: AbortController | undefined;
   let currentRun: DriverRun | undefined;
   let turnAbort: AbortController | undefined;
-  let permits: AcpPermitTracker | undefined;
+  let permits: PermitScope | undefined;
   let activeMcpBridge: AcpMcpBridgeSession | undefined;
   let reusableAcpBridge: AcpMcpBridgeSession | undefined;
   let reusableBridgeOwnerToken: number | undefined;
@@ -369,74 +157,42 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let activePromptDone: Promise<void> | undefined;
   let resolvePromptDone: (() => void) | undefined;
   let removeRunAbort: (() => void) | undefined;
-  let activeQuietWindow:
-    | {
-        readonly handle: QuietWindowHandle;
-        readonly sessionId: string;
-      }
-    | undefined;
   const instructionsSentSessions = new Set<string>();
-  const deferredToolCallIds = new Set<string>();
   const pendingPermissionReplies = new Map<JsonRpcId, () => boolean>();
-  const cancelTimers = new Set<ReturnType<typeof setTimeout>>();
   const bridgeClosePromises = new WeakMap<AcpMcpBridgeSession, Promise<void>>();
   const activeBridgeCloses = new Set<Promise<void>>();
-  const settlingConnections = new Set<Promise<void>>();
+  const settlingSessions = new Set<Promise<void>>();
 
-  const trackSettling = (target: AcpConnection | undefined): void => {
-    if (target === undefined) {
+  const trackSettling = (target: AcpSession | undefined): void => {
+    if (!target) {
       return;
     }
     const settled = target.settled.catch(() => undefined);
-    settlingConnections.add(settled);
-    settled.finally(() => {
-      settlingConnections.delete(settled);
-    });
+    settlingSessions.add(settled);
+    settled.finally(() => settlingSessions.delete(settled));
   };
 
-  const suspendAllBridges = (): void => {
-    activeMcpBridge?.suspend?.();
-    reusableAcpBridge?.suspend?.();
-  };
-
-  const clearCancelTimers = () => {
-    for (const timer of cancelTimers) {
-      clearTimeout(timer);
-    }
-    cancelTimers.clear();
-  };
-
-  const cancelQuietWindow = () => {
-    activeQuietWindow?.handle.cancel();
-    activeQuietWindow = undefined;
-  };
-
-  const waitQuietWindow = async (
-    targetSessionId: string,
-    quietMs: number,
-    expectedToken: number,
-    liveConnection: AcpConnection,
-    signal: AbortSignal
-  ): Promise<void> => {
-    if (
-      quietMs <= 0 ||
-      cancelRequested ||
-      signal.aborted ||
-      liveConnection.closed ||
-      turnToken !== expectedToken
-    ) {
-      return;
-    }
-    cancelQuietWindow();
-    const handle = startQuietWindow(quietMs, signal);
-    const entry = { handle, sessionId: targetSessionId };
-    activeQuietWindow = entry;
-    try {
-      await handle.done;
-    } finally {
-      if (activeQuietWindow === entry) {
-        activeQuietWindow = undefined;
+  const ownedBridges = (detach = false): AcpMcpBridgeSession[] => {
+    const bridges = new Set<AcpMcpBridgeSession>();
+    if (activeMcpBridge) {
+      bridges.add(activeMcpBridge);
+      if (detach) {
+        activeMcpBridge = undefined;
       }
+    }
+    if (reusableAcpBridge) {
+      bridges.add(reusableAcpBridge);
+      if (detach) {
+        reusableAcpBridge = undefined;
+        reusableBridgeOwnerToken = undefined;
+      }
+    }
+    return [...bridges];
+  };
+
+  const suspendAllBridges = () => {
+    for (const bridge of ownedBridges()) {
+      bridge.suspend?.();
     }
   };
 
@@ -451,19 +207,17 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     reusableBridgeOwnerToken = undefined;
   };
 
-  const cancelAllPendingPermissions = (liveConnection?: AcpConnection) => {
+  const cancelAllPendingPermissions = (liveSession?: AcpSession) => {
     for (const [id, claim] of [...pendingPermissionReplies.entries()]) {
       if (claim()) {
-        liveConnection?.respond(id, permissionOutcomeCancelled());
+        liveSession?.connection.respond(id, permissionOutcomeCancelled());
       }
     }
     pendingPermissionReplies.clear();
   };
 
-  const closeBridge = (
-    bridge: AcpMcpBridgeSession | undefined
-  ): Promise<void> => {
-    if (bridge === undefined) {
+  const closeBridge = (bridge?: AcpMcpBridgeSession): Promise<void> => {
+    if (!bridge) {
       return Promise.resolve();
     }
     if (activeMcpBridge === bridge) {
@@ -474,7 +228,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       reusableBridgeOwnerToken = undefined;
     }
     const existing = bridgeClosePromises.get(bridge);
-    if (existing !== undefined) {
+    if (existing) {
       return existing;
     }
     const pending = Promise.resolve()
@@ -482,17 +236,15 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       .catch(() => undefined);
     bridgeClosePromises.set(bridge, pending);
     activeBridgeCloses.add(pending);
-    pending.finally(() => {
-      activeBridgeCloses.delete(pending);
-    });
+    pending.finally(() => activeBridgeCloses.delete(pending));
     return pending;
   };
 
   const teardownTurnBridge = (
-    bridge: AcpMcpBridgeSession | undefined,
+    bridge?: AcpMcpBridgeSession,
     ownerToken?: number
   ): Promise<void> => {
-    if (bridge === undefined) {
+    if (!bridge) {
       return Promise.resolve();
     }
     if (bridge === reusableAcpBridge) {
@@ -504,33 +256,15 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     return closeBridge(bridge);
   };
 
-  const closeAllBridges = (): Promise<void> => {
-    const targets = new Set<AcpMcpBridgeSession>();
-    if (activeMcpBridge !== undefined) {
-      targets.add(activeMcpBridge);
-    }
-    if (reusableAcpBridge !== undefined) {
-      targets.add(reusableAcpBridge);
-    }
-    const tasks: Promise<void>[] = [...activeBridgeCloses];
-    for (const bridge of targets) {
-      tasks.push(closeBridge(bridge));
-    }
-    return Promise.all(tasks).then(() => undefined);
-  };
+  const closeAllBridges = (): Promise<void> =>
+    Promise.all([
+      ...activeBridgeCloses,
+      ...ownedBridges().map((bridge) => closeBridge(bridge)),
+    ]).then(() => undefined);
 
   const deferClosingOwnedBridges = (settled: Promise<void>): void => {
-    const targets = new Set<AcpMcpBridgeSession>();
-    if (activeMcpBridge !== undefined) {
-      targets.add(activeMcpBridge);
-      activeMcpBridge = undefined;
-    }
-    if (reusableAcpBridge !== undefined) {
-      targets.add(reusableAcpBridge);
-      reusableAcpBridge = undefined;
-      reusableBridgeOwnerToken = undefined;
-    }
-    if (targets.size === 0) {
+    const targets = ownedBridges(true);
+    if (targets.length === 0) {
       return;
     }
     for (const bridge of targets) {
@@ -538,14 +272,10 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     }
     const deferredClose = settled
       .catch(() => undefined)
-      .then(() =>
-        Promise.all([...targets].map((bridge) => closeBridge(bridge)))
-      )
+      .then(() => Promise.all(targets.map((bridge) => closeBridge(bridge))))
       .then(() => undefined);
     activeBridgeCloses.add(deferredClose);
-    deferredClose.finally(() => {
-      activeBridgeCloses.delete(deferredClose);
-    });
+    deferredClose.finally(() => activeBridgeCloses.delete(deferredClose));
   };
 
   const finishTurn = (
@@ -567,10 +297,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     promptSettling = false;
     promptResponseWatermark = undefined;
     turnToken += 1;
-    deferredToolCallIds.clear();
-    cancelQuietWindow();
-    clearCancelTimers();
-    cancelAllPendingPermissions(connection);
+    session?.cancelQuietWindow();
+    session?.clearCancelTimers();
+    cancelAllPendingPermissions(session);
     permits?.releaseAll();
     permits = undefined;
     turnAbort?.abort();
@@ -590,24 +319,6 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     );
   };
 
-  const scheduleCancelFallback = (
-    targetConnection: AcpConnection,
-    expectedToken: number,
-    reason: string
-  ) => {
-    const timer = setTimeout(() => {
-      cancelTimers.delete(timer);
-      if (
-        running &&
-        connection === targetConnection &&
-        turnToken === expectedToken
-      ) {
-        targetConnection.close(new Error(reason));
-      }
-    }, gracefulCancelTimeoutMs);
-    cancelTimers.add(timer);
-  };
-
   const requestCancel = async (
     expectedToken: number,
     reason: string,
@@ -618,96 +329,62 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     }
     cancelRequested = true;
     turnAbort?.abort(new Error(reason));
-    const targetConnection = connection;
-    const targetSessionId = activeSessionId;
+    const targetSession = session;
     const promptDone = activePromptDone;
-    if (!targetConnection) {
+    if (!targetSession) {
       processAbort?.abort(new Error(reason));
       return;
     }
-    cancelAllPendingPermissions(targetConnection);
-    if (!waitForSettlement) {
-      scheduleCancelFallback(targetConnection, expectedToken, reason);
-      if (targetSessionId !== undefined) {
-        targetConnection.notify("session/cancel", {
-          sessionId: targetSessionId,
-        });
-      }
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, gracefulCancelTimeoutMs);
-      cancelTimers.add(timer);
+    cancelAllPendingPermissions(targetSession);
+    await targetSession.cancel(activeSessionId, gracefulCancelTimeoutMs, {
+      reason,
+      shouldClose: () =>
+        running && session === targetSession && turnToken === expectedToken,
+      ...(waitForSettlement && promptDone !== undefined
+        ? { waitForSettlement: promptDone }
+        : {}),
     });
-    if (targetSessionId !== undefined) {
-      targetConnection.notify("session/cancel", {
-        sessionId: targetSessionId,
-      });
-    }
-    if (promptDone !== undefined) {
-      await Promise.race([promptDone, deadline]);
-    }
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      cancelTimers.delete(timer);
-    }
-    if (
-      running &&
-      connection === targetConnection &&
-      turnToken === expectedToken
-    ) {
-      targetConnection.close(new Error(reason));
-    }
   };
 
   const fireCancel = (expectedToken: number, reason: string): void => {
     requestCancel(expectedToken, reason, false).catch(() => undefined);
   };
 
-  const respondMcpError = async (
-    liveConnection: AcpConnection,
-    id: JsonRpcId | undefined,
-    message: string,
-    code = SERVER_ERROR_CODE
-  ): Promise<void> => {
-    if (id !== undefined) {
-      await liveConnection.respondError(id, { code, message });
-    }
-  };
-
   const isPromptCompleted = (): boolean =>
     promptSettling || promptResponseWatermark !== undefined;
 
-  const mcpMessageRejection = (): string | undefined => {
+  const mcpRejection = (method: string): string | undefined => {
+    if (method !== "mcp/message") {
+      return undefined;
+    }
     if (cancelRequested) {
       return "ACP turn cancelled.";
     }
-    if (isPromptCompleted()) {
-      return "ACP turn already completed.";
-    }
-    return undefined;
+    return isPromptCompleted() ? "ACP turn already completed." : undefined;
   };
 
   const handleMcpRequest = async (
-    liveConnection: AcpConnection,
+    liveSession: AcpSession,
     method: string,
     params: Record<string, unknown>,
     id?: JsonRpcId
   ): Promise<void> => {
-    const rejection =
-      method === "mcp/message" ? mcpMessageRejection() : undefined;
+    const respondErr = (message: string, code = SERVER_ERROR_CODE) =>
+      id === undefined
+        ? Promise.resolve()
+        : liveSession.connection.respondError(id, { code, message });
+    const rejection = mcpRejection(method);
     if (rejection !== undefined) {
-      await respondMcpError(liveConnection, id, rejection);
+      await respondErr(rejection);
       return;
     }
     const bridge = activeMcpBridge;
     if (!bridge) {
-      await respondMcpError(liveConnection, id, "No active MCP bridge.");
+      await respondErr("No active MCP bridge.");
       return;
     }
     try {
-      const dispatched = await dispatchMcpBridgeMethod(
+      const dispatched = await invokeBridgeMethod(
         bridge,
         method,
         params,
@@ -716,71 +393,51 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       if (id === undefined) {
         return;
       }
-      if (!dispatched.handled) {
-        await liveConnection.rejectUnsupported(id, method);
-        return;
-      }
-      await liveConnection.respond(id, dispatched.result);
+      await (dispatched.handled
+        ? liveSession.connection.respond(id, dispatched.result)
+        : liveSession.connection.rejectUnsupported(id, method));
     } catch (error) {
-      await respondMcpError(
-        liveConnection,
-        id,
-        error instanceof JsonRpcError
-          ? error.message
-          : "MCP over ACP request failed.",
-        error instanceof JsonRpcError ? error.code : SERVER_ERROR_CODE
+      const isRpc = error instanceof JsonRpcError;
+      await respondErr(
+        isRpc ? error.message : "MCP over ACP request failed.",
+        isRpc ? error.code : SERVER_ERROR_CODE
       );
     }
   };
 
   const dispatchPermissionRequest = (
-    liveConnection: AcpConnection,
+    liveSession: AcpSession,
     liveEvents: ReturnType<typeof createAcpEvents>,
     run: DriverRun,
-    livePermits: AcpPermitTracker,
+    livePermits: PermitScope,
     liveTurnAbort: AbortController,
     params: Record<string, unknown>,
     id: JsonRpcId
   ): void => {
     const expectedToken = turnToken;
-    const requestSignal = AbortSignal.any([run.signal, liveTurnAbort.signal]);
-    const onDeferredInterrupt = (toolCallId: string) => {
-      if (turnToken !== expectedToken) {
-        return;
-      }
-      deferredInterrupt = true;
-      deferredToolCallIds.add(toolCallId);
-      fireCancel(expectedToken, `${driverId} turn deferred for approval.`);
-    };
-    const onPermitAbort = () => {
-      if (turnToken !== expectedToken) {
-        return;
-      }
-      fireCancel(expectedToken, `${driverId} tool permit revoked.`);
-    };
     handleAcpPermissionRequest({
-      connection: liveConnection,
+      connection: liveSession.connection,
       drainUpdates: () => liveEvents.drain(),
-      getAssertedServers: (toolCallId) =>
-        liveEvents.getAssertedServers(toolCallId),
-      getTrackedToolCall: (toolCallId) => liveEvents.getToolCall(toolCallId),
       id,
-      isContradictedToolCall: (toolCallId) =>
-        liveEvents.isContradictedToolCall(toolCallId),
-      isNativeToolCall: (toolCallId) => liveEvents.isNativeToolCall(toolCallId),
       isSettled: () =>
         !running ||
         cancelRequested ||
         isPromptCompleted() ||
         turnToken !== expectedToken,
-      markDeniedToolCall: (toolCallId) =>
-        liveEvents.markDeniedToolCall(toolCallId),
-      markFoundryMcpToolCall: (toolCallId) =>
-        liveEvents.markFoundryMcpToolCall(toolCallId),
-      markNativeToolCall: (toolCall) => liveEvents.markNativeToolCall(toolCall),
-      matchFoundryMcpTool: options.matchFoundryMcpTool,
-      onDeferredInterrupt,
-      onPermitAbort,
+      ledger: liveEvents.ledger,
+      onDeferredInterrupt: (toolCallId) => {
+        if (turnToken !== expectedToken) {
+          return;
+        }
+        deferredInterrupt = true;
+        liveEvents.ledger.markDeferred(toolCallId);
+        fireCancel(expectedToken, `${driverId} turn deferred for approval.`);
+      },
+      onPermitAbort: () => {
+        if (turnToken === expectedToken) {
+          fireCancel(expectedToken, `${driverId} tool permit revoked.`);
+        }
+      },
       params,
       permits: livePermits,
       recordStep: (call, stepOptions) =>
@@ -800,107 +457,72 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       },
       report: liveEvents.report,
       run,
-      serverName,
-      signal: requestSignal,
+      signal: AbortSignal.any([run.signal, liveTurnAbort.signal]),
     }).catch(() => {
-      const claim = pendingPermissionReplies.get(id);
-      if (claim?.()) {
-        liveConnection.respond(id, permissionOutcomeCancelled());
+      if (pendingPermissionReplies.get(id)?.()) {
+        liveSession.connection.respond(id, permissionOutcomeCancelled());
       }
     });
   };
 
-  const bumpActiveQuietWindow = (): void => {
-    if (
-      activeSessionId !== undefined &&
-      activeQuietWindow?.sessionId === activeSessionId
-    ) {
-      activeQuietWindow.handle.bump();
-    }
-  };
-
-  const observeModeUpdate = (params: Record<string, unknown>): void => {
-    const update = record(params.update);
-    if (nonEmpty(update.sessionUpdate) !== "current_mode_update") {
-      return;
-    }
-    const reportedModeId =
-      nonEmpty(update.currentModeId) ?? nonEmpty(update.modeId);
-    if (reportedModeId === undefined || reportedModeId === activeModeId) {
-      return;
-    }
-    activeModeId = reportedModeId;
-    if (
-      options.resolveRuntimeModeId !== undefined ||
-      options.runtimeModeMap !== undefined ||
-      options.modeConfigOption !== undefined
-    ) {
-      appliedRuntimeMode = "unknown";
-    }
-  };
-
   const receiveSessionUpdate = (
+    liveSession: AcpSession,
     params: Record<string, unknown>,
     seq?: number
   ): void => {
     if (activeSessionId === undefined || params.sessionId !== activeSessionId) {
       return;
     }
-    observeModeUpdate(params);
+    const update = record(params.update);
+    const kind = nonEmpty(update.sessionUpdate);
+    if (kind === "current_mode_update") {
+      const reportedModeId =
+        nonEmpty(update.currentModeId) ?? nonEmpty(update.modeId);
+      if (reportedModeId !== undefined && reportedModeId !== activeModeId) {
+        activeModeId = reportedModeId;
+        if (
+          options.resolveRuntimeModeId !== undefined ||
+          options.runtimeModeMap !== undefined ||
+          options.modeConfigOption !== undefined
+        ) {
+          appliedRuntimeMode = "unknown";
+        }
+      }
+    }
     const afterPrompt =
       promptResponseWatermark !== undefined &&
       seq !== undefined &&
       seq > promptResponseWatermark;
-    if (afterPrompt) {
-      const isTrailingUsage =
-        postPromptSettleMs > 0 &&
-        promptSettling &&
-        nonEmpty(record(params.update).sessionUpdate) === "usage_update";
-      if (isTrailingUsage) {
-        bumpActiveQuietWindow();
-        events?.enqueueSessionUpdate(params);
-      }
+    if (
+      afterPrompt &&
+      !(postPromptSettleMs > 0 && promptSettling && kind === "usage_update")
+    ) {
       return;
     }
-    bumpActiveQuietWindow();
+    liveSession.bumpQuietWindow(activeSessionId);
     events?.enqueueSessionUpdate(params);
   };
 
-  const receiveNotification = (
-    liveConnection: AcpConnection,
-    method: string,
-    params: Record<string, unknown>,
-    seq?: number
-  ): void => {
-    if (method === "session/update") {
-      receiveSessionUpdate(params, seq);
-      return;
-    }
-    if (method === "mcp/message") {
-      handleMcpRequest(liveConnection, method, params, undefined).catch(
-        () => undefined
-      );
-    }
-  };
-
   const receive = (
+    liveSession: AcpSession,
     method: string,
     params: Record<string, unknown>,
     id?: JsonRpcId,
     seq?: number
   ): void => {
-    const liveConnection = connection;
-    if (!liveConnection) {
+    if (session !== liveSession) {
       return;
     }
     if (id === undefined) {
-      receiveNotification(liveConnection, method, params, seq);
+      if (method === "session/update") {
+        receiveSessionUpdate(liveSession, params, seq);
+      } else if (method === "mcp/message") {
+        handleMcpRequest(liveSession, method, params).catch(() => undefined);
+      }
       return;
     }
     if (isMcpBridgeMethod(method)) {
-      handleMcpRequest(liveConnection, method, params, id).catch(
-        () => undefined
-      );
+      handleMcpRequest(liveSession, method, params, id).catch(() => undefined);
       return;
     }
     if (method === "session/request_permission") {
@@ -912,7 +534,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         params.sessionId === activeSessionId;
       if (matchingSession && events && currentRun && permits && turnAbort) {
         dispatchPermissionRequest(
-          liveConnection,
+          liveSession,
           events,
           currentRun,
           permits,
@@ -922,38 +544,26 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         );
         return;
       }
-      liveConnection.respond(id, permissionOutcomeCancelled());
+      liveSession.connection.respond(id, permissionOutcomeCancelled());
       return;
     }
-    liveConnection.rejectUnsupported(id, method);
+    liveSession.connection.rejectUnsupported(id, method);
   };
 
-  const assertInitCurrent = (run: DriverRun, expectedToken: number): void => {
+  const assertTurnActive = (
+    run: DriverRun,
+    expectedToken: number,
+    expectedSession?: AcpSession
+  ): void => {
     if (
       !running ||
       turnToken !== expectedToken ||
       cancelRequested ||
-      run.signal.aborted
+      run.signal.aborted ||
+      (expectedSession !== undefined && session !== expectedSession)
     ) {
       throw abortReasonError(run.signal, `${driverId} turn canceled.`);
     }
-  };
-
-  const authenticateIfConfigured = async (
-    liveConnection: AcpConnection,
-    run: DriverRun,
-    expectedToken: number
-  ): Promise<void> => {
-    const authMethodId = nonEmpty(options.authMethodId);
-    if (authMethodId === undefined || options.authenticateEagerly === false) {
-      return;
-    }
-    await liveConnection.request(
-      "authenticate",
-      { methodId: authMethodId },
-      { timeoutMs: initializeTimeoutMs }
-    );
-    assertInitCurrent(run, expectedToken);
   };
 
   const startProcess = async (
@@ -962,145 +572,110 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   ): Promise<void> => {
     const initAbort = new AbortController();
     processAbort = initAbort;
-    const onRunAbortDuringInit = () => initAbort.abort(run.signal.reason);
-    run.signal.addEventListener("abort", onRunAbortDuringInit, { once: true });
-    removeRunAbort = () =>
-      run.signal.removeEventListener("abort", onRunAbortDuringInit);
+    const onAbort = () => initAbort.abort(run.signal.reason);
+    run.signal.addEventListener("abort", onAbort, { once: true });
+    removeRunAbort = () => run.signal.removeEventListener("abort", onAbort);
     if (run.signal.aborted) {
-      onRunAbortDuringInit();
+      onAbort();
     }
 
-    const argv = [options.binPath, ...(options.argv ?? [])];
-    const child = await options.spawn(argv, {
-      cwd: options.cwd,
-      env: options.env ?? {},
-      signal: initAbort.signal,
+    const child = await options.spawn(
+      [options.binPath, ...(options.argv ?? [])],
+      {
+        cwd: options.cwd,
+        env: options.env ?? {},
+        signal: initAbort.signal,
+      }
+    );
+    const liveLedger = new AcpToolCallLedger({
+      dialect: options.toolCallDialect,
+      matchFoundryMcpTool: options.matchFoundryMcpTool,
+      serverName,
     });
-
     const liveEvents = createAcpEvents({
       agentId: options.agentId,
       driverId,
       hasActiveMcpBridge: () => activeMcpBridge !== undefined,
-      isAccepting: () => acceptingEvents,
-      isDeferredToolCall: (toolCallId) => deferredToolCallIds.has(toolCallId),
-      matchFoundryMcpTool: options.matchFoundryMcpTool,
-      onToolCompleted: (toolCallId) => permits?.release(toolCallId),
+      isAccepting: () => acceptingEvents && events === liveEvents,
+      ledger: liveLedger,
+      onToolCompleted: (toolCallId) => {
+        if (events === liveEvents) {
+          permits?.release(toolCallId);
+        }
+      },
       push: (part) => {
-        if (acceptingEvents) {
+        if (acceptingEvents && events === liveEvents) {
           queue?.push(part);
         }
       },
       run,
-      serverName,
-      stop: (error) => connection?.close(error),
+      stop: (error) => {
+        if (events === liveEvents) {
+          session?.close(error);
+        }
+      },
     });
-
-    let liveConnection: AcpConnection | undefined;
-    let closedDuringConstruction = false;
-    liveConnection = new AcpConnection(child, {
-      label: driverId,
-      onClose: (error) => {
-        if (liveConnection === undefined) {
-          closedDuringConstruction = true;
-        } else {
-          trackSettling(liveConnection);
-        }
-        const closedEvents = events;
-        if (liveConnection !== undefined && connection === liveConnection) {
-          connection = undefined;
-          protocolCapabilities = undefined;
-          initResult = {};
-          resetSessionBinding();
-          instructionsSentSessions.clear();
-          deferClosingOwnedBridges(liveConnection.settled);
-        }
-        cancelQuietWindow();
-        if (processAbort === initAbort) {
-          initAbort.abort(error);
-          processAbort = undefined;
-        }
-        if (running) {
-          if (deferredInterrupt) {
-            finishTurn(undefined, undefined, true);
-          } else if (cancelRequested || currentRun?.signal.aborted) {
-            queue?.push({
-              reason: `${driverId} turn interrupted.`,
-              type: "abort",
-            });
-            finishTurn(undefined, undefined, true);
-          } else {
-            queue?.push({ error, type: "error" });
+    try {
+      session = await AcpSession.connect(child, {
+        acceptedProtocolVersions: options.acceptedProtocolVersions,
+        assertActive: () => assertTurnActive(run, expectedToken),
+        authenticateEagerly: options.authenticateEagerly,
+        authMethodId: options.authMethodId,
+        clientInfo: options.clientInfo,
+        initializeTimeoutMs,
+        label: driverId,
+        onClose: (error, closedSession) => {
+          trackSettling(closedSession);
+          if (session === closedSession) {
+            session = undefined;
+            events = undefined;
+            resetSessionBinding();
+            instructionsSentSessions.clear();
+            deferClosingOwnedBridges(closedSession.settled);
+          }
+          if (processAbort === initAbort) {
+            initAbort.abort(error);
+            processAbort = undefined;
+          }
+          if (running) {
+            if (!deferredInterrupt) {
+              queue?.push(
+                cancelRequested || currentRun?.signal.aborted
+                  ? { reason: `${driverId} turn interrupted.`, type: "abort" }
+                  : { error, type: "error" }
+              );
+            }
             finishTurn(undefined, undefined, true);
           }
-        }
-        closedEvents?.close().catch(() => undefined);
-      },
-      onMessage: receive,
-      signal: initAbort.signal,
-    });
-    if (closedDuringConstruction) {
-      trackSettling(liveConnection);
-    }
-
-    try {
-      const requestedVersion =
-        options.protocolVersion ?? DEFAULT_PROTOCOL_VERSION;
-      const initResponse = await liveConnection.request(
-        "initialize",
-        {
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-          },
-          clientInfo: options.clientInfo ?? {
-            name: "foundry",
-            title: "Foundry",
-            version: "0.1.0",
-          },
-          protocolVersion: requestedVersion,
+          liveEvents.close().catch(() => undefined);
         },
-        { timeoutMs: initializeTimeoutMs }
-      );
-      const parsedCapabilities = parseAcpCapabilities(
-        initResponse,
-        requestedVersion,
-        options.acceptedProtocolVersions
-      );
-      const parsedInitResult = record(initResponse);
-      assertInitCurrent(run, expectedToken);
-      await authenticateIfConfigured(liveConnection, run, expectedToken);
-      connection = liveConnection;
+        onMessage: receive,
+        protocolVersion: options.protocolVersion,
+        signal: initAbort.signal,
+      });
       events = liveEvents;
-      protocolCapabilities = parsedCapabilities;
-      initResult = parsedInitResult;
     } catch (error) {
-      trackSettling(liveConnection);
-      liveConnection.close(new Error(`${driverId} initialization failed.`));
       if (processAbort === initAbort) {
         processAbort = undefined;
       }
-      await Promise.all([
-        liveConnection.settled.catch(() => undefined),
-        ...settlingConnections,
-      ]);
+      await Promise.all([...settlingSessions]);
       throw error;
     }
   };
 
   const cleanupFailedRun = async (
     expectedToken: number,
-    turnBridge: AcpMcpBridgeSession | undefined,
-    locallyCreatedBridge: AcpMcpBridgeSession | undefined
+    turnBridge?: AcpMcpBridgeSession,
+    locallyCreatedBridge?: AcpMcpBridgeSession
   ): Promise<void> => {
-    const deferBridgeClose =
-      connection === undefined && settlingConnections.size > 0;
+    const deferBridgeClose = session === undefined && settlingSessions.size > 0;
     const shouldCloseReusable =
       !sessionConfigured && activeSessionId !== undefined;
     const capturedReusable = shouldCloseReusable
       ? reusableAcpBridge
       : undefined;
     const shouldTeardownTurn = turnToken === expectedToken;
-    const pendingSettling = deferBridgeClose ? [...settlingConnections] : [];
+    const pendingSettling = deferBridgeClose ? [...settlingSessions] : [];
     if (shouldCloseReusable) {
       resetSessionBinding();
     }
@@ -1119,10 +694,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     if (shouldTeardownTurn || deferBridgeClose) {
       await teardownTurnBridge(turnBridge, expectedToken);
     }
-    if (
-      locallyCreatedBridge !== undefined &&
-      locallyCreatedBridge !== reusableAcpBridge
-    ) {
+    if (locallyCreatedBridge && locallyCreatedBridge !== reusableAcpBridge) {
       await closeBridge(locallyCreatedBridge);
     }
   };
@@ -1130,19 +702,19 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   return {
     capabilities,
     async close() {
-      const liveConnection = connection;
+      const liveSession = session;
       const liveEvents = events;
       const liveProcessAbort = processAbort;
       suspendAllBridges();
       finishTurn(undefined, undefined, true);
-      trackSettling(liveConnection);
-      liveConnection?.close(new Error(`${driverId} connection closed.`));
+      trackSettling(liveSession);
+      liveSession?.close(new Error(`${driverId} connection closed.`));
       liveProcessAbort?.abort();
       try {
         await liveEvents?.close();
         await Promise.all([
-          liveConnection?.settled.catch(() => undefined),
-          ...settlingConnections,
+          liveSession?.settled.catch(() => undefined),
+          ...settlingSessions,
         ]);
       } finally {
         await closeAllBridges();
@@ -1150,17 +722,18 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     },
     id: driverId,
     async interrupt() {
-      if (!running) {
-        return;
+      if (running) {
+        await requestCancel(turnToken, `${driverId} turn interrupted.`, true);
       }
-      await requestCancel(turnToken, `${driverId} turn interrupted.`, true);
     },
     async run(run) {
       validateHarnessProfile(run.profile);
-      const resolvedMode = resolveAcpRuntimeMode(
-        run.profile.runtimeMode,
-        supportedModes
-      );
+      const resolvedMode = resolveRuntimeMode({
+        ...(run.profile.runtimeMode === undefined
+          ? {}
+          : { requested: run.profile.runtimeMode }),
+        supported: supportedModes,
+      });
       if (running) {
         throw new Error(`${driverId} driver already has an active turn.`);
       }
@@ -1173,62 +746,65 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
       deferredInterrupt = false;
       turnToken += 1;
       const expectedToken = turnToken;
-      deferredToolCallIds.clear();
       currentRun = run;
       const liveTurnAbort = new AbortController();
       turnAbort = liveTurnAbort;
       const turnSignal = AbortSignal.any([run.signal, liveTurnAbort.signal]);
-      permits = createAcpPermitTracker(
-        () => running && turnToken === expectedToken,
-        turnSignal
-      );
+      permits = createPermitScope({
+        isActive: () => running && turnToken === expectedToken,
+        signal: turnSignal,
+      });
       const liveQueue = eventStream<StreamPart>();
       queue = liveQueue;
       const promptDeferred = Promise.withResolvers<void>();
       activePromptDone = promptDeferred.promise;
       resolvePromptDone = promptDeferred.resolve;
 
-      const isTurnCurrent = (expectedConnection?: AcpConnection): boolean =>
-        running &&
-        turnToken === expectedToken &&
-        !cancelRequested &&
-        !run.signal.aborted &&
-        (expectedConnection === undefined || connection === expectedConnection);
-
-      const assertTurnCurrent = (expectedConnection?: AcpConnection): void => {
-        if (!isTurnCurrent(expectedConnection)) {
-          throw abortReasonError(run.signal, `${driverId} turn canceled.`);
-        }
-      };
+      const assertTurnCurrent = (expectedSession?: AcpSession): void =>
+        assertTurnActive(run, expectedToken, expectedSession);
 
       let turnBridge: AcpMcpBridgeSession | undefined;
       let locallyCreatedBridge: AcpMcpBridgeSession | undefined;
       try {
-        if (!connection) {
+        if (!session) {
           await startProcess(run, expectedToken);
         }
-        const liveConnection = connection;
-        const liveCapabilities = protocolCapabilities;
+        const liveSession = session;
         const liveEvents = events;
-        assertTurnCurrent(liveConnection);
-        if (!(liveConnection && liveCapabilities && liveEvents)) {
+        assertTurnCurrent(liveSession);
+        if (!(liveSession && liveEvents)) {
           throw new Error(`${driverId} process exited during initialization.`);
         }
+        const liveCapabilities = liveSession.capabilities;
         liveEvents.setRun(run);
+
+        removeRunAbort?.();
+        const onRunAbort = () =>
+          fireCancel(expectedToken, `${driverId} turn canceled.`);
+        run.signal.addEventListener("abort", onRunAbort, { once: true });
+        removeRunAbort = () =>
+          run.signal.removeEventListener("abort", onRunAbort);
+        assertTurnCurrent(liveSession);
+
+        const sameSessionRequested =
+          sessionConfigured &&
+          activeSessionId !== undefined &&
+          run.nativeSessionId !== undefined &&
+          run.nativeSessionId === activeSessionId &&
+          activeFoundrySessionId === run.sessionId;
 
         const buildBridgeContext = (): AcpMcpBridgeContext => ({
           agentId: options.agentId,
           capabilities: liveCapabilities,
           mcpTransport: options.mcpTransport ?? "auto",
           onDeferredInterrupt: () => {
-            if (turnToken !== expectedToken) {
-              return;
+            if (turnToken === expectedToken) {
+              deferredInterrupt = true;
+              fireCancel(
+                expectedToken,
+                `${driverId} turn deferred for approval.`
+              );
             }
-            deferredInterrupt = true;
-            fireCancel(
-              expectedToken,
-              `${driverId} turn deferred for approval.`
-            );
           },
           recordStep: (call, stepOptions) =>
             !running || turnToken !== expectedToken
@@ -1242,27 +818,13 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           serverName,
         });
 
-        const sameSessionRequested =
-          sessionConfigured &&
-          activeSessionId !== undefined &&
-          run.nativeSessionId !== undefined &&
-          run.nativeSessionId === activeSessionId &&
-          activeFoundrySessionId === run.sessionId;
-
-        const releaseUnusedReusableBridge = async (): Promise<void> => {
-          if (sameSessionRequested) {
-            reusableAcpBridge?.suspend?.();
-            return;
-          }
-          await closeBridge(reusableAcpBridge);
-        };
-
-        const prepareTurnBridge = async (): Promise<{
-          readonly bridge: AcpMcpBridgeSession | undefined;
-          readonly reboundExisting: boolean;
-        }> => {
-          if (!hasHostTools(run.tools)) {
-            await releaseUnusedReusableBridge();
+        const prepareTurnBridge = async () => {
+          if (!(run.tools && Object.keys(run.tools).length > 0)) {
+            if (sameSessionRequested) {
+              reusableAcpBridge?.suspend?.();
+            } else {
+              await closeBridge(reusableAcpBridge);
+            }
             return { bridge: undefined, reboundExisting: false };
           }
           if (
@@ -1279,7 +841,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             reusableAcpBridge?.rebind !== undefined
           ) {
             await reusableAcpBridge.rebind(buildBridgeContext());
-            assertTurnCurrent(liveConnection);
+            assertTurnCurrent(liveSession);
             reusableBridgeOwnerToken = expectedToken;
             return { bridge: reusableAcpBridge, reboundExisting: true };
           }
@@ -1289,31 +851,29 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             );
           }
           await closeBridge(reusableAcpBridge);
-          assertTurnCurrent(liveConnection);
+          assertTurnCurrent(liveSession);
           const created = await options.createMcpBridge(buildBridgeContext());
           locallyCreatedBridge = created;
-          assertTurnCurrent(liveConnection);
+          assertTurnCurrent(liveSession);
           return { bridge: created, reboundExisting: false };
         };
 
-        const recordSessionBridgeKind = (
-          bridge: AcpMcpBridgeSession | undefined
-        ): void => {
-          if (bridge === undefined) {
+        const adoptSessionBridge = (bridge?: AcpMcpBridgeSession): void => {
+          if (!bridge) {
             sessionMcpKind = "none";
             reusableBridgeOwnerToken = undefined;
             return;
           }
-          if (isAcpTunnelBridge(bridge)) {
+          const isTunnel =
+            bridge.mcpServers.length > 0 &&
+            bridge.mcpServers.every((server) => server.type === "acp");
+          if (isTunnel) {
             sessionMcpKind = "acp";
-            reusableAcpBridge =
-              bridge.rebind === undefined ? undefined : bridge;
-            reusableBridgeOwnerToken =
-              bridge.rebind === undefined ? undefined : expectedToken;
-            if (
-              reusableAcpBridge === bridge &&
-              locallyCreatedBridge === bridge
-            ) {
+            reusableAcpBridge = bridge.rebind ? bridge : undefined;
+            reusableBridgeOwnerToken = bridge.rebind
+              ? expectedToken
+              : undefined;
+            if (reusableAcpBridge === locallyCreatedBridge) {
               locallyCreatedBridge = undefined;
             }
             return;
@@ -1328,11 +888,12 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         ) => {
           const servers: readonly AcpMcpServerDescriptor[] =
             bridge?.mcpServers ?? [];
-          const canReuseWithoutReload =
+          const canReuse =
             sameSessionRequested &&
+            activeSessionId !== undefined &&
             (reboundExisting ||
               (servers.length === 0 && sessionMcpKind !== "ephemeral"));
-          if (canReuseWithoutReload && activeSessionId !== undefined) {
+          if (canReuse && activeSessionId !== undefined) {
             return {
               loadedSession: true,
               reused: true,
@@ -1349,15 +910,16 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
               `${driverId} cannot attach MCP servers to an existing session without loadSession or resume support.`
             );
           }
-          const opened = await openOrLoadSession(
-            liveConnection,
-            liveCapabilities,
-            initResult,
-            options,
-            servers,
-            run.nativeSessionId
-          );
-          assertTurnCurrent(liveConnection);
+          const opened = await liveSession.openOrLoad({
+            allowResumeSession: options.allowResumeSession,
+            assertActive: () => assertTurnCurrent(liveSession),
+            cwd: options.cwd,
+            instructions: options.instructions,
+            mcpServers: servers,
+            preferResumeSession: options.preferResumeSession,
+            sessionId: run.nativeSessionId,
+            sessionMeta: options.sessionMeta,
+          });
           activeSessionId = opened.sessionId;
           activeFoundrySessionId = run.sessionId;
           sessionConfigured = false;
@@ -1366,17 +928,90 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           appliedRuntimeMode = undefined;
           if (
             opened.metaApplied &&
-            options.skipPromptInstructionsWhenMetaApplied === true
+            options.skipPromptInstructionsWhenMetaApplied
           ) {
             instructionsSentSessions.add(opened.sessionId);
           }
-          recordSessionBridgeKind(bridge);
+          adoptSessionBridge(bridge);
           return {
             loadedSession: opened.loaded,
             reused: false,
             sessionId: opened.sessionId,
             sessionResponse: opened.response,
           };
+        };
+
+        const buildModeConfig = (
+          targetResponse: Record<string, unknown>,
+          wasReused: boolean,
+          previousMode: RuntimeMode | "unknown" | undefined,
+          previousModeId: string | undefined
+        ) => {
+          const modeResponse = wasReused
+            ? {
+                ...targetResponse,
+                modes: {
+                  ...(activeAvailableModes === undefined
+                    ? {}
+                    : { availableModes: activeAvailableModes }),
+                  ...(previousMode !== "unknown" && previousModeId !== undefined
+                    ? { currentModeId: previousModeId }
+                    : {}),
+                },
+              }
+            : undefined;
+          return {
+            mode: resolvedMode,
+            modeOptions: options,
+            ...(modeResponse === undefined ? {} : { modeResponse }),
+            previousMode,
+          };
+        };
+
+        const configureTurnSession = async (
+          targetId: string,
+          targetResponse: Record<string, unknown>,
+          wasReused: boolean
+        ) => {
+          if (!wasReused) {
+            activeAvailableModes = record(targetResponse.modes).availableModes;
+          }
+          const needsModeChange = appliedRuntimeMode !== resolvedMode;
+          if (wasReused && !needsModeChange) {
+            return;
+          }
+          const previousMode = appliedRuntimeMode;
+          const previousModeId = activeModeId;
+          if (needsModeChange) {
+            appliedRuntimeMode = "unknown";
+            activeModeId = undefined;
+          }
+          const configured = await liveSession.configure({
+            assertActive: () => assertTurnCurrent(liveSession),
+            ...(wasReused
+              ? {}
+              : {
+                  configOptions: options.configOptions,
+                  modelConfigId: options.modelConfigId,
+                  modelId: options.modelId,
+                }),
+            ...(needsModeChange
+              ? {
+                  runtimeMode: buildModeConfig(
+                    targetResponse,
+                    wasReused,
+                    previousMode,
+                    previousModeId
+                  ),
+                }
+              : {}),
+            sessionId: targetId,
+            sessionResponse: targetResponse,
+          });
+          if (needsModeChange) {
+            appliedRuntimeMode = resolvedMode;
+            activeModeId = configured.modeId;
+          }
         };
 
         const settlePromptSuccess = async (rawResponse: unknown) => {
@@ -1390,12 +1025,11 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             !run.signal.aborted &&
             activeSessionId !== undefined
           ) {
-            await waitQuietWindow(
-              activeSessionId,
+            await liveSession.waitQuietWindow(
               postPromptSettleMs,
-              expectedToken,
-              liveConnection,
-              turnSignal
+              turnSignal,
+              activeSessionId,
+              () => !cancelRequested && turnToken === expectedToken
             );
           }
           if (turnToken === expectedToken) {
@@ -1446,177 +1080,65 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             liveQueue.push(
               cancelRequested || run.signal.aborted
                 ? { reason: `${driverId} turn interrupted.`, type: "abort" }
-                : { error: safePromptFailure(driverId, error), type: "error" }
+                : {
+                    error: sanitizeAcpPromptError(driverId, error),
+                    type: "error",
+                  }
             );
           }
           finishTurn(expectedToken, turnBridge);
         };
 
-        const attachRunAbort = () => {
-          removeRunAbort?.();
-          const onRunAbort = () => {
-            fireCancel(expectedToken, `${driverId} turn canceled.`);
-          };
-          run.signal.addEventListener("abort", onRunAbort, { once: true });
-          removeRunAbort = () =>
-            run.signal.removeEventListener("abort", onRunAbort);
-          assertTurnCurrent(liveConnection);
-        };
-
-        const buildReusedModeResponse = (
-          base: Record<string, unknown>,
-          previousMode: RuntimeMode | "unknown" | undefined,
-          previousModeId: string | undefined
-        ): Record<string, unknown> => ({
-          ...base,
-          modes: {
-            ...(activeAvailableModes === undefined
-              ? {}
-              : { availableModes: activeAvailableModes }),
-            ...(previousMode !== "unknown" && previousModeId !== undefined
-              ? { currentModeId: previousModeId }
-              : {}),
-          },
-        });
-
-        const configureSession = async (
-          targetId: string,
-          targetResponse: Record<string, unknown>,
-          wasReused: boolean
-        ) => {
-          let effectiveResponse = targetResponse;
-          if (!wasReused) {
-            activeAvailableModes = record(targetResponse.modes).availableModes;
-            const refreshedAfterModel = await applyAcpModelSelection(
-              liveConnection,
-              targetId,
-              options.modelId,
-              targetResponse,
-              options.modelConfigId
-            );
-            assertTurnCurrent(liveConnection);
-            const refreshedAfterConfig = await applyAcpConfigOptions(
-              liveConnection,
-              targetId,
-              options.configOptions,
-              refreshedAfterModel,
-              () => assertTurnCurrent(liveConnection),
-              options.modeConfigOption?.configId
-            );
-            effectiveResponse =
-              refreshedAfterConfig.length > 0
-                ? { ...targetResponse, configOptions: refreshedAfterConfig }
-                : targetResponse;
-          }
-          if (appliedRuntimeMode === resolvedMode) {
-            return;
-          }
-          const previousMode = appliedRuntimeMode;
-          const previousModeId = activeModeId;
-          appliedRuntimeMode = "unknown";
-          activeModeId = undefined;
-          const modeResponse = wasReused
-            ? buildReusedModeResponse(
-                effectiveResponse,
-                previousMode,
-                previousModeId
-              )
-            : effectiveResponse;
-          const nextModeId = await applyAcpRuntimeMode(
-            liveConnection,
-            targetId,
-            resolvedMode,
-            modeResponse,
-            options,
-            previousMode
-          );
-          assertTurnCurrent(liveConnection);
-          appliedRuntimeMode = resolvedMode;
-          activeModeId = nextModeId;
-        };
-
-        const nextPromptText = (
-          targetSessionId: string,
-          wasLoaded: boolean
-        ): string => {
-          const includeInstructions = !(
-            wasLoaded || instructionsSentSessions.has(targetSessionId)
-          );
-          if (includeInstructions) {
-            instructionsSentSessions.add(targetSessionId);
-          }
-          return buildPromptText(
-            { ...run, input: textInput },
-            options.instructions,
-            includeInstructions
-          );
-        };
-
-        const drainLoadedHistory = async (
-          wasLoaded: boolean,
-          wasReused: boolean,
-          targetSessionId: string
-        ): Promise<void> => {
-          if (!(wasLoaded && !wasReused && postLoadDrainMs > 0)) {
-            return;
-          }
-          await waitQuietWindow(
-            targetSessionId,
-            postLoadDrainMs,
-            expectedToken,
-            liveConnection,
-            turnSignal
-          );
-          assertTurnCurrent(liveConnection);
-        };
-
-        const sendPromptRequest = (
-          targetSessionId: string,
-          text: string
-        ): void => {
-          liveConnection
-            .requestRaw(
-              "session/prompt",
-              {
-                prompt: [{ text, type: "text" }],
-                sessionId: targetSessionId,
-              },
-              {
-                onResponseDecoded: (watermark) => {
-                  if (turnToken === expectedToken) {
-                    promptResponseWatermark = watermark;
-                    promptSettling = true;
-                    cancelAllPendingPermissions(liveConnection);
-                  }
-                },
-              }
-            )
-            .then(settlePromptSuccess, settlePromptFailure);
-        };
-
-        attachRunAbort();
-
         const prepared = await prepareTurnBridge();
         turnBridge = prepared.bridge;
-        if (turnBridge !== undefined) {
+        if (turnBridge) {
           activeMcpBridge = turnBridge;
         }
         const { loadedSession, reused, sessionId, sessionResponse } =
           await resolveTurnSession(turnBridge, prepared.reboundExisting);
-        await drainLoadedHistory(loadedSession, reused, sessionId);
-        await configureSession(sessionId, sessionResponse, reused);
+        if (loadedSession && !reused && postLoadDrainMs > 0) {
+          await liveSession.waitQuietWindow(
+            postLoadDrainMs,
+            turnSignal,
+            sessionId,
+            () => !cancelRequested && turnToken === expectedToken
+          );
+          assertTurnCurrent(liveSession);
+        }
+        await configureTurnSession(sessionId, sessionResponse, reused);
         sessionConfigured = true;
         await run.onSessionId(sessionId);
-        assertTurnCurrent(liveConnection);
+        assertTurnCurrent(liveSession);
 
-        const promptText = nextPromptText(sessionId, loadedSession);
-
+        const includeInstructions = !(
+          loadedSession || instructionsSentSessions.has(sessionId)
+        );
+        if (includeInstructions) {
+          instructionsSentSessions.add(sessionId);
+        }
+        const promptText = buildAcpPromptText(
+          textInput,
+          options.instructions,
+          includeInstructions,
+          run.responseFormat?.schema
+        );
         await liveEvents.drain();
-        assertTurnCurrent(liveConnection);
+        assertTurnCurrent(liveSession);
         acceptingEvents = true;
         promptSettling = false;
         promptResponseWatermark = undefined;
-        sendPromptRequest(sessionId, promptText);
+
+        liveSession
+          .prompt(sessionId, promptText, {
+            onResponseDecoded: (watermark) => {
+              if (turnToken === expectedToken) {
+                promptResponseWatermark = watermark;
+                promptSettling = true;
+                cancelAllPendingPermissions(liveSession);
+              }
+            },
+          })
+          .then(settlePromptSuccess, settlePromptFailure);
 
         return {
           async *[Symbol.asyncIterator]() {
@@ -1630,9 +1152,9 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                   true
                 );
               }
-              if (connection !== liveConnection || liveConnection.closed) {
+              if (session !== liveSession || liveSession.closed) {
                 turnBridge?.suspend?.();
-                await liveConnection.settled.catch(() => undefined);
+                await liveSession.settled.catch(() => undefined);
               }
               await teardownTurnBridge(turnBridge, expectedToken);
             }

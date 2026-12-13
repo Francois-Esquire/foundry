@@ -10,6 +10,7 @@ import {
 import type { ProviderModelDefinition } from "../../model-definition";
 import { runEphemeralAcp } from "../acp/ephemeral";
 import type { AcpConnection } from "../acp/rpc";
+import { type AcpSelectOption, flattenAcpSelectOptions } from "../acp/session";
 import type { AcpProtocolCapabilities } from "../acp/types";
 import type { CliSpawn } from "../harness/cli-process";
 import { nonEmpty, record } from "../harness/payload";
@@ -36,14 +37,9 @@ export interface AntigravityThoughtLevelScope {
   readonly geminiHome: string;
 }
 
-interface ListedAntigravityModel {
-  readonly name: string;
-  readonly value: string;
-}
-
 interface ExtractedModelList {
   readonly currentModelId?: string;
-  readonly entries: readonly ListedAntigravityModel[];
+  readonly entries: readonly AcpSelectOption[];
   readonly modelConfigId?: string;
 }
 
@@ -108,27 +104,6 @@ export function antigravityThoughtLevels(
   return new Map(thoughtLevelCache.get(cacheKeyOf(scope)) ?? []);
 }
 
-function flattenSelectOptions(
-  rawOptions: unknown
-): readonly ListedAntigravityModel[] {
-  if (!Array.isArray(rawOptions)) {
-    return [];
-  }
-  const result: ListedAntigravityModel[] = [];
-  for (const entry of rawOptions) {
-    const item = record(entry);
-    const value = nonEmpty(item.value);
-    if (value !== undefined) {
-      result.push({ name: nonEmpty(item.name) ?? value, value });
-      continue;
-    }
-    if (Array.isArray(item.options)) {
-      result.push(...flattenSelectOptions(item.options));
-    }
-  }
-  return result;
-}
-
 function extractConfigModelList(
   rawConfig: unknown
 ): ExtractedModelList | undefined {
@@ -137,17 +112,17 @@ function extractConfigModelList(
   }
   for (const candidate of rawConfig) {
     const option = record(candidate);
-    const isModelSelect =
-      (option.id === "model" || option.category === "model") &&
-      option.type === "select";
-    if (!isModelSelect) {
+    if (
+      (option.id !== "model" && option.category !== "model") ||
+      option.type !== "select"
+    ) {
       continue;
     }
     const modelConfigId = nonEmpty(option.id);
     const currentModelId = nonEmpty(option.currentValue);
     return {
       ...(currentModelId === undefined ? {} : { currentModelId }),
-      entries: flattenSelectOptions(option.options),
+      entries: flattenAcpSelectOptions(option.options),
       ...(modelConfigId === undefined ? {} : { modelConfigId }),
     };
   }
@@ -204,7 +179,7 @@ async function probeUncachedThoughtLevels(params: {
   readonly cached: Map<string, AntigravityThinkingConfig | null>;
   readonly callerSignal?: AbortSignal;
   readonly connection: AcpConnection;
-  readonly entries: readonly ListedAntigravityModel[];
+  readonly entries: readonly AcpSelectOption[];
   readonly modelConfigId: string;
   readonly probeSignal: AbortSignal;
   readonly sessionId: string;
@@ -244,7 +219,7 @@ async function probeUncachedThoughtLevels(params: {
 }
 
 function buildModelDefinitions(
-  entries: readonly ListedAntigravityModel[],
+  entries: readonly AcpSelectOption[],
   currentModelId: string | undefined,
   capabilities: AcpProtocolCapabilities,
   cached: ReadonlyMap<string, AntigravityThinkingConfig | null>
@@ -283,75 +258,6 @@ function buildModelDefinitions(
   );
 }
 
-async function querySessionModels(params: {
-  readonly authMethodId: AntigravityAuthMethod;
-  readonly binPath: string;
-  readonly callerSignal?: AbortSignal;
-  readonly capabilities: AcpProtocolCapabilities;
-  readonly connection: AcpConnection;
-  readonly env: Readonly<Record<string, string>>;
-  readonly geminiHome: string;
-  readonly probeSignal: AbortSignal;
-  readonly probeThoughtLevels: boolean;
-  readonly tempDir: string;
-  readonly timeoutMs: number;
-}): Promise<readonly ProviderModelDefinition[]> {
-  await params.connection.request(
-    "authenticate",
-    { methodId: params.authMethodId },
-    { timeoutMs: params.timeoutMs }
-  );
-  params.probeSignal.throwIfAborted();
-
-  const sessionResponse = record(
-    await params.connection.request(
-      "session/new",
-      { cwd: params.tempDir, mcpServers: [] },
-      { timeoutMs: params.timeoutMs }
-    )
-  );
-  const sessionId = nonEmpty(sessionResponse.sessionId);
-  if (sessionId === undefined) {
-    throw new Error("Antigravity ACP server did not return a session id.");
-  }
-  params.probeSignal.throwIfAborted();
-
-  const { currentModelId, entries, modelConfigId } =
-    extractListedModels(sessionResponse);
-  const cached = thoughtCacheFor({
-    authMethodId: params.authMethodId,
-    binPath: params.binPath,
-    env: params.env,
-    geminiHome: params.geminiHome,
-  });
-  if (currentModelId !== undefined) {
-    cached.set(
-      currentModelId,
-      extractAntigravityThinkingConfig(sessionResponse.configOptions) ?? null
-    );
-  }
-  if (params.probeThoughtLevels && modelConfigId !== undefined) {
-    await probeUncachedThoughtLevels({
-      cached,
-      ...(params.callerSignal === undefined
-        ? {}
-        : { callerSignal: params.callerSignal }),
-      connection: params.connection,
-      entries,
-      modelConfigId,
-      probeSignal: params.probeSignal,
-      sessionId,
-      timeoutMs: params.timeoutMs,
-    });
-  }
-  return buildModelDefinitions(
-    entries,
-    currentModelId,
-    params.capabilities,
-    cached
-  );
-}
-
 export async function antigravityModels(
   options: AntigravityModelsOptions
 ): Promise<readonly ProviderModelDefinition[]> {
@@ -375,25 +281,53 @@ export async function antigravityModels(
     return await runEphemeralAcp({
       acceptedProtocolVersions: ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS,
       argv: [options.binPath, ...antigravityAcpArgv(geminiHome)],
+      authenticateEagerly: true,
+      authMethodId,
       env: childEnv,
       initializeTimeoutMs: timeoutMs,
       label: "antigravity",
-      run: ({ capabilities, connection, signal, tempDir }) =>
-        querySessionModels({
+      run: async ({ opened, session, signal }) => {
+        const { currentModelId, entries, modelConfigId } = extractListedModels(
+          opened.response
+        );
+        const cached = thoughtCacheFor({
           authMethodId,
           binPath: options.binPath,
-          ...(options.signal === undefined
-            ? {}
-            : { callerSignal: options.signal }),
-          capabilities,
-          connection,
           env: childEnv,
           geminiHome,
-          probeSignal: signal,
-          probeThoughtLevels: options.probeThoughtLevels !== false,
-          tempDir,
-          timeoutMs,
-        }),
+        });
+        if (currentModelId !== undefined) {
+          cached.set(
+            currentModelId,
+            extractAntigravityThinkingConfig(opened.response.configOptions) ??
+              null
+          );
+        }
+        if (
+          options.probeThoughtLevels !== false &&
+          modelConfigId !== undefined
+        ) {
+          await probeUncachedThoughtLevels({
+            cached,
+            ...(options.signal === undefined
+              ? {}
+              : { callerSignal: options.signal }),
+            connection: session.connection,
+            entries,
+            modelConfigId,
+            probeSignal: signal,
+            sessionId: opened.sessionId,
+            timeoutMs,
+          });
+        }
+        return buildModelDefinitions(
+          entries,
+          currentModelId,
+          session.capabilities,
+          cached
+        );
+      },
+      sessionTimeoutMs: timeoutMs,
       signal: options.signal,
       spawn: options.spawn,
       spawnLabel: "Antigravity probe",

@@ -2,52 +2,49 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
-import type { JsonRpcId } from "../harness/json-rpc";
 import {
   awaitWithDeadline,
   createTimeoutAbort,
   nodeCliSpawn,
   withKillOnce,
 } from "../harness/node-cli-process";
-import { record } from "../harness/payload";
 import { permissionOutcomeCancelled } from "./permissions";
-import { AcpConnection, parseAcpCapabilities } from "./rpc";
-import type { AcpClientInfo, AcpProtocolCapabilities } from "./types";
+import {
+  type AcpOpenedSession,
+  AcpSession,
+  type AcpSessionConnectOptions,
+} from "./session";
+import type { AcpConfigOptionValue, AcpDriverOptions } from "./types";
 
-const DEFAULT_PROTOCOL_VERSION = 1;
 const PROCESS_EXIT_WAIT_MS = 2000;
-const DEFAULT_CLIENT_INFO: AcpClientInfo = {
-  name: "foundry",
-  title: "Foundry",
-  version: "0.1.0",
-};
 
-export interface EphemeralAcpOptions<T> {
-  readonly acceptedProtocolVersions?: readonly number[] | undefined;
+export interface EphemeralAcpOptions<T>
+  extends Pick<
+    AcpSessionConnectOptions,
+    | "acceptedProtocolVersions"
+    | "authenticateEagerly"
+    | "authMethodId"
+    | "clientInfo"
+    | "label"
+    | "protocolVersion"
+  > {
   readonly argv: readonly string[];
-  readonly clientInfo?: AcpClientInfo | undefined;
-  readonly closeMessage?: string | undefined;
+  readonly configOptions?: readonly AcpConfigOptionValue[] | undefined;
   readonly env: Readonly<Record<string, string>>;
   readonly initializeTimeoutMs: number;
-  readonly label: string;
-  readonly onClose?: (() => void) | undefined;
-  readonly onMessage?:
-    | ((
-        connection: AcpConnection,
-        method: string,
-        params: Record<string, unknown>,
-        id?: JsonRpcId,
-        seq?: number
-      ) => void)
-    | undefined;
-  readonly protocolVersion?: number | undefined;
+  readonly instructions?: string | undefined;
+  readonly modelConfigId?: string | undefined;
+  readonly modelId?: string | undefined;
+  readonly onMessage?: AcpSessionConnectOptions["onMessage"] | undefined;
+  readonly requireSessionId?: boolean | undefined;
   readonly run: (ctx: {
-    readonly capabilities: AcpProtocolCapabilities;
-    readonly connection: AcpConnection;
-    readonly initResult: Record<string, unknown>;
+    readonly opened: AcpOpenedSession;
+    readonly session: AcpSession;
     readonly signal: AbortSignal;
     readonly tempDir: string;
   }) => Promise<T>;
+  readonly sessionMeta?: AcpDriverOptions["sessionMeta"] | undefined;
+  readonly sessionTimeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly spawn?: CliSpawn | undefined;
   readonly spawnLabel: string;
@@ -62,7 +59,6 @@ export async function runEphemeralAcp<T>(
   options.signal?.throwIfAborted();
   const usingDefaultSpawn = options.spawn === undefined;
   const spawnFn = options.spawn ?? nodeCliSpawn({ label: options.spawnLabel });
-  const requestedVersion = options.protocolVersion ?? DEFAULT_PROTOCOL_VERSION;
   const tempDir = await mkdtemp(join(tmpdir(), options.tempPrefix));
   try {
     await chmod(tempDir, 0o700);
@@ -73,56 +69,63 @@ export async function runEphemeralAcp<T>(
     );
     let child: CliProcess | undefined;
     let killChild: (() => Promise<void>) | undefined;
-    let connection: AcpConnection | undefined;
+    let session: AcpSession | undefined;
     try {
       controller.signal.throwIfAborted();
-      const rawChild = await spawnFn(options.argv, {
-        cwd: tempDir,
-        env: options.env,
-        signal: controller.signal,
-      });
-      const wrapped = withKillOnce(rawChild);
+      const wrapped = withKillOnce(
+        await spawnFn(options.argv, {
+          cwd: tempDir,
+          env: options.env,
+          signal: controller.signal,
+        })
+      );
       killChild = wrapped.killOnce;
       child = wrapped.process;
-      const liveConnection = new AcpConnection(child, {
+      const assertActive = () => controller.signal.throwIfAborted();
+      session = await AcpSession.connect(child, {
+        acceptedProtocolVersions: options.acceptedProtocolVersions,
+        assertActive,
+        authenticateEagerly: options.authenticateEagerly,
+        authMethodId: options.authMethodId,
+        clientInfo: options.clientInfo,
+        initializeTimeoutMs: options.initializeTimeoutMs,
         label: options.label,
-        ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
-        onMessage: (method, params, id, seq) => {
+        onMessage: (active, method, params, id, seq) => {
           if (id !== undefined) {
             if (method === "session/request_permission") {
-              liveConnection.respond(id, permissionOutcomeCancelled());
+              active.connection.respond(id, permissionOutcomeCancelled());
             } else {
-              liveConnection.rejectUnsupported(id, method);
+              active.connection.rejectUnsupported(id, method);
             }
             return;
           }
-          options.onMessage?.(liveConnection, method, params, id, seq);
+          options.onMessage?.(active, method, params, id, seq);
         },
+        protocolVersion: options.protocolVersion,
         signal: controller.signal,
       });
-      connection = liveConnection;
-      const initResponse = await liveConnection.request(
-        "initialize",
-        {
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-          },
-          clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
-          protocolVersion: requestedVersion,
-        },
-        { timeoutMs: options.initializeTimeoutMs }
-      );
-      const capabilities = parseAcpCapabilities(
-        initResponse,
-        requestedVersion,
-        options.acceptedProtocolVersions
-      );
-      controller.signal.throwIfAborted();
+      const opened = await session.openOrLoad({
+        assertActive,
+        cwd: tempDir,
+        instructions: options.instructions,
+        mcpServers: [],
+        requireSessionId: options.requireSessionId,
+        sessionMeta: options.sessionMeta,
+        timeoutMs: options.sessionTimeoutMs,
+      });
+      if (options.modelId !== undefined || options.configOptions?.length) {
+        await session.configure({
+          assertActive,
+          configOptions: options.configOptions,
+          modelConfigId: options.modelConfigId,
+          modelId: options.modelId,
+          sessionId: opened.sessionId,
+          sessionResponse: opened.response,
+        });
+      }
       return await options.run({
-        capabilities,
-        connection: liveConnection,
-        initResult: record(initResponse),
+        opened,
+        session,
         signal: controller.signal,
         tempDir,
       });
@@ -137,17 +140,15 @@ export async function runEphemeralAcp<T>(
     } finally {
       cleanup();
       controller.abort();
-      connection?.close(
-        new Error(options.closeMessage ?? `${options.label} completed.`)
-      );
+      session?.close(new Error(`${options.label} completed.`));
       const pending: Promise<unknown>[] = [];
       if (usingDefaultSpawn) {
         await killChild?.();
       } else if (killChild !== undefined) {
         pending.push(killChild());
       }
-      if (connection !== undefined) {
-        pending.push(connection.settled.catch(() => undefined));
+      if (session !== undefined) {
+        pending.push(session.settled.catch(() => undefined));
       }
       if (child !== undefined) {
         pending.push(child.exited.catch(() => undefined));

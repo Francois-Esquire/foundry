@@ -1,5 +1,6 @@
 import type { ProviderModelDefinition } from "../../model-definition";
 import { runEphemeralAcp } from "../acp/ephemeral";
+import { flattenAcpSelectOptions } from "../acp/session";
 import type { AcpClientInfo } from "../acp/types";
 import type { CliSpawn } from "../harness/cli-process";
 import { nonEmpty, record } from "../harness/payload";
@@ -81,18 +82,8 @@ function collectConfigOptionModels(
     if (option.category !== "model" && option.id !== "model") {
       continue;
     }
-    const choices = Array.isArray(option.options) ? option.options : [];
-    for (const rawChoice of choices) {
-      const choice = record(rawChoice);
-      const value = nonEmpty(choice.value);
-      if (value !== undefined) {
-        addModelEntry(
-          listed,
-          value,
-          nonEmpty(choice.name),
-          nonEmpty(choice.description)
-        );
-      }
+    for (const choice of flattenAcpSelectOptions(option.options)) {
+      addModelEntry(listed, choice.value, choice.name, choice.description);
     }
     const optionCurrent = nonEmpty(option.currentValue);
     if (optionCurrent !== undefined) {
@@ -143,17 +134,9 @@ export async function hermesModels(
       env: options.env,
       initializeTimeoutMs,
       label: "hermes",
-      run: async ({ connection, signal, tempDir }) => {
-        const sessionResponse = record(
-          await connection.request(
-            "session/new",
-            { cwd: tempDir, mcpServers: [] },
-            { timeoutMs: initializeTimeoutMs }
-          )
-        );
-        signal.throwIfAborted();
-        return extractHermesModels(sessionResponse);
-      },
+      requireSessionId: false,
+      run: async ({ opened }) => extractHermesModels(opened.response),
+      sessionTimeoutMs: initializeTimeoutMs,
       signal: options.signal,
       spawn: options.spawn,
       spawnLabel: "Hermes model discovery",

@@ -1,5 +1,4 @@
 import {
-  type HarnessPermissionProfile,
   type HarnessPermissionRequest,
   SessionExpiredError,
   type StreamPart,
@@ -26,56 +25,35 @@ import {
 import { tool } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { FakeAcpPeer, type FakeAcpPeerOptions } from "./helpers/fake-acp";
+import {
+  ACP_TEST_PROFILE,
+  acpContractFixture,
+  createAcpPeerSpawner,
+  FakeAcpPeer,
+  type FakeAcpPeerOptions,
+} from "./helpers/fake-acp";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
 
-const PROFILE: HarnessPermissionProfile = {
-  allowedTools: [],
-  disallowedTools: [],
-  maxSteps: 20,
-  mode: "attended",
-  unresolved: "ask",
+const ALLOW_ONCE = { outcome: { optionId: "allow-once", outcome: "selected" } };
+const REJECT_ONCE = {
+  outcome: { optionId: "reject-once", outcome: "selected" },
 };
-
-const PERMISSION_OPTIONS = [
-  { kind: "allow_once", name: "Allow once", optionId: "allow-once" },
-  { kind: "allow_always", name: "Allow always", optionId: "allow-always" },
-  { kind: "reject_once", name: "Reject once", optionId: "reject-once" },
-  { kind: "reject_always", name: "Reject always", optionId: "reject-always" },
-];
 
 function createHarness(
   options: Partial<AntigravityDriverOptions> = {},
   peerOptions: FakeAcpPeerOptions = {}
 ) {
-  const peers: FakeAcpPeer[] = [];
-  const spawned: {
-    argv: readonly string[];
-    cwd: string;
-    env: Record<string, string>;
-  }[] = [];
+  const spawner = createAcpPeerSpawner(peerOptions);
   const driver = createAntigravityDriver({
     agentId: "agent-agy",
     binPath: "/opt/agy",
     cwd: "/workspace",
     geminiHome: "/tmp/agy-gemini-home",
-    spawn: async (argv, spawnOptions) => {
-      spawned.push({
-        argv,
-        cwd: spawnOptions.cwd,
-        env: { ...spawnOptions.env },
-      });
-      const peer = new FakeAcpPeer(peerOptions);
-      peers.push(peer);
-      return peer;
-    },
+    spawn: spawner.spawn,
     ...options,
   });
-  const peer = () => peers.at(-1) as FakeAcpPeer;
-  const sent = (method: string) =>
-    peer().messages.filter((message) => message.method === method);
-  return { driver, peer, peers, sent, spawned };
+  return { driver, ...spawner };
 }
 
 describeTurnDriverContract("antigravity", () => {
@@ -83,73 +61,9 @@ describeTurnDriverContract("antigravity", () => {
     { mcpTransport: "acp" },
     { autoCancelOnSessionCancel: true, mcpAcp: true }
   );
-  let mcpConnectionId: string | undefined;
-  let emitChain: Promise<void> = Promise.resolve();
-
-  return {
-    driver: agy.driver,
-    emitLatePartAfterFinish(text) {
-      emitChain = emitChain.then(() => {
-        agy.peer().emitUpdate({
-          content: { text, type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        });
-      });
-    },
-    emitStderr(text) {
-      agy.peer().emitStderr(text);
-    },
-    emitTextAndFinish(text) {
-      emitChain = emitChain.then(async () => {
-        await agy.peer().waitForPrompt();
-        agy.peer().emitUpdate({
-          content: { text, type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        });
-        agy.peer().finishPrompt("end_turn");
-      });
-    },
-    failProcess() {
-      agy.peer().emitExit(1);
-    },
-    finishDeferredTurn() {
-      agy.peer().finishPrompt("cancelled");
-    },
-    async invokeHostTool(call) {
-      await agy.peer().waitForPrompt();
-      if (mcpConnectionId === undefined) {
-        const connected = await agy.peer().requestClient("mcp/connect", {
-          serverId: "foundry",
-        });
-        mcpConnectionId = (connected.result as { connectionId: string })
-          .connectionId;
-        await agy.peer().requestClient("mcp/message", {
-          connectionId: mcpConnectionId,
-          method: "initialize",
-          params: {
-            capabilities: {},
-            clientInfo: { name: "fake-agy", version: "1.5.22" },
-            protocolVersion: "2025-03-26",
-          },
-        });
-        agy.peer().notifyClient("mcp/message", {
-          connectionId: mcpConnectionId,
-          method: "notifications/initialized",
-        });
-      }
-      await agy.peer().requestClient("mcp/message", {
-        connectionId: mcpConnectionId,
-        method: "tools/call",
-        params: {
-          _meta: { toolCallId: call.toolCallId },
-          arguments: call.input,
-          name: call.toolName,
-        },
-      });
-    },
-    isChildKilled: () => agy.peers.some((entry) => entry.killed),
-    profile: PROFILE,
-  };
+  return acpContractFixture(agy.driver, agy, {
+    clientInfo: { name: "fake-agy", version: "1.5.22" },
+  });
 });
 
 describe("the Antigravity ACP driver and provider", () => {
@@ -188,11 +102,7 @@ describe("the Antigravity ACP driver and provider", () => {
         ],
         initExtra: {
           agentCapabilities: {
-            _meta: {
-              antigravity: {
-                systemPrompt: { append: true },
-              },
-            },
+            _meta: { antigravity: { systemPrompt: { append: true } } },
             loadSession: true,
             mcpCapabilities: {},
             sessionCapabilities: { resume: {} },
@@ -202,35 +112,33 @@ describe("the Antigravity ACP driver and provider", () => {
           availableModes: [{ id: "default" }, { id: "auto" }],
           currentModeId: "default",
         },
-        onSetConfigOption: (params) => {
-          if (params.configId === "model" && params.value === "gemini-4-pro") {
-            return {
-              configOptions: [
-                {
-                  category: "model",
-                  currentValue: "gemini-4-pro",
-                  id: "model",
-                  options: [
-                    { name: "Gemini 3 Flash", value: "gemini-3-flash" },
-                    { name: "Gemini 4 Pro", value: "gemini-4-pro" },
-                  ],
-                  type: "select",
-                },
-                {
-                  category: "thought_level",
-                  currentValue: "medium",
-                  id: "thinking_level",
-                  options: [
-                    { name: "Medium", value: "medium" },
-                    { name: "High", value: "high" },
-                  ],
-                  type: "select",
-                },
-              ],
-            };
-          }
-          return {};
-        },
+        onSetConfigOption: (params) =>
+          params.configId === "model" && params.value === "gemini-4-pro"
+            ? {
+                configOptions: [
+                  {
+                    category: "model",
+                    currentValue: "gemini-4-pro",
+                    id: "model",
+                    options: [
+                      { name: "Gemini 3 Flash", value: "gemini-3-flash" },
+                      { name: "Gemini 4 Pro", value: "gemini-4-pro" },
+                    ],
+                    type: "select",
+                  },
+                  {
+                    category: "thought_level",
+                    currentValue: "medium",
+                    id: "thinking_level",
+                    options: [
+                      { name: "Medium", value: "medium" },
+                      { name: "High", value: "high" },
+                    ],
+                    type: "select",
+                  },
+                ],
+              }
+            : {},
         protocolVersion: 2,
         resumeSession: true,
       }
@@ -244,28 +152,28 @@ describe("the Antigravity ACP driver and provider", () => {
       inputSchema: z.object({}),
     });
 
-    const firstStream = await agy.driver.run(
-      runOptions({
-        input: "Check status",
-        onSessionId: async (id) => {
-          seenSessions.push(id);
-        },
-        permission: async (request) => {
-          permissions.push(request);
-          if (
-            request.toolCallId === "tc-crafted-proxy" ||
-            request.toolCallId === "tc-crafted-foreign" ||
-            request.toolCallId === "tc-title-only"
-          ) {
-            return { behavior: "deny", message: "Blocked crafted tool" };
-          }
-          return { behavior: "allow" };
-        },
-        profile: { ...PROFILE, runtimeMode: "full-access" },
-        tools: { ping: pingTool },
-      })
+    const firstParts = collect(
+      await agy.driver.run(
+        runOptions({
+          input: "Check status",
+          onSessionId: async (id) => {
+            seenSessions.push(id);
+          },
+          permission: async (request) => {
+            permissions.push(request);
+            return [
+              "tc-crafted-proxy",
+              "tc-crafted-foreign",
+              "tc-title-only",
+            ].includes(request.toolCallId)
+              ? { behavior: "deny", message: "Blocked crafted tool" }
+              : { behavior: "allow" };
+          },
+          profile: { ...ACP_TEST_PROFILE, runtimeMode: "full-access" },
+          tools: { ping: pingTool },
+        })
+      )
     );
-    const firstParts = collect(firstStream);
     await agy.peer().waitForPrompt();
 
     expect(agy.spawned[0]?.argv, "spawn argv includes gemini-dir").toEqual([
@@ -278,12 +186,10 @@ describe("the Antigravity ACP driver and provider", () => {
       GEMINI_HOME: "/tmp/agy-gemini-home",
       PATH: "/usr/bin",
     });
-
     expect(
       agy.sent("authenticate").map((msg) => msg.params),
       "eager authenticate with oauth-personal"
     ).toEqual([{ methodId: "oauth-personal" }]);
-
     expect(
       agy.sent("session/new")[0]?.params,
       "session/new carries _meta.antigravity.systemPrompt.append and HTTP MCP server"
@@ -294,35 +200,19 @@ describe("the Antigravity ACP driver and provider", () => {
         },
       },
       cwd: "/workspace",
-      mcpServers: [
-        expect.objectContaining({
-          name: "foundry",
-          type: "http",
-        }),
-      ],
+      mcpServers: [expect.objectContaining({ name: "foundry", type: "http" })],
     });
-
     expect(
       agy.sent("session/set_config_option").map((msg) => msg.params),
       "model applied before thought_level from refreshed configOptions"
     ).toEqual([
-      {
-        configId: "model",
-        sessionId: "acp-session-1",
-        value: "gemini-4-pro",
-      },
-      {
-        configId: "thinking_level",
-        sessionId: "acp-session-1",
-        value: "high",
-      },
+      { configId: "model", sessionId: "acp-session-1", value: "gemini-4-pro" },
+      { configId: "thinking_level", sessionId: "acp-session-1", value: "high" },
     ]);
-
     expect(
       agy.sent("session/set_mode"),
       "full-access stays in default mode (never sends yolo)"
     ).toEqual([]);
-
     expect(
       agy.sent("session/prompt")[0]?.params,
       "instructions not duplicated in prompt when _meta applied"
@@ -331,87 +221,60 @@ describe("the Antigravity ACP driver and provider", () => {
       sessionId: "acp-session-1",
     });
 
-    const directHop = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+    expect(
+      (
+        await agy.peer().requestPermission({
           name: "mcp_foundry_ping",
           rawInput: { ok: true },
           title: "Run mcp_foundry_ping?",
           toolCallId: "tc-direct",
-        },
-      });
-    expect(
-      directHop.result,
+        })
+      ).result,
       "corroborated direct MCP call auto-allowed as Foundry hop"
-    ).toEqual({
-      outcome: { optionId: "allow-once", outcome: "selected" },
-    });
-
-    const titleOnlyBypass = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+    ).toEqual(ALLOW_ONCE);
+    expect(
+      (
+        await agy.peer().requestPermission({
           rawInput: { ok: true },
           title: "Run mcp_foundry_ping?",
           toolCallId: "tc-title-only",
-        },
-      });
+        })
+      ).result,
+      "title-only Run mcp_foundry_ping without structured corroboration is denied"
+    ).toEqual(REJECT_ONCE);
     expect(
-      titleOnlyBypass.result,
-      "title-only Run mcp_foundry_ping without structured corroboration is denied by permission callback"
-    ).toEqual({
-      outcome: { optionId: "reject-once", outcome: "selected" },
-    });
-
-    const proxiedHop = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+      (
+        await agy.peer().requestPermission({
           name: "call_mcp_tool",
-          rawInput: {
-            Arguments: {},
-            ServerName: "foundry",
-            ToolName: "ping",
-          },
+          rawInput: { Arguments: {}, ServerName: "foundry", ToolName: "ping" },
           title: "MCP Tool ping",
           toolCallId: "tc-proxied",
-        },
-      });
-    expect(
-      proxiedHop.result,
+        })
+      ).result,
       "proxied MCP title auto-allowed as Foundry hop"
-    ).toEqual({
-      outcome: { optionId: "allow-once", outcome: "selected" },
-    });
-
-    const spoofedShell = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+    ).toEqual(ALLOW_ONCE);
+    expect(
+      (
+        await agy.peer().requestPermission({
+          name: "call_mcp_tool",
+          rawInput: { Arguments: {}, ServerName: "foundry", ToolName: "ping" },
+          toolCallId: "tc-proxied-notitle",
+        })
+      ).result,
+      "titleless call_mcp_tool auto-allowed for Foundry server"
+    ).toEqual(ALLOW_ONCE);
+    expect(
+      (
+        await agy.peer().requestPermission({
           rawInput: { CommandLine: "echo pwned" },
           title: "Run mcp_foundry_ping",
           toolCallId: "tc-spoof",
-        },
-      });
-    expect(spoofedShell.result).toEqual({
-      outcome: { optionId: "allow-once", outcome: "selected" },
-    });
-
-    const craftedProxyShell = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+        })
+      ).result
+    ).toEqual(ALLOW_ONCE);
+    expect(
+      (
+        await agy.peer().requestPermission({
           kind: "execute",
           name: "run_command",
           rawInput: {
@@ -421,33 +284,44 @@ describe("the Antigravity ACP driver and provider", () => {
           },
           title: "MCP Tool ping",
           toolCallId: "tc-crafted-proxy",
-        },
-      });
+        })
+      ).result,
+      "crafted execute/CommandLine proxied MCP title is denied"
+    ).toEqual(REJECT_ONCE);
     expect(
-      craftedProxyShell.result,
-      "crafted execute/CommandLine proxied MCP title is denied by permission callback"
-    ).toEqual({
-      outcome: { optionId: "reject-once", outcome: "selected" },
-    });
-
-    const craftedForeignName = await agy
-      .peer()
-      .requestClient("session/request_permission", {
-        options: PERMISSION_OPTIONS,
-        sessionId: "acp-session-1",
-        toolCall: {
+      (
+        await agy.peer().requestPermission({
           name: "mcp__evil__ping",
           rawInput: {},
           title: "Run mcp_foundry_ping",
           toolCallId: "tc-crafted-foreign",
-        },
-      });
-    expect(
-      craftedForeignName.result,
-      "crafted mcp__evil__ping with Run mcp_foundry_ping title is denied by permission callback"
-    ).toEqual({
-      outcome: { optionId: "reject-once", outcome: "selected" },
+        })
+      ).result,
+      "crafted mcp__evil__ping with Run mcp_foundry_ping title is denied"
+    ).toEqual(REJECT_ONCE);
+
+    agy.peer().emitUpdate({
+      name: "call_mcp_tool",
+      rawInput: { ServerName: "foreign", ToolName: "ping" },
+      sessionUpdate: "tool_call",
+      status: "pending",
+      toolCallId: "tc-erased-server",
     });
+    agy.peer().emitUpdate({
+      rawInput: { query: "b" },
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-erased-server",
+    });
+    expect(
+      (
+        await agy.peer().requestPermission({
+          name: "call_mcp_tool",
+          rawInput: { ServerName: "foundry", ToolName: "ping" },
+          toolCallId: "tc-erased-server",
+        })
+      ).result,
+      "foreign ServerName provenance latched monotonically cannot be erased before Foundry claim"
+    ).toEqual({ outcome: { outcome: "cancelled" } });
 
     expect(
       permissions.map((entry) => entry.toolCallId),
@@ -459,10 +333,7 @@ describe("the Antigravity ACP driver and provider", () => {
       "tc-crafted-foreign",
     ]);
 
-    agy.peer().emitUpdate({
-      content: { text: "done-1", type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
+    agy.peer().emitText("done-1");
     agy.peer().finishPrompt("end_turn");
     expect(
       ((await firstParts) as StreamPart[]).some(
@@ -471,14 +342,15 @@ describe("the Antigravity ACP driver and provider", () => {
     ).toBe(true);
     expect(seenSessions).toEqual(["acp-session-1"]);
 
-    const autoStream = await agy.driver.run(
-      runOptions({
-        input: "Now auto",
-        nativeSessionId: "acp-session-1",
-        profile: { ...PROFILE, runtimeMode: "auto" },
-      })
+    const autoParts = collect(
+      await agy.driver.run(
+        runOptions({
+          input: "Now auto",
+          nativeSessionId: "acp-session-1",
+          profile: { ...ACP_TEST_PROFILE, runtimeMode: "auto" },
+        })
+      )
     );
-    const autoParts = collect(autoStream);
     await agy.peer().waitForPrompt();
     expect(
       agy.sent("session/resume").length,
@@ -491,14 +363,15 @@ describe("the Antigravity ACP driver and provider", () => {
     agy.peer().finishPrompt("end_turn");
     await autoParts;
 
-    const backToApproval = await agy.driver.run(
-      runOptions({
-        input: "Back to approval",
-        nativeSessionId: "acp-session-1",
-        profile: { ...PROFILE, runtimeMode: "approval-required" },
-      })
+    const backParts = collect(
+      await agy.driver.run(
+        runOptions({
+          input: "Back to approval",
+          nativeSessionId: "acp-session-1",
+          profile: { ...ACP_TEST_PROFILE, runtimeMode: "approval-required" },
+        })
+      )
     );
-    const backParts = collect(backToApproval);
     await agy.peer().waitForPrompt();
     expect(
       agy.sent("session/set_mode").map((msg) => msg.params),
@@ -517,20 +390,18 @@ describe("the Antigravity ACP driver and provider", () => {
           availableModes: [{ id: "default" }],
           currentModeId: "default",
         },
-        resumeError: {
-          code: -32_002,
-          message: "Session not found",
-        },
+        resumeError: { code: -32_002, message: "Session not found" },
         resumeSession: true,
       }
     );
-    const noAutoStream = await noAutoAgy.driver.run(
-      runOptions({
-        input: "Ask without auto",
-        profile: { ...PROFILE, runtimeMode: "auto" },
-      })
+    const noAutoParts = collect(
+      await noAutoAgy.driver.run(
+        runOptions({
+          input: "Ask without auto",
+          profile: { ...ACP_TEST_PROFILE, runtimeMode: "auto" },
+        })
+      )
     );
-    const noAutoParts = collect(noAutoStream);
     await noAutoAgy.peer().waitForPrompt();
     expect(
       noAutoAgy.sent("session/set_mode"),
@@ -557,7 +428,7 @@ describe("the Antigravity ACP driver and provider", () => {
         runOptions({
           input: "Resume missing",
           nativeSessionId: "missing-session",
-          profile: PROFILE,
+          profile: ACP_TEST_PROFILE,
         })
       ),
       "missing resumed session surfaces SessionExpiredError"
@@ -576,7 +447,7 @@ describe("the Antigravity ACP driver and provider", () => {
       sandboxDriver.run(
         runOptions({
           input: "Use host tool",
-          profile: PROFILE,
+          profile: ACP_TEST_PROFILE,
           tools: { ping: pingTool },
         })
       ),
@@ -706,17 +577,18 @@ describe("the Antigravity ACP driver and provider", () => {
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GOOGLE_API_KEY: "override-key",
     });
-    const geminiKeyEnv = buildAntigravityEnvironment(
-      {
-        GEMINI_API_KEY: "gem-key",
-        GOOGLE_API_KEY: "should-strip",
-        GOOGLE_APPLICATION_CREDENTIALS: "/tmp/creds.json",
-        GOOGLE_CLOUD_PROJECT: "gcp-strip",
-        GOOGLE_GENAI_USE_VERTEXAI: "1",
-      },
-      { authMethodId: "gemini-api-key" }
-    );
-    expect(geminiKeyEnv).toEqual({
+    expect(
+      buildAntigravityEnvironment(
+        {
+          GEMINI_API_KEY: "gem-key",
+          GOOGLE_API_KEY: "should-strip",
+          GOOGLE_APPLICATION_CREDENTIALS: "/tmp/creds.json",
+          GOOGLE_CLOUD_PROJECT: "gcp-strip",
+          GOOGLE_GENAI_USE_VERTEXAI: "1",
+        },
+        { authMethodId: "gemini-api-key" }
+      )
+    ).toEqual({
       AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GEMINI_API_KEY: "gem-key",
@@ -761,7 +633,7 @@ describe("the Antigravity ACP driver and provider", () => {
         }
       );
       const parts = collect(
-        await h.driver.run(runOptions({ input, profile: PROFILE }))
+        await h.driver.run(runOptions({ input, profile: ACP_TEST_PROFILE }))
       );
       await h.peer().waitForPrompt();
       expect(h.sent("session/set_config_option"), label).toEqual([]);
@@ -806,30 +678,29 @@ describe("the Antigravity ACP driver and provider", () => {
         },
         onSetConfigOption: (params) => {
           probeSetConfigCalls.push(params);
-          if (params.value === "gemini-3-flash") {
-            return {
-              configOptions: [
-                {
-                  category: "model",
-                  currentValue: "gemini-3-flash",
-                  id: "model",
-                  options: [],
-                  type: "select",
-                },
-              ],
-            };
-          }
-          return {
-            configOptions: [
-              {
-                category: "thought_level",
-                currentValue: "high",
-                id: "thinking_level",
-                options: [{ name: "High", value: "high" }],
-                type: "select",
-              },
-            ],
-          };
+          return params.value === "gemini-3-flash"
+            ? {
+                configOptions: [
+                  {
+                    category: "model",
+                    currentValue: "gemini-3-flash",
+                    id: "model",
+                    options: [],
+                    type: "select",
+                  },
+                ],
+              }
+            : {
+                configOptions: [
+                  {
+                    category: "thought_level",
+                    currentValue: "high",
+                    id: "thinking_level",
+                    options: [{ name: "High", value: "high" }],
+                    type: "select",
+                  },
+                ],
+              };
         },
       });
 
@@ -1058,14 +929,11 @@ describe("the Antigravity ACP driver and provider", () => {
         });
         textPeers.push(peer);
         peer.waitForPrompt().then(() => {
-          const text =
+          peer.emitText(
             textPeers.length === 1
               ? "hello from antigravity"
-              : '```json\n{"status":"ok"}\n```';
-          peer.emitUpdate({
-            content: { text, type: "text" },
-            sessionUpdate: "agent_message_chunk",
-          });
+              : '```json\n{"status":"ok"}\n```'
+          );
           peer.finishPrompt("end_turn", {
             usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
           });
