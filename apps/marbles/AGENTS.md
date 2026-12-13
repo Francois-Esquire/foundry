@@ -450,17 +450,18 @@ Source responsibilities and dependency boundaries:
   `process.json` via `instance.ts` so `status.ts` works online or offline
   without a database generations table. Client requests other than `hello`,
   `steward.status`, `subscribe`, `unsubscribe`, `shutdown`, and `register` pass
-  through opaquely to the `current` generation (retrying at most once on wire
-  error code `steward_retry_retiring`). The current generation owns workspace
-  lifecycle (`workspaces.{attach,detach,reload}`), source/installation
-  fingerprinting (`process/fingerprint.ts`, tracking outside-root reads in
-  memory and calling `steward.reload`), and retiring-generation routing via
-  `steward.peerCall` and steward-pushed `peers` notifications (`RUN_METHODS`,
-  `HELD_METHODS`, `GATHERING_METHODS`, and `workspaces.detach`, with zero peer
-  hops on the fast path when no retiring peers exist). A candidate loads every
-  registered workspace up to engines not yet started, else the steward aborts
-  it, remembers its refused fingerprint, and keeps the previous generation
-  current; on promotion the current one retires (`Engine.retire`: no occurrence
+  through opaquely to the `current` generation (retrying up to three times on
+  wire error code `steward_retry_retiring`). The current generation owns
+  workspace lifecycle (`workspaces.{attach,detach,reload}`), source/installation
+  fingerprinting (`process/fingerprint.ts` + `generation/source-watcher.ts`,
+  tracking outside-root reads and refused fingerprints in memory and calling
+  `steward.reload`), and retiring-generation routing via `steward.peerCall` and
+  steward-pushed `peers` notifications (`RUN_METHODS`, `HELD_METHODS`,
+  `GATHERING_METHODS`, and `workspaces.detach`, with zero peer hops on the fast
+  path when no retiring peers exist). A candidate loads every registered
+  workspace up to engines not yet started, else the steward aborts it and keeps
+  the previous generation current (the generation's `SourceWatcher` remembers
+  the refused fingerprint locally); on promotion the current one retires (`Engine.retire`: no occurrence
   or delivery starts there again, its queued runs are handed to the candidate,
   and its run queue retires, so it starts nothing but the children of its
   running runs) and finishes its running runs untouched before it exits, and the
@@ -475,8 +476,9 @@ Source responsibilities and dependency boundaries:
   replaced after a bounded backoff; every signal to a generation first proves
   its pid and start. The rest is the pure wire protocol (`protocol.ts`,
   `channel.ts`); the validated command contract (`contract.ts`,
-  `contract-schemas.ts`) and route handlers (`routes/resources.ts`,
-  `routes/workspaces.ts`, dispatched in `generation.ts`); workspace resolution
+  `contract-schemas.ts`) and route handlers (`routes/host.ts`,
+  `routes/resources.ts`, `routes/workspaces.ts`, dispatched in
+  `generation/command-router.ts`); workspace resolution
   (`resolve.ts`) and portable client-side scope resolution (`scope.ts`); the
   client (`client.ts`), which joins the running daemon or starts one; and the
   claim (`instance.ts`).

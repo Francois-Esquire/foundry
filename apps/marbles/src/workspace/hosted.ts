@@ -81,6 +81,7 @@ export class HostedWorkspaces {
   readonly #database: MarblesDatabase;
   readonly #hosts = new Map<string, GenerationHost>();
   readonly #pending = new Map<string, Promise<GenerationHost>>();
+  readonly #registry: WorkspaceRegistry;
   readonly #unregistering = new Map<
     string,
     { readonly done: Promise<boolean>; readonly unhost: boolean }
@@ -96,6 +97,10 @@ export class HostedWorkspaces {
   ) {
     this.#options = options;
     this.#database = database;
+    this.#registry = new WorkspaceRegistry({
+      acceptWorkspace: (workspaceId) => insideState(options.state, workspaceId),
+      database: database.database,
+    });
   }
 
   static async open(
@@ -111,6 +116,10 @@ export class HostedWorkspaces {
 
   get database(): StoreDatabase {
     return this.#database.database;
+  }
+
+  get registry(): WorkspaceRegistry {
+    return this.#registry;
   }
 
   register(
@@ -176,11 +185,7 @@ export class HostedWorkspaces {
     let host: GenerationHost | undefined;
     try {
       if (markHosted) {
-        await new WorkspaceRegistry({
-          acceptWorkspace: (workspaceId) =>
-            insideState(args.state, workspaceId),
-          database: this.#database.database,
-        }).touch(found.workspace, found.config, {
+        await this.#registry.touch(found.workspace, found.config, {
           ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
           hosted: true,
         });
@@ -330,17 +335,10 @@ export class HostedWorkspaces {
   }
 
   async #registered(): Promise<readonly WorkspaceRegistration[]> {
-    const database = this.#database;
     if (this.#phase === "closed") {
       throw new Error("these hosted workspaces are closed");
     }
-    const records = await this.#track(
-      new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) =>
-          insideState(this.#options.state, workspaceId),
-        database: database.database,
-      }).list()
-    );
+    const records = await this.#track(this.#registry.list());
     return records.filter((record) => record.hosted);
   }
 
@@ -413,11 +411,7 @@ export class HostedWorkspaces {
     if (!unhost) {
       return host !== undefined;
     }
-    return await new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) =>
-        insideState(this.#options.state, workspaceId),
-      database: this.#database.database,
-    }).unhost(id);
+    return await this.#registry.unhost(id);
   }
 
   #track<T>(work: Promise<T>): Promise<T> {
@@ -427,6 +421,10 @@ export class HostedWorkspaces {
     };
     work.then(settled, settled);
     return work;
+  }
+
+  find(id: string): GenerationHost | undefined {
+    return this.#hosts.get(id);
   }
 
   get(id: string): GenerationHost {

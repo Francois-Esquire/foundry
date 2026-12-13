@@ -11,7 +11,6 @@ import {
   identityOf,
   spawnGenerationProcess,
   stopGenerationProcess,
-  withTimeout,
 } from "~/process/child";
 import {
   claimProcess,
@@ -26,6 +25,7 @@ import {
   loadResultSchema,
   MAX_LINE_BYTES,
   PEER_GONE_CODE,
+  PEER_TIMEOUT_CODE,
   PROTOCOL,
   RemoteError,
   registerParamsSchema,
@@ -42,6 +42,7 @@ import {
   stewardPeerCallParamsSchema,
   stewardReloadParamsSchema,
 } from "~/process/protocol";
+import { codedError, errorMessage, withTimeout } from "~/process/transport";
 import { version } from "../../package.json";
 
 export interface DaemonClock {
@@ -72,7 +73,6 @@ interface Client {
 
 interface SwapRequest {
   readonly ensureOnly?: boolean;
-  readonly fingerprint?: string;
   readonly force?: boolean;
   readonly params?: unknown;
   readonly reason: string;
@@ -85,6 +85,7 @@ const REPLACE_MIN_MS = 1000;
 const REPLACE_MAX_MS = 30_000;
 const STABLE_MS = 30_000;
 const CLAIM_CHECK_MS = 5000;
+const MAX_RETIRING_RETRIES = 3;
 const MAX_CLIENT_BUFFER_BYTES = 2 * MAX_LINE_BYTES;
 const STOPPING_MSG =
   "the Marbles process is stopping; retry once it has exited";
@@ -96,12 +97,6 @@ const defaultEntry = (): string =>
       import.meta.url
     )
   );
-
-const msg = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
-const codedError = (code: string, text: string): Error =>
-  Object.assign(new Error(text), { code });
 
 async function everyOf<T>(
   items: readonly T[],
@@ -158,7 +153,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }
   const generations = new Set<GenerationProcess>();
   let current: GenerationProcess | undefined;
-  let refusedFingerprint: string | undefined;
   let lastFailure: string | undefined;
   let nextClientId = 1;
   const clients = new Map<string, Client>();
@@ -286,7 +280,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     replaceTimer = clock.setTimeout(() => {
       replaceTimer = undefined;
       runSwap({ force: true, reason }).catch((error: unknown) =>
-        safePrint(`[marbles] no switch: ${msg(error)}`)
+        safePrint(`[marbles] no switch: ${errorMessage(error)}`)
       );
     }, delay);
   }
@@ -318,7 +312,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         safePrint(
           `[marbles] retired engine generation ${gen.id} died: ${exit.why}`
         );
-        scheduleReplace("a retired engine generation died");
       }
     }
   }
@@ -371,11 +364,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         : {
             details: loaded.details,
             error: loaded.error ?? "candidate failed to load",
-            fingerprint: loaded.fingerprint,
             ok: false as const,
           };
     } catch (error) {
-      return { error: msg(error), ok: false as const };
+      return { error: errorMessage(error), ok: false as const };
     }
   }
 
@@ -392,7 +384,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         `retiring engine generation ${previous.id}`
       );
     } catch (error) {
-      safePrint(`[marbles] ${msg(error)}; stopping it`);
+      safePrint(`[marbles] ${errorMessage(error)}; stopping it`);
       await stopGenerationProcess(previous, safePrint);
     }
   }
@@ -436,7 +428,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         )
       );
     } catch (error) {
-      return await failStart(candidate, msg(error));
+      return await failStart(candidate, errorMessage(error));
     }
     if (!outcome.ok) {
       return await failStart(
@@ -474,9 +466,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     );
     const loaded = await loadCandidate(candidate, previousAlive);
     if (!loaded.ok) {
-      refusedFingerprint = previousAlive
-        ? (request.fingerprint ?? loaded.fingerprint)
-        : undefined;
       safePrint(
         `[marbles] engine generation ${candidate.id} did not take over: ${loaded.error}`
       );
@@ -491,7 +480,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         ok: false,
       };
     }
-    refusedFingerprint = undefined;
     current = candidate;
     candidate.role = "current";
     const peer: StewardPeer = { id: candidate.id, ...identityOf(candidate) };
@@ -516,17 +504,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.sender !== undefined && request.sender !== current) {
         return { ok: false, superseded: true };
-      }
-      if (
-        request.force !== true &&
-        request.fingerprint !== undefined &&
-        request.fingerprint === refusedFingerprint
-      ) {
-        return {
-          error: "fingerprint previously refused",
-          ok: false,
-          refused: true,
-        };
       }
       swapRunning = true;
       try {
@@ -633,16 +610,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     method: string,
     params: unknown
   ): Promise<unknown> {
-    try {
-      return await sendToCurrent(clientId, method, params);
-    } catch (error) {
-      if (!isRetiringRetry(error)) {
-        throw error;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await sendToCurrent(clientId, method, params);
+      } catch (error) {
+        if (!isRetiringRetry(error) || attempt >= MAX_RETIRING_RETRIES) {
+          throw error;
+        }
+        if (swapRunning) {
+          await turn;
+        }
       }
-      if (swapRunning) {
-        await turn;
-      }
-      return await sendToCurrent(clientId, method, params);
     }
   }
 
@@ -656,18 +634,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     try {
-      const request = peer.channel.request(GENERATION_METHODS.peerRequest, {
-        method: parsed.method,
-        ...(parsed.params === undefined ? {} : { params: parsed.params }),
-      });
-      const timeoutMs = parsed.timeoutMs ?? READY_MS;
-      return await (timeoutMs === 0
-        ? request
-        : withTimeout(
-            request,
-            timeoutMs,
-            `peer call ${parsed.method} to generation ${parsed.genId}`
-          ));
+      return await withTimeout(
+        peer.channel.request(GENERATION_METHODS.peerRequest, {
+          method: parsed.method,
+          ...(parsed.params === undefined ? {} : { params: parsed.params }),
+        }),
+        parsed.timeoutMs ?? READY_MS,
+        `peer call ${parsed.method} to generation ${parsed.genId}`,
+        (message) => codedError(PEER_TIMEOUT_CODE, message)
+      );
     } catch (error) {
       if (peer.exit !== undefined || !peer.channel?.open) {
         throw codedError(
@@ -716,9 +691,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (method === STEWARD_METHODS.reload) {
       const parsed = stewardReloadParamsSchema.parse(params ?? {});
       return runSwap({
-        ...(parsed.fingerprint === undefined
-          ? {}
-          : { fingerprint: parsed.fingerprint }),
         ...(parsed.force === undefined ? {} : { force: parsed.force }),
         ...(parsed.params === undefined ? {} : { params: parsed.params }),
         reason: parsed.reason ?? "reload requested",
@@ -853,7 +825,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     chmodSync(layout.socket, 0o600);
     print(`[marbles] pid ${String(process.pid)} · ${layout.socket}`);
     runSwap({ force: true, reason: "the Marbles process started" }).catch(
-      (error: unknown) => safePrint(`[marbles] not hosted again: ${msg(error)}`)
+      (error: unknown) =>
+        safePrint(`[marbles] not hosted again: ${errorMessage(error)}`)
     );
   } catch (error) {
     await close().catch(() => undefined);

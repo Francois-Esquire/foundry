@@ -1,4 +1,5 @@
 import type { DeliveryClock } from "~/lib/events";
+import type { DaemonClock } from "~/process/daemon";
 
 interface Wait {
   readonly resolve: () => void;
@@ -71,4 +72,38 @@ export class ManualClock implements DeliveryClock {
   get waiting(): number {
     return this.#waits.size;
   }
+}
+
+export function handClock(): DaemonClock & { advance(ms: number): void } {
+  let now = 0;
+  let next = 0;
+  const timers = new Map<
+    number,
+    { readonly at: number; readonly work: () => void }
+  >();
+  return {
+    advance(ms: number) {
+      now += ms;
+      for (;;) {
+        const [due] = [...timers.entries()]
+          .filter(([, entry]) => entry.at <= now)
+          .sort((a, b) => a[1].at - b[1].at);
+        if (due === undefined) {
+          return;
+        }
+        timers.delete(due[0]);
+        due[1].work();
+      }
+    },
+    clearTimeout(handle: unknown) {
+      if (typeof handle === "number") {
+        timers.delete(handle);
+      }
+    },
+    setTimeout(work: () => void, ms: number) {
+      next += 1;
+      timers.set(next, { at: now + ms, work });
+      return next;
+    },
+  };
 }

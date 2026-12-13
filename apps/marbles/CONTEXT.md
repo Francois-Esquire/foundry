@@ -110,9 +110,9 @@ turn saves as each of its steps ends; the run output holds none.
 ## Host lifecycle
 
 **Generation**:
-One engine host process serving workspaces for a single loaded snapshot of
-their definitions. When workspace source or installation changes, the daemon
-starts a new generation and retires the previous one.
+The engine host process that serves workspaces for one loaded snapshot of their
+definitions; when their source or installation changes, it asks the stateless
+steward for a successor and retires.
 
 **Retire**:
 Transitioning a generation or engine out of active service while a successor
@@ -133,18 +133,19 @@ runs, escalating to a cancelling stop only if explicitly signalled.
 
 ## Daemon and durable resources
 
-**Daemon**:
-The single local process per state root that owns the control socket, durable
-state, workspace registry, and generation supervision ("changing of the guard"),
-without loading or executing user workspace source.
+**Daemon (Stateless Steward)**:
+The single local process per state root that holds the process claim, owns the
+control socket, supervises generation lifecycles ("changing of the guard"), and
+relays client requests, peer calls, and notifications without holding domain
+state. _Avoid_: treating the daemon as owner of durable workspace or run state.
 
 **Recorded workspace**:
-A project root known to the daemon's durable registry. Its history remains
+A project root known to the durable workspace registry. Its history remains
 queryable even when it is not currently loaded.
 
 **Workspace attachment**:
-The instruction for the daemon to host a recorded workspace using a particular
-source and working directory. It lasts until the workspace is detached.
+The instruction to host a recorded workspace using a particular source and
+working directory. It lasts until the workspace is detached.
 
 **Hosted workspace**:
 A recorded workspace currently loaded in a live generation (starting, ready,

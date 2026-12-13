@@ -1,0 +1,371 @@
+import { realpathSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { z } from "zod";
+import {
+  FileDigests,
+  type Fingerprint,
+  fingerprintOf,
+  installationDigest,
+  printNow,
+  type WorkspacePrint,
+  watching,
+  withRead,
+} from "~/process/fingerprint";
+import type { GenerationRuntime } from "~/process/generation/runtime";
+import {
+  loadEntrySchema,
+  STEWARD_METHODS,
+  type StewardReloadResult,
+  stewardReloadResultSchema,
+  type WorkspaceLoadEntry,
+} from "~/process/protocol";
+import { errorMessage } from "~/process/transport";
+import type { WorkspaceRecord } from "~/state/workspace";
+
+type PrintTarget = Pick<WorkspaceRecord, "config" | "id" | "root">;
+
+export interface SourceWatcherCoordinator {
+  announceSourceChanged(id: string): void;
+  applyRefusedLoad(
+    why: string,
+    loads: readonly WorkspaceLoadEntry[] | undefined
+  ): void;
+  listHostedRecords(): Promise<readonly PrintTarget[]>;
+}
+
+export interface SourceWatcherOptions {
+  readonly debounceMs?: number;
+  readonly ignoredRoots: readonly string[];
+  readonly installationPollMs?: number;
+  readonly pollMs?: number;
+  readonly runtime: Pick<
+    GenerationRuntime,
+    "acceptingWork" | "forwardLine" | "phase" | "requestSteward"
+  >;
+  readonly selfScript: string;
+  readonly version: string;
+}
+
+const refusalSchema = z.object({
+  loads: z.array(loadEntrySchema),
+  outside: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+});
+
+function withSource(
+  fp: Fingerprint,
+  id: string,
+  part?: WorkspacePrint
+): Fingerprint {
+  const sources = new Map(fp.sources);
+  if (part === undefined) {
+    sources.delete(id);
+  } else {
+    sources.set(id, part);
+  }
+  return fingerprintOf(fp.installation, sources);
+}
+
+function mergeOutside(
+  watched: Fingerprint,
+  outside?: Readonly<Record<string, Readonly<Record<string, string>>>>
+): Fingerprint {
+  if (outside === undefined) {
+    return watching(watched, watched);
+  }
+  const sources = new Map(
+    [...watched.sources].map(([id, part]) => {
+      const extra = outside[id];
+      return [
+        id,
+        extra
+          ? {
+              ...part,
+              outside: new Map([...part.outside, ...Object.entries(extra)]),
+            }
+          : part,
+      ];
+    })
+  );
+  return fingerprintOf(watched.installation, sources);
+}
+
+export class SourceWatcher {
+  #coordinator!: SourceWatcherCoordinator;
+  #current: Fingerprint;
+  #debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #digests = new FileDigests();
+  #epoch = 0;
+  readonly #ignored: ReadonlySet<string>;
+  #installation = "";
+  #installationAt = 0;
+  readonly #opts: SourceWatcherOptions;
+  readonly #pending = new Map<string, WorkspacePrint>();
+  #pollTimer: ReturnType<typeof setInterval> | undefined;
+  #polling: boolean;
+  #refused: Fingerprint | undefined;
+  #reloadsInFlight = 0;
+
+  constructor(opts: SourceWatcherOptions) {
+    this.#opts = opts;
+    this.#polling = false;
+    this.#ignored = new Set(
+      opts.ignoredRoots.flatMap((p) => {
+        const resolved = resolvePath(p);
+        try {
+          return [resolved, realpathSync(resolved)];
+        } catch {
+          return [resolved];
+        }
+      })
+    );
+    this.#refreshInstallation();
+    this.#current = fingerprintOf(this.#installation, new Map());
+  }
+
+  bind(coordinator: SourceWatcherCoordinator): void {
+    this.#coordinator = coordinator;
+  }
+
+  snapshotHosted(records: readonly PrintTarget[]): void {
+    this.#refreshInstallation();
+    this.#current = fingerprintOf(
+      this.#installation,
+      new Map(records.map((r) => [r.id, this.#print(r)]))
+    );
+  }
+
+  setWorkspace(id: string, source: PrintTarget | WorkspacePrint): void {
+    const print = "files" in source ? source : this.#print(source);
+    this.#current = withSource(this.#current, id, print);
+  }
+
+  beginPending(record: PrintTarget): void {
+    this.#pending.set(record.id, this.#print(record));
+  }
+
+  endPending(id: string, commit: boolean): void {
+    const print = this.#pending.get(id);
+    this.#pending.delete(id);
+    if (commit && print !== undefined) {
+      this.#current = withSource(this.#current, id, print);
+    }
+  }
+
+  forgetWorkspace(id: string): WorkspacePrint | undefined {
+    const saved = this.#current.sources.get(id);
+    this.#current = withSource(this.#current, id);
+    return saved;
+  }
+
+  recordOutsideRead(id: string, file: string, readAt: number): void {
+    const pending = this.#pending.get(id);
+    if (pending !== undefined) {
+      this.#pending.set(id, withRead(pending, file, readAt, this.#digests));
+      return;
+    }
+    const part = this.#current.sources.get(id);
+    if (part !== undefined) {
+      const next = withRead(part, file, readAt, this.#digests);
+      if (next !== part) {
+        this.#current = withSource(this.#current, id, next);
+      }
+    }
+  }
+
+  outsideDigests(): Record<string, Readonly<Record<string, string>>> {
+    return Object.fromEntries(
+      [...this.#current.sources]
+        .filter(([, part]) => part.outside.size > 0)
+        .map(([id, part]) => [id, Object.fromEntries(part.outside)])
+    );
+  }
+
+  start(): void {
+    if (this.#pollTimer !== undefined || !this.#canWatch()) {
+      return;
+    }
+    this.#pollTimer = setInterval(() => {
+      if (this.#polling) {
+        return;
+      }
+      this.#polling = true;
+      this.pollOnce()
+        .catch(() => undefined)
+        .finally(() => {
+          this.#polling = false;
+        });
+    }, this.#opts.pollMs ?? 1000);
+    this.#pollTimer.unref();
+  }
+
+  stop(): void {
+    this.#epoch += 1;
+    clearInterval(this.#pollTimer);
+    this.#pollTimer = undefined;
+    clearTimeout(this.#debounceTimer);
+    this.#debounceTimer = undefined;
+  }
+
+  async requestReload(options: {
+    readonly force?: boolean;
+    readonly params?: unknown;
+    readonly reason: string;
+    readonly watched?: Fingerprint;
+  }): Promise<StewardReloadResult> {
+    this.#reloadsInFlight += 1;
+    try {
+      const result = stewardReloadResultSchema.parse(
+        await this.#opts.runtime.requestSteward(STEWARD_METHODS.reload, {
+          ...(options.force === undefined ? {} : { force: options.force }),
+          ...(options.params === undefined ? {} : { params: options.params }),
+          reason: options.reason,
+        })
+      );
+      if (!(result.ok || result.superseded)) {
+        this.#recordRefusal(result, options.watched);
+      }
+      return result;
+    } finally {
+      this.#reloadsInFlight -= 1;
+    }
+  }
+
+  async pollOnce(): Promise<void> {
+    const epoch = this.#epoch;
+    if (this.#paused()) {
+      return;
+    }
+    const now = await this.#fingerprintNow(this.#current);
+    if (
+      this.#stale(epoch, now) ||
+      (await this.#matchesRefused()) ||
+      this.#paused() ||
+      epoch !== this.#epoch
+    ) {
+      return;
+    }
+    this.#debounceTimer = setTimeout(() => {
+      this.#debounceTimer = undefined;
+      if (epoch === this.#epoch) {
+        this.#runDebounced(epoch).catch(() => undefined);
+      }
+    }, this.#opts.debounceMs ?? 500);
+  }
+
+  #canWatch(): boolean {
+    return (
+      this.#opts.runtime.acceptingWork && this.#opts.runtime.phase === "active"
+    );
+  }
+
+  #refreshInstallation(): void {
+    this.#installation = installationDigest(
+      this.#opts.selfScript,
+      this.#opts.version
+    );
+    this.#installationAt = Date.now();
+  }
+
+  #recordRefusal(result: StewardReloadResult, watched?: Fingerprint): void {
+    const parsed = refusalSchema.safeParse(result.details);
+    if (watched !== undefined) {
+      this.#refused = mergeOutside(
+        watched,
+        parsed.success ? parsed.data.outside : undefined
+      );
+    }
+    this.#coordinator.applyRefusedLoad(
+      result.error ?? "the workspace did not load",
+      parsed.success ? parsed.data.loads : undefined
+    );
+  }
+
+  #print(record: PrintTarget, outside: Iterable<string> = []): WorkspacePrint {
+    return printNow(record, outside, this.#digests, this.#ignored);
+  }
+
+  #paused(): boolean {
+    return (
+      !this.#canWatch() ||
+      this.#reloadsInFlight > 0 ||
+      this.#debounceTimer !== undefined
+    );
+  }
+
+  #stale(epoch: number, fp: Fingerprint): boolean {
+    return (
+      epoch !== this.#epoch ||
+      !this.#canWatch() ||
+      fp.digest === this.#current.digest
+    );
+  }
+
+  async #fingerprintNow(against?: Fingerprint): Promise<Fingerprint> {
+    if (
+      Date.now() - this.#installationAt >=
+      (this.#opts.installationPollMs ?? 5000)
+    ) {
+      this.#refreshInstallation();
+    }
+    const records = await this.#coordinator.listHostedRecords();
+    return fingerprintOf(
+      this.#installation,
+      new Map(
+        records.map((r) => [
+          r.id,
+          this.#print(r, against?.sources.get(r.id)?.outside.keys() ?? []),
+        ])
+      )
+    );
+  }
+
+  async #matchesRefused(): Promise<boolean> {
+    return (
+      this.#refused !== undefined &&
+      (await this.#fingerprintNow(this.#refused)).digest ===
+        this.#refused.digest
+    );
+  }
+
+  async #runDebounced(epoch: number): Promise<void> {
+    if (
+      epoch !== this.#epoch ||
+      !this.#canWatch() ||
+      this.#reloadsInFlight > 0
+    ) {
+      return;
+    }
+    try {
+      const against = this.#refused
+        ? watching(this.#current, this.#refused)
+        : this.#current;
+      const watched = await this.#fingerprintNow(against);
+      if (
+        this.#stale(epoch, watched) ||
+        (await this.#matchesRefused()) ||
+        epoch !== this.#epoch
+      ) {
+        return;
+      }
+      for (const [id, part] of watched.sources) {
+        const before = this.#current.sources.get(id);
+        if (
+          before !== undefined &&
+          fingerprintOf("", new Map([[id, before]])).digest !==
+            fingerprintOf("", new Map([[id, part]])).digest
+        ) {
+          this.#coordinator.announceSourceChanged(id);
+        }
+      }
+      await this.requestReload({
+        reason: "a source or the installation changed",
+        watched,
+      });
+    } catch (error) {
+      this.#opts.runtime.forwardLine(
+        undefined,
+        `reload failed: ${errorMessage(error)}`
+      );
+    }
+  }
+}

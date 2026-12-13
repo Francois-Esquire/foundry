@@ -15,6 +15,7 @@ import {
 } from "~/process/protocol";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
+import { withTimeout } from "~/process/transport";
 
 const STDERR_TAIL = 20;
 const TRUNCATED = `[line truncated at ${String(MAX_LINE_BYTES)} bytes]`;
@@ -33,18 +34,6 @@ export interface GenerationProcess {
   readonly started: PromiseWithResolvers<void>;
   readonly tail: string[];
   readonly token: string;
-}
-
-export function withTimeout<T>(
-  work: Promise<T>,
-  ms: number,
-  what: string
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
-  });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
 export function lines(onLine: (line: string) => void): (chunk: Buffer) => void {

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { connect as connectSocket, createServer } from "node:net";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import {
   type lookProcesses,
@@ -31,6 +31,7 @@ import type {
 import { Channel, socketTransport } from "~/process/channel";
 import {
   connect,
+  type MarblesClient,
   NoProcessError,
   ProcessMismatchError,
   stopProcess,
@@ -46,6 +47,7 @@ import {
   GENERATION_METHODS,
   RemoteError,
 } from "~/process/protocol";
+import { dialSocket } from "~/process/transport";
 import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 import { readWorkspace, touchWorkspace } from "./helpers/registry";
@@ -101,6 +103,33 @@ function sleep(ms: number): Promise<void> {
 }
 
 const daemons: Daemon[] = [];
+
+async function withClient<T>(
+  machine: Layout,
+  work: (client: MarblesClient) => Promise<T>
+): Promise<T> {
+  const client = await connect({ layout: machine, start: false });
+  try {
+    return await work(client);
+  } finally {
+    client.close();
+  }
+}
+
+async function waitReady(client: MarblesClient, id?: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const list = await client.workspaces();
+      expect(list).toEqual([
+        expect.objectContaining({
+          ...(id === undefined ? {} : { id }),
+          state: "ready",
+        }),
+      ]);
+    },
+    { interval: 250, timeout: 30_000 }
+  );
+}
 
 async function daemonFor(machine: Layout, lines: string[] = []) {
   const daemon = await startDaemon({
@@ -377,49 +406,31 @@ describe("the Marbles process", () => {
     expect(readProcess(machine.state)?.alive).not.toBe(true);
 
     await daemonFor(machine);
-    const again = await connect({ layout: machine, start: false });
-    await vi.waitFor(
-      async () => {
-        expect(await again.workspaces()).toEqual([
-          expect.objectContaining({ id: summary.id, state: "ready" }),
-        ]);
-      },
-      { interval: 250, timeout: 30_000 }
-    );
-    again.close();
+    await withClient(machine, (again) => waitReady(again, summary.id));
   }, 60_000);
 
   it("keeps a workspace's tasks across a restart of the Marbles process", async () => {
     const { machine, source } = fixture();
     writeFileSync(source, greeter("greet"));
     const first = await daemonFor(machine);
-    const client = await connect({ layout: machine, start: false });
-    const summary = await client.attach(source);
-    await client.workspace(summary).tasks({
-      kind: "create",
-      tasks: [{ title: "Survives" }],
+    const summary = await withClient(machine, async (client) => {
+      const attached = await client.attach(source);
+      await client.workspace(attached).tasks({
+        kind: "create",
+        tasks: [{ title: "Survives" }],
+      });
+      return attached;
     });
-    client.close();
     await first.close();
 
     await daemonFor(machine);
-    const again = await connect({ layout: machine, start: false });
-    try {
-      await vi.waitFor(
-        async () => {
-          expect(await again.workspaces()).toEqual([
-            expect.objectContaining({ id: summary.id, state: "ready" }),
-          ]);
-        },
-        { interval: 250, timeout: 30_000 }
-      );
+    await withClient(machine, async (again) => {
+      await waitReady(again, summary.id);
       const listed = await again
         .workspace(summary)
         .tasks({ kind: "list", query: {} });
       expect(listed.items.map((node) => node.title)).toEqual(["Survives"]);
-    } finally {
-      again.close();
-    }
+    });
   }, 60_000);
 
   it("hosts again at boot only the recorded workspaces kept under the state root", async () => {
@@ -446,23 +457,13 @@ describe("the Marbles process", () => {
     symlinkSync(join(home, "missing"), dangling.dir);
     const lines: string[] = [];
     await daemonFor(machine, lines);
-    const client = await connect({ layout: machine, start: false });
-    try {
-      await vi.waitFor(
-        async () => {
-          expect(await client.workspaces()).toEqual([
-            expect.objectContaining({ id: kept.id, state: "ready" }),
-          ]);
-        },
-        { interval: 250, timeout: 30_000 }
-      );
+    await withClient(machine, async (client) => {
+      await waitReady(client, kept.id);
       expect(readdirSync(outside)).toEqual([]);
       expect(existsSync(join(home, "missing"))).toBe(false);
       expect(lines.join("\n")).not.toContain(linked.id);
       expect(lines.join("\n")).not.toContain(dangling.id);
-    } finally {
-      client.close();
-    }
+    });
   }, 60_000);
 
   it("stops itself once the claim at the state root is gone, leaving a successor's socket", async () => {
@@ -484,14 +485,7 @@ describe("the Marbles process", () => {
         ])
       ).resolves.toBe("closed");
       expect(existsSync(machine.socket)).toBe(true);
-      await new Promise<void>((resolve, reject) => {
-        const socket = connectSocket(machine.socket);
-        socket.once("connect", () => {
-          socket.destroy();
-          resolve();
-        });
-        socket.once("error", reject);
-      });
+      (await dialSocket(machine.socket)).destroy();
     } finally {
       await new Promise((resolve) => successor.close(resolve));
     }
@@ -954,8 +948,7 @@ export const hold = step("hold").do(async () => {
     ]).toString();
     const token = TOKEN_ARGUMENT.exec(args)?.[1];
     expect(token).toBeDefined();
-    const socket = connectSocket(machine.socket);
-    await new Promise<void>((resolve) => socket.once("connect", resolve));
+    const socket = await dialSocket(machine.socket);
     const intruder = new Channel(socketTransport(socket));
     await expect(
       intruder.request(DAEMON_METHODS.register, { token })
@@ -994,14 +987,7 @@ ${greeter("greet")}`
     expect(row?.started).not.toBeNull();
     expect(row?.started).toBe(nodeStartedAt(row?.pid ?? 0));
     writeFileSync(loaded, "");
-    const client = await connect({ layout: machine, start: false });
-    await vi.waitFor(
-      async () => {
-        expect((await client.workspaces())[0]?.state).toBe("ready");
-      },
-      { interval: 50, timeout: 30_000 }
-    );
-    client.close();
+    await withClient(machine, (client) => waitReady(client));
   }, 90_000);
 
   it("delivers coalesced changed notifications to subscribers and auto-resubscribes across hot-reload", async () => {
