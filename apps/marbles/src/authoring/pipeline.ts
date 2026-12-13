@@ -1,6 +1,6 @@
 import { trackLockedDeclaration } from "~/authoring/runtime";
 import type { AnyDefinition, LockedNode, StepRecord } from "~/lib/definitions";
-import { inputKeysOf } from "~/lib/definitions/schema";
+import { jsonSchemaOf } from "~/lib/definitions/schema";
 import { isRecord } from "~/lib/shared/json-data";
 import {
   isBoundDefinition,
@@ -32,13 +32,19 @@ function pickForDefinition(
   if (definition.input === undefined) {
     return {};
   }
-  const keys = inputKeysOf(definition.input);
-  if (keys === undefined) {
+  const json = jsonSchemaOf(definition.input);
+  if (!(json && json.type === "object" && isRecord(json.properties))) {
+    return { ...source };
+  }
+  if (
+    json.additionalProperties !== undefined &&
+    json.additionalProperties !== false
+  ) {
     return { ...source };
   }
   const picked: Record<string, unknown> = {};
-  for (const key of keys) {
-    if (key in source) {
+  for (const key of Object.keys(json.properties)) {
+    if (Object.hasOwn(source, key)) {
       picked[key] = source[key];
     }
   }
@@ -272,6 +278,17 @@ function buildFusedParallelNext(
   };
 }
 
+function prevChildKey(branchKeys: readonly string[]): string {
+  const taken = new Set(branchKeys);
+  let key = "$prev";
+  let suffix = 1;
+  while (taken.has(key)) {
+    key = `$prev_${String(suffix)}`;
+    suffix += 1;
+  }
+  return key;
+}
+
 function buildParallelAfterNode(
   prevNode: LockedNode,
   stage: ParallelStage,
@@ -284,7 +301,7 @@ function buildParallelAfterNode(
     ([key, branch]) => [key, stagedLeafNodeFor(branch, workflowInput)]
   );
   return {
-    children: [["$prev", prevNode], ...branchChildren],
+    children: [[prevChildKey(keys), prevNode], ...branchChildren],
     definition: makeJoinStep(kind, keys),
     kind: "node",
     literal: {},
@@ -446,7 +463,10 @@ export function buildStaticPipelineTree(
       : (current as LockedNode);
     pendingParallel = undefined;
     current = {
-      children: [["$prev", prev], ...nextParallel.children],
+      children: [
+        [prevChildKey(nextParallel.keys), prev],
+        ...nextParallel.children,
+      ],
       definition: makeJoinStep(nextParallel.kind, nextParallel.keys),
       kind: "node",
       literal: {},

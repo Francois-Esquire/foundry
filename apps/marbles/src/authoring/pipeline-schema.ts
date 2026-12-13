@@ -27,8 +27,11 @@ function outputKeysOf(
   if (definition.kind !== "step" || definition.output === undefined) {
     return undefined;
   }
-  const keys = inputKeysOf(definition.output);
-  return keys ? new Set(keys) : undefined;
+  const json = jsonSchemaOf(definition.output, "output");
+  if (!(json && json.type === "object" && isRecord(json.properties))) {
+    return undefined;
+  }
+  return new Set(Object.keys(json.properties));
 }
 
 function pickKeys(
@@ -37,7 +40,7 @@ function pickKeys(
 ): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
   for (const key of keys) {
-    if (key in record) {
+    if (Object.hasOwn(record, key)) {
       picked[key] = record[key];
     }
   }
@@ -62,6 +65,9 @@ function collectTargetSchemaSource(
   if (!(json && json.type === "object" && isRecord(json.properties))) {
     return { allowAdditional: true };
   }
+  const targetAllowsAdditional =
+    json.additionalProperties !== undefined &&
+    json.additionalProperties !== false;
   const staticValues =
     isBoundDefinition(target) && target.binding.kind === "literal"
       ? target.binding.values
@@ -74,7 +80,7 @@ function collectTargetSchemaSource(
     (key) => !(staticKeys.has(key) || (prevKnown?.has(key) ?? false))
   );
   if (unboundKeys.length === 0) {
-    return { allowAdditional: false };
+    return { allowAdditional: targetAllowsAdditional };
   }
   const requiredInSchema = new Set(
     Array.isArray(json.required)
@@ -96,7 +102,7 @@ function collectTargetSchemaSource(
     prevKnown !== undefined &&
     allKeys.every((key) => !prevKnown.has(key) || staticKeys.has(key));
   return {
-    allowAdditional: false,
+    allowAdditional: targetAllowsAdditional,
     source: {
       allKeysUnbound,
       keys: unboundKeys,
@@ -217,7 +223,10 @@ function mergeJsonSchemaProperties(
 
   for (const source of sources) {
     for (const key of source.keys) {
-      if (!(key in properties) && key in source.properties) {
+      if (
+        !Object.hasOwn(properties, key) &&
+        Object.hasOwn(source.properties, key)
+      ) {
         properties[key] = source.properties[key];
       }
       if (source.requiredKeys.has(key)) {
@@ -334,7 +343,7 @@ export function synthesizePipelineSchema(
   const sourceKeySet = new Set(sources.flatMap((source) => source.keys));
 
   const buildJsonSchema = (): Record<string, unknown> => ({
-    ...(allowAdditional ? {} : { additionalProperties: false }),
+    ...(allowAdditional ? { additionalProperties: true } : {}),
     properties,
     ...(required.size > 0 ? { required: [...required] } : {}),
     type: "object",

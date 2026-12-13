@@ -175,39 +175,66 @@ export type UnboundFromPrev<PrevO, NextR> =
           : Simplify<Rem>
         : Empty;
 
+type NonEmptyArrayUnbound<
+  Item extends PipelineTarget,
+  PrevO,
+> = Item extends unknown
+  ? IsEmptyInput<UnboundFromPrev<PrevO, TargetInput<Item>>> extends true
+    ? never
+    : UnboundFromPrev<PrevO, TargetInput<Item>>
+  : never;
+
 export type TupleConflict<
   Acc,
   B extends readonly PipelineTarget[],
   PrevO = Empty,
-> = B extends readonly [
-  infer Head extends PipelineTarget,
-  ...infer Tail extends readonly PipelineTarget[],
-]
-  ? OutputMismatch<PrevO, TargetInput<Head>> extends never
-    ? HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>> extends never
-      ? TupleConflict<
-          MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-          Tail,
-          PrevO
-        >
-      : HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>
-    : OutputMismatch<PrevO, TargetInput<Head>>
-  : never;
+> = B extends readonly []
+  ? never
+  : B extends readonly [
+        infer Head extends PipelineTarget,
+        ...infer Tail extends readonly PipelineTarget[],
+      ]
+    ? OutputMismatch<PrevO, TargetInput<Head>> extends never
+      ? HasConflict<
+          Acc,
+          UnboundFromPrev<PrevO, TargetInput<Head>>
+        > extends never
+        ? TupleConflict<
+            MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
+            Tail,
+            PrevO
+          >
+        : HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>
+      : OutputMismatch<PrevO, TargetInput<Head>>
+    : B extends readonly (infer Item extends PipelineTarget)[]
+      ?
+          | OutputMismatch<PrevO, TargetInput<Item>>
+          | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Item>>>
+      : never;
 
 export type TupleInputs<
   Acc,
   B extends readonly PipelineTarget[],
   PrevO = Empty,
-> = B extends readonly [
-  infer Head extends PipelineTarget,
-  ...infer Tail extends readonly PipelineTarget[],
-]
-  ? TupleInputs<
-      MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-      Tail,
-      PrevO
-    >
-  : Acc;
+> = B extends readonly []
+  ? Acc
+  : B extends readonly [
+        infer Head extends PipelineTarget,
+        ...infer Tail extends readonly PipelineTarget[],
+      ]
+    ? TupleInputs<
+        MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
+        Tail,
+        PrevO
+      >
+    : B extends readonly (infer Item extends PipelineTarget)[]
+      ? [NonEmptyArrayUnbound<Item, PrevO>] extends [never]
+        ? Acc
+        : MergeInputs<
+            Acc,
+            Simplify<UnionToIntersection<NonEmptyArrayUnbound<Item, PrevO>>>
+          >
+      : Acc;
 
 export type RecordBranchConflict<
   Acc,

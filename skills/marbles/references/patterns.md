@@ -250,7 +250,7 @@ import { z } from "zod";
 export const handleTask = step("handle-task")
   .input(z.object({ taskId: z.string() }))
   .do(async ({ taskId }) => {
-    const res = await run.exec(["bun", "run", "test"], { check: false });
+    const res = await run.exec(["bun", "run", "test"], { throwOnError: false });
     if (res.exitCode !== 0) {
       const current = await tasks.get(taskId);
       await tasks.update(taskId, {

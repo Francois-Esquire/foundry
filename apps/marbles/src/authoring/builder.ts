@@ -383,16 +383,7 @@ class WorkflowBuilder<I = Empty, R = Empty> {
       : InputConflictError<RecordBranchConflict<R, B>>
   ): WorkflowPipeline<RecordInputs<I, B>, RecordOutputs<B>, RecordInputs<R, B>>;
   parallel(branches: unknown): unknown {
-    const stage: PipelineStage = Array.isArray(branches)
-      ? {
-          branches: branches as readonly PipelineTarget[],
-          kind: "parallel-array",
-        }
-      : {
-          branches: branches as Readonly<Record<string, PipelineTarget>>,
-          kind: "parallel-record",
-        };
-    return finishPipeline(this.#fields, [stage]);
+    return finishPipeline(this.#fields, [toParallelStage(branches)]);
   }
 
   next<T extends PipelineTarget>(
@@ -457,6 +448,26 @@ function toNextStages(target: unknown, mapper?: unknown): PipelineStage[] {
   ];
 }
 
+function toParallelStage(branches: unknown): PipelineStage {
+  if (Array.isArray(branches)) {
+    if (branches.length === 0) {
+      throw new Error("workflow.parallel(): expected at least one branch");
+    }
+    return {
+      branches: [...(branches as readonly PipelineTarget[])],
+      kind: "parallel-array",
+    };
+  }
+  const record = branches as Readonly<Record<string, PipelineTarget>>;
+  if (Object.keys(record).length === 0) {
+    throw new Error("workflow.parallel(): expected at least one branch");
+  }
+  return {
+    branches: { ...record },
+    kind: "parallel-record",
+  };
+}
+
 function isParallelPipelineArg(
   value: unknown
 ): value is
@@ -511,13 +522,7 @@ function finishPipeline<I, O, R>(
       value: (arg?: unknown, literal?: Record<string, unknown>) => {
         if (isParallelPipelineArg(arg)) {
           trackLockedDeclaration(definition);
-          const stage: PipelineStage = Array.isArray(arg)
-            ? { branches: arg, kind: "parallel-array" }
-            : {
-                branches: arg as Readonly<Record<string, PipelineTarget>>,
-                kind: "parallel-record",
-              };
-          return finishPipeline(fields, [...stages, stage]);
+          return finishPipeline(fields, [...stages, toParallelStage(arg)]);
         }
         return (
           lockParallel as (

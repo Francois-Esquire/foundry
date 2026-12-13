@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowDefinition, WorkflowPipeline } from "@foundry.sh/marbles";
 import { step, workflow } from "@foundry.sh/marbles";
-import { Catalog } from "@foundry.sh/marbles/lib";
+import { Catalog, type Engine } from "@foundry.sh/marbles/lib";
 import {
   afterEach,
   beforeEach,
@@ -13,7 +13,6 @@ import {
   it,
 } from "vitest";
 import { z } from "zod";
-import type { Engine } from "~/lib/engine";
 import { startEngine } from "./helpers/engine";
 
 const REQUIRED_DIR = /dir/;
@@ -611,5 +610,97 @@ describe("workflow pipeline composition", () => {
       seedResult: { base: 8 },
       wfName: "post-stage-parallel",
     });
+  });
+
+  it("handles $prev branch collisions, open nested workflows, output transforms, dynamic branch arrays, and empty parallel stages", async () => {
+    const seed = step("prev-seed").do(() => ({ base: 7 }));
+    const collidingBranch = step("prev-branch")
+      .input(z.object({ base: z.number() }))
+      .do(({ base }) => base + 1);
+    const otherBranch = step("other-branch")
+      .input(z.object({ base: z.number() }))
+      .do(({ base }) => base + 2);
+
+    const prevKeyFlow = workflow("prev-key-flow")
+      .next(seed)
+      .parallel({ $prev: collidingBranch, other: otherBranch });
+
+    const knownPart = step("known-part")
+      .input(z.object({ dir: z.string() }))
+      .do(({ dir }) => dir);
+    const mappedPart = step("mapped-part")
+      .input(z.object({ commit: z.string() }))
+      .do(({ commit }) => commit);
+    const openInner = workflow("open-inner").parallel([
+      knownPart,
+      mappedPart.with((input: { sha: string }) => ({ commit: input.sha })),
+    ]);
+    const openOuter = workflow("open-outer").next(openInner);
+
+    const transformOut = step("transform-out")
+      .output(
+        z
+          .object({ raw: z.string() })
+          .transform(({ raw }) => ({ parsed: Number(raw) }))
+      )
+      .do(() => ({ raw: "42" }));
+    const needsRaw = step("needs-raw")
+      .input(z.object({ raw: z.string() }))
+      .do(({ raw }) => `raw:${raw}`);
+    const outputTransformFlow = workflow("output-transform-flow")
+      .next(transformOut)
+      .next(needsRaw);
+
+    const pkgStep = step("pkg-step")
+      .input(z.object({ name: z.string(), target: z.string() }))
+      .do(({ name, target }) => `${name}@${target}`);
+    const dynamicBranches = ["a", "b"].map((name) => pkgStep.with({ name }));
+    const dynamicFlow = workflow("dynamic-flow").parallel(dynamicBranches);
+    expectTypeOf(dynamicFlow).toMatchTypeOf<
+      WorkflowPipeline<{ target: string }, string[], { target: string }>
+    >();
+
+    expect(() => workflow("empty-arr").parallel([])).toThrow(
+      "workflow.parallel(): expected at least one branch"
+    );
+    expect(() => workflow("empty-obj").parallel({})).toThrow(
+      "workflow.parallel(): expected at least one branch"
+    );
+    expect(() => workflow("empty-chained").next(seed).parallel([])).toThrow(
+      "workflow.parallel(): expected at least one branch"
+    );
+
+    const engine = await startEngine({
+      collect: [prevKeyFlow, openOuter, outputTransformFlow, dynamicFlow],
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    await expect(
+      engine.run("prev-key-flow", {}),
+      "branch named $prev does not collide with predecessor stage"
+    ).resolves.toEqual({ $prev: 8, other: 9 });
+
+    await expect(
+      engine.run("open-outer", { dir: "src", sha: "deadbeef" }),
+      "nested open workflow preserves extra input keys"
+    ).resolves.toEqual(["src", "deadbeef"]);
+
+    const transformEntry = engine
+      .definitions()
+      .find((item) => item.name === "output-transform-flow");
+    expect(
+      transformEntry?.inputSchema,
+      "output transform does not hide downstream launch field matching pre-transform key"
+    ).toMatchObject({
+      properties: { raw: { type: "string" } },
+      type: "object",
+    });
+
+    await expect(
+      engine.run("dynamic-flow", { target: "es2022" }),
+      "dynamic mapped array executes all branches"
+    ).resolves.toEqual(["a@es2022", "b@es2022"]);
   });
 });

@@ -235,7 +235,7 @@ export const build = step("build")
   })
   .do(async ({ target }) => {
     const res = await run.exec(["bun", "run", "build", "--filter", target], {
-      check: false,
+      throwOnError: false,
     });
     if (res.exitCode === 2) {
       return bail({ reason: "bad-target", target });
@@ -247,7 +247,7 @@ export const build = step("build")
 // Single-command shortcut ($key substitutes validated input keys without shell parsing)
 export const install = step("install")
   .input(z.object({ pkg: z.string() }))
-  .exec("bun add $pkg", { check: true });
+  .exec("bun add $pkg", { throwOnError: true });
 ```
 
 - `bail(error)` — return from `.do()` to fail the step immediately without retrying (skips output schema validation).
@@ -308,7 +308,7 @@ Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, 
 | `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |
 | `run.enqueue(targetOrName, input?, opts?)` | Enqueues a background run | Enqueues a background run linked to the current run |
 | `run.get(runId)` / `run.list(query?)` | Queries run history | Queries run history |
-| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ check?, cwd?, environment?, sandbox? }`; auto-drills active run sandbox, pass `sandbox: false` to opt out) |
+| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ cwd?, environment?, sandbox?, throwOnError? }`; auto-drills active run sandbox, pass `sandbox: false` to opt out) |
 | `run.ask.question(...)` / `run.ask.approval(...)` | Throws (`requires an active run`) | Suspends the run durably until answered |
 | `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream |
 | `run.abort(reason?)` | No-op | Aborts the active run |
