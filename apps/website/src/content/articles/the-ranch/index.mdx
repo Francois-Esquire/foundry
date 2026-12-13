@@ -28,7 +28,7 @@ A software factory brings to mind an assembly line you turn on and walk away fro
   They are called frontier models, after all.
 </MarginNote>
 
-Most real work is not that clean. Somewhere in my Tuesday scratch notes, between two finished tickets, I wrote "Might need to rotate the legacy webhook tokens before Friday." Hand that line to a model and ask what I committed to ship. One run gives you a neat bullet list. The next asks whether anything in production still reads those old tokens.
+Most real work is not that clean. Somewhere in my Tuesday scratch notes, between two finished tickets, I wrote "Might need to migrate old tokens before Friday." Hand that line to a model and ask what I committed to ship. One run gives you a neat bullet list. The next asks whether anything in production still reads those old tokens.
 
 I want to keep that second run.
 
@@ -44,7 +44,7 @@ Mine was *What did I actually commit to finishing today?*
   Mark the parts plain code can do with its eyes closed. Circle the parts that require judgment.
 </MarginNote>
 
-Every line in my scratch log starts with a day of the week. Pulling out Tuesday's lines is plain string matching. Deciding whether "might need to rotate" counts as a real task or an open question takes judgment.
+Every line in my scratch log starts with a day of the week. Pulling out Tuesday's lines is plain string matching. Deciding whether "might need to migrate" counts as a real task or an open question takes judgment.
 
 Marbles gives you small TypeScript parts to wire those two halves together. A **[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)** names a piece of work so you can run it. An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** handles the lines where plain code runs out of road.
 

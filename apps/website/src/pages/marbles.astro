@@ -12,7 +12,7 @@ const docs = `${site.docs}marbles`;
   <article class="wrap product-page">
     <ProductHeader slug="marbles" intro="Run the routine checks in code. Ask Claude Code or Codex to review the tricky parts. With Marbles, both are steps in one local TypeScript workflow.">
       <a class="button" href={`${docs}/get-started/quickstart`}>Start with Marbles <Arrow /></a>
-      <a class="text-link" href="/field-notes/the-ranch/">Visit the Ranch <Arrow /></a>
+      <a class="text-link" href="/field-notes/the-ranch/">Start Field Notes <Arrow /></a>
     </ProductHeader>
     <section>
       <div>
@@ -30,7 +30,7 @@ const docs = `${site.docs}marbles`;
       <div>
         <h2>What needs <em>a second look?</em></h2>
         <p>Lint and tests give you exit codes. Spotting a missing test case takes judgment. Let an agent read the diff while the commands run.</p>
-        <a class="text-link" href="/#marbles">Try the pre-push example <Arrow /></a>
+        <a class="text-link" href={`${docs}/get-started/quickstart#add-an-agent-review`}>Walk through the pre-push guide <Arrow /></a>
       </div>
       <div>
         <Snippet {...prePush} start="export const reviewer =" end=");" />
@@ -40,7 +40,7 @@ const docs = `${site.docs}marbles`;
     <section>
       <h2>Next time the files change.</h2>
       <div>
-        <p>Have a monitor watch the source directory and start the same checks when it changes. Or take the workflow a step further and let an issue kick off a fix on <a href="/field-notes/back-at-the-ranch/">the Ranch</a>.</p>
+        <p>Have a monitor watch the source directory and start the same checks when it changes. Or take the workflow a step further and let an issue kick off a fix in <a href="/field-notes/back-at-the-ranch/">Back at the Ranch</a>, the closing Field Notes walkthrough.</p>
         <div class="product-page-links">
           <a class="text-link" href={`${docs}/get-started/outer-loop`}>Set up the outer loop <Arrow /></a>
           <a class="text-link" href={`${docs}/reference/embedding`}>Embed Marbles <Arrow /></a>
