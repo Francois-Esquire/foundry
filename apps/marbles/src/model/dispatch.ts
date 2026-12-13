@@ -1,3 +1,4 @@
+import type { JsonValue } from "@foundry/lib/json";
 import { z } from "zod";
 
 import type { DispatchOptions } from "~/model/connection";
@@ -22,7 +23,7 @@ export const dispatchSchema = z.object({
     .object({
       id: z.string().min(1),
       implementation: z.string().optional(),
-      input: z.unknown().optional(),
+      input: (z.json() as z.ZodType<JsonValue, JsonValue>).optional(),
       instance: z.string().optional(),
       model: z.string().optional(),
       noInput: z.literal(true).optional(),

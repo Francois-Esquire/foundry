@@ -7,7 +7,6 @@ import type {
   HarnessSession,
   RuntimeMode,
   SessionHarness,
-  TurnOptions,
 } from "@foundry/agents/harness";
 import {
   createDefaultHarnessProfile,
@@ -27,7 +26,7 @@ import { NativeSessionBindings, Sessions } from "@foundry/agents/session";
 import { createSkillRegistry, type Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
-import { canonicalizeJson } from "@foundry/lib/json";
+import { canonicalizeJson, type JsonValue } from "@foundry/lib/json";
 import type {
   ModelSelection,
   Models,
@@ -55,6 +54,8 @@ import type {
   AgentLike,
   AgentRoute,
   Agents,
+  OutputSpec,
+  ResolvedOutput,
   SandboxAgentOptions,
   SandboxHandle,
   SandboxInstance,
@@ -64,6 +65,7 @@ import type {
   SessionReply,
   SkillSet,
   TurnInput,
+  TurnOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import { executionArgs } from "~/lib/durable/execution";
@@ -179,16 +181,16 @@ interface RecordedTurn {
 }
 
 export interface AgentTurns {
-  generate<OUTPUT extends Output.Output>(
+  generate<OUTPUT extends OutputSpec>(
     definition: AgentLike<Output.Output>,
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): Promise<SessionReply<OUTPUT>>;
-  stream<OUTPUT extends Output.Output>(
+  ): Promise<SessionReply<ResolvedOutput<OUTPUT>>>;
+  stream<OUTPUT extends OutputSpec>(
     definition: AgentLike<Output.Output>,
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): SessionStream<OUTPUT>;
+  ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
 function dialectFor(deps: AgentsDeps, providerId: string): Dialect {
@@ -464,7 +466,9 @@ function hostSite(site: {
 }
 
 function refOf(session: SessionRef | Session): SessionRef {
-  return "ref" in session ? session.ref : session;
+  return "generate" in session && typeof session.generate === "function"
+    ? (session as Session).ref
+    : (session as SessionRef);
 }
 
 export class SessionRouteError extends Error {
@@ -745,7 +749,7 @@ function keptInput(kept: SessionRef | undefined): KeptInput {
     );
   }
   if (hasInput) {
-    return { input: inputSnapshot(kept.input) };
+    return { input: inputSnapshot(kept.input) as JsonValue };
   }
   return kept.noInput === true ? { noInput: true } : {};
 }
@@ -772,7 +776,7 @@ function sessionInput(
       `agent "${agentId}": session ${kept.id} was opened with another input; open a new session for this one`
     );
   }
-  return { input: given };
+  return { input: given as JsonValue };
 }
 
 async function connectServers(
@@ -1130,7 +1134,9 @@ function trackDelegatedChild(
   const routeRef: SessionRef = {
     id: sessionId,
     model: session.route.id,
-    provider: session.route.provider,
+    ...(session.route.provider === undefined
+      ? {}
+      : { provider: session.route.provider }),
   };
   tracker?.register({
     agentId: info.agentId,
@@ -1652,7 +1658,9 @@ function retainSession<OUTPUT extends Output.Output>(
     ...input,
     ...(instance === undefined ? {} : { instance }),
     model: harness.route.id,
-    provider: harness.route.provider,
+    ...(harness.route.provider === undefined
+      ? {}
+      : { provider: harness.route.provider }),
   };
   site.record(ref);
   const tracker = site.sessions;

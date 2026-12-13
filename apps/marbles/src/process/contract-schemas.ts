@@ -229,7 +229,7 @@ export const sandboxItemSchema = z.object({
 const sessionRefSchema: z.ZodType<SessionRef> = z.object({
   id: z.string().min(1),
   implementation: z.string().optional(),
-  input: z.unknown().optional(),
+  input: z.json().optional(),
   instance: z.string().optional(),
   model: z.string().optional(),
   noInput: z.literal(true).optional(),

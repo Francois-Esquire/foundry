@@ -18,6 +18,8 @@ import {
 } from "~/authoring/runtime";
 import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
+import { normalizeSettings } from "~/lib/definitions/output";
+import { normalizeSkills, skillSet } from "~/lib/definitions/skills";
 import type {
   Agent,
   AgentLike,
@@ -25,6 +27,8 @@ import type {
   ArtifactInstance,
   DeferredAgent,
   LoadedWorkspace,
+  OutputSpec,
+  ResolvedOutput,
   SandboxDefinition,
   Sandboxes,
   SandboxHandle,
@@ -34,7 +38,6 @@ import type {
   ScopedWorkspaces,
   Session,
   SessionOptions,
-  SkillOp,
   SkillSet,
   WorkspaceDefinition,
   WorkspaceHandle,
@@ -71,10 +74,10 @@ function checkedName(name: string | undefined): string | undefined {
   return name;
 }
 
-function agentFromFunction<OUTPUT extends Output.Output, INPUT>(
+function agentFromFunction<OUTPUT extends OutputSpec, INPUT>(
   name: string | undefined,
   define: DefineAgent<OUTPUT, INPUT>
-): DeferredAgent<OUTPUT, INPUT> {
+): DeferredAgent<ResolvedOutput<OUTPUT>, INPUT> {
   if (typeof define !== "function") {
     throw new TypeError(
       `agent(${JSON.stringify(name)}): give it the function that defines it`
@@ -84,9 +87,9 @@ function agentFromFunction<OUTPUT extends Output.Output, INPUT>(
     canonicalizeJson(["function", define.toString()])
   );
   const id = name ?? `agent-${digest.slice(0, 16)}`;
-  const created = recipeInstance<OUTPUT, INPUT>(
+  const created = recipeInstance<ResolvedOutput<OUTPUT>, INPUT>(
     {
-      define: define as unknown as DefineAgent<Output.Output, unknown>,
+      define: define as unknown as DefineAgent<OutputSpec, unknown>,
       id,
       route: {},
       settings: [],
@@ -98,33 +101,37 @@ function agentFromFunction<OUTPUT extends Output.Output, INPUT>(
 }
 
 export interface AgentResource extends Agents {
-  <OUTPUT extends Output.Output = never>(
+  <OUTPUT extends OutputSpec = never>(
     spec: AgentDeclaration<OUTPUT>
-  ): Agent<OUTPUT>;
-  <OUTPUT extends Output.Output = never, INPUT = undefined>(
+  ): Agent<ResolvedOutput<OUTPUT>>;
+  <OUTPUT extends OutputSpec = never, INPUT = undefined>(
     define: DefineAgent<OUTPUT, INPUT>
-  ): DeferredAgent<OUTPUT, INPUT>;
-  <OUTPUT extends Output.Output = never, INPUT = undefined>(
+  ): DeferredAgent<ResolvedOutput<OUTPUT>, INPUT>;
+  <OUTPUT extends OutputSpec = never, INPUT = undefined>(
     name: string,
     define: DefineAgent<OUTPUT, INPUT>
-  ): DeferredAgent<OUTPUT, INPUT>;
+  ): DeferredAgent<ResolvedOutput<OUTPUT>, INPUT>;
 }
 
-function createAgent<OUTPUT extends Output.Output = never, INPUT = undefined>(
+function createAgent<OUTPUT extends OutputSpec = never, INPUT = undefined>(
   spec: AgentDeclaration<OUTPUT> | DefineAgent<OUTPUT, INPUT> | string,
   define?: DefineAgent<OUTPUT, INPUT>
-): Agent<OUTPUT> | DeferredAgent<OUTPUT, INPUT> {
+):
+  | Agent<ResolvedOutput<OUTPUT>>
+  | DeferredAgent<ResolvedOutput<OUTPUT>, INPUT> {
   if (typeof spec === "string") {
     return agentFromFunction(checkedName(spec), define as never);
   }
   if (typeof spec === "function") {
     return agentFromFunction(undefined, spec);
   }
-  const { name: given, prompt, ...rest } = spec;
+  const { name: given, prompt, settings, skills: givenSkills, ...rest } = spec;
   const fields = promptFields(prompt);
   if (!fields.prompt.trim()) {
     throw new Error("agent(): a prompt is required");
   }
+  const normalizedSettings = normalizeSettings(settings);
+  const normalizedSkills = normalizeSkills(givenSkills);
   const name = checkedName(given);
   const digest = sha256HexSync(
     canonicalizeJson(
@@ -132,12 +139,16 @@ function createAgent<OUTPUT extends Output.Output = never, INPUT = undefined>(
     )
   );
   const id = name ?? `agent-${digest.slice(0, 16)}`;
-  const created = agentInstance<OUTPUT>(
+  const created = agentInstance<ResolvedOutput<OUTPUT>>(
     {
       id,
       kind: "agent",
       ...rest,
       ...fields,
+      ...(normalizedSettings === undefined
+        ? {}
+        : { settings: normalizedSettings }),
+      ...(normalizedSkills === undefined ? {} : { skills: normalizedSkills }),
     },
     { digest, explicit: name !== undefined }
   );
@@ -308,32 +319,6 @@ export const artifact: ArtifactResource = Object.assign(
       artifactsManager().then((manager) => manager.write(...args)),
   }
 );
-
-function skillSet(ops: readonly SkillOp[]): SkillSet {
-  return {
-    add(source) {
-      if (typeof source !== "string") {
-        const skill = "manifest" in source ? defineSkill(source) : source;
-        if (!skill.name.trim()) {
-          throw new Error("skills.add(): a skill needs a name");
-        }
-        return skillSet([...ops, { kind: "skill", skill }]);
-      }
-      if (!source.trim()) {
-        throw new Error("skills.add(): a glob is required");
-      }
-      return skillSet([...ops, { glob: source, kind: "add" }]);
-    },
-    kind: "skills",
-    ops,
-    pick(...names) {
-      if (names.length === 0) {
-        throw new Error("skills.pick(): name at least one skill");
-      }
-      return skillSet([...ops, { kind: "pick", names }]);
-    },
-  };
-}
 
 export const skills = {
   define(source: SkillSource) {

@@ -67,7 +67,9 @@ const fastReviewer = reviewer.extend({
 ```
 
 `settings` deep-merge over the base agent's settings (`output` and arrays
-replace whole). Because the ID is preserved, approved grants still apply on the
+replace whole). When `extend()` changes `provider` without also specifying
+`model`, any inherited `model` from the previous provider is cleared
+automatically. Because the ID is preserved, approved grants still apply on the
 new route.
 
 ## Define an agent with a function
@@ -111,22 +113,19 @@ export const audit = step("audit")
 
 ## Structured output
 
-Import `Output` directly from `"ai"` (`Output.object`, `Output.array`,
-`Output.choice`, `Output.json`) and pass it via turn options or agent
-`settings`:
+Pass any Standard Schema (such as a Zod or Valibot schema) directly to `output`
+in turn options or agent `settings` — `reply.output` is validated and inferred
+directly from the schema:
 
 ```ts
 import { agent, step } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 
 export const triage = agent({ prompt: "Triage issues for this repository." });
 
-const verdict = Output.object({
-  schema: z.object({
-    labels: z.array(z.string()),
-    severity: z.enum(["low", "medium", "high"]),
-  }),
+const verdict = z.object({
+  labels: z.array(z.string()),
+  severity: z.enum(["low", "medium", "high"]),
 });
 
 export const triageIssue = step("triage")
@@ -137,8 +136,9 @@ export const triageIssue = step("triage")
   });
 ```
 
-Claude Code, Codex, and direct API providers receive the schema and Marbles
-validates the parsed reply.
+AI SDK `Output` adapters (`Output.object`, `Output.array`, `Output.choice`,
+`Output.json` from `"ai"`) remain supported as well. Claude Code, Codex, and
+direct API providers receive the schema and Marbles validates the parsed reply.
 
 Explore the rest of this pillar:
 - [Sessions](/marbles/core/agents/sessions)

@@ -4,10 +4,10 @@ import type {
   HarnessPermissionProfile,
   HarnessQuestionCallback,
   HarnessSession,
+  TurnOptions as HarnessTurnOptions,
   RuntimeMode,
   SessionHarness,
   TurnCallSettings,
-  TurnOptions,
 } from "@foundry/agents/harness";
 import type { McpServerDefinition } from "@foundry/agents/mcp";
 import type {
@@ -27,6 +27,7 @@ import type {
   FileResolved,
 } from "@foundry/artifacts";
 import type { Authorization, GrantId } from "@foundry/authorization";
+import type { JsonValue } from "@foundry/lib/json";
 import type { Prompt, Referenceable } from "@foundry/prompts";
 import type {
   Container,
@@ -42,7 +43,9 @@ import type {
   WorkspaceGit,
   WorkspaceWorktree,
 } from "@foundry/workspaces";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type {
+  DeepPartial,
   InferGenerateOutput,
   Output,
   StreamTextResult,
@@ -78,17 +81,42 @@ export interface SkillOp {
   readonly skill?: Skill;
 }
 
+export type SkillEntry = string | Skill | SkillSource;
+
+export type SkillsInput = SkillSet | readonly SkillEntry[];
+
 export interface SkillSet {
-  add(source: string | Skill | SkillSource): SkillSet;
+  add(source: SkillEntry): SkillSet;
   readonly kind: "skills";
   readonly ops: readonly SkillOp[];
   pick(...names: readonly string[]): SkillSet;
 }
 
-export type { TurnOptions } from "@foundry/agents/harness";
+export type OutputSpec = Output.Output | StandardSchemaV1;
 
-export type AgentSettings<OUTPUT extends Output.Output = never> =
-  TurnCallSettings<OUTPUT>;
+export type ResolvedOutput<OUTPUT extends OutputSpec = never> = [
+  OUTPUT,
+] extends [never]
+  ? never
+  : OUTPUT extends Output.Output
+    ? OUTPUT
+    : OUTPUT extends StandardSchemaV1<unknown, infer VALUE>
+      ? Output.Output<VALUE, DeepPartial<VALUE>, never>
+      : never;
+
+export type TurnOptions<OUTPUT extends OutputSpec = never> = Omit<
+  HarnessTurnOptions<never>,
+  "output"
+> & {
+  output?: OUTPUT;
+};
+
+export type AgentSettings<OUTPUT extends OutputSpec = never> = Omit<
+  TurnCallSettings<never>,
+  "output"
+> & {
+  output?: OUTPUT;
+};
 
 export type AgentMcpServer = Omit<McpServerDefinition, "enabled">;
 
@@ -204,11 +232,12 @@ export interface ArtifactDefinition {
 export interface SessionRef {
   readonly id: string;
   readonly implementation?: string;
-  readonly input?: unknown;
+  readonly input?: JsonValue;
   readonly instance?: string;
   readonly model?: string;
   readonly noInput?: true;
   readonly provider?: string;
+  readonly [key: string]: JsonValue | undefined;
 }
 
 type SessionAuthorityOverride = Partial<
@@ -264,44 +293,43 @@ export type SessionReply<OUTPUT extends Output.Output = never> =
 
 export interface Session<DEFAULT extends Output.Output = never> {
   readonly agentId: string;
-  generate<OUTPUT extends Output.Output = DEFAULT>(
+  generate<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): Promise<SessionReply<OUTPUT>>;
+  ): Promise<SessionReply<ResolvedOutput<OUTPUT>>>;
   readonly harness: SessionHarness | HarnessSession;
   readonly ref: SessionRef;
   readonly stats: SessionStats;
   readonly status: SessionActivity;
-  stream<OUTPUT extends Output.Output = DEFAULT>(
+  stream<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): SessionStream<OUTPUT>;
+  ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
 interface AgentCalls<DEFAULT extends Output.Output> {
-  generate<OUTPUT extends Output.Output = DEFAULT>(
+  generate<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): Promise<SessionReply<OUTPUT>>;
+  ): Promise<SessionReply<ResolvedOutput<OUTPUT>>>;
   session(options?: SessionOptions): Promise<Session<DEFAULT>>;
-  stream<OUTPUT extends Output.Output = DEFAULT>(
+  stream<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
     options?: TurnOptions<OUTPUT>
-  ): SessionStream<OUTPUT>;
+  ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
-type AgentChanges<OUTPUT extends Output.Output> = Pick<
-  AgentDefinition<OUTPUT>,
-  "model" | "provider" | "settings"
->;
+type AgentChanges<OUTPUT extends OutputSpec> = AgentRoute & {
+  readonly settings?: AgentSettings<OUTPUT>;
+};
 
 export interface Agent<DEFAULT extends Output.Output = never>
   extends AgentDefinition<DEFAULT>,
     AgentCalls<DEFAULT>,
     Referenceable<"agent"> {
-  extend<OUTPUT extends Output.Output = DEFAULT>(
+  extend<OUTPUT extends OutputSpec = DEFAULT>(
     changes: AgentChanges<OUTPUT>
-  ): Agent<OUTPUT>;
+  ): Agent<ResolvedOutput<OUTPUT>>;
 }
 
 declare const DEFERRED_OUTPUT: unique symbol;
@@ -312,9 +340,9 @@ export interface DeferredAgent<
 > extends AgentRoute,
     AgentCalls<DEFAULT>,
     Referenceable<"agent"> {
-  extend<OUTPUT extends Output.Output = DEFAULT>(
+  extend<OUTPUT extends OutputSpec = DEFAULT>(
     changes: AgentChanges<OUTPUT> & { readonly input?: INPUT }
-  ): DeferredAgent<OUTPUT, INPUT>;
+  ): DeferredAgent<ResolvedOutput<OUTPUT>, INPUT>;
   readonly id: string;
   readonly input?: INPUT;
   readonly kind: "agent";
