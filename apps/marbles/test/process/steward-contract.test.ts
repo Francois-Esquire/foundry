@@ -932,7 +932,12 @@ describe("generation runtime and source watcher in-process", () => {
     const origPeerCall = runtime.peerCall.bind(runtime);
     runtime.peerCall = async (...args) => {
       peerCalls += 1;
-      if (peerCalls === 1) {
+      if (peerCalls <= 2) {
+        if (peerCalls === 2) {
+          runtime.handleNotification(STEWARD_NOTIFICATIONS.peers, {
+            peers: [],
+          });
+        }
         throw new RemoteError({
           code: PEER_TIMEOUT_CODE,
           message: "timed out",

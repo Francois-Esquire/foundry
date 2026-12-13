@@ -658,17 +658,14 @@ export class WorkspaceCoordinator {
         if (!isPeerTimeout(error)) {
           throw error;
         }
+        if (!this.#runtime.peers.some((p) => p.id === peer.id)) {
+          return;
+        }
         if (!ignoreStopping && this.#runtime.closing) {
           throw new GenerationRetiringError(
             "this generation retired while waiting for peer unhost",
             { cause: error }
           );
-        }
-        if (
-          this.#runtime.stopping ||
-          !this.#runtime.peers.some((p) => p.id === peer.id)
-        ) {
-          throw error;
         }
       }
     }
