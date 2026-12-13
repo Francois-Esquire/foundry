@@ -1108,6 +1108,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           assertTurnCurrent(liveSession);
         }
         await configureTurnSession(sessionId, sessionResponse, reused);
+        assertTurnCurrent(liveSession);
         sessionConfigured = true;
         await run.onSessionId(sessionId);
         assertTurnCurrent(liveSession);
