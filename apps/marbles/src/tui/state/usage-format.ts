@@ -1,4 +1,3 @@
-import type { CostView } from "~/components/blocks/cost-tag";
 import type {
   UsageBreakdownView,
   UsageGroupLine,
@@ -155,10 +154,6 @@ export function costCell(total: UsageTotal | undefined): string {
   const incomplete =
     total.unpriced > 0 || total.missing > 0 || hasElsewhere(total);
   return `${parts.join("+")}${incomplete ? "+?" : ""}`;
-}
-
-export function costView(value: string): CostView {
-  return { priced: value !== UNPRICED_COST_CELL, value };
 }
 
 function usageLine(total: UsageTotal): UsageLine {

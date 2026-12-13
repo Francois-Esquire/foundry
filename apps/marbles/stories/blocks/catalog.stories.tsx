@@ -10,12 +10,12 @@ import {
   type DashboardSelection,
   selectionKey,
 } from "~/tui/state/dashboard-model";
-import { ignore, renderFrame } from "../frame";
 import {
   definitionItems,
   longDefinitionItems,
   triggerItems,
-} from "./fixtures-a";
+} from "../fixtures/feed";
+import { ignore, renderFrame } from "../frame";
 
 const size = { height: 9, padded: false, width: 96 };
 

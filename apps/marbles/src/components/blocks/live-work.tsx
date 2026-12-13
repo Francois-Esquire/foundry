@@ -11,13 +11,13 @@ export interface LiveWorkItem {
 
 function LiveWorkRow({ work }: { readonly work: LiveWorkItem }) {
   return (
-    <box flexDirection="row" flexShrink={0} gap={1}>
+    <box columnGap={1} flexDirection="row" flexShrink={0} flexWrap="wrap">
       <text
         fg={work.kind === "agent" ? theme.colors.accent : theme.colors.info}
       >
         {work.kind === "agent" ? "◆" : "▸"}
       </text>
-      <Text wrapMode="none">{work.label}</Text>
+      <Text wrapMode="word">{work.label}</Text>
       <text
         fg={
           work.attention ? theme.colors.warning : theme.colors.mutedForeground

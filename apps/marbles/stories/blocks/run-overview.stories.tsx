@@ -4,8 +4,8 @@ import {
   type RunOverviewView,
   StepOverview,
 } from "~/components/blocks/run-overview";
+import { runOverviewView, stepOverviewView } from "../fixtures/inspector";
 import { renderFrame } from "../frame";
-import { runOverviewView, stepOverviewView } from "./fixtures-b";
 
 const size = { height: 18, width: 64 };
 

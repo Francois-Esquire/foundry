@@ -1,28 +1,34 @@
 import termcnThemes from "./termcn-themes.json";
 
 type TermcnThemeName = keyof typeof termcnThemes;
-export type ThemeName = "dark" | "light" | TermcnThemeName;
+const builtInLabels = {
+  "classic-dark": "Classic Dark",
+  "classic-light": "Classic Light",
+  dark: "Dark",
+  light: "Light",
+} as const;
+export type ThemeName = keyof typeof builtInLabels | TermcnThemeName;
 
 export const THEME_NAMES: readonly ThemeName[] = [
   "dark",
   "light",
+  "classic-dark",
+  "classic-light",
   ...(Object.keys(termcnThemes) as TermcnThemeName[]),
 ];
 
 export function isTheme(value: unknown): value is ThemeName {
   return (
     typeof value === "string" &&
-    (value === "dark" ||
-      value === "light" ||
-      Object.hasOwn(termcnThemes, value))
+    (Object.hasOwn(builtInLabels, value) || Object.hasOwn(termcnThemes, value))
   );
 }
 
+function isBuiltIn(name: ThemeName): name is keyof typeof builtInLabels {
+  return Object.hasOwn(builtInLabels, name);
+}
 export function themeLabel(name: ThemeName): string {
-  if (name === "dark" || name === "light") {
-    return name === "dark" ? "Dark" : "Light";
-  }
-  return termcnThemes[name].label;
+  return isBuiltIn(name) ? builtInLabels[name] : termcnThemes[name].label;
 }
 
 export type SettingsScope = "global" | "workspace";

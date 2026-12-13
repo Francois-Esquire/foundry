@@ -19,6 +19,7 @@ import {
 } from "~/tui/state/provider-usage";
 
 function ProviderUsageBody({
+  width,
   active,
   detail,
   loading,
@@ -40,6 +41,7 @@ function ProviderUsageBody({
   readonly selectedId?: string;
   readonly subTab: ProviderUsageState["subTab"];
   readonly wide: boolean;
+  readonly width: number;
 }) {
   if (!ready && loading) {
     return (
@@ -49,7 +51,14 @@ function ProviderUsageBody({
     );
   }
   if (subTab === "prices") {
-    return <ModelPricesPanel active={active} rows={prices} wide={wide} />;
+    return (
+      <ModelPricesPanel
+        active={active}
+        compact={width < 52}
+        rows={prices}
+        wide={wide}
+      />
+    );
   }
   if (wide) {
     return (
@@ -57,13 +66,21 @@ function ProviderUsageBody({
         <box flexBasis={0} flexDirection="column" flexGrow={3} minWidth={0}>
           <ProviderAccountsPanel
             active={active}
+            compact={width < 104}
             onSelect={onSelect}
             rows={rows}
             selectedId={selectedId}
-            wide={wide}
+            wide={width >= 146}
           />
         </box>
-        <box flexBasis={0} flexDirection="column" flexGrow={2} minWidth={0}>
+        <box
+          border={["left"]}
+          borderColor={theme.border.color}
+          flexBasis={0}
+          flexDirection="column"
+          flexGrow={2}
+          minWidth={0}
+        >
           <ProviderAccountDetail detail={detail} />
         </box>
       </box>
@@ -74,6 +91,7 @@ function ProviderUsageBody({
       <box flexDirection="column" flexGrow={1} minHeight={5}>
         <ProviderAccountsPanel
           active={active}
+          compact={width < 68}
           onSelect={onSelect}
           rows={rows}
           selectedId={selectedId}
@@ -88,6 +106,7 @@ function ProviderUsageBody({
 }
 
 export function DashboardProviderUsage({
+  width,
   active,
   usage,
   wide,
@@ -95,6 +114,7 @@ export function DashboardProviderUsage({
   readonly active: boolean;
   readonly usage: ProviderUsageState;
   readonly wide: boolean;
+  readonly width: number;
 }) {
   const { error, loading, refresh, report, selectedAccount, subTab } = usage;
   const handleRefresh = useCallback(() => {
@@ -135,6 +155,7 @@ export function DashboardProviderUsage({
         selectedId={chosen?.name}
         subTab={subTab}
         wide={wide}
+        width={width}
       />
     </box>
   );

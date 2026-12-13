@@ -45,7 +45,7 @@ function panels(arrangement: Arrangement): DashboardPanels {
     },
     main: (
       <Slot
-        detail="Overview, catalog, details, usage, or feed"
+        detail="Control Room, catalog, details, accounts, or feed"
         label={mainLabel(arrangement)}
         tone={theme.colors.accent}
       />
@@ -68,16 +68,17 @@ function Arranged(arrangement: Arrangement) {
       }
       below={
         <Slot
-          detail="Prompt, work status, footer, quit dialog"
+          detail="Prompt, work status, footer, command menu, quit dialog"
           grow={false}
           label="below"
         />
       }
       header={
-        <>
-          <Slot grow={false} label="header · workspace" />
-          <Slot grow={false} label="header · view tabs" />
-        </>
+        <Slot
+          detail="RoomHeader: brand, scope, search, settings"
+          grow={false}
+          label="header · Control Room"
+        />
       }
       panels={arrangement.panels === false ? undefined : panels(arrangement)}
       width={arrangement.width}

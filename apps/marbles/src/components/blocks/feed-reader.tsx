@@ -203,9 +203,10 @@ function AnswerSection({ answer }: { readonly answer: AnswerView }) {
   }
   return (
     <box
+      backgroundColor={theme.colors.muted}
       border
       borderColor={theme.colors.warning}
-      borderStyle="rounded"
+      borderStyle={theme.border.style}
       bottomTitle={answer.kind === "choice" ? answer.shortcut : undefined}
       flexDirection="column"
       flexShrink={0}
@@ -255,6 +256,9 @@ export function FeedReader({
         active ? "Entry · ↑↓ scroll · Esc entries" : "Entry · Enter to read"
       }
     >
+      <text fg={theme.colors.foreground} flexShrink={0}>
+        <strong>{entry.title}</strong>
+      </text>
       <box flexDirection="row" flexShrink={0}>
         <FeedMetaLine
           details={[entry.workspace.name, entry.posted, entry.run, entry.step]}
@@ -271,7 +275,7 @@ export function FeedReader({
       {selected.answer && <AnswerSection answer={selected.answer} />}
       {entry.media.length > 0 && (
         <box flexDirection="column" flexShrink={0} paddingTop={1}>
-          <Text>
+          <Text fg={theme.colors.info}>
             <strong>Media</strong>
           </Text>
           {entry.media.map((media) => (

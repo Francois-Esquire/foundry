@@ -18,6 +18,8 @@ export interface PanelHints {
   readonly focus: string;
 }
 
+export const PanelStyle = createContext<"flat" | "framed">("framed");
+
 export const PanelShortcuts = createContext<PanelHints | undefined>(undefined);
 
 function fittedShortcuts(
@@ -86,6 +88,7 @@ export function Panel({
   readonly children: ReactNode;
   readonly header?: ReactNode;
 }) {
+  const flat = useContext(PanelStyle) === "flat";
   const shortcuts = useContext(PanelShortcuts);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
@@ -126,7 +129,7 @@ export function Panel({
   const pinned =
     height === 0 ||
     headerBox.width !== width - 2 ||
-    height - 2 - headerBox.height > 0;
+    height - (flat && height >= 6 ? 3 : 2) - headerBox.height > 0;
   const hint =
     borderHint === undefined
       ? shortcuts && fittedShortcuts(shortcuts, width - 5)
@@ -148,10 +151,15 @@ export function Panel({
   }, [resetKey]);
   return (
     <box
-      border
-      borderColor={active ? theme.border.focusColor : theme.border.color}
-      borderStyle={theme.border.style}
-      bottomTitle={active ? hint : undefined}
+      {...(flat
+        ? {}
+        : {
+            border: true,
+            borderColor: active ? theme.border.focusColor : theme.border.color,
+            borderStyle: theme.border.style,
+            bottomTitle: active ? hint : undefined,
+            title: fittedTitle(title, width),
+          })}
       flexBasis={0}
       flexDirection="column"
       flexGrow={1}
@@ -160,8 +168,20 @@ export function Panel({
       minWidth={0}
       onSizeChange={measure}
       overflow="hidden"
-      title={fittedTitle(title, width)}
+      paddingY={flat && height >= 6 ? 1 : 0}
     >
+      {flat && (
+        <text
+          fg={active ? theme.colors.primary : theme.colors.mutedForeground}
+          flexShrink={0}
+          height={1}
+          paddingLeft={1}
+          truncate
+          wrapMode="none"
+        >
+          <strong>{title}</strong>
+        </text>
+      )}
       {header && pinned && (
         <box
           flexDirection="column"

@@ -9,8 +9,8 @@ import { RunStream, type RunStreamView } from "~/components/blocks/run-stream";
 import type { DashboardSelection } from "~/tui/state/dashboard-model";
 import type { InspectorTab } from "~/tui/state/dashboard-state";
 import { STREAM_TAIL_LINES } from "~/tui/state/run-stream";
+import { inspectedTab, inspectRun } from "../fixtures/inspector";
 import { ignore, renderFrame } from "../frame";
-import { inspectedTab, inspectRun } from "./fixtures-b";
 
 const size = { height: 24, width: 72 };
 

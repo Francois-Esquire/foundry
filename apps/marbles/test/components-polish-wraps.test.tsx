@@ -16,13 +16,13 @@ import { Log } from "../src/components/ui/log";
 import { Tabs } from "../src/components/ui/tabs";
 import { feedItem, feedMeta } from "../src/tui/state/feed-model";
 import { usageBreakdown } from "../src/tui/state/usage-format";
+import { Narrow as NarrowRunOverview } from "../stories/blocks/run-overview.stories";
 import {
   mediaEntry,
   pendingEntry,
   summaryEntry,
-} from "../stories/blocks/fixtures-a";
-import { runOverviewView } from "../stories/blocks/fixtures-b";
-import { Narrow as NarrowRunOverview } from "../stories/blocks/run-overview.stories";
+} from "../stories/fixtures/feed";
+import { runOverviewView } from "../stories/fixtures/inspector";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 import { mount, unmount } from "./helpers/render";
 

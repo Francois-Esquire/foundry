@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
 import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
+import { openMedia, readImage } from "~/host/media";
 import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
@@ -21,6 +22,7 @@ import {
   loadProviderSettings,
 } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
+import { clientInventory } from "./client-inventory";
 
 const ACTIVE_REFRESH_MS = 500;
 const IDLE_REFRESH_MS = 2000;
@@ -277,14 +279,19 @@ function describeState(summary: WorkspaceSummary): string {
     : `workspace ${summary.state}: ${summary.error}`;
 }
 
+interface SessionSnapshot extends DashboardSnapshot {
+  readonly placeholder?: boolean;
+}
+
 function placeholderSnapshot(
   summary: WorkspaceSummary,
   feed: DashboardSnapshot["feed"]
-): DashboardSnapshot {
+): SessionSnapshot {
   return {
     definitions: [],
     feed,
     mode: "live",
+    placeholder: true,
     runs: [],
     status: describeState(summary),
     triggers: [],
@@ -304,7 +311,7 @@ function remoteSession(
   let workspaces: readonly WorkspaceSummary[] = [attached];
   let currentId = attached.id;
   let connection: WorkspaceConnection = client.workspace(attached);
-  let lastSnapshot: DashboardSnapshot | undefined;
+  let lastSnapshot: SessionSnapshot | undefined;
   const subscriptions = new Map<string, () => void>();
   let gone: WorkspaceSummary | undefined;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -320,6 +327,7 @@ function remoteSession(
     const summary = current();
     return {
       ...(summary.error === undefined ? {} : { error: summary.error }),
+      loading: lastSnapshot?.placeholder,
       state: summary.state,
       workspaces,
     };
@@ -417,10 +425,13 @@ function remoteSession(
   };
 
   const connectActions = (): void => {
+    const bound = connection;
     terminal.connect({
-      ...connection.actions,
-      providerUsage: (options) => connection.providerUsage(options),
-      rollSchedule: (key) => rollSchedule(connection, key),
+      inventory: clientInventory(client, currentId),
+      media: { open: openMedia, readImage },
+      ...bound.actions,
+      providerUsage: (options) => bound.providerUsage(options),
+      rollSchedule: (key) => rollSchedule(bound, key),
       settings,
       switchWorkspace,
     });

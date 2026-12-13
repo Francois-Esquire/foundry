@@ -21,6 +21,7 @@ type ThreadDataRenderer = (data: string) => ReactNode;
 
 export interface ThreadView {
   readonly content?: ThreadContent;
+  readonly history?: boolean;
   readonly images?: ReadonlyMap<string, Uint8Array>;
   readonly items: readonly ThreadItem[];
   readonly onOpen?: (source: string) => void;
@@ -238,7 +239,12 @@ function Tools({
 }) {
   const shown = expanded ? tools : tools.slice(-1);
   return (
-    <box flexDirection="column" flexShrink={0}>
+    <box
+      backgroundColor={theme.colors.muted}
+      flexDirection="column"
+      flexShrink={0}
+      paddingX={1}
+    >
       {tools.length > 1 && (
         <Action
           id={`thread-tools:${id}`}
@@ -254,7 +260,7 @@ function Tools({
   );
 }
 
-export function Thread({ items, ...view }: ThreadView) {
+export function Thread({ items, history, ...view }: ThreadView) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback((id: string) => {
     setExpanded((current) => {
@@ -266,7 +272,7 @@ export function Thread({ items, ...view }: ThreadView) {
     });
   }, []);
   const entries = threadEntries(items, view.content);
-  const earlier = Math.max(0, entries.length - SHOWN_ITEMS);
+  const earlier = history ? 0 : Math.max(0, entries.length - SHOWN_ITEMS);
   return (
     <box flexDirection="column" flexShrink={0}>
       {earlier > 0 && (
@@ -274,26 +280,28 @@ export function Thread({ items, ...view }: ThreadView) {
           {String(earlier)} earlier items not shown
         </text>
       )}
-      {entries
-        .slice(-SHOWN_ITEMS)
-        .map((entry) =>
-          entry.kind === "item" ? (
-            <Item
-              item={entry.item}
-              key={`${entry.item.type}:${entry.item.id}`}
-              {...view}
-            />
-          ) : (
-            <Tools
-              expanded={expanded.has(entry.id)}
-              id={entry.id}
-              key={`tools:${entry.id}`}
-              onToggle={toggle}
-              tools={entry.tools}
-              {...view}
-            />
-          )
-        )}
+      {entries.slice(earlier).map((entry, index) =>
+        entry.kind === "item" ? (
+          <box
+            flexShrink={0}
+            key={`${entry.item.type}:${entry.item.id}`}
+            marginTop={
+              history && index > 0 && entry.item.type === "thread-text" ? 1 : 0
+            }
+          >
+            <Item item={entry.item} {...view} />
+          </box>
+        ) : (
+          <Tools
+            expanded={expanded.has(entry.id)}
+            id={entry.id}
+            key={`tools:${entry.id}`}
+            onToggle={toggle}
+            tools={entry.tools}
+            {...view}
+          />
+        )
+      )}
     </box>
   );
 }

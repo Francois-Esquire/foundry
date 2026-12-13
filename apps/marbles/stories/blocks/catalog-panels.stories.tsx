@@ -1,8 +1,8 @@
 import { defineStories, story } from "textbook-sh";
 import { DefinitionsBlock, TriggersBlock } from "~/components/blocks/catalog";
 import { CatalogPanels } from "~/components/blocks/catalog-panels";
+import { definitionItems, triggerItems } from "../fixtures/feed";
 import { ignore, renderFrame } from "../frame";
-import { definitionItems, triggerItems } from "./fixtures-a";
 
 const selectedTrigger = triggerItems.find((item) => item.selected)?.id;
 const selectedDefinition = definitionItems.find((item) => item.selected)?.id;

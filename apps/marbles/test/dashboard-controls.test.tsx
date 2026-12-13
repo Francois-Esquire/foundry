@@ -17,7 +17,6 @@ import {
   unmount,
 } from "./helpers/render";
 
-const SELECTED_FAILURE = /› ▸ check-api +failed\b/;
 const WRITE_STEP = /Step\s+: write/;
 const WORKSPACE_PICKER_BORDER = /╭─Workspaces/g;
 
@@ -48,6 +47,11 @@ function render(snapshot: DashboardSnapshot, actions?: RunActions) {
   return mount(
     <DashboardView actions={actions} onClose={close} snapshot={snapshot} />
   );
+}
+
+async function openRunningRun(ui: Awaited<ReturnType<typeof render>>) {
+  await press(ui, "TAB");
+  await press(ui, "RETURN");
 }
 
 const STEER_WRITE =
@@ -83,11 +87,13 @@ test.each(["approval", "question"] as const)(
       attention === "approval" ? "Waiting for approval" : "Waiting for answer";
     const ui = await render(attentive, actions);
     expect(ui.captureCharFrame()).toContain(label);
-    await press(ui, "RETURN");
+    await openRunningRun(ui);
     expect(ui.captureCharFrame()).toContain(label);
-    await press(ui, "ESCAPE");
-    await press(ui, "a");
-    await press(ui, "RETURN");
+    await click(
+      ui,
+      `track:${selectionKey({ id: "run-104", kind: "run", stepId: "write" })}`
+    );
+    await press(ui, "o");
     expect(ui.captureCharFrame()).toMatch(WRITE_STEP);
     expect(ui.captureCharFrame()).toContain(label);
     await act(async () => ui.mockInput.pressKey("p"));
@@ -122,6 +128,8 @@ test("attention uses the warning badge colour", async () => {
     ),
   };
   const ui = await render(attentive);
+  await press(ui, "2");
+  await press(ui, "RETURN");
   const span = ui
     .captureSpans()
     .lines.flatMap((line) => line.spans)
@@ -134,7 +142,8 @@ test("attention uses the warning badge colour", async () => {
 test("run keys pause, steer, and cancel the selected step", async () => {
   const { actions, calls } = recordingActions();
   const ui = await render(dashboardSnapshot, actions);
-  expect(ui.captureCharFrame()).toContain("s steer · p pause · k cancel");
+  await openRunningRun(ui);
+  expect(ui.captureCharFrame()).toContain("s steer   p pause   k cancel");
   await act(async () => ui.mockInput.pressKey("p"));
   await flush(ui);
   expect(calls).toEqual([["pause", "run-104", "docs"]]);
@@ -192,8 +201,12 @@ test("a command live in a step takes a typed line, apart from steering its agent
     ),
   };
   const ui = await render(both, actions);
+  await openRunningRun(ui);
   expect(ui.captureCharFrame()).toContain("s interact");
   await act(async () => ui.mockInput.pressKey("s"));
+  await flush(ui);
+  expect(ui.captureCharFrame()).toContain("Tab to choose a live target");
+  await act(async () => ui.mockInput.pressTab());
   await flush(ui);
   expect(ui.captureCharFrame()).toContain(STEER_WRITE);
   await act(async () => ui.mockInput.pressTab());
@@ -213,6 +226,9 @@ test("a command live in a step takes a typed line, apart from steering its agent
 test("a step names its live agent, the input it waits for, and opens that question in the Feed", async () => {
   const waiting: DashboardSnapshot = {
     ...dashboardSnapshot,
+    feed: dashboardSnapshot.feed.map((entry) =>
+      entry.id === "feed-merge" ? { ...entry, step: "write" } : entry
+    ),
     runs: dashboardSnapshot.runs.map((run) =>
       run.id === "run-104"
         ? {
@@ -238,7 +254,8 @@ test("a step names its live agent, the input it waits for, and opens that questi
     ),
   };
   const ui = await render(waiting, recordingActions().actions);
-  await press(ui, "RETURN");
+  await openRunningRun(ui);
+  await press(ui, "o");
   const frame = ui.captureCharFrame();
   expect(frame).toContain("Live now");
   expect(frame).toContain(
@@ -247,19 +264,17 @@ test("a step names its live agent, the input it waits for, and opens that questi
   expect(frame).toContain("Waiting for answer · i answer");
   await press(ui, "i");
   expect(ui.captureCharFrame()).toContain("Merge the docs update?");
-  expect(ui.captureCharFrame()).toContain("reader");
+  expect(ui.captureCharFrame()).toContain("Entry");
 });
 
 test("a settled run offers no controls and its keys do nothing", async () => {
   const { actions, calls } = recordingActions();
   const ui = await render(dashboardSnapshot, actions);
+  await press(ui, "3");
   await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
   const frame = ui.captureCharFrame();
-  expect(frame).toMatch(SELECTED_FAILURE);
+  expect(frame).toContain("check-api");
   expect(frame).not.toContain("s steer");
   expect(frame).not.toContain("p pause");
   expect(frame).not.toContain("k cancel");
@@ -273,6 +288,7 @@ test("a run control failure shows its message without an Error prefix", async ()
   const { actions } = recordingActions();
   actions.pause = () => Promise.reject(new Error("Step is not running here"));
   const ui = await render(dashboardSnapshot, actions);
+  await openRunningRun(ui);
   await press(ui, "p");
   expect(ui.captureCharFrame()).toContain("Step is not running here");
   expect(ui.captureCharFrame()).not.toContain("Error: Step");
@@ -292,6 +308,7 @@ test("a steer keeps its prompt and draft until it has been sent", async () => {
     return Promise.reject(new Error("Step is not listening"));
   };
   const ui = await render(dashboardSnapshot, actions);
+  await openRunningRun(ui);
   await press(ui, "p");
   await press(ui, "s");
   await act(async () => ui.mockInput.typeText("keep this"));
@@ -316,7 +333,7 @@ test("a steer keeps its prompt and draft until it has been sent", async () => {
   expect(frame).toContain("keep this");
 });
 
-test("header, tab, and footer clicks wait while a prompt is open", async () => {
+test("header clicks wait while a prompt is open", async () => {
   const { actions, calls } = recordingActions();
   const chosen: string[] = [];
   const choose = (id: string) => {
@@ -347,17 +364,12 @@ test("header, tab, and footer clicks wait while a prompt is open", async () => {
       snapshot={{ ...dashboardSnapshot, mode: "live", workspaceId: "foundry" }}
     />
   );
+  await openRunningRun(ui);
   await press(ui, "s");
   await act(async () => ui.mockInput.typeText("go on"));
   await flush(ui);
   const before = ui.captureCharFrame();
-  for (const id of [
-    "nav:workspaces",
-    "view:settings",
-    "view:logs",
-    "view:catalog",
-    "view:feed",
-  ]) {
+  for (const id of ["nav:workspaces", "nav:search", "nav:settings"]) {
     await click(ui, id);
     expect(ui.captureCharFrame()).toBe(before);
   }
@@ -370,35 +382,22 @@ test("header, tab, and footer clicks wait while a prompt is open", async () => {
   expect(ui.captureCharFrame().match(WORKSPACE_PICKER_BORDER)).toBeNull();
 });
 
-test("details buttons wait while a prompt is open", async () => {
+test("inspector breadcrumb clicks wait while a prompt is open", async () => {
   const { actions, calls } = recordingActions();
-  const rolled: string[] = [];
-  const roll = (id: string) => {
-    rolled.push(id);
-    return Promise.resolve();
-  };
-  const ui = await mount(
-    <DashboardView
-      actions={actions}
-      onClose={close}
-      onRollSchedule={roll}
-      snapshot={dashboardSnapshot}
-    />
+  const ui = await render(dashboardSnapshot, actions);
+  await openRunningRun(ui);
+  await click(
+    ui,
+    `track:${selectionKey({ id: "run-104", kind: "run", stepId: "write" })}`
   );
+  await press(ui, "o");
   await press(ui, "s");
   await act(async () => ui.mockInput.typeText("go on"));
   await flush(ui);
-  const lines = ui.captureCharFrame().split("\n");
-  const row = lines.findIndex((line) => line.includes("Up next"));
-  const column = lines[row]?.indexOf("Up next") ?? -1;
-  await act(async () => {
-    await ui.mockMouse.click(column + 1, row);
-  });
-  await flush(ui);
-  expect(ui.renderer.root.findDescendantById("schedule:run")).toBeDefined();
-  await click(ui, "schedule:run");
-  expect(rolled).toEqual([]);
+  expect(ui.renderer.root.findDescendantById("breadcrumb:run")).toBeDefined();
+  await click(ui, "breadcrumb:run");
   expect(calls).toEqual([]);
+  expect(ui.captureCharFrame()).toMatch(WRITE_STEP);
   expect(ui.captureCharFrame()).toContain(STEER_WRITE);
   await act(async () => ui.mockInput.pressEnter());
   await flush(ui);
@@ -426,7 +425,9 @@ test("a paused step resumes with an optional prompt", async () => {
     ),
   };
   const ui = await render(paused, actions);
-  expect(ui.captureCharFrame()).toContain("p resume · k cancel");
+  await press(ui, "3");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("p resume   k cancel");
   expect(ui.captureCharFrame()).not.toContain("s steer");
   await act(async () => ui.mockInput.pressKey("p"));
   await flush(ui);
@@ -445,6 +446,8 @@ test("a paused step resumes with an optional prompt", async () => {
     "focus on the tests",
   ]);
   const bare = await render(paused);
+  await press(bare, "3");
+  await press(bare, "RETURN");
   expect(bare.captureCharFrame()).not.toContain("p resume");
 });
 
@@ -497,17 +500,18 @@ test.each([
       ],
     };
     const ui = await render(snapshot, actions);
+    await openRunningRun(ui);
     const frame = ui.captureCharFrame();
     expect(frame).toContain("task: Background test run");
     expect(frame).not.toContain("[step] task:");
     await click(
       ui,
-      selectionKey({
+      `track:${selectionKey({
         activityId: "child",
         id: "run-104",
         kind: "run",
         sessionId: "child-session",
-      })
+      })}`
     );
     const selectedFrame = ui.captureCharFrame();
     expect(selectedFrame).toContain("Background test run");
@@ -611,9 +615,11 @@ function streamingActions() {
 test("the stream tab opens the run's live stream only while it is shown", async () => {
   const live = streamingActions();
   const ui = await render(dashboardSnapshot, live.actions);
-  await click(ui, selectionKey({ id: "run-104", kind: "run" }));
+  await openRunningRun(ui);
+  await press(ui, "]");
   await click(ui, "tab:overview");
   expect(live.opened).toEqual([]);
+  await press(ui, "]");
   await click(ui, "tab:stream");
   expect(live.opened).toEqual(["run-104"]);
   const waiting = await frameWith(ui, "Waiting for output");

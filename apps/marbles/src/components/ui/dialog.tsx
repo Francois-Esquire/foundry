@@ -173,7 +173,7 @@ export function Dialog({
       <box
         backgroundColor={theme.colors.background}
         border
-        borderColor={color}
+        borderColor={theme.border.color}
         borderStyle={theme.border.style}
         flexDirection="column"
         flexShrink={1}
@@ -185,7 +185,10 @@ export function Dialog({
         width="100%"
       >
         <text fg={color} flexShrink={0} marginBottom={shown.gaps ? 1 : 0}>
-          <strong>{title}</strong>
+          <strong>
+            {variant === "danger" ? "◆ " : "◒ "}
+            {title}
+          </strong>
         </text>
         <scrollbox
           contentOptions={CONTENT_OPTIONS}
@@ -216,6 +219,7 @@ export function Dialog({
           />
           <Action
             active={confirmFocused}
+            color={confirmFocused ? color : theme.colors.mutedForeground}
             id="dialog:confirm"
             label={`[ ${confirmLabel} ]`}
             onAction={choose}

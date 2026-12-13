@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "vitest";
-import { DashboardMetrics } from "../src/components/blocks/dashboard-metrics";
 import { FeedReader } from "../src/components/blocks/feed-reader";
 import {
   UsageBreakdown,
@@ -8,85 +7,17 @@ import {
 import { RunStream } from "../src/components/blocks/run-stream";
 import { FeedLayout } from "../src/components/layouts/feed";
 import { feedItem } from "../src/tui/state/feed-model";
-import { answeredEntry, cancelledEntry } from "../stories/blocks/fixtures-a";
+import { answeredEntry, cancelledEntry } from "../stories/fixtures/feed";
 import { frameWith, mount, unmount } from "./helpers/render";
 
 afterEach(unmount);
 
-const TIME_ROW_END = /run │$/;
 const PLURAL_ONE = /\b1 (turns|usage records)\b/;
 const BLANK_PANEL_ROW = /^│ *│$/;
 
 function rows(frame: string): string[] {
   return frame.split("\n").map((row) => row.trimEnd());
 }
-
-const metrics = {
-  counts: {
-    cancelled: 0,
-    complete: 4,
-    failed: 1,
-    queued: 0,
-    running: 1,
-    waiting: 0,
-  },
-  notes: [],
-  spend: { detail: "7 turns", value: "~$0.1601" },
-  successRate: "80%",
-};
-
-const rankings = {
-  elapsed: [
-    {
-      id: "summary",
-      ms: 95_000,
-      name: "summarize-day",
-      timing: "1m 35s · 1 run",
-    },
-    {
-      id: "release",
-      ms: 64_000,
-      name: "draft-release-notes",
-      timing: "1m 04s · 1 run",
-    },
-  ],
-  spend: [
-    {
-      amount: 0.118,
-      cost: { priced: true, value: "~$0.1180" },
-      id: "review",
-      name: "review-changes",
-    },
-    {
-      amount: 0.0712,
-      cost: { priced: true, value: "~$0.0712" },
-      id: "summary",
-      name: "summarize-day",
-    },
-  ],
-};
-
-test("both workflow rankings draw bars at 90 columns and stay inside their panels", async () => {
-  const ui = await mount(
-    <DashboardMetrics
-      height={24}
-      metrics={metrics}
-      rankings={rankings}
-      width={90}
-    />,
-    { height: 24, width: 90 }
-  );
-  const ranked = rows(ui.captureCharFrame()).filter(
-    (row) => row.includes("review-changes") || row.includes("summarize-day")
-  );
-  expect(ranked).toHaveLength(2);
-  for (const row of ranked) {
-    const [spend, time] = row.split("│ │");
-    expect(spend).toContain("█");
-    expect(time).toContain("█");
-    expect(row).toMatch(TIME_ROW_END);
-  }
-});
 
 const oneEach: UsageBreakdownView = {
   byAgent: [],

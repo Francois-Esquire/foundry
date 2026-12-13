@@ -187,8 +187,8 @@ vi.mock("~/process/client", async (importOriginal) => {
   };
 });
 
-const DARK_BACKGROUND = "#282828";
-const LIGHT_BACKGROUND = "#fbf1c7";
+const DARK_BACKGROUND = "#10141b";
+const LIGHT_BACKGROUND = "#f6f9fc";
 
 let dir: string;
 let state: string;

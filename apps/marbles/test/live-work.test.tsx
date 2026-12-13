@@ -139,7 +139,9 @@ test("two turns of the same agent and model in one step each carry their own ide
     />,
     { width: 200 }
   );
+  await press(ui, "TAB");
   await press(ui, "RETURN");
+  await press(ui, "o");
   const listed = ui.captureCharFrame();
   expect(lineWith(listed, "#3f2a9c")).toContain(
     "#3f2a9c agent reviewer claude-code/claude-sonnet-5-5 · session session-"
@@ -149,6 +151,9 @@ test("two turns of the same agent and model in one step each carry their own ide
   );
 
   await press(ui, "s");
+  expect(ui.captureCharFrame()).toContain("Tab to choose a live target");
+  await act(async () => ui.mockInput.pressTab());
+  await flush(ui);
   expect(lineWith(ui.captureCharFrame(), "steer review")).toContain(
     "steer review · #3f2a9c agent reviewer"
   );
@@ -217,7 +222,9 @@ test("a question from a child session waits on the turn that delegated it, not o
     />,
     { width: 200 }
   );
+  await press(ui, "TAB");
   await press(ui, "RETURN");
+  await press(ui, "o");
   const frameText = ui.captureCharFrame();
   expect(lineWith(frameText, "session parent-a")).toContain("i answer");
   expect(lineWith(frameText, "session parent-b")).toContain("s steer");

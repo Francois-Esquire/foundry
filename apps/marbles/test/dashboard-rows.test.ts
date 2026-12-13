@@ -1,21 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceSummary } from "~/model/connection";
 import {
-  runSelection,
   selectionKey,
   type TriggerSnapshot,
 } from "~/tui/state/dashboard-model";
 import {
   definitionRows,
-  latestRows,
   logLines,
   logLocation,
-  runListRows,
   triggerRows,
   workspaceDetails,
   workspaceRows,
 } from "~/tui/state/dashboard-rows";
-import { runRows } from "~/tui/state/dashboard-tree";
 import type { OperatingLogEntry } from "~/tui/state/operating-model";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 
@@ -138,58 +134,6 @@ describe("definitionRows", () => {
       ["definition:bare", undefined, false],
     ]);
     expect(rows[0]?.selection).toEqual({ id: "docs", kind: "definition" });
-  });
-});
-
-describe("runListRows", () => {
-  it("adds keys, cost display, step badges, and run ids at the root", () => {
-    const [run] = dashboardSnapshot.runs;
-    if (!run) {
-      throw new Error("fixture has no runs");
-    }
-    const rows = runListRows(
-      runRows([run], new Set([selectionKey(runSelection(run))])),
-      runSelection(run, { stepId: "find" })
-    );
-    const [root, step] = rows;
-    expect(root).toMatchObject({
-      cost: { priced: true, value: "~$0.0421+?" },
-      depth: 0,
-      key: selectionKey(runSelection(run)),
-      runId: "run-104",
-      selected: false,
-      status: { label: "running", tone: "info" },
-      step: false,
-    });
-    expect(step).toMatchObject({
-      depth: 1,
-      key: selectionKey(runSelection(run, { stepId: "find" })),
-      selected: true,
-      step: true,
-    });
-    expect(step?.runId).toBeUndefined();
-    expect(rows.find((row) => row.name === "Update documentation")?.cost).toBe(
-      undefined
-    );
-  });
-});
-
-describe("latestRows", () => {
-  it("selects the run an item belongs to", () => {
-    expect(
-      latestRows([
-        { at: 2, id: "a", run: { id: "run-1" }, text: "started" },
-        { at: 1, id: "b", text: "note" },
-      ])
-    ).toEqual([
-      {
-        at: 2,
-        id: "a",
-        selection: { id: "run-1", kind: "run" },
-        text: "started",
-      },
-      { at: 1, id: "b", text: "note" },
-    ]);
   });
 });
 

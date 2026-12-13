@@ -32,16 +32,23 @@ export function SetupFlow({
       width="100%"
     >
       <box
-        border
-        borderColor={theme.colors.primary}
-        borderStyle="rounded"
+        border={["left"]}
+        borderColor={theme.border.color}
         flexDirection="column"
         height={Math.min(maxHeight, Math.max(1, dimensions.height - 2))}
         paddingX={1}
+        paddingY={dimensions.height >= 18 ? 1 : 0}
         width={Math.min(80, Math.max(1, dimensions.width - 2))}
       >
-        <text fg={theme.colors.primary} flexShrink={0}>
-          <strong>marbles · {title}</strong>
+        <text
+          fg={theme.colors.foreground}
+          flexShrink={0}
+          marginBottom={dimensions.height >= 18 ? 1 : 0}
+        >
+          <span fg={theme.colors.accent}>
+            <strong>◒ marbles</strong>
+          </span>{" "}
+          · <strong>{title}</strong>
         </text>
         <scrollbox
           flexGrow={1}

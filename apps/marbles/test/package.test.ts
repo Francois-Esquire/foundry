@@ -32,65 +32,53 @@ import { expect, test } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { stateDatabase } from "~/layout";
-import { recordSpawned } from "~/process/spawned";
-import { testHome } from "./helpers/home";
+import { type TestHome, testHome } from "./helpers/home";
 import { rawMcpSession, strayLines } from "./helpers/mcp-stdio";
+import { openTerminal } from "./helpers/screen";
+
+const ACTIVITY_HEADING = /Activity \d+/;
+const IN_PROGRESS_HEADING = /In progress \d+/;
 
 async function inspectDashboard(
   cli: string,
   cwd: string,
-  command: readonly string[],
-  env?: Record<string, string>
+  home: TestHome,
+  cols: number,
+  env = home.env
 ) {
-  let output = "";
-  const child = spawn([cli, ...command], {
-    cwd,
-    ...(env === undefined ? {} : { env }),
-    terminal: {
-      cols: 120,
-      data(_terminal, bytes) {
-        output += Buffer.from(bytes).toString();
-      },
-      rows: 40,
-    },
-  });
-  recordSpawned(child.pid, true);
-  async function waitFor(text: string, timeoutMs = 15_000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!output.includes(text)) {
-      if (Date.now() > deadline || child.exitCode !== null) {
-        throw new Error(
-          `Missing ${text} in terminal output: ${output.slice(-3000)}`
-        );
-      }
-      await sleep(25);
-    }
-  }
+  const terminal = openTerminal(home, [cli], { cols, cwd, env, rows: 40 });
+  const { child } = terminal;
   try {
     const deadline = Date.now() + 20_000;
     while (
       !(
-        output.includes("Open this workspace") ||
-        output.includes("Press Enter to enter")
+        (await terminal.shown("Open this workspace")) ||
+        (await terminal.shown("Press Enter to enter"))
       )
     ) {
       if (Date.now() > deadline || child.exitCode !== null) {
         throw new Error(
-          `Missing startup screen in terminal output: ${output.slice(-3000)}`
+          `Missing startup screen in terminal output: ${await terminal.text()}`
         );
       }
       await sleep(25);
     }
-    if (output.includes("Open this workspace")) {
-      child.terminal?.write("\r");
-      await waitFor("Press Enter to enter");
+    if (await terminal.shown("Open this workspace")) {
+      await terminal.send("\r");
     }
-    child.terminal?.write("\r");
-    await waitFor("Tab focus");
-    await sleep(50);
-    child.terminal?.write("q");
-    await waitFor("Quit Marbles?");
-    child.terminal?.write("\x03");
+    await terminal.see("Press Enter to enter", 0, 15_000);
+    await terminal.send("\r");
+    await terminal.see("Tab In progress", 0, 15_000);
+    const dashboard = await terminal.text();
+    await terminal.send("\t");
+    await terminal.see("Tab Activity");
+    const afterTab = await terminal.text();
+    await terminal.send("C");
+    await terminal.see("1 Triggers");
+    const catalog = await terminal.text();
+    await terminal.send("q");
+    await terminal.see("Quit Marbles?");
+    await terminal.send("\x03");
     const closeDeadline = Date.now() + 8000;
     while (child.exitCode === null) {
       if (Date.now() > closeDeadline) {
@@ -98,11 +86,9 @@ async function inspectDashboard(
       }
       await sleep(25);
     }
-    return { code: await child.exited, output };
+    return { afterTab, catalog, dashboard, exitCode: await child.exited };
   } finally {
-    child.kill();
-    await child.exited;
-    child.terminal?.close();
+    await terminal.dispose();
   }
 }
 
@@ -572,10 +558,14 @@ test("consumer peer repairs omit development tooling and preserve the dashboard"
     const home = testHome();
     const env = { ...home.env, DEV: "false" };
     expect(run(cli, ["list"], consumer, env)).toContain("[step] repaired");
-    const terminal = await inspectDashboard(cli, consumer, [], env);
-    expect(terminal.code).toBe(0);
-    expect(terminal.output).toContain("Triggers");
-    expect(terminal.output).toContain("Runs");
+    const screens = await inspectDashboard(cli, consumer, home, 76, env);
+    expect(screens.dashboard).toContain("Runs");
+    expect(screens.dashboard).toMatch(ACTIVITY_HEADING);
+    expect(screens.dashboard).not.toMatch(IN_PROGRESS_HEADING);
+    expect(screens.afterTab).toMatch(IN_PROGRESS_HEADING);
+    expect(screens.afterTab).not.toMatch(ACTIVITY_HEADING);
+    expect(screens.catalog).toContain("1 Triggers");
+    expect(screens.exitCode).toBe(0);
   } finally {
     rmSync(consumer, { force: true, recursive: true });
   }
@@ -899,10 +889,13 @@ console.log(nested.text, "|", typeof PromptError === "function");
     const marbles = (args: string[], env = home.env) =>
       run(cli, args, consumer, env);
     try {
-      const terminal = await inspectDashboard(cli, consumer, [], home.env);
-      expect(terminal.code).toBe(0);
-      expect(terminal.output).toContain("Triggers");
-      expect(terminal.output).toContain("Runs");
+      const screens = await inspectDashboard(cli, consumer, home, 120);
+      expect(screens.dashboard).toContain("Runs");
+      expect(screens.dashboard).toMatch(ACTIVITY_HEADING);
+      expect(screens.dashboard).toMatch(IN_PROGRESS_HEADING);
+      expect(screens.afterTab).toContain("Tab Activity");
+      expect(screens.catalog).toContain("1 Triggers");
+      expect(screens.exitCode).toBe(0);
       writeFileSync(join(consumer, ".env"), "MARBLES_PACKAGE_PROBE=dotenv\n");
       expect(run(cli, ["--help"], consumer)).toContain(
         "programmable workspace automation"

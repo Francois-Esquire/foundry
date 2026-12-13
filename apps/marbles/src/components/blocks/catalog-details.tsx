@@ -2,6 +2,7 @@ import { Action } from "~/components/ui/action";
 import { KeyValue } from "~/components/ui/key-value";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
+import { theme } from "~/components/ui/theme";
 import type { Fact } from "./activity-details";
 import { StatusLabel, type StatusView } from "./status-label";
 
@@ -42,7 +43,11 @@ function Configuration({
         onAction={onToggle}
         value="configuration"
       />
-      {configuration.expanded && <Text>{configuration.text}</Text>}
+      {configuration.expanded && (
+        <box backgroundColor={theme.colors.muted} paddingX={1}>
+          <Text>{configuration.text}</Text>
+        </box>
+      )}
     </>
   );
 }
@@ -68,7 +73,9 @@ export function CatalogDetails<S, F>({
   return (
     <box flexDirection="column" flexShrink={0} gap={1}>
       <Text>{details.description}</Text>
-      <KeyValue items={details.facts} />
+      <box border={["left"]} borderColor={theme.border.color} paddingLeft={1}>
+        <KeyValue items={details.facts} />
+      </box>
       {configuration && (
         <Configuration
           configuration={configuration}
@@ -77,6 +84,7 @@ export function CatalogDetails<S, F>({
       )}
       {onRollSchedule && (
         <Action
+          color={theme.colors.accent}
           id="schedule:run"
           label="r Run now"
           onAction={onRollSchedule}
@@ -86,6 +94,7 @@ export function CatalogDetails<S, F>({
       {onLaunch && (
         <Action
           active
+          color={theme.colors.accent}
           id="catalog:launch"
           label="l Launch"
           onAction={onLaunch}

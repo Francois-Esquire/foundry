@@ -22,11 +22,16 @@ export function KeyboardHelp({
       title="Keyboard help · Esc or ? closes"
     >
       {sections.map((section) => (
-        <box flexDirection="column" flexShrink={0} key={section.title}>
+        <box
+          flexDirection="column"
+          flexShrink={0}
+          key={section.title}
+          marginBottom={0}
+        >
           <text fg={theme.colors.primary}>
             <strong>{section.title}</strong>
           </text>
-          <KeyValue items={section.items} />
+          <KeyValue items={section.items} keyColor={theme.colors.accent} />
         </box>
       ))}
       <Text>

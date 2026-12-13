@@ -3,7 +3,6 @@ import type { Money, UsageTotal, WorkspaceUsage } from "~/model/usage";
 import {
   costCell,
   costLabel,
-  costView,
   tokensLabel,
   usageBreakdown,
 } from "~/tui/state/usage-format";
@@ -59,11 +58,6 @@ it("keeps a cost that rounds to a shown digit, a true zero, and the two-place fo
   expect(costLabel(priced({ amount: 3, currency: "EUR" }, "estimated"))).toBe(
     "3.00 EUR est."
   );
-});
-
-it("marks only priced cells as priced", () => {
-  expect(costView("$1.00")).toEqual({ priced: true, value: "$1.00" });
-  expect(costView("cost ?")).toEqual({ priced: false, value: "cost ?" });
 });
 
 it("labels a workspace breakdown and leaves out empty work outside runs", () => {

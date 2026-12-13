@@ -182,17 +182,16 @@ test("splash quit confirmation blocks entry and supports a second Ctrl+C", async
   expect(closed).toBe(true);
 });
 
-test("the dashboard entered from the splash opens on the overview of its snapshot", async () => {
+test("the dashboard entered from the splash opens on Control Room for its snapshot", async () => {
   const ui = await mount(
     <DashboardView onClose={close} snapshot={dashboardSnapshot} />,
     { height: 24, width: 70 }
   );
   expect(ui.captureCharFrame()).not.toContain("1 Triggers");
+  expect(ui.captureCharFrame()).toContain("Activity");
   expect(ui.captureCharFrame()).toContain("3 Runs");
-  expect(ui.captureCharFrame()).toContain("Active runs");
-  expect(ui.captureCharFrame()).toContain("1 running");
   expect(ui.captureCharFrame()).not.toContain("Overview  Input");
-  await press(ui, "m");
+  await press(ui, "2");
   expect(ui.captureCharFrame()).toContain("1 Triggers");
   expect(ui.captureCharFrame()).toContain("2 Marbles");
 });

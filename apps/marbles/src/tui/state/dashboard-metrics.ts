@@ -1,18 +1,13 @@
-import type {
-  DashboardMetricsView,
-  WorkflowRankingsView,
-} from "~/components/blocks/dashboard-metrics";
+import type { DashboardMetricsView } from "~/model/dashboard";
 import type { WorkspaceUsage } from "~/model/usage";
 import type { DashboardSnapshot } from "./dashboard-model";
 import {
   duration,
   type OperatingStats,
   operatingStats,
-  workflowRankings,
 } from "./operating-model";
 import {
   costCell,
-  costView,
   unattributedTurns,
   unreadableUsageRecords,
 } from "./usage-format";
@@ -60,26 +55,6 @@ function metricNotes(
       ? [`${usage.unsaved} unsaved turn${usage.unsaved === 1 ? "" : "s"}`]
       : []),
   ];
-}
-
-export function workflowRankingsView(
-  snapshot: DashboardSnapshot
-): WorkflowRankingsView {
-  const { elapsed, spend } = workflowRankings(snapshot);
-  return {
-    elapsed: elapsed.map(({ id, name, ms, runs }) => ({
-      id,
-      ms,
-      name,
-      timing: `${duration(ms)} · ${runs} ${runs === 1 ? "run" : "runs"}`,
-    })),
-    spend: spend.map(({ id, name, amount, cost }) => ({
-      amount,
-      cost: costView(costCell(cost)),
-      id,
-      name,
-    })),
-  };
 }
 
 export function dashboardMetrics(

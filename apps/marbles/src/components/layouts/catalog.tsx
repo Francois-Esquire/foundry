@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { theme } from "~/components/ui/theme";
 
 export function CatalogLayout({
   catalog,
@@ -15,7 +16,15 @@ export function CatalogLayout({
       <box flexBasis={0} flexDirection="column" flexGrow={2} minWidth={0}>
         {catalog}
       </box>
-      <box flexBasis={0} flexDirection="column" flexGrow={3} minWidth={0}>
+      <box
+        border={["left"]}
+        borderColor={theme.border.color}
+        flexBasis={0}
+        flexDirection="column"
+        flexGrow={3}
+        minWidth={0}
+        paddingLeft={1}
+      >
         {details}
       </box>
     </box>

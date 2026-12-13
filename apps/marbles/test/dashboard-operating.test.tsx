@@ -56,7 +56,7 @@ test("Logs lists run and Marbles lines, filters them, and opens a line's run at 
   expect(frame).toContain("[agents] no list price for openai/gpt-local");
   expect(frame).toContain("run-104 write");
   expect(frame).toContain("Following");
-  expect(frame).toContain("↑↓ select · Enter open run");
+  expect(frame).toContain("↑↓ select   Enter open run");
 
   await press(ui, "v");
   await press(ui, "v");
@@ -81,6 +81,7 @@ test("Logs lists run and Marbles lines, filters them, and opens a line's run at 
   expect(ui.captureCharFrame()).toContain("Paused");
   await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
+  await press(ui, "o");
   frame = ui.captureCharFrame();
   expect(frame).toMatch(ACTIVE_STEP);
   expect(frame).toMatch(STEP_COST);
@@ -88,15 +89,16 @@ test("Logs lists run and Marbles lines, filters them, and opens a line's run at 
 
 test("run and catalog details show attributed cost, unknowns, and where a definition was built", async () => {
   const ui = await render();
+  await press(ui, "TAB");
   await press(ui, "RETURN");
+  await press(ui, "o");
   expect(ui.captureCharFrame()).toMatch(RUN_COST);
   await press(ui, "ESCAPE");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, "ARROW_DOWN");
+  await press(ui, "ESCAPE");
+  await press(ui, "3");
   await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
+  await press(ui, "o");
   expect(ui.captureCharFrame()).toMatch(UNPRICED_RUN);
   await press(ui, "2");
   await press(ui, "RETURN");
@@ -163,12 +165,16 @@ function styledText(ui: Awaited<ReturnType<typeof render>>, text: string) {
 test("kind badges and status labels draw in the light palette once it is applied", async () => {
   applyTheme("light");
   const ui = await render();
-  expect(styledText(ui, "failed")?.bg.toInts()).toEqual(
-    RGBA.fromHex("#9d0006").toInts()
-  );
   await press(ui, "2");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  expect(styledText(ui, "failed")?.bg.toInts()).toEqual(
+    RGBA.fromHex("#b32937").toInts()
+  );
   expect(styledText(ui, "[workflow]")?.fg.toInts()).toEqual(
-    RGBA.fromHex("#b57614").toInts()
+    RGBA.fromHex("#175fa3").toInts()
   );
 });
 
@@ -199,7 +205,7 @@ function SettingsHost() {
 
 test("Settings changes the theme through the host and redraws in its palette", async () => {
   const ui = await mount(<SettingsHost />, { height: 30, width: 120 });
-  await click(ui, "view:settings");
+  await click(ui, "nav:settings");
   let frame = ui.captureCharFrame();
   expect(frame).toContain("Settings");
   expect(frame).toContain("Theme: Dark");
@@ -216,7 +222,7 @@ test("Settings changes the theme through the host and redraws in its palette", a
   expect(background?.bg.toInts()).toEqual(
     RGBA.fromHex(theme.colors.background).toInts()
   );
-  expect(theme.colors.background).toBe("#fbf1c7");
+  expect(theme.colors.background).toBe("#f6f9fc");
 });
 
 test("Settings scrolls to the chosen termCN theme and applies its palette", async () => {
@@ -239,7 +245,7 @@ test("Settings scrolls to the chosen termCN theme and applies its palette", asyn
 
 test("a theme change recolours the Feed entry beside the docked Settings", async () => {
   const ui = await mount(<SettingsHost />, { height: 40, width: 160 });
-  await press(ui, "F");
+  await press(ui, "RETURN");
   await press(ui, "S");
   await frameWith(ui, "The docs workflow rewrote");
   const bodyColour = async (hex: string) => {
@@ -259,13 +265,13 @@ test("a theme change recolours the Feed entry beside the docked Settings", async
       await sleep(25);
     }
   };
-  expect(await bodyColour("#ebdbb2")).toBe(
-    RGBA.fromHex("#ebdbb2").toInts().join()
+  expect(await bodyColour("#e3e8ee")).toBe(
+    RGBA.fromHex("#e3e8ee").toInts().join()
   );
   await press(ui, "ARROW_RIGHT");
   expect(ui.captureCharFrame()).toContain("Theme: Light");
-  expect(await bodyColour("#3c3836")).toBe(
-    RGBA.fromHex("#3c3836").toInts().join()
+  expect(await bodyColour("#192534")).toBe(
+    RGBA.fromHex("#192534").toInts().join()
   );
 });
 
@@ -300,7 +306,7 @@ function FailingSettingsHost() {
 
 test("a rejected settings save is reported, leaves nothing busy, and the next change goes through", async () => {
   const ui = await mount(<FailingSettingsHost />, { height: 30, width: 120 });
-  await click(ui, "view:settings");
+  await click(ui, "nav:settings");
   await press(ui, "ARROW_RIGHT");
   let frame = ui.captureCharFrame();
   expect(frame).toContain("fix or remove it");
@@ -372,7 +378,6 @@ test("at 80 columns, u opens every agent's and workflow's cost, more than five i
   );
   let frame = ui.captureCharFrame();
   expect(frame).not.toContain("By agent");
-  expect(frame).toContain("u usage");
   await press(ui, "u");
   frame = ui.captureCharFrame();
   expect(frame).toContain("Usage · every workflow and agent");
@@ -389,12 +394,12 @@ test("at 80 columns, u opens every agent's and workflow's cost, more than five i
   expect(frame).not.toContain("Usage · every workflow and agent");
 });
 
-test("the wide dashboard summarizes workflow spend and u shows the per-agent detail", async () => {
+test("the wide dashboard summarizes spend and u shows the per-agent detail", async () => {
   const ui = await mount(
     <DashboardView onClose={close} snapshot={manyAgents()} />,
     { height: 40, width: 120 }
   );
-  expect(ui.captureCharFrame()).toContain("Workflow spend");
+  expect(ui.captureCharFrame()).toContain("~$0.1601+?");
   expect(ui.captureCharFrame()).not.toContain("releaser");
   await press(ui, "u");
   expect(ui.captureCharFrame()).toContain("releaser: $0.0700 est.");

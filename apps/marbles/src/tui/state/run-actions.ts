@@ -1,6 +1,8 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { InputValues } from "~/lib/definitions/inputs";
 import type { LiveWork, StepInput } from "~/lib/runs/step-work";
+import { type DashboardSnapshot, flattenSteps } from "./dashboard-model";
+import { ownedElsewhere } from "./workspace-scope";
 
 export type Launcher = (
   name: string,
@@ -32,7 +34,7 @@ export type RunPrompt =
       readonly stepId: string;
     }
   | {
-      readonly chosen: number;
+      readonly chosen?: number;
       readonly kind: "send";
       readonly runId: string;
       readonly targets: readonly LiveWork[];
@@ -79,7 +81,33 @@ function promptLabel(prompt: RunPrompt): string {
 export function promptTarget(
   prompt: Extract<RunPrompt, { kind: "send" }>
 ): LiveWork | undefined {
-  return prompt.targets[prompt.chosen];
+  return prompt.chosen === undefined
+    ? undefined
+    : prompt.targets[prompt.chosen];
+}
+
+export function isLiveTarget(
+  snapshot: DashboardSnapshot,
+  prompt: Extract<RunPrompt, { kind: "send" }>,
+  target: LiveWork
+): boolean {
+  const run = snapshot.runs.find(
+    (item) => item.id === prompt.runId && !ownedElsewhere(item)
+  );
+  if (run?.status !== "running") {
+    return false;
+  }
+  return flattenSteps(run.steps).some(
+    ({ step }) =>
+      step.id === target.stepId &&
+      step.status === "running" &&
+      step.work?.some(
+        (work) =>
+          work.id === target.id &&
+          work.stepId === target.stepId &&
+          work.input === target.input
+      )
+  );
 }
 
 export function promptLabels(prompt: RunPrompt): readonly string[] {
@@ -92,5 +120,5 @@ export function promptLabels(prompt: RunPrompt): readonly string[] {
         promptLabel(prompt),
         `${inputVerb(target)} ${target.stepId} · #${target.id.slice(0, IDENTIFIER_WIDTH)} ›`,
       ]
-    : [promptLabel(prompt)];
+    : ["Tab to choose a live target ›"];
 }

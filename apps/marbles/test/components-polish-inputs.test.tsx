@@ -6,7 +6,7 @@ import { PromptBar } from "../src/components/blocks/prompt-bar";
 import { SearchBar } from "../src/components/blocks/search-bar";
 import { fitInputRow } from "../src/components/ui/input-row";
 import { feedItem } from "../src/tui/state/feed-model";
-import { pendingEntry } from "../stories/blocks/fixtures-a";
+import { pendingEntry } from "../stories/fixtures/feed";
 import { mount, type Rendered, unmount } from "./helpers/render";
 
 const ignore = () => undefined;

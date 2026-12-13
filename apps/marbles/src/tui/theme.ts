@@ -15,8 +15,8 @@ import {
 } from "~/model/settings";
 import termcnThemes from "~/model/termcn-themes.json";
 
-function builtIn(name: ThemeName): name is "dark" | "light" {
-  return name === "dark" || name === "light";
+function builtIn(name: ThemeName): name is keyof typeof BUILT_IN_PALETTES {
+  return Object.hasOwn(BUILT_IN_PALETTES, name);
 }
 
 export function terminalTheme(name: ThemeName) {

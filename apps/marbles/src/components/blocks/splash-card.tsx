@@ -26,11 +26,11 @@ export function SplashCard({
     <box
       alignItems="center"
       backgroundColor={theme.colors.background}
-      border
+      border={["top", "bottom"]}
       borderColor={
         state.status === "ready" ? theme.colors.accent : theme.border.color
       }
-      borderStyle="rounded"
+      borderStyle={theme.border.style}
       flexDirection="column"
       gap={compact ? 0 : 1}
       id="splash:card"
@@ -42,7 +42,7 @@ export function SplashCard({
       <ascii-font
         color={[
           theme.colors.primary,
-          theme.colors.warning,
+          theme.colors.secondary,
           theme.colors.accent,
         ]}
         font={
@@ -52,8 +52,8 @@ export function SplashCard({
         selectable={false}
         text="MARBLES"
       />
-      <text fg={theme.colors.mutedForeground} wrapMode="none">
-        {workspace} · workspace
+      <text fg={theme.colors.foreground} truncate wrapMode="none">
+        ◒ {workspace} · workspace
       </text>
       {state.status === "loading" ? (
         <LoadingIndicator label="Loading marbles" />

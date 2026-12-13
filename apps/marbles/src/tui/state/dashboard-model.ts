@@ -27,6 +27,7 @@ export type DashboardSelection =
   | { readonly kind: "definition"; readonly id: string }
   | {
       readonly kind: "run";
+      readonly workspace?: string;
       readonly id: string;
       readonly stepId?: string;
       readonly activityId?: string;
@@ -46,7 +47,7 @@ export function isSelected(
 }
 
 export function runSelection(
-  run: Pick<RunSnapshot, "id">,
+  run: Owned,
   within: Pick<
     Extract<DashboardSelection, { kind: "run" }>,
     "activityId" | "sessionId" | "stepId"
@@ -55,6 +56,7 @@ export function runSelection(
   return {
     id: run.id,
     kind: "run",
+    ...(run.workspace ? { workspace: run.workspace.id } : {}),
     ...within,
   };
 }
@@ -101,6 +103,13 @@ export function flattenSteps(
   ]);
 }
 
+export function resourceKey(
+  kind: string,
+  ...parts: readonly (string | undefined)[]
+): string {
+  return JSON.stringify([kind, ...parts.map((part) => part ?? null)]);
+}
+
 export function selectionKey(selection: DashboardSelection): string {
   if (selection.kind === "definition") {
     return JSON.stringify([selection.kind, selection.id]);
@@ -118,6 +127,7 @@ export function selectionKey(selection: DashboardSelection): string {
     selection.stepId ?? null,
     selection.sessionId ?? null,
     selection.activityId ?? null,
+    ...(selection.workspace ? [selection.workspace] : []),
   ]);
 }
 
@@ -181,7 +191,7 @@ export function resolveSelection(
       ? { definition, kind: "definition" }
       : { kind: "gone", selection };
   }
-  const run = snapshot.runs.find((item) => item.id === selection.id);
+  const run = snapshot.runs.find((item) => isSelected(item, selection));
   return run ? resolveRun(run, selection) : { kind: "gone", selection };
 }
 

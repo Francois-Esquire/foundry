@@ -60,6 +60,14 @@ export default defineConfig({
         extends: true,
         test: {
           exclude: [],
+          include: ["test/stories.test.ts"],
+          name: "stories",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          exclude: [],
           include: ["test/package.test.ts"],
           name: "package",
         },
