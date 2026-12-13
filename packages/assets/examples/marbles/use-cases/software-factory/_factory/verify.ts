@@ -7,7 +7,7 @@ import {
   step,
   tasks,
   workflow,
-  workspace,
+  worktree,
 } from "@foundry.sh/marbles";
 import { Output } from "ai";
 import { z } from "zod";
@@ -22,21 +22,20 @@ const checked = z.object({ exitCode: z.number(), output: z.string() });
 
 const tests = step("factory-tests")
   .input(changeInput)
-  .do(({ commit }) =>
-    workspace.current.git.withWorktree({ base: commit }, async () => {
-      const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
-        check: false,
-      });
-      const result =
-        install.exitCode === 0
-          ? await run.exec(["bun", "test"], { check: false })
-          : install;
-      return {
-        exitCode: result.exitCode,
-        output: `${result.stdout}${result.stderr}`.slice(-4000),
-      };
-    })
-  );
+  .do(async ({ commit }) => {
+    await using wt = await worktree.create({ base: commit });
+    const install = await wt.exec(["bun", "install", "--frozen-lockfile"], {
+      check: false,
+    });
+    const result =
+      install.exitCode === 0
+        ? await wt.exec(["bun", "test"], { check: false })
+        : install;
+    return {
+      exitCode: result.exitCode,
+      output: `${result.stdout}${result.stderr}`.slice(-4000),
+    };
+  });
 
 const reviewer = agent({
   name: "factory-reviewer",
@@ -46,24 +45,24 @@ const reviewer = agent({
 
 const review = step("factory-review")
   .input(changeInput)
-  .do(({ commit, task }) =>
-    workspace.current.git.withWorktree({ base: commit }, async () => {
-      const earlier = (await tasks.get(task))?.metadata.reviewer as
-        | SessionRef
-        | undefined;
-      const session = await reviewer.session(
-        earlier ? { session: earlier } : {}
-      );
-      const reply = await session.generate(
-        `${await brief(task)}\n\nReview ${commit}.`,
-        { output: Output.object({ schema: findings }) }
-      );
-      await tasks.update(task, {
-        metadata: { reviewer: JSON.parse(JSON.stringify(session.ref)) },
-      });
-      return findings.parse(reply.output);
-    })
-  );
+  .do(async ({ commit, task }) => {
+    await using wt = await worktree.create({ base: commit });
+    const earlier = (await tasks.get(task))?.metadata.reviewer as
+      | SessionRef
+      | undefined;
+    const session = await reviewer.session({
+      cwd: wt.root,
+      ...(earlier ? { session: earlier } : {}),
+    });
+    const reply = await session.generate(
+      `${await brief(task)}\n\nReview ${commit}.`,
+      { output: Output.object({ schema: findings }) }
+    );
+    await tasks.update(task, {
+      metadata: { reviewer: JSON.parse(JSON.stringify(session.ref)) },
+    });
+    return findings.parse(reply.output);
+  });
 
 const evidence = artifact({
   name: "Factory verification",

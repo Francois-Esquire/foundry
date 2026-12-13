@@ -178,6 +178,7 @@ describe("portable authoring and export-based registration", () => {
       "defineConfig",
       "durable",
       "feed",
+      "git",
       "models",
       "monitor",
       "observe",
@@ -191,6 +192,7 @@ describe("portable authoring and export-based registration", () => {
       "usage",
       "workflow",
       "workspace",
+      "worktree",
     ]);
 
     const review = skills.define({

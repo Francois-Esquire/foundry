@@ -181,6 +181,22 @@ export class Git implements WorkspaceGit {
     }
   }
 
+  async head(): Promise<string> {
+    const output = await this.run(this.root, ["rev-parse", "HEAD"]);
+    return output.trim();
+  }
+
+  async isDirty(): Promise<boolean> {
+    const snapshot = await this.status();
+    if (snapshot.kind === "repository") {
+      return snapshot.paths.length > 0;
+    }
+    if (snapshot.kind === "unavailable") {
+      throw new Error(snapshot.reason);
+    }
+    throw new Error(`${this.root} is not a git repository`);
+  }
+
   async hasBranch(name: string): Promise<boolean> {
     try {
       await this.run(this.root, [
@@ -212,29 +228,28 @@ export class Git implements WorkspaceGit {
       );
   }
 
-  async worktree(options: WorktreeOptions): Promise<Worktree> {
-    if (
-      options.branch !== undefined &&
-      (await this.hasBranch(options.branch))
-    ) {
+  async worktree(options: WorktreeOptions = {}): Promise<Worktree> {
+    const base = options.base ?? "HEAD";
+    const exists =
+      options.branch !== undefined && (await this.hasBranch(options.branch));
+    if (exists && !options.reuse) {
       throw new Error(
-        `branch "${options.branch}" already exists; pass a new branch, or check it out with worktree({ base: "${options.branch}" })`
+        `branch "${options.branch}" already exists; pass a new branch, set reuse: true, or check it out with worktree({ base: "${options.branch}" })`
       );
     }
     const root = await realpath(
       await mkdtemp(join(options.home ?? tmpdir(), "worktree-"))
     );
+    let args: string[];
+    if (options.branch === undefined) {
+      args = ["worktree", "add", "--detach", "--", root, base];
+    } else if (exists) {
+      args = ["worktree", "add", "--", root, options.branch];
+    } else {
+      args = ["worktree", "add", "-b", options.branch, "--", root, base];
+    }
     try {
-      await this.run(this.root, [
-        "worktree",
-        "add",
-        ...(options.branch === undefined
-          ? ["--detach"]
-          : ["-b", options.branch]),
-        "--",
-        root,
-        options.base,
-      ]);
+      await this.run(this.root, args);
     } catch (error) {
       await rm(root, { force: true, recursive: true }).catch(() => undefined);
       throw error;

@@ -112,11 +112,13 @@ export type {
   TurnInput,
   TurnOptions,
   WorkspaceDefinition,
+  WorkspaceGit,
   WorkspaceHandle,
   WorkspaceInstance,
   WorkspaceWorktree,
   WorktreeBranchContext,
   WorktreeCleanup,
+  WorktreeOptions,
   WorktreePolicy,
 } from "~/lib/definitions/types";
 export { durable } from "~/lib/durable";
@@ -150,6 +152,12 @@ export { step, workflow } from "./builder";
 export type { MarblesConfig, PoolConfig } from "./config";
 export { defineConfig } from "./config";
 export { feed } from "./feed";
+export type {
+  GitResource,
+  WorktreeHandle,
+  WorktreeResource,
+} from "./git";
+export { git, worktree } from "./git";
 export type { AgentSpec, DefineAgent } from "./instances";
 export type {
   Enqueued,

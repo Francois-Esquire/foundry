@@ -63,6 +63,10 @@ describe("Git status", () => {
     const repo = Git.at(root);
 
     expect(await repo.status(), "clean").toEqual(onMain());
+    expect(await repo.isDirty(), "clean isDirty").toBe(false);
+    expect(await repo.head(), "head matches rev-parse").toBe(
+      (await runGit(root, "rev-parse", "HEAD")).trim()
+    );
 
     await writeTree(root, {
       "both.md": "both staged",
@@ -73,6 +77,8 @@ describe("Git status", () => {
     await runGit(root, "add", "staged.md", "both.md");
     await writeTree(root, { "both.md": "both staged and then edited again" });
     await runGit(root, "mv", "old-name.md", "new-name.md");
+
+    expect(await repo.isDirty(), "dirty isDirty").toBe(true);
 
     expect(await repo.status(), "after changes and a rename").toEqual(
       onMain(
@@ -163,6 +169,10 @@ describe("Git status", () => {
     expect(await Git.at(plain).status(), "plain directory").toEqual({
       kind: "none",
     });
+    await expect(
+      Git.at(plain).isDirty(),
+      "plain directory isDirty"
+    ).rejects.toThrow("is not a git repository");
     expect(await Git.at(gone).status(), "directory that is gone").toEqual({
       kind: "none",
     });
@@ -350,7 +360,11 @@ describe("Git worktrees", () => {
     expect(await repo.worktrees(), "after remove").toEqual([]);
     expect(await readdir(home), "home after remove").toEqual([]);
 
-    const defaulted = await repo.worktree({ base: "main" });
+    const defaulted = await repo.worktree();
+    expect(defaulted.branch, "default worktree is detached").toBeNull();
+    expect(await defaulted.head(), "default worktree base is HEAD").toBe(
+      await repo.head()
+    );
     expect(
       defaulted.root.startsWith(repository),
       "default home outside the repository"
@@ -360,6 +374,34 @@ describe("Git worktrees", () => {
       "default home in the temp directory"
     ).toBe(true);
     await defaulted.remove();
+
+    await runGit(repository, "branch", "existing/feature");
+    const reused = await repo.worktree({
+      branch: "existing/feature",
+      home,
+      reuse: true,
+    });
+    expect(reused.branch, "reused branch").toBe("existing/feature");
+    expect(await reused.status(), "reused branch status (attached)").toEqual({
+      branch: "existing/feature",
+      detached: false,
+      kind: "repository",
+      paths: [],
+    });
+    await reused.remove();
+
+    const createdWithReuse = await repo.worktree({
+      branch: "fresh/feature",
+      home,
+      reuse: true,
+    });
+    expect(createdWithReuse.branch, "created branch with reuse: true").toBe(
+      "fresh/feature"
+    );
+    expect(await repo.hasBranch("fresh/feature"), "fresh branch exists").toBe(
+      true
+    );
+    await createdWithReuse.remove();
 
     const seen = await repo.withWorktree({ base: "main", home }, (tree) =>
       Promise.resolve(tree.root)

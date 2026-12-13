@@ -12,7 +12,7 @@ pillars.
 
 ### Top-level authoring entry (`@foundry.sh/marbles`)
 
-Portable, Web-standard entry point exporting **23 runtime values** across eight
+Portable, Web-standard entry point exporting **25 runtime values** across eight
 pillars plus error classes (and companion TypeScript types):
 
 ```ts
@@ -24,6 +24,7 @@ import {
   defineConfig,
   durable,
   feed,
+  git,
   models,
   monitor,
   observe,
@@ -40,6 +41,7 @@ import {
   usage,
   workflow,
   workspace,
+  worktree,
 } from "@foundry.sh/marbles";
 ```
 
@@ -49,7 +51,7 @@ import {
 | [Triggers](#triggers) | `schedule`, `monitor`, `observe` | [Core / Triggers](/marbles/core/triggers) |
 | [Runtime](#runtime) | `run`, `durable`, `bail`, `feed` | [Core / Runtime](/marbles/core/runtime) |
 | [Agents](#agents) | `agent`, `prompt`, `skills`, `models`, `usage` | [Core / Agents](/marbles/core/agents) |
-| [Environments](#environments) | `workspace`, `sandbox` | [Core / Environments](/marbles/core/environments) |
+| [Environments](#environments) | `workspace`, `git`, `worktree`, `sandbox` | [Core / Environments](/marbles/core/environments) |
 | [Tasks](#tasks) | `tasks` | [Core / Tasks](/marbles/core/tasks) |
 | [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](/marbles/core/artifacts) |
 | [Configuration](#configuration) | `defineConfig` | [Core / Configuration](/marbles/core/configuration) |
@@ -403,9 +405,45 @@ const loaded = await workspace.load({ path: "../docs" });
 
 - Operations: `root`, `files()`, `entries()`, `read(fileId)`,
   `save({ fileId, text, expectedDigest? })`, `createFile({ path, text })`,
-  `refresh()`, `scan()`, `summary()`, `git` (`status`, `diff`, `hasBranch`,
-  `withWorktree`, `worktree`).
+  `refresh()`, `scan()`, `summary()`, `git` (`head`, `isDirty`, `status`,
+  `hasBranch`, `withWorktree`, `worktree`, `worktrees`).
 - Observable via `observe(workspace, ...)`.
+
+### `git`
+
+```ts
+const head = await git.head();
+const dirty = await git.isDirty();
+const exists = await git.hasBranch("feature/x");
+const snapshot = await git.status();
+const active = await git.listWorktrees();
+```
+
+- Ambient Git handle bound to the active workspace or worktree (`root`,
+  `head()`, `isDirty()`, `hasBranch(name)`, `status()`, `listWorktrees()`).
+
+### `worktree`
+
+```ts
+await using wt = await worktree.create({
+  base: "HEAD",     // optional; defaults to "HEAD"
+  branch: "feat/x", // optional; detached when omitted
+  reuse: true,      // optional; check out existing branch without detached HEAD
+});
+await wt.exec(["bun", "test"]);
+const head = await wt.git.head();
+const dirty = await wt.git.isDirty();
+const files = await wt.files();
+```
+
+- `worktree.create(options?)` returns a `WorktreeHandle` implementing
+  `[Symbol.asyncDispose]()` (delegating to an idempotent `remove()`), plus
+  `root`, `branch`, `repository`, `git`, `exec(argv, options?)`, and workspace
+  file operations (`files()`, `entries()`, `read(...)`, `save(...)`,
+  `createFile(...)`, `refresh()`, `registration()`, `scan()`, `summary()`).
+- `worktree.current`: active run/workflow `WorkspaceWorktree | null` (matches
+  `run.worktree`).
+- `worktree.list()`: lists active worktrees in the current repository.
 
 ### `sandbox`
 

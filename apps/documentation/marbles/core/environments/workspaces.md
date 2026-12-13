@@ -23,7 +23,8 @@ export const listFiles = step("list-files").do(async () => {
 Available operations on a workspace handle include `root`, `files()`,
 `entries()`, `read(fileId)`, `save({ fileId, text, expectedDigest? })`,
 `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`, and `git`
-(`status`, `diff`, `hasBranch`, `withWorktree`, `worktree`).
+(`head`, `isDirty`, `status`, `hasBranch`, `withWorktree`, `worktree`,
+`worktrees`).
 
 ## Additional workspaces (`workspace({ path })`)
 
@@ -44,7 +45,23 @@ You can also load a workspace explicitly via `await workspace.load({ path })`.
 A workspace declaration sets context for Marbles operations and sandbox mounts.
 It does not restrict arbitrary Node or Bun filesystem calls.
 
-## Git worktrees
+## Git (`git`)
+
+Import `git` from `@foundry.sh/marbles` to inspect the active workspace or
+worktree repository without reaching through `workspace.current.git`:
+
+```ts
+import { git, step } from "@foundry.sh/marbles";
+
+export const repoCheck = step("repo-check").do(async () => ({
+  head: await git.head(),
+  dirty: await git.isDirty(),
+  hasMain: await git.hasBranch("main"),
+  worktrees: (await git.listWorktrees()).length,
+}));
+```
+
+## Git worktrees (`worktree`)
 
 Isolate edits or tests in a clean Git checkout in either of two ways:
 
@@ -67,26 +84,41 @@ workflow("fix-issue")
 ```
 
 Every step in the run inherits that worktree via `run.cwd`, `run.worktree`,
-and `workspace.current`.
+`worktree.current`, `git`, and `workspace.current`.
 
-### 2. Scoped worktree inside a step (`withWorktree`)
+### 2. Explicit worktree inside a step (`worktree.create`)
+
+Create an isolated worktree with `worktree.create(options?)` and let
+`await using` remove it automatically when the scope exits (or call
+`await wt.remove()` manually):
 
 ```ts
-import { run, step, workspace } from "@foundry.sh/marbles";
+import { step, worktree } from "@foundry.sh/marbles";
 
-export const inspectCommit = step("inspect-commit").do(() =>
-  workspace.current.git.withWorktree({ base: "HEAD" }, async (checkout) => {
-    const result = await run.exec(["git", "rev-parse", "HEAD"]);
-    return { revision: result.stdout.trim(), checkout: checkout.root };
-  })
-);
+export const verifyCommit = step("verify-commit").do(async () => {
+  await using wt = await worktree.create({ base: "HEAD" });
+  await wt.exec(["bun", "test"]);
+  return {
+    head: await wt.git.head(),
+    dirty: await wt.git.isDirty(),
+    checkout: wt.root,
+  };
+});
 ```
 
-- Commands, agent sessions, and `sandbox({ mount: "." })` opened inside the
-  callback automatically use the worktree directory.
+- `base` defaults to `"HEAD"`. Pass `branch` to create a new branch, and set
+  `reuse: true` to check out an existing branch cleanly without a detached HEAD.
+- Each `WorktreeHandle` exposes `root`, `branch`, `repository`, `git` (scoped to
+  the worktree), `exec(argv, options?)` (runs commands in `wt.root`), workspace
+  file operations (`files()`, `read(...)`, `save(...)`, etc.), `remove()`, and
+  `[Symbol.asyncDispose]()`.
+- Use `worktree.current` to read the active run/workflow worktree and
+  `worktree.list()` to list active worktrees in the repository.
 - Uncommitted files disappear when the worktree is cleaned up. Return a commit
   SHA or persist an [artifact](/marbles/core/artifacts) before cleanup so
   downstream steps have durable evidence.
+- `workspace.current.git.withWorktree(...)` remains supported for
+  callback-scoped worktrees.
 - `workspace` is also observable via `observe(workspace, ...)` for
   `workspace.created`, `workspace.updated`, `workspace.entries.changed`, and
   `workspace.removed`.

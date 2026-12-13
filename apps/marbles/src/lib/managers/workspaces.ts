@@ -90,7 +90,7 @@ function wrapGit<G extends WorkspaceGit>(
   context: ExecutionContext | undefined,
   ensureDir: ((path: string) => void) | undefined
 ): G {
-  const withHome = (options: WorktreeOptions): WorktreeOptions => {
+  const withHome = (options: WorktreeOptions = {}): WorktreeOptions => {
     const home = options.home ?? worktreeHome;
     if (home === undefined) {
       return options;
@@ -111,7 +111,7 @@ function wrapGit<G extends WorkspaceGit>(
               "workspace",
               target.root,
               "worktree",
-              options.branch ?? options.base,
+              options.branch ?? options.base ?? "HEAD",
             ],
             () => body(wrapped)
           );
@@ -120,7 +120,8 @@ function wrapGit<G extends WorkspaceGit>(
           ? current.run({ ...store, cwd: worktree.root }, run)
           : withinContext(context, run);
       }),
-    worktree: async (options) => wrap(await target.worktree(withHome(options))),
+    worktree: async (options?: WorktreeOptions) =>
+      wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
   };
   return new Proxy(target, {
