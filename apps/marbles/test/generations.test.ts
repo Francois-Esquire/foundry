@@ -50,6 +50,7 @@ afterEach(async () => {
 });
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
+const NOT_HOSTED_OR_FOUND_RE = /^(not_hosted|not_found)$/;
 
 function moduleText(
   fixture: Pick<Fixture, "gates" | "log">,
@@ -2356,6 +2357,67 @@ throw new Error("boom during failing attach");
       ]);
     } finally {
       client.close();
+    }
+  }, 120_000);
+
+  it("unregisters a started engine when WorkspaceRegistry.touch fails during attach so reattach loads fresh source", async () => {
+    const home = testHome({ providers: false });
+    const root = join(home.path, "project");
+    mkdirSync(root);
+    const source = join(root, "marbles.config.ts");
+    const touchMarker = join(home.path, "fail-touch");
+    writeFileSync(
+      source,
+      'import { step } from "@foundry.sh/marbles";\nexport const version = step("version").do(() => "v1");\n'
+    );
+    process.env.MARBLES_TEST_FAIL_TOUCH = touchMarker;
+    try {
+      daemons.push(
+        await startDaemon({
+          generationEntry: join(
+            import.meta.dirname,
+            "fixtures",
+            "generation-registry-hooks.ts"
+          ),
+          layout: home.layout,
+          print: () => undefined,
+        })
+      );
+      const client = await connect({ layout: home.layout, start: false });
+      try {
+        writeFileSync(touchMarker, "");
+        await expect(client.attach(source)).rejects.toThrow(
+          "injected restore failure"
+        );
+
+        const workspaceId = home.layout.workspace(root).id;
+        expect(await client.workspaces()).toEqual([]);
+        expect(await stored({ machine: home.layout }, workspaceId)).not.toBe(
+          true
+        );
+        await expect(
+          client.command("runs.roll", {
+            name: "version",
+            workspace: workspaceId,
+          })
+        ).rejects.toMatchObject({
+          code: expect.stringMatching(NOT_HOSTED_OR_FOUND_RE),
+        });
+
+        writeFileSync(
+          source,
+          'import { step } from "@foundry.sh/marbles";\nexport const version = step("version").do(() => "v2");\n'
+        );
+        const attached = await client.attach(source);
+        expect(attached.state).toBe("ready");
+        expect((await client.workspace(attached).roll("version")).value).toBe(
+          "v2"
+        );
+      } finally {
+        client.close();
+      }
+    } finally {
+      delete process.env.MARBLES_TEST_FAIL_TOUCH;
     }
   }, 120_000);
 });

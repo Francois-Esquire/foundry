@@ -1108,6 +1108,26 @@ async function main(): Promise<void> {
     };
   };
 
+  const assertHostActive = (message: string): void => {
+    if (stopping !== undefined || retiring !== undefined) {
+      throw codedError(STEWARD_RETRY_RETIRING_CODE, message);
+    }
+  };
+
+  const cleanupUncommittedHost = async (
+    all: HostedWorkspaces,
+    host: GenerationHost
+  ): Promise<void> => {
+    try {
+      await all.unregister(host.id, { unhost: false });
+    } catch (cleanupError) {
+      forwardLine(
+        host.id,
+        `failed to stop workspace after attach failure: ${messageOf(cleanupError)}`
+      );
+    }
+  };
+
   const hostNew = async (
     workspace: Workspace,
     config: string | null,
@@ -1138,30 +1158,20 @@ async function main(): Promise<void> {
         ignored
       )
     );
+    let loadedHost: GenerationHost | undefined;
+    let committed = false;
     try {
       const added = await all.register(
         { config, root: workspace.root },
         { markHosted: false }
       );
-      if (stopping !== undefined || retiring !== undefined) {
-        await all
-          .unregister(added.id, { unhost: false })
-          .catch(() => undefined);
-        throw codedError(
-          STEWARD_RETRY_RETIRING_CODE,
-          "this generation began to retire or stop as it loaded"
-        );
-      }
+      loadedHost = added;
+      assertHostActive("this generation began to retire or stop as it loaded");
       await workspaceRegistry.touch(workspace, config, { hosted: true });
-      if (retiring !== undefined) {
-        await all
-          .unregister(added.id, { unhost: false })
-          .catch(() => undefined);
-        throw codedError(
-          STEWARD_RETRY_RETIRING_CODE,
-          "this generation retired while committing attachment"
-        );
-      }
+      assertHostActive(
+        "this generation began to retire or stop while committing attachment"
+      );
+      committed = true;
       const loadedPrint = pendingPrints.get(workspace.id);
       if (loadedPrint !== undefined) {
         currentFingerprint = withSource(
@@ -1179,6 +1189,9 @@ async function main(): Promise<void> {
       setWorkspaceState(entry, "ready", { pid: process.pid });
       return entry.summary;
     } catch (error) {
+      if (loadedHost !== undefined && !committed) {
+        await cleanupUncommittedHost(all, loadedHost);
+      }
       setWorkspaceState(entry, "failed", { error: messageOf(error) });
       if (
         before?.hosted !== true &&
