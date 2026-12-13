@@ -2,7 +2,8 @@
   "extends": ["//"],
   "tasks": {
     "docs:build": {
-      "dependsOn": ["@foundry.sh/spyglass#build"]
+      "dependsOn": ["@foundry.sh/spyglass#build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     },
     "docs:dev": {
       "cache": false,
@@ -10,7 +11,11 @@
       "persistent": true
     },
     "typecheck": {
-      "dependsOn": []
+      "dependsOn": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
+    },
+    "docs:check": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     }
   }
 }

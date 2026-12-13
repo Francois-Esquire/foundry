@@ -1,0 +1,78 @@
+---
+title: How many kites can you fly?
+description: Match agent throughput to human review capacity before open pull requests pile up.
+author: Mike Tobia
+published: 2026-12-12T13:00:00Z
+chapter: 11
+stage: Coordination
+exercise: A week in the air
+topics: [Review, Tasks, Workspaces, Coordination]
+illustration: /art/spool.svg
+---
+
+import "./study.css";
+import Snippet from "../../../components/marbles-snippet.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import { StringStudy } from "./string-study";
+import source from "./dispatch.txt?raw";
+
+Two kite strings feel light in your hands. You can feel which one needs a little slack and which one is pulling hard. With six, you stop watching the sky and spend the whole afternoon untangling knots.
+
+<MarginNote label="The easy part" side="left">
+  Spinning up more agents is cheap. Finding more people who understand the codebase is not.
+</MarginNote>
+
+Everything up to this stage lived on your own machine for your own desk. The rules change the Monday morning five engineers bring coding agents to the same repository and ten pull requests sit open before lunch.
+
+## A week in the air
+
+Start a team with forty tickets on Monday. Each coding agent finishes one patch by noon each day. Every afternoon the team can review four patches, oldest first.
+
+<MarginNote label="Simple math">
+  Assume every ticket is the same size and every patch passes on the first try. Real queues are worse.
+</MarginNote>
+
+Start with six agents. Then drag the slider to eight. Watch how many more patches reach customers by Friday.
+
+<Figure caption="Each dark kite cleared review that afternoon. Each outline is a patch still waiting at closing time." wide>
+  <StringStudy client:visible />
+</Figure>
+
+Either way, twenty changes ship by Friday. Adding two more agents traded ten untouched tickets for ten extra patches sitting in the review queue. That trade is far from free.
+
+## The ten most expensive tabs
+
+On Monday, Support asks for a way to edit the email address on a customer receipt. By Wednesday, agents have opened separate patches for the form, the confirmation email, and the PDF template.
+
+Then Support clarifies the request. Customers do not want to replace the address; they want to CC their accountant while keeping the original.
+
+<MarginNote label="In the queue">
+  A ticket can hold a question. A patch has already picked an answer.
+</MarginNote>
+
+Editing an unstarted ticket takes thirty seconds. Reconciling three open patches that all assumed one recipient takes half an afternoon, plus merge conflicts across branches that drifted while waiting.
+
+## Cap work in flight
+
+Imagine clipping four clothespins to the board. A ticket takes a pin when an agent picks it up and keeps that pin until a reviewer merges or closes the pull request. Turn on the four-patch limit above, then check "Skip Wednesday's reviews." On Thursday morning all four pins are still out, so nobody starts a new patch until the queue clears.
+
+In Marbles, **[defineConfig](https://francois-esquire.github.io/foundry/marbles/core/configuration)** `pools` limits how many runs execute simultaneously. That limit alone gives the pin back the second the coding run finishes, even while the pull request still sits unreviewed.
+
+Track the tickets in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)**. Each `active` task holds a pin until a reviewer merges or closes the patch.
+
+Save this as `.foundry/marbles/dispatch.ts`. Have everyone claim work through `marbles trigger claim-next` in the same workspace.
+
+<Snippet source={source} download="dispatch.ts" />
+
+The `dispatch` pool lets one run at a time count the pins and claim a ticket. If two people ask for the last pin, the second run sees four active tickets and returns `waiting`. Starting a ticket outside this dispatcher bypasses the count. The `expectedRevision` and `requireReady` checks protect only the ticket you picked.
+
+Pair that cap with Git **[worktree](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces#git-worktrees)** isolation (`workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)`) so the agents that *are* in flight never step on each other's branch or working tree.
+
+## Count the hands
+
+Look at the five oldest open pull requests on your team right now. Write down the name of the person each one is waiting on.
+
+If four of them wait on the single engineer who understands billing, pair that engineer with a second reviewer this afternoon. Tomorrow your bottleneck doubles its capacity.
+
+There is one more question hiding inside every open pull request. When a reviewer writes *looks good*, what exactly have they agreed to authorize?

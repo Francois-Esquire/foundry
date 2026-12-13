@@ -165,9 +165,11 @@ output is `apps/documentation/dist/`; `apps/documentation/.blume/` holds the gen
 runtime. Both are ignored by Git. Stop the docs server before building because
 the build regenerates its runtime.
 The docs typecheck covers authored configuration and navigation.
-Knip excludes `apps/documentation/marbles/use-cases/**/_example/**` because those files are
-source snippets rendered by Markdown `<include>` elements, not executable
-modules in the documentation application.
+Edit [Marbles examples](packages/assets/examples/marbles/) and
+[Prompts screenshots](packages/assets/screenshots/prompts/) in `@foundry/assets`.
+Export each new file in its package manifest. Blume reads generated copies in
+`apps/documentation/_shared/`. Knip excludes the example files because the
+sites render them as source text.
 
 The CI **Documentation** job validates documentation without deployment
 permissions.

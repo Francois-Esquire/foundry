@@ -1,0 +1,30 @@
+---
+import SiteLayout from "../../layouts/site-layout.astro";
+import "../../styles/notes.css";
+
+const pages = [
+  ["/field-notes/", "Contents"],
+  ["/field-notes/try/", "Things to try"],
+  ["/field-notes/topics/", "Index"],
+];
+const description =
+  "A pocket guide to life on the Ranch. Start with one chore, a computer of your own and a little room to play.";
+const title =
+  pages.find(([url]) => url === Astro.url.pathname)?.[1] ?? "Contents";
+---
+<SiteLayout title={title==="Contents"?"Field Notes — Foundry":`${title} — Field Notes`} description={description}>
+  <div class="handbook wrap">
+    <header class="masthead">
+      <h1>Field <em>Notes</em></h1>
+      <p>{description}</p>
+      {title==="Contents" && <slot name="stages" />}
+      <img src="/art/notebook.svg" width="620" height="460" alt="" />
+    </header>
+    <div class="contents">
+      <nav aria-label="Browse Field Notes">
+        {pages.map(([url,name])=><a href={url} aria-current={title===name?"page":undefined}>{name}</a>)}
+      </nav>
+      <slot />
+    </div>
+  </div>
+</SiteLayout>

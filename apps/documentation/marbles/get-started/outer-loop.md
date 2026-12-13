@@ -12,23 +12,13 @@ across runs, or multiple producers.
 
 ## Start with a schedule or monitor
 
+The quickstart reviewer runs with your local harness's permissions, even
+when you're away. Configure the harness for [read-only access](/marbles/concepts/security)
+before you automate reviews of uncommitted work.
+
 Export a `schedule` or `monitor` from any file in `.foundry/marbles/`:
 
-```ts
-import { monitor, schedule } from "@foundry.sh/marbles";
-import { prePush } from "./pre-push";
-
-export const nightlyCheck = schedule(prePush).at({ hour: 2 });
-
-export const sourceWatch = monitor("src/**/*.ts")
-  .name("source")
-  .every("10m")
-  .do(({ files }) => {
-    if (files?.modified.length) {
-      return prePush();
-    }
-  });
-```
+<include>/_shared/marbles/triggers.ts</include>
 
 Start the background daemon with `marbles start`. Schedules tick on their clock
 and monitors poll on their cadence even after you close your terminal. Test the
@@ -44,7 +34,7 @@ ordering, put `tasks` and `observe` in the middle.
 Save this complete module in a scratch project as
 `.foundry/marbles/outer-loop.ts` (it needs no model account):
 
-<include>./_example/outer-loop.ts</include>
+<include>/_shared/marbles/outer-loop.ts</include>
 
 Four pieces make the loop work:
 

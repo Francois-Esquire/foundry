@@ -111,4 +111,4 @@ these references as you write them, in TypeScript and in skill, agent, and
 rule files. [Linting](/prompts/lint) covers the ESLint, Oxlint, and Biome rules
 that check them statically using `@foundry/prompts`.
 
-![One review written for Claude Code, Codex, and Pi, each reference highlighted in VS Code](./images/harnesses-dark.png)
+![One review written for Claude Code, Codex, and Pi, each reference highlighted in VS Code](../_shared/prompts/harnesses-dark.png)

@@ -3,7 +3,7 @@ import type { LabelFace, LabelFont, TextMeasure } from "../../layout/labels";
 const families: Record<LabelFace, string> = {
   Georgia: "Georgia, serif",
   SpyglassBody: "SpyglassBody, sans-serif",
-  SpyglassDisplay: "SpyglassDisplay, serif",
+  SpyglassDisplay: "var(--book)",
 };
 
 export function fontFamily(font: LabelFont): string {

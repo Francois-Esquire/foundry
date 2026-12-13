@@ -33,7 +33,7 @@ Create `.foundry/marbles/_eval/evaluate.ts`:
 <details>
 <summary>Complete evaluate.ts</summary>
 
-<include>./_example/evaluate.ts</include>
+<include>/_shared/marbles/use-cases/evaluations/evaluate.ts</include>
 
 </details>
 

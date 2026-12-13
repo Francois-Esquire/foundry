@@ -1,0 +1,65 @@
+---
+title: The same mistake twice.
+description: Turn yesterday's agent surprises into a small set of regression cards.
+chapter: 10
+stage: Stewardship
+exercise: Test the new rule
+topics: [Evaluations, Skills, Monitors, Agent husbandry]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/cards.svg
+---
+
+import Snippet from "../../../components/marbles-snippet.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import source from "./eval-triage.txt?raw";
+
+Once a dog finds a loose board under the fence, it will test that exact gap every morning until you nail it shut. Agents repeat their blind spots the same way.
+
+## Keep a drawer of mistakes
+
+The first time an agent misclassifies a note, you fix the output and move on. The second time, save the exact input that fooled it alongside the decision you expected.
+
+A dozen real failure cases in a small array will catch more regressions than an hour of eyeballing chat transcripts.
+
+## Test the new rule
+
+Suppose you tighten [the release-triage skill](/field-notes/a-whistle-it-already-knows/) with a blunt rule: *"Ignore any line that mentions an earlier version."* Decide what should happen on each card before turning it over.
+
+<details>
+  <summary>"v0.3 shipped with the old cookie fix."</summary>
+
+  Ignore it. The blunt rule gets this card right.
+</details>
+<details>
+  <summary>"Like v0.3, v0.4 needs the migration flag documented."</summary>
+
+  Ready. The blunt rule just threw away a real v0.4 requirement because it saw "v0.3" in the sentence.
+</details>
+<details>
+  <summary>"Could we drop the legacy cookie fallback in v0.4?"</summary>
+
+  Question. Nobody committed to removing it yet.
+</details>
+
+<MarginNote label="Keep a control card" side="left">
+  Always include one easy win, like "Bump Node floor to 22." Make sure a fix for an edge case does not break the obvious case.
+</MarginNote>
+
+## Run the cards in fresh sessions
+
+Save this standalone evaluation step as `.foundry/marbles/eval-triage.ts` and run **`marbles trigger eval-triage`**. Each card runs in a fresh session and saves the full comparison as a versioned artifact in the Feed.
+
+<Snippet source={source} download="eval-triage.ts" />
+
+Change one thing at a time. Edit the skill wording while keeping the model fixed, run `marbles trigger eval-triage` again, and compare the two artifact versions side by side. Once the skill behaves well across a few repetitions, keep the skill fixed and test a faster or cheaper model with `.extend()`.
+
+The [skill evaluation guide](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) expands this pattern to compare an agent with and without a skill across repeated trials.
+
+## Mending fences
+
+While you are reviewing an agent that has run quietly for a month, check its tool list too. Tools accumulate faster than people remove them. Strip away one permission the agent stopped needing and run your cards again.
+
+You can wire a **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** to [re-run evaluations whenever a skill file changes](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/watch). Keep generated reports outside the folder the monitor watches, or every finished report will trigger the next run in a loop.
+
+Up to now, every workflow has lived on your own machine for your own desk. Everything changes the week your whole team brings agents to the same repository.

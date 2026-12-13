@@ -1,4 +1,31 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "redirects": [
+    {
+      "source": "/ranch",
+      "destination": "/field-notes/the-ranch/",
+      "permanent": true
+    },
+    {
+      "source": "/blog",
+      "destination": "/field-notes/",
+      "permanent": true
+    },
+    {
+      "source": "/blog/teaching-a-kite-to-fly",
+      "destination": "/field-notes/how-many-kites-can-you-fly/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/teaching-a-kite-to-fly",
+      "destination": "/field-notes/how-many-kites-can-you-fly/",
+      "permanent": true
+    },
+    {
+      "source": "/blog/the-ranch",
+      "destination": "/field-notes/the-ranch/",
+      "permanent": true
+    }
+  ],
   "buildCommand": "cd ../.. && bun run build --filter=@foundry/website"
 }

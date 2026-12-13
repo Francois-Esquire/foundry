@@ -1,0 +1,183 @@
+.trial {
+  max-width: 745px;
+  margin: auto;
+  font-size: 16px;
+}
+.trial .scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.trial legend {
+  margin-bottom: 18px;
+  font: italic 32px var(--book);
+}
+.scenarios label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  cursor: pointer;
+}
+.scenarios input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+.scenarios label:has(:checked) {
+  font-weight: 600;
+}
+.trial small,
+.record dt {
+  font: 14px / 1.45 var(--mono);
+  color: var(--muted);
+}
+.trial small {
+  display: block;
+  margin-top: 24px;
+}
+.record {
+  margin-block: 20px 22px;
+}
+.record pre {
+  margin-block: 12px 24px;
+  font: clamp(14px, 1.27vw, 18px) / 1.8 var(--mono);
+  white-space: pre-wrap;
+}
+.record del {
+  color: var(--muted);
+}
+.record ins {
+  font-weight: 600;
+  text-decoration: none;
+}
+.record dl {
+  display: grid;
+  grid-template-columns: 6em 1fr;
+  gap: 9px;
+  align-items: baseline;
+}
+.record dd {
+  margin: 0;
+}
+.verdict {
+  margin-top: 1em;
+  font: italic 30px / 1.25 var(--book);
+  color: var(--ink);
+}
+.trial :where(form) label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.trial input[name="note"] {
+  display: block;
+  width: 100%;
+  padding: 12px 15px;
+  margin: 7px 0 20px;
+  font:
+    16px Inter,
+    sans-serif;
+  color: inherit;
+  background: transparent;
+  border: 1px solid #1c1a1770;
+  border-radius: 6px;
+}
+.trial button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+}
+.trial .text-link {
+  padding: 0;
+  color: inherit;
+  background: none;
+}
+.trial .text-link:hover {
+  text-decoration: underline;
+}
+@media (max-width: 740px) {
+  .trial .scenarios {
+    display: grid;
+    gap: 10px;
+  }
+  .record dl {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .record dd {
+    margin-bottom: 10px;
+  }
+}
+
+astro-island[ssr] .trial :is(.scenarios, form, .verdict) {
+  display: none;
+}
+.evidence {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  max-width: 520px;
+  padding: 0;
+  margin: 36px auto;
+  border: none;
+}
+.evidence legend,
+.evidence input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.evidence::before {
+  position: absolute;
+  top: 32px;
+  right: 10%;
+  left: 10%;
+  height: 18px;
+  pointer-events: none;
+  content: "";
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 18' preserveAspectRatio='none'%3E%3Cpath d='M0 6Q50 23 100 9T200 7T300 8T400 10' fill='none' stroke='%234b4136' stroke-dasharray='5 6' /%3E%3C/svg%3E")
+    center / 100% 100%;
+}
+.evidence label {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: 82px;
+  font: italic 22px var(--book);
+  cursor: pointer;
+  background: var(--paper);
+}
+.evidence label:has(:checked),
+.evidence label:hover {
+  text-decoration: underline;
+  text-underline-offset: 6px;
+}
+.evidence label:focus-within {
+  outline: 2px solid;
+  outline-offset: 5px;
+}
+.trial:has(input[value="Brief"]:checked) :is(.patch, .checks),
+.trial:has(input[value="Patch"]:checked) :is(.brief, .checks),
+.trial:has(input[value="Checks"]:checked) :is(.brief, .patch) {
+  display: none;
+}
+:where(.trial) :is(.brief, .patch, .checks) {
+  min-height: 8.5em;
+  margin-block: 0;
+}
+.brief small,
+.patch small {
+  margin: 0 0 12px;
+}
+.brief p {
+  font-size: 16px;
+}
+.trial .checks {
+  align-content: start;
+}

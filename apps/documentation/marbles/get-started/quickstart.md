@@ -13,15 +13,7 @@ The third adds an `agent` review using an installed Claude Code or Codex CLI.
 
 Save this file as `.foundry/marbles/inventory.ts`:
 
-```ts
-import { feed, step, workspace } from "@foundry.sh/marbles";
-
-export const inventory = step("inventory").do(async () => {
-  const files = await workspace.current.files();
-  feed.log(`Found ${files.length} files`);
-  return { files: files.length };
-});
-```
+<include>/_shared/marbles/inventory.ts</include>
 
 Exporting `inventory` registers it in the catalog. `workspace.current` points
 to your project root, `feed.log` writes to the run stream, and the returned
@@ -83,7 +75,7 @@ With an authenticated agent CLI and its
 [provider adapter](/marbles/get-started/installation#install-a-provider-adapter),
 add a reviewer beside lint and tests:
 
-<include>./_example/pre-push.ts</include>
+<include>/_shared/marbles/pre-push.ts</include>
 
 `agent(...)` declares instructions. Inside the step, `reviewer.generate(...)`
 runs one turn bound to the step's working directory, output stream, and

@@ -1,15 +1,10 @@
 <div align="center">
 
 <a href="https://foundry.sh">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.png" />
-    <img alt="Foundry — Tools that come apart. On purpose." src="docs/assets/readme-hero-light.png" width="100%" />
-  </picture>
+  <img alt="Foundry home" src="packages/assets/brand/foundry.png" width="84" height="84" />
 </a>
 
-<br />
-<br />
+# Foundry
 
 Foundry builds Marbles, a local TypeScript runtime for workflows that use coding agents.<br />
 The MIT-licensed libraries behind it live in this repository.
@@ -99,9 +94,9 @@ The [prompt library](packages/prompts/README.md) implements the dialects. The [l
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="apps/documentation/prompts/images/harnesses-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="apps/documentation/prompts/images/harnesses-light.png" />
-    <img alt="Portable prompt references highlighted in VS Code for Claude Code, Codex, and Pi" src="apps/documentation/prompts/images/harnesses-light.png" width="88%" />
+    <source media="(prefers-color-scheme: dark)" srcset="packages/assets/screenshots/prompts/harnesses-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="packages/assets/screenshots/prompts/harnesses-light.png" />
+    <img alt="Portable prompt references highlighted in VS Code for Claude Code, Codex, and Pi" src="packages/assets/screenshots/prompts/harnesses-light.png" width="88%" />
   </picture>
 </p>
 
@@ -121,6 +116,14 @@ Works runs desktop apps in sandboxes. Spyglass maps the packages and files in a 
 ---
 
 ## How it comes apart
+
+<a href="https://foundry.sh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.png" />
+    <img alt="Foundry — Tools that come apart. On purpose." src="docs/assets/readme-hero-light.png" width="100%" />
+  </picture>
+</a>
 
 Foundry is structured into strictly acyclic tiers ([ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md), [ADR-0002](docs/adr/0002-unified-authorization-control-plane.md), [ADR-0003](docs/adr/0003-domain-crud-and-store-conventions.md)). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports. Portable utilities such as the core path resolver also run on Deno. OS adapters live under `./node` and provider integrations under `./providers/*`.
 

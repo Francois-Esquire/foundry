@@ -1,0 +1,69 @@
+---
+title: The gate was open.
+description: Decide what an agent can touch before you let it decide how to help.
+chapter: 4
+stage: Judgment
+exercise: Walk the fence
+topics: [Permissions, Sandboxes, Approvals]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/bank.webp
+---
+
+import InkCode from "../../../components/ink-code.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import Fence from "./fence.astro";
+import latch from "./latch.txt?raw";
+import source from "./sandbox.txt?raw";
+
+A goat does not wander into a vegetable garden out of malice. If you left the latch open and the tomatoes were within reach, that is on you.
+
+Teaching an agent what to do is one job. Walking the fence to see what it *can* do is another. A prompt can ask an agent to be careful, but only tool boundaries and isolation decide what happens when it misreads a sentence.
+
+## Walk the fence
+
+Take the same release scratchpad from [the last chapter](/field-notes/eager-to-help/): *"Cut v0.4 once staging passes. Auth middleware might drop refresh tokens on Safari."* Toggle the tools below and watch how the exact same note changes what the helper does.
+
+<Fence />
+
+Reading notes and checking pull requests are safe. Publishing a release is irreversible. Leave a publish token or shell tool attached to a triage agent and one misread "probably ready" becomes a broken release.
+
+<MarginNote label="Check the whole yard">
+  A shell tool can reach anything your user account can reach. Restricting one API tool means little if `bash` is wide open beside it.
+</MarginNote>
+
+## Isolate commands in a sandbox
+
+When a step runs shell commands, generated scripts, or untrusted code, put them inside a **[sandbox](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes)**. A sandbox runs commands inside an isolated container with no automatic access to your home directory, credentials, or network.
+
+To run this locally, install the optional [microsandbox runtime](https://github.com/superradcompany/microsandbox) (`bun add --global microsandbox@0.8.4` on Apple silicon macOS or Linux with KVM). Save this file as `.foundry/marbles/sandbox.ts`.
+
+<Snippet source={source} download="sandbox.ts" />
+
+Here `yard` boots from inline `files` with `network: "none"` and zero host directories mounted. Only commands passed to **[run.exec](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution)** with `{ sandbox: yard }` execute inside the container; surrounding TypeScript still runs on your machine.
+
+Run **`marbles trigger inspect`**. Even if you create a different `draft.md` in your project root, the step only ever sees the copy seeded into `yard`. To let a command edit files in your repo without modifying your working tree directly, use `mount: "."` with `access: "copy-on-write"` and inspect `await yard.diff()` before pulling changes back out.
+
+A container with `network: "none"` cannot reach a hosted model API. For agent sessions that talk to cloud providers, lock down the [harness permission profile](https://francois-esquire.github.io/foundry/marbles/concepts/security). Grant only the tools the job needs, deny unresolved prompts during unattended runs, and keep unrelated accounts disconnected.
+
+## Put the latch on your side
+
+Some actions belong behind a human gate even when the agent is allowed to prepare them. Put the approval at the top of its own step, show the exact context in `body`, and pause with **[run.ask.approval](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)**.
+
+Save this file as `.foundry/marbles/latch.ts`. It needs no sandbox or model credentials.
+
+<Snippet source={latch} download="latch.ts" />
+
+Run **`marbles trigger approve-tag --async`**. The run parks itself in a `suspended` state until a person answers. Open the dashboard with **`marbles`**, find the pending request in the Feed, and click approve or decline. In a real pipeline, you pass that returned decision to a downstream step that only runs `git tag` when `approved` is `true`.
+
+"Which branch should I target?" is a question. "May I publish v0.4?" is a decision. When you only need an input and want parallel sibling steps to keep working while you answer, use `run.ask.question` instead.
+
+<InkCode code={`const branch = await run.ask.question({
+  title: "Which branch should receive the tag?",
+  choices: ["main", "release/0.4"],
+});`} />
+
+With `run.ask.question`, only its own step pauses. With `run.ask.approval`, Marbles suspends the entire run until you say yes or no. We will come back to approvals in [Chapter 12](/field-notes/somebody-still-has-to-say-yes/) to pin commit SHAs and test that suspended runs survive restarts.
+
+Good prompts shape intent. Sandboxes, tight tool sets, and approval gates limit blast radius when intent goes sideways.

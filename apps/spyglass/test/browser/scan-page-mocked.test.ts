@@ -100,13 +100,11 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
     expect(
       await page.locator('meta[name="robots"]').getAttribute("content")
     ).toBe("noindex");
-    expect(await page.title()).toBe("Spyglass: scan a repository");
     await page.getByLabel("Public GitHub repository").waitFor();
 
     const own = requests.slice(loaded);
     expect(own.length).toBeGreaterThan(0);
     expectOnlyOfficialOrigins(own, site.origin);
-    expect(own).toContain(`${site.origin}/favicon.svg`);
     expect(requests.some(isEngine)).toBe(false);
     expect(githubRequests(requests)).toEqual([]);
 

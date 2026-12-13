@@ -1,0 +1,75 @@
+<svg
+  fill="none"
+  height="490"
+  stroke="#28241e"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 0 600 490"
+  width="600"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A letterpress proof sheet</title>
+  <defs>
+    <pattern
+      height="12"
+      id="shade"
+      patternTransform="rotate(37)"
+      patternUnits="userSpaceOnUse"
+      width="7"
+    >
+      <path d="M1 0v12M5 1v7" stroke-width="1.25" />
+    </pattern>
+    <pattern
+      height="44"
+      id="stars"
+      patternTransform="rotate(11)"
+      patternUnits="userSpaceOnUse"
+      width="49"
+    >
+      <path d="M9 7h1M26 38l2-1M41 16h2" stroke="#f4f1ea" stroke-width="2" />
+    </pattern>
+  </defs>
+  <g transform="rotate(-9 300 240)">
+    <path d="M169 64l288-5-4 396-296-4z" fill="url(#shade)" stroke="none" />
+    <path d="M150 44l291 2 1 398-299-5z" fill="#f4f1ea" stroke-width="2" />
+    <path d="M144 434l289 2M154 50l2 346M434 73l3 356" opacity=".6" />
+    <path d="M166 63l260 3-3 351-257 3z" stroke-width="1.7" />
+    <path d="M174 164l243 1-2 195-240 1z" fill="#28241e" />
+    <path d="M175 164l243 2-3 194-240 1z" fill="url(#stars)" />
+    <circle cx="325" cy="250" fill="#f4f1ea" r="65" stroke-width="2" />
+    <path
+      d="M277 212q37-51 89-5m-92 20 8-14m-17 26 5-15m112 51-10 15m16-32-3 10"
+      stroke-width="1.2"
+    />
+    <path
+      d="M175 334l48-31 11 4 40-28 35 14 27-13 20 13 25-25 34 18v77H174z"
+      fill="#28241e"
+    />
+    <path
+      d="M174 348q40-31 93-52l45 17 35-9 68-20-1 6-65 16-37 10-43-16z"
+      fill="#f4f1ea"
+      stroke="none"
+    />
+    <path
+      d="M206 344l-3-85m-19 58 19-58 21 61-18-9 22 26-21-6-4 19-2-19-18 7 17-25Zm165-39 21-92 21 81-17-7 17 29-19-6-1 32-5 1-1-32-22 11 17-25z"
+      fill="#28241e"
+      stroke="#f4f1ea"
+      stroke-width="1.5"
+    />
+    <path
+      d="M182 350l224-9m-177 13 103-5m-141-4 46-12m57-7 64-9m-23 14 34-7m-173-30 6-24"
+      opacity=".7"
+      stroke="#f4f1ea"
+    />
+    <g
+      fill="#28241e"
+      font-family="Georgia, serif"
+      stroke="none"
+      text-anchor="middle"
+    >
+      <text font-size="55" letter-spacing="-2" x="296" y="126">Proof</text>
+      <text font-size="32" font-style="italic" x="294" y="399">No. 01</text>
+    </g>
+    <path d="M196 141q120 2 199-2M189 389l37 1m136 0 34-2" stroke-width="1.5" />
+  </g>
+</svg>

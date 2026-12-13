@@ -493,7 +493,7 @@ describe("labels layer", () => {
       ".spyglass-reference"
     );
     expect(reference?.style.fontSize).toBe("12px");
-    expect(reference?.style.fontFamily).toContain("SpyglassDisplay");
+    expect(reference?.style.fontFamily).toBe("var(--book)");
     expect(reference?.getAttribute("fill")).toBe("black");
     const outline = margin.querySelector<SVGTextElement>(
       ".spyglass-reference-outline"

@@ -3,7 +3,8 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build", "build:wasm"],
-      "outputs": ["dist/lib/**", "dist/web/**"]
+      "outputs": ["dist/lib/**", "dist/web/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     },
     "build:wasm": {
       "env": ["SPYGLASS_WASM_PROFILE"],
@@ -41,6 +42,9 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apps/documentation/research/spyglass/reference/cli.md"
       ]
+    },
+    "typecheck": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     }
   }
 }

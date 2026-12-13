@@ -1,13 +1,29 @@
 import { useEffect, useState } from "react";
 import type { KiteController } from "../gpu/kite/kite";
+import { KiteFlight } from "./kite-flight";
 
 type KiteStatus = "idle" | "ready" | "unsupported";
 
-export function KiteHero() {
+export function KiteHero({ fixedView = false }: { fixedView?: boolean }) {
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [reduced, setReduced] = useState(false);
   const [status, setStatus] = useState<KiteStatus>("idle");
 
   useEffect(() => {
+    if (!fixedView) {
+      return;
+    }
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setReduced(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [fixedView]);
+
+  useEffect(() => {
+    if (reduced) {
+      return;
+    }
     if (typeof navigator === "undefined" || !("gpu" in navigator)) {
       setStatus("unsupported");
       return;
@@ -25,6 +41,7 @@ export function KiteHero() {
           return;
         }
         controller = startKite(canvas, {
+          fixedView,
           onError: () => {
             if (!cancelled) {
               setStatus("unsupported");
@@ -47,19 +64,31 @@ export function KiteHero() {
       cancelled = true;
       controller?.stop();
     };
-  }, [canvas]);
+  }, [canvas, fixedView, reduced]);
+
+  if (fixedView) {
+    return (
+      <>
+        {!reduced && status !== "unsupported" && (
+          <canvas
+            className="cloud-layer"
+            ref={setCanvas}
+            style={{ opacity: status === "ready" ? 1 : 0 }}
+          />
+        )}
+        <KiteFlight />
+      </>
+    );
+  }
 
   if (status === "unsupported") {
-    return null;
+    return <p>This sketch needs WebGPU, which is unavailable here.</p>;
   }
 
   return (
-    <div className="kite-hero-layer" data-kite={status}>
-      <canvas
-        aria-hidden={status === "ready" ? undefined : true}
-        className="kite-hero-canvas"
-        ref={setCanvas}
-      />
-    </div>
+    <canvas
+      aria-hidden={status === "ready" ? undefined : true}
+      ref={setCanvas}
+    />
   );
 }

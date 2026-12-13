@@ -16,7 +16,7 @@ It uses three pieces: a file `monitor`, an `agent` with structured output, and
 
 Save this as `.foundry/marbles/docs-drift.ts`:
 
-<include>./_example/docs-drift.ts</include>
+<include>/_shared/marbles/use-cases/docs-drift.ts</include>
 
 The monitor passes changed paths to `docs-drift` by returning a locked node
 with literal input (`audit({}, { paths })`). That launches the step as its own

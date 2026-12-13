@@ -1,0 +1,64 @@
+---
+title: The software you never ship.
+description: Turn a messy local file into a small tool for one, then let Marbles run it whenever you save.
+chapter: 2
+stage: Independence
+exercise: Edit the list
+topics: [Steps, Workspaces, Monitors, Personal automation]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/notebook.svg
+---
+
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./tomorrow.txt?raw";
+import { List } from "./list";
+import "./list.css";
+
+A homemade latch on a shed door looks odd to a visitor, but it fits your hand in the dark.
+
+Personal software works the same way. Most of the scripts that save me real time would never survive a product review. They expect my folder names, my shorthand, and my markdown quirks. You do not need a spec, a package release, or anyone's permission to write a ten-line tool that only you will ever run.
+
+## Edit the list
+
+Every evening I carry unfinished checkboxes forward from today's scratch file into tomorrow's list. Try editing the note below. Check off a finished item, add a new box, and watch the carry-over list update.
+
+<MarginNote label="Your shorthand" side="left">
+  Check off the changelog. Add a `- [ ] ` line of your own.
+</MarginNote>
+
+<Figure caption="Lines starting with - [ ] carry over. Plain notes stay behind.">
+  <List client:visible />
+</Figure>
+
+The rule is plain string matching. Keep every line that begins with `- [ ] `, strip the box, and drop everything else.
+
+## Point it at a real file
+
+In your [practice workspace](/field-notes/the-ranch/#pick-a-chore), create a file named `notes.md` in the project root and paste those four lines into it.
+
+Marbles exposes the project directory through **[workspace](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces)**. Inside any **[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**, `workspace.current` lets you list and read files in the repo above `.foundry/`.
+
+Save this file as `.foundry/marbles/tomorrow.ts`.
+
+<Snippet download="tomorrow.ts" source={source} />
+
+Run **`marbles list`** to confirm Marbles discovered both exports, then run **`marbles trigger tomorrow`**. You get back the two unchecked items as a string array.
+
+Try it out on your own file. Mark one box `[x]`, add a line of your own, and run `marbles trigger tomorrow` again. If you prefer `* ` over `- [ ] `, change the filter right in `tomorrow.ts`.
+
+## Watch the file
+
+Running `marbles trigger tomorrow` by hand gets old the second day. That is what your first trigger, **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)**, is for.
+
+Look at `watchNotes` at the bottom of `tomorrow.ts`. Every ten seconds it hashes `notes.md` and does nothing unless the content changed. When you save an edit, it returns `tomorrow()` to launch the step automatically. Keep the parentheses on `tomorrow()`, because returning a bare step definition without locking it will not start a run.
+
+<MarginNote label="Edit and save" side="left">
+  You do not have to wire an OS file watcher or debounce saves. Marbles compares file digests and ignores unchanged polls.
+</MarginNote>
+
+Run **`marbles start`** from the project root, open the dashboard with **`marbles`** in a second terminal, and save a change to `notes.md`. Within ten seconds a fresh `tomorrow` run appears on its own.
+
+So far, every line either has a box or gets ignored. Sooner or later you will jot down something messy with no checkbox at all, like *Check whether Safari drops the refresh token after logout.* Plain string filtering misses it. Next we hand that line to an agent and see how it thinks.

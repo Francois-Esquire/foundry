@@ -1,0 +1,600 @@
+.illustration img,
+.prose > :where(p) img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.back svg {
+  transform: rotate(180deg);
+}
+.cover {
+  padding-top: clamp(30px, 4vw, 82px);
+}
+.cover h1 {
+  margin-block: 24px;
+  font-size: clamp(50px, 5.7vw, 96px);
+  line-height: 1.03;
+}
+
+.panoramic {
+  text-align: center;
+}
+.panoramic h1 {
+  font-size: clamp(44px, 5.4vw, 96px);
+}
+.panoramic .panorama {
+  margin-top: clamp(5px, 1vw, 24px);
+}
+.prose {
+  width: min(88%, 36em, 720px);
+  margin: clamp(44px, 5vw, 90px) auto;
+  font-size: clamp(17px, 1.38vw, 21px);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.prose > p {
+  margin-block: 1.24em;
+  line-height: inherit;
+  color: #332f29;
+}
+.prose > p:first-child {
+  margin-top: 0;
+  font: 400 1.58em / 1.34 var(--book);
+  color: var(--ink);
+  letter-spacing: -0.018em;
+}
+.prose h2 {
+  margin-block: 1.65em 0.55em;
+  font-size: clamp(38px, 3.65vw, 65px);
+  line-height: 1.09;
+}
+.prose > .source {
+  margin: 1.8em 0 2.2em;
+}
+.prose :where(.source) pre {
+  margin: 0;
+}
+.marginalia {
+  margin-block: 2em;
+  font: italic 1.02em / 1.45 var(--book);
+  color: var(--muted);
+}
+.marginalia em {
+  display: block;
+  margin-bottom: 0.42em;
+  font-size: 1.25em;
+  color: var(--ink);
+}
+.marginalia p {
+  line-height: inherit;
+}
+@media (min-width: 1240px) {
+  .marginalia {
+    float: right;
+    clear: right;
+    width: min(16vw, 220px);
+    margin: 0 max(-20vw, -278px) 1em 0;
+    font-size: 0.95em;
+  }
+  .marginalia.left {
+    float: left;
+    clear: left;
+    margin: 0 0 1em max(-20vw, -278px);
+  }
+  .prose > .source:not(.short) {
+    margin-left: -44px;
+  }
+}
+.illustration {
+  margin-block: 3em;
+}
+.illustration.wide {
+  width: min(88vw, 880px);
+  margin-inline: calc((100% - min(88vw, 880px)) / 2);
+}
+.illustration figcaption {
+  max-width: 60ch;
+  margin: 24px auto 0;
+  font: italic 18px / 1.42 var(--book);
+  color: var(--muted);
+  text-align: center;
+}
+.handbook,
+.cover:not(.panoramic) .wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7%;
+  align-items: center;
+}
+.handbook {
+  align-items: start;
+  padding-block: clamp(48px, 6vw, 100px);
+}
+.masthead h1 {
+  font-size: clamp(76px, 9vw, 138px);
+  white-space: nowrap;
+}
+.deck,
+.masthead p {
+  max-width: 42ch;
+  font-size: clamp(17px, 1.4vw, 21px);
+}
+.masthead p {
+  max-width: 36ch;
+  margin-block: 22px 30px;
+}
+.panoramic .deck {
+  max-width: 52ch;
+  margin-inline: auto;
+}
+
+.masthead img,
+.cover :where(.wrap) img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.masthead img {
+  width: 93%;
+}
+.contents nav {
+  flex-wrap: wrap;
+  gap: 8px clamp(16px, 2vw, 36px);
+  margin-block: 10px clamp(24px, 2.6vw, 45px);
+  font: italic clamp(28px, 2.35vw, 42px) var(--book);
+}
+.contents ol {
+  display: grid;
+  gap: clamp(24px, 2.4vw, 42px);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.contents :where(li) a {
+  display: grid;
+  grid-template-columns: 2em 1fr;
+  gap: clamp(8px, 1.15vw, 20px);
+  align-items: baseline;
+  text-decoration: none;
+}
+.folio {
+  font: 14px var(--mono);
+  color: var(--muted);
+}
+.contents h2,
+.stage h3 {
+  font: 400 clamp(30px, 2.7vw, 44px) / 1.09 var(--book);
+  letter-spacing: -0.026em;
+  text-wrap: balance;
+}
+.contents p {
+  max-width: 45ch;
+  margin-top: 8px;
+  line-height: 1.48;
+}
+.contents :where(a:hover) :is(h2, h3),
+.turn-page a:hover,
+.sections a:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+.cover .wrap img:is([src="/art/barn.webp"], [src="/art/bank.webp"]) {
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    black 10%,
+    black 85%,
+    transparent
+  );
+}
+.cover h1 em {
+  display: block;
+}
+.sections {
+  flex-wrap: wrap;
+  gap: 4px 26px;
+  justify-content: center;
+  margin-top: clamp(24px, 4vw, 76px);
+}
+.sections a {
+  padding-block: 6px;
+  font: italic clamp(19px, 1.55vw, 25px) var(--book);
+}
+.prose h2 {
+  scroll-margin-top: 2em;
+}
+.prose .down svg {
+  transform: rotate(90deg);
+}
+.prose details .source {
+  margin-bottom: 24px;
+}
+.turn-page {
+  gap: 2rem;
+  align-items: start;
+  justify-content: space-between;
+  padding-block: 2.2rem;
+}
+.turn-page a {
+  max-width: 22ch;
+  font: clamp(25px, 2.6vw, 40px) / 1.12 var(--book);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.turn-page span {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+  font: 14px var(--mono);
+  color: var(--muted);
+}
+.turn-page a:last-child {
+  text-align: right;
+}
+.turn-page a:last-child span {
+  justify-content: end;
+}
+@media (max-width: 980px) {
+  .handbook {
+    grid-template-columns: 1fr;
+    gap: 42px;
+    max-width: 710px;
+  }
+  .masthead {
+    position: relative;
+    padding-right: 40%;
+  }
+  .masthead img {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 38%;
+  }
+  .masthead p {
+    margin-bottom: 0;
+  }
+}
+@media (max-width: 740px) {
+  .cover:not(.panoramic) .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    align-items: start;
+  }
+  .cover :where(.wrap) img {
+    width: min(80%, 360px);
+    margin: auto;
+  }
+  .cover h1 {
+    margin-block: 12px 18px;
+    font-size: clamp(39px, 10vw, 66px);
+  }
+  .panoramic .panorama {
+    margin-top: 22px;
+  }
+  .sections {
+    gap: 2px 20px;
+  }
+  .marginalia {
+    max-width: 30ch;
+    margin-left: 10%;
+  }
+  .turn-page {
+    gap: 1rem;
+  }
+}
+@media (max-width: 600px) {
+  .handbook {
+    gap: 16px;
+    padding-top: 30px;
+  }
+  .masthead {
+    padding: 0;
+  }
+  .masthead h1 {
+    font-size: 17vw;
+  }
+  .masthead img {
+    position: static;
+    width: 64%;
+    margin: 8px auto 0;
+  }
+  .masthead p {
+    margin-top: 12px;
+  }
+  .contents :where(li) a {
+    grid-template-columns: 1.5em 1fr;
+  }
+  .contents p {
+    font-size: 15px;
+  }
+}
+
+.contents :where(nav) a {
+  padding-block: 6px;
+  font: inherit;
+  color: var(--muted);
+  text-decoration: none;
+}
+.contents :where(nav) a:is([aria-current], :hover) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+.topics {
+  display: grid;
+  gap: 26px;
+  margin: 0;
+}
+.topics dt {
+  font: 30px var(--book);
+}
+.topics dd {
+  margin: 6px 0 0;
+}
+.topics a {
+  display: flex;
+  gap: 1em;
+  align-items: baseline;
+  padding-block: 5px;
+  line-height: 1.45;
+  text-decoration: none;
+}
+.topics a:hover {
+  text-decoration: underline;
+}
+.prose summary {
+  padding-block: 0.55em;
+  font: italic 1.3em / 1.3 var(--book);
+  letter-spacing: normal;
+}
+.in-margins p {
+  margin-block: 0.72em;
+}
+.prose details p {
+  margin: 0.5em 0 1em;
+}
+@media (min-width: 981px) and (min-height: 810px) {
+  .masthead {
+    position: sticky;
+    top: 5vh;
+  }
+}
+@media (max-width: 740px) {
+  .contents nav {
+    font-size: clamp(20px, 5.8vw, 26px);
+  }
+}
+
+.in-margins,
+.margin-index {
+  margin-block: 2.3em;
+  scroll-margin-top: 2em;
+}
+.in-margins {
+  clear: both;
+  font-size: 0.91em;
+}
+.margin-index-link {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  width: fit-content;
+  margin-bottom: 0.55em;
+  font: italic 20px / 1.3 var(--book);
+  color: var(--muted);
+  text-decoration: none;
+}
+.margin-index-link:hover,
+.margin-index a:hover {
+  text-decoration: underline;
+}
+.in-margins h3 {
+  font: italic 1.78em / 1.18 var(--book);
+  letter-spacing: -0.015em;
+}
+.in-margins summary {
+  width: fit-content;
+  padding-block: 0.32em;
+  cursor: pointer;
+}
+.in-margins summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.prose .source.short :is(figcaption, pre) {
+  padding-left: 0;
+}
+.prose .source.short .line::before {
+  display: none;
+}
+.prose pre.astro-code:not(.source pre) {
+  margin-block: 1.55em;
+  font: clamp(13px, 1.05vw, 16px) / 1.75 var(--mono);
+  white-space: pre-wrap;
+}
+.prose pre code {
+  font: inherit;
+}
+.prose :not(pre) > code {
+  --tape: var(--tape-0);
+  padding: 0.08em 0.48em 0.1em;
+  margin-inline: 0.06em;
+  font-size: 0.85em;
+  color: var(--ink);
+  border-style: solid;
+  border-width: 0;
+  border-image-source: var(--tape);
+  border-image-slice: 5 11 5 11 fill;
+  border-image-width: 5px 11px;
+  border-image-repeat: stretch;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.prose :not(pre) > code:nth-of-type(8n + 2) {
+  --tape: var(--tape-1);
+}
+.prose :not(pre) > code:nth-of-type(8n + 3) {
+  --tape: var(--tape-2);
+}
+.prose :not(pre) > code:nth-of-type(8n + 4) {
+  --tape: var(--tape-3);
+}
+.prose :not(pre) > code:nth-of-type(8n + 5) {
+  --tape: var(--tape-4);
+}
+.prose :not(pre) > code:nth-of-type(8n + 6) {
+  --tape: var(--tape-5);
+}
+.prose :not(pre) > code:nth-of-type(8n + 7) {
+  --tape: var(--tape-6);
+}
+.prose :not(pre) > code:nth-of-type(8n) {
+  --tape: var(--tape-7);
+}
+.prose :where(p:nth-of-type(3n + 2)) code:nth-of-type(4n + 1) {
+  --tape: var(--tape-3);
+}
+.prose :where(p:nth-of-type(3n + 2)) code:nth-of-type(4n + 2) {
+  --tape: var(--tape-6);
+}
+.prose :where(p:nth-of-type(3n)) code:nth-of-type(4n + 1) {
+  --tape: var(--tape-5);
+}
+.prose :where(p:nth-of-type(3n)) code:nth-of-type(4n + 2) {
+  --tape: var(--tape-2);
+}
+.prose :where(li:nth-of-type(2n)) code:nth-of-type(3n + 1) {
+  --tape: var(--tape-4);
+}
+.prose :not(pre) > code[data-tape="0"] {
+  --tape: var(--tape-0);
+}
+.prose :not(pre) > code[data-tape="1"] {
+  --tape: var(--tape-1);
+}
+.prose :not(pre) > code[data-tape="2"] {
+  --tape: var(--tape-2);
+}
+.prose :not(pre) > code[data-tape="3"] {
+  --tape: var(--tape-3);
+}
+.prose :not(pre) > code[data-tape="4"] {
+  --tape: var(--tape-4);
+}
+.prose :not(pre) > code[data-tape="5"] {
+  --tape: var(--tape-5);
+}
+.prose :not(pre) > code[data-tape="6"] {
+  --tape: var(--tape-6);
+}
+.prose :not(pre) > code[data-tape="7"] {
+  --tape: var(--tape-7);
+}
+.prose .errands code,
+.prose .source code {
+  padding: 0;
+  margin-inline: 0;
+  border-image: none;
+}
+@media print {
+  .prose :not(pre) > code {
+    padding: 0 0.2em;
+    background: #ece7da;
+    border-image: none;
+  }
+}
+.margin-index {
+  margin-top: 0;
+}
+.margin-index ol {
+  gap: 0;
+  margin-top: 1em;
+}
+.margin-index a {
+  padding-block: 0.45em;
+  line-height: 1.4;
+}
+.contents .topics {
+  margin-top: 1.5em;
+}
+@media (min-width: 1240px) {
+  .margin-index-link {
+    float: left;
+    margin: 0.3em 0 0 max(-20vw, -278px);
+  }
+}
+
+.stage {
+  scroll-margin-top: 2.25em;
+}
+.stage + .stage {
+  margin-top: clamp(50px, 5vw, 90px);
+}
+.stage h2 {
+  font-size: clamp(38px, 3.3vw, 52px);
+  font-style: italic;
+}
+.contents .stage > p {
+  margin: 0.32em 0 1.4em;
+  font: italic clamp(21px, 1.7vw, 28px) / 1.28 var(--book);
+}
+.stage h3 {
+  font-size: clamp(26px, 2.1vw, 36px);
+}
+.prose :where(strong) > a {
+  font-weight: 600;
+  color: var(--nib);
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 0.2em;
+}
+.prose :where(strong) > a:hover {
+  text-decoration-style: solid;
+}
+
+.paper-study {
+  min-width: 0;
+  padding: 0;
+  margin: 2em 0;
+  border: 0;
+}
+.paper-study legend {
+  padding: 0;
+  margin-bottom: 0.6em;
+  font: italic 1.45em / 1.2 var(--book);
+}
+.paper-study label {
+  display: block;
+  padding-block: 0.32em;
+  cursor: pointer;
+}
+.paper-study input {
+  width: 1em;
+  height: 1em;
+  margin: 0 0.4em 0 0;
+  accent-color: var(--ink);
+}
+.paper-study [role="status"] {
+  margin-top: 1em;
+}
+
+.stage-jumps {
+  flex-wrap: wrap;
+  gap: 4px 19px;
+  max-width: 100%;
+  margin-bottom: 1.3em;
+}
+.stage-jumps a {
+  padding-block: 4px;
+  font: italic clamp(19px, 1.65vw, 24px) var(--book);
+}
+.stage-jumps a:hover {
+  text-decoration: underline;
+}
+@media (max-width: 600px) {
+  .stage-jumps {
+    gap: 4px 14px;
+    margin-block: 1em;
+  }
+}

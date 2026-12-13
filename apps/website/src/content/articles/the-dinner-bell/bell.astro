@@ -1,0 +1,54 @@
+---
+import Snippet from "../../../components/marbles-snippet.astro";
+import morning from "../while-you-were-sleeping/morning.txt?raw";
+
+const events = [
+  [
+    "It is 7:30 on a weekday",
+    "The schedule fires on the clock, even when nobody touched a file.",
+    morning,
+    "export const morning",
+  ],
+  [
+    "Someone edits docs/api.md",
+    "The monitor hashes matching files on each poll and runs only when content changes.",
+    `export const docsWatch = monitor("docs/**/*.md")
+  .every("1m")
+  .do(({ files }) => {
+    if (files) feed.log("Docs changed", files.modified);
+  });`,
+  ],
+  [
+    "A blocking task completes",
+    "The task observer fires right after the update and checks what just became ready.",
+    `export const dispatch = observe(tasks, async () => {
+  const ready = await tasks.ready();
+  feed.log("Ready to start", ready.items.length);
+});`,
+  ],
+] as const;
+---
+<fieldset class="paper-study">
+  <legend>What just happened?</legend>
+  {events.map(([event, answer, source, start], index) => (
+    <div>
+      <label>
+        <input type="radio" name="bell" checked={index === 0} aria-label={event} />
+        {event}
+      </label>
+      <div class="answer">
+        {answer}
+        <Snippet passage source={source} start={start} />
+      </div>
+    </div>
+  ))}
+</fieldset>
+<style>
+fieldset { display: grid; }
+fieldset > div { display: contents; }
+.answer { grid-row: 4; margin-top: 1em; color: var(--muted); }
+label:not(:has(:checked)) + .answer { display: none; }
+@media print {
+  fieldset, fieldset > div, label:not(:has(:checked)) + .answer { display: block; }
+}
+</style>

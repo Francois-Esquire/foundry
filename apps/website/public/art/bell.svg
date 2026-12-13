@@ -1,0 +1,61 @@
+<svg
+  fill="none"
+  height="410"
+  stroke="#221f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 0 600 410"
+  width="600"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A cast-iron porch dinner bell on a bracket</title>
+  <defs>
+    <pattern
+      height="8"
+      id="h"
+      patternTransform="rotate(29)"
+      patternUnits="userSpaceOnUse"
+      width="5"
+    >
+      <path d="M1 0v8M3 1v4" stroke-width="1.2" />
+    </pattern>
+    <pattern
+      height="7"
+      id="s"
+      patternTransform="rotate(63)"
+      patternUnits="userSpaceOnUse"
+      width="9"
+    >
+      <path d="M1 0v7M3 1v5" />
+    </pattern>
+  </defs>
+  <path d="M135 344q165-16 335 8-140 36-335-8Z" fill="url(#s)" stroke="none" />
+  <g stroke-width="2.6">
+    <path d="M118 46h28v252h-28Z" fill="#f4f1ea" />
+    <path d="M118 46h12v252h-12Z" fill="url(#h)" />
+    <path d="M146 82h205c12 0 18 8 18 18v12h-24v-10H146Z" fill="#f4f1ea" />
+    <path d="M146 168q66-28 118-66h24q-58 46-142 84Z" fill="#f4f1ea" />
+    <path d="M146 175q52-24 108-64" stroke-width="1.2" />
+    <path d="M357 112v26" stroke-width="4" />
+    <path
+      d="M357 136c-54 2-82 44-94 114-6 31-18 46-32 56h252c-14-10-26-25-32-56-12-70-40-112-94-114Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M357 136c-54 2-82 44-94 114-6 31-18 46-32 56h92c8-26 14-88 34-170Z"
+      fill="url(#h)"
+    />
+    <ellipse cx="357" cy="306" fill="#f4f1ea" rx="126" ry="20" />
+    <ellipse cx="357" cy="306" fill="url(#h)" rx="112" ry="13" />
+    <circle cx="357" cy="316" fill="#f4f1ea" r="16" />
+    <path d="M357 332q-18 28-6 58" stroke-width="2.2" />
+    <path
+      d="M286 248q72 16 142 0M268 278q90 18 178 0M328 156q-26 42-36 102M384 156q26 42 36 102"
+      stroke-width="1.2"
+    />
+    <path
+      d="M214 218q-14 22-8 48m-16-36q-10 16-4 34M498 218q14 22 8 48m16-36q10 16 4 34"
+      stroke-width="1.6"
+    />
+  </g>
+</svg>

@@ -2,7 +2,7 @@ import type { PondSettings } from "./params";
 
 const POND_RADIUS = 3.8;
 const SAILING_RADIUS = 2.65;
-export const WATER_PROJECTION = 0.6;
+const WATER_PROJECTION = 0.6;
 export const WATER_OFFSET = 0.35;
 const TURN_BUFFER = 0.65;
 
@@ -12,7 +12,7 @@ export function pondRadius(angle: number): number {
   );
 }
 
-export function viewHeight(aspect: number): number {
+function viewHeight(aspect: number): number {
   return Math.max(6.4, 8.2 / aspect);
 }
 
@@ -23,18 +23,27 @@ export function createBounds(
   },
   aspect = 1.5
 ) {
-  const height = viewHeight(aspect);
+  const fullCanvas = settings.waterMode === "Full canvas";
+  const height = fullCanvas
+    ? Math.max(viewHeight(aspect), Math.min(8.4, aspect * 2.8))
+    : viewHeight(aspect);
   const halfWidth = (height * aspect) / 2;
+  // Look across the park pond at 45°. Keep the original angle for the research sketch.
+  const projection = fullCanvas ? Math.SQRT1_2 : WATER_PROJECTION;
+  const elevation = Math.sqrt(1 - projection ** 2);
+  const topInset = fullCanvas ? height * 0.43 : 1.75;
   return {
     aspect,
-    fullCanvas: settings.waterMode === "Full canvas",
+    elevation,
+    fullCanvas,
     height,
     maxX: halfWidth - 0.8 - TURN_BUFFER,
-    maxZ: (height / 2 - 0.7 - WATER_OFFSET) / WATER_PROJECTION - TURN_BUFFER,
+    maxZ: (height / 2 - 0.7 - WATER_OFFSET) / projection - TURN_BUFFER,
     // Reserve room for the whole projected boat, including the mast, then
     // inset destinations again so a reversal can use the turning buffer.
     minX: -halfWidth + 0.8 + TURN_BUFFER,
-    minZ: (-height / 2 + 1.75 - WATER_OFFSET) / WATER_PROJECTION + TURN_BUFFER,
+    minZ: (-height / 2 + topInset - WATER_OFFSET) / projection + TURN_BUFFER,
+    projection,
     radius: settings.innerRadius,
   };
 }
@@ -76,6 +85,7 @@ export function boundaryAvoidance(
 
 export function boundaryUniforms(bounds: NavigationBounds, debug: boolean) {
   return {
+    camera: [bounds.projection, bounds.elevation, WATER_OFFSET, 0],
     limits: [bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ],
     water: [
       POND_RADIUS,
