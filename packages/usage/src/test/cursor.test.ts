@@ -12,6 +12,8 @@ const DEFAULT_ENDPOINT_ERROR = /default Cursor endpoint/;
 const AMBIENT_ENDPOINT_ERROR = /non-default Cursor endpoint/;
 const OVERSIZED_ERROR = /exceeded maximum allowed size/;
 const QUERY_FRAGMENT_ERROR = /query or fragment/;
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
 
 describe("Cursor usage provider", () => {
   it("exchanges CURSOR_API_KEY on default origin with redirect: error and maps monthly plan usage windows", async () => {
@@ -39,10 +41,7 @@ describe("Cursor usage provider", () => {
         expect(headers.authorization, "sends API key as Bearer").toBe(
           "Bearer cursor-api-key-1"
         );
-        return new Response(
-          JSON.stringify({ accessToken: "exchanged-access-token" }),
-          { status: 200 }
-        );
+        return json({ accessToken: "exchanged-access-token" });
       }
       if (
         url ===
@@ -53,18 +52,15 @@ describe("Cursor usage provider", () => {
         );
         expect(headers["connect-protocol-version"]).toBe("1");
         expect(headers["x-cursor-client-type"]).toBe("cli");
-        return new Response(
-          JSON.stringify({
-            billingCycleEnd: String(cycleEndMs),
-            billingCycleStart: String(cycleEndMs - 30 * 86_400_000),
-            planUsage: {
-              apiPercentUsed: 12.5,
-              autoPercentUsed: 42,
-              totalPercentUsed: 55,
-            },
-          }),
-          { status: 200 }
-        );
+        return json({
+          billingCycleEnd: String(cycleEndMs),
+          billingCycleStart: String(cycleEndMs - 30 * 86_400_000),
+          planUsage: {
+            apiPercentUsed: 12.5,
+            autoPercentUsed: 42,
+            totalPercentUsed: 55,
+          },
+        });
       }
       return new Response("unexpected", { status: 404 });
     };
@@ -73,46 +69,46 @@ describe("Cursor usage provider", () => {
       env: { CURSOR_API_KEY: "cursor-api-key-1" },
       fetch: mockFetch,
     });
-    const detected = await provider.defaultAccount();
-    expect(detected, "detects CURSOR_API_KEY account").toBeDefined();
+    expect(
+      await provider.defaultAccount(),
+      "detects CURSOR_API_KEY account"
+    ).toBeDefined();
 
     const usage = createUsage();
     usage.add(provider({ name: "grok-build" }));
     const [snapshot] = await usage.query();
-    expect(snapshot?.name, "account name").toBe("grok-build");
-    expect(snapshot?.provider, "provider id").toBe("cursor");
-    expect(snapshot?.billing, "allowance billing").toBe("allowance");
-    expect(
-      snapshot?.limits,
-      "maps total, auto, and api monthly windows"
-    ).toEqual([
-      expect.objectContaining({
-        kind: "window",
-        resetsAt: new Date(cycleEndMs),
-        span: "monthly",
-        usedPercent: 55,
-      }),
-      expect.objectContaining({
-        kind: "window",
-        model: "auto",
-        resetsAt: new Date(cycleEndMs),
-        span: "monthly",
-        usedPercent: 42,
-      }),
-      expect.objectContaining({
-        kind: "window",
-        model: "api",
-        resetsAt: new Date(cycleEndMs),
-        span: "monthly",
-        usedPercent: 12.5,
-      }),
-    ]);
+    expect(snapshot, "snapshot metadata and monthly windows").toMatchObject({
+      billing: "allowance",
+      limits: [
+        {
+          kind: "window",
+          resetsAt: new Date(cycleEndMs),
+          span: "monthly",
+          usedPercent: 55,
+        },
+        {
+          kind: "window",
+          model: "auto",
+          resetsAt: new Date(cycleEndMs),
+          span: "monthly",
+          usedPercent: 42,
+        },
+        {
+          kind: "window",
+          model: "api",
+          resetsAt: new Date(cycleEndMs),
+          span: "monthly",
+          usedPercent: 12.5,
+        },
+      ],
+      name: "grok-build",
+      provider: "cursor",
+    });
 
-    expect(calls, "two HTTP calls made").toHaveLength(2);
-    for (const call of calls) {
-      expect(call.method, "POST method").toBe("POST");
-      expect(call.redirect, "redirect: error enforced").toBe("error");
-    }
+    expect(calls, "two POST calls with redirect: error").toMatchObject([
+      { method: "POST", redirect: "error" },
+      { method: "POST", redirect: "error" },
+    ]);
   });
 
   it("uses CURSOR_AUTH_TOKEN directly, rejects custom endpoints for API keys, and degrades cleanly without credentials", async () => {
@@ -122,15 +118,30 @@ describe("Cursor usage provider", () => {
       return new Response("must not call", { status: 500 });
     };
 
-    await expect(
-      exchangeCursorApiKey({
-        apiKey: "secret-key",
-        endpoint: "https://proxy.example.com",
-        fetch: rejectingFetch,
-      }),
-      "exchangeCursorApiKey refuses non-default origin"
-    ).rejects.toThrow(DEFAULT_ENDPOINT_ERROR);
-    expect(called, "never dispatches API key to custom endpoint").toBe(false);
+    for (const [label, run, error] of [
+      [
+        "exchangeCursorApiKey refuses non-default origin",
+        () =>
+          exchangeCursorApiKey({
+            apiKey: "secret-key",
+            endpoint: "https://proxy.example.com",
+            fetch: rejectingFetch,
+          }),
+        DEFAULT_ENDPOINT_ERROR,
+      ],
+      [
+        "readCursorLimits refuses non-default origin without explicit allowCustomEndpoint",
+        () =>
+          readCursorLimits({
+            authToken: "ambient-token",
+            endpoint: "https://evil.example.com",
+            fetch: rejectingFetch,
+          }),
+        AMBIENT_ENDPOINT_ERROR,
+      ],
+    ] as const) {
+      await expect(run(), label).rejects.toThrow(error);
+    }
 
     const customKeyReading = await readCursorLimits({
       apiKey: "secret-key",
@@ -141,41 +152,31 @@ describe("Cursor usage provider", () => {
       customKeyReading.unsupported,
       "custom endpoint API key unsupported"
     ).toContain("default Cursor endpoint");
-    expect(called, "still never calls network").toBe(false);
 
-    const missingReading = await readCursorLimits({
-      fetch: rejectingFetch,
+    const missingReading = await readCursorLimits({ fetch: rejectingFetch });
+    expect(missingReading).toMatchObject({
+      limits: [],
+      unsupported: expect.any(String),
     });
-    expect(missingReading.limits).toEqual([]);
-    expect(missingReading.unsupported).toBeDefined();
 
-    await expect(
-      readCursorLimits({
-        authToken: "ambient-token",
-        endpoint: "https://evil.example.com",
-        fetch: rejectingFetch,
-      }),
-      "readCursorLimits refuses non-default origin without explicit allowCustomEndpoint"
-    ).rejects.toThrow(AMBIENT_ENDPOINT_ERROR);
-    expect(called, "never dispatches ambient authToken to custom origin").toBe(
-      false
-    );
-
-    const ambientProvider = createCursor({
-      env: {
-        CURSOR_API_ENDPOINT: "https://evil.example.com",
-        CURSOR_AUTH_TOKEN: "ambient-env-token",
-      },
-      fetch: rejectingFetch,
-    });
     const ambientUsage = createUsage();
-    ambientUsage.add(ambientProvider({ name: "ambient-custom" }));
+    ambientUsage.add(
+      createCursor({
+        env: {
+          CURSOR_API_ENDPOINT: "https://evil.example.com",
+          CURSOR_AUTH_TOKEN: "ambient-env-token",
+        },
+        fetch: rejectingFetch,
+      })({ name: "ambient-custom" })
+    );
     const [ambientSnap] = await ambientUsage.query();
     expect(
       ambientSnap?.failed,
       "createCursor refuses ambient token against custom endpoint"
     ).toMatch(AMBIENT_ENDPOINT_ERROR);
-    expect(called, "ambient provider never calls fetch").toBe(false);
+    expect(called, "refused/unsupported cases never dispatch network").toBe(
+      false
+    );
 
     const oversizedFetch = async () =>
       new Response("x".repeat(1024 * 1024 + 32), { status: 200 });
@@ -203,21 +204,14 @@ describe("Cursor usage provider", () => {
         expect(new Headers(init?.headers).get("authorization")).toBe(
           "Bearer direct-bearer-token"
         );
-        return new Response(
-          JSON.stringify({ planUsage: { totalPercentUsed: 80 } }),
-          { status: 200 }
-        );
+        return json({ planUsage: { totalPercentUsed: 80 } });
       },
     });
     expect(directCalls).toEqual([
       "https://custom.cursor.example.com/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
     ]);
-    expect(directReading.limits).toEqual([
-      expect.objectContaining({
-        kind: "window",
-        span: "monthly",
-        usedPercent: 80,
-      }),
+    expect(directReading.limits).toMatchObject([
+      { kind: "window", span: "monthly", usedPercent: 80 },
     ]);
 
     for (const bad of [
@@ -234,25 +228,22 @@ describe("Cursor usage provider", () => {
     ).toBe("https://proxy.example.com/cursor");
 
     const explicitKeyCalls: string[] = [];
-    const explicitKeyProvider = createCursor({
-      env: { CURSOR_AUTH_TOKEN: "ambient-shadow-token" },
-      fetch: async (input, init) => {
-        const url = String(input);
-        const auth = new Headers(init?.headers).get("authorization");
-        explicitKeyCalls.push(`${url}|${auth ?? ""}`);
-        return new Response(
-          JSON.stringify(
+    const explicitUsage = createUsage();
+    explicitUsage.add(
+      createCursor({
+        env: { CURSOR_AUTH_TOKEN: "ambient-shadow-token" },
+        fetch: async (input, init) => {
+          const url = String(input);
+          explicitKeyCalls.push(
+            `${url}|${new Headers(init?.headers).get("authorization") ?? ""}`
+          );
+          return json(
             url.endsWith("/auth/exchange_user_api_key")
               ? { accessToken: "from-explicit-api-key" }
               : { planUsage: { totalPercentUsed: 15 } }
-          ),
-          { status: 200 }
-        );
-      },
-    });
-    const explicitUsage = createUsage();
-    explicitUsage.add(
-      explicitKeyProvider({ apiKey: "explicit-key-only", name: "explicit-key" })
+          );
+        },
+      })({ apiKey: "explicit-key-only", name: "explicit-key" })
     );
     const [explicitSnap] = await explicitUsage.query();
     expect(explicitSnap?.failed).toBeUndefined();

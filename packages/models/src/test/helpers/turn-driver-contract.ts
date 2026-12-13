@@ -14,8 +14,10 @@ const ACTIVE_TURN_ERROR = /already has an active turn/;
 export interface TurnDriverContractFixture {
   readonly driver: HarnessTurnDriver;
   readonly emitLatePartAfterFinish: (text: string) => void;
+  readonly emitSplitUtf8AndFinish?: (text: string) => void;
   readonly emitStderr: (text: string) => void;
   readonly emitTextAndFinish: (text: string) => void;
+  readonly emitTextFinishAndExit?: (text: string) => void;
   readonly failProcess: () => void;
   readonly finishDeferredTurn?: () => void;
   readonly invokeHostTool?: (call: {
@@ -331,6 +333,93 @@ export function describeTurnDriverContract(
         "deferred interrupt emits no denied tool event"
       ).toEqual([]);
       await fixture.driver.close?.();
+    });
+
+    it("refuses a pre-aborted signal and rejects steering when no turn is active", async () => {
+      const fixture = createFixture();
+      await expect(
+        fixture.driver.run(
+          runOptions({
+            profile: fixture.profile,
+            signal: AbortSignal.abort(new Error("pre-aborted")),
+          })
+        ),
+        "pre-aborted turn rejected"
+      ).rejects.toThrow("pre-aborted");
+
+      if (fixture.driver.capabilities.steering && fixture.driver.steer) {
+        await expect(
+          Promise.resolve().then(() => fixture.driver.steer?.("idle")),
+          "idle steer before turn rejected"
+        ).rejects.toThrow();
+      }
+
+      const stream = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const partsPromise = collect(stream);
+      fixture.emitTextAndFinish("after-pre-abort");
+      expect(await partsPromise, "driver remains usable").toContainEqual(
+        expect.objectContaining({
+          text: "after-pre-abort",
+          type: "text-delta",
+        })
+      );
+
+      if (fixture.driver.capabilities.steering && fixture.driver.steer) {
+        await expect(
+          Promise.resolve().then(() => fixture.driver.steer?.("after")),
+          "idle steer after turn rejected"
+        ).rejects.toThrow();
+      }
+      await fixture.driver.close?.();
+    });
+
+    it("decodes split UTF-8 frames and drains queued frames on clean process exit", async () => {
+      if (
+        !(
+          createFixture().emitSplitUtf8AndFinish ||
+          createFixture().emitTextFinishAndExit
+        )
+      ) {
+        return;
+      }
+
+      const splitFixture = createFixture();
+      if (splitFixture.emitSplitUtf8AndFinish) {
+        const stream = await splitFixture.driver.run(
+          runOptions({ profile: splitFixture.profile })
+        );
+        const partsPromise = collect(stream);
+        splitFixture.emitSplitUtf8AndFinish("héllo 🚀");
+        expect(await partsPromise, "split UTF-8 frame decoded").toContainEqual(
+          expect.objectContaining({ text: "héllo 🚀", type: "text-delta" })
+        );
+        await splitFixture.driver.close?.();
+      }
+
+      const drainFixture = createFixture();
+      if (drainFixture.emitTextFinishAndExit) {
+        const stream = await drainFixture.driver.run(
+          runOptions({ profile: drainFixture.profile })
+        );
+        const partsPromise = collect(stream);
+        drainFixture.emitTextFinishAndExit("final drained");
+        const parts = (await partsPromise) as StreamPart[];
+        expect(parts, "queued delta delivered on exit").toContainEqual(
+          expect.objectContaining({
+            text: "final drained",
+            type: "text-delta",
+          })
+        );
+        expect(parts, "finish delivered on exit").toContainEqual(
+          expect.objectContaining({ type: "finish" })
+        );
+        expect(parts, "no error part on clean exit").not.toContainEqual(
+          expect.objectContaining({ type: "error" })
+        );
+        await drainFixture.driver.close?.();
+      }
     });
   });
 }

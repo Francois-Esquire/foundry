@@ -34,6 +34,12 @@ export type {
   AgentHarnessStream,
 } from "./harness/agent-harness";
 export { AgentHarness } from "./harness/agent-harness";
+export type {
+  ApprovalContext,
+  ApprovalHook,
+  ApprovalHookResult,
+} from "./harness/approvals";
+export { composeApprovalHooks } from "./harness/approvals";
 export { composeTools } from "./harness/compose-tools";
 export type {
   HarnessSession,
@@ -44,12 +50,6 @@ export type {
   PartPolicy,
   ToolSessionPart,
 } from "./harness/part-policy";
-export type {
-  ApprovalContext,
-  ApprovalHook,
-  ApprovalHookResult,
-} from "./harness/permission";
-export { composeApprovalHooks } from "./harness/permission";
 export {
   createDefaultHarnessProfile,
   DEFAULT_ALLOWED_SKILL_TOOLS,

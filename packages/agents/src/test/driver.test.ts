@@ -3,25 +3,22 @@ import {
   assertDriverEnforceable,
   createBuiltinCodingHarness,
   createDriverSession,
-  type DriverSessionSettings,
   type HarnessActivity,
   type HarnessActivityEvent,
   type HarnessPermissionProfile,
-  type HarnessPermissionRequest,
   type HarnessPermissionResult,
   type HarnessQuestion,
   type HarnessQuestionResult,
   type HarnessToolEvent,
   type HarnessTurnDriver,
-  reduceHarnessActivities,
   resolveHarnessApproval,
   SessionExpiredError,
-  type StreamPart,
   type TurnLease,
 } from "@foundry/agents/harness";
 import {
   compact,
   NativeSessionBindings,
+  type SessionMessage,
   Sessions,
   toModelMessages,
 } from "@foundry/agents/session";
@@ -31,6 +28,19 @@ import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Output } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import {
+  activitiesOf,
+  bash,
+  driverSettings,
+  forever,
+  nativeDriver,
+  partsOf,
+  profile,
+  type RunOptions,
+  releasePermit,
+  type Script,
+  withStoreFaults,
+} from "./fixtures/harness";
 import {
   createScriptedMockModel,
   textStreamResult,
@@ -50,90 +60,12 @@ const stores: readonly (readonly [string, () => Promise<SessionStore>])[] = [
   ],
 ];
 
-type RunOptions = Parameters<HarnessTurnDriver["run"]>[0];
-
-type Script = (
-  options: RunOptions
-) => Promise<readonly StreamPart[]> | readonly StreamPart[];
-
-const done: Script = () => [textDelta("done")];
-
-function nativeDriver(
-  scripts: Script[] = [],
-  extra: Partial<HarnessTurnDriver> = {}
-) {
-  const received: RunOptions[] = [];
-  const driver: HarnessTurnDriver = {
-    capabilities: { interruption: true, steering: false },
-    id: "native",
-    async run(options) {
-      received.push(options);
-      const scripted = (scripts.shift() ?? done)(options);
-      const parts = Array.isArray(scripted) ? scripted : await scripted;
-      return {
-        async *[Symbol.asyncIterator]() {
-          for (const part of parts) {
-            yield part;
-          }
-        },
-      };
-    },
-    ...extra,
-  };
-  return { driver, received };
-}
-
-function profile(
-  overrides: Partial<HarnessPermissionProfile> = {}
-): HarnessPermissionProfile {
-  return {
-    allowedTools: [],
-    disallowedTools: [],
-    maxSteps: 10,
-    mode: "scheduled",
-    unresolved: "deny",
-    ...overrides,
-  };
-}
-
-function settings(
-  overrides: Partial<DriverSessionSettings> = {}
-): DriverSessionSettings {
-  return {
-    agentId: "coder",
-    authorization: createMemoryAuthorization(),
-    model: { harness: "native", id: "model" },
-    profile: profile(),
-    sessionId: "session",
-    store: new MemorySessionStore(),
-    ...overrides,
-  };
-}
-
-async function partsOf(store: SessionStore, sessionId: string) {
-  return (await store.listMessages(sessionId)).flatMap(
-    (message) => message.parts
-  );
-}
-
-async function activitiesOf(store: SessionStore, sessionId: string) {
-  return reduceHarnessActivities(await store.listMessages(sessionId));
-}
-
-function bash(
-  command: string,
-  toolCallId: string,
-  overrides: Partial<HarnessPermissionRequest> = {}
-): HarnessPermissionRequest {
-  return {
-    input: { command },
-    sessionId: "session",
-    signal: new AbortController().signal,
-    toolCallId,
-    toolName: "Bash",
-    ...overrides,
-  };
-}
+const RESUME_CAPS = {
+  detach: true,
+  interruption: true,
+  resume: true,
+  steering: false,
+} as const;
 
 const questions: [HarnessQuestion] = [
   {
@@ -147,7 +79,22 @@ const person = Output.object({
   schema: z.object({ age: z.number(), name: z.string() }),
 });
 
-const forever = () => new Promise<never>(() => undefined);
+async function seedSession(
+  store: SessionStore,
+  sessionId: string,
+  entries: readonly {
+    readonly parts: SessionMessage["parts"];
+    readonly role: SessionMessage["role"];
+  }[]
+) {
+  const sessions = new Sessions({ store });
+  await sessions.createSession({ id: sessionId });
+  const written: SessionMessage[] = [];
+  for (const entry of entries) {
+    written.push(await sessions.appendMessage({ ...entry, sessionId }));
+  }
+  return { sessions, written };
+}
 
 describe.each(stores)("a native driver session on the %s store", (_, open) => {
   it("records, reopens, answers, stops, and closes native work", async () => {
@@ -157,9 +104,16 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     const activityEvents: HarnessActivityEvent[] = [];
     const published: { approvalMode: string; sessionId: string }[] = [];
     const asked: string[] = [];
-    const config = settings({
+    const config = driverSettings({
       agentGeneration: 2,
-      approve: (pending) => {
+      approvalHook: async (pending) => {
+        if (
+          pending.profile.mode !== "attended" ||
+          pending.profile.unresolved !== "ask"
+        ) {
+          return { decision: "defer" };
+        }
+        await pending.publishLive();
         asked.push(pending.toolName);
         return forever();
       },
@@ -268,9 +222,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
             signal: options.signal,
             toolCallId: "read",
             toolName: "Read",
-          })
-        );
-        decisions.push(
+          }),
           await options.permission({
             input: { contents: "token=private-value", path: "out.txt" },
             sessionId: "host",
@@ -320,7 +272,6 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     expect(first.received[0], "no replayed history").not.toHaveProperty(
       "messages"
     );
-    const profileDeny = "Denied by harness profile.";
     const needs = (name: string) =>
       `Needs approval: ${name}. The request was recorded for a future run.`;
     expect(
@@ -334,7 +285,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       needs("Bash"),
       needs("Bash"),
       needs("Bash"),
-      profileDeny,
+      "Denied by harness profile.",
       "allow",
       needs("Write"),
     ]);
@@ -582,9 +533,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       { behavior: "allow" },
     ]);
     for (const decision of secondDecisions) {
-      if (decision.behavior === "allow") {
-        decision.release?.();
-      }
+      releasePermit(decision);
     }
     expect(
       (await activitiesOf(store, "host")).map((event) => [
@@ -614,14 +563,14 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
       "unchanged active activity not duplicated in store"
     ).toHaveLength(1);
 
-    await expect(
-      reopened.stopActivity?.("tests"),
-      "stop completed activity"
-    ).rejects.toThrow("Activity does not support stopping");
-    await expect(
-      reopened.stopActivity?.("review"),
-      "stop without stop action"
-    ).rejects.toThrow("Activity does not support stopping");
+    for (const [label, id] of [
+      ["stop completed activity", "tests"],
+      ["stop without stop action", "review"],
+    ] as const) {
+      await expect(reopened.stopActivity?.(id), label).rejects.toThrow(
+        "Activity does not support stopping"
+      );
+    }
     await reopened.stopActivity?.("watcher");
     expect(stops, "native stop").toEqual(["watcher"]);
     await expect(reopened.steer("redirect"), "steer").rejects.toThrow(
@@ -661,8 +610,9 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
 describe("turns through a native driver", () => {
   it("admits one turn at a time, interrupts it, and closes after its message persists", async () => {
     const approvals: string[] = [];
-    const config = settings({
-      approve: (request) => {
+    const config = driverSettings({
+      approvalHook: async (request) => {
+        await request.publishLive();
         approvals.push(request.toolName);
         return forever();
       },
@@ -715,19 +665,13 @@ describe("turns through a native driver", () => {
           await new Promise<void>((resolve) => {
             finishFirstTurn = resolve;
           });
-          return [{ id: "t1", text: "first", type: "text-delta" }];
+          return [textDelta("first")];
         },
         async (options) => {
           await new Promise<void>((resolve) => {
             finishSecondTurn = resolve;
           });
-          return [
-            {
-              id: "t2",
-              text: options.signal.aborted ? "aborted" : "second",
-              type: "text-delta",
-            },
-          ];
+          return [textDelta(options.signal.aborted ? "aborted" : "second")];
         },
       ],
       {
@@ -768,6 +712,7 @@ describe("turns through a native driver", () => {
       parts: expect.arrayContaining([{ text: "second", type: "text" }]),
       status: "complete",
     });
+
     let unblock!: () => void;
     const second = new Promise<void>((resolve) => {
       unblock = resolve;
@@ -835,7 +780,7 @@ describe("turns through a native driver", () => {
         },
       }
     );
-    const session = createDriverSession(settings(), driver);
+    const session = createDriverSession(driverSettings(), driver);
     await expect(session.steer("early"), "idle steer").rejects.toThrow(
       "Cannot steer a harness without an active turn."
     );
@@ -866,7 +811,7 @@ describe("turns through a native driver", () => {
     ];
     for (const [name, script, message] of cases) {
       const reply = await createDriverSession(
-        settings(),
+        driverSettings(),
         nativeDriver([script]).driver
       ).generate("run");
       expect(reply, name).toMatchObject({
@@ -877,7 +822,7 @@ describe("turns through a native driver", () => {
     const aborted = new AbortController();
     aborted.abort(new Error("cancelled before start"));
     const reply = await createDriverSession(
-      settings(),
+      driverSettings(),
       nativeDriver().driver
     ).generate("run", { signal: aborted.signal });
     expect(reply.status, "aborted before start").toBe("error");
@@ -900,11 +845,11 @@ describe("turns through a native driver", () => {
     };
     const [a, b] = await Promise.all([
       createDriverSession(
-        settings({ sessionId: "a", store }),
+        driverSettings({ sessionId: "a", store }),
         nativeDriver([named]).driver
       ).generate("alpha"),
       createDriverSession(
-        settings({ sessionId: "b", store }),
+        driverSettings({ sessionId: "b", store }),
         nativeDriver([named]).driver
       ).generate("beta"),
     ]);
@@ -914,15 +859,17 @@ describe("turns through a native driver", () => {
     expect(aHistory, "a history").toContain("native-a");
     expect(aHistory, "a isolated").not.toContain("native-b");
     expect(bHistory, "b isolated").not.toContain("alpha");
-    const generated = createDriverSession(
-      settings({ sessionId: "" }),
-      nativeDriver().driver
-    );
-    expect(generated.sessionId, "generated id").not.toBe("");
+    expect(
+      createDriverSession(
+        driverSettings({ sessionId: "" }),
+        nativeDriver().driver
+      ).sessionId,
+      "generated id"
+    ).not.toBe("");
     expect(
       () =>
         createDriverSession(
-          settings({ profile: profile({ maxSteps: 0 }) }),
+          driverSettings({ profile: profile({ maxSteps: 0 }) }),
           nativeDriver().driver
         ),
       "invalid profile"
@@ -993,51 +940,40 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     const store = new MemorySessionStore();
     const closeSpy = vi.fn(async () => undefined);
     const detachSpy = vi.fn(async () => undefined);
-    const sandboxActivity: HarnessActivity = {
-      id: "sb-1",
-      kind: "watch",
-      lifetime: "sandbox",
-      status: "running",
-      title: "Dev server",
-    };
-    const sessionActivity: HarnessActivity = {
-      id: "sess-1",
-      kind: "task",
-      lifetime: "session",
-      status: "running",
-      title: "One-shot lint",
-    };
-    const driver: HarnessTurnDriver = {
-      capabilities: { detach: true, interruption: true, steering: false },
-      close: closeSpy,
-      detach: detachSpy,
-      id: "cloud",
-      async run(options) {
-        await options.onSessionId("native-1");
-        await options.onActivity(sandboxActivity);
-        await options.onActivity(sessionActivity);
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("ok");
-          },
-        };
-      },
-    };
-    const session = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
-        model: { harness: "cloud", id: "model" },
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "scheduled",
-          unresolved: "deny",
+    const { driver } = nativeDriver(
+      [
+        async (options) => {
+          await options.onSessionId("native-1");
+          await options.onActivity({
+            id: "sb-1",
+            kind: "watch",
+            lifetime: "sandbox",
+            status: "running",
+            title: "Dev server",
+          });
+          await options.onActivity({
+            id: "sess-1",
+            kind: "task",
+            lifetime: "session",
+            status: "running",
+            title: "One-shot lint",
+          });
+          return [textDelta("ok")];
         },
+      ],
+      {
+        capabilities: { detach: true, interruption: true, steering: false },
+        close: closeSpy,
+        detach: detachSpy,
+        id: "cloud",
+      }
+    );
+    const session = createDriverSession(
+      driverSettings({
+        model: { harness: "cloud", id: "model" },
         sessionId: "s-detach",
         store,
-      },
+      }),
       driver
     );
 
@@ -1047,9 +983,7 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     expect(detachSpy, "detach called once").toHaveBeenCalledOnce();
     expect(closeSpy, "close not called").not.toHaveBeenCalled();
 
-    const activities = reduceHarnessActivities(
-      await store.listMessages("s-detach")
-    );
+    const activities = await activitiesOf(store, "s-detach");
     expect(
       activities.find((a) => a.id === "sb-1")?.status,
       "sandbox activity kept running"
@@ -1099,53 +1033,27 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       commitStarted = resolve;
     });
 
-    const blockingStore: SessionStore = {
-      commit: async (write) => {
-        const isAssistant = write.putMessages?.some(
-          (m) => m.role === "assistant"
-        );
-        if (isAssistant) {
+    const blockingStore = withStoreFaults(inner, {
+      beforeCommit: async (write) => {
+        if (write.putMessages?.some((m) => m.role === "assistant")) {
           commitStarted();
           await assistantCommitGate;
         }
-        return inner.commit(write);
       },
-      getMessage: (id) => inner.getMessage(id),
-      getMessages: (ids) => inner.getMessages(ids),
-      getSession: (id) => inner.getSession(id),
-      listActiveMessages: (sessionId) => inner.listActiveMessages(sessionId),
-      listMessages: (sessionId) => inner.listMessages(sessionId),
-      listMessagesPage: (sessionId, query) =>
-        inner.listMessagesPage(sessionId, query),
-    };
+    });
 
+    const { driver } = nativeDriver([() => [textDelta("hello")]], {
+      capabilities: { detach: true, interruption: true, steering: false },
+      id: "leased-driver",
+    });
     const session = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "leased-driver", id: "model" },
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "scheduled",
-          unresolved: "deny",
-        },
         sessionId: "s-driver-lease",
         store: blockingStore,
         turnLease: renewingLease,
-      },
-      {
-        capabilities: { detach: true, interruption: true, steering: false },
-        id: "leased-driver",
-        async run() {
-          return {
-            async *[Symbol.asyncIterator]() {
-              yield textDelta("hello");
-            },
-          };
-        },
-      }
+      }),
+      driver
     );
 
     const turnPromise = session.generate("go");
@@ -1158,68 +1066,50 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     expect(renewals, "lease renewed while active").toBeGreaterThan(0);
 
     releaseAssistantCommit();
-    const reply = await turnPromise;
-    expect(reply.status, "turn complete").toBe("complete");
+    expect((await turnPromise).status, "turn complete").toBe("complete");
     expect(activeSessions.size, "lease released after settle").toBe(0);
     expect(releases, "released once").toEqual(["s-driver-lease"]);
   });
 
   it("recovers from SessionExpiredError before output and refuses retry after partial output", async () => {
     const store = new MemorySessionStore();
-    const sessions = new Sessions({ store });
-    await sessions.createSession({ id: "s-exp" });
-    await sessions.appendMessage({
-      parts: [
-        {
-          harness: "remote",
-          nativeSessionId: "stale-native-1",
-          type: "harness_session",
-        },
-      ],
-      role: "system",
-      sessionId: "s-exp",
-    });
+    await seedSession(store, "s-exp", [
+      {
+        parts: [
+          {
+            harness: "remote",
+            nativeSessionId: "stale-native-1",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+      },
+    ]);
 
     const attempts: (string | undefined)[] = [];
-    const driver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "remote",
-      async run(options) {
-        attempts.push(options.nativeSessionId);
-        if (options.nativeSessionId === "stale-native-1") {
+    const { driver } = nativeDriver(
+      [
+        async (options) => {
+          attempts.push(options.nativeSessionId);
           throw new SessionExpiredError("stale-native-1");
-        }
-        await options.onSessionId("fresh-native-2");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`recovered:${String(options.input)}`);
-          },
-        };
-      },
-    };
+        },
+        async (options) => {
+          attempts.push(options.nativeSessionId);
+          await options.onSessionId("fresh-native-2");
+          return [textDelta(`recovered:${String(options.input)}`)];
+        },
+      ],
+      { capabilities: RESUME_CAPS, id: "remote" }
+    );
 
     const session = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "remote", id: "model" },
         onSessionExpired: ({ nativeSessionId }) =>
           `[reconnected from ${nativeSessionId}] continue`,
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "scheduled",
-          unresolved: "deny",
-        },
         sessionId: "s-exp",
         store,
-      },
+      }),
       driver
     );
 
@@ -1253,43 +1143,28 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     });
 
     const partialStore = new MemorySessionStore();
-    const partialSessions = new Sessions({ store: partialStore });
-    await partialSessions.createSession({ id: "s-exp-partial" });
-    await partialSessions.appendMessage({
-      parts: [
-        {
-          harness: "remote",
-          nativeSessionId: "stale-native-partial",
-          type: "harness_session",
-        },
-      ],
-      role: "system",
-      sessionId: "s-exp-partial",
-    });
+    await seedSession(partialStore, "s-exp-partial", [
+      {
+        parts: [
+          {
+            harness: "remote",
+            nativeSessionId: "stale-native-partial",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+      },
+    ]);
 
     const partialAttempts: (string | undefined)[] = [];
     const partialSession = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "remote", id: "model" },
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "scheduled",
-          unresolved: "deny",
-        },
         sessionId: "s-exp-partial",
         store: partialStore,
-      },
+      }),
       {
-        capabilities: {
-          detach: true,
-          interruption: true,
-          resume: true,
-          steering: false,
-        },
+        capabilities: RESUME_CAPS,
         id: "remote",
         async run(options) {
           partialAttempts.push(options.nativeSessionId);
@@ -1319,58 +1194,38 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     const sessions = new Sessions({ store });
     const session = await sessions.createSession({ title: "compact-native" });
     const seenNativeIds: (string | undefined)[] = [];
-
-    const driver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        steering: false,
-      },
-      id: "compact-driver",
-      async run(options) {
-        seenNativeIds.push(options.nativeSessionId);
-        await options.onSessionId(options.nativeSessionId ?? "native-42");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("reply-1");
-          },
-        };
-      },
+    const runTurn: Script = async (options) => {
+      seenNativeIds.push(options.nativeSessionId);
+      await options.onSessionId(options.nativeSessionId ?? "native-42");
+      return [textDelta("reply-1")];
     };
-
-    const driverSettings = {
-      agentId: "coder",
-      authorization: createMemoryAuthorization(),
+    const { driver } = nativeDriver([runTurn, runTurn], {
+      capabilities: { detach: true, interruption: true, steering: false },
+      id: "compact-driver",
+    });
+    const config = driverSettings({
       model: { harness: "compact-driver", id: "model" },
-      profile: {
-        allowedTools: [],
-        disallowedTools: [],
-        maxSteps: 10,
-        mode: "scheduled" as const,
-        unresolved: "deny" as const,
-      },
       sessionId: session.id,
       store,
-    };
+    });
 
-    const driverSession = createDriverSession(driverSettings, driver);
-    await driverSession.generate("turn-1");
-
+    await createDriverSession(config, driver).generate("turn-1");
     const marker = await sessions.appendMessage({
       parts: [{ text: "marker", type: "text" }],
       role: "user",
       sessionId: session.id,
     });
-    const compacted = await compact(
-      store,
-      { summarize: () => Promise.resolve("summary") },
-      session.id,
-      marker.id
-    );
-    expect(compacted, "compaction succeeded").not.toBeNull();
+    expect(
+      await compact(
+        store,
+        { summarize: () => Promise.resolve("summary") },
+        session.id,
+        marker.id
+      ),
+      "compaction succeeded"
+    ).not.toBeNull();
 
-    const resumed = createDriverSession(driverSettings, driver);
-    await resumed.generate("turn-2");
+    await createDriverSession(config, driver).generate("turn-2");
     expect(seenNativeIds, "native id preserved across compaction").toEqual([
       undefined,
       "native-42",
@@ -1387,19 +1242,16 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
           bash("npm publish", "call-defer", { signal: options.signal })
         );
         permissionResults.push(decision);
-        if (
-          decision.behavior === "deny" &&
+        return decision.behavior === "deny" &&
           decision.deferred === true &&
           decision.interrupt === true
-        ) {
-          return [];
-        }
-        return [textDelta("should not continue")];
+          ? []
+          : [textDelta("should not continue")];
       },
     ]);
 
-    const session = createDriverSession(
-      settings({
+    const turn = createDriverSession(
+      driverSettings({
         approvalHook: () => ({
           decision: "defer",
           reason: "Waiting for human approval.",
@@ -1409,9 +1261,7 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
         store,
       }),
       driver
-    );
-
-    const turn = session.stream("publish");
+    ).stream("publish");
     const events: string[] = [];
     for await (const event of turn) {
       events.push(event.type);
@@ -1445,71 +1295,49 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
 
   it("isolates composite providerInstanceId bindings, falls back for legacy bindings, and advances throughMessageId", async () => {
     const store = new MemorySessionStore();
-    const sessions = new Sessions({ store });
-    await sessions.createSession({ id: "s-composite" });
-    await sessions.appendMessage({
-      parts: [
-        {
-          harness: "codex",
-          nativeSessionId: "legacy-thread",
-          type: "harness_session",
-        },
-      ],
-      role: "system",
-      sessionId: "s-composite",
-    });
+    await seedSession(store, "s-composite", [
+      {
+        parts: [
+          {
+            harness: "codex",
+            nativeSessionId: "legacy-thread",
+            type: "harness_session",
+          },
+        ],
+        role: "system",
+      },
+    ]);
 
     const received: {
       input: unknown;
       instance: string;
       nativeSessionId: string | undefined;
     }[] = [];
-    const makeDriver = (
-      instance: string,
-      freshId: string
-    ): HarnessTurnDriver => ({
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "codex",
-      async run(options) {
+    const makeSession = (instance: string, freshId: string) => {
+      const turnScript: Script = async (options) => {
         received.push({
           input: options.input,
           instance,
           nativeSessionId: options.nativeSessionId,
         });
         await options.onSessionId(options.nativeSessionId ?? freshId);
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`reply-from-${instance}`);
-          },
-        };
-      },
-    });
-
-    const baseProfile = {
-      allowedTools: [],
-      disallowedTools: [],
-      maxSteps: 10,
-      mode: "scheduled" as const,
-      unresolved: "deny" as const,
+        return [textDelta(`reply-from-${instance}`)];
+      };
+      return createDriverSession(
+        driverSettings({
+          model: { harness: "codex", id: "gpt-5.5", provider: instance },
+          providerInstanceId: instance,
+          sessionId: "s-composite",
+          store,
+        }),
+        nativeDriver([turnScript, turnScript], {
+          capabilities: RESUME_CAPS,
+          id: "codex",
+        }).driver
+      );
     };
 
-    const work = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
-        model: { harness: "codex", id: "gpt-5.5", provider: "work-codex" },
-        profile: baseProfile,
-        providerInstanceId: "work-codex",
-        sessionId: "s-composite",
-        store,
-      },
-      makeDriver("work-codex", "work-fresh")
-    );
+    const work = makeSession("work-codex", "work-fresh");
     const workReply1 = await work.generate("work turn 1");
     expect(received[0], "work adopts legacy binding").toEqual({
       input: "work turn 1",
@@ -1517,18 +1345,7 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       nativeSessionId: "legacy-thread",
     });
 
-    const personal = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
-        model: { harness: "codex", id: "gpt-5.5", provider: "personal-codex" },
-        profile: baseProfile,
-        providerInstanceId: "personal-codex",
-        sessionId: "s-composite",
-        store,
-      },
-      makeDriver("personal-codex", "personal-thread")
-    );
+    const personal = makeSession("personal-codex", "personal-thread");
     const personalReply = await personal.generate("personal turn 1");
     expect(
       received[1]?.nativeSessionId,
@@ -1557,9 +1374,9 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       "work delta excludes its own earlier turn"
     ).not.toContain("User: work turn 1");
 
-    const bindings = (await store.listMessages("s-composite"))
-      .flatMap((message) => message.parts)
-      .filter((part) => part.type === "harness_session");
+    const bindings = (await partsOf(store, "s-composite")).filter(
+      (part) => part.type === "harness_session"
+    );
     expect(bindings, "work watermark persisted").toContainEqual({
       harness: "codex",
       nativeSessionId: "legacy-thread",
@@ -1580,105 +1397,67 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     const store = new MemorySessionStore();
     const seenA: { input: unknown; nativeSessionId: string | undefined }[] = [];
     const seenB: { input: unknown; nativeSessionId: string | undefined }[] = [];
-
-    const driverA: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "harness-a",
-      async run(options) {
-        seenA.push({
-          input: options.input,
-          nativeSessionId: options.nativeSessionId,
-        });
-        await options.onSessionId(options.nativeSessionId ?? "native-a1");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`A:${seenA.length}`);
-          },
-        };
-      },
+    const runA: Script = async (options) => {
+      seenA.push({
+        input: options.input,
+        nativeSessionId: options.nativeSessionId,
+      });
+      await options.onSessionId(options.nativeSessionId ?? "native-a1");
+      return [textDelta(`A:${seenA.length}`)];
     };
-
-    const driverB: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "harness-b",
-      async run(options) {
-        seenB.push({
-          input: options.input,
-          nativeSessionId: options.nativeSessionId,
-        });
-        await options.onSessionId(options.nativeSessionId ?? "native-b1");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield {
+    const sessionA = createDriverSession(
+      driverSettings({
+        model: { harness: "harness-a", id: "model-a" },
+        providerInstanceId: "inst-a",
+        sessionId: "s-ping-pong",
+        store,
+      }),
+      nativeDriver([runA, runA, runA, runA], {
+        capabilities: RESUME_CAPS,
+        id: "harness-a",
+      }).driver
+    );
+    const sessionB = createDriverSession(
+      driverSettings({
+        model: { harness: "harness-b", id: "model-b" },
+        providerInstanceId: "inst-b",
+        sessionId: "s-ping-pong",
+        store,
+      }),
+      nativeDriver(
+        [
+          async (options) => {
+            seenB.push({
+              input: options.input,
+              nativeSessionId: options.nativeSessionId,
+            });
+            await options.onSessionId(options.nativeSessionId ?? "native-b1");
+            const deniedCall = {
               input: { command: "rm -rf /" },
               toolCallId: "tc-deny",
               toolName: "bash",
               type: "tool-call" as const,
             };
-            yield {
-              approvalId: "ap-deny",
-              approved: false,
-              reason: "Blocked destructive command.",
-              toolCall: {
-                input: { command: "rm -rf /" },
+            return [
+              deniedCall,
+              {
+                approvalId: "ap-deny",
+                approved: false,
+                reason: "Blocked destructive command.",
+                toolCall: deniedCall,
+                type: "tool-approval-response" as const,
+              },
+              {
                 toolCallId: "tc-deny",
                 toolName: "bash",
-                type: "tool-call" as const,
+                type: "tool-output-denied" as const,
               },
-              type: "tool-approval-response" as const,
-            };
-            yield {
-              toolCallId: "tc-deny",
-              toolName: "bash",
-              type: "tool-output-denied" as const,
-            };
-            yield textDelta("B:1");
+              textDelta("B:1"),
+            ];
           },
-        };
-      },
-    };
-
-    const baseProfile = {
-      allowedTools: [],
-      disallowedTools: [],
-      maxSteps: 10,
-      mode: "scheduled" as const,
-      unresolved: "deny" as const,
-    };
-
-    const sessionA = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
-        model: { harness: "harness-a", id: "model-a" },
-        profile: baseProfile,
-        providerInstanceId: "inst-a",
-        sessionId: "s-ping-pong",
-        store,
-      },
-      driverA
-    );
-    const sessionB = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
-        model: { harness: "harness-b", id: "model-b" },
-        profile: baseProfile,
-        providerInstanceId: "inst-b",
-        sessionId: "s-ping-pong",
-        store,
-      },
-      driverB
+        ],
+        { capabilities: RESUME_CAPS, id: "harness-b" }
+      ).driver
     );
 
     await sessionA.generate("A turn 1");
@@ -1705,31 +1484,27 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     expect(seenA[2]?.nativeSessionId, "harness A resumes native-a1").toBe(
       "native-a1"
     );
+    const deltaInput = String(seenA[2]?.input);
+    expect(deltaInput, "harness A receives delta header").toContain(
+      "Conversation updates since your last turn:"
+    );
+    expect(deltaInput, "harness A receives only B's delta").toContain(
+      "User: B turn 1"
+    );
     expect(
-      String(seenA[2]?.input),
-      "harness A receives delta header"
-    ).toContain("Conversation updates since your last turn:");
-    expect(
-      String(seenA[2]?.input),
-      "harness A receives only B's delta"
-    ).toContain("User: B turn 1");
-    expect(
-      String(seenA[2]?.input),
+      deltaInput,
       "harness A receives B's denied tool result and reason"
     ).toContain(
       "[tool_result bash status=denied reason=Blocked destructive command.]"
     );
-    expect(String(seenA[2]?.input), "harness A receives B's reply").toContain(
-      "B:1"
-    );
+    expect(deltaInput, "harness A receives B's reply").toContain("B:1");
     expect(
-      String(seenA[2]?.input),
+      deltaInput,
       "harness A delta omits already-seen turns"
     ).not.toContain("A turn 1");
-    expect(
-      String(seenA[2]?.input),
-      "harness A delta omits turn 2"
-    ).not.toContain("A turn 2");
+    expect(deltaInput, "harness A delta omits turn 2").not.toContain(
+      "A turn 2"
+    );
 
     await sessionA.generate("A turn 4");
     expect(seenA[3], "consecutive turn after delta has zero preamble").toEqual({
@@ -1740,33 +1515,31 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
 
   it("re-seeds full durable history on SessionExpiredError without onSessionExpired and supersedes the expired binding", async () => {
     const store = new MemorySessionStore();
-    const sessions = new Sessions({ store });
-    await sessions.createSession({ id: "s-expire-full" });
-    await sessions.appendMessage({
-      parts: [{ text: "initial secret context", type: "text" }],
-      role: "user",
-      sessionId: "s-expire-full",
-    });
-    const firstReply = await sessions.appendMessage({
-      parts: [
-        { text: "acknowledged secret", type: "text" },
-        {
-          reason: "Denied by policy.",
-          status: "denied",
-          toolCallId: "tc-1",
-          type: "tool_result",
-        },
-      ],
-      role: "assistant",
-      sessionId: "s-expire-full",
-    });
+    const { sessions, written } = await seedSession(store, "s-expire-full", [
+      {
+        parts: [{ text: "initial secret context", type: "text" }],
+        role: "user",
+      },
+      {
+        parts: [
+          { text: "acknowledged secret", type: "text" },
+          {
+            reason: "Denied by policy.",
+            status: "denied",
+            toolCallId: "tc-1",
+            type: "tool_result",
+          },
+        ],
+        role: "assistant",
+      },
+    ]);
     await sessions.appendMessage({
       parts: [
         {
           harness: "remote",
           nativeSessionId: "expired-native-1",
           providerInstanceId: "inst-remote",
-          throughMessageId: firstReply.id,
+          throughMessageId: written[1]?.id,
           type: "harness_session",
         },
       ],
@@ -1788,48 +1561,29 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       input: unknown;
       nativeSessionId: string | undefined;
     }[] = [];
-    const driver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "remote",
-      async run(options) {
-        attempts.push({
-          input: options.input,
-          nativeSessionId: options.nativeSessionId,
-        });
-        if (options.nativeSessionId === "expired-native-1") {
-          throw new SessionExpiredError("expired-native-1");
-        }
-        await options.onSessionId(options.nativeSessionId ?? "fresh-native-2");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("recovered-ok");
-          },
-        };
-      },
+    const runAttempt: Script = async (options) => {
+      attempts.push({
+        input: options.input,
+        nativeSessionId: options.nativeSessionId,
+      });
+      if (options.nativeSessionId === "expired-native-1") {
+        throw new SessionExpiredError("expired-native-1");
+      }
+      await options.onSessionId(options.nativeSessionId ?? "fresh-native-2");
+      return [textDelta("recovered-ok")];
     };
 
     const session = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "remote", id: "model" },
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "scheduled",
-          unresolved: "deny",
-        },
         providerInstanceId: "inst-remote",
         sessionId: "s-expire-full",
         store,
-      },
-      driver
+      }),
+      nativeDriver([runAttempt, runAttempt, runAttempt], {
+        capabilities: RESUME_CAPS,
+        id: "remote",
+      }).driver
     );
 
     const recovered = await session.generate("continue now");
@@ -1846,35 +1600,30 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       attempts[1]?.nativeSessionId,
       "second attempt cleared expired id"
     ).toBeUndefined();
+    const reseeded = String(attempts[1]?.input);
     expect(
-      String(attempts[1]?.input),
+      reseeded,
       "second attempt re-seeded full history including earlier turn"
     ).toContain("User: initial secret context");
+    expect(reseeded, "second attempt included denied tool result").toContain(
+      "status=denied reason=Denied by policy."
+    );
+    expect(reseeded, "second attempt included intervening turn").toContain(
+      "User: intervening other harness turn"
+    );
     expect(
-      String(attempts[1]?.input),
-      "second attempt included denied tool result"
-    ).toContain("status=denied reason=Denied by policy.");
-    expect(
-      String(attempts[1]?.input),
-      "second attempt included intervening turn"
-    ).toContain("User: intervening other harness turn");
-    expect(
-      String(attempts[1]?.input),
+      reseeded,
       "second attempt did not double-prepend delta header"
     ).not.toContain("Conversation updates since your last turn:");
-    expect(
-      String(attempts[1]?.input),
-      "second attempt ended with current user input"
-    ).toContain("Current user message:\ncontinue now");
+    expect(reseeded, "second attempt ended with current user input").toContain(
+      "Current user message:\ncontinue now"
+    );
 
     await session.generate("follow up");
     expect(
       attempts[2],
       "next turn resumes superseded fresh native id with zero preamble"
-    ).toEqual({
-      input: "follow up",
-      nativeSessionId: "fresh-native-2",
-    });
+    ).toEqual({ input: "follow up", nativeSessionId: "fresh-native-2" });
   });
 
   it("does not advance watermark past intervening concurrent turns from another handle on the same session", async () => {
@@ -1889,80 +1638,46 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     });
 
     const seenA: { input: unknown; nativeSessionId: string | undefined }[] = [];
-    const driverA: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "harness-a",
-      async run(options) {
-        seenA.push({
-          input: options.input,
-          nativeSessionId: options.nativeSessionId,
-        });
-        await options.onSessionId(options.nativeSessionId ?? "native-a1");
-        if (seenA.length === 1) {
-          releaseTurnA();
-          await turnAGate;
-        }
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`A-reply-${seenA.length}`);
-          },
-        };
-      },
+    const runA: Script = async (options) => {
+      seenA.push({
+        input: options.input,
+        nativeSessionId: options.nativeSessionId,
+      });
+      await options.onSessionId(options.nativeSessionId ?? "native-a1");
+      if (seenA.length === 1) {
+        releaseTurnA();
+        await turnAGate;
+      }
+      return [textDelta(`A-reply-${seenA.length}`)];
     };
-    const driverB: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "harness-b",
-      async run(options) {
-        await options.onSessionId(options.nativeSessionId ?? "native-b1");
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("B-concurrent-reply");
-          },
-        };
-      },
-    };
-
-    const baseProfile = {
-      allowedTools: [],
-      disallowedTools: [],
-      maxSteps: 10,
-      mode: "scheduled" as const,
-      unresolved: "deny" as const,
-    };
-
     const sessionA = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "harness-a", id: "model-a" },
-        profile: baseProfile,
         providerInstanceId: "inst-a",
         sessionId: "s-concurrent-watermark",
         store,
-      },
-      driverA
+      }),
+      nativeDriver([runA, runA], {
+        capabilities: RESUME_CAPS,
+        id: "harness-a",
+      }).driver
     );
     const sessionB = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "harness-b", id: "model-b" },
-        profile: baseProfile,
         providerInstanceId: "inst-b",
         sessionId: "s-concurrent-watermark",
         store,
-      },
-      driverB
+      }),
+      nativeDriver(
+        [
+          async (options) => {
+            await options.onSessionId(options.nativeSessionId ?? "native-b1");
+            return [textDelta("B-concurrent-reply")];
+          },
+        ],
+        { capabilities: RESUME_CAPS, id: "harness-b" }
+      ).driver
     );
 
     const turnAPromise = sessionA.generate("A concurrent turn 1");
@@ -1986,34 +1701,25 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
   });
 
   it("guards watermark against pre-append races, mid-turn compaction, and non-fatal watermark write failures", async () => {
-    const baseProfile = {
-      allowedTools: [],
-      disallowedTools: [],
-      maxSteps: 10,
-      mode: "scheduled" as const,
-      unresolved: "deny" as const,
-    };
-
     const preAppendStore = new MemorySessionStore();
-    const preAppendSessions = new Sessions({ store: preAppendStore });
-    await preAppendSessions.createSession({ id: "s-pre-append" });
-    await preAppendSessions.appendMessage({
-      parts: [{ text: "seed user", type: "text" }],
-      role: "user",
-      sessionId: "s-pre-append",
-    });
-    const seedReply = await preAppendSessions.appendMessage({
-      parts: [{ text: "seed assistant", type: "text" }],
-      role: "assistant",
-      sessionId: "s-pre-append",
-    });
+    const { sessions: preAppendSessions, written: preSeed } = await seedSession(
+      preAppendStore,
+      "s-pre-append",
+      [
+        { parts: [{ text: "seed user", type: "text" }], role: "user" },
+        {
+          parts: [{ text: "seed assistant", type: "text" }],
+          role: "assistant",
+        },
+      ]
+    );
     await preAppendSessions.appendMessage({
       parts: [
         {
           harness: "race-driver",
           nativeSessionId: "native-race-1",
           providerInstanceId: "inst-race",
-          throughMessageId: seedReply.id,
+          throughMessageId: preSeed[1]?.id,
           type: "harness_session",
         },
       ],
@@ -2022,12 +1728,8 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     });
 
     let injectedPreAppend = false;
-    const racingStore: SessionStore = {
-      commit: (write) => preAppendStore.commit(write),
-      getMessage: (id) => preAppendStore.getMessage(id),
-      getSession: (id) => preAppendStore.getSession(id),
-      listActiveMessages: async (id) => {
-        const active = await preAppendStore.listActiveMessages(id);
+    const racingStore = withStoreFaults(preAppendStore, {
+      afterListActiveMessages: async (id) => {
         if (!injectedPreAppend) {
           injectedPreAppend = true;
           await preAppendSessions.appendMessage({
@@ -2041,43 +1743,25 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
             sessionId: id,
           });
         }
-        return active;
       },
-      listMessages: (id) => preAppendStore.listMessages(id),
-      listMessagesPage: (id, query) =>
-        preAppendStore.listMessagesPage(id, query),
-    };
+    });
 
     const raceInputs: unknown[] = [];
-    const raceDriver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "race-driver",
-      async run(options) {
-        raceInputs.push(options.input);
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`race-reply-${raceInputs.length}`);
-          },
-        };
-      },
+    const raceRun: Script = (options) => {
+      raceInputs.push(options.input);
+      return [textDelta(`race-reply-${raceInputs.length}`)];
     };
-
     const raceSession = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "race-driver", id: "model" },
-        profile: baseProfile,
         providerInstanceId: "inst-race",
         sessionId: "s-pre-append",
         store: racingStore,
-      },
-      raceDriver
+      }),
+      nativeDriver([raceRun, raceRun], {
+        capabilities: RESUME_CAPS,
+        id: "race-driver",
+      }).driver
     );
 
     await raceSession.generate("turn A during pre-append race");
@@ -2096,55 +1780,43 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     ).toContain("Assistant: raced-in assistant reply");
 
     const compactStore = new MemorySessionStore();
-    const compactSessions = new Sessions({ store: compactStore });
-    await compactSessions.createSession({ id: "s-mid-compact" });
+    const { sessions: compactSessions } = await seedSession(
+      compactStore,
+      "s-mid-compact",
+      []
+    );
     const compactSeen: unknown[] = [];
     let midCompacted = false;
-    const compactDriver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "compact-race",
-      async run(options) {
-        compactSeen.push(options.input);
-        await options.onSessionId(
-          options.nativeSessionId ?? "native-compact-1"
+    const compactRun: Script = async (options) => {
+      compactSeen.push(options.input);
+      await options.onSessionId(options.nativeSessionId ?? "native-compact-1");
+      if (!midCompacted) {
+        midCompacted = true;
+        const marker = await compactSessions.appendMessage({
+          parts: [{ text: "post-compact marker", type: "text" }],
+          role: "user",
+          sessionId: "s-mid-compact",
+        });
+        await compact(
+          compactStore,
+          { summarize: () => Promise.resolve("Mid-turn compaction summary") },
+          "s-mid-compact",
+          marker.id
         );
-        if (!midCompacted) {
-          midCompacted = true;
-          const marker = await compactSessions.appendMessage({
-            parts: [{ text: "post-compact marker", type: "text" }],
-            role: "user",
-            sessionId: "s-mid-compact",
-          });
-          await compact(
-            compactStore,
-            { summarize: () => Promise.resolve("Mid-turn compaction summary") },
-            "s-mid-compact",
-            marker.id
-          );
-        }
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta(`compact-reply-${compactSeen.length}`);
-          },
-        };
-      },
+      }
+      return [textDelta(`compact-reply-${compactSeen.length}`)];
     };
     const compactSession = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "compact-race", id: "model" },
-        profile: baseProfile,
         providerInstanceId: "inst-compact",
         sessionId: "s-mid-compact",
         store: compactStore,
-      },
-      compactDriver
+      }),
+      nativeDriver([compactRun, compactRun], {
+        capabilities: RESUME_CAPS,
+        id: "compact-race",
+      }).driver
     );
     await compactSession.generate("turn 1 compacted mid-flight");
     await compactSession.generate("turn 2 after mid-turn compaction");
@@ -2158,25 +1830,25 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     ).toContain("User: post-compact marker");
 
     const failWmStore = new MemorySessionStore();
-    const failWmSessions = new Sessions({ store: failWmStore });
-    await failWmSessions.createSession({ id: "s-fail-watermark" });
-    await failWmSessions.appendMessage({
-      parts: [{ text: "earlier turn", type: "text" }],
-      role: "user",
-      sessionId: "s-fail-watermark",
-    });
-    const priorReply = await failWmSessions.appendMessage({
-      parts: [{ text: "earlier answer", type: "text" }],
-      role: "assistant",
-      sessionId: "s-fail-watermark",
-    });
+    const { sessions: failWmSessions, written: wmSeed } = await seedSession(
+      failWmStore,
+      "s-fail-watermark",
+      [
+        { parts: [{ text: "earlier turn", type: "text" }], role: "user" },
+        {
+          parts: [{ text: "earlier answer", type: "text" }],
+          role: "assistant",
+        },
+      ]
+    );
+    const [, priorReply] = wmSeed;
     await failWmSessions.appendMessage({
       parts: [
         {
           harness: "wm-driver",
           nativeSessionId: "native-wm-1",
           providerInstanceId: "inst-wm",
-          throughMessageId: priorReply.id,
+          throughMessageId: priorReply?.id,
           type: "harness_session",
         },
       ],
@@ -2185,8 +1857,8 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     });
 
     let failWatermarkWrite = true;
-    const flakyStore: SessionStore = {
-      commit: async (write) => {
+    const flakyStore = withStoreFaults(failWmStore, {
+      beforeCommit: (write) => {
         const isWatermarkWrite = write.putMessages?.some(
           (message) =>
             message.role === "system" &&
@@ -2200,43 +1872,20 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
           failWatermarkWrite = false;
           throw new Error("transient watermark persistence failure");
         }
-        await failWmStore.commit(write);
       },
-      getMessage: (id) => failWmStore.getMessage(id),
-      getSession: (id) => failWmStore.getSession(id),
-      listActiveMessages: (id) => failWmStore.listActiveMessages(id),
-      listMessages: (id) => failWmStore.listMessages(id),
-      listMessagesPage: (id, query) => failWmStore.listMessagesPage(id, query),
-    };
-
-    const wmDriver: HarnessTurnDriver = {
-      capabilities: {
-        detach: true,
-        interruption: true,
-        resume: true,
-        steering: false,
-      },
-      id: "wm-driver",
-      async run() {
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("durable assistant answer");
-          },
-        };
-      },
-    };
+    });
 
     const wmSession = createDriverSession(
-      {
-        agentId: "coder",
-        authorization: createMemoryAuthorization(),
+      driverSettings({
         model: { harness: "wm-driver", id: "model" },
-        profile: baseProfile,
         providerInstanceId: "inst-wm",
         sessionId: "s-fail-watermark",
         store: flakyStore,
-      },
-      wmDriver
+      }),
+      nativeDriver([() => [textDelta("durable assistant answer")]], {
+        capabilities: RESUME_CAPS,
+        id: "wm-driver",
+      }).driver
     );
 
     const durableReply = await wmSession.generate("turn with flaky watermark");
@@ -2248,31 +1897,41 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       durableReply.parts,
       "committed assistant text preserved"
     ).toContainEqual({ text: "durable assistant answer", type: "text" });
-    const latestBinding = (await failWmStore.listMessages("s-fail-watermark"))
-      .flatMap((message) => message.parts)
-      .filter((part) => part.type === "harness_session")
-      .at(-1);
     expect(
-      latestBinding,
+      (await partsOf(failWmStore, "s-fail-watermark"))
+        .filter((part) => part.type === "harness_session")
+        .at(-1),
       "prior conservative watermark remains intact after watermark write failure"
     ).toEqual({
       harness: "wm-driver",
       nativeSessionId: "native-wm-1",
       providerInstanceId: "inst-wm",
-      throughMessageId: priorReply.id,
+      throughMessageId: priorReply?.id,
       type: "harness_session",
     });
   });
 
   it("enforces driver policy preflight via capabilities and custom hooks preserving receiver", async () => {
-    const baseProfile: HarnessPermissionProfile = {
-      allowedTools: [],
-      disallowedTools: [],
+    const baseProfile = profile({
       maxSteps: 4,
       mode: "attended",
       unresolved: "ask",
-    };
-    const genericDriver: HarnessTurnDriver = {
+    });
+    const baseAuth = createMemoryAuthorization();
+    const checkPolicy = (
+      driver: HarnessTurnDriver,
+      overrides: Partial<Parameters<typeof assertDriverEnforceable>[1]> = {}
+    ) =>
+      assertDriverEnforceable(driver, {
+        agentId: "coder",
+        authorization: baseAuth,
+        hasCallerApprovalHook: false,
+        profile: baseProfile,
+        sessionId: "s-policy",
+        ...overrides,
+      });
+
+    const { driver: genericDriver } = nativeDriver([], {
       capabilities: {
         enforcesApprovalHook: false,
         interruption: true,
@@ -2281,31 +1940,16 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
         steering: false,
       },
       id: "generic-native",
-      async run() {
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("ok");
-          },
-        };
-      },
-    };
-    const baseAuth = createMemoryAuthorization();
+    });
     await expect(
-      assertDriverEnforceable(genericDriver, {
-        agentId: "coder",
-        authorization: baseAuth,
+      checkPolicy(genericDriver, {
         hasCallerApprovalHook: true,
-        profile: baseProfile,
         sessionId: "s-policy-hook",
       }),
       "generic capability guard rejects caller approvalHook"
     ).rejects.toThrow("cannot enforce a caller approvalHook");
-
     await expect(
-      assertDriverEnforceable(genericDriver, {
-        agentId: "coder",
-        authorization: baseAuth,
-        hasCallerApprovalHook: false,
+      checkPolicy(genericDriver, {
         profile: { ...baseProfile, disallowedTools: ["write_file"] },
         sessionId: "s-policy-profile",
       }),
@@ -2322,11 +1966,8 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       },
     });
     await expect(
-      assertDriverEnforceable(genericDriver, {
-        agentId: "coder",
+      checkPolicy(genericDriver, {
         authorization: nativeAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
         sessionId: "s-policy-native",
       }),
       "generic capability guard rejects Authorization deny on native tool"
@@ -2343,11 +1984,8 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       },
     });
     await expect(
-      assertDriverEnforceable(genericDriver, {
-        agentId: "coder",
+      checkPolicy(genericDriver, {
         authorization: mcpOnlyAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
         sessionId: "s-policy-mcp",
       }),
       "generic capability guard allows MCP-only restrictions"
@@ -2374,27 +2012,18 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
     }
     const classDriver = new PrivateReceiverDriver();
     await expect(
-      assertDriverEnforceable(classDriver, {
-        agentId: "coder",
-        authorization: baseAuth,
-        hasCallerApprovalHook: false,
+      checkPolicy(classDriver, {
         profile: { ...baseProfile, runtimeMode: "full-access" },
         sessionId: "s-policy-class",
       }),
       "preserves driver receiver when calling assertPolicyEnforceable"
     ).rejects.toThrow("class receiver policy rejected");
     await expect(
-      assertDriverEnforceable(classDriver, {
-        agentId: "coder",
-        authorization: baseAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
-        sessionId: "s-policy-class-ok",
-      }),
+      checkPolicy(classDriver, { sessionId: "s-policy-class-ok" }),
       "allows class driver when custom policy passes"
     ).resolves.toBeUndefined();
 
-    const unlistedDriver: HarnessTurnDriver = {
+    const { driver: unlistedDriver } = nativeDriver([], {
       capabilities: {
         enforcesApprovalHook: false,
         interruption: true,
@@ -2402,38 +2031,31 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
         steering: false,
       },
       id: "unlisted-native",
-      async run() {
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield textDelta("ok");
-          },
-        };
-      },
-    };
+    });
     await expect(
-      assertDriverEnforceable(unlistedDriver, {
-        agentId: "coder",
+      checkPolicy(unlistedDriver, {
         authorization: nativeAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
         sessionId: "s-policy-unlisted",
       }),
       "omitted nativeTools fails closed against harness tool restrictions"
     ).rejects.toThrow("cannot enforce Authorization deny");
 
     const bindingStore = new MemorySessionStore();
-    const bindingSessions = new Sessions({ store: bindingStore });
-    await bindingSessions.createSession({ id: "s-quarantine" });
-    await bindingSessions.appendMessage({
-      parts: [
-        NativeSessionBindings.buildPart({
-          harness: "codex",
-          nativeSessionId: "legacy-1",
-        }),
-      ],
-      role: "system",
-      sessionId: "s-quarantine",
-    });
+    const { sessions: bindingSessions } = await seedSession(
+      bindingStore,
+      "s-quarantine",
+      [
+        {
+          parts: [
+            NativeSessionBindings.buildPart({
+              harness: "codex",
+              nativeSessionId: "legacy-1",
+            }),
+          ],
+          role: "system",
+        },
+      ]
+    );
     expect(
       await NativeSessionBindings.quarantineUnscoped(bindingStore, {
         harness: "codex",

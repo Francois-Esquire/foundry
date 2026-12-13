@@ -26,6 +26,31 @@ const PROFILE: HarnessPermissionProfile = {
   unresolved: "deny",
 };
 
+const ENCODER = new TextEncoder();
+
+function sendSplitUtf8Frame(
+  sendBytes: (bytes: Uint8Array) => void,
+  payload: unknown
+): void {
+  const frame = ENCODER.encode(`${JSON.stringify(payload)}\n`);
+  const splitAt = frame.indexOf(0xf0) + 2;
+  sendBytes(frame.slice(0, splitAt));
+  sendBytes(frame.slice(splitAt));
+}
+
+function waitUntil(predicate: () => boolean): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const poll = () => {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      setTimeout(poll, 2);
+    };
+    poll();
+  });
+}
+
 describeTurnDriverContract("Codex", () => {
   const children: FakeAppServer[] = [];
   const driver = createCodexDriver({
@@ -40,6 +65,18 @@ describeTurnDriverContract("Codex", () => {
     },
   });
   const latest = () => children.at(-1) as FakeAppServer;
+  const finishTurn = (status = "completed") =>
+    latest().send({
+      method: "turn/completed",
+      params: { threadId: "thread-1", turn: { id: "turn-1", status } },
+    });
+  const emitTextAndFinish = (text: string) => {
+    latest().send({
+      method: "item/agentMessage/delta",
+      params: { delta: text, itemId: "msg-1", threadId: "thread-1" },
+    });
+    finishTurn();
+  };
   return {
     driver,
     emitLatePartAfterFinish: (text) => {
@@ -48,55 +85,38 @@ describeTurnDriverContract("Codex", () => {
         params: { delta: text, itemId: "msg-late", threadId: "thread-1" },
       });
     },
-    emitStderr: (text) => {
-      latest().emitStderr(text);
-    },
-    emitTextAndFinish: (text) => {
-      latest().send({
+    emitSplitUtf8AndFinish: (text) => {
+      sendSplitUtf8Frame((bytes) => latest().sendBytes(bytes), {
         method: "item/agentMessage/delta",
         params: { delta: text, itemId: "msg-1", threadId: "thread-1" },
       });
-      latest().send({
-        method: "turn/completed",
-        params: {
-          threadId: "thread-1",
-          turn: { id: "turn-1", status: "completed" },
-        },
-      });
+      finishTurn();
+    },
+    emitStderr: (text) => {
+      latest().emitStderr(text);
+    },
+    emitTextAndFinish,
+    emitTextFinishAndExit: (text) => {
+      emitTextAndFinish(text);
+      latest().emitExit(0, null);
+      latest().closeStdout();
     },
     failProcess: () => {
       latest().emitExit(1);
       latest().closeStdout();
     },
-    finishDeferredTurn: () => {
-      latest().send({
-        method: "turn/completed",
-        params: {
-          threadId: "thread-1",
-          turn: { id: "turn-1", status: "interrupted" },
-        },
-      });
-    },
+    finishDeferredTurn: () => finishTurn("interrupted"),
     invokeHostTool: async ({ input, toolCallId, toolName }) => {
       latest().send({
         id: toolCallId,
         method: "item/tool/call",
         params: { arguments: input, callId: toolCallId, tool: toolName },
       });
-      await new Promise<void>((resolve) => {
-        const poll = () => {
-          if (
-            latest().messages.some(
-              (entry) => entry.id === toolCallId && !("method" in entry)
-            )
-          ) {
-            resolve();
-            return;
-          }
-          setTimeout(poll, 2);
-        };
-        poll();
-      });
+      await waitUntil(() =>
+        latest().messages.some(
+          (entry) => entry.id === toolCallId && !("method" in entry)
+        )
+      );
     },
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,
@@ -118,6 +138,24 @@ describeTurnDriverContract("Pi", () => {
     writeExtension: async () => "/tmp/contract-ext.mjs",
   });
   const latest = () => children.at(-1) as FakePi;
+  const finishTurn = () => {
+    latest().send({
+      message: { role: "assistant", stopReason: "stop" },
+      type: "message_end",
+    });
+    latest().send({ type: "agent_settled" });
+  };
+  const emitTextAndFinish = (text: string) => {
+    latest().send({
+      assistantMessageEvent: {
+        contentIndex: 0,
+        delta: text,
+        type: "text_delta",
+      },
+      type: "message_update",
+    });
+    finishTurn();
+  };
   return {
     driver,
     emitLatePartAfterFinish: (text) => {
@@ -130,11 +168,8 @@ describeTurnDriverContract("Pi", () => {
         type: "message_update",
       });
     },
-    emitStderr: (text) => {
-      latest().emitStderr(text);
-    },
-    emitTextAndFinish: (text) => {
-      latest().send({
+    emitSplitUtf8AndFinish: (text) => {
+      sendSplitUtf8Frame((bytes) => latest().sendBytes(bytes), {
         assistantMessageEvent: {
           contentIndex: 0,
           delta: text,
@@ -142,11 +177,16 @@ describeTurnDriverContract("Pi", () => {
         },
         type: "message_update",
       });
-      latest().send({
-        message: { role: "assistant", stopReason: "stop" },
-        type: "message_end",
-      });
-      latest().send({ type: "agent_settled" });
+      finishTurn();
+    },
+    emitStderr: (text) => {
+      latest().emitStderr(text);
+    },
+    emitTextAndFinish,
+    emitTextFinishAndExit: (text) => {
+      emitTextAndFinish(text);
+      latest().emitExit(0, null);
+      latest().closeStdout();
     },
     failProcess: () => {
       latest().emitExit(1);
@@ -163,22 +203,12 @@ describeTurnDriverContract("Pi", () => {
         title: "foundry.execute",
         type: "extension_ui_request",
       });
-      await new Promise<void>((resolve) => {
-        const poll = () => {
-          if (
-            latest().messages.some(
-              (entry) =>
-                entry.id === toolCallId &&
-                entry.type === "extension_ui_response"
-            )
-          ) {
-            resolve();
-            return;
-          }
-          setTimeout(poll, 2);
-        };
-        poll();
-      });
+      await waitUntil(() =>
+        latest().messages.some(
+          (entry) =>
+            entry.id === toolCallId && entry.type === "extension_ui_response"
+        )
+      );
     },
     isChildKilled: () => children.length > 0 && latest().killed,
     profile: PROFILE,

@@ -164,55 +164,58 @@ describe("Antigravity usage provider", () => {
     });
 
     expect(snapshot.billing).toBe("allowance");
-    expect(snapshot.limits).toHaveLength(3);
-    expect(snapshot.limits[0]).toMatchObject({
-      duration: 5 * HOUR,
-      kind: "window",
-      model: "Gemini",
-      resetsAt: new Date("2026-12-12T04:00:00Z"),
-      span: "hourly",
-    });
+    expect(snapshot.limits).toMatchObject([
+      {
+        duration: 5 * HOUR,
+        kind: "window",
+        model: "Gemini",
+        resetsAt: new Date("2026-12-12T04:00:00Z"),
+        span: "hourly",
+        usedPercent: expect.closeTo(28, 5),
+      },
+      {
+        duration: WEEK,
+        kind: "window",
+        model: "Gemini",
+        span: "weekly",
+        usedPercent: 60,
+      },
+      {
+        duration: 5 * HOUR,
+        exhausted: true,
+        kind: "window",
+        model: "Claude / GPT",
+        resetsAt: new Date("2026-12-12T05:30:00Z"),
+        span: "hourly",
+        usedPercent: 100,
+      },
+    ]);
     expect(
-      snapshot.limits[0]?.kind === "window" && snapshot.limits[0].usedPercent
-    ).toBeCloseTo(28, 5);
-    expect(
-      snapshot.limits[1],
+      "resetsAt" in (snapshot.limits[1] ?? {}),
       "epoch reset_time <= 0 is omitted"
-    ).toMatchObject({
-      duration: WEEK,
-      kind: "window",
-      model: "Gemini",
-      span: "weekly",
-      usedPercent: 60,
-    });
-    expect("resetsAt" in (snapshot.limits[1] ?? {})).toBe(false);
-    expect(snapshot.limits[2]).toMatchObject({
-      duration: 5 * HOUR,
-      exhausted: true,
-      kind: "window",
-      model: "Claude / GPT",
-      resetsAt: new Date("2026-12-12T05:30:00Z"),
-      span: "hourly",
-      usedPercent: 100,
-    });
+    ).toBe(false);
 
-    expect(() => decodeAntigravityUsageOutput("{not-json")).toThrow(
-      "invalid JSON"
-    );
-    expect(() =>
-      decodeAntigravityUsageOutput(JSON.stringify({ status: "ERROR" }))
-    ).toThrow("unexpected usage payload");
-    expect(() =>
-      decodeAntigravityUsageOutput(
+    for (const [label, raw, expected] of [
+      ["invalid JSON", "{not-json", "invalid JSON"],
+      [
+        "error status",
+        JSON.stringify({ status: "ERROR" }),
+        "unexpected usage payload",
+      ],
+      [
+        "empty buckets",
         JSON.stringify({
           command: {
             data: { groups: [{ buckets: [], name: "Gemini" }] },
             name: "usage",
           },
           status: "SUCCESS",
-        })
-      )
-    ).toThrow("did not return usable quota information");
+        }),
+        "did not return usable quota information",
+      ],
+    ] as const) {
+      expect(() => decodeAntigravityUsageOutput(raw), label).toThrow(expected);
+    }
   });
 
   it("handles sign-in/old-CLI unsupported errors, process failures, and metered billing skips without spawning agy", async () => {
@@ -234,49 +237,45 @@ describe("Antigravity usage provider", () => {
       timeoutMs: 2000,
     });
 
-    const unsupportedCases: [
-      string,
-      Parameters<typeof fakeProcess>[0],
-      string,
-    ][] = [
+    for (const [label, outcome, expected] of [
       [
         "sign-in required returns unsupported",
         { code: 1, stderr: "Please sign in with `agy login` first.\n" },
-        "Sign in with Google to see Antigravity limits.",
+        { unsupported: "Sign in with Google to see Antigravity limits." },
       ],
       [
         "old CLI without usage subcommand returns update hint",
         { code: 2, stderr: 'error: unexpected argument "usage" found\n' },
-        "Update Antigravity to 1.5.22 or newer to see limits.",
+        {
+          unsupported: "Update Antigravity to 1.5.22 or newer to see limits.",
+        },
       ],
-    ];
-    for (const [label, outcome, unsupported] of unsupportedCases) {
-      nextOutcome = outcome;
-      expect(await provider().limits(), label).toEqual({
-        limits: [],
-        unsupported,
-      });
-    }
-
-    const errorCases: [string, Parameters<typeof fakeProcess>[0], string][] = [
       [
         "missing binary",
         { error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) },
-        "Antigravity is not installed",
+        { error: "Antigravity is not installed" },
       ],
       [
         "unexpected exit",
         { code: 1, stderr: "unexpected crash" },
-        "Antigravity usage command failed",
+        { error: "Antigravity usage command failed" },
       ],
-    ];
-    for (const [label, outcome, message] of errorCases) {
+    ] as const) {
       nextOutcome = outcome;
-      await expect(provider().limits(), label).rejects.toThrow(message);
+      if ("unsupported" in expected) {
+        expect(await provider().limits(), label).toEqual({
+          limits: [],
+          unsupported: expected.unsupported,
+        });
+      } else {
+        await expect(provider().limits(), label).rejects.toThrow(
+          expected.error
+        );
+      }
     }
 
     const spawnsBeforeMetered = spawnCount;
-    const meteredCases: [Parameters<typeof provider>[0], string][] = [
+    for (const [opts, unsupported] of [
       [
         {
           auth: "env",
@@ -289,15 +288,13 @@ describe("Antigravity usage provider", () => {
         { auth: "env", env: { GOOGLE_API_KEY: "google-key", HOME: home } },
         "This Antigravity instance uses an API key, which has no plan limits.",
       ],
-    ];
-    for (const [opts, unsupported] of meteredCases) {
+    ] as [Parameters<typeof provider>[0], string][]) {
       expect(await provider(opts).limits()).toEqual({
         billing: "metered",
         limits: [],
         unsupported,
       });
     }
-
     expect(spawnCount, "metered accounts never spawn agy usage --json").toBe(
       spawnsBeforeMetered
     );
@@ -328,84 +325,72 @@ describe("Antigravity usage provider", () => {
       join(scopedProfile, "antigravity-acp", "antigravity-oauth-token"),
       '{"access_token":"scoped-token"}'
     );
-    let observedIsolatedHome = "";
-    let observedCopiedToken = "";
+    let capturedEnv: Record<string, string> = {};
     let observedHomeMode = 0;
-    const scopedProvider = createAntigravity({
-      binPath: "/opt/agy",
-      env: { HOME: home, PATH: "/usr/bin" },
-      home,
-      spawn: (_command, _args, opts) => {
-        observedIsolatedHome = opts.env.HOME ?? "";
-        observedHomeMode = statSync(observedIsolatedHome).mode % 0o1000;
-        observedCopiedToken = readFileSync(
-          join(
-            observedIsolatedHome,
-            ".gemini",
-            "antigravity-cli",
-            "antigravity-oauth-token"
-          ),
-          "utf8"
-        );
-        expect(opts.env.GEMINI_HOME).toBe(
-          join(observedIsolatedHome, ".gemini")
-        );
-        expect(opts.env.SSH_CONNECTION).toBeTruthy();
-        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
-      },
-      timeoutMs: 2000,
-    });
-    const scopedReading = await scopedProvider({
+    let observedCopiedToken = "";
+    const envCapturing = (machine: Partial<AntigravityMachine>) =>
+      createAntigravity({
+        binPath: "/opt/agy",
+        env: { HOME: home, PATH: "/usr/bin" },
+        spawn: (_command, _args, opts) => {
+          capturedEnv = opts.env;
+          if (
+            opts.env.HOME &&
+            opts.env.HOME !== home &&
+            opts.env.HOME !== envHome
+          ) {
+            observedHomeMode = statSync(opts.env.HOME).mode % 0o1000;
+            observedCopiedToken = readFileSync(
+              join(
+                opts.env.HOME,
+                ".gemini",
+                "antigravity-cli",
+                "antigravity-oauth-token"
+              ),
+              "utf8"
+            );
+          }
+          return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
+        },
+        timeoutMs: 2000,
+        ...machine,
+      });
+
+    const envHome = await tempHome();
+    const scopedReading = await envCapturing({ home })({
       configDir: scopedProfile,
     }).limits();
     expect(scopedReading.billing).toBe("allowance");
     expect(scopedReading.limits).toHaveLength(3);
-    expect(observedIsolatedHome).not.toBe(home);
+    expect(capturedEnv.HOME).not.toBe(home);
+    expect(capturedEnv.GEMINI_HOME).toBe(
+      join(capturedEnv.HOME ?? "", ".gemini")
+    );
+    expect(capturedEnv.SSH_CONNECTION).toBeTruthy();
     expect(observedHomeMode).toBe(0o700);
     expect(observedCopiedToken).toBe('{"access_token":"scoped-token"}');
     expect(
-      existsSync(observedIsolatedHome),
+      existsSync(capturedEnv.HOME ?? ""),
       "temporary isolated HOME is removed after scoped usage read"
     ).toBe(false);
 
-    const envHome = await tempHome();
     await mkdir(join(envHome, ".gemini", "antigravity-acp"), {
       recursive: true,
     });
-    let observedMachineEnvHome = "";
-    let observedMachineGeminiHome = "";
-    const envOnlyProvider = createAntigravity({
-      binPath: "/opt/agy",
-      env: { HOME: envHome, PATH: "/usr/bin" },
-      spawn: (_command, _args, opts) => {
-        observedMachineEnvHome = opts.env.HOME ?? "";
-        observedMachineGeminiHome = opts.env.GEMINI_HOME ?? "";
-        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
-      },
-      timeoutMs: 2000,
-    });
+    const envOnly = envCapturing({ env: { HOME: envHome, PATH: "/usr/bin" } });
     expect(
-      await envOnlyProvider.defaultAccount(),
+      await envOnly.defaultAccount(),
       "detect honors machine.env.HOME when machine.home is omitted"
     ).toBeDefined();
-    expect((await envOnlyProvider().limits()).limits).toHaveLength(3);
-    expect(observedMachineEnvHome).toBe(envHome);
-    expect(observedMachineGeminiHome).toBe(join(envHome, ".gemini"));
+    expect((await envOnly().limits()).limits).toHaveLength(3);
+    expect(capturedEnv.HOME).toBe(envHome);
+    expect(capturedEnv.GEMINI_HOME).toBe(join(envHome, ".gemini"));
 
-    let observedSyncedHome = "";
-    const homeOverrideProvider = createAntigravity({
-      binPath: "/opt/agy",
-      env: { HOME: home, PATH: "/usr/bin" },
-      home: envHome,
-      spawn: (_command, _args, opts) => {
-        observedSyncedHome = opts.env.HOME ?? "";
-        return fakeProcess({ code: 0, stdout: VALID_USAGE_JSON });
-      },
-      timeoutMs: 2000,
-    });
-    expect((await homeOverrideProvider().limits()).limits).toHaveLength(3);
     expect(
-      observedSyncedHome,
+      (await envCapturing({ home: envHome })().limits()).limits
+    ).toHaveLength(3);
+    expect(
+      capturedEnv.HOME,
       "unscoped usageEnvOf syncs HOME to credential.home"
     ).toBe(envHome);
   });

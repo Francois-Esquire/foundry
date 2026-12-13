@@ -71,24 +71,30 @@ export function withDefaultSkillTools(
 function composeSessionApprovalHook(options: {
   readonly autoApprovalHook?: ApprovalHook;
   readonly callerHook?: ApprovalHook;
+  readonly interactiveHook?: ApprovalHook;
   readonly nativeAutoReview: boolean;
   readonly requestedRuntimeMode?: RuntimeMode;
 }): ApprovalHook | undefined {
   const needsAutoGapFiller =
     options.requestedRuntimeMode === "auto" && !options.nativeAutoReview;
-  if (!needsAutoGapFiller) {
-    return options.callerHook;
+  const hooks = [
+    options.callerHook,
+    needsAutoGapFiller
+      ? (options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK)
+      : undefined,
+    options.interactiveHook,
+  ].filter((hook): hook is ApprovalHook => hook !== undefined);
+  if (hooks.length === 0) {
+    return undefined;
   }
-  const autoHook = options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK;
-  return options.callerHook
-    ? composeApprovalHooks(options.callerHook, autoHook)
-    : autoHook;
+  return hooks.length === 1 ? hooks[0] : composeApprovalHooks(...hooks);
 }
 
 export function resolveSessionControls(options: {
   readonly autoApprovalHook?: ApprovalHook;
   readonly callerHook?: ApprovalHook;
   readonly ceiling?: RuntimeMode;
+  readonly interactiveHook?: ApprovalHook;
   readonly nativeAutoReview: boolean;
   readonly profileForMode: (
     resolvedRuntimeMode: RuntimeMode | undefined
@@ -107,6 +113,7 @@ export function resolveSessionControls(options: {
   const approvalHook = composeSessionApprovalHook({
     autoApprovalHook: options.autoApprovalHook,
     callerHook: options.callerHook,
+    interactiveHook: options.interactiveHook,
     nativeAutoReview: options.nativeAutoReview,
     requestedRuntimeMode: options.requestedRuntimeMode,
   });
@@ -118,7 +125,6 @@ export function resolveSessionControls(options: {
 
 export interface OpenDriverSessionOptions {
   readonly agentId: string;
-  readonly approve?: HarnessAuthoritySettings["approve"];
   readonly authoritySessionId?: string;
   readonly authorization: Authorization;
   readonly autoApprovalHook?: ApprovalHook;
@@ -126,6 +132,7 @@ export interface OpenDriverSessionOptions {
   readonly callerApprovalHook?: ApprovalHook;
   readonly compaction?: unknown;
   readonly createDriver: () => Promise<HarnessTurnDriver>;
+  readonly interactiveApprovalHook?: ApprovalHook;
   readonly model: ModelRoute;
   readonly onActivity: (event: HarnessActivityEvent) => void | Promise<void>;
   readonly onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
@@ -173,6 +180,7 @@ export async function openDriverSession(
       autoApprovalHook: options.autoApprovalHook,
       callerHook: options.callerApprovalHook,
       ceiling: options.runtimeModeCeiling,
+      interactiveHook: options.interactiveApprovalHook,
       nativeAutoReview: capabilities?.nativeAutoReview === true,
       profileForMode: options.profileForMode,
       requestedRuntimeMode: options.requestedRuntimeMode,
@@ -210,7 +218,6 @@ export async function openDriverSession(
       {
         agentId: options.agentId,
         ...(approvalHook === undefined ? {} : { approvalHook }),
-        ...(options.approve === undefined ? {} : { approve: options.approve }),
         ...(options.authoritySessionId === undefined
           ? {}
           : { authoritySessionId: options.authoritySessionId }),

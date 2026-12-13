@@ -227,23 +227,20 @@ export function createDriverSession(
         onSessionId: (nextNativeSessionId) =>
           bindingCursor.recordSessionId(nextNativeSessionId),
         onToolEvent: recordTool,
-        permission: withParentActivity(
-          trackTurnPermits(
-            createHarnessPermission({
-              ...settings,
-              onApprovalRequest: async (request) => {
-                progress.emitted = true;
-                await settings.onApprovalRequest?.(request);
-                const { sessionId: _sessionId, ...approval } = request;
-                await queue.enqueue({
-                  ...approval,
-                  type: "harness-approval-request",
-                });
-              },
-            }),
-            turnPermits
-          ),
-          settings.parentActivityId
+        permission: trackTurnPermits(
+          createHarnessPermission({
+            ...settings,
+            onApprovalRequest: async (request) => {
+              progress.emitted = true;
+              await settings.onApprovalRequest?.(request);
+              const { sessionId: _sessionId, ...approval } = request;
+              await queue.enqueue({
+                ...approval,
+                type: "harness-approval-request",
+              });
+            },
+          }),
+          turnPermits
         ),
         profile: settings.profile,
         ...(responseFormat ? { responseFormat } : {}),

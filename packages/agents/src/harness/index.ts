@@ -53,14 +53,21 @@ export {
   createHarnessActivityRecorder,
   reduceHarnessActivities,
 } from "./activity";
-export type { AgentHarnessSettings } from "./agent-harness";
+export type { AgentHarnessSettings, AgentHarnessStream } from "./agent-harness";
 export { AgentHarness } from "./agent-harness";
+export type {
+  ApprovalContext,
+  ApprovalHook,
+  ApprovalHookResult,
+} from "./approvals";
+export { composeApprovalHooks, resolveHarnessApproval } from "./approvals";
 export type { BuiltinCodingSettings } from "./builtin-coding";
 export {
   CODING_INSTRUCTIONS,
   createBuiltinCodingHarness,
 } from "./builtin-coding";
 export { composeTools } from "./compose-tools";
+export type { DenialLog } from "./denials";
 export { createDriverSession } from "./driver-session";
 export type { EventQueue, EventQueueOptions } from "./event-queue";
 export { createEventQueue } from "./event-queue";
@@ -89,17 +96,8 @@ export type {
   PartPolicy,
   ToolSessionPart,
 } from "./part-policy";
-export type {
-  ApprovalContext,
-  ApprovalHook,
-  ApprovalHookResult,
-  HarnessPermissionSettings,
-} from "./permission";
-export {
-  composeApprovalHooks,
-  createHarnessPermission,
-  resolveHarnessApproval,
-} from "./permission";
+export type { HarnessPermissionSettings } from "./permission";
+export { createHarnessPermission } from "./permission";
 export type {
   CompiledHarnessProfile,
   CompileHarnessProfileOptions,
@@ -141,23 +139,22 @@ export type {
   TransformOptions,
 } from "./stream-transform";
 export { transformStream } from "./stream-transform";
-export type { CompiledTools, ToolAccessRequestArgs } from "./tool-compiler";
-export {
-  compileTools,
-  deriveInvocationId,
-  registerToolCall,
-  toolAccessRequest,
-} from "./tool-compiler";
+export type { CompiledTools } from "./tool-compiler";
+export { compileTools } from "./tool-compiler";
 export type {
   AgentInvocationContext,
   RegisteredToolCall,
+  ToolAccessRequestArgs,
   ToolEffectLocation,
   ToolMeta,
 } from "./tool-registration";
 export {
+  deriveInvocationId,
   metaOf,
+  registerToolCall,
   TOOL_META,
   tagTool,
   tagTools,
+  toolAccessRequest,
 } from "./tool-registration";
 export type { TurnLease, TurnLeaseHandle } from "./turn-gate";

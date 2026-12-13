@@ -13,6 +13,7 @@ import {
 } from "@foundry/agents";
 import {
   type AccessRequest,
+  agentPrincipal,
   agentPrincipalMatcher,
   type Capability,
   capabilityToAccessRequest,
@@ -110,7 +111,11 @@ async function drain(stream: AsyncIterable<SessionEvent>) {
 }
 
 describe("approvals across turns", () => {
-  async function pending(store: MemorySessionStore, executed = false) {
+  async function pending(
+    store: MemorySessionStore,
+    executed = false,
+    approvalId = "a1"
+  ) {
     const sessions = new Sessions({ store });
     await sessions.createSession({ id: "s" });
     await seed(sessions, ["do it"]);
@@ -123,8 +128,12 @@ describe("approvals across turns", () => {
           type: "tool_call",
         },
         {
-          approvalId: "a1",
-          capability: { kind: "mcp.tool", serverId: "s", tool: "dangerous" },
+          approvalId,
+          capability: {
+            kind: "tool.call",
+            source: "declared",
+            tool: "dangerous",
+          },
           input: { target: "prod" },
           name: "dangerous",
           toolCallId: "c1",
@@ -145,10 +154,10 @@ describe("approvals across turns", () => {
     });
     return sessions;
   }
-  const answer = (approved: boolean, scope?: "always") => ({
+  const answer = (approved: boolean, scope?: "always", approvalId = "a1") => ({
     parts: [
       {
-        approvalId: "a1",
+        approvalId,
         approved,
         type: "tool_approval_response" as const,
         ...(scope ? { scope } : {}),
@@ -170,16 +179,29 @@ describe("approvals across turns", () => {
 
   it("runs an approved call once, even once the tool no longer asks, and refuses a second answer", async () => {
     const store = new MemorySessionStore();
-    const sessions = await pending(store);
+    const authorization = createMemoryAuthorization();
+    const grant = await authorization.request({
+      holder: agentPrincipalMatcher("agent"),
+      invocationId: "agent:s:c1",
+      requestedBy: agentPrincipal("agent"),
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "declared",
+        tool: "dangerous",
+      }),
+      sessionId: "s",
+    });
+    const sessions = await pending(store, false, grant.id);
     const ran: string[] = [];
     const harness = new SessionHarness({
+      authorization,
       instructions: "x",
       model: scripted([reply([say("done")])]),
       sessionId: "s",
       store,
       tools: { dangerous: dangerous(ran, () => false) },
     });
-    const done = await harness.generate(answer(true, "always"));
+    const done = await harness.generate(answer(true, "always", grant.id));
     expect(ran).toEqual(["prod"]);
     expect(done.parts).toContainEqual({
       output: "did prod",
@@ -193,9 +215,9 @@ describe("approvals across turns", () => {
       "tool",
       "assistant",
     ]);
-    const twice = await harness.generate(answer(false));
+    const twice = await harness.generate(answer(false, undefined, grant.id));
     expect(twice.parts.at(-1)).toEqual({
-      message: 'Approval "a1" already has a response',
+      message: `Approval "${grant.id}" already has a response`,
       type: "error",
     });
   });
@@ -452,16 +474,16 @@ describe("a harness's identity", () => {
     let asked = false;
     const ran: string[] = [];
     const harness = new AgentHarness({
+      approvalHook: () => {
+        asked = true;
+        return { decision: "allow" };
+      },
       authorization,
       instructions: "x",
       model: scripted([
         reply([call("c1", "bash", { command: "ls" })]),
         reply([say("cannot run bash")]),
       ]),
-      permission: () => {
-        asked = true;
-        return Promise.resolve({ behavior: "allow" });
-      },
       tools: {
         bash: tool({
           execute: ({ command }: { command: string }) => {

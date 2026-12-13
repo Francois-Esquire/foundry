@@ -75,22 +75,41 @@ async function fixture(authorization = createMemoryAuthorization()) {
 
 it("treats unknown approval choices as denied (positive allowlist)", () => {
   const prompt = approvalPrompt({
+    accessRequest: {
+      action: "tool.call",
+      principal: { id: "coder", kind: "agent" },
+      target: "bash",
+    },
     agentId: "coder",
     approvalId: "a1",
     capability: { kind: "tool.call", source: "harness", tool: "bash" },
     input: { command: "bun test" },
+    inputSummary: "fields: command",
+    profile: {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 8,
+      mode: "attended",
+      unresolved: "ask",
+    },
+    publishLive: () => Promise.resolve(),
     sessionId: "session-1",
     signal: new AbortController().signal,
+    source: "harness",
     toolCallId: "c1",
     toolName: "bash",
   });
-  expect(prompt.parse({ choice: "Approve once" }).approved).toBe(true);
-  expect(prompt.parse({ choice: "Allow for this session" }).approved).toBe(
-    true
-  );
-  expect(prompt.parse({ choice: "Deny" }).approved).toBe(false);
-  expect(prompt.parse({ choice: "unexpected-value" }).approved).toBe(false);
-  expect(prompt.parse({ choice: "" }).approved).toBe(false);
+  expect(prompt.parse({ choice: "Approve once" })).toMatchObject({
+    decision: "allow",
+    lifetime: "once",
+  });
+  expect(prompt.parse({ choice: "Allow for this session" })).toMatchObject({
+    decision: "allow",
+    lifetime: "session",
+  });
+  expect(prompt.parse({ choice: "Deny" }).decision).toBe("deny");
+  expect(prompt.parse({ choice: "unexpected-value" }).decision).toBe("deny");
+  expect(prompt.parse({ choice: "" }).decision).toBe("deny");
 });
 
 it("keeps an attended permission pending, validates answers, and scopes a remembered grant", async () => {

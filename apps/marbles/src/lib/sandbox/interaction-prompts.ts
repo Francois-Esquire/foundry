@@ -1,6 +1,6 @@
-import type { ApprovalResolution } from "@foundry/agents/authorization";
 import type {
-  HarnessAuthoritySettings,
+  ApprovalContext,
+  ApprovalHookResult,
   HarnessQuestion,
   HarnessQuestionRequest,
 } from "@foundry/agents/harness";
@@ -15,10 +15,6 @@ const DENY = "Deny";
 const OTHER = "Write another answer";
 const DECLINE = "Decline to answer";
 
-export type LiveApproval = Parameters<
-  NonNullable<HarnessAuthoritySettings["approve"]>
->[0];
-
 export type PromptAnswer = ReturnType<typeof readAnswer>;
 
 export interface Prompt<T> {
@@ -32,15 +28,20 @@ interface DeferredPrompt extends Prompt<boolean> {
 }
 
 export function approvalPrompt(
-  request: LiveApproval
-): Prompt<ApprovalResolution> {
+  request: ApprovalContext
+): Prompt<ApprovalHookResult> {
   return {
-    parse: (answer) => ({
-      approved:
-        answer.choice === APPROVE_ONCE || answer.choice === APPROVE_SESSION,
-      lifetime: answer.choice === APPROVE_SESSION ? "session" : "once",
-      ...(answer.note ? { reason: answer.note } : {}),
-    }),
+    parse: (answer) =>
+      answer.choice === APPROVE_ONCE || answer.choice === APPROVE_SESSION
+        ? {
+            decision: "allow",
+            lifetime: answer.choice === APPROVE_SESSION ? "session" : "once",
+            ...(answer.note ? { reason: answer.note } : {}),
+          }
+        : {
+            decision: "deny",
+            ...(answer.note ? { reason: answer.note } : {}),
+          },
     question: {
       activityId: request.activityId,
       body: `Agent: ${request.agentId}\n\nTool: ${request.toolName}\n\n${operationSummary(request.input)}\n\nA session grant applies to this tool for this agent, not just these arguments.`,

@@ -48,11 +48,11 @@ export type AuthoringQuestionHandler = NonNullable<
   SandboxAgentOptions["question"]
 >;
 export type AuthoringApprovalHandler = NonNullable<
-  NonNullable<SandboxAgentOptions["authority"]>["approve"]
+  NonNullable<SandboxAgentOptions["authority"]>["approvalHook"]
 >;
 
 interface AuthoringTurnRun {
-  readonly approve: AuthoringApprovalHandler;
+  readonly approvalHook: AuthoringApprovalHandler;
   readonly container: Container;
   readonly context: TaskContext;
   readonly maxSteps: number;
@@ -76,7 +76,7 @@ export const runAuthoringAgent: AuthoringTurnRunner = async (run) => {
       provider: run.route.provider,
     },
     {
-      authority: { approve: run.approve },
+      authority: { approvalHook: run.approvalHook },
       profile: authoringProfile(run.maxSteps),
       question: run.question,
       sandbox: run.context.sandbox(authoringGuest(run.container)),

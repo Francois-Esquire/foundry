@@ -55,22 +55,33 @@ export class PendingInputBroker {
   }
 
   approval(callbacks: InputCallbacks): AuthoringApprovalHandler {
-    return (request) =>
-      this.#wait(
+    return async (request) => {
+      if (
+        request.profile.mode !== "attended" ||
+        request.profile.unresolved !== "ask"
+      ) {
+        return { decision: "defer" };
+      }
+      await request.publishLive();
+      const answer = await this.#wait(
         request.signal,
         {
           id: request.approvalId,
           kind: "approval",
           status: "open",
-          summary: request.inputSummary ?? "",
+          summary: request.inputSummary,
           toolName: request.toolName,
         },
         callbacks
-      ).then((answer) => ({
-        approved: answer.kind === "approval" && answer.approved,
-        lifetime: "once",
+      );
+      if (answer.kind === "approval" && answer.approved) {
+        return { decision: "allow", lifetime: "once" };
+      }
+      return {
+        decision: "deny",
         ...(answer.kind === "approval" ? {} : { reason: "Declined." }),
-      }));
+      };
+    };
   }
 
   async #wait(
