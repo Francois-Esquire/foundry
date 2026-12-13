@@ -21,12 +21,10 @@ interface Frame {
   readonly ui: Dashboard;
   readonly width: number;
 }
-function roomSpacing(
-  { home, projects, nav, rows, summary: label, refreshError }: RoomController,
+function listSpacing(
+  { spacing, nav, rows, summary: label, refreshError }: RoomController,
   height: number
 ) {
-  const spaced = height >= 15;
-  const globalBand = home && projects.length > 1 && height >= 21;
   const ribbon =
     height >= 14 &&
     ["mix", "tasks", "costs"].includes(nav.page) &&
@@ -34,19 +32,39 @@ function roomSpacing(
   const warning =
     refreshError && rows.length ? `Refresh failed · ${refreshError}` : "";
   const summary = warning || (height >= 12 ? label : "");
-  const extra = (globalBand ? 2 : 0) + (ribbon ? 1 : 0) + (summary ? 1 : 0);
-  const listHeight = height - (home ? 2 : 0) - (spaced ? 2 : 0) - extra;
-  return { globalBand, listHeight, ribbon, spaced, summary };
+  const listHeight = spacing.listHeight - (ribbon ? 1 : 0) - (summary ? 1 : 0);
+  return { ...spacing, listHeight, ribbon, summary };
 }
 function RoomPage({ room, ui, width, height }: Frame) {
   const { rows, selected, open, home, metrics, side, nav, detail } = room;
   const layout = roomLayout(width, height);
-  const { spaced, globalBand, ribbon, summary, listHeight } = roomSpacing(
+  const { spaced, globalBand, ribbon, summary, listHeight } = listSpacing(
     room,
     height
   );
+  const focused = pageFocused(room, ui) && !ui.state.drawer && !ui.state.picker;
+  const banner = summary && (
+    <text
+      fg={
+        room.refreshError
+          ? roomTheme().colors.warning
+          : roomTheme().colors.mutedForeground
+      }
+      flexShrink={0}
+      height={1}
+      truncate
+      wrapMode="none"
+    >
+      {summary}
+    </text>
+  );
   if (detail) {
-    return <Detail focused={!room.menu} item={detail} />;
+    return (
+      <box flexGrow={1} minHeight={0}>
+        {room.refreshError && banner}
+        <Detail focused={focused} item={detail} />
+      </box>
+    );
   }
   const primary = (
     <Section
@@ -61,6 +79,7 @@ function RoomPage({ room, ui, width, height }: Frame) {
       onFilter={room.onFilter}
       open={open}
       prefix="item"
+      previewFocused={focused}
       rows={rows}
       selected={side ? undefined : selected}
       thread={room.activity}
@@ -119,20 +138,7 @@ function RoomPage({ room, ui, width, height }: Frame) {
         />
       ) : (
         <box flexGrow={1} minHeight={0}>
-          {summary && (
-            <text
-              fg={
-                room.refreshError
-                  ? roomTheme().colors.warning
-                  : roomTheme().colors.mutedForeground
-              }
-              height={1}
-              truncate
-              wrapMode="none"
-            >
-              {summary}
-            </text>
-          )}
+          {banner}
           {ribbon && <Ribbon items={rows} selected={selected} width={width} />}
           {primary}
         </box>
@@ -165,8 +171,8 @@ export function RoomMain({
     <DashboardMain height={height} main={main} wide={wide} width={width} />
   );
 }
-export function Header({ room, ui, width }: Frame) {
-  const active = !(
+function pageFocused(room: RoomController, ui: Dashboard) {
+  return !(
     ui.quit.quitting ||
     ui.state.prompt ||
     ui.state.help ||
@@ -174,6 +180,9 @@ export function Header({ room, ui, width }: Frame) {
     room.menu ||
     ui.answering
   );
+}
+export function Header({ room, ui, width }: Frame) {
+  const active = pageFocused(room, ui);
   function guard(action: () => void) {
     return () => {
       if (active) {

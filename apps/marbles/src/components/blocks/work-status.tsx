@@ -9,8 +9,10 @@ export function WorkStatus({
   readonly error?: string;
   readonly label: string;
 }) {
-  if (busy) {
-    return <Text>{label}</Text>;
-  }
-  return error ? <Text>{error}</Text> : null;
+  const message = busy ? label : error;
+  return message ? (
+    <Text flexShrink={0} height={1} truncate wrapMode="none">
+      {message}
+    </Text>
+  ) : null;
 }

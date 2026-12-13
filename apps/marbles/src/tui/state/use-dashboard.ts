@@ -114,8 +114,19 @@ function selectLog(
   return reduce(previous, { by: target - from, type: "log-move" }, snapshot);
 }
 
+function contentHeight(
+  height: number,
+  prompt: DashboardState["prompt"],
+  ...actions: ReturnType<typeof useAsyncAction>[]
+) {
+  const statusRows = actions.filter(
+    (action) => action.busy || action.error
+  ).length;
+  return Math.max(1, height - statusRows - (prompt ? 2 : 0));
+}
+
 export function useDashboard({
-  bodyHeight = Number.POSITIVE_INFINITY,
+  bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   activityHistory,
   controlRoom,
   inventory: loadInventory,
@@ -179,6 +190,13 @@ export function useDashboard({
   const control = useAsyncAction();
   const starting = useAsyncAction();
   const schedule = useAsyncAction();
+  const bodyHeight = contentHeight(
+    availableHeight,
+    state.prompt,
+    control,
+    schedule,
+    starting
+  );
   const resolved = resolveSelection(snapshot, state.selected);
   const form = onLaunch
     ? snapshot.definitions.find((item) => item.id === state.launching)
@@ -491,6 +509,7 @@ export function useDashboard({
 
   return {
     answering: state.view === "feed" && feed.answer.typing,
+    bodyHeight,
     control,
     drawer,
     footer: footer(context),

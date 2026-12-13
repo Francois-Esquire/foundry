@@ -137,7 +137,16 @@ export function CommandMenu<T extends ListItem>({
     : " Search ";
   const previewKey = selecting ? "Space" : "Tab";
   const size = Math.max(1, Math.min(scopes ? 54 : 78, list.width - 2));
-  const height = Math.max(4, Math.min(21, list.height - 2));
+  const available = Math.max(4, list.height - 1);
+  const height = Math.min(
+    available,
+    Math.max(6, Math.min(21, list.height - 2))
+  );
+  const warning = unavailable && height >= 5;
+  const showHints = height >= (warning ? 6 : 5);
+  const resultsHeight = height - 3 - (warning ? 1 : 0) - (showHints ? 1 : 0);
+  const heading =
+    unavailable && !warning ? ` Unavailable · ${unavailable} ` : title;
   return (
     <box
       alignItems={scopes ? "flex-start" : "center"}
@@ -155,7 +164,7 @@ export function CommandMenu<T extends ListItem>({
         borderStyle={roomTheme().border.style}
         height={height}
         paddingX={1}
-        title={scopes ? " Workspace " : title}
+        title={scopes ? " Workspace " : heading}
         width={size}
       >
         <TextInput
@@ -169,7 +178,7 @@ export function CommandMenu<T extends ListItem>({
           }
           value={query}
         />
-        {unavailable && (
+        {warning && (
           <text
             fg={roomTheme().colors.warning}
             flexShrink={0}
@@ -187,23 +196,20 @@ export function CommandMenu<T extends ListItem>({
             key={list.selected.key}
           />
         ) : (
-          <RoomList
-            {...list}
-            compact
-            height={height - 4 - (unavailable ? 1 : 0)}
-            width={size - 4}
-          />
+          <RoomList {...list} compact height={resultsHeight} width={size - 4} />
         )}
-        <text
-          fg={roomTheme().colors.mutedForeground}
-          height={1}
-          truncate
-          wrapMode="none"
-        >
-          {peek
-            ? "Space back  ↵ open"
-            : `↑↓ select   ↵ open   ${previewKey} peek   Esc close`}
-        </text>
+        {showHints && (
+          <text
+            fg={roomTheme().colors.mutedForeground}
+            height={1}
+            truncate
+            wrapMode="none"
+          >
+            {peek
+              ? "Space back  ↵ open"
+              : `↑↓ select   ↵ open   ${previewKey} peek   Esc close`}
+          </text>
+        )}
       </box>
     </box>
   );

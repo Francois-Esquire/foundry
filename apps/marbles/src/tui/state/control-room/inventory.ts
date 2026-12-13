@@ -78,6 +78,7 @@ function useResourceList(
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setFailure({ load, message: errorMessage(reason) });
+          controller.abort();
         }
       });
     return () => controller.abort();

@@ -375,12 +375,53 @@ test("limits inventory search and reads the remaining pages in Artifacts", async
   expect(cursors.slice(7)).toEqual([0, 1, 2, 3]);
 });
 
-test("search names failed sources while keeping matches from available ones", async () => {
-  const inventory = async (kind: string) => {
-    if (kind === "infrastructure") {
-      throw new Error("offline");
+test.each([5, 6, 7, 12])(
+  "keeps search matches visible alongside failed sources at %i rows",
+  async (height) => {
+    const inventory = async (kind: string) => {
+      if (kind === "infrastructure") {
+        throw new Error("offline");
+      }
+      return kind === "artifacts" ? [artifact] : [];
+    };
+    const ui = await mount(
+      <DashboardView
+        controlRoom
+        inventory={inventory}
+        onClose={close}
+        snapshot={dashboardSnapshot}
+      />,
+      { height, width: 54 }
+    );
+    await search(ui, "report");
+    const matches = ui.captureCharFrame();
+    expect(matches).toContain("report.md");
+    expect(matches).toContain("Unavailable · Infrastructure");
+    expect(matches).not.toContain("partial inventory");
+    await press(ui, "z");
+    const empty = ui.captureCharFrame();
+    expect(empty).toContain("Unavailable · Infrastructure");
+    expect(empty).toContain("Search incomplete");
+    expect(empty).not.toContain("No matches");
+    await press(ui, "BACKSPACE");
+    await press(ui, "RETURN");
+    expect(ui.captureCharFrame()).toContain("▤ report.md");
+  }
+);
+
+test("shows a full inventory failure on both the cached detail and list", async () => {
+  const inventory = async (
+    kind: string,
+    _signal: AbortSignal,
+    searchOnly = false
+  ) => {
+    if (kind !== "artifacts") {
+      return [];
     }
-    return kind === "artifacts" ? [artifact] : [];
+    if (searchOnly) {
+      return { items: [artifact], limited: true as const };
+    }
+    throw new Error("Full load offline");
   };
   const ui = await mount(
     <DashboardView
@@ -388,19 +429,57 @@ test("search names failed sources while keeping matches from available ones", as
       inventory={inventory}
       onClose={close}
       snapshot={dashboardSnapshot}
-    />,
-    { height: 12, width: 54 }
+    />
   );
-  await search(ui, "report.md");
-  const matches = ui.captureCharFrame();
-  expect(matches).toContain("report.md");
-  expect(matches).toContain("Unavailable · Infrastructure");
-  expect(matches).not.toContain("partial inventory");
-  await press(ui, "z");
-  const empty = ui.captureCharFrame();
-  expect(empty).toContain("Unavailable · Infrastructure");
-  expect(empty).toContain("Search incomplete");
-  expect(empty).not.toContain("No matches");
+  await search(ui, "report");
+  expect(ui.captureCharFrame()).toContain("partial inventory");
+  await press(ui, "RETURN");
+  const detail = ui.captureCharFrame();
+  expect(detail).toContain("Release notes");
+  expect(detail).toContain("Refresh failed · Full load offline");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("Refresh failed · Full load offline");
+});
+
+test("stops session pagination when the sandbox refresh fails", async () => {
+  const pending = Promise.withResolvers<void>();
+  const cursors: number[] = [];
+  const command = vi.fn();
+  command.mockImplementation(async (method: string) =>
+    method === "workspaces.describe" ? { agents: [] } : { items: [] }
+  );
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      inventory={clientInventory({ command }, "ws-foundry")}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />
+  );
+  await search(ui, "infrastructure");
+  await press(ui, "RETURN");
+  command.mockImplementation(
+    async (method: string, input: { cursor?: number }) => {
+      if (method === "sandboxes.list") {
+        throw new Error("Sandbox offline");
+      }
+      if (method === "sessions.list") {
+        cursors.push(input.cursor ?? 0);
+        if (!input.cursor) {
+          await pending.promise;
+          return { items: [], nextCursor: 1 };
+        }
+      }
+      return { items: [] };
+    }
+  );
+  await press(ui, "r");
+  expect(await frameWith(ui, "Sandbox offline")).toContain("Infrastructure");
+  expect(cursors).toEqual([0]);
+  await act(async () => pending.resolve());
+  await flush(ui);
+  expect(cursors).toEqual([0]);
+  expect(ui.captureCharFrame()).toContain("Sandbox offline");
 });
 
 test("retries a failed search on page entry without retrying a failed page in a loop", async () => {
@@ -762,6 +841,13 @@ test("scrolls a compact Activity preview with arrows before folding it", async (
   expect(ui.captureCharFrame()).toContain("↑↓ scroll");
   expect(ui.captureCharFrame()).toContain("Start here");
   expect(ui.captureCharFrame()).not.toContain("Last line");
+  await press(ui, "ARROW_DOWN");
+  const scrolled = ui.captureCharFrame();
+  expect(scrolled).not.toContain("Start here");
+  await search(ui, "runs");
+  expect(ui.captureCharFrame()).toContain("Esc close");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toBe(scrolled);
   for (let i = 0; i < 6; i += 1) {
     await press(ui, "ARROW_DOWN");
   }
@@ -777,6 +863,44 @@ test("scrolls a compact Activity preview with arrows before folding it", async (
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame()).toContain("Codebase summary");
 });
+
+test.each([11, 19])(
+  "keeps expanded Activity scrollable after a run error at %i rows",
+  async (height) => {
+    const pause = vi.fn(async () => {
+      throw new Error("Pause rejected");
+    });
+    const snapshot = {
+      ...dashboardSnapshot,
+      feed: dashboardSnapshot.feed.map((post) => ({
+        ...post,
+        body: "First line\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nLast line",
+      })),
+    };
+    const ui = await mount(
+      <DashboardView
+        actions={{ ...actions(), pause }}
+        controlRoom
+        onClose={close}
+        snapshot={snapshot}
+      />,
+      { height, width: 76 }
+    );
+    await press(ui, "TAB");
+    await press(ui, "RETURN");
+    await press(ui, "p");
+    await press(ui, "h");
+    await press(ui, " ");
+    const expanded = ui.captureCharFrame();
+    expect(expanded).toContain("Pause rejected");
+    expect(expanded).toContain("First line");
+    expect(expanded).toContain("↑↓ scroll");
+    for (let i = 0; i < 9; i += 1) {
+      await press(ui, "ARROW_DOWN");
+    }
+    expect(ui.captureCharFrame()).toContain("Last line");
+  }
+);
 
 test("links equal run IDs by post owner without an attached workspace ID", () => {
   const [run] = dashboardSnapshot.runs;

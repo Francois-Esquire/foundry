@@ -185,19 +185,28 @@ const listPages: Partial<Record<string, Page>> = {
   u: "breakdown",
 };
 
+function roomSpacing(height: number, home: boolean, projectCount: number) {
+  const spaced = height >= 15;
+  const globalBand = home && projectCount > 1 && height >= 21;
+  const deliveryRows = home ? 2 : 0;
+  const gaps = spaced ? 1 + Number(home) + Number(globalBand) : 0;
+  const listHeight = height - deliveryRows - gaps - (globalBand ? 2 : 0);
+  return { globalBand, listHeight, spaced };
+}
+
 function activityLayout(
-  height: number,
-  home: boolean,
+  listHeight: number,
   selected: RoomRow | undefined,
   expanded?: string
 ) {
-  const deliveryRows = home ? 2 : 0;
-  const headerRows = 2;
-  const compact = height - deliveryRows - headerRows < 5;
-  const scrolling = Boolean(
-    compact && selected?.post && selected.key === expanded
-  );
-  return { compact, scrolling };
+  const post = selected?.key === expanded ? selected?.post : undefined;
+  const headerRows = listHeight >= 10 ? 3 : 2;
+  const available = listHeight - headerRows;
+  const expandedRows = post
+    ? 2 + post.body.split("\n").length + post.lines.length
+    : 0;
+  const compact = available < Math.max(5, expandedRows);
+  return { compact, scrolling: compact && Boolean(post) };
 }
 
 export function roomController(nav: Navigation, options: RoomOptions) {
@@ -232,12 +241,9 @@ export function roomController(nav: Navigation, options: RoomOptions) {
   const running = showingHome ? inProgress(snapshot) : [];
   const items = side ? running : rows;
   const selected = current(items, nav.cursor);
-  const thread = activityLayout(
-    options.bodyHeight,
-    home,
-    selected,
-    nav.expanded
-  );
+  const projectRows = global && showingHome ? projects(snapshot) : [];
+  const spacing = roomSpacing(options.bodyHeight, home, projectRows.length);
+  const thread = activityLayout(spacing.listHeight, selected, nav.expanded);
   const matches = menu
     ? searchRows(menu, snapshot, global, workspaces, inventory.search)
     : [];
@@ -615,7 +621,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     openMenu,
     openScopes,
     openUsage: () => go("usage"),
-    projects: global && showingHome ? projects(snapshot) : [],
+    projects: projectRows,
     refresh: resources,
     refreshError: resources ? inventory.error : undefined,
     resourcesLabel: showingHome ? liveResources(snapshot) : "",
@@ -625,6 +631,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     selected,
     settings: () => send({ type: "view", view: "settings" }),
     side,
+    spacing,
     summary: summary(),
     thread,
     title: titleFor(page, filter, snapshot.workspace),

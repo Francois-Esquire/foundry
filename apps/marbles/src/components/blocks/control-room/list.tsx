@@ -28,6 +28,7 @@ export interface ListProps<T extends ListItem> {
   readonly newPosts?: ReadonlySet<string>;
   readonly open: (item: T) => void;
   readonly prefix: string;
+  readonly previewFocused?: boolean;
   readonly rows: readonly T[];
   readonly selected?: T;
   readonly thread?: boolean;
@@ -55,6 +56,7 @@ export function RoomList<T extends ListItem>({
   thread,
   newPosts,
   prefix,
+  previewFocused = true,
 }: ListProps<T>) {
   const spaced = !compact && height >= 9;
   const paths = spaced && rows.some((item) => item.progress);
@@ -79,7 +81,7 @@ export function RoomList<T extends ListItem>({
     return (
       <scrollbox
         flexGrow={1}
-        focused
+        focused={previewFocused}
         key={selected.key}
         minHeight={0}
         scrollX={false}

@@ -119,7 +119,7 @@ export function DashboardView({
         {frame ? (
           <RoomMain
             {...frame}
-            height={Math.max(1, bodyHeight - (state.prompt ? 2 : 0))}
+            height={ui.bodyHeight}
             wide={main.wide}
             width={Math.max(1, main.width)}
           />
