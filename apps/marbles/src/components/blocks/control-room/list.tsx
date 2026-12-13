@@ -75,6 +75,22 @@ export function RoomList<T extends ListItem>({
   if (!rows.length) {
     return <text fg={roomTheme().colors.mutedForeground}>{empty}</text>;
   }
+  if (thread && height < 5 && selected?.post && expanded === selected.key) {
+    return (
+      <scrollbox
+        flexGrow={1}
+        focused
+        key={selected.key}
+        minHeight={0}
+        scrollX={false}
+        wrapperOptions={{ flexBasis: 0 }}
+      >
+        <text fg={roomTheme().colors.foreground} flexShrink={0} wrapMode="word">
+          {[selected.post.body, ...selected.post.lines].join("\n")}
+        </text>
+      </scrollbox>
+    );
+  }
   if (thread && height >= 5) {
     return (
       <ActivityThread
@@ -119,6 +135,9 @@ export function RoomList<T extends ListItem>({
                   truncate
                   wrapMode="none"
                 >
+                  {thread && newPosts?.has(item.key) && (
+                    <span fg={roomTheme().colors.accent}>New · </span>
+                  )}
                   <strong>{item.title}</strong>
                 </text>
                 {item.amount !== undefined && maximum > 0 && width >= 64 && (

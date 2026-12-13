@@ -1,7 +1,9 @@
 import type { MarblesClient } from "~/process/client";
 import type { InventoryLoader, Resource } from "./state/control-room/inventory";
 
+const SEARCH_PAGES = 3;
 async function list<T>(
+  searchOnly: boolean,
   signal: AbortSignal,
   read: (
     cursor?: number
@@ -10,13 +12,16 @@ async function list<T>(
 ) {
   const items: Resource[] = [];
   let cursor: number | undefined;
+  let pages = 0;
   do {
     signal.throwIfAborted();
     const page = await read(cursor);
+    signal.throwIfAborted();
+    pages += 1;
     items.push(...page.items.map(row));
     cursor = page.nextCursor;
-  } while (cursor !== undefined);
-  return items;
+  } while (cursor !== undefined && (!searchOnly || pages < SEARCH_PAGES));
+  return { items, limited: cursor !== undefined };
 }
 
 export function clientInventory(
@@ -28,7 +33,7 @@ export function clientInventory(
     workspace,
     ...(cursor === undefined ? {} : { cursor }),
   });
-  return async (kind, signal) => {
+  return async (kind, signal, searchOnly = false) => {
     if (kind === "agents") {
       signal.throwIfAborted();
       const { agents } = await client.command("workspaces.describe", {
@@ -46,7 +51,8 @@ export function clientInventory(
       }));
     }
     if (kind === "artifacts") {
-      return await list(
+      const page = await list(
+        searchOnly,
         signal,
         (cursor) => client.command("artifacts.list", scope(cursor)),
         ({ artifact, workspaceId }) => ({
@@ -58,9 +64,13 @@ export function clientInventory(
           workspace: workspaceId,
         })
       );
+      return page.limited
+        ? { items: page.items, limited: true as const }
+        : page.items;
     }
     const [sandboxes, sessions] = await Promise.all([
       list(
+        searchOnly,
         signal,
         (cursor) => client.command("sandboxes.list", scope(cursor)),
         ({ sandbox, workspaceId }) => ({
@@ -73,6 +83,7 @@ export function clientInventory(
         })
       ),
       list(
+        searchOnly,
         signal,
         (cursor) => client.command("sessions.list", scope(cursor)),
         ({ session, workspaceId, messages, summarized }) => ({
@@ -85,6 +96,9 @@ export function clientInventory(
         })
       ),
     ]);
-    return [...sandboxes, ...sessions];
+    const items = [...sandboxes.items, ...sessions.items];
+    return sandboxes.limited || sessions.limited
+      ? { items, limited: true as const }
+      : items;
   };
 }

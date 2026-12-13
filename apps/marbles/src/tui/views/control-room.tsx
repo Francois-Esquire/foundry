@@ -195,6 +195,7 @@ export function Menu({ room, ui, width, height }: Frame) {
       empty="No matches"
       focused={!ui.quit.quitting}
       height={height}
+      limited={room.limited}
       onQuery={room.changeQuery}
       open={room.open}
       prefix="menu"

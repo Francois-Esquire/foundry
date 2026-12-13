@@ -168,17 +168,40 @@ function postLines(item: Post, run?: RunSnapshot) {
   return lines;
 }
 const MARKUP = /\*\*|`/g;
+function indexPostedRuns(snapshot: DashboardSnapshot) {
+  const runs = new Map<string, RunSnapshot>();
+  const owners = new Map<string, string | null>();
+  if (!snapshot.workspaceId) {
+    for (const post of snapshot.feed) {
+      const owner = owners.get(post.run);
+      owners.set(
+        post.run,
+        owner === undefined || owner === post.workspace.id
+          ? post.workspace.id
+          : null
+      );
+    }
+    for (const run of snapshot.runs) {
+      if (run.workspace) {
+        owners.set(run.id, null);
+      }
+    }
+  }
+  for (const run of snapshot.runs) {
+    const owner =
+      run.workspace?.id ?? snapshot.workspaceId ?? owners.get(run.id);
+    if (owner) {
+      runs.set(JSON.stringify([owner, run.id]), run);
+    }
+  }
+  return runs;
+}
 function posts(
   snapshot: DashboardSnapshot,
   global: boolean,
   filter = 0
 ): RoomRow[] {
-  const runs = new Map(
-    snapshot.runs.map((run) => [
-      JSON.stringify([run.workspace?.id ?? snapshot.workspaceId, run.id]),
-      run,
-    ])
-  );
+  const runs = indexPostedRuns(snapshot);
   return snapshot.feed
     .filter(
       (item) =>
@@ -220,12 +243,7 @@ function posts(
       const attached = item.media.length > 0;
       const [color, mark] = postStyle(item);
       const body = item.body.replace(MARKUP, "").trim();
-      const run = runs.get(
-        JSON.stringify([
-          snapshot.workspaceId ? item.workspace.id : undefined,
-          item.run,
-        ])
-      );
+      const run = runs.get(JSON.stringify([item.workspace.id, item.run]));
       const linkedRun = run && runSelection(run);
       return {
         ...row(

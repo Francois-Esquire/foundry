@@ -116,6 +116,8 @@ export function CommandMenu<T extends ListItem>({
   query,
   onQuery,
   peek,
+  selecting,
+  limited,
   scopes,
   focused,
   ...list
@@ -123,9 +125,15 @@ export function CommandMenu<T extends ListItem>({
   readonly query: string;
   readonly onQuery: (value: string) => void;
   readonly peek?: boolean;
+  readonly selecting?: boolean;
+  readonly limited?: boolean;
   readonly scopes?: boolean;
   readonly focused: boolean;
 }) {
+  const title = limited
+    ? " Search · partial inventory · open page for all "
+    : " Search ";
+  const previewKey = selecting ? "Space" : "Tab";
   const size = Math.max(1, Math.min(scopes ? 54 : 78, list.width - 2));
   const height = Math.max(4, Math.min(21, list.height - 2));
   return (
@@ -145,7 +153,7 @@ export function CommandMenu<T extends ListItem>({
         borderStyle={roomTheme().border.style}
         height={height}
         paddingX={1}
-        title={scopes ? " Workspace " : " Search "}
+        title={scopes ? " Workspace " : title}
         width={size}
       >
         <TextInput
@@ -176,7 +184,7 @@ export function CommandMenu<T extends ListItem>({
         >
           {peek
             ? "Space back  ↵ open"
-            : "↑↓ select   ↵ open   Space peek   Esc close"}
+            : `↑↓ select   ↵ open   ${previewKey} peek   Esc close`}
         </text>
       </box>
     </box>

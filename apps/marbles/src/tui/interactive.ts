@@ -290,14 +290,19 @@ function describeState(summary: WorkspaceSummary): string {
     : `workspace ${summary.state}: ${summary.error}`;
 }
 
+interface SessionSnapshot extends DashboardSnapshot {
+  readonly placeholder?: boolean;
+}
+
 function placeholderSnapshot(
   summary: WorkspaceSummary,
   feed: DashboardSnapshot["feed"]
-): DashboardSnapshot {
+): SessionSnapshot {
   return {
     definitions: [],
     feed,
     mode: "live",
+    placeholder: true,
     runs: [],
     status: describeState(summary),
     triggers: [],
@@ -315,7 +320,7 @@ function remoteSession(
   let workspaces: readonly WorkspaceSummary[] = [attached];
   let currentId = attached.id;
   let connection: WorkspaceConnection = client.workspace(attached);
-  let lastSnapshot: DashboardSnapshot | undefined;
+  let lastSnapshot: SessionSnapshot | undefined;
   const subscriptions = new Map<string, () => void>();
   let gone: WorkspaceSummary | undefined;
 
@@ -326,6 +331,7 @@ function remoteSession(
     const summary = current();
     return {
       ...(summary.error === undefined ? {} : { error: summary.error }),
+      loading: lastSnapshot?.placeholder,
       state: summary.state,
       workspaces,
     };

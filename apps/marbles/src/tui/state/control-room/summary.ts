@@ -1,5 +1,6 @@
 import type { DashboardSnapshot } from "~/model/dashboard";
 import { flattenSteps } from "../dashboard-model";
+import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
 import { duration, nextSchedule, operatingStats } from "../operating-model";
 import { costCell, tokensLabel } from "../usage-format";
 import type { Page } from "./navigation";
@@ -46,20 +47,21 @@ function insights(snapshot: DashboardSnapshot) {
 function count(n: number, noun: string) {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
-function workSummary(snapshot: DashboardSnapshot) {
-  const { counts } = operatingStats(snapshot.runs);
+function workSummary(snapshot: DashboardSnapshot, filter?: CatalogSelection) {
+  const { counts } = operatingStats(scopedRuns(snapshot, filter));
   return `${counts.running} running   ${counts.waiting} waiting   ${counts.queued} queued   ${counts.failed} failed`;
 }
 export function pageSummary(
   page: Page,
   snapshot: DashboardSnapshot,
-  rows: readonly RoomRow[]
+  rows: readonly RoomRow[],
+  filter?: CatalogSelection
 ) {
   const { usage, triggers, definitions } = snapshot;
   const next = nextSchedule(triggers);
   switch (page) {
     case "work":
-      return workSummary(snapshot);
+      return workSummary(snapshot, filter);
     case "horizon":
       return [
         `${triggers.filter((t) => t.kind === "monitor").length} monitors`,

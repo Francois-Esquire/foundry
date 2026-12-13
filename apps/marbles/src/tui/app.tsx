@@ -26,6 +26,7 @@ import type { discoverProviderSetup } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
 import type { ThreadMedia } from "./hooks/use-thread-images";
 import type { InventoryLoader } from "./state/control-room/inventory";
+import type { ActivityHistory } from "./state/control-room/use-activity";
 
 const ROUTINE_STATUS = new Set([
   "Ready · no triggers configured",
@@ -71,6 +72,7 @@ function DashboardApp({
 }) {
   const { entered, snapshot, setup, error, hasConfig, host, hosted } =
     useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [activityHistory] = useState<ActivityHistory>(() => new Map());
   const [workspaceRail, setWorkspaceRail] = useState(false);
   if (error) {
     return <ConfigErrorView message={error} onClose={onClose} />;
@@ -82,6 +84,7 @@ function DashboardApp({
     return (
       <DashboardView
         actions={host?.runs}
+        activityHistory={activityHistory}
         controlRoom
         hosted={hosted}
         inventory={host?.inventory}

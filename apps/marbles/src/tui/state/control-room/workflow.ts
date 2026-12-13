@@ -102,6 +102,10 @@ export function workflowModel(run: RunSnapshot, cursor?: string) {
     scale: intervals.length && total > 0 ? duration(total) : "",
     selected,
     start,
+    steps: rows.filter(
+      ({ selection }) =>
+        selection.kind === "run" && selection.stepId !== undefined
+    ),
     total,
     ...signal(run),
   };

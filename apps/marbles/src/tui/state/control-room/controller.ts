@@ -78,7 +78,9 @@ function menuAction(
   if (name === "escape") {
     return () => update(menu.peek ? { ...menu, peek: false } : undefined);
   }
-  if (name === "space" && selected && selected.target.kind !== "page") {
+  const preview =
+    name === "tab" || (name === "space" && (menu.peek || menu.selecting));
+  if (preview && selected && selected.target.kind !== "page") {
     return () => update({ ...menu, peek: !menu.peek });
   }
   if (name === "up" || name === "down") {
@@ -86,6 +88,7 @@ function menuAction(
       update({
         ...menu,
         cursor: cycle(items, selected, name),
+        selecting: true,
       });
   }
   if (name === "return" || name === "enter") {
@@ -387,7 +390,11 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     if (!(by && (map || name === "left" || name === "right"))) {
       return;
     }
-    const next = move(workflow.rows, workflow.selected, by);
+    const next = move(
+      map ? workflow.rows : workflow.steps,
+      workflow.selected,
+      by
+    );
     return () => {
       if (!next) {
         return;
@@ -508,16 +515,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
       return () => go(shortcut);
     }
     if (!browsing) {
-      if (
-        name === "o" &&
-        state.view === "overview" &&
-        state.inspecting &&
-        resolved.kind === "run" &&
-        state.tab === "overview"
-      ) {
-        return () => update({ facts: !nav.facts });
-      }
-      return trackAction(key);
+      return inspectorAction(key);
     }
     if (nav.detail && rows.some((item) => item.key === nav.detail)) {
       return;
@@ -527,8 +525,42 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     }
     return listAction(key);
   }
+  function inspectorAction(key: KeyPress) {
+    const { name } = key;
+    if (state.view === "catalog" && !state.inspecting) {
+      if (name === "tab") {
+        return () =>
+          send({
+            pane: state.focus === "trigger" ? "definition" : "trigger",
+            type: "focus",
+          });
+      }
+      if (name === "3") {
+        return () => go("work");
+      }
+    }
+    if (
+      name === "o" &&
+      state.view === "overview" &&
+      state.inspecting &&
+      resolved.kind === "run" &&
+      state.tab === "overview"
+    ) {
+      return () => update({ facts: !nav.facts });
+    }
+    return trackAction(key);
+  }
   const filter = describeFilter(snapshot, state.filter);
   const metrics = showingHome ? dashboardMetrics(snapshot) : undefined;
+  function summary() {
+    if (!(browsing && rows.length)) {
+      return "";
+    }
+    if (resources && inventory.error) {
+      return `Refresh failed · ${inventory.error}`;
+    }
+    return pageSummary(page, snapshot, rows, state.filter);
+  }
   return {
     activity,
     awaiting:
@@ -545,6 +577,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     go: (target: Page) => go(target),
     home,
     homePage: () => go("dashboard"),
+    limited: inventory.limited,
     map,
     match,
     matches,
@@ -569,7 +602,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     selected,
     settings: () => send({ type: "view", view: "settings" }),
     side,
-    summary: browsing && rows.length ? pageSummary(page, snapshot, rows) : "",
+    summary: summary(),
     title: titleFor(page, filter, snapshot.workspace),
     workflow,
   };

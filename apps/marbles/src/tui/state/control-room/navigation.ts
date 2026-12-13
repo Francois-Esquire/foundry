@@ -52,6 +52,7 @@ export interface Search {
   readonly peek?: boolean;
   readonly query: string;
   readonly scopes?: boolean;
+  readonly selecting?: boolean;
 }
 export interface Navigation {
   readonly cursor?: string;

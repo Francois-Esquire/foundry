@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../hooks/use-async-action";
+import type { Navigation } from "./navigation";
 
 export interface Resource {
   readonly description: string;
@@ -12,41 +13,85 @@ export interface Resource {
 export type InventoryKind = "agents" | "artifacts" | "infrastructure";
 export type InventoryLoader = (
   kind: InventoryKind,
-  signal: AbortSignal
-) => Promise<readonly Resource[]>;
+  signal: AbortSignal,
+  searchOnly?: boolean
+) => Promise<
+  | readonly Resource[]
+  | { readonly items: readonly Resource[]; readonly limited: true }
+>;
+
 interface Inventory {
   readonly error?: string;
   readonly items: readonly Resource[];
-  readonly kind: InventoryKind;
+  readonly limited: boolean;
+  readonly load: InventoryLoader;
+  readonly refreshed: number;
+  readonly revision: number;
 }
 
+const FRESH_MS = 30_000;
 function useResourceList(
-  kind: InventoryKind | undefined,
+  kind: InventoryKind,
+  page: string | undefined,
+  searching: boolean,
   load?: InventoryLoader
 ) {
   const [result, setResult] = useState<Inventory>();
   const [revision, setRevision] = useState(0);
+  const current = load && result?.load === load ? result : undefined;
+  const active = page === kind;
+  const needed = active || searching;
   useEffect(() => {
-    setResult(undefined);
-    if (!(kind && load)) {
+    if (!(needed && load)) {
       return;
     }
+    if (
+      current &&
+      current.revision === revision &&
+      !(active && current.limited && !current.error) &&
+      Date.now() - current.refreshed < FRESH_MS
+    ) {
+      return;
+    }
+
     const controller = new AbortController();
-    const update = (next: Inventory) => {
+    const update = (
+      items: readonly Resource[],
+      limited: boolean,
+      error?: string
+    ) => {
       if (!controller.signal.aborted) {
-        setResult(next);
+        setResult({
+          error,
+          items,
+          limited,
+          load,
+          refreshed: Date.now(),
+          revision,
+        });
       }
     };
-    load(kind, controller.signal)
-      .then((items) => update({ items, kind }))
+    load(kind, controller.signal, !active)
+      .then((value) => {
+        if ("items" in value) {
+          update(value.items, value.limited);
+        } else {
+          update(value, false);
+        }
+      })
       .catch((error: unknown) =>
-        update({ error: errorMessage(error), items: [], kind })
+        update(
+          current?.items ?? [],
+          current?.limited ?? false,
+          errorMessage(error)
+        )
       );
     return () => controller.abort();
-  }, [kind, load, revision]);
-  const current = kind && result?.kind === kind ? result : undefined;
+  }, [active, current, kind, load, needed, revision]);
   return {
+    error: current?.error,
     items: current?.items ?? [],
+    limited: current?.limited,
     message: load
       ? (current?.error ??
         (current ? "No resources found." : "Loading resources…"))
@@ -56,27 +101,26 @@ function useResourceList(
 }
 
 export function useInventory(
-  page: string | undefined,
-  query: string | undefined,
+  nav: Navigation | undefined,
   load?: InventoryLoader
 ) {
-  const searching = Boolean(query?.trim());
-  const artifacts = useResourceList(
-    searching || page === "artifacts" ? "artifacts" : undefined,
-    load
-  );
+  const page = nav?.page;
+  const searching = !nav?.menu?.scopes && Boolean(nav?.menu?.query.trim());
+  const artifacts = useResourceList("artifacts", page, searching, load);
   const infrastructure = useResourceList(
-    searching || page === "infrastructure" ? "infrastructure" : undefined,
+    "infrastructure",
+    page,
+    searching,
     load
   );
-  const agents = useResourceList(
-    searching || page === "agents" ? "agents" : undefined,
-    load
-  );
+  const agents = useResourceList("agents", page, searching, load);
   const resources = page === "artifacts" ? artifacts : infrastructure;
   const active = page === "agents" ? agents : resources;
   return {
     ...active,
-    search: [...artifacts.items, ...infrastructure.items, ...agents.items],
+    limited: searching && (artifacts.limited || infrastructure.limited),
+    search: searching
+      ? [...artifacts.items, ...infrastructure.items, ...agents.items]
+      : [],
   };
 }

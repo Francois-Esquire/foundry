@@ -16,7 +16,7 @@ import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import { settingsView } from "../theme";
 import { roomController } from "./control-room/controller";
 import { type InventoryLoader, useInventory } from "./control-room/inventory";
-import { useNewPosts } from "./control-room/use-activity";
+import { type ActivityHistory, useNewPosts } from "./control-room/use-activity";
 import {
   activeSettingsScope,
   type CommandContext,
@@ -75,12 +75,14 @@ import { showsOthers, workspaceScoped } from "./workspace-scope";
 
 export interface HostedWorkspace {
   readonly error?: string;
+  readonly loading?: boolean;
   readonly state: WorkspaceState;
   readonly workspaces?: readonly WorkspaceSummary[];
 }
 
 export interface DashboardOptions {
   readonly actions?: RunActions;
+  readonly activityHistory?: ActivityHistory;
   readonly controlRoom?: boolean;
   readonly hosted?: HostedWorkspace;
   readonly inventory?: InventoryLoader;
@@ -113,6 +115,7 @@ function selectLog(
 }
 
 export function useDashboard({
+  activityHistory,
   controlRoom,
   inventory: loadInventory,
   media,
@@ -251,12 +254,14 @@ export function useDashboard({
   const allLogs = useMemo(() => operatingLogs(snapshot), [snapshot]);
   const logs = filterLogs(allLogs, state.logs);
   const log = selectedLog(state, logs);
-  const inventory = useInventory(
-    state.room?.page,
-    state.room?.menu?.query,
-    loadInventory
+  const inventory = useInventory(state.room, loadInventory);
+  const newPosts = useNewPosts(
+    state,
+    snapshot,
+    everywhere,
+    activityHistory,
+    hosted?.loading
   );
-  const newPosts = useNewPosts(state, snapshot, everywhere);
   const room =
     state.room &&
     roomController(state.room, {

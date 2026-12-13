@@ -430,7 +430,7 @@ function isPaneKey(name: string): name is keyof typeof PANE_KEYS {
 
 const COMMANDS: readonly Command[] = [
   {
-    help: "Search pages and resources. Space previews a result.",
+    help: "Search pages and resources. Tab previews a match, or select with ↑↓ and press Space.",
     key: "Ctrl+K / ⌘K",
     section: "Control Room",
   },

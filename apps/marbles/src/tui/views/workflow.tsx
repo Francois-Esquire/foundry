@@ -36,7 +36,7 @@ export function WorkflowView({
   }
   const { run } = subject;
   const key = selectionKey(selection);
-  const index = model.rows.findIndex((row) => row.key === key);
+  const index = model.steps.findIndex((row) => row.key === key);
   const radius = Math.max(0, Math.min(3, Math.floor((width - 16) / 32)));
   const request =
     resolved.kind === "run"
@@ -60,7 +60,7 @@ export function WorkflowView({
       detail={subject.path.map((item) => item.name).join(" / ")}
       focused={inspector.active}
       key={key}
-      nodes={model.rows.slice(Math.max(0, index - radius), index + radius + 1)}
+      nodes={model.steps.slice(Math.max(0, index - radius), index + radius + 1)}
       open={onInspect}
       request={request ? request.title : undefined}
       status={`${mark} ${label}  ${step.elapsed ?? ""}`}

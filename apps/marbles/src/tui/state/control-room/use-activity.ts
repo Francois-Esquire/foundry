@@ -18,16 +18,20 @@ function reading(state: DashboardState) {
   }
   return room.page === "activity" || (room.page === "dashboard" && !room.side);
 }
+export type ActivityHistory = Map<string, Set<string>>;
 export function useNewPosts(
   state: DashboardState,
   snapshot: DashboardSnapshot,
-  global: boolean
+  global: boolean,
+  history?: ActivityHistory,
+  loading = false
 ) {
   const scope = global
     ? "global"
-    : (snapshot.workspaceId ?? snapshot.workspace);
-  const visible = reading(state);
-  const last = useRef(new Map<string, Set<string>>());
+    : `workspace:${snapshot.workspaceId ?? snapshot.workspace}`;
+  const visible = !loading && reading(state);
+  const [local] = useState<ActivityHistory>(() => new Map());
+  const last = history ?? local;
   const previous = useRef<string | undefined>(undefined);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
@@ -46,13 +50,13 @@ export function useNewPosts(
         .map(feedKey)
     );
     if (previous.current !== scope) {
-      const seen = last.current.get(scope);
+      const seen = last.get(scope);
       setFresh(
         new Set(seen ? [...current].filter((key) => !seen.has(key)) : [])
       );
     }
-    last.current.set(scope, current);
+    last.set(scope, current);
     previous.current = scope;
-  }, [global, scope, snapshot.feed, snapshot.workspaceId, visible]);
+  }, [global, last, scope, snapshot.feed, snapshot.workspaceId, visible]);
   return fresh;
 }
