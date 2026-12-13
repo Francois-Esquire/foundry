@@ -51,6 +51,12 @@ import type {
   WorkflowDefinition,
 } from "./lock";
 import { lockable } from "./lock";
+import {
+  buildPipelineTree,
+  buildStaticPipelineTree,
+  trackStageTargets,
+} from "./pipeline";
+import { synthesizePipelineSchema } from "./pipeline-schema";
 import type {
   Empty,
   InputConflictError,
@@ -71,14 +77,8 @@ import type {
   TupleInputs,
   TupleOutputs,
   UnboundFromPrev,
-} from "./pipeline";
-import {
-  buildPipelineTree,
-  buildStaticPipelineTree,
-  isPipelineTarget,
-  synthesizePipelineSchema,
-  trackStageTargets,
-} from "./pipeline";
+} from "./pipeline-types";
+import { isPipelineTarget } from "./pipeline-types";
 
 type Produces<O, X> = unknown extends O ? X : O;
 

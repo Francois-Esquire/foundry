@@ -15,11 +15,12 @@ export interface LockedNode<O = unknown> {
   readonly literal: Readonly<Record<string, unknown>>;
   readonly mapInput?: (
     results: Readonly<Record<string, unknown>>,
-    literal: Readonly<Record<string, unknown>>
+    literal: Readonly<Record<string, unknown>>,
+    stageInput?: unknown
   ) =>
     | Readonly<Record<string, unknown>>
     | Promise<Readonly<Record<string, unknown>>>;
-  readonly mode: "series" | "parallel";
+  readonly mode: "series" | "parallel" | "staged-parallel";
   readonly parsed?: boolean;
 }
 

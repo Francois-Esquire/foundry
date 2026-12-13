@@ -18,6 +18,7 @@ import { startEngine } from "./helpers/engine";
 
 const REQUIRED_DIR = /dir/;
 const EXPECTED_NUMBER = /Expected number|expected number/i;
+const EXPECTED_STRING = /Expected string/i;
 
 let root: string;
 const engines: Engine[] = [];
@@ -87,7 +88,6 @@ describe("workflow pipeline composition", () => {
       >
     >();
 
-    // Mapper keeps previous stage results and original workflow input separate (even with overlapping key "status")
     const produceStatus = step("produce-status")
       .input(z.object({ status: z.string() }))
       .do(({ status }) => ({ status: `step:${status}` }));
@@ -104,7 +104,6 @@ describe("workflow pipeline composition", () => {
         return { fromInput: input.status, fromPrev: results.status };
       });
 
-    // step.with(literal) and step.with(mapper)
     const buildPkg = step("build-pkg")
       .input(z.object({ name: z.string(), target: z.string() }))
       .do(({ name, target }) => `${name}@${target}`);
@@ -131,7 +130,6 @@ describe("workflow pipeline composition", () => {
       >
     >();
 
-    // Multi-stage: .next -> .parallel -> .next
     const first = step("first")
       .input(z.object({ seed: z.number() }))
       .output(z.object({ base: z.number() }))
@@ -151,7 +149,6 @@ describe("workflow pipeline composition", () => {
       .parallel([addOne, addTen])
       .next(sumPair, ([a, b]) => ({ total: a + b }));
 
-    // Nested pipeline inside another pipeline
     const outerFlow = workflow("outer-flow")
       .next(step("pick-seed").do(() => 5))
       .next(stagedFlow, (seed) => ({ seed }));
@@ -386,7 +383,6 @@ describe("workflow pipeline composition", () => {
       >
     >();
 
-    // Chaining .next([...]) after .parallel({...})
     const prep = step("seq-prep").do(() => 3);
     const afterParallel = workflow("seq-after-parallel")
       .parallel({ seed: prep })
@@ -439,5 +435,181 @@ describe("workflow pipeline composition", () => {
       "scale",
       "format",
     ]);
+  });
+
+  it("handles transform schemas, unschematized outputs, strict objects, .with() precedence/composition, and outer workflow context in post-stage parallel", async () => {
+    const parseCount = step("parse-count")
+      .input(z.object({ n: z.string().transform(Number) }))
+      .do(({ n }) => n * 2);
+
+    const transformFlow = workflow("transform-flow").next(parseCount);
+
+    const untypedProducer = step("untyped-producer").do(() => ({ a: 10 }));
+    const downstreamConsumer = step("downstream-consumer")
+      .input(z.object({ a: z.number(), label: z.string() }))
+      .do(({ a, label }) => `${label}:${String(a)}`);
+
+    const untypedPrevFlow = workflow("untyped-prev-flow")
+      .next(untypedProducer)
+      .next(downstreamConsumer);
+
+    const strictA = step("strict-a")
+      .input(z.strictObject({ a: z.string() }))
+      .do(({ a }) => `A:${a}`);
+    const strictB = step("strict-b")
+      .input(z.strictObject({ b: z.number() }))
+      .do(({ b }) => `B:${String(b)}`);
+
+    const strictFlow = workflow("strict-flow").parallel([strictA, strictB]);
+
+    const produceX = step("produce-x").do(() => 1);
+    const consumeX = step("consume-x")
+      .input(z.object({ x: z.number() }))
+      .do(({ x }) => x);
+
+    const overrideBindingFlow = workflow("override-binding-flow")
+      .parallel({ x: produceX })
+      .next(consumeX.with({ x: 99 }));
+
+    let withMapperCalls = 0;
+    const consumeXY = step("consume-xy")
+      .input(z.object({ x: z.number(), y: z.number() }))
+      .do(({ x, y }) => x + y);
+
+    const singleExecWithFnFlow = workflow("single-exec-with-fn")
+      .parallel({ x: produceX })
+      .next(
+        consumeXY.with((available: { x: number }) => {
+          withMapperCalls += 1;
+          return { y: available.x * 10 };
+        })
+      );
+
+    let composedWithCalls = 0;
+    const composedMapperFlow = workflow("composed-mapper-flow")
+      .parallel({ x: produceX })
+      .next(
+        consumeXY.with((available: { x: number }) => {
+          composedWithCalls += 1;
+          return { y: available.x + 5 };
+        }),
+        ({ x }) => ({ x: x * 3 })
+      );
+
+    const seedStep = step("ctx-seed")
+      .input(z.object({ seed: z.number() }))
+      .do(({ seed }) => ({ base: seed * 2 }));
+
+    const branchLeft = step("ctx-left")
+      .input(z.object({ base: z.number() }))
+      .do(({ base }) => ({
+        base: base + 1,
+        prevSeen: workflow.results.get(seedStep),
+        wfInput: workflow.input,
+        wfName: workflow.name,
+      }));
+
+    const branchRight = step("ctx-right")
+      .input(z.object({ base: z.number() }))
+      .do(({ base }) => ({
+        base: base + 10,
+        wfInput: workflow.input,
+        wfName: workflow.name,
+      }));
+
+    const inspectResults = step("ctx-inspect").do(() => ({
+      leftResult: workflow.results.get(branchLeft),
+      rightResult: workflow.results.get(branchRight),
+      seedResult: workflow.results.get(seedStep),
+      wfName: workflow.name,
+    }));
+
+    const postStageParallelFlow = workflow("post-stage-parallel")
+      .next(seedStep)
+      .parallel([branchLeft, branchRight])
+      .next(inspectResults);
+
+    const engine = await startEngine({
+      collect: [
+        transformFlow,
+        untypedPrevFlow,
+        strictFlow,
+        overrideBindingFlow,
+        singleExecWithFnFlow,
+        composedMapperFlow,
+        postStageParallelFlow,
+      ],
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    await expect(
+      engine.run("transform-flow", { n: "5" }),
+      "transform schema runs once at the leaf step"
+    ).resolves.toBe(10);
+
+    const untypedEntry = engine
+      .definitions()
+      .find((item) => item.name === "untyped-prev-flow");
+    expect(
+      untypedEntry?.inputSchema,
+      "downstream input schema preserved after step without .output()"
+    ).toMatchObject({
+      properties: {
+        a: { type: "number" },
+        label: { type: "string" },
+      },
+      type: "object",
+    });
+    await expect(
+      engine.run("untyped-prev-flow", { label: "ok" }),
+      "untyped previous step threads produced key while downstream unbound key works"
+    ).resolves.toBe("ok:10");
+    await expect(
+      engine.run("untyped-prev-flow", { label: 123 }),
+      "invalid downstream key rejected at launch even after untyped step"
+    ).rejects.toThrow(EXPECTED_STRING);
+
+    await expect(
+      engine.run("strict-flow", { a: "hello", b: 42 }),
+      "strictObject branches receive projected keys"
+    ).resolves.toEqual(["A:hello", "B:42"]);
+
+    await expect(
+      engine.run("override-binding-flow", {}),
+      "explicit .with() literal takes precedence over keyed parallel branch output"
+    ).resolves.toBe(99);
+
+    await expect(
+      engine.run("single-exec-with-fn", {}),
+      ".with(fn) runs with resolved parallel branch results"
+    ).resolves.toBe(11);
+    expect(withMapperCalls, ".with(fn) runs exactly once").toBe(1);
+
+    await expect(
+      engine.run("composed-mapper-flow", {}),
+      ".next(boundConsumer, mapper) composes with .with(fn)"
+    ).resolves.toBe(11);
+    expect(composedWithCalls, "composed .with(fn) runs exactly once").toBe(1);
+
+    await expect(
+      engine.run("post-stage-parallel", { seed: 4 }),
+      "post-stage .parallel() preserves outer workflow name, input, and results"
+    ).resolves.toEqual({
+      leftResult: {
+        base: 9,
+        prevSeen: { base: 8 },
+        wfInput: { seed: 4 },
+        wfName: "post-stage-parallel",
+      },
+      rightResult: {
+        base: 18,
+        wfInput: { seed: 4 },
+        wfName: "post-stage-parallel",
+      },
+      seedResult: { base: 8 },
+      wfName: "post-stage-parallel",
+    });
   });
 });

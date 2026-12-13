@@ -5,7 +5,7 @@ import {
   type Empty,
   type MergeInputs,
   type RemainingInput,
-} from "~/authoring/pipeline";
+} from "~/authoring/pipeline-types";
 import { captureScope, trackLockedDeclaration } from "~/authoring/runtime";
 import type {
   AnyDefinition,
