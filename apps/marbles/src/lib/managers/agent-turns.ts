@@ -12,7 +12,7 @@ import type {
 } from "@foundry/agents/session";
 import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
-import { isStandardSchema, normalizeOutput } from "~/lib/definitions/output";
+import { normalizeOutput } from "~/lib/definitions/output";
 import type {
   AgentSettings,
   OutputSpec,
@@ -84,70 +84,18 @@ function textOf(message: SessionMessage): string {
     .join("\n");
 }
 
-async function replayedOutput<OUTPUT extends Output.Output>(
-  message: SessionMessage,
-  text: string,
-  usage: SessionUsage,
-  outputSpec: OutputSpec | undefined
-): Promise<InferGenerateOutput<OUTPUT>> {
-  const stored = message.metadata?.output;
-  if (outputSpec === undefined) {
-    return stored as InferGenerateOutput<OUTPUT>;
-  }
-  if (isStandardSchema(outputSpec) && stored !== undefined) {
-    const result = await outputSpec["~standard"].validate(stored);
-    if (result.issues) {
-      const detail = result.issues.map((issue) => issue.message).join("; ");
-      throw new Error(`Replayed output failed schema validation: ${detail}`);
-    }
-    return result.value as InferGenerateOutput<OUTPUT>;
-  }
-  const normalized = normalizeOutput(outputSpec);
-  if (normalized === undefined) {
-    return stored as InferGenerateOutput<OUTPUT>;
-  }
-  return (await normalized.parseCompleteOutput(
-    { text },
-    {
-      finishReason: "stop",
-      response: {
-        id: message.id,
-        modelId: "replay",
-        timestamp: new Date(message.createdAt),
-      },
-      usage: {
-        inputTokenDetails: {
-          cacheReadTokens: undefined,
-          cacheWriteTokens: undefined,
-          noCacheTokens: undefined,
-        },
-        inputTokens: usage.inputTokens,
-        outputTokenDetails: {
-          reasoningTokens: undefined,
-          textTokens: undefined,
-        },
-        outputTokens: usage.outputTokens,
-        totalTokens: usage.totalTokens,
-      },
-    }
-  )) as InferGenerateOutput<OUTPUT>;
-}
-
-export async function replyOf<OUTPUT extends Output.Output>(
-  message: SessionMessage,
-  outputSpec?: OutputSpec
-): Promise<SessionReply<OUTPUT>> {
-  const text = textOf(message);
-  const usage = message.metadata?.usage ?? {
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-  };
+export function replyOf<OUTPUT extends Output.Output>(
+  message: SessionMessage
+): SessionReply<OUTPUT> {
   return {
     ...message,
-    output: await replayedOutput<OUTPUT>(message, text, usage, outputSpec),
-    text,
-    usage,
+    output: message.metadata?.output as InferGenerateOutput<OUTPUT>,
+    text: textOf(message),
+    usage: message.metadata?.usage ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    },
   };
 }
 

@@ -6,7 +6,7 @@ import type {
   ResolvedOutput,
 } from "~/lib/definitions/types";
 
-export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return (
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&

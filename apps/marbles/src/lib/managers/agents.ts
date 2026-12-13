@@ -1789,12 +1789,7 @@ export class AgentsManager implements Agents {
         const turn = open(definition);
         const replayed = await turn.replayed();
         if (replayed) {
-          const outputSpec =
-            options?.output ??
-            ("settings" in definition
-              ? definition.settings?.output
-              : undefined);
-          return replyOf(replayed, outputSpec);
+          return replyOf(replayed);
         }
         try {
           const session = await turn.session();
@@ -1810,12 +1805,7 @@ export class AgentsManager implements Agents {
           const turn = open(definition);
           const replayed = await turn.replayed();
           if (replayed) {
-            const outputSpec =
-              options?.output ??
-              ("settings" in definition
-                ? definition.settings?.output
-                : undefined);
-            return replayedStream(await replyOf(replayed, outputSpec));
+            return replayedStream(replyOf(replayed));
           }
           try {
             const stream = (await turn.session()).stream(input, options);

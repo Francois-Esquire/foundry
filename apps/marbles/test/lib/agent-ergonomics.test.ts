@@ -13,9 +13,11 @@ import { z } from "zod";
 import { agent, skills } from "~/authoring/resources";
 import { dispose, setHost } from "~/authoring/runtime";
 import { skillResolver } from "~/host/skills";
-import { normalizeOutput } from "~/lib/definitions/output";
-import { normalizeSkills } from "~/lib/definitions/skills";
-import type { OutputSpec, SessionRef } from "~/lib/definitions/types";
+import type {
+  OutputSpec,
+  SessionRef,
+  SkillsInput,
+} from "~/lib/definitions/types";
 import { replyOf } from "~/lib/managers/agent-turns";
 import { buildDefinition } from "~/lib/managers/agents";
 import { testEngine } from "../helpers/engine";
@@ -193,7 +195,14 @@ describe("agent authoring ergonomics", () => {
       },
     };
     expect(
-      () => normalizeOutput(withoutJsonSchema as unknown as OutputSpec),
+      () =>
+        agent({
+          name: "bad-schema",
+          prompt: "Review.",
+          settings: {
+            output: withoutJsonSchema as unknown as OutputSpec,
+          },
+        }),
       "missing jsonSchema converter throws"
     ).toThrow(
       'output schema from vendor "plain-validator" must implement Standard JSON Schema'
@@ -206,31 +215,22 @@ describe("agent authoring ergonomics", () => {
       "invalid structured output rejects"
     ).rejects.toThrow();
 
-    // 9. Durable replay output re-validates against the supplied output schema
+    // 9. Durable replay preserves persisted structured output (including tool-assisted replies with preambles)
     const replayedMessage = {
       createdAt: Date.now(),
       id: "msg-replay-1",
       metadata: { output: { score: 11 } },
-      parts: [{ text: JSON.stringify({ score: 11 }), type: "text" as const }],
+      parts: [
+        { text: "Let me check the files first.", type: "text" as const },
+        { text: JSON.stringify({ score: 11 }), type: "text" as const },
+      ],
       role: "assistant" as const,
       sessionId: "sess-replay-1",
       status: "complete" as const,
       updatedAt: Date.now(),
     };
-    const validReplay = await replyOf(replayedMessage, scoreSchema);
-    expect(validReplay.output, "valid replayed output").toEqual({ score: 11 });
-
-    const invalidReplayMessage = {
-      ...replayedMessage,
-      metadata: { output: { score: "bad" } },
-      parts: [
-        { text: JSON.stringify({ score: "bad" }), type: "text" as const },
-      ],
-    };
-    await expect(
-      replyOf(invalidReplayMessage, scoreSchema),
-      "invalid replayed output rejects"
-    ).rejects.toThrow("Replayed output failed schema validation");
+    const replayed = replyOf(replayedMessage);
+    expect(replayed.output, "replayed output preserved").toEqual({ score: 11 });
   });
 
   it("accepts a skills array directly on static and deferred agents", async () => {
@@ -293,14 +293,20 @@ describe("agent authoring ergonomics", () => {
 
     expect(
       () =>
-        normalizeSkills(
-          "./skills/*" as unknown as Parameters<typeof normalizeSkills>[0]
-        ),
+        agent({
+          name: "bad-skills-string",
+          prompt: "Review.",
+          skills: "./skills/*" as unknown as SkillsInput,
+        }),
       "rejects non-SkillSet string"
     ).toThrow("skills must be a SkillSet");
     expect(
       () =>
-        normalizeSkills({} as unknown as Parameters<typeof normalizeSkills>[0]),
+        agent({
+          name: "bad-skills-object",
+          prompt: "Review.",
+          skills: {} as unknown as SkillsInput,
+        }),
       "rejects arbitrary object"
     ).toThrow("skills must be a SkillSet");
   });
