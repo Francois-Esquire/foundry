@@ -17,6 +17,7 @@ import type { SessionStore } from "../store";
 import {
   type ApprovalContext,
   type ApprovalHookResult,
+  grantBelongsToAgent,
   openApprovalGrant,
   persistApprovalRequest,
   settleApprovalGrant,
@@ -166,6 +167,7 @@ async function resolveUnresolved(
       approvalMode: "deferred",
       sessionId: call.sessionId,
     });
+    call.signal.throwIfAborted();
   } catch (error) {
     await revokeSilently(
       settings,
@@ -182,6 +184,22 @@ async function resolveUnresolved(
       reason ??
       `Needs approval: ${call.toolName}. The request was recorded for a future run.`,
   };
+}
+
+async function hasActiveInvocationGrant(
+  settings: HarnessPermissionSettings,
+  invocationId: string,
+  accessRequest: AccessRequest
+): Promise<boolean> {
+  const grants = await settings.authorization.listGrants({
+    invocationId,
+    state: "active",
+  });
+  return grants.some(
+    (grant) =>
+      grantBelongsToAgent(grant, settings.agentId, settings.agentGeneration) &&
+      covers(grant.scope, accessRequest, "allow")
+  );
 }
 
 export async function acquireCheckpoint(
@@ -212,7 +230,14 @@ export async function acquireCheckpoint(
   if (decision.kind === "deny") {
     return { kind: "deny", reason: decision.reason };
   }
-  if (call.needsApproval && (await call.needsApproval(call.input))) {
+  if (
+    call.needsApproval &&
+    (await call.needsApproval(call.input)) &&
+    !(
+      decision.kind === "allow" &&
+      (await hasActiveInvocationGrant(settings, invocationId, accessRequest))
+    )
+  ) {
     return {
       kind: "ask",
       pendingGrant: (

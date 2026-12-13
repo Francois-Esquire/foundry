@@ -26,6 +26,7 @@ import {
   compileTools,
   createTurnPermitState,
   normalizeGenerateApprovals,
+  normalizeStreamResult,
   withToolCallRegistration,
 } from "./tool-compiler";
 
@@ -246,7 +247,14 @@ export class AgentHarness {
       },
       cleanup
     );
-    return { parts, result };
+    return {
+      parts,
+      result: normalizeStreamResult(
+        result,
+        turnState.pendingApprovals,
+        this.#approvalSecret
+      ),
+    };
   }
 
   async generate<OUTPUT extends Output.Output = never>(

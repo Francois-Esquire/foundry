@@ -22,7 +22,10 @@ import type { SessionStore } from "../store";
 import { MemorySessionStore } from "../store/memory";
 import type { AgentHarnessSettings } from "./agent-harness";
 import { AgentHarness, STREAM_TURN } from "./agent-harness";
-import { settleTurnApprovalResponses } from "./approvals";
+import {
+  settleValidatedTurnResponses,
+  validateTurnApprovalResponses,
+} from "./approvals";
 import { createDenialLog } from "./denials";
 import { validateMaxBuffer } from "./event-queue";
 import type { SessionActivity, TurnOptions } from "./harness-session";
@@ -207,7 +210,20 @@ export class SessionHarness {
           ? [{ text: input, type: "text" }]
           : input.parts;
       await this.#harness.reconcileProfile();
-      const settled = await settleTurnApprovalResponses(
+      const validatedResponses = await validateTurnApprovalResponses(
+        this.store,
+        this.sessionId,
+        inputParts
+      );
+      await this.#ensureSession();
+      lease.assertActive();
+      await this.#sessions.appendMessage({
+        parts: inputParts,
+        role: inputRole(inputParts),
+        sessionId: this.sessionId,
+      });
+      appended = true;
+      const settled = await settleValidatedTurnResponses(
         {
           agentGeneration: this.agentGeneration,
           agentId: this.agentId,
@@ -219,17 +235,8 @@ export class SessionHarness {
           store: this.store,
         },
         this.sessionId,
-        this.store,
-        inputParts
+        validatedResponses
       );
-      await this.#ensureSession();
-      lease.assertActive();
-      await this.#sessions.appendMessage({
-        parts: inputParts,
-        role: inputRole(inputParts),
-        sessionId: this.sessionId,
-      });
-      appended = true;
       if (!signal.aborted) {
         await this.#maybeCompact();
       }

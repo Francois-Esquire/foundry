@@ -231,21 +231,29 @@ export function persistApprovalRequest(
   });
 }
 
+export function grantBelongsToAgent(
+  grant: Grant,
+  agentId: string,
+  agentGeneration?: number
+): boolean {
+  const expectedVersion =
+    agentGeneration === undefined ? undefined : String(agentGeneration);
+  return (
+    grant.holder.kind === "exact" &&
+    grant.holder.principal.kind === "agent" &&
+    grant.holder.principal.id === agentId &&
+    grant.holder.principal.version === expectedVersion
+  );
+}
+
 function validateGrantBinding(
   grant: Grant | null,
   authority: ApprovalAuthority,
   options: SettleApprovalOptions
 ): { readonly grant: Grant; readonly lifetime: ApprovalLifetime } {
-  const expectedVersion =
-    authority.agentGeneration === undefined
-      ? undefined
-      : String(authority.agentGeneration);
   assertBound(
     grant !== null &&
-      grant.holder.kind === "exact" &&
-      grant.holder.principal.kind === "agent" &&
-      grant.holder.principal.id === authority.agentId &&
-      grant.holder.principal.version === expectedVersion,
+      grantBelongsToAgent(grant, authority.agentId, authority.agentGeneration),
     "Approval does not belong to this harness agent generation."
   );
   const owned = grant as Grant;
@@ -470,23 +478,23 @@ async function settleSingleTurnResponse(
   }
 }
 
-export async function settleTurnApprovalResponses(
-  authority: ApprovalAuthority,
-  sessionId: string,
+export interface ValidatedTurnResponse {
+  readonly request: Extract<SessionPart, { type: "tool_approval_request" }>;
+  readonly response: Extract<SessionPart, { type: "tool_approval_response" }>;
+  readonly toolCall: Extract<SessionPart, { type: "tool_call" }> | undefined;
+}
+
+export async function validateTurnApprovalResponses(
   store: SessionStore,
+  sessionId: string,
   parts: readonly SessionPart[]
-): Promise<{
-  readonly approvedToolCalls: Map<string, ResumedApproval>;
-  readonly refusedToolCalls: Map<string, string>;
-}> {
-  const approvedToolCalls = new Map<string, ResumedApproval>();
-  const refusedToolCalls = new Map<string, string>();
+): Promise<readonly ValidatedTurnResponse[]> {
   const responses = parts.filter(
     (p): p is Extract<SessionPart, { type: "tool_approval_response" }> =>
       p.type === "tool_approval_response"
   );
   if (responses.length === 0) {
-    return { approvedToolCalls, refusedToolCalls };
+    return [];
   }
   const active = await listActiveMessages(store, sessionId);
   let full: SessionMessage[] | undefined;
@@ -494,7 +502,7 @@ export async function settleTurnApprovalResponses(
     full ??= await store.listMessages(sessionId);
     return full;
   };
-
+  const validated: ValidatedTurnResponse[] = [];
   for (const response of responses) {
     const source = await loadResponseSource(active, response, getFull);
     const allParts = source.flatMap((m) => m.parts);
@@ -510,6 +518,22 @@ export async function settleTurnApprovalResponses(
       (p): p is Extract<SessionPart, { type: "tool_call" }> =>
         p.type === "tool_call" && p.toolCallId === request.toolCallId
     );
+    validated.push({ request, response, toolCall });
+  }
+  return validated;
+}
+
+export async function settleValidatedTurnResponses(
+  authority: ApprovalAuthority,
+  sessionId: string,
+  validated: readonly ValidatedTurnResponse[]
+): Promise<{
+  readonly approvedToolCalls: Map<string, ResumedApproval>;
+  readonly refusedToolCalls: Map<string, string>;
+}> {
+  const approvedToolCalls = new Map<string, ResumedApproval>();
+  const refusedToolCalls = new Map<string, string>();
+  for (const { request, response, toolCall } of validated) {
     await settleSingleTurnResponse(
       authority,
       sessionId,

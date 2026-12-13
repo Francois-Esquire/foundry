@@ -663,6 +663,18 @@ async function trackWaiting<T>(
   }
 }
 
+function wrapWaitingApprovalHook(
+  site: SessionSite,
+  id: string,
+  hook: ApprovalHook | undefined
+): ApprovalHook | undefined {
+  if (hook === undefined) {
+    return undefined;
+  }
+  return (context) =>
+    trackWaiting(site, id, () => Promise.resolve(hook(context)));
+}
+
 function interactionOptions(
   interactions: HarnessInteractions,
   source: Source,
@@ -1207,9 +1219,20 @@ async function openSandboxSession(
     source,
     (wait) => trackWaiting(site, id, wait)
   );
+  const trackedCallerHook = wrapWaitingApprovalHook(
+    site,
+    id,
+    sessionOptions.authority.approvalHook
+  );
   const { question } = sessionOptions;
   const trackedOptions: SandboxSessionOptions = {
     ...sessionOptions,
+    authority: {
+      ...sessionOptions.authority,
+      ...(trackedCallerHook === undefined
+        ? {}
+        : { approvalHook: trackedCallerHook }),
+    },
     ...(question
       ? {
           question: (request) =>
@@ -1333,7 +1356,11 @@ function resolveLocalAuthority(
   };
   return {
     authorization: resolvedAuthority.authorization,
-    callerApprovalHook: resolvedAuthority.approvalHook,
+    callerApprovalHook: wrapWaitingApprovalHook(
+      site,
+      id,
+      resolvedAuthority.approvalHook
+    ),
     interactiveApprovalHook,
     onApprovalRequest: resolvedAuthority.onApprovalRequest,
     principalAttributes: resolvedAuthority.principalAttributes,

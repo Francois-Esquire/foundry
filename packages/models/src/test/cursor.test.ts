@@ -31,9 +31,10 @@ import {
 import { tool } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import type { CliSpawn } from "../providers/harness/cli-process";
 import { collect, FakeCliProcess, runOptions } from "./helpers/fake-app-server";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
+
+type CliSpawn = NonNullable<Parameters<typeof createCursorDriver>[0]["spawn"]>;
 
 const AUTO_PROFILE: HarnessPermissionProfile = {
   allowedTools: ["Read"],

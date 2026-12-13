@@ -5,6 +5,7 @@ import type {
   GenericToolApprovalFunction,
   ModelMessage,
   Output,
+  StreamTextResult,
   TextStreamPart,
   Tool,
   ToolExecutionOptions,
@@ -481,6 +482,16 @@ export function compileTools(
       return { reason: refusedReason, type: "denied" };
     }
     if (!registration.tool.execute) {
+      const call = registeredCallFor(registration, toolCall.input, deps, {
+        experimentalContext: toolContext,
+        messages,
+        toolCallId: toolCall.toolCallId,
+      });
+      const decision = await deps.authorization.check(requestFor(call, deps));
+      if (decision.kind === "deny") {
+        turnState?.denials.record(toolCall.toolCallId, decision.reason);
+        return { reason: decision.reason, type: "denied" };
+      }
       if (
         turnState?.approvedToolCalls.has(toolCall.toolCallId) ||
         !(await resolveOriginalNeedsApproval(
@@ -495,11 +506,6 @@ export function compileTools(
       ) {
         return { type: "not-applicable" };
       }
-      const call = registeredCallFor(registration, toolCall.input, deps, {
-        experimentalContext: toolContext,
-        messages,
-        toolCallId: toolCall.toolCallId,
-      });
       const { grant } = await openApprovalGrant(checkpointSettings, {
         ...call,
         activityId: checkpointSettings.parentActivityId,
@@ -638,6 +644,51 @@ async function remapApprovalPart<T extends Record<string, unknown>>(
   };
 }
 
+async function remapApprovalList(
+  items: unknown[],
+  pendingApprovals: ReadonlyMap<string, string>,
+  approvalSecret: string | Uint8Array | undefined,
+  toolCalls: Map<string, { readonly input: unknown; readonly toolName: string }>
+): Promise<void> {
+  if (pendingApprovals.size === 0) {
+    return;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] as Record<string, unknown> | undefined;
+    if (item?.type === "tool-call" && typeof item.toolCallId === "string") {
+      toolCalls.set(item.toolCallId, {
+        input: item.input,
+        toolName: String(item.toolName ?? ""),
+      });
+    } else if (item?.type === "tool-approval-request") {
+      items[i] = await remapApprovalPart(
+        item,
+        pendingApprovals,
+        approvalSecret,
+        toolCalls
+      );
+    }
+  }
+}
+
+async function remapMessages(
+  messages: readonly { readonly content: unknown; readonly role: string }[],
+  pendingApprovals: ReadonlyMap<string, string>,
+  approvalSecret: string | Uint8Array | undefined,
+  toolCalls: Map<string, { readonly input: unknown; readonly toolName: string }>
+): Promise<void> {
+  for (const message of messages) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      await remapApprovalList(
+        message.content as unknown[],
+        pendingApprovals,
+        approvalSecret,
+        toolCalls
+      );
+    }
+  }
+}
+
 export async function normalizeGenerateApprovals<OUTPUT extends Output.Output>(
   result: GenerateTextResult<ToolSet, Record<string, unknown>, OUTPUT>,
   pendingApprovals: ReadonlyMap<string, string>,
@@ -650,36 +701,108 @@ export async function normalizeGenerateApprovals<OUTPUT extends Output.Output>(
     string,
     { readonly input: unknown; readonly toolName: string }
   >();
-  const remapList = async (items: unknown[]) => {
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i] as Record<string, unknown> | undefined;
-      if (item?.type === "tool-call" && typeof item.toolCallId === "string") {
-        toolCalls.set(item.toolCallId, {
-          input: item.input,
-          toolName: String(item.toolName ?? ""),
-        });
-      } else if (item?.type === "tool-approval-request") {
-        items[i] = await remapApprovalPart(
-          item,
-          pendingApprovals,
-          approvalSecret,
-          toolCalls
+  await remapApprovalList(
+    result.content as unknown[],
+    pendingApprovals,
+    approvalSecret,
+    toolCalls
+  );
+  for (const step of result.steps) {
+    await remapApprovalList(
+      step.content as unknown[],
+      pendingApprovals,
+      approvalSecret,
+      toolCalls
+    );
+  }
+  await remapMessages(
+    [
+      ...result.steps.flatMap((step) => step.response.messages),
+      ...result.response.messages,
+    ],
+    pendingApprovals,
+    approvalSecret,
+    toolCalls
+  );
+}
+
+export function normalizeStreamResult<OUTPUT extends Output.Output>(
+  result: StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>,
+  pendingApprovals: ReadonlyMap<string, string>,
+  approvalSecret?: string | Uint8Array
+): StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT> {
+  const toolCalls = new Map<
+    string,
+    { readonly input: unknown; readonly toolName: string }
+  >();
+  return new Proxy(result, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === "content") {
+        return Promise.resolve(value as PromiseLike<unknown[]>).then(
+          async (items) => {
+            await remapApprovalList(
+              items,
+              pendingApprovals,
+              approvalSecret,
+              toolCalls
+            );
+            return items;
+          }
         );
       }
-    }
-  };
-  await remapList(result.content as unknown[]);
-  for (const step of result.steps) {
-    await remapList(step.content as unknown[]);
-  }
-  for (const message of [
-    ...result.steps.flatMap((step) => step.response.messages),
-    ...result.response.messages,
-  ]) {
-    if (message.role === "assistant" && Array.isArray(message.content)) {
-      await remapList(message.content as unknown[]);
-    }
-  }
+      if (prop === "steps") {
+        return Promise.resolve(
+          value as PromiseLike<
+            {
+              readonly content: unknown[];
+              readonly response: {
+                readonly messages: readonly {
+                  readonly content: unknown;
+                  readonly role: string;
+                }[];
+              };
+            }[]
+          >
+        ).then(async (steps) => {
+          for (const step of steps) {
+            await remapApprovalList(
+              step.content,
+              pendingApprovals,
+              approvalSecret,
+              toolCalls
+            );
+            await remapMessages(
+              step.response.messages,
+              pendingApprovals,
+              approvalSecret,
+              toolCalls
+            );
+          }
+          return steps;
+        });
+      }
+      if (prop === "response") {
+        return Promise.resolve(
+          value as PromiseLike<{
+            readonly messages: readonly {
+              readonly content: unknown;
+              readonly role: string;
+            }[];
+          }>
+        ).then(async (response) => {
+          await remapMessages(
+            response.messages,
+            pendingApprovals,
+            approvalSecret,
+            toolCalls
+          );
+          return response;
+        });
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 export async function* withToolCallRegistration(

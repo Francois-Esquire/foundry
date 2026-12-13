@@ -220,35 +220,79 @@ async function reconcileProfileRestrictions(
   return restrictionIds;
 }
 
+const PROFILE_UPDATE_REVOKE_REASON = "Harness profile updated.";
+
+interface ScopeGrantStatus {
+  readonly createdAt: number;
+  readonly revokedReason?: string;
+  readonly state: string;
+}
+
+function recordLatestScopeState(
+  latestByScope: Map<string, ScopeGrantStatus>,
+  key: string,
+  next: ScopeGrantStatus
+): void {
+  const prev = latestByScope.get(key);
+  if (prev === undefined || next.createdAt >= prev.createdAt) {
+    latestByScope.set(key, next);
+  }
+}
+
 async function pruneStaleProfileGrants(
   authorization: Authorization,
   sessionId: string,
   allowPrefix: string,
   desiredByScope: ReadonlyMap<string, IssueGrantInput>
-): Promise<{ readonly kept: Set<string>; readonly usedKeys: Set<string> }> {
+): Promise<{
+  readonly externallyRevoked: Set<string>;
+  readonly kept: Set<string>;
+  readonly usedKeys: Set<string>;
+}> {
   const usedKeys = new Set<string>();
   const kept = new Set<string>();
+  const latestByScope = new Map<string, ScopeGrantStatus>();
   for (const grant of await authorization.listGrants({ sessionId })) {
     if (grant.issuanceKey !== undefined) {
       usedKeys.add(grant.issuanceKey);
     }
-    if (
-      grant.state !== "active" ||
-      !grant.issuanceKey?.startsWith(allowPrefix)
-    ) {
+    if (!grant.issuanceKey?.startsWith(allowPrefix)) {
       continue;
     }
     const key = JSON.stringify(grant.scope);
+    if (grant.state !== "active") {
+      recordLatestScopeState(latestByScope, key, {
+        createdAt: grant.createdAt,
+        revokedReason: grant.revokedReason,
+        state: grant.state,
+      });
+      continue;
+    }
     if (!desiredByScope.has(key) || kept.has(key)) {
       await authorization.revoke(
         { grantId: grant.id, kind: "grant" },
-        "Harness profile updated."
+        PROFILE_UPDATE_REVOKE_REASON
       );
+      recordLatestScopeState(latestByScope, key, {
+        createdAt: grant.createdAt,
+        revokedReason: PROFILE_UPDATE_REVOKE_REASON,
+        state: "revoked",
+      });
     } else {
       kept.add(key);
+      latestByScope.set(key, { createdAt: grant.createdAt, state: "active" });
     }
   }
-  return { kept, usedKeys };
+  const externallyRevoked = new Set<string>();
+  for (const [key, latest] of latestByScope) {
+    if (
+      latest.state === "revoked" &&
+      latest.revokedReason !== PROFILE_UPDATE_REVOKE_REASON
+    ) {
+      externallyRevoked.add(key);
+    }
+  }
+  return { externallyRevoked, kept, usedKeys };
 }
 
 async function reconcileProfileGrants(
@@ -267,14 +311,14 @@ async function reconcileProfileGrants(
       }
     }
   }
-  const { kept, usedKeys } = await pruneStaleProfileGrants(
+  const { externallyRevoked, kept, usedKeys } = await pruneStaleProfileGrants(
     authorization,
     sessionId,
     allowPrefix,
     desiredByScope
   );
   for (const [key, input] of desiredByScope) {
-    if (kept.has(key)) {
+    if (kept.has(key) || externallyRevoked.has(key)) {
       continue;
     }
     const issuanceKey =

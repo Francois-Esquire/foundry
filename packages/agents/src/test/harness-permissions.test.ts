@@ -1085,6 +1085,64 @@ describe("harness profile compilation and reconciliation", () => {
       await createHarnessPermission(skipped.config)(bash("ls", "skip")),
       "profile grants skipped"
     ).toMatchObject({ behavior: "deny" });
+
+    const extRevokeAuth = createMemoryAuthorization();
+    const extOpts = { agentId: "ext-rev-agent", sessionId: "ext-rev-s" };
+    await applyHarnessProfile(
+      extRevokeAuth,
+      profile({ allowedTools: ["echo"] }),
+      extOpts
+    );
+    const [issuedGrant] = await extRevokeAuth.listGrants({
+      sessionId: extOpts.sessionId,
+      state: "active",
+    });
+    expect(issuedGrant, "profile allow grant issued").toBeDefined();
+    await extRevokeAuth.revoke(
+      { grantId: issuedGrant?.id as never, kind: "grant" },
+      "Admin emergency revoke"
+    );
+    await applyHarnessProfile(
+      extRevokeAuth,
+      profile({ allowedTools: ["echo"] }),
+      extOpts
+    );
+    expect(
+      await extRevokeAuth.listGrants({
+        sessionId: extOpts.sessionId,
+        state: "active",
+      }),
+      "externally revoked profile grant is not resurrected on next turn"
+    ).toEqual([]);
+
+    const abortDuringPublish = new AbortController();
+    const publishGate = Promise.withResolvers<void>();
+    const publishEntered = Promise.withResolvers<void>();
+    const deferredAbort = await authority("scheduled", {
+      onApprovalRequest: async () => {
+        publishEntered.resolve();
+        await publishGate.promise;
+      },
+      profile: profile({ mode: "scheduled", unresolved: "ask" }),
+    });
+    const abortPending = createHarnessPermission(deferredAbort.config)({
+      ...bash("echo aborted-publish", "abort-pub"),
+      signal: abortDuringPublish.signal,
+    });
+    await publishEntered.promise;
+    abortDuringPublish.abort(new Error("turn cancelled"));
+    publishGate.resolve();
+    await expect(
+      abortPending,
+      "cancellation during deferred publish rejects"
+    ).rejects.toThrow("turn cancelled");
+    expect(
+      await deferredAbort.authorization.listGrants({
+        sessionId: "session-1",
+        state: "pending",
+      }),
+      "cancelled deferred publish revokes pending grant"
+    ).toEqual([]);
   });
 });
 

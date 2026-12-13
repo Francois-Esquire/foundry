@@ -48,7 +48,7 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { simulateReadableStream, tool } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { profile } from "./fixtures/harness";
+import { profile, withStoreFaults } from "./fixtures/harness";
 import { grantCapability } from "./helpers/authorizer";
 import {
   call,
@@ -1531,6 +1531,238 @@ describe("tools compiled under a host's authorization", () => {
       Array.fromAsync(concA.parts),
       Array.fromAsync(concB.parts),
     ]);
+
+    const retryAuth = createMemoryAuthorization();
+    let failAppendCount = 0;
+    const retryStore = withStoreFaults(new MemorySessionStore(), {
+      beforeCommit: () => {
+        if (failAppendCount > 0) {
+          failAppendCount -= 1;
+          throw new Error("transient append failure");
+        }
+      },
+    });
+    const retryRan: string[] = [];
+    const retrySession = makeSession(
+      [
+        reply([call("c-retry", "deploy", { target: "stage" })]),
+        reply([say("done")]),
+      ],
+      {
+        agentId: "retry-agent",
+        authorization: retryAuth,
+        sessionId: "retry-session",
+        store: retryStore,
+        tools: {
+          deploy: deployTool(({ target }) => {
+            retryRan.push(target);
+            return `deployed:${target}`;
+          }),
+        },
+      }
+    );
+    const retryPause = await retrySession.generate("deploy stage");
+    const retryReq = retryPause.parts.find(
+      (
+        p
+      ): p is Extract<
+        (typeof retryPause.parts)[number],
+        { type: "tool_approval_request" }
+      > => p.type === "tool_approval_request"
+    );
+    expect(retryReq, "pending approval recorded").toBeDefined();
+    failAppendCount = 1;
+    const failedAppend = await retrySession.generate({
+      parts: [
+        {
+          approvalId: retryReq?.approvalId ?? "",
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(failedAppend, "failed append surfaces error status").toMatchObject({
+      parts: [{ message: "transient append failure", type: "error" }],
+      status: "error",
+    });
+    expect(
+      (await retryAuth.getGrant(retryReq?.approvalId as never))?.state,
+      "pending grant stays pending when response append fails"
+    ).toBe("pending");
+    await retrySession.generate({
+      parts: [
+        {
+          approvalId: retryReq?.approvalId ?? "",
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(retryRan, "retrying approval after failed append succeeds").toEqual([
+      "stage",
+    ]);
+
+    const standaloneAuth = createMemoryAuthorization();
+    const standaloneRan: string[] = [];
+    const standaloneAgent = new AgentHarness({
+      agentId: "sa-agent",
+      authorization: standaloneAuth,
+      instructions: "x",
+      model: createScriptedMockModel({
+        generate: [
+          {
+            ...textGenerateResult(""),
+            content: [
+              {
+                input: JSON.stringify({ target: "gen-env" }),
+                toolCallId: "c-sa-g",
+                toolName: "deploy",
+                type: "tool-call" as const,
+              },
+            ],
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+          },
+          textGenerateResult("gen-ok"),
+        ],
+        stream: [
+          reply([call("c-sa-s", "deploy", { target: "stream-env" })]),
+          reply([say("stream-ok")]),
+        ],
+      }) as never,
+      sessionId: "sa-session",
+      tools: {
+        deploy: deployTool(({ target }) => {
+          standaloneRan.push(target);
+          return `sa:${target}`;
+        }, true),
+      },
+    });
+    const saStream = await standaloneAgent.stream({ prompt: "run stream" });
+    const saStreamParts = await Array.fromAsync(saStream.parts);
+    const saStreamPartReq = saStreamParts.find(
+      (p) => p.type === "tool-approval-request"
+    );
+    const saStreamContent = await saStream.result.content;
+    const saStreamContentReq = saStreamContent.find(
+      (p) => p.type === "tool-approval-request"
+    );
+    const saStreamResp = await saStream.result.response;
+    expect(
+      saStreamPartReq?.type === "tool-approval-request"
+        ? saStreamPartReq.approvalId
+        : "",
+      "stream parts and result.content agree on canonical grant ID"
+    ).toBe(
+      saStreamContentReq?.type === "tool-approval-request"
+        ? saStreamContentReq.approvalId
+        : "mismatch"
+    );
+    const saStreamId =
+      saStreamPartReq?.type === "tool-approval-request"
+        ? saStreamPartReq.approvalId
+        : "";
+    await standaloneAuth.approve(saStreamId as never, {
+      approver: HOST_APPROVER,
+      rootAuthority: true,
+      usesRemaining: 1,
+    });
+    const saStreamResume = await standaloneAgent.stream({
+      messages: [
+        { content: "run stream", role: "user" },
+        ...saStreamResp.messages,
+        {
+          content: [
+            {
+              approvalId: saStreamId,
+              approved: true,
+              type: "tool-approval-response",
+            },
+          ],
+          role: "tool",
+        },
+      ],
+    });
+    await Array.fromAsync(saStreamResume.parts);
+
+    const saGen = await standaloneAgent.generate({ prompt: "run gen" });
+    const saGenReq = saGen.content.find(
+      (p) => p.type === "tool-approval-request"
+    );
+    const saGenId =
+      saGenReq?.type === "tool-approval-request" ? saGenReq.approvalId : "";
+    await standaloneAuth.approve(saGenId as never, {
+      approver: HOST_APPROVER,
+      rootAuthority: true,
+      usesRemaining: 1,
+    });
+    await standaloneAgent.generate({
+      messages: [
+        { content: "run gen", role: "user" },
+        ...saGen.response.messages,
+        {
+          content: [
+            {
+              approvalId: saGenId,
+              approved: true,
+              type: "tool-approval-response",
+            },
+          ],
+          role: "tool",
+        },
+      ],
+    });
+    expect(
+      standaloneRan,
+      "standalone AgentHarness stream and generate resume needsApproval tools after grant approval"
+    ).toEqual(["stream-env", "gen-env"]);
+
+    const deniedHostAuth = createMemoryAuthorization();
+    const deniedHostAgent = new AgentHarness({
+      agentId: "host-deny-agent",
+      authorization: deniedHostAuth,
+      instructions: "x",
+      model: createScriptedMockModel({
+        generate: [
+          {
+            ...textGenerateResult(""),
+            content: [
+              {
+                input: JSON.stringify({ target: "prod" }),
+                toolCallId: "c-host-deny",
+                toolName: "host_tool",
+                type: "tool-call" as const,
+              },
+            ],
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+          },
+          textGenerateResult("done"),
+        ],
+      }) as never,
+      profile: profile({ disallowedTools: ["host_tool"] }),
+      sessionId: "host-deny-session",
+      tools: {
+        host_tool: tool({
+          inputSchema: z.object({ target: z.string() }),
+          needsApproval: true,
+        }),
+      },
+    });
+    const deniedHostRes = await deniedHostAgent.generate({
+      prompt: "call host",
+    });
+    expect(
+      deniedHostRes.content.some(
+        (p) =>
+          p.type === "tool-approval-response" &&
+          !p.approved &&
+          p.reason === "Denied by harness profile."
+      ),
+      "disallowed host-only tool is automatically denied by profile"
+    ).toBe(true);
+    expect(
+      await deniedHostAuth.listGrants({ sessionId: "host-deny-session" }),
+      "disallowed host-only tool opens zero grants"
+    ).toEqual([]);
   });
 });
 
