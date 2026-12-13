@@ -83,6 +83,7 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export class WorkspaceCoordinator {
   readonly summaries = new Map<string, WorkspaceSummary>();
   readonly #detaching = new Map<string, Promise<void>>();
+  readonly #draining = new Set<string>();
   #hosted: HostedWorkspaces | undefined;
   readonly #machine: Layout;
   #opening: Promise<HostedWorkspaces> | undefined;
@@ -112,7 +113,7 @@ export class WorkspaceCoordinator {
     return this.#hosted?.find(id);
   }
   isDetaching(id: string): boolean {
-    return this.#detaching.has(id);
+    return this.#draining.has(id);
   }
 
   idForRoot(root: string): string | undefined {
@@ -163,7 +164,7 @@ export class WorkspaceCoordinator {
 
   async hostFor(id: string, allowDetaching: boolean): Promise<GenerationHost> {
     const summary = this.summaries.get(id);
-    if (this.#detaching.has(id) && !allowDetaching) {
+    if (this.#draining.has(id) && !allowDetaching) {
       throw new DaemonCommandError("not_ready", `workspace ${id} is detaching`);
     }
     if (summary?.state === "failed") {
@@ -182,7 +183,7 @@ export class WorkspaceCoordinator {
   announceSourceChanged(id: string): void {
     this.#runtime.forwardLine(id, "source changed · reloading");
     const summary = this.summaries.get(id);
-    if (summary !== undefined && !this.#detaching.has(id)) {
+    if (summary !== undefined && !this.#draining.has(id)) {
       this.#setState(summary, "reloading");
     }
   }
@@ -374,13 +375,18 @@ export class WorkspaceCoordinator {
           return;
         }
         await registry.unhost(id);
-        const savedPart = this.#watcher.forgetWorkspace(id);
-        const snapshotPeers = [...this.#runtime.peers];
-        const genIds = [this.#runtime.id, ...snapshotPeers.map((p) => p.id)];
-        this.#setState(summary, "stopped", {
-          error: `detaching: waiting for engine generation${genIds.length === 1 ? "" : "s"} ${genIds.join(", ")} to finish its work`,
-        });
-        await this.#drainDetach(summary, snapshotPeers, savedPart);
+        this.#draining.add(id);
+        try {
+          const savedPart = this.#watcher.forgetWorkspace(id);
+          const snapshotPeers = [...this.#runtime.peers];
+          const genIds = [this.#runtime.id, ...snapshotPeers.map((p) => p.id)];
+          this.#setState(summary, "stopped", {
+            error: `detaching: waiting for engine generation${genIds.length === 1 ? "" : "s"} ${genIds.join(", ")} to finish its work`,
+          });
+          await this.#drainDetach(summary, snapshotPeers, savedPart);
+        } finally {
+          this.#draining.delete(id);
+        }
       })
       .finally(() => {
         if (this.#detaching.get(id) === pending) {
@@ -406,9 +412,7 @@ export class WorkspaceCoordinator {
 
   async unhostPeer(id: string): Promise<void> {
     await this.#detaching.get(id)?.catch(() => undefined);
-    if (this.#hosted?.find(id) !== undefined) {
-      await this.#unhostLocal(id);
-    }
+    await this.#unhostLocal(id);
   }
 
   async recoverRuns(): Promise<void> {
@@ -424,7 +428,7 @@ export class WorkspaceCoordinator {
   ): readonly Promise<{ readonly ended: Promise<void> }>[] {
     const hosts = (this.#hosted?.list() ?? []).filter(
       (each) =>
-        !this.#detaching.has(each.id) &&
+        !this.#draining.has(each.id) &&
         this.#ticking.get(each.id)?.stop.signal.aborted !== true
     );
     for (const each of hosts) {
@@ -631,11 +635,11 @@ export class WorkspaceCoordinator {
 
   async #unhostLocal(id: string): Promise<void> {
     await this.#untick(id, false);
-    const found = this.#hosted?.find(id);
-    if (this.#hosted !== undefined && found !== undefined) {
-      await found.engine.stop();
-      await this.#hosted.unregister(id, { unhost: false });
+    if (this.#hosted === undefined) {
+      return;
     }
+    await this.#hosted.find(id)?.engine.stop();
+    await this.#hosted.unregister(id, { unhost: false });
   }
 
   async #unhostRemotePeer(
@@ -648,17 +652,24 @@ export class WorkspaceCoordinator {
         await this.#runtime.peerCall(peer.id, PEER_METHODS.unhost, { id });
         return;
       } catch (error) {
-        if (
-          isPeerTimeout(error) &&
-          !this.#runtime.stopping &&
-          this.#runtime.peers.some((p) => p.id === peer.id)
-        ) {
-          continue;
-        }
         if (isPeerGone(error) || (ignoreStopping && this.#runtime.stopping)) {
           return;
         }
-        throw error;
+        if (!isPeerTimeout(error)) {
+          throw error;
+        }
+        if (!ignoreStopping && this.#runtime.closing) {
+          throw new GenerationRetiringError(
+            "this generation retired while waiting for peer unhost",
+            { cause: error }
+          );
+        }
+        if (
+          this.#runtime.stopping ||
+          !this.#runtime.peers.some((p) => p.id === peer.id)
+        ) {
+          throw error;
+        }
       }
     }
   }

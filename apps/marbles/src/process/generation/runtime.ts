@@ -61,11 +61,17 @@ interface RuntimeCollaborators {
 
 const registerReplySchema = z.object({ id: z.string().min(1) });
 
+const LEGACY_PEER_UNHOST_TIMEOUT_RE =
+  /^peer call peer\.unhost to generation \S+ timed out$/;
+
 export const isPeerGone = (error: unknown): boolean =>
   error instanceof RemoteError && error.code === PEER_GONE_CODE;
 
 export const isPeerTimeout = (error: unknown): boolean =>
-  error instanceof RemoteError && error.code === PEER_TIMEOUT_CODE;
+  error instanceof RemoteError &&
+  (error.code === PEER_TIMEOUT_CODE ||
+    (error.code === "failed" &&
+      LEGACY_PEER_UNHOST_TIMEOUT_RE.test(error.message)));
 
 export class GenerationRuntime {
   #channel: Channel | undefined;

@@ -20,6 +20,7 @@ import { FileDigests } from "~/process/fingerprint";
 import {
   GenerationRetiringError,
   GenerationRuntime,
+  isPeerTimeout,
 } from "~/process/generation/runtime";
 import { SourceWatcher } from "~/process/generation/source-watcher";
 import { WorkspaceCoordinator } from "~/process/generation/workspace-coordinator";
@@ -42,6 +43,7 @@ import {
   STEWARD_RETRY_RETIRING_CODE,
   stewardStatusSchema,
 } from "~/process/protocol";
+import { hostCommands } from "~/process/routes/host";
 import { dialSocket } from "~/process/transport";
 import { handClock } from "../helpers/clock";
 import { testHome } from "../helpers/home";
@@ -988,9 +990,67 @@ describe("generation runtime and source watcher in-process", () => {
       await runtime.handleRequest(GENERATION_METHODS.start, {
         peers: [{ id: "1", pid: process.pid, started: null }],
       });
-      await coordinator.detach(wsA.id);
+
+      // Finding 1: detach queued behind an in-flight reload must NOT exclude host from retireHosts().
+      const releaseReload = Promise.withResolvers<unknown>();
+      runtime.requestSteward = () => releaseReload.promise;
+      const reloading = coordinator.reload(wsA.id);
+      const queuedDetach = coordinator.detach(wsA.id);
+      expect(coordinator.isDetaching(wsA.id)).toBe(false);
+      expect(
+        coordinator.retireHosts({ id: "9", pid: process.pid, started: null })
+      ).toHaveLength(1);
+      releaseReload.resolve({ ok: true, pid: process.pid });
+      await reloading;
+      await queuedDetach;
       expect(peerCalls).toBe(2);
       expect((await hosted.registry.read(wsA.id))?.hosted).toBe(false);
+
+      // Finding 2: legacy pre-upgrade steward timeout message is recognized as peer timeout.
+      expect(
+        isPeerTimeout(
+          new RemoteError({
+            code: "failed",
+            message: "peer call peer.unhost to generation 1 timed out",
+          })
+        )
+      ).toBe(true);
+
+      // Finding 3: unhostPeer awaits in-flight unregister close even after map removal.
+      const closeGate = Promise.withResolvers<boolean>();
+      let closeSettled = false;
+      hosted.unregister = () =>
+        closeGate.promise.finally(() => {
+          closeSettled = true;
+        });
+      const retryUnhost = coordinator.unhostPeer(wsA.id);
+      await new Promise((r) => setTimeout(r, 15));
+      expect(closeSettled).toBe(false);
+      closeGate.resolve(true);
+      await retryUnhost;
+      expect(closeSettled).toBe(true);
+
+      // Finding 4: dashboard.snapshot re-validates host after peer gather.
+      let hostAlive = true;
+      const staleSnapshot = vi.fn();
+      const cmds = hostCommands({
+        hostFor: async () => {
+          if (!hostAlive) {
+            throw new Error("workspace is detaching");
+          }
+          return { snapshot: staleSnapshot } as unknown as Awaited<
+            ReturnType<WorkspaceCoordinator["hostFor"]>
+          >;
+        },
+        snapshotLiveWork: async () => {
+          hostAlive = false;
+          return { activities: [], runs: [] };
+        },
+      });
+      await expect(
+        cmds["dashboard.snapshot"]({ workspace: wsA.id })
+      ).rejects.toThrow("workspace is detaching");
+      expect(staleSnapshot).not.toHaveBeenCalled();
     } finally {
       await coordinator.leave(true);
     }

@@ -103,12 +103,11 @@ export class SourceWatcher {
   #pollTimer: ReturnType<typeof setInterval> | undefined;
   #polling: boolean;
   #refused: Fingerprint | undefined;
-  #reloadInFlight: boolean;
+  #reloadsInFlight = 0;
 
   constructor(opts: SourceWatcherOptions) {
     this.#opts = opts;
     this.#polling = false;
-    this.#reloadInFlight = false;
     this.#ignored = new Set(
       opts.ignoredRoots.flatMap((p) => {
         const resolved = resolvePath(p);
@@ -213,7 +212,7 @@ export class SourceWatcher {
     readonly reason: string;
     readonly watched?: Fingerprint;
   }): Promise<StewardReloadResult> {
-    this.#reloadInFlight = true;
+    this.#reloadsInFlight += 1;
     try {
       const result = stewardReloadResultSchema.parse(
         await this.#opts.runtime.requestSteward(STEWARD_METHODS.reload, {
@@ -227,7 +226,7 @@ export class SourceWatcher {
       }
       return result;
     } finally {
-      this.#reloadInFlight = false;
+      this.#reloadsInFlight -= 1;
     }
   }
 
@@ -288,7 +287,7 @@ export class SourceWatcher {
   #paused(): boolean {
     return (
       !this.#canWatch() ||
-      this.#reloadInFlight ||
+      this.#reloadsInFlight > 0 ||
       this.#debounceTimer !== undefined
     );
   }
@@ -329,7 +328,11 @@ export class SourceWatcher {
   }
 
   async #runDebounced(epoch: number): Promise<void> {
-    if (epoch !== this.#epoch || !this.#canWatch() || this.#reloadInFlight) {
+    if (
+      epoch !== this.#epoch ||
+      !this.#canWatch() ||
+      this.#reloadsInFlight > 0
+    ) {
       return;
     }
     try {

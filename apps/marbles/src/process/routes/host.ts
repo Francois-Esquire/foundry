@@ -48,9 +48,9 @@ export function hostCommands(deps: HostCommandDeps) {
       h.actions.runs.stopActivity(p.sessionId, p.activityId)
     ),
     "dashboard.snapshot": async ({ workspace }) => {
-      const host = await live(workspace);
+      await live(workspace);
       const { activities, runs } = await deps.snapshotLiveWork(workspace);
-      return await host.snapshot(runs, activities);
+      return await (await live(workspace)).snapshot(runs, activities);
     },
     "feed.answer": runNull(true, (h, p) =>
       h.actions.answer(p.entryId, p.answer)
