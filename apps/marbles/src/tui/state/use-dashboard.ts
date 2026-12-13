@@ -145,6 +145,7 @@ export function useDashboard({
   snapshot: whole,
 }: DashboardOptions & { readonly bodyHeight?: number }) {
   const [everywhere, setEverywhere] = useState(false);
+  const [overflowingPost, setOverflowingPost] = useState<string>();
   const workspaces = hosted?.workspaces ?? [];
   const snapshot = workspaceScoped(whole, everywhere);
   const [stored, setState] = useState(() => {
@@ -290,6 +291,7 @@ export function useDashboard({
       global: everywhere,
       inventory,
       newPosts,
+      overflowingPost,
       resolved,
       scope: setEverywhere,
       send,
@@ -541,6 +543,7 @@ export function useDashboard({
         ? browseSearch(snapshot, state, searchBar)
         : undefined,
     setDraft,
+    setOverflowingPost,
     setView: unlessModal((view: DashboardViewKey) =>
       send({ type: "view", view })
     ),

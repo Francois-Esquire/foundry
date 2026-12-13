@@ -77,10 +77,12 @@ function RoomPage({ room, ui, width, height }: Frame) {
       height={listHeight}
       newPosts={room.newPosts}
       onFilter={room.onFilter}
+      onPostOverflow={ui.setOverflowingPost}
       open={open}
       prefix="item"
       previewFocused={focused}
       rows={rows}
+      scrolling={room.thread.scrolling}
       selected={side ? undefined : selected}
       thread={room.activity}
       title={room.activity ? "Activity" : room.title}

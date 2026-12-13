@@ -1,5 +1,5 @@
-import type { ScrollBoxRenderable } from "@opentui/core";
-import { useLayoutEffect, useRef } from "react";
+import type { BoxRenderable, ScrollBoxRenderable } from "@opentui/core";
+import { Fragment, useCallback, useLayoutEffect, useRef } from "react";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { theme } from "~/components/ui/theme";
 import type { ListItem, ListProps } from "./list";
@@ -73,17 +73,14 @@ function Post({
       {expanded && post ? (
         <box flexShrink={0}>
           <text fg={theme.colors.mutedForeground} wrapMode="word">
-            {post.body.length > 240 ? `${post.body.slice(0, 237)}…` : post.body}
+            {post.body}
           </text>
-          {post.lines.slice(0, 6).map((line, i) => (
+          {post.lines.map((line, i) => (
             <text fg={tint} key={`${i}-${line}`}>
               {i === post.lines.length - 1 ? "╰─ " : "├─ "}
               {line}
             </text>
           ))}
-          {post.lines.length > 6 && (
-            <text fg={tint}>╰─ {post.lines.length - 6} more</text>
-          )}
           <text fg={theme.colors.mutedForeground}>
             {post.at} · {post.pending ? "Enter to respond" : "Enter to read"}
           </text>
@@ -107,19 +104,35 @@ export function ActivityThread<T extends ListItem>({
   width,
   height,
   expanded,
+  onPostOverflow,
+  previewFocused,
+  scrolling,
 }: ListProps<T>) {
   const scroll = useRef<ScrollBoxRenderable>(null);
   const target = selected && `${prefix}:${selected.key}`;
   const index = selected ? rows.indexOf(selected) : -1;
+  const expandedRow = useRef<BoxRenderable>(null);
+  const measure = useCallback(() => {
+    const paneHeight = scroll.current?.height;
+    const rowHeight = expandedRow.current?.height;
+    if (paneHeight && rowHeight) {
+      onPostOverflow?.(rowHeight > paneHeight ? expanded : undefined);
+    }
+  }, [expanded, onPostOverflow]);
   useLayoutEffect(() => {
-    if (target) {
+    if (scrolling) {
+      scroll.current?.scrollTo(0);
+    } else if (target) {
       scroll.current?.scrollChildIntoView(target);
     }
-  }, [target, index, expanded, width, height]);
+  }, [target, index, expanded, width, height, scrolling]);
+  const visible = scrolling && selected ? [selected] : rows;
   return (
     <scrollbox
       flexGrow={1}
+      focused={scrolling && previewFocused}
       minHeight={0}
+      onSizeChange={measure}
       ref={scroll}
       scrollX={false}
       verticalScrollbarOptions={{
@@ -132,28 +145,34 @@ export function ActivityThread<T extends ListItem>({
       viewportCulling={false}
       wrapperOptions={{ flexBasis: 0 }}
     >
-      {rows.map((item, i) => (
-        <box flexShrink={0} key={item.key}>
-          <SelectableRow
-            id={`${prefix}:${item.key}`}
-            onSelect={open}
-            selected={selected === item}
-            value={item}
+      {visible.map((item, i) => (
+        <Fragment key={item.key}>
+          <box
+            flexShrink={0}
+            onSizeChange={expanded === item.key ? measure : undefined}
+            ref={expanded === item.key ? expandedRow : undefined}
           >
-            <Stitch expanded={expanded === item.key} item={item} />
-            <Post
-              expanded={expanded === item.key}
-              fresh={Boolean(newPosts?.has(item.key))}
-              item={item}
-              wide={width >= 52}
-            />
-          </SelectableRow>
-          {i < rows.length - 1 && (
+            <SelectableRow
+              id={`${prefix}:${item.key}`}
+              onSelect={open}
+              selected={selected === item}
+              value={item}
+            >
+              <Stitch expanded={expanded === item.key} item={item} />
+              <Post
+                expanded={expanded === item.key}
+                fresh={Boolean(newPosts?.has(item.key))}
+                item={item}
+                wide={width >= 52}
+              />
+            </SelectableRow>
+          </box>
+          {i < visible.length - 1 && (
             <text fg={theme.border.color} height={1}>
               {"  │"}
             </text>
           )}
-        </box>
+        </Fragment>
       ))}
     </scrollbox>
   );

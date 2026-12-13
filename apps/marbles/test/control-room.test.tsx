@@ -825,6 +825,48 @@ test("marks new posts after reattachment and expands them in short terminals", a
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame()).not.toContain("workflow rewrote");
 });
+test.each([
+  [36, 15],
+  [82, 19],
+])(
+  "scrolls a wrapped approval at %i×%i until the pane fits it",
+  async (width, height) => {
+    const snapshot = {
+      ...dashboardSnapshot,
+      feed: dashboardSnapshot.feed.map((post) =>
+        post.id === "feed-merge"
+          ? {
+              ...post,
+              body: `Begin review. ${"Review each change carefully. ".repeat(7)}Reviewed.`,
+            }
+          : post
+      ),
+    };
+    const ui = await mount(
+      <DashboardView controlRoom onClose={close} snapshot={snapshot} />,
+      { height, width }
+    );
+    await press(ui, " ");
+    expect(ui.captureCharFrame()).toContain("Begin review");
+    expect(ui.captureCharFrame()).not.toContain("hold");
+    for (let i = 0; i < 10; i += 1) {
+      await press(ui, "ARROW_DOWN");
+    }
+    const bottom = ui.captureCharFrame();
+    expect(bottom).toContain("Reviewed.");
+    expect(bottom).toContain("hold");
+    expect(bottom).toContain("↑↓ scroll");
+    await act(async () => ui.renderer.resize(76, height));
+    await flush(ui);
+    const wide = ui.captureCharFrame();
+    expect(wide).toContain("Begin review");
+    expect(wide).toContain("hold");
+    expect(wide).toContain("↑↓ select");
+    await press(ui, "ARROW_DOWN");
+    expect(ui.captureCharFrame()).toContain("Space expand");
+  }
+);
+
 test("scrolls a compact Activity preview with arrows before folding it", async () => {
   const snapshot = {
     ...dashboardSnapshot,

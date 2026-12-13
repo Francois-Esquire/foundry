@@ -27,6 +27,7 @@ interface RoomOptions {
   readonly global: boolean;
   readonly inventory: ReturnType<typeof useInventory>;
   readonly newPosts: ReadonlySet<string>;
+  readonly overflowingPost?: string;
   readonly resolved: ResolvedSelection;
   readonly scope: (global: boolean) => void;
   readonly send: (event: DashboardEvent) => void;
@@ -197,16 +198,16 @@ function roomSpacing(height: number, home: boolean, projectCount: number) {
 function activityLayout(
   listHeight: number,
   selected: RoomRow | undefined,
-  expanded?: string
+  expanded?: string,
+  overflowingPost?: string
 ) {
-  const post = selected?.key === expanded ? selected?.post : undefined;
-  const headerRows = listHeight >= 10 ? 3 : 2;
-  const available = listHeight - headerRows;
-  const expandedRows = post
-    ? 2 + post.body.split("\n").length + post.lines.length
-    : 0;
-  const compact = available < Math.max(5, expandedRows);
-  return { compact, scrolling: compact && Boolean(post) };
+  const compact = listHeight - 2 < 5;
+  const scrolling = Boolean(
+    selected?.post &&
+      selected.key === expanded &&
+      (compact || expanded === overflowingPost)
+  );
+  return { compact, scrolling };
 }
 
 export function roomController(nav: Navigation, options: RoomOptions) {
@@ -243,7 +244,12 @@ export function roomController(nav: Navigation, options: RoomOptions) {
   const selected = current(items, nav.cursor);
   const projectRows = global && showingHome ? projects(snapshot) : [];
   const spacing = roomSpacing(options.bodyHeight, home, projectRows.length);
-  const thread = activityLayout(spacing.listHeight, selected, nav.expanded);
+  const thread = activityLayout(
+    spacing.listHeight,
+    selected,
+    nav.expanded,
+    options.overflowingPost
+  );
   const matches = menu
     ? searchRows(menu, snapshot, global, workspaces, inventory.search)
     : [];

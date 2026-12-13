@@ -26,10 +26,12 @@ export interface ListProps<T extends ListItem> {
   readonly expanded?: string;
   readonly height: number;
   readonly newPosts?: ReadonlySet<string>;
+  readonly onPostOverflow?: (key: string | undefined) => void;
   readonly open: (item: T) => void;
   readonly prefix: string;
   readonly previewFocused?: boolean;
   readonly rows: readonly T[];
+  readonly scrolling?: boolean;
   readonly selected?: T;
   readonly thread?: boolean;
   readonly width: number;
@@ -44,20 +46,21 @@ function Meter({ value, color }: { value: number; color: string }) {
   );
 }
 
-export function RoomList<T extends ListItem>({
-  rows,
-  selected,
-  open,
-  height,
-  width,
-  empty,
-  compact,
-  expanded,
-  thread,
-  newPosts,
-  prefix,
-  previewFocused = true,
-}: ListProps<T>) {
+export function RoomList<T extends ListItem>(props: ListProps<T>) {
+  const {
+    rows,
+    selected,
+    open,
+    height,
+    width,
+    empty,
+    compact,
+    expanded,
+    thread,
+    newPosts,
+    prefix,
+    previewFocused = true,
+  } = props;
   const spaced = !compact && height >= 9;
   const paths = spaced && rows.some((item) => item.progress);
   const lineHeight = paths ? 4 : 3;
@@ -94,19 +97,7 @@ export function RoomList<T extends ListItem>({
     );
   }
   if (thread && !compact) {
-    return (
-      <ActivityThread
-        empty={empty}
-        expanded={expanded}
-        height={height}
-        newPosts={newPosts}
-        open={open}
-        prefix={prefix}
-        rows={rows}
-        selected={selected}
-        width={width}
-      />
-    );
+    return <ActivityThread {...props} />;
   }
   return (
     <box flexGrow={1} minWidth={0} overflow="hidden">
