@@ -21,6 +21,7 @@ import { liveResources, pageSummary } from "./summary";
 import { pendingRequests, workflowModel } from "./workflow";
 
 interface RoomOptions {
+  readonly bodyHeight: number;
   readonly choose: (id: string) => void;
   readonly feed: FeedState;
   readonly global: boolean;
@@ -184,6 +185,21 @@ const listPages: Partial<Record<string, Page>> = {
   u: "breakdown",
 };
 
+function activityLayout(
+  height: number,
+  home: boolean,
+  selected: RoomRow | undefined,
+  expanded?: string
+) {
+  const deliveryRows = home ? 2 : 0;
+  const headerRows = 2;
+  const compact = height - deliveryRows - headerRows < 5;
+  const scrolling = Boolean(
+    compact && selected?.post && selected.key === expanded
+  );
+  return { compact, scrolling };
+}
+
 export function roomController(nav: Navigation, options: RoomOptions) {
   const {
     state,
@@ -216,6 +232,12 @@ export function roomController(nav: Navigation, options: RoomOptions) {
   const running = showingHome ? inProgress(snapshot) : [];
   const items = side ? running : rows;
   const selected = current(items, nav.cursor);
+  const thread = activityLayout(
+    options.bodyHeight,
+    home,
+    selected,
+    nav.expanded
+  );
   const matches = menu
     ? searchRows(menu, snapshot, global, workspaces, inventory.search)
     : [];
@@ -452,6 +474,9 @@ export function roomController(nav: Navigation, options: RoomOptions) {
   }
   function moveList(name: string) {
     if (name === "up" || name === "down") {
+      if (thread.scrolling) {
+        return;
+      }
       return () =>
         update({
           cursor: cycle(items, selected, name),
@@ -556,9 +581,6 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     if (!(browsing && rows.length)) {
       return "";
     }
-    if (resources && inventory.error) {
-      return `Refresh failed · ${inventory.error}`;
-    }
     return pageSummary(page, snapshot, rows, state.filter);
   }
   return {
@@ -595,6 +617,7 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     openUsage: () => go("usage"),
     projects: global && showingHome ? projects(snapshot) : [],
     refresh: resources,
+    refreshError: resources ? inventory.error : undefined,
     resourcesLabel: showingHome ? liveResources(snapshot) : "",
     rows,
     running,
@@ -603,7 +626,9 @@ export function roomController(nav: Navigation, options: RoomOptions) {
     settings: () => send({ type: "view", view: "settings" }),
     side,
     summary: summary(),
+    thread,
     title: titleFor(page, filter, snapshot.workspace),
+    unavailable: inventory.unavailable,
     workflow,
   };
 }

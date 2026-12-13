@@ -21,12 +21,12 @@ export type InventoryLoader = (
 >;
 
 interface Inventory {
-  readonly error?: string;
   readonly items: readonly Resource[];
   readonly limited: boolean;
   readonly load: InventoryLoader;
   readonly refreshed: number;
   readonly revision: number;
+  readonly searchOnly: boolean;
 }
 
 const FRESH_MS = 30_000;
@@ -37,6 +37,11 @@ function useResourceList(
   load?: InventoryLoader
 ) {
   const [result, setResult] = useState<Inventory>();
+  const [failure, setFailure] = useState<{
+    load: InventoryLoader;
+    message: string;
+  }>();
+  const error = failure?.load === load ? failure?.message : undefined;
   const [revision, setRevision] = useState(0);
   const current = load && result?.load === load ? result : undefined;
   const active = page === kind;
@@ -48,53 +53,41 @@ function useResourceList(
     if (
       current &&
       current.revision === revision &&
-      !(active && current.limited && !current.error) &&
+      !(active && current.searchOnly && current.limited) &&
       Date.now() - current.refreshed < FRESH_MS
     ) {
       return;
     }
 
     const controller = new AbortController();
-    const update = (
-      items: readonly Resource[],
-      limited: boolean,
-      error?: string
-    ) => {
-      if (!controller.signal.aborted) {
+    load(kind, controller.signal, !active)
+      .then((value) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setFailure(undefined);
         setResult({
-          error,
-          items,
-          limited,
+          items: "items" in value ? value.items : value,
+          limited: "items" in value && value.limited,
           load,
           refreshed: Date.now(),
           revision,
+          searchOnly: !active,
         });
-      }
-    };
-    load(kind, controller.signal, !active)
-      .then((value) => {
-        if ("items" in value) {
-          update(value.items, value.limited);
-        } else {
-          update(value, false);
-        }
       })
-      .catch((error: unknown) =>
-        update(
-          current?.items ?? [],
-          current?.limited ?? false,
-          errorMessage(error)
-        )
-      );
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) {
+          setFailure({ load, message: errorMessage(reason) });
+        }
+      });
     return () => controller.abort();
   }, [active, current, kind, load, needed, revision]);
   return {
-    error: current?.error,
+    error,
     items: current?.items ?? [],
     limited: current?.limited,
     message: load
-      ? (current?.error ??
-        (current ? "No resources found." : "Loading resources…"))
+      ? (error ?? (current ? "No resources found." : "Loading resources…"))
       : "Inventory unavailable on this connection.",
     refresh: () => setRevision((previous) => previous + 1),
   };
@@ -116,11 +109,19 @@ export function useInventory(
   const agents = useResourceList("agents", page, searching, load);
   const resources = page === "artifacts" ? artifacts : infrastructure;
   const active = page === "agents" ? agents : resources;
+  const unavailable = [
+    artifacts.error && "Artifacts",
+    infrastructure.error && "Infrastructure",
+    agents.error && "Agents",
+  ]
+    .filter(Boolean)
+    .join(", ");
   return {
     ...active,
     limited: searching && (artifacts.limited || infrastructure.limited),
     search: searching
       ? [...artifacts.items, ...infrastructure.items, ...agents.items]
       : [],
+    unavailable: searching ? unavailable : "",
   };
 }

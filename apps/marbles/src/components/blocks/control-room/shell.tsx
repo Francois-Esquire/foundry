@@ -118,6 +118,7 @@ export function CommandMenu<T extends ListItem>({
   peek,
   selecting,
   limited,
+  unavailable,
   scopes,
   focused,
   ...list
@@ -127,6 +128,7 @@ export function CommandMenu<T extends ListItem>({
   readonly peek?: boolean;
   readonly selecting?: boolean;
   readonly limited?: boolean;
+  readonly unavailable?: string;
   readonly scopes?: boolean;
   readonly focused: boolean;
 }) {
@@ -167,6 +169,17 @@ export function CommandMenu<T extends ListItem>({
           }
           value={query}
         />
+        {unavailable && (
+          <text
+            fg={roomTheme().colors.warning}
+            flexShrink={0}
+            height={1}
+            truncate
+            wrapMode="none"
+          >
+            Unavailable · {unavailable}
+          </text>
+        )}
         {peek && list.selected ? (
           <Detail
             focused={focused}
@@ -174,7 +187,12 @@ export function CommandMenu<T extends ListItem>({
             key={list.selected.key}
           />
         ) : (
-          <RoomList {...list} compact height={height - 4} width={size - 4} />
+          <RoomList
+            {...list}
+            compact
+            height={height - 4 - (unavailable ? 1 : 0)}
+            width={size - 4}
+          />
         )}
         <text
           fg={roomTheme().colors.mutedForeground}

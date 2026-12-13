@@ -22,7 +22,7 @@ interface Frame {
   readonly width: number;
 }
 function roomSpacing(
-  { home, projects, nav, rows, summary: label }: RoomController,
+  { home, projects, nav, rows, summary: label, refreshError }: RoomController,
   height: number
 ) {
   const spaced = height >= 15;
@@ -31,7 +31,9 @@ function roomSpacing(
     height >= 14 &&
     ["mix", "tasks", "costs"].includes(nav.page) &&
     rows.some((row) => row.amount);
-  const summary = height >= 12 ? label : "";
+  const warning =
+    refreshError && rows.length ? `Refresh failed · ${refreshError}` : "";
+  const summary = warning || (height >= 12 ? label : "");
   const extra = (globalBand ? 2 : 0) + (ribbon ? 1 : 0) + (summary ? 1 : 0);
   const listHeight = height - (home ? 2 : 0) - (spaced ? 2 : 0) - extra;
   return { globalBand, listHeight, ribbon, spaced, summary };
@@ -49,6 +51,7 @@ function RoomPage({ room, ui, width, height }: Frame) {
   const primary = (
     <Section
       active={!side}
+      compact={room.activity && room.thread.compact}
       empty={room.empty}
       expanded={nav.expanded}
       filter={nav.section}
@@ -118,7 +121,11 @@ function RoomPage({ room, ui, width, height }: Frame) {
         <box flexGrow={1} minHeight={0}>
           {summary && (
             <text
-              fg={roomTheme().colors.mutedForeground}
+              fg={
+                room.refreshError
+                  ? roomTheme().colors.warning
+                  : roomTheme().colors.mutedForeground
+              }
               height={1}
               truncate
               wrapMode="none"
@@ -192,7 +199,7 @@ export function Menu({ room, ui, width, height }: Frame) {
   return (
     <CommandMenu
       {...room.menu}
-      empty="No matches"
+      empty={room.unavailable ? "Search incomplete" : "No matches"}
       focused={!ui.quit.quitting}
       height={height}
       limited={room.limited}
@@ -201,6 +208,7 @@ export function Menu({ room, ui, width, height }: Frame) {
       prefix="menu"
       rows={room.matches}
       selected={room.match}
+      unavailable={room.unavailable}
       width={width}
     />
   );
@@ -210,6 +218,9 @@ function pageHints(room: RoomController, ui: Dashboard) {
 
   if (room.detail) {
     return "Esc back";
+  }
+  if (room.thread.scrolling) {
+    return "↑↓ scroll   Space fold   Esc fold   ↵ open";
   }
   const keys = ["↑↓ select", "↵ open"];
   if (room.home && ui.workspaces.length > 0) {

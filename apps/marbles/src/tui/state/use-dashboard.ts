@@ -115,6 +115,7 @@ function selectLog(
 }
 
 export function useDashboard({
+  bodyHeight = Number.POSITIVE_INFINITY,
   activityHistory,
   controlRoom,
   inventory: loadInventory,
@@ -131,7 +132,7 @@ export function useDashboard({
   onWorkspaceRail,
   workspaceRail,
   snapshot: whole,
-}: DashboardOptions) {
+}: DashboardOptions & { readonly bodyHeight?: number }) {
   const [everywhere, setEverywhere] = useState(false);
   const workspaces = hosted?.workspaces ?? [];
   const snapshot = workspaceScoped(whole, everywhere);
@@ -265,6 +266,7 @@ export function useDashboard({
   const room =
     state.room &&
     roomController(state.room, {
+      bodyHeight,
       choose: chooseWorkspace,
       feed,
       global: everywhere,

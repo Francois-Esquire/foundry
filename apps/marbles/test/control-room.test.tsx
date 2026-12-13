@@ -286,24 +286,20 @@ test("global runs are visible but cannot open a local stream or target local act
   expect(ui.captureCharFrame()).not.toContain("Enter send");
 });
 
+const artifact = {
+  description: "Release notes",
+  id: "a1",
+  kind: "Artifact" as const,
+  status: "ready",
+  title: "report.md",
+  workspace: "ws-foundry",
+};
+
 test("loads inventory on demand, peeks at an artifact, and drops the request when leaving", async () => {
   const signals: AbortSignal[] = [];
   const inventory = vi.fn((kind: string, signal: AbortSignal) => {
     signals.push(signal);
-    return Promise.resolve(
-      kind === "artifacts"
-        ? [
-            {
-              description: "Release notes",
-              id: "a1",
-              kind: "Artifact" as const,
-              status: "ready",
-              title: "report.md",
-              workspace: "ws-foundry",
-            },
-          ]
-        : []
-    );
+    return Promise.resolve(kind === "artifacts" ? [artifact] : []);
   });
   const ui = await mount(
     <DashboardView
@@ -378,6 +374,93 @@ test("limits inventory search and reads the remaining pages in Artifacts", async
   await flush(ui);
   expect(cursors.slice(7)).toEqual([0, 1, 2, 3]);
 });
+
+test("search names failed sources while keeping matches from available ones", async () => {
+  const inventory = async (kind: string) => {
+    if (kind === "infrastructure") {
+      throw new Error("offline");
+    }
+    return kind === "artifacts" ? [artifact] : [];
+  };
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      inventory={inventory}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />,
+    { height: 12, width: 54 }
+  );
+  await search(ui, "report.md");
+  const matches = ui.captureCharFrame();
+  expect(matches).toContain("report.md");
+  expect(matches).toContain("Unavailable · Infrastructure");
+  expect(matches).not.toContain("partial inventory");
+  await press(ui, "z");
+  const empty = ui.captureCharFrame();
+  expect(empty).toContain("Unavailable · Infrastructure");
+  expect(empty).toContain("Search incomplete");
+  expect(empty).not.toContain("No matches");
+});
+
+test("retries a failed search on page entry without retrying a failed page in a loop", async () => {
+  const modes: boolean[] = [];
+  const inventory = async (
+    kind: string,
+    _signal: AbortSignal,
+    searchOnly = false
+  ) => {
+    if (kind !== "artifacts") {
+      return [];
+    }
+    modes.push(searchOnly);
+    if (searchOnly || modes.length > 2) {
+      throw new Error("offline");
+    }
+    return [artifact];
+  };
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      inventory={inventory}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />
+  );
+  await search(ui, "artifacts");
+  await press(ui, "RETURN");
+  expect(modes).toEqual([true, false]);
+  expect(ui.captureCharFrame()).toContain("report.md");
+  await press(ui, "r");
+  await flush(ui);
+  expect(modes).toEqual([true, false, false]);
+  expect(ui.captureCharFrame()).toContain("Refresh failed");
+});
+
+test("short resource pages keep cached rows and surface a failed refresh until recovery", async () => {
+  const loadArtifacts = vi.fn(async () => [artifact]);
+  const inventory = async (kind: string) =>
+    kind === "artifacts" ? await loadArtifacts() : [];
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      inventory={inventory}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />,
+    { height: 10, width: 58 }
+  );
+  await search(ui, "artifacts");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("report.md");
+  loadArtifacts.mockRejectedValueOnce(new Error("disconnected"));
+  await press(ui, "r");
+  expect(ui.captureCharFrame()).toContain("report.md");
+  expect(ui.captureCharFrame()).toContain("Refresh failed · disconnected");
+  await press(ui, "r");
+  expect(ui.captureCharFrame()).not.toContain("Refresh failed");
+});
+
 test.each([
   ["work", "Work"],
   ["horizon", "Horizon"],
@@ -663,6 +746,38 @@ test("marks new posts after reattachment and expands them in short terminals", a
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame()).not.toContain("workflow rewrote");
 });
+test("scrolls a compact Activity preview with arrows before folding it", async () => {
+  const snapshot = {
+    ...dashboardSnapshot,
+    feed: dashboardSnapshot.feed.map((post) => ({
+      ...post,
+      body: "Start here\nTwo\nThree\nFour\nFive\nSix\nSeven\nLast line",
+    })),
+  };
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={snapshot} />,
+    { height: 10, width: 58 }
+  );
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("↑↓ scroll");
+  expect(ui.captureCharFrame()).toContain("Start here");
+  expect(ui.captureCharFrame()).not.toContain("Last line");
+  for (let i = 0; i < 6; i += 1) {
+    await press(ui, "ARROW_DOWN");
+  }
+  expect(ui.captureCharFrame()).toContain("Last line");
+  for (let i = 0; i < 6; i += 1) {
+    await press(ui, "ARROW_UP");
+  }
+  expect(ui.captureCharFrame()).toContain("Start here");
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("Merge the docs update?");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, " ");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("Codebase summary");
+});
+
 test("links equal run IDs by post owner without an attached workspace ID", () => {
   const [run] = dashboardSnapshot.runs;
   const [post] = dashboardSnapshot.feed;

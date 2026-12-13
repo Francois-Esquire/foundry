@@ -39,6 +39,19 @@ type DashboardProps = DashboardOptions & {
   readonly viewportWidth?: number;
 };
 
+function availableHeight(
+  height: number,
+  toolbar: ReactNode,
+  snapshot: DashboardOptions["snapshot"]
+) {
+  return (
+    height -
+    2 -
+    (toolbar === undefined ? 0 : 1) -
+    (snapshot.notices?.length ?? 0)
+  );
+}
+
 export function DashboardView({
   toolbar,
   viewportHeight,
@@ -55,8 +68,14 @@ export function DashboardView({
   const [localRail, setLocalRail] = useState(false);
   const rail = options.workspaceRail ?? localRail;
   const onRail = options.onWorkspaceRail ?? setLocalRail;
+  const bodyHeight = availableHeight(
+    dimensions.height,
+    toolbar,
+    options.snapshot
+  );
   const ui = useDashboard({
     ...options,
+    bodyHeight,
     onWorkspaceRail: onRail,
     workspaceRail: rail,
   });
@@ -100,14 +119,7 @@ export function DashboardView({
         {frame ? (
           <RoomMain
             {...frame}
-            height={Math.max(
-              1,
-              dimensions.height -
-                2 -
-                (state.prompt ? 2 : 0) -
-                (toolbar === undefined ? 0 : 1) -
-                (snapshot.notices?.length ?? 0)
-            )}
+            height={Math.max(1, bodyHeight - (state.prompt ? 2 : 0))}
             wide={main.wide}
             width={Math.max(1, main.width)}
           />

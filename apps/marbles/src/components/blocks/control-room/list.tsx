@@ -75,7 +75,7 @@ export function RoomList<T extends ListItem>({
   if (!rows.length) {
     return <text fg={roomTheme().colors.mutedForeground}>{empty}</text>;
   }
-  if (thread && height < 5 && selected?.post && expanded === selected.key) {
+  if (thread && compact && selected?.post && expanded === selected.key) {
     return (
       <scrollbox
         flexGrow={1}
@@ -91,7 +91,7 @@ export function RoomList<T extends ListItem>({
       </scrollbox>
     );
   }
-  if (thread && height >= 5) {
+  if (thread && !compact) {
     return (
       <ActivityThread
         empty={empty}
