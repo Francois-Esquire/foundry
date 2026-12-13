@@ -41,7 +41,6 @@ import type {
   Workspace as PackageWorkspace,
   WorkspaceGit,
   WorkspaceWorktree,
-  WorktreeOptions,
 } from "@foundry/workspaces";
 import type {
   InferGenerateOutput,
@@ -186,7 +185,6 @@ export interface WorktreePolicy {
   readonly branch?: string | ((context: WorktreeBranchContext) => string);
   readonly cleanup?: WorktreeCleanup;
   readonly ifNotGit?: "skip" | "error";
-  readonly reuse?: boolean;
 }
 
 export interface ExecutionConfig {
@@ -385,18 +383,6 @@ export type WorkspaceHandle = Pick<
 > & {
   readonly git: WorkspaceGit;
   readonly root: string;
-  withWorktree<T>(body: (worktree: WorktreeHandle) => Promise<T>): Promise<T>;
-  withWorktree<T>(
-    options: WorktreeOptions,
-    body: (worktree: WorktreeHandle) => Promise<T>
-  ): Promise<T>;
-};
-
-export type WorktreeHandle = Omit<WorkspaceHandle, "git"> & {
-  readonly branch: string | null;
-  readonly git: WorkspaceWorktree;
-  readonly repository: string;
-  readonly worktree: WorkspaceWorktree;
 };
 
 export type LoadedWorkspace = WorkspaceHandle &

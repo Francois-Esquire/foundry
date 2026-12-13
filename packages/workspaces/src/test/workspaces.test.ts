@@ -244,6 +244,38 @@ describe.each(stores)("workspaces on the %s store", (_, open) => {
         notes.write("../escape.txt", "nope"),
         "write rejects escape"
       ).rejects.toThrow("Invalid relative workspace path");
+      const outsideDir = await makeRoot({ "secret.txt": "outside\n" });
+      await symlink(outsideDir, join(notesRoot, "escape-dir"));
+      await symlink(
+        join(outsideDir, "secret.txt"),
+        join(notesRoot, "escape-leaf.txt")
+      );
+      await expect(
+        notes.write("escape-dir/pwn.txt", "nope"),
+        "write rejects symlinked parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("escape-dir/sub/pwn.txt", "nope"),
+        "write rejects nested path under symlinked parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("escape-leaf.txt", "nope"),
+        "write rejects symlinked leaf"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.readBytes("escape-leaf.txt"),
+        "readBytes rejects symlinked leaf"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("draft.md/child.txt", "nope"),
+        "write rejects non-directory parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      expect(
+        await readFile(join(outsideDir, "secret.txt"), "utf8"),
+        "outside target untouched"
+      ).toBe("outside\n");
+      await rm(join(notesRoot, "escape-dir"));
+      await rm(join(notesRoot, "escape-leaf.txt"));
       await rm(join(notesRoot, "draft.md"));
       await rm(join(notesRoot, "nested"), { recursive: true });
       await notes.refresh();

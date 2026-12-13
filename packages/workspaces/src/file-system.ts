@@ -23,6 +23,7 @@ export interface WorkspaceFileSystem<
     Partial<StorageObserver>,
     Partial<StorageFileCreator> {
   readonly capabilities?: WorkspaceFileSystemCapabilities;
+  createDirectory?(path: string): Promise<void>;
   readonly reference?: keyof Ref & string;
   resolve?(ref: Ref): Promise<ResolvedSource>;
   tree?(root: string): Promise<StorageTree>;

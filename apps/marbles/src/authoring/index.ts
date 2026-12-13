@@ -112,14 +112,11 @@ export type {
   TurnInput,
   TurnOptions,
   WorkspaceDefinition,
-  WorkspaceGit,
   WorkspaceHandle,
   WorkspaceInstance,
   WorkspaceWorktree,
   WorktreeBranchContext,
   WorktreeCleanup,
-  WorktreeHandle,
-  WorktreeOptions,
   WorktreePolicy,
 } from "~/lib/definitions/types";
 export { durable } from "~/lib/durable";

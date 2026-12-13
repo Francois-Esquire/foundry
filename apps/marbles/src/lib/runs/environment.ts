@@ -233,7 +233,6 @@ async function openOrCutWorktree(input: {
   const worktree = await git.worktree({
     base: policy.base ?? "HEAD",
     ...(branch === undefined ? {} : { branch }),
-    ...(policy.reuse === undefined ? {} : { reuse: policy.reuse }),
   });
   const cleanup = policy.cleanup ?? "always";
   ledger.set(ledgerKey, {

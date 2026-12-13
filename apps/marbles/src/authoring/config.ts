@@ -81,7 +81,6 @@ const worktreePolicySchema = z.union([
       .optional(),
     cleanup: z.enum(["always", "on-success", "never"]).optional(),
     ifNotGit: z.enum(["skip", "error"]).optional(),
-    reuse: z.boolean().optional(),
   }),
 ]);
 const profileSchema = z.custom<HarnessPermissionProfile>(

@@ -23,7 +23,7 @@ const checked = z.object({ exitCode: z.number(), output: z.string() });
 const tests = step("factory-tests")
   .input(changeInput)
   .do(({ commit }) =>
-    workspace.withWorktree({ base: commit }, async () => {
+    workspace.current.git.withWorktree({ base: commit }, async () => {
       const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
         check: false,
       });
@@ -47,7 +47,7 @@ const reviewer = agent({
 const review = step("factory-review")
   .input(changeInput)
   .do(({ commit, task }) =>
-    workspace.withWorktree({ base: commit }, async () => {
+    workspace.current.git.withWorktree({ base: commit }, async () => {
       const earlier = (await tasks.get(task))?.metadata.reviewer as
         | SessionRef
         | undefined;

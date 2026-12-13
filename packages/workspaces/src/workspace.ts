@@ -239,29 +239,13 @@ export class Workspace {
         `Invalid relative workspace path: ${path}`
       );
     }
-    if (this.#adapter.readBytes) {
-      return this.#adapter.readBytes(path, options);
-    }
-    const entry = (await this.files()).find((file) => file.path === path);
-    if (!entry) {
-      return null;
-    }
-    const content = await this.read(entry.id, options);
-    if (content.kind === "text") {
-      return new TextEncoder().encode(content.text);
-    }
-    if (content.kind === "stale") {
-      return null;
-    }
-    if (content.kind === "binary") {
+    if (!this.#adapter.readBytes) {
       throw new WorkspaceSourceUnsupportedError(
         this.source.kind,
-        "reading binary bytes"
+        "reading raw bytes"
       );
     }
-    throw new WorkspaceSourceUnavailableError(content.reason, {
-      issue: content.kind,
-    });
+    return this.#adapter.readBytes(path, options);
   }
 
   async readText(
@@ -321,71 +305,17 @@ export class Workspace {
           `Invalid relative workspace path: ${path}`
         );
       }
+      if (!this.#adapter.writeBytes) {
+        throw new WorkspaceSourceUnsupportedError(
+          this.source.kind,
+          "writing files"
+        );
+      }
       const bytes =
         typeof data === "string" ? new TextEncoder().encode(data) : data;
-      if (this.#adapter.writeBytes) {
-        await this.#adapter.writeBytes(path, bytes, options);
-      } else {
-        await this.#writeBytesFallback(path, bytes, options);
-      }
-      await this.#observeSource(workspace, options).catch((error: unknown) => {
-        if (isSignalAbort(error, options?.signal) || isAbortError(error)) {
-          throw error;
-        }
-      });
+      await this.#adapter.writeBytes(path, bytes, options);
+      await this.#observeSource(workspace, options);
     });
-  }
-
-  async #writeBytesFallback(
-    path: string,
-    bytes: Uint8Array,
-    options?: WorkspaceOperationOptions
-  ): Promise<void> {
-    if (!(this.#adapter.writeFile || this.#adapter.insertFile)) {
-      throw new WorkspaceSourceUnsupportedError(
-        this.source.kind,
-        "writing files"
-      );
-    }
-    const existing = (await this.files()).find((file) => file.path === path);
-    if (existing && this.#adapter.writeFile) {
-      let outcome = await this.#adapter.writeFile(
-        existing,
-        bytes,
-        existing.digest,
-        options
-      );
-      if (outcome.kind === "conflict") {
-        outcome = await this.#adapter.writeFile(
-          existing,
-          bytes,
-          outcome.current.digest,
-          options
-        );
-      }
-      if (outcome.kind !== "written") {
-        throw new InvalidWorkspaceInputError(
-          outcome.kind === "conflict"
-            ? `Conflict writing ${path}`
-            : outcome.reason
-        );
-      }
-      return;
-    }
-    if (!this.#adapter.insertFile) {
-      throw new WorkspaceSourceUnsupportedError(
-        this.source.kind,
-        "creating files"
-      );
-    }
-    const outcome = await this.#adapter.insertFile(path, bytes, options);
-    if (outcome.kind !== "written") {
-      throw new InvalidWorkspaceInputError(
-        outcome.kind === "conflict"
-          ? `Conflict writing ${path}`
-          : outcome.reason
-      );
-    }
   }
 
   save(

@@ -250,15 +250,6 @@ Object.defineProperties(createWorkspace, {
       return currentWorkspaceHandle().root;
     },
   },
-  withWorktree: {
-    enumerable: true,
-    value(...args: unknown[]) {
-      const active = currentWorkspaceHandle();
-      return (active.withWorktree as (...values: unknown[]) => unknown)(
-        ...args
-      );
-    },
-  },
 });
 
 export const workspace: WorkspaceResource =

@@ -405,9 +405,8 @@ const loaded = await workspace.load({ path: "../docs" });
   `workspace({ path })`, and `await workspace.load(...)`): `root`, `files()`,
   `entries()`, `read(pathOrId)`, `readText(path)`, `readBytes(path)`,
   `write(path, data)`, `save({ fileId, text, expectedDigest })`,
-  `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`,
-  `withWorktree(options?, fn)`, and `git` (`status`, `head`, `isDirty`,
-  `hasBranch`, `withWorktree`, `worktree`, `worktrees`).
+  `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`, and `git`
+  (`status`, `diff`, `hasBranch`, `withWorktree`, `worktree`).
 - `workspace.current` remains available as an alias for the current workspace
   handle.
 - Observable via `observe(workspace, ...)`.

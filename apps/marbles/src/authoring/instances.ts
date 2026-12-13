@@ -645,12 +645,6 @@ export function workspaceInstance(
     ...methods,
     git: { get: () => git },
     root: { get: root },
-    withWorktree: {
-      value: (...args: unknown[]) =>
-        loaded().then((handle) =>
-          (handle.withWorktree as (...values: unknown[]) => unknown)(...args)
-        ),
-    },
   }) as WorkspaceInstance;
 }
 

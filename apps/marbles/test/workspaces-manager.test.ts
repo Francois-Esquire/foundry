@@ -84,8 +84,6 @@ it("keeps its own run and moves it into the worktree", async () => {
     );
     expect(seen.store?.bindings).toBe(own.bindings);
     expect(seen.store?.cwd).toBe(seen.root);
-    expect(seen.store?.workspace?.root).toBe(seen.root);
-    expect(seen.store?.worktree?.root).toBe(seen.root);
   } finally {
     await manager.close();
     rmSync(home, { force: true, recursive: true });
@@ -93,7 +91,7 @@ it("keeps its own run and moves it into the worktree", async () => {
   }
 });
 
-it("exposes flattened workspace file helpers and scopes ambient workspace, run, and git inside withWorktree", async () => {
+it("exposes flattened workspace file helpers and keeps workspace.current as alias", async () => {
   const root = realpathSync(await seedRepository());
   mkdirSync(join(root, ".foundry"), { recursive: true });
   writeFileSync(join(root, ".foundry", "briefing.json"), '{"ok":true}\n');
@@ -111,53 +109,13 @@ it("exposes flattened workspace file helpers and scopes ambient workspace, run, 
     const bytes = await workspace.readBytes("pixel.bin");
     const byPath = await workspace.read("notes.md");
 
-    const zeroOptions = await workspace.withWorktree(async (wt) => {
-      await wt.write("notes.md", "worktree edit\n");
-      await wt.write("nested/bin.dat", new Uint8Array([0x00, 0xff, 0x42]));
-      const execRoot = realpathSync(
-        (await run.exec(["git", "rev-parse", "--show-toplevel"])).stdout.trim()
-      );
-      return {
-        ambientMatchesWt: workspace.root === wt.root,
-        ambientNotes: await workspace.readText("notes.md"),
-        branch: wt.branch,
-        currentMatchesWt: workspace.current.root === wt.root,
-        dirty: await wt.git.isDirty(),
-        execRootMatchesWt: execRoot === wt.root,
-        head: await wt.git.head(),
-        nestedBin: Array.from(
-          (await workspace.readBytes("nested/bin.dat")) ?? []
-        ),
-        repoMatchesOuter: realpathSync(wt.repository) === outerRoot,
-        runCwdMatchesWt: run.cwd === wt.root,
-        runWorkspaceMatchesWt: run.workspace?.root === wt.root,
-        runWorktreeMatchesWt: run.worktree?.root === wt.root,
-        wtNotes: await wt.readText("notes.md"),
-      };
-    });
-
-    const firstPass = await workspace.withWorktree(
-      { branch: "feat/revise", reuse: true },
-      async (wt) => {
-        await wt.write("feature.txt", "pass 1\n");
-        await run.exec(["git", "add", "feature.txt"]);
-        await run.exec(["git", "commit", "-m", "pass 1"]);
-        return { branch: wt.branch, head: await wt.git.head() };
-      }
+    await workspace.write("notes.md", "updated notes\n");
+    await workspace.write("nested/bin.dat", new Uint8Array([0x00, 0xff, 0x42]));
+    const updatedNotes = await workspace.readText("notes.md");
+    const nestedBin = Array.from(
+      (await workspace.readBytes("nested/bin.dat")) ?? []
     );
-
-    const secondPass = await workspace.withWorktree(
-      { branch: "feat/revise", reuse: true },
-      async (wt) => {
-        const status = await wt.git.status();
-        return {
-          branch: wt.branch,
-          detached: status.kind === "repository" ? status.detached : null,
-          featureText: await workspace.readText("feature.txt"),
-          head: await wt.git.head(),
-        };
-      }
-    );
+    const gitStatus = await workspace.git.status();
 
     return {
       aliasMatches,
@@ -165,14 +123,12 @@ it("exposes flattened workspace file helpers and scopes ambient workspace, run, 
       bytesLength: bytes?.byteLength,
       dotfile,
       fileCount: files.length,
-      firstPass,
+      gitKind: gitStatus.kind,
       missing,
+      nestedBin,
       notes,
-      outerNotesAfter: await workspace.readText("notes.md"),
-      outerRootAfter: workspace.root === outerRoot,
       readme,
-      secondPass,
-      zeroOptions,
+      updatedNotes,
     };
   });
 
@@ -202,36 +158,15 @@ it("exposes flattened workspace file helpers and scopes ambient workspace, run, 
     expect(result.missing, "readText returns null when missing").toBeNull();
     expect(result.bytesLength, "readBytes returns raw bytes").toBe(3);
     expect(result.byPathKind, "read() accepts repo-relative path").toBe("text");
-    expect(result.zeroOptions, "withWorktree without options").toMatchObject({
-      ambientMatchesWt: true,
-      ambientNotes: "worktree edit\n",
-      branch: null,
-      currentMatchesWt: true,
-      dirty: true,
-      execRootMatchesWt: true,
-      nestedBin: [0x00, 0xff, 0x42],
-      repoMatchesOuter: true,
-      runCwdMatchesWt: true,
-      runWorkspaceMatchesWt: true,
-      runWorktreeMatchesWt: true,
-      wtNotes: "worktree edit\n",
-    });
-    expect(result.firstPass.branch, "first reuse pass creates branch").toBe(
-      "feat/revise"
+    expect(result.updatedNotes, "write() overwrites existing file").toBe(
+      "updated notes\n"
     );
-    expect(result.secondPass, "second reuse pass checks out branch").toEqual({
-      branch: "feat/revise",
-      detached: false,
-      featureText: "pass 1\n",
-      head: result.firstPass.head,
-    });
-    expect(result.outerRootAfter, "ambient workspace reverts after exit").toBe(
-      true
+    expect(result.nestedBin, "write() creates nested binary file").toEqual([
+      0x00, 0xff, 0x42,
+    ]);
+    expect(result.gitKind, "workspace.git exposes repository handle").toBe(
+      "repository"
     );
-    expect(
-      result.outerNotesAfter,
-      "worktree edit did not mutate main checkout"
-    ).toBe("initial notes\n");
   } finally {
     await engine.dispose();
     releaseEngine(engine);

@@ -77,8 +77,6 @@ export type {
   WorkspaceDefinition,
   WorkspaceGit,
   WorkspaceHandle,
-  WorktreeHandle,
-  WorktreeOptions,
 } from "~/lib/definitions/types";
 export { SessionRouteError } from "~/lib/managers/agents";
 export type {

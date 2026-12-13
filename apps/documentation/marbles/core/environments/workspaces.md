@@ -31,8 +31,8 @@ Available operations on `workspace` (and any workspace handle) include:
 - **Catalog & inspection:** `root`, `files()`, `entries()`,
   `save({ fileId, text, expectedDigest })`, `createFile({ path, text })`,
   `refresh()`, `scan()`, `summary()`.
-- **Git & worktrees:** `withWorktree(options?, fn)` and `git` (`status`,
-  `head`, `isDirty`, `hasBranch`, `withWorktree`, `worktree`, `worktrees`).
+- **Git & worktrees:** `git` (`status`, `diff`, `hasBranch`, `withWorktree`,
+  `worktree`).
 
 ## Additional workspaces (`workspace({ path })`)
 
@@ -68,7 +68,6 @@ workflow("fix-issue")
     worktree: {
       base: "main",
       branch: ({ runId }) => `marbles/${runId}`,
-      reuse: false,          // true checks out an existing branch instead of failing
       cleanup: "on-success", // "always" | "on-success" | "never"
       ifNotGit: "skip",      // "skip" | "error"
     },
@@ -77,40 +76,23 @@ workflow("fix-issue")
 ```
 
 Every step in the run inherits that worktree via `run.cwd`, `run.worktree`,
-`run.workspace`, and `workspace`.
+and `workspace`.
 
-### 2. Scoped worktree inside a step (`workspace.withWorktree`)
-
-`workspace.withWorktree` defaults to `{ base: "HEAD" }`, so options are
-optional:
+### 2. Scoped worktree inside a step (`withWorktree`)
 
 ```ts
-import { step, workspace } from "@foundry.sh/marbles";
+import { run, step, workspace } from "@foundry.sh/marbles";
 
 export const inspectCommit = step("inspect-commit").do(() =>
-  workspace.withWorktree(async (checkout) => {
-    const revision = await checkout.git.head();
-    const readme = await checkout.readText("README.md");
-    return { revision, checkout: checkout.root, hasReadme: readme !== null };
+  workspace.git.withWorktree({ base: "HEAD" }, async (checkout) => {
+    const result = await run.exec(["git", "rev-parse", "HEAD"]);
+    return { revision: result.stdout.trim(), checkout: checkout.root };
   })
 );
 ```
 
-To create or resume a branch, pass `{ base?, branch?, reuse? }`:
-
-```ts
-await workspace.withWorktree({ branch: "feat/fix", reuse: true }, async (checkout) => {
-  const dirty = await checkout.git.isDirty();
-  return { branch: checkout.branch, dirty };
-});
-```
-
-- The callback receives a `WorktreeHandle` with `root`, `branch`, `repository`,
-  `git`, `worktree`, and all workspace file helpers (`readText`, `readBytes`,
-  `write`, `files`, etc.).
-- Ambient `workspace`, `run.cwd`, `run.workspace`, `run.worktree`,
-  `run.exec(...)`, agent sessions, and `sandbox({ mount: "." })` opened inside
-  the callback automatically target the worktree directory.
+- Commands, agent sessions, and `sandbox({ mount: "." })` opened inside the
+  callback automatically use the worktree directory.
 - Uncommitted files disappear when the worktree is cleaned up. Return a commit
   SHA or persist an [artifact](/marbles/core/artifacts) before cleanup so
   downstream steps have durable evidence.

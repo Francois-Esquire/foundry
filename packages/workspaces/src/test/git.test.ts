@@ -17,7 +17,6 @@ import { makeRepository, runGit } from "./helpers/git";
 import { registration, seed } from "./helpers/records";
 
 const UNAVAILABLE_REASON = /^Could not read Git state \(.+\)$/;
-const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 
 type Flag = "staged" | "unstaged" | "untracked";
 
@@ -366,51 +365,6 @@ describe("Git worktrees", () => {
       Promise.resolve(tree.root)
     );
     expect(seen.startsWith(home), "withWorktree body ran in home").toBe(true);
-    const defaultHead = await repo.head();
-    expect(defaultHead, "head SHA").toMatch(FULL_SHA_RE);
-    expect(await repo.isDirty(), "clean repo is not dirty").toBe(false);
-    const zeroOpts = await repo.withWorktree(async (tree) => {
-      await writeFile(join(tree.root, "scratch.txt"), "dirty\n");
-      return {
-        branch: tree.branch,
-        dirty: await tree.isDirty(),
-        head: await tree.head(),
-      };
-    });
-    expect(zeroOpts, "withWorktree without options defaults to HEAD").toEqual({
-      branch: null,
-      dirty: true,
-      head: defaultHead,
-    });
-    const firstPass = await repo.withWorktree(
-      { branch: "reusable", home, reuse: true },
-      async (tree) => {
-        await writeFile(join(tree.root, "step.txt"), "one\n");
-        await runGit(tree.root, "add", "step.txt");
-        await runGit(tree.root, "commit", "-m", "step one");
-        return { branch: tree.branch, head: await tree.head() };
-      }
-    );
-    expect(firstPass.branch, "first reuse creates branch").toBe("reusable");
-    const secondPass = await repo.withWorktree(
-      { branch: "reusable", home, reuse: true },
-      async (tree) => ({
-        branch: tree.branch,
-        head: await tree.head(),
-        status: await tree.status(),
-      })
-    );
-    expect(secondPass.branch, "second reuse checks out existing branch").toBe(
-      "reusable"
-    );
-    expect(secondPass.head, "second reuse starts at previous commit").toBe(
-      firstPass.head
-    );
-    expect(secondPass.status, "second reuse is not detached").toMatchObject({
-      branch: "reusable",
-      detached: false,
-      kind: "repository",
-    });
     await expect(
       repo.withWorktree({ base: "main", home }, () =>
         Promise.reject(new Error("body failed"))

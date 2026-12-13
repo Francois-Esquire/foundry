@@ -7,15 +7,12 @@ import type {
   WorkspaceDefinition,
   WorkspaceGit,
   WorkspaceHandle,
-  WorkspaceWorktree,
-  WorktreeHandle,
   WorktreeOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
-import type { RunEnvironment } from "~/lib/runs/environment";
 import { current } from "~/lib/runs/scope";
 
 export type PortableWorkspace = Pick<
@@ -90,43 +87,13 @@ function resolveWorkspacePath(root: string, target: string): string {
   return normalizePosix(raw.replaceAll("\\", "/"));
 }
 
-function worktreeEnvironment(
-  base: RunEnvironment,
-  workspace: WorkspaceHandle,
-  worktree: WorkspaceWorktree
-): RunEnvironment {
-  return {
-    get cwd() {
-      return worktree.root;
-    },
-    dispose: (outcome) => base.dispose(outcome),
-    prepare: () => base.prepare(),
-    get profile() {
-      return base.profile;
-    },
-    sandbox: () => base.sandbox(),
-    get sandboxConfigured() {
-      return base.sandboxConfigured;
-    },
-    sharedInstance: (definition) => base.sharedInstance(definition),
-    get workspace() {
-      return workspace;
-    },
-    workspaceRoot: worktree.root,
-    get worktree() {
-      return worktree;
-    },
-  };
-}
-
 function wrapGit<G extends WorkspaceGit>(
   target: G,
   worktreeHome: string | undefined,
   context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined,
-  handleForWorktree: (worktree: WorkspaceWorktree) => WorkspaceHandle
+  ensureDir: ((path: string) => void) | undefined
 ): G {
-  const withHome = (options: WorktreeOptions = {}): WorktreeOptions => {
+  const withHome = (options: WorktreeOptions): WorktreeOptions => {
     const home = options.home ?? worktreeHome;
     if (home === undefined) {
       return options;
@@ -135,60 +102,28 @@ function wrapGit<G extends WorkspaceGit>(
     return { ...options, home };
   };
   const wrap = <W extends WorkspaceGit>(worktree: W) =>
-    wrapGit(worktree, worktreeHome, context, ensureDir, handleForWorktree);
-  const withWorktree = (
-    optionsOrBody:
-      | WorktreeOptions
-      | ((worktree: WorkspaceWorktree) => Promise<unknown>),
-    maybeBody?: (worktree: WorkspaceWorktree) => Promise<unknown>
-  ): Promise<unknown> => {
-    const options = typeof optionsOrBody === "function" ? {} : optionsOrBody;
-    const body =
-      typeof optionsOrBody === "function" ? optionsOrBody : maybeBody;
-    if (body === undefined) {
-      throw new TypeError("withWorktree(): a callback function is required");
-    }
-    return target.withWorktree(withHome(options), (worktree) => {
-      const wrapped = wrap(worktree);
-      const wtWorkspace = handleForWorktree(wrapped);
-      const store = current.getStore();
-      const run = () =>
-        withinDurableContext(
-          [
-            "workspace",
-            target.root,
-            "worktree",
-            options.branch ?? options.base ?? "HEAD",
-          ],
-          () => body(wrapped)
-        );
-      return store &&
-        (context === undefined || store.bindings.context === context)
-        ? current.run(
-            {
-              ...store,
-              cwd: wrapped.root,
-              ...(store.environment === undefined
-                ? {}
-                : {
-                    environment: worktreeEnvironment(
-                      store.environment,
-                      wtWorkspace,
-                      wrapped
-                    ),
-                  }),
-              workspace: wtWorkspace,
-              worktree: wrapped,
-            },
-            run
-          )
-        : withinContext(context, run);
-    });
-  };
+    wrapGit(worktree, worktreeHome, context, ensureDir);
   const overrides: Partial<WorkspaceGit> = {
-    withWorktree: withWorktree as WorkspaceGit["withWorktree"],
-    worktree: async (options = {}) =>
-      wrap(await target.worktree(withHome(options))),
+    withWorktree: (options, body) =>
+      target.withWorktree(withHome(options), (worktree) => {
+        const wrapped = wrap(worktree);
+        const store = current.getStore();
+        const run = () =>
+          withinDurableContext(
+            [
+              "workspace",
+              target.root,
+              "worktree",
+              options.branch ?? options.base,
+            ],
+            () => body(wrapped)
+          );
+        return store &&
+          (context === undefined || store.bindings.context === context)
+          ? current.run({ ...store, cwd: worktree.root }, run)
+          : withinContext(context, run);
+      }),
+    worktree: async (options) => wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
   };
   return new Proxy(target, {
@@ -210,8 +145,7 @@ function handle(
   gitOf: () => WorkspaceGit | undefined,
   worktreeHome: string | undefined,
   context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined,
-  handleForWorktree: (worktree: WorkspaceWorktree) => WorkspaceHandle
+  ensureDir: ((path: string) => void) | undefined
 ): WorkspaceHandle {
   const target: Record<string, unknown> = { root };
   for (const name of WORKSPACE_METHODS) {
@@ -229,40 +163,9 @@ function handle(
           `${root} is not a git repository; workspaces.*.git needs one`
         );
       }
-      return wrapGit(
-        found,
-        worktreeHome,
-        context,
-        ensureDir,
-        handleForWorktree
-      );
+      return wrapGit(found, worktreeHome, context, ensureDir);
     },
   });
-  target.withWorktree = (
-    optionsOrBody:
-      | WorktreeOptions
-      | ((worktree: WorktreeHandle) => Promise<unknown>),
-    maybeBody?: (worktree: WorktreeHandle) => Promise<unknown>
-  ) => {
-    const options = typeof optionsOrBody === "function" ? {} : optionsOrBody;
-    const body =
-      typeof optionsOrBody === "function" ? optionsOrBody : maybeBody;
-    if (body === undefined) {
-      throw new TypeError("withWorktree(): a callback function is required");
-    }
-    return (target as unknown as WorkspaceHandle).git.withWorktree(
-      options,
-      (wt) => {
-        const wtWorkspace = handleForWorktree(wt);
-        const wtHandle = Object.create(wtWorkspace, {
-          branch: { enumerable: true, value: wt.branch },
-          repository: { enumerable: true, value: wt.repository },
-          worktree: { enumerable: true, value: wt },
-        }) as WorktreeHandle;
-        return body(wtHandle);
-      }
-    );
-  };
   return target as unknown as WorkspaceHandle;
 }
 
@@ -282,8 +185,7 @@ export class WorkspacesManager implements ScopedWorkspaces {
       () => deps.gitAt?.(deps.root),
       deps.worktreeHome,
       deps.context,
-      deps.ensureDir,
-      (wt) => this.handleFor(wt.root, wt)
+      deps.ensureDir
     );
   }
 
@@ -309,8 +211,7 @@ export class WorkspacesManager implements ScopedWorkspaces {
           git,
           this.#deps.worktreeHome,
           this.#deps.context,
-          this.#deps.ensureDir,
-          (wt) => this.handleFor(wt.root, wt)
+          this.#deps.ensureDir
         );
   }
 
@@ -326,8 +227,7 @@ export class WorkspacesManager implements ScopedWorkspaces {
       () => gitOverride ?? this.#deps.gitAt?.(resolved),
       this.#deps.worktreeHome,
       this.#deps.context,
-      this.#deps.ensureDir,
-      (wt) => this.handleFor(wt.root, wt)
+      this.#deps.ensureDir
     );
   }
 
@@ -348,8 +248,7 @@ export class WorkspacesManager implements ScopedWorkspaces {
         () => workspace.git,
         this.#deps.worktreeHome,
         this.#deps.context,
-        this.#deps.ensureDir,
-        (wt) => this.handleFor(wt.root, wt)
+        this.#deps.ensureDir
       ),
       { id: workspace.id, source: workspace.source }
     );
@@ -359,10 +258,10 @@ export class WorkspacesManager implements ScopedWorkspaces {
     const manager = this;
     return {
       get current(): WorkspaceHandle {
-        const store = current.getStore();
         const env =
-          store?.environment ?? ambient.currentWorkflow.get()?.environment;
-        return store?.workspace ?? env?.workspace ?? manager.current;
+          current.getStore()?.environment ??
+          ambient.currentWorkflow.get()?.environment;
+        return env?.workspace ?? manager.current;
       },
       load: (ref) => this.load(ref),
     };
