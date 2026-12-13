@@ -1,95 +1,48 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
-import { StringDecoder } from "node:string_decoder";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
-import {
-  compareStarts,
-  isGone,
-  lookProcesses,
-  type ProcessIdentity,
-  sameProcess,
-  nodeStartedAt as startOf,
-} from "@foundry/lib/node/process-identity";
-import { readExecution } from "~/database/executions";
-import { GenerationRecords } from "~/database/generations";
-import type { MarblesDatabase } from "~/database/open";
-import { openHostDatabase } from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { isGone } from "@foundry/lib/node/process-identity";
 import type { Layout } from "~/layout";
-import type { ActivityRecord } from "~/lib/sandbox/activities";
-import type { WorkspaceSummary } from "~/model/connection";
-import type { LiveRun } from "~/model/dashboard";
 import { Channel, socketTransport } from "~/process/channel";
 import {
-  type CommandMethod,
-  commandStartsWork,
-  DaemonCommandError,
-  dispatchCommand,
-  isCommandMethod,
-  isDaemonLifecycleCommand,
-  isWorkspaceExecutionCommand,
-} from "~/process/contract";
+  type GenerationProcess,
+  identityOf,
+  spawnGenerationProcess,
+  stopGenerationProcess,
+  withTimeout,
+} from "~/process/child";
 import {
-  type SetupDraftParams,
-  workspaceIdSchema,
-} from "~/process/contract-schemas";
-import {
-  differences,
-  FileDigests,
-  type Fingerprint,
-  fingerprintOf,
-  installationDigest,
-  printNow,
-  type WorkspacePrint,
-  watching,
-  withRead,
-} from "~/process/fingerprint";
-import type { ProcessInstance } from "~/process/instance";
-import { claimProcess, STATE_MODE } from "~/process/instance";
+  claimProcess,
+  readProcessGenerations,
+  STATE_MODE,
+} from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
   DAEMON_METHODS,
   GENERATION_METHODS,
   GENERATION_NOTIFICATIONS,
   GENERATION_STOP_TIMEOUT_MS,
-  generationCommandEnvelope,
   type HelloResult,
-  hostResultSchema,
-  type LoadResult,
   lineParamsSchema,
-  liveWorkSnapshotSchema,
   loadResultSchema,
-  MAX_LINE_BYTES,
+  PEER_GONE_CODE,
   PROTOCOL,
-  readParamsSchema,
+  RemoteError,
   registerParamsSchema,
+  STEWARD_METHODS,
+  STEWARD_NOTIFICATIONS,
+  STEWARD_RETRY_RETIRING_CODE,
+  type StewardGeneration,
+  type StewardPeer,
+  type StewardReloadResult,
+  type StewardStatus,
   startResultSchema,
-  type WorkspaceLoadResult,
+  stewardPeerCallParamsSchema,
+  stewardReloadParamsSchema,
+  subscriptionParamsSchema,
 } from "~/process/protocol";
-import { canonicalWorkspacePlacement } from "~/process/resolve";
-import {
-  recordedSummary,
-  workspaceLifecycleCommands,
-} from "~/process/routes/workspaces";
-import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
-import { recordSpawned } from "~/process/spawned";
-import {
-  insideState,
-  type Workspace,
-  type WorkspaceRecord,
-} from "~/state/workspace";
-import { liveActivities } from "~/workspace/live-work";
-import { DEFAULT_SOURCE } from "~/workspace/source";
 import { version } from "../../package.json";
 
 export interface DaemonClock {
@@ -107,63 +60,9 @@ export interface DaemonOptions {
 export interface Daemon {
   close(): Promise<void>;
   readonly closed: Promise<void>;
-  idle(): Promise<{
-    readonly reasons: readonly string[];
-    readonly scheduled: boolean;
-  }>;
+  idle(): Promise<{ readonly scheduled: boolean }>;
   readonly pid: number;
-  pollNow(): Promise<boolean>;
   readonly socket: string;
-  sweepNow(): Promise<void>;
-}
-
-const STOP_TIMEOUT_MS = GENERATION_STOP_TIMEOUT_MS;
-const READY_TIMEOUT_MS = 120_000;
-const SWITCH_DEBOUNCE_MS = 500;
-const SOURCE_POLL_MS = 1000;
-const INSTALLATION_POLL_MS = 5000;
-const REPLACE_MIN_MS = 1000;
-const REPLACE_MAX_MS = 30_000;
-const STABLE_MS = 30_000;
-const HELD_RETRY_MS = 200;
-const SWEEP_MS = 2000;
-const HELD_WAIT_MS = 30_000;
-const LIVE_WORK_WAIT_MS = 2000;
-const STDERR_TAIL = 20;
-const CLAIM_CHECK_MS = 5000;
-
-function generationEntry(): string {
-  return fileURLToPath(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./generation.ts" : "./generation.js",
-      import.meta.url
-    )
-  );
-}
-
-interface Generation {
-  channel?: Channel;
-  readonly child: ChildProcess;
-  exit?: { readonly clean: boolean; readonly why: string };
-  readonly exited: Promise<void>;
-  fingerprint: Fingerprint;
-  readonly hosts: Set<string>;
-  identity?: ProcessIdentity;
-  readonly number: number;
-  readonly registered: PromiseWithResolvers<Channel>;
-  role: "candidate" | "current" | "retiring";
-  since?: number;
-  readonly spawnedAs: ProcessIdentity | undefined;
-  readonly started: PromiseWithResolvers<void>;
-  readonly tail: string[];
-  readonly token: string;
-}
-
-interface Hosted {
-  detaching?: Promise<void>;
-  setup?: SetupDraftParams;
-  readonly source: string;
-  summary: WorkspaceSummary;
 }
 
 interface Client {
@@ -171,111 +70,45 @@ interface Client {
   readonly subscriptions: Set<string>;
 }
 
-const RUN_METHODS = new Set<CommandMethod>([
-  "runs.abort",
-  "runs.cancel",
-  "runs.pause",
-  "runs.resume",
-  "runs.send",
-  "runs.steer",
-]);
-
-const HELD_METHODS = new Set<CommandMethod>(["activities.stop", "feed.answer"]);
-
-const GATHERING_METHODS = new Set<CommandMethod>(["dashboard.snapshot"]);
-
-function rawField(params: unknown, key: string): string | undefined {
-  if (typeof params !== "object" || params === null) {
-    return undefined;
-  }
-  const value = (params as Record<string, unknown>)[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
+interface SwapRequest {
+  readonly ensureOnly?: boolean;
+  readonly fingerprint?: string;
+  readonly force?: boolean;
+  readonly params?: unknown;
+  readonly reason: string;
+  readonly sender?: GenerationProcess;
 }
 
-function timeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
-  });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
-}
+const STOP_MS = GENERATION_STOP_TIMEOUT_MS;
+const READY_MS = 120_000;
+const REPLACE_MIN_MS = 1000;
+const REPLACE_MAX_MS = 30_000;
+const STABLE_MS = 30_000;
+const CLAIM_CHECK_MS = 5000;
+const STOPPING_MSG =
+  "the Marbles process is stopping; retry once it has exited";
 
-const TRUNCATED = `[line truncated at ${String(MAX_LINE_BYTES)} bytes]`;
-
-export function lines(onLine: (line: string) => void): (chunk: Buffer) => void {
-  const decoder = new StringDecoder("utf8");
-  let buffer = "";
-  let size = 0;
-  let cut = false;
-  const take = (piece: string): void => {
-    if (cut || piece === "") {
-      return;
-    }
-    const bytes = Buffer.byteLength(piece);
-    if (size + bytes <= MAX_LINE_BYTES) {
-      buffer += piece;
-      size += bytes;
-      return;
-    }
-    const head = new StringDecoder("utf8").write(
-      Buffer.from(piece).subarray(0, MAX_LINE_BYTES - size)
-    );
-    onLine(`${buffer}${head} ${TRUNCATED}`);
-    buffer = "";
-    size = 0;
-    cut = true;
-  };
-  return (chunk) => {
-    const text = decoder.write(chunk);
-    let start = 0;
-    let newline = text.indexOf("\n");
-    while (newline !== -1) {
-      take(text.slice(start, newline));
-      if (!cut) {
-        onLine(buffer);
-      }
-      buffer = "";
-      size = 0;
-      cut = false;
-      start = newline + 1;
-      newline = text.indexOf("\n", start);
-    }
-    take(text.slice(start));
-  };
-}
-
-const NO_OWNER_HERE: unique symbol = Symbol("no generation here owns the run");
-
-function isMoving(error: unknown): boolean {
-  return error instanceof Error && MOVING_ERRORS.has(error.name);
-}
-
-const MOVING_ERRORS = new Set(["EngineRetiringError"]);
-
-function settledStart(generation: Generation | undefined): Promise<void> {
-  return (
-    generation?.started.promise.then(
-      () => undefined,
-      () => undefined
-    ) ?? Promise.resolve()
+const defaultEntry = (): string =>
+  fileURLToPath(
+    new URL(
+      import.meta.url.endsWith(".ts") ? "./generation.ts" : "./generation.js",
+      import.meta.url
+    )
   );
-}
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+const msg = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const codedError = (code: string, text: string): Error =>
+  Object.assign(new Error(text), { code });
 
 async function everyOf<T>(
   items: readonly T[],
   step: (item: T) => unknown
 ): Promise<void> {
-  const settled = await Promise.allSettled(
-    items.map(async (item) => {
-      await step(item);
-    })
-  );
+  const settled = await Promise.allSettled(items.map((item) => step(item)));
   const failed = settled.find(
-    (result): result is PromiseRejectedResult => result.status === "rejected"
+    (r): r is PromiseRejectedResult => r.status === "rejected"
   );
   if (failed !== undefined) {
     throw failed.reason;
@@ -285,1848 +118,702 @@ async function everyOf<T>(
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const { layout } = options;
   const print = options.print ?? (() => undefined);
-  const script = options.generationEntry ?? generationEntry();
+  const safePrint = (line: string): void => {
+    try {
+      print(line);
+      // biome-ignore lint/suspicious/noEmptyBlockStatements: background log callbacks must not cause unhandled rejections.
+    } catch {}
+  };
+  const script = options.generationEntry ?? defaultEntry();
   mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
   mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
   chmodSync(layout.state, STATE_MODE);
-  const claim: ProcessInstance = claimProcess(layout.state, {
+  const priorGenerations = readProcessGenerations(layout.state);
+  const claim = claimProcess(layout.state, {
     artifacts: layout.artifacts,
     host: "daemon",
     socket: layout.socket,
     version,
   });
-  let database: MarblesDatabase;
-  try {
-    database = await openHostDatabase(layout.state, { daemonOwned: true });
-  } catch (error) {
-    try {
-      claim.release();
-    } catch {
-      // biome-ignore lint/style/useErrorCause: Preserve the original database initialization error.
-      throw error;
+  const clock: DaemonClock = options.clock ?? {
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+  };
+
+  let nextId = 1;
+  const orphans: StewardGeneration[] = [];
+  for (const prior of priorGenerations) {
+    if (
+      prior.pid > 0 &&
+      prior.started !== null &&
+      !isGone({ pid: prior.pid, started: prior.started })
+    ) {
+      orphans.push({ ...prior, role: "retiring" });
+      const numericId = Number(prior.id);
+      if (Number.isInteger(numericId) && numericId >= nextId) {
+        nextId = numericId + 1;
+      }
     }
-    throw error;
   }
-  const registry = new WorkspaceRegistry({
-    acceptWorkspace: (workspaceId) => insideState(layout.state, workspaceId),
-    database: database.database,
-  });
-  const records = new GenerationRecords({
-    database: database.database,
-    liveness: NODE_OWNER_LIVENESS,
-  });
-  let hostsWritten: Promise<void> = Promise.resolve();
-  const hostsDue = new Set<Generation>();
-  const currentDue = new Set<Generation>();
-  let hostsTimer: unknown;
-  let hostsDelay = REPLACE_MIN_MS;
-  const hosted = new Map<string, Hosted>();
-  const generations = new Set<Generation>();
-  let current: Generation | undefined;
-  let standby: Generation | undefined;
-  let standbyStarting: Promise<Generation> | undefined;
+  const generations = new Set<GenerationProcess>();
+  let current: GenerationProcess | undefined;
+  let refusedFingerprint: string | undefined;
+  let lastFailure: string | undefined;
   const clients = new Set<Client>();
   const sockets = new Set<Socket>();
-  const { startedAt } = claim;
   let closing: Promise<void> | undefined;
   let stopping = false;
-  let refused: Fingerprint | undefined;
-  const digests = new FileDigests();
-  const ignored = new Set(
-    [layout.home, layout.state, layout.artifacts].flatMap((path) => {
-      const resolved = resolvePath(path);
-      try {
-        return [resolved, realpathSync(resolved)];
-      } catch {
-        return [resolved];
-      }
-    })
-  );
-  let installation = installationDigest(script, version);
-  let installationAt = Date.now();
-  const clock: DaemonClock = options.clock ?? {
-    clearTimeout: (handle) =>
-      clearTimeout(handle as ReturnType<typeof setTimeout>),
-    setTimeout: (work, ms) => setTimeout(work, ms),
-  };
-  let switchTimer: unknown;
-  let switchForced = false;
-  const switchReasons: string[] = [];
-  let switchRunning = false;
+  let swapRunning = false;
+  let replaceTimer: unknown;
   let replaceDelay = REPLACE_MIN_MS;
+  let turn: Promise<unknown> = Promise.resolve();
+  let ensuring: Promise<GenerationProcess> | undefined;
+  const lockPath = join(layout.state, "locks", "process");
 
   const hello: HelloResult = {
     artifacts: layout.artifacts,
     pid: process.pid,
     protocol: PROTOCOL,
-    startedAt,
+    startedAt: claim.startedAt,
     state: layout.state,
     version,
   };
 
-  function publish(workspace: Hosted): void {
-    for (const client of clients) {
-      if (client.subscriptions.has(workspace.summary.id)) {
-        client.channel.notify(
-          CLIENT_NOTIFICATIONS.workspace,
-          workspace.summary
-        );
-      }
-    }
-  }
-
-  function setState(
-    workspace: Hosted,
-    state: WorkspaceSummary["state"],
-    changes: { readonly error?: string; readonly pid?: number } = {}
-  ): void {
-    const { error: _error, pid: _pid, ...rest } = workspace.summary;
-    const pid = changes.pid ?? workspace.summary.pid;
-    const next: WorkspaceSummary = {
-      ...rest,
-      ...(changes.error === undefined ? {} : { error: changes.error }),
-      ...(pid === undefined || state === "stopped" ? {} : { pid }),
-      state,
-    };
-    const same =
-      workspace.summary.state === next.state &&
-      workspace.summary.error === next.error &&
-      workspace.summary.pid === next.pid;
-    workspace.summary = next;
-    if (!same) {
-      publish(workspace);
-    }
-  }
-
-  function forwardLine(id: string | undefined, line: string): void {
-    print(`[${id ?? "marbles"}] ${line}`);
-    if (id === undefined) {
-      return;
-    }
-    for (const client of clients) {
-      if (client.subscriptions.has(id)) {
-        client.channel.notify(CLIENT_NOTIFICATIONS.line, { id, line });
-      }
-    }
-  }
-
-  let turn: Promise<unknown> = Promise.resolve();
-  function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
     const next = turn.then(work);
     turn = next.catch(() => undefined);
     return next;
-  }
+  };
 
-  function refuseWhileStopping(): void {
-    if (stopping) {
-      throw new Error(
-        "the Marbles process is stopping; retry once it has exited"
-      );
+  const liveList = (): GenerationProcess[] =>
+    [...generations]
+      .filter((gen) => gen.exit === undefined)
+      .sort((a, b) => Number(b.id) - Number(a.id));
+
+  const pruneOrphans = (): boolean => {
+    const before = orphans.length;
+    for (let i = orphans.length - 1; i >= 0; i -= 1) {
+      const orphan = orphans[i];
+      if (
+        orphan === undefined ||
+        orphan.started === null ||
+        isGone({ pid: orphan.pid, started: orphan.started })
+      ) {
+        orphans.splice(i, 1);
+      }
     }
-  }
+    return orphans.length !== before;
+  };
 
-  function ask(
-    generation: Generation,
-    method: string,
-    params?: unknown
-  ): Promise<unknown> {
-    const { channel } = generation;
-    if (generation.exit !== undefined || !channel?.open) {
+  const liveSnapshots = (): StewardGeneration[] => {
+    pruneOrphans();
+    return [
+      ...liveList().map((gen) => ({
+        id: gen.id,
+        ...identityOf(gen),
+        role: gen.role,
+      })),
+      ...orphans,
+    ];
+  };
+
+  const retiringPeers = (exclude?: GenerationProcess): StewardPeer[] =>
+    liveList()
+      .filter((gen) => gen !== exclude && gen.role === "retiring")
+      .map((gen) => ({ id: gen.id, ...identityOf(gen) }));
+
+  const claimGone = (): boolean => {
+    if (holdsLock(lockPath)) {
+      return false;
+    }
+    safePrint("[marbles] the claim at the state root is gone; stopping");
+    close({ claimLost: true }).catch(() => undefined);
+    return true;
+  };
+
+  const syncStatus = (): void => {
+    if (closing !== undefined) {
+      return;
+    }
+    try {
+      if (!claim.updateGenerations(liveSnapshots())) {
+        safePrint("[marbles] the claim at the state root is gone; stopping");
+        close({ claimLost: true }).catch(() => undefined);
+      }
+      // biome-ignore lint/suspicious/noEmptyBlockStatements: mirroring to process.json is best-effort.
+    } catch {}
+  };
+
+  const notifyPeers = (): void => {
+    current?.channel?.notify(STEWARD_NOTIFICATIONS.peers, {
+      peers: retiringPeers(current),
+    });
+  };
+
+  const ask = (gen: GenerationProcess, method: string, params?: unknown) => {
+    if (gen.exit !== undefined || !gen.channel?.open) {
       return Promise.reject(
         new Error(
-          `engine generation ${String(generation.number)} is gone${generation.exit ? `: ${generation.exit.why}` : ""}`
+          `engine generation ${gen.id} is gone${gen.exit ? `: ${gen.exit.why}` : ""}`
         )
       );
     }
-    return channel.request(method, params).catch((error: unknown) => {
-      if (generation.exit !== undefined) {
-        throw new Error(
-          `engine generation ${String(generation.number)} exited: ${generation.exit.why}`,
-          { cause: error }
-        );
+    return gen.channel.request(method, params).catch((error: unknown) => {
+      if (gen.exit !== undefined) {
+        throw new Error(`engine generation ${gen.id} exited: ${gen.exit.why}`, {
+          cause: error,
+        });
       }
       throw error;
     });
-  }
+  };
 
-  function spawnGeneration(
-    number: number,
-    fingerprint: Fingerprint
-  ): Generation {
-    const token = crypto.randomUUID();
-    const child = spawn(
-      runtime(),
-      [...RUNTIME_FLAGS, script, "--socket", layout.socket, "--token", token],
-      {
-        cwd: layout.state,
-        detached: true,
-        env: {
-          ...process.env,
-          FOUNDRY_ROOT: layout.home,
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      }
-    );
-    const generation: Generation = {
-      child,
-      exited: Promise.resolve(),
-      fingerprint,
-      hosts: new Set(),
-      number,
-      registered: Promise.withResolvers<Channel>(),
-      role: "candidate",
-      spawnedAs:
-        child.pid === undefined
-          ? undefined
-          : { pid: child.pid, started: startOf(child.pid) ?? null },
-      started: Promise.withResolvers<void>(),
-      tail: [],
-      token,
-    };
-    generation.registered.promise.catch(() => undefined);
-    generation.started.promise.catch(() => undefined);
-    const exited = new Promise<void>((resolve) => {
-      child.once("exit", (code, signal) => {
-        const clean = code === 0;
-        const why =
-          generation.tail.length > 0 && !clean
-            ? generation.tail.join("\n")
-            : `exit ${code === null ? `signal ${String(signal)}` : String(code)}`;
-        onExit(generation, { clean, why });
-        resolve();
-      });
-      child.on("error", (error) => {
-        if (child.pid !== undefined) {
-          print(`[generation ${String(number)}] ${error.message}`);
-          return;
-        }
-        onExit(generation, {
-          clean: false,
-          why: `the generation did not start: ${error.message}`,
-        });
-        resolve();
-      });
-    });
-    (generation as { exited: Promise<void> }).exited = exited;
-    const prefix = `[generation ${String(number)}]`;
-    child.stderr?.on(
-      "data",
-      lines((line) => {
-        generation.tail.push(line);
-        if (generation.tail.length > STDERR_TAIL) {
-          generation.tail.shift();
-        }
-        print(`${prefix} ${line}`);
-      })
-    );
-    child.stdout?.on(
-      "data",
-      lines((line) => print(`${prefix} ${line}`))
-    );
-    generations.add(generation);
-    recordSpawned(child.pid, true, { recovery: false });
-    return generation;
-  }
-
-  function markExited(
-    generation: Generation,
-    exit: { readonly clean: boolean; readonly why: string }
-  ): void {
-    if (generation.number <= 0) {
+  function scheduleReplace(reason: string, died?: GenerationProcess): void {
+    if (stopping || closing !== undefined || claimGone()) {
       return;
     }
-    records
-      .mark(
-        generation.number,
-        generation.role === "candidate" && !exit.clean ? "failed" : "exited",
-        exit.clean ? undefined : exit.why
-      )
-      .catch((error: unknown) =>
-        print(
-          `[marbles] generation ${String(generation.number)}: ${message(error)}`
-        )
-      );
-  }
-
-  function onExit(
-    generation: Generation,
-    exit: { readonly clean: boolean; readonly why: string }
-  ): void {
-    if (generation.exit !== undefined) {
-      return;
-    }
-    generation.exit = exit;
-    generation.channel?.close();
-    generation.channel = undefined;
-    generation.registered.reject(new Error(exit.why));
-    generation.started.reject(new Error(exit.why));
-    generations.delete(generation);
-    if (generation === standby) {
-      standby = undefined;
-    }
-    markExited(generation, exit);
-    if (closing !== undefined || stopping) {
-      return;
-    }
-    if (generation === current && generation.role !== "retiring") {
-      onCurrentExit(generation, exit.why);
-    } else if (generation.role === "retiring" && !exit.clean) {
-      print(
-        `[marbles] retired engine generation ${String(generation.number)} died: ${exit.why}`
-      );
-      scheduleSwitch("a retired engine generation died", {
-        because: [
-          `retired engine generation ${String(generation.number)} exited uncleanly: ${exit.why}`,
-        ],
-        force: true,
-      });
-    }
-  }
-
-  function onCurrentExit(generation: Generation, why: string): void {
-    current = undefined;
-    print(
-      `[marbles] engine generation ${String(generation.number)} exited: ${why}`
-    );
-    for (const id of generation.hosts) {
-      const workspace = hosted.get(id);
-      if (workspace !== undefined) {
-        setState(workspace, "failed", { error: why });
-      }
-    }
-    if (hosted.size > 0) {
-      replaceCurrent("the engine generation exited", generation, [
-        `current engine generation ${String(generation.number)} exited: ${why}`,
-      ]);
-    }
-  }
-
-  function replaceCurrent(
-    reason: string,
-    died?: Generation,
-    because: readonly string[] = [reason]
-  ): void {
     if (died?.since !== undefined && Date.now() - died.since >= STABLE_MS) {
       replaceDelay = REPLACE_MIN_MS;
     }
     const delay = replaceDelay;
     replaceDelay = Math.min(replaceDelay * 2, REPLACE_MAX_MS);
-    print(
+    clock.clearTimeout(replaceTimer);
+    safePrint(
       `[marbles] ${reason}; the next engine generation starts in ${String(delay)}ms`
     );
-    scheduleSwitch(reason, { because, delayMs: delay, force: true });
-  }
-
-  function register(token: string, channel: Channel): Generation {
-    const generation = [...generations].find(
-      (candidate) => candidate.token === token
-    );
-    if (generation === undefined) {
-      throw new Error("no engine generation was spawned with this token");
-    }
-    if (generation.channel !== undefined) {
-      throw new Error(
-        `engine generation ${String(generation.number)} has registered already`
+    replaceTimer = clock.setTimeout(() => {
+      replaceTimer = undefined;
+      runSwap({ force: true, reason }).catch((error: unknown) =>
+        safePrint(`[marbles] no switch: ${msg(error)}`)
       );
-    }
-    generation.channel = channel;
-    generation.registered.resolve(channel);
-    return generation;
+    }, delay);
   }
 
-  function onGenerationNotification(
-    generation: Generation,
-    method: string,
-    params: unknown
+  function onExit(
+    gen: GenerationProcess,
+    exit: { readonly clean: boolean; readonly why: string }
   ): void {
-    if (method === GENERATION_NOTIFICATIONS.read) {
-      const parsed = readParamsSchema.safeParse(params);
-      if (parsed.success) {
-        readBy(
-          generation,
-          parsed.data.root,
-          parsed.data.file,
-          parsed.data.readAt
+    if (gen.exit !== undefined) {
+      return;
+    }
+    gen.exit = exit;
+    gen.channel?.close();
+    gen.channel = undefined;
+    gen.registered.reject(new Error(exit.why));
+    gen.started.reject(new Error(exit.why));
+    generations.delete(gen);
+    syncStatus();
+    if (closing !== undefined || stopping) {
+      return;
+    }
+    if (gen === current && gen.role !== "retiring") {
+      current = undefined;
+      safePrint(`[marbles] engine generation ${gen.id} exited: ${exit.why}`);
+      scheduleReplace("the engine generation exited", gen);
+    } else if (gen.role === "retiring") {
+      notifyPeers();
+      if (!exit.clean) {
+        safePrint(
+          `[marbles] retired engine generation ${gen.id} died: ${exit.why}`
         );
-      }
-      return;
-    }
-    if (method !== GENERATION_NOTIFICATIONS.line) {
-      return;
-    }
-    const parsed = lineParamsSchema.safeParse(params);
-    if (!parsed.success) {
-      return;
-    }
-    const { line, root } = parsed.data;
-    if (root === undefined) {
-      print(`[generation ${String(generation.number)}] ${line}`);
-      return;
-    }
-    forwardLine(loadedId({ root }), line);
-  }
-
-  const waiting = new Map<string, Set<() => void>>();
-
-  function changed(id?: string): void {
-    for (const [key, wakers] of waiting) {
-      if (id === undefined || key === id) {
-        waiting.delete(key);
-        for (const wake of wakers) {
-          wake();
-        }
+        scheduleReplace("a retired engine generation died");
       }
     }
   }
 
-  function nextChange(id: string, ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const wakers = waiting.get(id) ?? new Set();
-      const wake = (): void => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        wakers.delete(wake);
-        if (wakers.size === 0 && waiting.get(id) === wakers) {
-          waiting.delete(id);
-        }
-        resolve();
-      }, ms);
-      wakers.add(wake);
-      waiting.set(id, wakers);
+  function spawnGeneration(): GenerationProcess {
+    const id = String(nextId);
+    nextId += 1;
+    const gen = spawnGenerationProcess({
+      cwd: layout.state,
+      home: layout.home,
+      id,
+      onExit,
+      safePrint,
+      script,
+      socket: layout.socket,
     });
-  }
-
-  async function stopGeneration(generation: Generation): Promise<void> {
-    const { exited } = generation;
-    if (generation.exit !== undefined) {
-      return;
-    }
-    try {
-      if (generation.channel?.open) {
-        await timeout(
-          Promise.race([
-            generation.channel.request(GENERATION_METHODS.stop),
-            exited,
-          ]),
-          STOP_TIMEOUT_MS,
-          `stopping engine generation ${String(generation.number)}`
-        );
-      } else if (!signalProven(generation, "SIGTERM")) {
-        return;
-      }
-      await timeout(
-        exited,
-        STOP_TIMEOUT_MS,
-        `engine generation ${String(generation.number)}'s exit`
-      );
-    } catch (error) {
-      try {
-        print(`[marbles] ${message(error)}; killing it`);
-      } finally {
-        if (signalProven(generation, "SIGKILL")) {
-          await exited;
-        }
-      }
-    }
-  }
-
-  function signalProven(
-    generation: Generation,
-    signal: NodeJS.Signals
-  ): boolean {
-    const known =
-      generation.spawnedAs?.started === null
-        ? generation.identity
-        : generation.spawnedAs;
-    const label = `engine generation ${String(generation.number)}`;
-    if (generation.exit !== undefined) {
-      return false;
-    }
-    if (known === undefined || known.started === null) {
-      print(
-        `[marbles] ${label} is not sent ${signal}: its start was never read, so its pid cannot be proved to be it`
-      );
-      return false;
-    }
-    const seen = lookProcesses([known.pid]);
-    if (seen === undefined) {
-      print(
-        `[marbles] ${label} is not sent ${signal}: the system cannot say what runs as pid ${String(known.pid)}`
-      );
-      return false;
-    }
-    const running = seen.get(known.pid);
-    if (running === undefined) {
-      return false;
-    }
-    if (compareStarts(running.started, known.started) !== "same") {
-      print(
-        `[marbles] ${label} is not sent ${signal}: pid ${String(known.pid)} is another process now`
-      );
-      return false;
-    }
-    try {
-      process.kill(running.pgid === known.pid ? -known.pid : known.pid, signal);
-    } catch {
-      return false;
-    }
-    return true;
-  }
-
-  function summaryOf(record: WorkspaceRecord): Hosted {
-    return {
-      source: record.config ?? join(record.root, DEFAULT_SOURCE),
-      summary: {
-        ...recordedSummary(record),
-        state: "starting",
-      },
-    };
-  }
-
-  async function fingerprintNow(against?: Fingerprint): Promise<Fingerprint> {
-    if (Date.now() - installationAt >= INSTALLATION_POLL_MS) {
-      installation = installationDigest(script, version);
-      installationAt = Date.now();
-    }
-    const registered = (await registry.list()).filter((each) => each.hosted);
-    const sources = new Map<string, WorkspacePrint>();
-    for (const record of registered) {
-      const outside = against?.sources.get(record.id)?.outside.keys() ?? [];
-      sources.set(record.id, printNow(record, outside, digests, ignored));
-    }
-    return fingerprintOf(installation, sources);
-  }
-
-  async function unchanged(fingerprint: Fingerprint): Promise<boolean> {
-    return (await fingerprintNow(fingerprint)).digest === fingerprint.digest;
-  }
-
-  function withSource(
-    fingerprint: Fingerprint,
-    id: string,
-    part: WorkspacePrint | undefined
-  ): Fingerprint {
-    const sources = new Map(fingerprint.sources);
-    if (part === undefined) {
-      sources.delete(id);
-    } else {
-      sources.set(id, part);
-    }
-    return fingerprintOf(fingerprint.installation, sources);
-  }
-
-  function readBy(
-    generation: Generation,
-    root: string,
-    file: string,
-    readAt: number
-  ): void {
-    const id = loadedId({ root });
-    const workspace = id === undefined ? undefined : hosted.get(id);
-    const part =
-      id === undefined ? undefined : generation.fingerprint.sources.get(id);
-    if (id === undefined || workspace === undefined || part === undefined) {
-      return;
-    }
-    const next = withRead(part, file, readAt, digests);
-    if (next !== part) {
-      generation.fingerprint = withSource(generation.fingerprint, id, next);
-    }
-  }
-
-  function loadedId(load: WorkspaceLoadResult): string | undefined {
-    return (
-      load.id ??
-      [...hosted.values()].find(
-        (workspace) =>
-          resolvePath(workspace.summary.root) === resolvePath(load.root)
-      )?.summary.id
-    );
-  }
-
-  function switchGenerations(
-    reason: string,
-    setups: Readonly<Record<string, SetupDraftParams>> = {},
-    wanted: () => Promise<boolean> = () => Promise.resolve(true)
-  ): Promise<void> {
-    return inTurn(async () => {
-      refuseWhileStopping();
-      if (await wanted()) {
-        await runSwitch(reason, setups);
-      }
-    });
-  }
-
-  async function runSwitch(
-    reason: string,
-    setups: Readonly<Record<string, SetupDraftParams>>
-  ): Promise<void> {
-    switchRunning = true;
-    try {
-      await switchOnce(reason, setups);
-    } finally {
-      switchRunning = false;
-    }
-  }
-
-  function stopStandby(): void {
-    if (standby === undefined) {
-      return;
-    }
-    const oldStandby = standby;
-    standby = undefined;
-    stopGeneration(oldStandby).catch(() => undefined);
-  }
-
-  async function switchOnce(
-    reason: string,
-    setups: Readonly<Record<string, SetupDraftParams>>
-  ): Promise<void> {
-    const previous = current;
-    const { fingerprint, watched } = await announceSwitch(previous);
-    const number = await records.begin(fingerprint.digest);
-    refuseWhileStopping();
-    const candidate = spawnGeneration(number, fingerprint);
-    print(`[marbles] engine generation ${String(number)} starting: ${reason}`);
-    if (candidate.spawnedAs !== undefined) {
-      await records.spawned(
-        number,
-        candidate.spawnedAs.pid,
-        candidate.spawnedAs.started
-      );
-    }
-    let loaded: LoadResult;
-    try {
-      loaded = await loadCandidate(candidate, previous);
-    } catch (error) {
-      refused = watching(candidate.fingerprint, watched);
-      await refuse(candidate, previous, error);
-      throw error;
-    }
-    current = candidate;
-    candidate.role = "current";
-    stopStandby();
-    if (previous !== undefined) {
-      await retire(previous, loaded.identity);
-    }
-    let started: readonly WorkspaceLoadResult[];
-    try {
-      started = startResultSchema.parse(
-        await timeout(
-          ask(candidate, GENERATION_METHODS.start, { setups }),
-          READY_TIMEOUT_MS,
-          "starting the workspaces"
-        )
-      ).loads;
-    } catch (error) {
-      candidate.started.reject(error);
-      const replacing = current === candidate;
-      if (replacing) {
-        current = undefined;
-      }
-      await refuse(candidate, undefined, error, { hostLost: true });
-      if (replacing) {
-        replaceCurrent("the engine generation did not start");
-      }
-      throw error;
-    }
-    candidate.since = Date.now();
-    await markCurrent(candidate);
-    if (candidate.exit !== undefined || current !== candidate) {
-      return;
-    }
-    showLoads(candidate, [
-      ...started,
-      ...loaded.loads.filter((each) => each.error !== undefined),
-    ]);
-    candidate.started.resolve();
-    print(`[marbles] engine generation ${String(number)} is current`);
-    changed();
-    const notStarted = started.filter((load) => load.error !== undefined);
-    if (notStarted.length > 0) {
-      replaceCurrent(
-        "a workspace's engine did not start",
-        undefined,
-        notStarted.map(
-          (load) =>
-            `workspace ${loadedId(load) ?? load.root} did not start in engine generation ${String(number)}: ${load.error ?? "unknown"}`
-        )
-      );
-    }
-    await recordHosts(candidate);
-  }
-
-  async function markCurrent(generation: Generation): Promise<void> {
-    try {
-      await records.mark(generation.number, "current");
-    } catch (error) {
-      print(
-        `[marbles] engine generation ${String(generation.number)} was not recorded current: ${message(error)}; it is written again with the workspaces it hosts`
-      );
-      currentDue.add(generation);
-    }
-  }
-
-  async function announceSwitch(previous: Generation | undefined): Promise<{
-    readonly fingerprint: Fingerprint;
-    readonly watched: Fingerprint | undefined;
-  }> {
-    installation = installationDigest(script, version);
-    installationAt = Date.now();
-    const fingerprint = await fingerprintNow();
-    const before =
-      previous === undefined
-        ? undefined
-        : await fingerprintNow(previous.fingerprint);
-    const registered = (await registry.list()).filter((each) => each.hosted);
-    for (const record of registered) {
-      const workspace = hosted.get(record.id) ?? summaryOf(record);
-      hosted.set(record.id, workspace);
-      const was = previous?.fingerprint.sources.get(record.id);
-      const now = before?.sources.get(record.id);
-      const edited =
-        was === undefined ||
-        now === undefined ||
-        fingerprintOf("", new Map([[record.id, was]])).digest !==
-          fingerprintOf("", new Map([[record.id, now]])).digest;
-      if (previous === undefined || edited) {
-        setState(
-          workspace,
-          previous?.hosts.has(record.id) ? "reloading" : "starting"
-        );
-      }
-    }
-    return { fingerprint, watched: before };
+    generations.add(gen);
+    syncStatus();
+    return gen;
   }
 
   async function loadCandidate(
-    candidate: Generation,
-    previous: Generation | undefined
-  ): Promise<LoadResult> {
-    await timeout(
-      Promise.race([
-        candidate.registered.promise,
-        candidate.exited.then(() => {
-          throw new Error(candidate.exit?.why ?? "it exited");
-        }),
-      ]),
-      READY_TIMEOUT_MS,
-      "starting the engine generation"
-    );
-    const loaded = loadResultSchema.parse(
-      await timeout(
-        ask(candidate, GENERATION_METHODS.load),
-        READY_TIMEOUT_MS,
-        "loading the workspaces"
-      )
-    );
-    candidate.identity = loaded.identity;
-    await records.identify(
-      candidate.number,
-      loaded.identity.started ?? candidate.spawnedAs?.started ?? null
-    );
-    const failed = loaded.loads.filter((load) => load.error !== undefined);
-    const running =
-      previous !== undefined &&
-      previous === current &&
-      previous.exit === undefined;
-    if (running && failed.length > 0) {
-      throw new CandidateError(failed);
+    candidate: GenerationProcess,
+    previousAlive: boolean
+  ) {
+    try {
+      await withTimeout(
+        Promise.race([
+          candidate.registered.promise,
+          candidate.exited.then(() => {
+            throw new Error(candidate.exit?.why ?? "it exited");
+          }),
+        ]),
+        READY_MS,
+        "starting the engine generation"
+      );
+      const loaded = loadResultSchema.parse(
+        await withTimeout(
+          ask(candidate, GENERATION_METHODS.load, { replacing: previousAlive }),
+          READY_MS,
+          "loading the workspaces"
+        )
+      );
+      if (loaded.identity !== undefined) {
+        candidate.identity = loaded.identity;
+        syncStatus();
+      }
+      return loaded.ok
+        ? { ok: true as const }
+        : {
+            details: loaded.details,
+            error: loaded.error ?? "candidate failed to load",
+            fingerprint: loaded.fingerprint,
+            ok: false as const,
+          };
+    } catch (error) {
+      return { error: msg(error), ok: false as const };
     }
-    return loaded;
   }
 
-  async function retire(
-    previous: Generation,
-    successor: ProcessIdentity
+  async function retirePrevious(
+    previous: GenerationProcess,
+    successor: StewardPeer
   ): Promise<void> {
     previous.role = "retiring";
-    await records.mark(previous.number, "retiring").catch((error: unknown) => {
-      print(
-        `[marbles] engine generation ${String(previous.number)} was not recorded retiring: ${message(error)}`
-      );
-    });
+    syncStatus();
     try {
-      await timeout(
+      await withTimeout(
         ask(previous, GENERATION_METHODS.retire, { successor }),
-        STOP_TIMEOUT_MS,
-        `retiring engine generation ${String(previous.number)}`
+        STOP_MS,
+        `retiring engine generation ${previous.id}`
       );
     } catch (error) {
-      print(`[marbles] ${message(error)}; stopping it`);
-      await stopGeneration(previous);
+      safePrint(`[marbles] ${msg(error)}; stopping it`);
+      await stopGenerationProcess(previous, safePrint);
     }
   }
 
-  function showLoads(
-    generation: Generation,
-    loads: readonly WorkspaceLoadResult[]
-  ): void {
-    const pid = generation.child.pid ?? -1;
-    for (const load of loads) {
-      const id = loadedId(load);
-      const workspace = id === undefined ? undefined : hosted.get(id);
-      if (id === undefined || workspace === undefined) {
-        continue;
-      }
-      if (load.error === undefined) {
-        generation.hosts.add(id);
-        workspace.setup = undefined;
-        setState(workspace, "ready", { pid });
-      } else {
-        setState(workspace, "failed", { error: load.error });
-      }
-    }
-  }
-
-  function recordHosts(generation: Generation): Promise<void> {
-    hostsDue.add(generation);
-    hostsWritten = hostsWritten.then(writeHostsDue);
-    return hostsWritten;
-  }
-
-  async function writeHostsDue(): Promise<void> {
-    for (const generation of [...hostsDue]) {
-      hostsDue.delete(generation);
-      if (
-        stopping ||
-        generation.role === "retiring" ||
-        generation.exit !== undefined
-      ) {
-        currentDue.delete(generation);
-        continue;
-      }
-      try {
-        if (currentDue.has(generation)) {
-          await records.mark(generation.number, "current");
-          currentDue.delete(generation);
-        }
-        await records.hosting(generation.number, [...generation.hosts]);
-      } catch (error) {
-        print(
-          `[marbles] which workspaces engine generation ${String(generation.number)} hosts was not recorded: ${message(error)}; it is written again after a backoff`
-        );
-        hostsDue.add(generation);
-      }
-    }
-    if (hostsDue.size === 0) {
-      clock.clearTimeout(hostsTimer);
-      hostsTimer = undefined;
-      hostsDelay = REPLACE_MIN_MS;
-      return;
-    }
-    if (hostsTimer === undefined && !stopping) {
-      hostsTimer = clock.setTimeout(() => {
-        hostsTimer = undefined;
-        hostsWritten = hostsWritten.then(writeHostsDue);
-      }, hostsDelay);
-      hostsDelay = Math.min(hostsDelay * 2, REPLACE_MAX_MS);
-    }
-  }
-
-  async function refuse(
-    candidate: Generation,
-    previous: Generation | undefined,
-    error: unknown,
-    { hostLost = false }: { readonly hostLost?: boolean } = {}
-  ): Promise<void> {
-    const why = message(error);
-    print(
-      `[marbles] engine generation ${String(candidate.number)} did not take over: ${why}`
-    );
-    const failures =
-      error instanceof CandidateError
-        ? new Map(error.loads.map((load) => [loadedId(load), load.error]))
-        : undefined;
-    for (const workspace of hosted.values()) {
-      const own =
-        failures === undefined ? why : failures.get(workspace.summary.id);
-      tellRefused(workspace, previous, own, why, hostLost);
-    }
-    await stopGeneration(candidate);
-    await records.mark(candidate.number, "failed", why).catch(() => undefined);
-  }
-
-  function tellRefused(
-    workspace: Hosted,
-    previous: Generation | undefined,
-    own: string | undefined,
+  async function failStart(
+    candidate: GenerationProcess,
     why: string,
-    hostLost: boolean
-  ): void {
-    const { id, state } = workspace.summary;
-    if (previous?.hosts.has(id)) {
-      if (own === undefined) {
-        setState(workspace, "ready");
-        return;
-      }
-      const said = `a change did not load, so the previous load still runs: ${own}`;
-      setState(workspace, "ready", { error: said });
-      forwardLine(id, said);
-    } else if (
-      hostLost
-        ? state !== "stopped"
-        : state === "starting" || state === "reloading"
-    ) {
-      setState(workspace, "failed", { error: own ?? why });
+    details?: unknown
+  ): Promise<StewardReloadResult> {
+    candidate.started.reject(new Error(why));
+    const replacing = current === candidate;
+    if (replacing) {
+      current = undefined;
     }
-  }
-
-  function scheduleSwitch(
-    reason: string,
-    {
-      because = [reason],
-      delayMs = SWITCH_DEBOUNCE_MS,
-      force: asked = false,
-    }: {
-      readonly because?: readonly string[];
-      readonly delayMs?: number;
-      readonly force?: boolean;
-    } = {}
-  ): void {
-    if (stopping) {
-      return;
+    await stopGenerationProcess(candidate, safePrint);
+    if (replacing) {
+      lastFailure = why;
+      scheduleReplace("the engine generation did not start");
     }
-    clock.clearTimeout(switchTimer);
-    switchForced ||= asked;
-    switchReasons.push(...because);
-    switchTimer = clock.setTimeout(() => {
-      switchTimer = undefined;
-      switchReasons.length = 0;
-      const force = switchForced;
-      switchForced = false;
-      const wanted = async (): Promise<boolean> => {
-        if (force) {
-          return true;
-        }
-        const target = current;
-        if (target !== undefined && (await unchanged(target.fingerprint))) {
-          return false;
-        }
-        return !(refused !== undefined && (await unchanged(refused)));
-      };
-      switchGenerations(reason, {}, wanted).catch((error: unknown) => {
-        print(`[marbles] no switch: ${message(error)}`);
-      });
-    }, delayMs);
-  }
-
-  async function pollOnce(): Promise<void> {
-    const target = current;
-    if (switchRunning || (target === undefined && hosted.size === 0)) {
-      return;
-    }
-    const now =
-      target === undefined
-        ? undefined
-        : await fingerprintNow(target.fingerprint);
-    if (target !== undefined && now?.digest === target.fingerprint.digest) {
-      return;
-    }
-    if (refused !== undefined && (await unchanged(refused))) {
-      return;
-    }
-    if (switchRunning || current !== target) {
-      return;
-    }
-    if (target !== undefined && now !== undefined) {
-      sayChanged(target.fingerprint, now);
-    }
-    scheduleSwitch("a source or the installation changed", {
-      because: whyNow(target, now),
-    });
-  }
-
-  function whyNow(
-    target: Generation | undefined,
-    now: Fingerprint | undefined
-  ): string[] {
-    if (target === undefined || now === undefined) {
-      return [
-        "no generation is current, and the registered workspaces are not what a candidate refused",
-      ];
-    }
-    return differences(target.fingerprint, now).map(
-      (line) =>
-        `engine generation ${String(target.number)}'s fingerprint: ${line}`
-    );
-  }
-
-  function sayChanged(was: Fingerprint, now: Fingerprint): void {
-    for (const [id, part] of now.sources) {
-      const before = was.sources.get(id);
-      if (
-        before !== undefined &&
-        fingerprintOf("", new Map([[id, before]])).digest !==
-          fingerprintOf("", new Map([[id, part]])).digest
-      ) {
-        print(`[${id}] source changed · reloading`);
-      }
-    }
-  }
-
-  let polling: Promise<boolean> | undefined;
-  function pollTick(): Promise<boolean> {
-    if (polling !== undefined) {
-      return polling;
-    }
-    if (stopping || switchRunning || switchTimer !== undefined) {
-      return Promise.resolve(false);
-    }
-    const done = pollOnce()
-      .catch(() => undefined)
-      .then(() => true)
-      .finally(() => {
-        polling = undefined;
-      });
-    polling = done;
-    return done;
-  }
-  const poll = setInterval(() => {
-    pollTick().catch(() => undefined);
-  }, SOURCE_POLL_MS);
-  poll.unref();
-
-  let sweeping: Promise<void> | undefined;
-  function sweepTick(): Promise<void> {
-    if (sweeping !== undefined) {
-      return sweeping;
-    }
-    if (stopping) {
-      return Promise.resolve();
-    }
-    const done = endGoneGenerations()
-      .catch(() => undefined)
-      .finally(() => {
-        sweeping = undefined;
-      });
-    sweeping = done;
-    return done;
-  }
-  const sweeper = setInterval(() => {
-    sweepTick().catch(() => undefined);
-  }, SWEEP_MS);
-  sweeper.unref();
-
-  async function endGoneGenerations(): Promise<void> {
-    for (const number of await records.endGone()) {
-      print(
-        `[marbles] engine generation ${String(number)} is gone, and recorded exited`
-      );
-    }
-  }
-
-  async function attach(
-    source: string,
-    setup?: SetupDraftParams,
-    root?: string
-  ): Promise<WorkspaceSummary> {
-    if (!isAbsolute(source)) {
-      throw new Error(`the source to attach must be absolute, not "${source}"`);
-    }
-    const placement = canonicalWorkspacePlacement(source, root, {
-      stateRoot: layout.state,
-    });
-    const workspace = layout.workspace(placement.root);
-    return await attachInTurn(
-      workspace,
-      placement.config,
-      placement.configPath,
-      setup
-    );
-  }
-
-  async function attachInTurn(
-    workspace: Workspace,
-    config: string | null,
-    configPath: string,
-    setup: SetupDraftParams | undefined
-  ): Promise<WorkspaceSummary> {
-    for (;;) {
-      const attached = await inTurn(
-        async (): Promise<
-          | { readonly summary: WorkspaceSummary }
-          | { readonly detaching: Promise<void> }
-        > => {
-          refuseWhileStopping();
-          if (!insideState(layout.state, workspace.id)) {
-            throw new Error(
-              `the state of workspace ${workspace.id} at ${workspace.dir} links out of the state root; it is not hosted`
-            );
-          }
-          const existing = hosted.get(workspace.id);
-          if (existing?.detaching !== undefined) {
-            return { detaching: existing.detaching };
-          }
-          if (existing !== undefined && existing.summary.state !== "stopped") {
-            await ensureRegistered(workspace, config);
-            const again = await attachAgain(existing, configPath, setup);
-            if (again !== undefined) {
-              return { summary: again };
-            }
-          }
-          return {
-            summary: await hostNew(workspace, config, configPath, setup),
-          };
-        }
-      );
-      if ("summary" in attached) {
-        return attached.summary;
-      }
-      await attached.detaching.catch(() => undefined);
-    }
-  }
-
-  async function ensureRegistered(
-    workspace: Workspace,
-    config: string | null
-  ): Promise<void> {
-    if ((await registry.read(workspace.id))?.hosted !== true) {
-      await registry.touch(workspace, config, { hosted: true });
-    }
-  }
-
-  async function attachAgain(
-    existing: Hosted,
-    configPath: string,
-    setup: SetupDraftParams | undefined
-  ): Promise<WorkspaceSummary | undefined> {
-    const { id } = existing.summary;
-    if (existing.source !== configPath) {
-      throw new Error(
-        `workspace ${id} is hosted from ${existing.source}; detach it first`
-      );
-    }
-    if (setup === undefined && existing.summary.state !== "failed") {
-      return existing.summary;
-    }
-    if (!(current?.hosts.has(id) || setup !== undefined)) {
-      return;
-    }
-    await runSwitch(
-      `workspace ${id} attached again`,
-      setup === undefined ? {} : { [id]: setup }
-    );
-    return existing.summary;
-  }
-
-  async function hostNew(
-    workspace: Workspace,
-    config: string | null,
-    configPath: string,
-    setup: SetupDraftParams | undefined
-  ): Promise<WorkspaceSummary> {
-    const before = await registry.read(workspace.id);
-    await registry.touch(workspace, config, { hosted: true });
-    const entry: Hosted = {
-      ...(setup === undefined ? {} : { setup }),
-      source: configPath,
-      summary: {
-        config,
-        id: workspace.id,
-        root: workspace.root,
-        state: "starting",
-      },
+    return {
+      ...(details === undefined ? {} : { details }),
+      error: why,
+      ok: false,
     };
-    hosted.set(workspace.id, entry);
-    publish(entry);
-    const unregister = async (): Promise<void> => {
-      if (before?.hosted === true) {
-        return;
-      }
-      if (hosted.get(workspace.id) === entry) {
-        hosted.delete(workspace.id);
-      }
-      await registry.unhost(workspace.id);
-    };
-    const target = current;
-    if (target === undefined) {
-      try {
-        await runSwitch(
-          `workspace ${workspace.id} attached`,
-          setup === undefined ? {} : { [workspace.id]: setup }
-        );
-      } catch (error) {
-        await unregister();
-        throw error;
-      }
-      if (entry.summary.state === "failed") {
-        await unregister();
-        throw new Error(entry.summary.error ?? "the workspace did not load");
-      }
-      return entry.summary;
-    }
-    target.fingerprint = withSource(
-      target.fingerprint,
-      workspace.id,
-      printNow(
-        { config, id: workspace.id, root: workspace.root },
-        [],
-        digests,
-        ignored
-      )
-    );
+  }
+
+  async function startCandidate(
+    candidate: GenerationProcess,
+    params: unknown
+  ): Promise<StewardReloadResult> {
+    let outcome: ReturnType<typeof startResultSchema.parse>;
     try {
-      hostResultSchema.parse(
-        await timeout(
-          ask(target, GENERATION_METHODS.host, {
-            config,
-            root: workspace.root,
-            ...(setup === undefined ? {} : { setup }),
+      outcome = startResultSchema.parse(
+        await withTimeout(
+          ask(candidate, GENERATION_METHODS.start, {
+            ...(params === undefined ? {} : { params }),
+            peers: retiringPeers(candidate),
           }),
-          READY_TIMEOUT_MS,
-          "starting the workspace"
+          READY_MS,
+          "starting the workspaces"
         )
       );
     } catch (error) {
-      target.fingerprint = withSource(
-        target.fingerprint,
-        workspace.id,
-        undefined
+      return await failStart(candidate, msg(error));
+    }
+    if (!outcome.ok) {
+      return await failStart(
+        candidate,
+        outcome.error ?? "candidate failed to start",
+        outcome.details
       );
-      setState(entry, "failed", { error: message(error) });
-      await unregister();
+    }
+    candidate.since = Date.now();
+    lastFailure = undefined;
+    candidate.started.resolve();
+    syncStatus();
+    notifyPeers();
+    safePrint(`[marbles] engine generation ${candidate.id} is current`);
+    if (outcome.retry === true) {
+      scheduleReplace(
+        outcome.error ?? "the engine generation requested a retry"
+      );
+    }
+    return {
+      ...(outcome.details === undefined ? {} : { details: outcome.details }),
+      ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      id: candidate.id,
+      ok: true,
+      ...identityOf(candidate),
+    };
+  }
+
+  async function swapOnce(request: SwapRequest): Promise<StewardReloadResult> {
+    const previous = current;
+    const previousAlive = previous !== undefined && previous.exit === undefined;
+    const candidate = spawnGeneration();
+    safePrint(
+      `[marbles] engine generation ${candidate.id} starting: ${request.reason}`
+    );
+    const loaded = await loadCandidate(candidate, previousAlive);
+    if (!loaded.ok) {
+      refusedFingerprint = previousAlive
+        ? (request.fingerprint ?? loaded.fingerprint)
+        : undefined;
+      safePrint(
+        `[marbles] engine generation ${candidate.id} did not take over: ${loaded.error}`
+      );
+      await stopGenerationProcess(candidate, safePrint);
+      if (!previousAlive) {
+        lastFailure = loaded.error;
+        scheduleReplace("the engine generation did not load");
+      }
+      return {
+        ...(loaded.details === undefined ? {} : { details: loaded.details }),
+        error: loaded.error,
+        ok: false,
+      };
+    }
+    refusedFingerprint = undefined;
+    current = candidate;
+    candidate.role = "current";
+    const peer: StewardPeer = { id: candidate.id, ...identityOf(candidate) };
+    if (previousAlive && previous !== undefined) {
+      await retirePrevious(previous, peer);
+    } else {
+      syncStatus();
+    }
+    return await startCandidate(candidate, request.params);
+  }
+
+  function runSwap(request: SwapRequest): Promise<StewardReloadResult> {
+    return inTurn(async () => {
+      if (stopping) {
+        throw codedError("not_ready", STOPPING_MSG);
+      }
+      if (request.ensureOnly === true) {
+        const alive = await readyCurrent();
+        if (alive !== undefined) {
+          return { id: alive.id, ok: true, ...identityOf(alive) };
+        }
+      }
+      if (request.sender !== undefined && request.sender !== current) {
+        return { ok: false, superseded: true };
+      }
+      if (
+        request.force !== true &&
+        request.fingerprint !== undefined &&
+        request.fingerprint === refusedFingerprint
+      ) {
+        return {
+          error: "fingerprint previously refused",
+          ok: false,
+          refused: true,
+        };
+      }
+      swapRunning = true;
+      try {
+        return await swapOnce(request);
+      } finally {
+        swapRunning = false;
+      }
+    });
+  }
+
+  async function readyCurrent(): Promise<GenerationProcess | undefined> {
+    const target = current;
+    if (target === undefined || target.exit !== undefined) {
+      return undefined;
+    }
+    try {
+      await target.started.promise;
+    } catch {
+      return undefined;
+    }
+    return current === target && target.exit === undefined ? target : undefined;
+  }
+
+  async function recoverCurrent(): Promise<GenerationProcess> {
+    if (stopping) {
+      throw codedError("not_ready", STOPPING_MSG);
+    }
+    if (swapRunning) {
+      await turn;
+      const afterSwap = await readyCurrent();
+      if (afterSwap !== undefined) {
+        return afterSwap;
+      }
+    }
+    if (stopping) {
+      throw codedError("not_ready", STOPPING_MSG);
+    }
+    if (replaceTimer !== undefined) {
+      throw codedError(
+        "not_ready",
+        lastFailure ??
+          "no engine generation is running; replacement is scheduled"
+      );
+    }
+    const outcome = await runSwap({
+      ensureOnly: true,
+      force: true,
+      reason: "serving client request",
+    });
+    const started = outcome.ok ? await readyCurrent() : undefined;
+    if (started === undefined) {
+      throw codedError(
+        "not_ready",
+        outcome.error ?? "no engine generation is running"
+      );
+    }
+    return started;
+  }
+
+  async function ensureCurrent(): Promise<GenerationProcess> {
+    if (stopping) {
+      if (
+        current !== undefined &&
+        current.exit === undefined &&
+        current.channel?.open
+      ) {
+        return current;
+      }
+      throw codedError("not_ready", STOPPING_MSG);
+    }
+    const existing = await readyCurrent();
+    if (existing !== undefined) {
+      return existing;
+    }
+    if (ensuring === undefined) {
+      ensuring = recoverCurrent().finally(() => {
+        ensuring = undefined;
+      });
+    }
+    return await ensuring;
+  }
+
+  async function forwardToCurrent(
+    method: string,
+    params: unknown
+  ): Promise<unknown> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const target = await ensureCurrent();
+      try {
+        return await ask(target, GENERATION_METHODS.clientRequest, {
+          method,
+          ...(params === undefined ? {} : { params }),
+        });
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          error instanceof RemoteError &&
+          error.code === STEWARD_RETRY_RETIRING_CODE
+        ) {
+          if (swapRunning) {
+            await turn;
+          }
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw codedError(
+      "not_ready",
+      "request could not be delivered to an engine generation"
+    );
+  }
+
+  async function handlePeerCall(params: unknown): Promise<unknown> {
+    const parsed = stewardPeerCallParamsSchema.parse(params);
+    const peer = liveList().find((gen) => gen.id === parsed.genId);
+    if (peer === undefined || !peer.channel?.open) {
+      throw codedError(
+        PEER_GONE_CODE,
+        `peer generation ${parsed.genId} is gone`
+      );
+    }
+    try {
+      const request = peer.channel.request(GENERATION_METHODS.peerRequest, {
+        method: parsed.method,
+        ...(parsed.params === undefined ? {} : { params: parsed.params }),
+      });
+      const timeoutMs = parsed.timeoutMs ?? READY_MS;
+      return await (timeoutMs === 0
+        ? request
+        : withTimeout(
+            request,
+            timeoutMs,
+            `peer call ${parsed.method} to generation ${parsed.genId}`
+          ));
+    } catch (error) {
+      if (peer.exit !== undefined || !peer.channel?.open) {
+        throw codedError(
+          PEER_GONE_CODE,
+          `peer generation ${parsed.genId} exited before replying`
+        );
+      }
       throw error;
     }
-    target.hosts.add(workspace.id);
-    entry.setup = undefined;
-    setState(entry, "ready", { pid: target.child.pid ?? -1 });
-    await recordHosts(target);
-    return entry.summary;
   }
 
-  async function drainEverywhere(
+  function notifySubscribers(
     id: string,
-    hosting: readonly Generation[]
-  ): Promise<void> {
-    for (const generation of hosting) {
-      print(
-        `[${id}] detaching · waiting for engine generation ${String(generation.number)} to finish its work`
-      );
-      try {
-        await ask(generation, GENERATION_METHODS.unhost, { id });
-      } catch (error) {
-        const going =
-          stopping ||
-          generation.exit !== undefined ||
-          !generation.channel?.open;
-        if (!going) {
-          throw error;
-        }
+    method: string,
+    payload: unknown
+  ): void {
+    for (const each of clients) {
+      if (each.subscriptions.has(id)) {
+        each.channel.notify(method, payload);
       }
-      generation.hosts.delete(id);
-      await recordHosts(generation);
     }
   }
 
-  async function detach(id: string): Promise<void> {
-    const begun = await inTurn(async () => {
-      const workspace = hosted.get(id);
-      if (workspace === undefined) {
+  function relayNotification(
+    gen: GenerationProcess,
+    method: string,
+    params: unknown
+  ): void {
+    if (method === GENERATION_NOTIFICATIONS.line) {
+      const parsed = lineParamsSchema.safeParse(params);
+      if (!parsed.success) {
         return;
       }
-      if (workspace.detaching !== undefined) {
-        return { done: workspace.detaching };
-      }
-      await registry.unhost(id);
-      const loadedBy = current;
-      const part = loadedBy?.fingerprint.sources.get(id);
-      if (loadedBy !== undefined) {
-        loadedBy.fingerprint = withSource(loadedBy.fingerprint, id, undefined);
-      }
-      const hosting = hostsOf(id);
-      const done = finishDetach(workspace, hosting, () => {
-        if (loadedBy !== undefined && part !== undefined) {
-          loadedBy.fingerprint = withSource(loadedBy.fingerprint, id, part);
-        }
-      });
-      workspace.detaching = done;
-      setState(workspace, "stopped", {
-        error: `detaching: waiting for engine generation${hosting.length === 1 ? "" : "s"} ${hosting.map((each) => String(each.number)).join(", ")} to finish its work`,
-      });
-      return { done };
-    });
-    await begun?.done;
-  }
-
-  async function finishDetach(
-    workspace: Hosted,
-    hosting: readonly Generation[],
-    putBack: () => void
-  ): Promise<void> {
-    const { id } = workspace.summary;
-    let failure: { readonly error: unknown } | undefined;
-    try {
-      await drainEverywhere(id, hosting);
-    } catch (error) {
-      failure = { error };
-    }
-    await inTurn(async () => {
-      workspace.detaching = undefined;
-      if (failure === undefined) {
-        hosted.delete(id);
-        setState(workspace, "stopped");
-        return;
-      }
-      putBack();
-      const why = `detach failed: ${message(failure.error)}`;
-      try {
-        await registry.touch(
-          layout.workspace(workspace.summary.root),
-          workspace.summary.config,
-          { hosted: true }
+      safePrint(
+        `[${parsed.data.id ?? `generation ${gen.id}`}] ${parsed.data.line}`
+      );
+      if (parsed.data.id !== undefined) {
+        notifySubscribers(
+          parsed.data.id,
+          CLIENT_NOTIFICATIONS.line,
+          parsed.data
         );
-        setState(workspace, "failed", {
-          error: `${why}; attach it again to load it afresh`,
-        });
-      } catch (error) {
-        setState(workspace, "failed", {
-          error: `${why}; its registration was not put back (${message(error)}); attach it again to repair it`,
-        });
       }
-    });
-    if (failure !== undefined) {
-      throw failure.error;
-    }
-  }
-
-  function liveGenerations(): Generation[] {
-    return [...generations]
-      .filter(
-        (generation) =>
-          generation.role !== "candidate" && generation.exit === undefined
-      )
-      .sort((a, b) => {
-        if (a === current) {
-          return -1;
-        }
-        if (b === current) {
-          return 1;
-        }
-        return b.number - a.number;
-      });
-  }
-
-  function hostsOf(id: string): Generation[] {
-    return liveGenerations().filter((generation) => generation.hosts.has(id));
-  }
-
-  async function ownerOf(
-    workspaceId: string | undefined,
-    runId: string | undefined,
-    acting: boolean
-  ): Promise<Generation | undefined> {
-    if (runId === undefined) {
       return;
     }
-    const run = await readExecution(
-      database.database,
-      runId,
-      workspaceId
-    ).catch(() => null);
-    if (run?.owner === undefined) {
-      return;
-    }
-    const owner = { pid: run.owner.pid, started: run.owner.started ?? null };
-    const candidates =
-      workspaceId === undefined ? liveGenerations() : hostsOf(workspaceId);
-    const found = candidates.find(
-      (generation) =>
-        generation.identity !== undefined &&
-        sameProcess(generation.identity, owner)
-    );
-    if (acting && found === undefined && !isGone(owner)) {
-      throw new Error(
-        `run ${runId} is owned by pid ${String(owner.pid)}, which is not an engine generation of this Marbles process`
-      );
-    }
-    return found;
-  }
-
-  async function askEach(
-    id: string,
-    method: string,
-    params: unknown
-  ): Promise<unknown> {
-    const deadline = Date.now() + HELD_WAIT_MS;
-    for (;;) {
-      const asked = await askAll(id, method, params);
-      if ("value" in asked) {
-        return asked.value;
-      }
-      const moving = asked.errors.some(isMoving);
-      const left = deadline - Date.now();
-      if (!moving || left <= 0) {
-        throw asked.errors.find((error) => !isMoving(error)) ?? asked.errors[0];
-      }
-      await nextChange(id, Math.min(left, HELD_RETRY_MS * 10));
-    }
-  }
-
-  async function askAll(
-    id: string,
-    method: string,
-    params: unknown
-  ): Promise<{ readonly value: unknown } | { readonly errors: unknown[] }> {
-    let hosts = hostsOf(id);
-    if (hosts.length === 0) {
-      await settledStart(current);
-      hosts = hostsOf(id);
-    }
-    if (hosts.length === 0) {
-      throw new Error(`no engine generation hosts workspace ${id} now`);
-    }
-    const errors: unknown[] = [];
-    for (const generation of hosts) {
-      try {
-        return { value: await ask(generation, method, params) };
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    return { errors };
-  }
-
-  async function askOwner(
-    workspaceId: string | undefined,
-    method: string,
-    runId: string | undefined,
-    params: unknown,
-    acting: boolean
-  ): Promise<{ readonly value: unknown } | typeof NO_OWNER_HERE> {
-    const deadline = Date.now() + HELD_WAIT_MS;
-    for (;;) {
-      const owner = await ownerOf(workspaceId, runId, acting);
-      if (owner === undefined) {
-        return NO_OWNER_HERE;
-      }
-      try {
-        return { value: await ask(owner, method, params) };
-      } catch (error) {
-        const left = deadline - Date.now();
-        if (!isMoving(error) || left <= 0) {
-          throw error;
-        }
-        await nextChange(workspaceId ?? "", Math.min(left, HELD_RETRY_MS * 10));
-      }
-    }
-  }
-
-  const liveUnread = new Set<string>();
-
-  async function liveOf(
-    id: string,
-    generation: Generation
-  ): Promise<{
-    readonly activities: readonly ActivityRecord[];
-    readonly runs: readonly LiveRun[];
-  }> {
-    const key = `${id}:${String(generation.number)}`;
-    try {
-      const snapshot = liveWorkSnapshotSchema.parse(
-        await timeout(
-          ask(generation, GENERATION_METHODS.liveWork, { id }),
-          LIVE_WORK_WAIT_MS,
-          `reading the live work of generation ${String(generation.number)}`
-        )
-      );
-      liveUnread.delete(key);
-      return snapshot;
-    } catch (error) {
-      if (!liveUnread.has(key)) {
-        liveUnread.add(key);
-        print(
-          `[${id}] the runs of engine generation ${String(generation.number)} are left out of the dashboard: ${message(error)}`
-        );
-      }
-      return { activities: [], runs: [] };
-    }
-  }
-
-  async function liveElsewhere(
-    id: string,
-    target: Generation,
-    method: string,
-    params: unknown
-  ): Promise<{
-    readonly activities: readonly ActivityRecord[];
-    readonly live: readonly LiveRun[];
-  }> {
-    const parts = await Promise.all(
-      hostsOf(id)
-        .filter((generation) => generation !== target)
-        .map((generation) => liveOf(id, generation))
-    );
-    const live = parts.flatMap((part) => part.runs);
-    const envelopeBytes = Buffer.byteLength(
-      JSON.stringify({
-        id: Number.MAX_SAFE_INTEGER,
-        method,
-        params: generationCommandEnvelope(params, { activities: [], live }),
-      })
-    );
-    const activityBudget = Math.max(0, MAX_LINE_BYTES - envelopeBytes - 4096);
-    return {
-      activities: liveActivities(
-        parts.flatMap((part) => part.activities),
-        live,
-        activityBudget
-      ),
-      live,
-    };
-  }
-
-  function hostedSummaries(): WorkspaceSummary[] {
-    return [...hosted.values()].map((entry) => entry.summary);
-  }
-
-  async function ensureStandby(): Promise<Generation> {
-    if (stopping) {
-      throw new DaemonCommandError(
-        "not_ready",
-        "the Marbles process is stopping; retry once it has exited"
-      );
-    }
-    if (standby !== undefined && standby.exit === undefined) {
-      return standby;
-    }
-    standbyStarting ??= (async () => {
-      const candidate = spawnGeneration(
-        0,
-        fingerprintOf(installation, new Map())
-      );
-      try {
-        await timeout(
-          Promise.race([
-            candidate.registered.promise,
-            candidate.exited.then(() => {
-              throw new Error(candidate.exit?.why ?? "it exited");
-            }),
-          ]),
-          READY_TIMEOUT_MS,
-          "starting the engine generation"
-        );
-        if (stopping) {
-          await stopGeneration(candidate);
-          throw new DaemonCommandError(
-            "not_ready",
-            "the Marbles process is stopping; retry once it has exited"
-          );
-        }
-        if (current !== undefined && current.exit === undefined) {
-          await stopGeneration(candidate);
-          return current;
-        }
-        standby = candidate;
-        return candidate;
-      } catch (error) {
-        await stopGeneration(candidate);
-        throw error;
-      } finally {
-        standbyStarting = undefined;
-      }
-    })();
-    return await standbyStarting;
-  }
-
-  async function ensureDomainGeneration(): Promise<Generation> {
-    if (current !== undefined && current.exit === undefined) {
-      return current;
-    }
-    if (switchRunning) {
-      await turn;
-      if (current !== undefined && current.exit === undefined) {
-        return current;
-      }
-    }
-    if (stopping) {
-      throw new DaemonCommandError(
-        "not_ready",
-        "the Marbles process is stopping; retry once it has exited"
-      );
-    }
-    if (hosted.size === 0) {
-      await switchGenerations("serving domain commands", {}, () =>
-        Promise.resolve(
-          (current === undefined || current.exit !== undefined) &&
-            hosted.size === 0
-        )
-      );
-      if (current !== undefined && current.exit === undefined) {
-        return current;
-      }
-    }
-    return await ensureStandby();
-  }
-
-  async function startedCurrent(workspace: Hosted): Promise<Generation> {
-    const target = current;
-    await settledStart(target);
-    const { error, id, root, state } = workspace.summary;
-    if (workspace.detaching !== undefined) {
-      throw new DaemonCommandError("not_ready", `workspace ${id} is detaching`);
-    }
-    if (state === "stopped") {
-      throw new DaemonCommandError("not_hosted", `workspace ${id} is stopped`, {
-        hint: `Run \`marbles start\` in ${root}.`,
-      });
-    }
-    if (
-      target === undefined ||
-      target !== current ||
-      !target.hosts.has(id) ||
-      state === "failed" ||
-      state === "starting"
-    ) {
-      throw new DaemonCommandError(
-        "not_ready",
-        `workspace ${id} is ${state}${error ? `: ${error}` : ""}`
-      );
-    }
-    return target;
-  }
-
-  async function prepareCurrent(
-    workspace: Hosted,
-    params: unknown,
-    prepare: ((target: Generation) => Promise<unknown>) | undefined,
-    deadline: number
-  ): Promise<{ target: Generation; prepared: unknown }> {
-    for (;;) {
-      const target = await startedCurrent(workspace);
-      const prepared = prepare === undefined ? params : await prepare(target);
-      if (current === target) {
-        return { prepared, target };
-      }
-      if (Date.now() >= deadline) {
-        throw new DaemonCommandError(
-          "not_ready",
-          `workspace ${workspace.summary.id} kept switching while reading its live work`
-        );
-      }
-    }
-  }
-
-  async function askCurrent(
-    workspace: Hosted,
-    method: string,
-    params: unknown,
-    prepare?: (target: Generation) => Promise<unknown>
-  ): Promise<unknown> {
-    const { id } = workspace.summary;
-    const deadline = Date.now() + HELD_WAIT_MS;
-    for (;;) {
-      const { target, prepared } = await prepareCurrent(
-        workspace,
-        params,
-        prepare,
-        deadline
-      );
-      if (current !== target) {
-        continue;
-      }
-      try {
-        return await ask(target, method, prepared);
-      } catch (error) {
-        const left = deadline - Date.now();
-        if (!isMoving(error) || left <= 0) {
-          throw error;
-        }
-        if (current === target) {
-          await nextChange(id, Math.min(left, HELD_RETRY_MS * 10));
-        }
-      }
-    }
-  }
-
-  const lifecycleHandlers = workspaceLifecycleCommands({
-    attach: (source, setup, root) =>
-      timeout(
-        attach(source, setup, root),
-        READY_TIMEOUT_MS,
-        "starting the workspace"
-      ),
-    detach,
-    hosted,
-    registry,
-    reload: (id) =>
-      timeout(
-        switchGenerations(`workspace ${id} reloaded`),
-        READY_TIMEOUT_MS,
-        "reloading the workspace"
-      ),
-  });
-
-  async function routeRunGet(params: unknown): Promise<unknown> {
-    const id = rawField(params, "id");
-    const workspace = rawField(params, "workspace");
-    const envelope = generationCommandEnvelope(params, {
-      hosted: hostedSummaries(),
-    });
-    if (id !== undefined) {
-      const answered = await askOwner(
-        workspace,
-        "runs.get",
-        id,
-        envelope,
-        false
-      );
-      if (answered !== NO_OWNER_HERE) {
-        return answered.value;
-      }
-    }
-    const target = await ensureDomainGeneration();
-    return await ask(target, "runs.get", envelope);
-  }
-
-  async function routeExecutionCommand(
-    method: CommandMethod,
-    params: unknown
-  ): Promise<unknown> {
-    const workspaceId =
-      method === "workspaces.describe"
-        ? rawField(params, "id")
-        : rawField(params, "workspace");
-    const workspace =
-      workspaceId === undefined ? undefined : hosted.get(workspaceId);
-    if (workspaceId === undefined || workspace === undefined) {
-      const target = await ensureDomainGeneration();
-      return await ask(target, method, generationCommandEnvelope(params));
-    }
-    if (workspace.detaching !== undefined && commandStartsWork(method)) {
-      throw new DaemonCommandError(
-        "not_ready",
-        `workspace ${workspaceId} is detaching; it starts no new work`
-      );
-    }
-    if (RUN_METHODS.has(method)) {
-      const answered = await askOwner(
-        workspaceId,
-        method,
-        rawField(params, "runId"),
-        generationCommandEnvelope(params),
-        true
-      );
-      if (answered !== NO_OWNER_HERE) {
-        return answered.value;
-      }
-    }
-    if (HELD_METHODS.has(method)) {
-      return await askEach(
-        workspaceId,
-        method,
-        generationCommandEnvelope(params)
-      );
-    }
-    if (GATHERING_METHODS.has(method)) {
-      return await askCurrent(workspace, method, params, async (generation) => {
-        const elsewhere = await liveElsewhere(
-          workspaceId,
-          generation,
-          method,
+    if (method === GENERATION_NOTIFICATIONS.workspace) {
+      const parsed = subscriptionParamsSchema.safeParse(params);
+      if (parsed.success) {
+        notifySubscribers(
+          parsed.data.id,
+          CLIENT_NOTIFICATIONS.workspace,
           params
         );
-        return generationCommandEnvelope(params, {
-          activities: elsewhere.activities,
-          live: elsewhere.live,
-        });
-      });
+      }
     }
-    return await askCurrent(
-      workspace,
-      method,
-      generationCommandEnvelope(params)
-    );
   }
 
-  async function routeCommand(
-    method: CommandMethod,
+  function handleGenRequest(
+    gen: GenerationProcess,
+    method: string,
     params: unknown
   ): Promise<unknown> {
-    if (commandStartsWork(method) && stopping) {
-      throw new DaemonCommandError(
-        "not_ready",
-        "the Marbles process is stopping; retry once it has exited"
-      );
-    }
-    if (isDaemonLifecycleCommand(method)) {
-      return await dispatchCommand(method, params, lifecycleHandlers, {
-        acceptingWork: !stopping,
+    if (method === STEWARD_METHODS.reload) {
+      const parsed = stewardReloadParamsSchema.parse(params ?? {});
+      return runSwap({
+        ...(parsed.fingerprint === undefined
+          ? {}
+          : { fingerprint: parsed.fingerprint }),
+        ...(parsed.force === undefined ? {} : { force: parsed.force }),
+        ...(parsed.params === undefined ? {} : { params: parsed.params }),
+        reason: parsed.reason ?? "reload requested",
+        sender: gen,
       });
     }
-    if (method === "runs.get") {
-      return await routeRunGet(params);
+    if (method === STEWARD_METHODS.peerCall) {
+      return handlePeerCall(params);
     }
-    if (isWorkspaceExecutionCommand(method)) {
-      return await routeExecutionCommand(method, params);
-    }
-    const target = await ensureDomainGeneration();
-    return await ask(
-      target,
-      method,
-      generationCommandEnvelope(params, { hosted: hostedSummaries() })
+    return Promise.reject(
+      codedError("unknown_command", `unknown steward method "${method}"`)
     );
   }
 
-  async function answer(
+  function answerClient(
     client: Client,
     method: string,
     params: unknown
   ): Promise<unknown> {
-    if (isCommandMethod(method)) {
-      return await routeCommand(method, params);
-    }
     switch (method) {
       case DAEMON_METHODS.hello:
-        return hello;
-      case DAEMON_METHODS.subscribe: {
-        const { id } = workspaceIdSchema.parse(params);
-        client.subscriptions.add(id);
-        return undefined;
-      }
-      case DAEMON_METHODS.unsubscribe: {
-        const { id } = workspaceIdSchema.parse(params);
-        client.subscriptions.delete(id);
-        return undefined;
-      }
+        return Promise.resolve(hello);
+      case DAEMON_METHODS.status:
+        return Promise.resolve({
+          generations: liveSnapshots(),
+          pid: process.pid,
+          startedAt: claim.startedAt,
+        } satisfies StewardStatus);
+      case DAEMON_METHODS.subscribe:
+        client.subscriptions.add(subscriptionParamsSchema.parse(params).id);
+        return Promise.resolve(undefined);
+      case DAEMON_METHODS.unsubscribe:
+        client.subscriptions.delete(subscriptionParamsSchema.parse(params).id);
+        return Promise.resolve(undefined);
       case DAEMON_METHODS.shutdown:
         stopping = true;
+        current?.channel?.notify(STEWARD_NOTIFICATIONS.stopping);
         setImmediate(() => {
           close().catch(() => undefined);
         });
-        return undefined;
+        return Promise.resolve(undefined);
       default:
-        throw new DaemonCommandError(
-          "unknown_command",
-          `Unknown Marbles command "${method}"`
-        );
+        return forwardToCurrent(method, params);
     }
+  }
+
+  function registerGeneration(
+    token: string,
+    channel: Channel
+  ): GenerationProcess {
+    const found = [...generations].find((gen) => gen.token === token);
+    if (found === undefined) {
+      throw new Error("no engine generation was spawned with this token");
+    }
+    if (found.channel !== undefined) {
+      throw new Error(`engine generation ${found.id} has registered already`);
+    }
+    found.channel = channel;
+    found.registered.resolve(channel);
+    return found;
   }
 
   function onConnection(socket: Socket): void {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    let generation: Generation | undefined;
+    let gen: GenerationProcess | undefined;
     const client: Client = {
       channel: new Channel(socketTransport(socket), {
         notification(method, params) {
-          if (generation?.channel === client.channel) {
-            onGenerationNotification(generation, method, params);
+          if (gen?.channel === client.channel) {
+            relayNotification(gen, method, params);
           }
         },
         request(method, params) {
-          if (generation) {
-            return Promise.reject(new Error("a generation only notifies"));
+          if (gen !== undefined) {
+            return handleGenRequest(gen, method, params);
           }
           if (method === DAEMON_METHODS.register) {
-            const { token } = registerParamsSchema.parse(params);
-            generation = register(token, client.channel);
+            gen = registerGeneration(
+              registerParamsSchema.parse(params).token,
+              client.channel
+            );
             clients.delete(client);
-            return Promise.resolve();
+            return Promise.resolve({ id: gen.id });
           }
-          return answer(client, method, params);
+          return answerClient(client, method, params);
         },
       }),
       subscriptions: new Set(),
@@ -2136,29 +823,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       .then((reason) => {
         clients.delete(client);
         if (reason !== undefined) {
-          print(
-            generation === undefined
+          safePrint(
+            gen === undefined
               ? `[marbles] a client's connection failed: ${reason.message}`
-              : `[generation ${String(generation.number)}] its connection failed: ${reason.message}`
+              : `[generation ${gen.id}] its connection failed: ${reason.message}`
           );
         }
       })
       .catch(() => undefined);
   }
 
-  let resolveClosed: () => void = () => undefined;
-  const closed = new Promise<void>((resolve) => {
-    resolveClosed = resolve;
-  });
+  const closed = Promise.withResolvers<void>();
   const server: Server = createServer(onConnection);
-
   const claimCheck = setInterval(() => {
-    if (!holdsLock(join(layout.state, "locks", "process"))) {
-      print("[marbles] the claim at the state root is gone; stopping");
-      close({ claimLost: true }).catch(() => undefined);
+    if (!claimGone() && pruneOrphans()) {
+      syncStatus();
     }
   }, CLAIM_CHECK_MS);
   claimCheck.unref();
+  if (orphans.length > 0) {
+    syncStatus();
+  }
 
   try {
     if (existsSync(layout.socket)) {
@@ -2173,18 +858,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
     chmodSync(layout.socket, 0o600);
     print(`[marbles] pid ${String(process.pid)} · ${layout.socket}`);
-    await records.endAll();
-    const registered = (await registry.list()).filter((each) => each.hosted);
-    if (registered.length > 0) {
-      for (const record of registered) {
-        hosted.set(record.id, summaryOf(record));
-      }
-      switchGenerations("the Marbles process started").catch(
-        (error: unknown) => {
-          print(`[marbles] not hosted again: ${message(error)}`);
-        }
-      );
-    }
+    runSwap({ force: true, reason: "the Marbles process started" }).catch(
+      (error: unknown) => safePrint(`[marbles] not hosted again: ${msg(error)}`)
+    );
   } catch (error) {
     await close().catch(() => undefined);
     throw error;
@@ -2194,11 +870,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     closing ??= (async () => {
       stopping = true;
       clearInterval(claimCheck);
-      clearInterval(poll);
-      clearInterval(sweeper);
-      clock.clearTimeout(switchTimer);
-      clock.clearTimeout(hostsTimer);
-      hostsTimer = undefined;
+      clock.clearTimeout(replaceTimer);
+      replaceTimer = undefined;
       let failure: { readonly error: unknown } | undefined;
       const attempt = async (step: () => unknown): Promise<void> => {
         try {
@@ -2209,13 +882,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       };
       await attempt(() => print("[marbles] stopping"));
       await attempt(() =>
-        everyOf([...generations], (generation) => stopGeneration(generation))
+        everyOf([...generations], (gen) => stopGenerationProcess(gen, print))
       );
-      await attempt(() => {
-        for (const workspace of hosted.values()) {
-          setState(workspace, "stopped");
-        }
-      });
       await attempt(() =>
         everyOf([...clients], (client) => client.channel.close())
       );
@@ -2228,9 +896,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         );
         await attempt(() => rmSync(layout.socket, { force: true }));
       }
-      await attempt(() => database.close());
       await attempt(() => claim.release());
-      resolveClosed();
+      closed.resolve();
       if (failure !== undefined) {
         throw failure.error;
       }
@@ -2240,47 +907,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   return {
     close: () => close(),
-    closed,
+    closed: closed.promise,
     async idle() {
       for (;;) {
         const waited = turn;
-        const written = hostsWritten;
         await waited;
-        await written;
-        if (turn === waited && hostsWritten === written) {
-          const hostsReasons = [...hostsDue].map(
-            (generation) =>
-              `which workspaces engine generation ${String(generation.number)} hosts is to be written again`
-          );
-          return {
-            reasons: [
-              ...(switchTimer === undefined ? [] : switchReasons),
-              ...(hostsTimer === undefined ? [] : hostsReasons),
-            ],
-            scheduled: switchTimer !== undefined || hostsTimer !== undefined,
-          };
+        if (turn === waited) {
+          return { scheduled: replaceTimer !== undefined };
         }
       }
     },
     pid: process.pid,
-    pollNow: () => pollTick(),
     socket: layout.socket,
-    sweepNow: () => sweepTick(),
   };
-}
-
-class CandidateError extends Error {
-  override readonly name = "CandidateError";
-  readonly loads: readonly WorkspaceLoadResult[];
-
-  constructor(loads: readonly WorkspaceLoadResult[]) {
-    super(
-      loads
-        .map(
-          (load) => load.error ?? `the workspace at ${load.root} did not load`
-        )
-        .join("; ")
-    );
-    this.loads = loads;
-  }
 }

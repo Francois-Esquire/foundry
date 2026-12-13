@@ -25,7 +25,7 @@ export interface Layout {
 }
 
 const DATABASE_FILE = "marbles.db";
-const SOCKET_FILE = "marbles.sock";
+export const SOCKET_FILE = "marbles.sock";
 
 export function layout(options: LayoutOptions = {}): Layout {
   const env = options.env ?? process.env;

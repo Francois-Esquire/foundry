@@ -1,6 +1,6 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -512,7 +512,16 @@ function realPath(file: string | undefined): string | undefined {
     return;
   }
   try {
-    return realpathSync(file);
+    let current = resolve(file);
+    for (let hops = 0; hops < 40; hops += 1) {
+      const parent = realpathSync(dirname(current));
+      current = join(parent, basename(current));
+      if (!lstatSync(current).isSymbolicLink()) {
+        return current;
+      }
+      current = resolve(parent, readlinkSync(current));
+    }
+    return undefined;
   } catch {
     return undefined;
   }

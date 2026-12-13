@@ -19,11 +19,8 @@ import {
 } from "@foundry/lib/node/process-identity";
 import { gc } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fileIdentity, queuedFiles } from "~/database/client";
 import { readDatabase } from "~/database/open";
-import { marblesGenerations } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { type Layout, layout, stateDatabase } from "~/layout";
 import type {
@@ -39,7 +36,11 @@ import {
   stopProcess,
 } from "~/process/client";
 import { type Daemon, startDaemon } from "~/process/daemon";
-import { ProcessHeldError, readProcess } from "~/process/instance";
+import {
+  ProcessHeldError,
+  readProcess,
+  readProcessGenerations,
+} from "~/process/instance";
 import {
   DAEMON_METHODS,
   GENERATION_METHODS,
@@ -468,7 +469,7 @@ describe("the Marbles process", () => {
     const daemon = await daemonFor(machine);
     rmSync(join(machine.state, "locks", "process"));
     rmSync(machine.socket);
-    const successor = createServer((socket) => socket.end());
+    const successor = createServer((socket) => socket.destroy());
     await new Promise<void>((resolve) =>
       successor.listen(machine.socket, resolve)
     );
@@ -654,40 +655,50 @@ export const hold = step("hold").do(async () => {
   }, 60_000);
 
   it("keeps a workspace attached again while its detach is recording it", async () => {
-    const { machine, source } = fixture();
+    const { home, machine, source } = fixture();
     writeFileSync(source, greeter("greet"));
-    await daemonFor(machine);
-    const client = await connect({ layout: machine, start: false });
-    const summary = await client.attach(source);
-    const writing = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
-    const { unhost } = WorkspaceRegistry.prototype;
-    const paused = vi
-      .spyOn(WorkspaceRegistry.prototype, "unhost")
-      .mockImplementation(async function (this: WorkspaceRegistry, id) {
-        writing.resolve();
-        await gate.promise;
-        return unhost.call(this, id);
-      });
+    const entered = join(home, "unhost-entered");
+    const gate = join(home, "unhost-gate");
+    process.env.MARBLES_TEST_PAUSE_UNHOST_ENTERED = entered;
+    process.env.MARBLES_TEST_PAUSE_UNHOST_GATE = gate;
     try {
-      const detaching = client.detach(summary.id);
-      await writing.promise;
-      const attaching = client.attach(source);
-      await sleep(300);
-      gate.resolve();
-      await detaching;
-      const again = await attaching;
-      expect(again.state).toBe("ready");
-      expect(await client.workspaces()).toEqual([
-        expect.objectContaining({ id: summary.id, state: "ready" }),
-      ]);
-      expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(
-        true
-      );
+      const daemon = await startDaemon({
+        generationEntry: join(
+          import.meta.dirname,
+          "fixtures",
+          "generation-registry-hooks.ts"
+        ),
+        layout: machine,
+        print: () => undefined,
+      });
+      daemons.push(daemon);
+      const client = await connect({ layout: machine, start: false });
+      try {
+        const summary = await client.attach(source);
+        const detaching = client.detach(summary.id);
+        await vi.waitFor(() => expect(existsSync(entered)).toBe(true), {
+          interval: 25,
+          timeout: 15_000,
+        });
+        const attaching = client.attach(source);
+        await sleep(300);
+        writeFileSync(gate, "");
+        await detaching;
+        const again = await attaching;
+        expect(again.state).toBe("ready");
+        expect(await client.workspaces()).toEqual([
+          expect.objectContaining({ id: summary.id, state: "ready" }),
+        ]);
+        expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(
+          true
+        );
+      } finally {
+        writeFileSync(gate, "");
+        client.close();
+      }
     } finally {
-      gate.resolve();
-      paused.mockRestore();
-      client.close();
+      delete process.env.MARBLES_TEST_PAUSE_UNHOST_ENTERED;
+      delete process.env.MARBLES_TEST_PAUSE_UNHOST_GATE;
     }
   }, 60_000);
 
@@ -738,7 +749,7 @@ export const hold = step("hold").do(async () => {
     await expect(startDaemon({ layout: deaf })).rejects.toThrow();
     expect(Date.now() - started).toBeLessThan(5000);
     expect(readProcess(machine.state)?.alive).not.toBe(true);
-    expect(queuedFiles()).not.toContain(fileIdentity(machine.database));
+    expect(existsSync(machine.database)).toBe(false);
     const daemon = await daemonFor(machine);
     expect(daemon.pid).toBe(process.pid);
   }, 30_000);
@@ -761,7 +772,7 @@ export const hold = step("hold").do(async () => {
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).not.toContain("print failed");
     expect(readProcess(machine.state)?.alive).not.toBe(true);
-    expect(queuedFiles()).not.toContain(fileIdentity(machine.database));
+    expect(existsSync(machine.database)).toBe(false);
     const daemon = await daemonFor(machine);
     expect(daemon.pid).toBe(process.pid);
   }, 30_000);
@@ -782,7 +793,6 @@ export const hold = step("hold").do(async () => {
     await daemon.closed;
     expect(readProcess(machine.state)?.alive).not.toBe(true);
     expect(existsSync(machine.socket)).toBe(false);
-    expect(queuedFiles()).not.toContain(fileIdentity(machine.database));
     const next = await daemonFor(machine);
     expect(next.pid).toBe(process.pid);
   }, 30_000);
@@ -809,7 +819,6 @@ export const hold = step("hold").do(async () => {
     }
     await daemon.closed;
     expect(readProcess(machine.state)?.alive).not.toBe(true);
-    expect(queuedFiles()).not.toContain(fileIdentity(machine.database));
   }, 30_000);
 
   it("kills a generation and its group that would not stop even when saying so fails", async () => {
@@ -959,7 +968,7 @@ export const hold = step("hold").do(async () => {
   }, 60_000);
 
   it("records a generation's start as soon as it is spawned, before it loads", async () => {
-    const { home, machine, source } = fixture();
+    const { home, machine, root, source } = fixture();
     const loading = join(home, "loading");
     const loaded = join(home, "loaded");
     writeFileSync(
@@ -969,23 +978,28 @@ writeFileSync(${JSON.stringify(loading)}, "");
 while (!existsSync(${JSON.stringify(loaded)})) await new Promise((resolve) => setTimeout(resolve, 20));
 ${greeter("greet")}`
     );
+    await touchWorkspace(machine.state, machine.workspace(root), source, {
+      hosted: true,
+    });
     await daemonFor(machine);
-    const client = await connect({ layout: machine, start: false });
-    const attaching = client.attach(source);
     await vi.waitFor(() => expect(existsSync(loading)).toBe(true), {
       interval: 20,
       timeout: 60_000,
     });
-    const rows = await readDatabase(stateDatabase(machine.state), (database) =>
-      database.select().from(marblesGenerations)
-    );
+    const rows = readProcessGenerations(machine.state);
     expect(rows).toHaveLength(1);
-    const [row] = rows ?? [];
-    expect(row?.state).toBe("loading");
+    const [row] = rows;
+    expect(row?.role).toBe("candidate");
     expect(row?.started).not.toBeNull();
     expect(row?.started).toBe(nodeStartedAt(row?.pid ?? 0));
     writeFileSync(loaded, "");
-    expect((await attaching).state).toBe("ready");
+    const client = await connect({ layout: machine, start: false });
+    await vi.waitFor(
+      async () => {
+        expect((await client.workspaces())[0]?.state).toBe("ready");
+      },
+      { interval: 50, timeout: 30_000 }
+    );
     client.close();
   }, 90_000);
 });

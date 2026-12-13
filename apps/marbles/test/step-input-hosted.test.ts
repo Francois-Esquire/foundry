@@ -220,7 +220,13 @@ it(
       .spyOn(Channel.prototype, "request")
       .mockImplementation(async function (this: Channel, method, params) {
         const result = await request.call(this, method, params);
-        if (method === GENERATION_METHODS.liveWork && !held) {
+        if (
+          method === GENERATION_METHODS.peerRequest &&
+          typeof params === "object" &&
+          params !== null &&
+          (params as { method?: unknown }).method === "peer.liveWork" &&
+          !held
+        ) {
           held = true;
           entered.resolve();
           await release.promise;

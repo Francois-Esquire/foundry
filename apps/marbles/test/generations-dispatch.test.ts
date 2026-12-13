@@ -1,12 +1,11 @@
 import { join } from "node:path";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
-import { GenerationRecords } from "~/database/generations";
-import { readLiveGenerations } from "~/database/open";
 import type { Engine } from "~/lib/engine";
 import type { DispatchInfo, DispatchOptions } from "~/model/connection";
 import { dispatchSchema } from "~/model/dispatch";
+import { readProcessGenerations } from "~/process/instance";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { type TestEngineOptions, testEngine } from "./helpers/engine";
 import {
@@ -293,7 +292,14 @@ describe("a run this host did not start but its engine owns", () => {
 
 describe("a dispatched run that moves between engine generations", () => {
   it("reads a queued workflow dispatch on the generation that took it, through the old one's exit", async () => {
-    const fixture = await switchingWorkspace();
+    const daemonLines: string[] = [];
+    const fixture = await switchingWorkspace({
+      daemon: {
+        print: (line) => {
+          daemonLines.push(line);
+        },
+      },
+    });
     const first = fixture.summary.pid ?? 0;
     const workspace = fixture.client.workspace(fixture.summary);
     const holding = workspace.roll("hold1");
@@ -310,27 +316,26 @@ describe("a dispatched run that moves between engine generations", () => {
       status: "running",
     });
 
-    const generations = await readLiveGenerations(fixture.machine.state);
+    const generations = readProcessGenerations(fixture.machine.state);
     const retired = generations.find((generation) => generation.pid === first);
-    expect(retired?.state).toBe("retiring");
-    const mark = vi.spyOn(GenerationRecords.prototype, "mark");
-    onTestFinished(() => {
-      mark.mockRestore();
-    });
+    expect(retired?.role).toBe("retiring");
 
     openGate(1, fixture);
     expect((await holding).value).toBe(first);
-    const exit = await vi.waitFor(
-      () => {
-        const recorded = mark.mock.calls.find(
-          ([number, state]) => number === retired?.number && state === "exited"
-        );
-        expect(recorded).toBeDefined();
-        return recorded;
-      },
+    await gone(first);
+    await vi.waitFor(
+      () =>
+        expect(
+          readProcessGenerations(fixture.machine.state).map((g) => g.pid)
+        ).not.toContain(first),
       { interval: 50, timeout: 30_000 }
     );
-    expect(exit?.[2]).toBeUndefined();
+    expect(
+      daemonLines.some(
+        (line) =>
+          line.includes("retired engine generation") && line.includes("died")
+      )
+    ).toBe(false);
     expect((await workspace.getRun(started.runId)).status).toBe("running");
 
     openGate(2, fixture);

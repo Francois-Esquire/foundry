@@ -17,13 +17,12 @@ import {
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { _createClient } from "@libsql/client/sqlite3";
-import { desc, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy } from "~/database/busy";
 import { registerDatabaseWakeKey } from "~/database/changes";
 import { fileIdentity, serialClient } from "~/database/client";
-import type { GenerationRecord } from "~/database/generations";
 import { guardedClient } from "~/database/guard";
 import {
   MIGRATIONS,
@@ -37,7 +36,7 @@ import {
 } from "~/database/migrate-core";
 import { DatabaseProviderStore } from "~/database/providers";
 import { ResourceView, type ViewScope } from "~/database/resources";
-import { marblesGenerations, marblesRecoveries } from "~/database/tables";
+import { marblesRecoveries } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
@@ -309,31 +308,6 @@ export function readAutomations(state: string, scope: string): AutomationStore {
     put: refused,
     remove: refused,
   };
-}
-
-export async function readLiveGenerations(
-  state: string
-): Promise<readonly GenerationRecord[]> {
-  const rows = await asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
-      database
-        .select()
-        .from(marblesGenerations)
-        .where(
-          inArray(marblesGenerations.state, ["loading", "current", "retiring"])
-        )
-        .orderBy(desc(marblesGenerations.number))
-    )
-  );
-  return (rows ?? []).map((row) => ({
-    error: row.error,
-    fingerprint: row.fingerprint,
-    number: row.number,
-    pid: row.pid,
-    started: row.started,
-    state: row.state,
-    workspaces: row.workspaces,
-  }));
 }
 
 export async function readLastRecovery(

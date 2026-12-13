@@ -1,20 +1,9 @@
 import { z } from "zod";
-import { busyError } from "~/database/busy";
-import { RunRecordSchema } from "~/lib/runs/records";
-import type { LiveWork } from "~/lib/runs/step-work";
-import {
-  type ActivityRecord,
-  activityRecordSchema,
-} from "~/lib/sandbox/activities";
-import type { LiveRun } from "~/model/dashboard";
-import { RunNotFoundError } from "~/model/errors";
-import { DaemonCommandError, type ErrorCandidate } from "~/process/contract";
-import {
-  setupDraftSchema,
-  workspaceSummarySchema,
-} from "~/process/contract-schemas";
 
 export const PROTOCOL = 2;
+
+export const STEWARD_RETRY_RETIRING_CODE = "steward_retry_retiring";
+export const PEER_GONE_CODE = "peer_gone";
 
 const requestSchema = z.object({
   id: z.number().int().nonnegative(),
@@ -27,6 +16,7 @@ const errorCandidateSchema = z.object({
   id: z.string(),
   root: z.string(),
 });
+export type WireErrorCandidate = z.infer<typeof errorCandidateSchema>;
 
 const errorSchema = z.object({
   candidates: z.array(errorCandidateSchema).optional(),
@@ -122,43 +112,41 @@ export function lineSplitter(
   };
 }
 
+function isWireErrorCandidate(value: unknown): value is WireErrorCandidate {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Record<string, unknown>).id === "string" &&
+    typeof (value as Record<string, unknown>).root === "string"
+  );
+}
+
+const WIRE_CODE = /^[a-z][a-z0-9_]*$/;
+
 export function wireError(error: unknown): WireError {
-  if (error instanceof DaemonCommandError || error instanceof RemoteError) {
-    return {
-      ...(error.candidates === undefined
-        ? {}
-        : { candidates: [...error.candidates] }),
-      code: error.code ?? "failed",
-      ...(error.hint === undefined ? {} : { hint: error.hint }),
-      message: error.message,
-      name: error.name,
-    };
-  }
-  if (error instanceof RunNotFoundError) {
-    return {
-      code: error.code,
-      message: error.message,
-      name: error.name,
-    };
-  }
-  const busy = busyError(error);
-  if (busy !== undefined) {
-    return {
-      code: "not_ready",
-      message: busy.message,
-      name: busy.name,
-    };
-  }
   if (error instanceof Error) {
-    return error.name === "Error"
-      ? { code: "failed", message: error.message }
-      : { code: "failed", message: error.message, name: error.name };
+    const record = error as unknown as Record<string, unknown>;
+    const code =
+      typeof record.code === "string" && WIRE_CODE.test(record.code)
+        ? record.code
+        : "failed";
+    const hint = typeof record.hint === "string" ? record.hint : undefined;
+    const candidates = Array.isArray(record.candidates)
+      ? record.candidates.filter(isWireErrorCandidate)
+      : undefined;
+    return {
+      ...(candidates === undefined ? {} : { candidates }),
+      code,
+      ...(hint === undefined ? {} : { hint }),
+      message: error.message,
+      ...(error.name === "Error" ? {} : { name: error.name }),
+    };
   }
   return { code: "failed", message: String(error) };
 }
 
 export class RemoteError extends Error {
-  readonly candidates?: readonly ErrorCandidate[];
+  readonly candidates?: readonly WireErrorCandidate[];
   readonly code?: string;
   readonly hint?: string;
 
@@ -175,9 +163,41 @@ export const DAEMON_METHODS = {
   hello: "hello",
   register: "register",
   shutdown: "shutdown",
+  status: "steward.status",
   subscribe: "subscribe",
   unsubscribe: "unsubscribe",
 } as const;
+
+export const STEWARD_METHODS = {
+  peerCall: "steward.peerCall",
+  reload: "steward.reload",
+} as const;
+
+export const STEWARD_NOTIFICATIONS = {
+  peers: "peers",
+  stopping: "stopping",
+} as const;
+
+export const GENERATION_METHODS = {
+  clientRequest: "clientRequest",
+  load: "load",
+  peerRequest: "peerRequest",
+  retire: "retire",
+  start: "start",
+  stop: "stop",
+} as const;
+
+export const GENERATION_NOTIFICATIONS = {
+  line: "line",
+  workspace: "workspace",
+} as const;
+
+export const CLIENT_NOTIFICATIONS = {
+  line: "line",
+  workspace: "workspace",
+} as const;
+
+export const GENERATION_STOP_TIMEOUT_MS = 30_000;
 
 export const helloResultSchema = z.object({
   artifacts: z.string(),
@@ -189,152 +209,103 @@ export const helloResultSchema = z.object({
 });
 export type HelloResult = z.infer<typeof helloResultSchema>;
 
-export const registerParamsSchema = z.object({ token: z.string().min(1) });
+const generationRoleSchema = z.enum(["candidate", "current", "retiring"]);
+export type GenerationRole = z.infer<typeof generationRoleSchema>;
 
-export const GENERATION_NOTIFICATIONS = {
-  line: "line",
-  read: "read",
-} as const;
-
-export const GENERATION_METHODS = {
-  host: "host",
-  liveWork: "liveWork",
-  load: "load",
-  retire: "retire",
-  start: "start",
-  stop: "stop",
-  unhost: "unhost",
-} as const;
-
-export const GENERATION_STOP_TIMEOUT_MS = 30_000;
-
-const liveWorkSchema: z.ZodType<LiveWork> = z.discriminatedUnion("kind", [
-  z.object({
-    agent: z.string().optional(),
-    id: z.string(),
-    input: z.literal("steer"),
-    kind: z.literal("agent"),
-    model: z.string().optional(),
-    provider: z.string().optional(),
-    sessionId: z.string(),
-    stepId: z.string(),
-  }),
-  z.object({
-    command: z.string(),
-    id: z.string(),
-    input: z.enum(["stdin", "none"]),
-    kind: z.literal("command"),
-    pid: z.number().int().optional(),
-    stepId: z.string(),
-  }),
-]);
-
-const liveRunsSchema: z.ZodType<LiveRun[]> = z.array(
-  z.object({ record: RunRecordSchema, work: z.array(liveWorkSchema) })
-);
-
-const activityRecordsSchema: z.ZodType<ActivityRecord[]> =
-  z.array(activityRecordSchema);
-
-export const liveWorkSnapshotSchema = z.union([
-  z.object({
-    activities: activityRecordsSchema,
-    runs: liveRunsSchema,
-  }),
-  liveRunsSchema.transform((runs) => ({
-    activities: [] as ActivityRecord[],
-    runs,
-  })),
-]);
-
-const identitySchema = z.object({
+const stewardPeerSchema = z.object({
+  id: z.string().min(1),
   pid: z.number().int(),
   started: z.string().nullable(),
 });
+export type StewardPeer = z.infer<typeof stewardPeerSchema>;
 
-const workspaceLoadSchema = z.object({
+export const stewardGenerationSchema = stewardPeerSchema.extend({
+  role: generationRoleSchema,
+});
+export type StewardGeneration = z.infer<typeof stewardGenerationSchema>;
+
+export const stewardStatusSchema = z.object({
+  generations: z.array(stewardGenerationSchema),
+  pid: z.number().int(),
+  startedAt: z.string(),
+});
+export type StewardStatus = z.infer<typeof stewardStatusSchema>;
+
+export const registerParamsSchema = z.object({ token: z.string().min(1) });
+
+export const subscriptionParamsSchema = z.object({ id: z.string().min(1) });
+
+export const stewardReloadParamsSchema = z.object({
+  fingerprint: z.string().optional(),
+  force: z.boolean().optional(),
+  params: z.unknown().optional(),
+  reason: z.string().optional(),
+});
+
+export const stewardReloadResultSchema = z.object({
+  details: z.unknown().optional(),
   error: z.string().optional(),
   id: z.string().optional(),
-  root: z.string(),
+  ok: z.boolean(),
+  pid: z.number().int().optional(),
+  refused: z.boolean().optional(),
+  started: z.string().nullable().optional(),
+  superseded: z.boolean().optional(),
 });
-export type WorkspaceLoadResult = z.infer<typeof workspaceLoadSchema>;
+export type StewardReloadResult = z.infer<typeof stewardReloadResultSchema>;
+
+export const stewardPeerCallParamsSchema = z.object({
+  genId: z.string().min(1),
+  method: z.string().min(1),
+  params: z.unknown().optional(),
+  timeoutMs: z.number().int().nonnegative().optional(),
+});
+
+export const peerRequestParamsSchema = z.object({
+  method: z.string().min(1),
+  params: z.unknown().optional(),
+});
+
+export const loadParamsSchema = z.object({
+  replacing: z.boolean().optional(),
+});
 
 export const loadResultSchema = z.object({
-  identity: identitySchema,
-  loads: z.array(workspaceLoadSchema),
+  details: z.unknown().optional(),
+  error: z.string().optional(),
+  fingerprint: z.string().optional(),
+  identity: z
+    .object({
+      pid: z.number().int(),
+      started: z.string().nullable(),
+    })
+    .optional(),
+  ok: z.boolean(),
 });
 export type LoadResult = z.infer<typeof loadResultSchema>;
 
 export const startParamsSchema = z.object({
-  setups: z.record(z.string(), setupDraftSchema).optional(),
+  params: z.unknown().optional(),
+  peers: z.array(stewardPeerSchema).optional(),
 });
 
 export const startResultSchema = z.object({
-  loads: z.array(workspaceLoadSchema),
+  details: z.unknown().optional(),
+  error: z.string().optional(),
+  ok: z.boolean(),
+  retry: z.boolean().optional(),
 });
-
-export const hostParamsSchema = z.object({
-  config: z.string().nullable(),
-  root: z.string(),
-  setup: setupDraftSchema.optional(),
-});
-
-export const hostResultSchema = z.object({
-  config: z.string().nullable(),
-  id: z.string(),
-  root: z.string(),
-});
-
-interface GenerationCommandContextInput {
-  readonly activities?: readonly ActivityRecord[];
-  readonly hosted?: readonly z.input<typeof workspaceSummarySchema>[];
-  readonly live?: readonly LiveRun[];
-}
-
-const generationCommandContextSchema = z.object({
-  activities: activityRecordsSchema.optional(),
-  hosted: z.array(workspaceSummarySchema).optional(),
-  live: liveRunsSchema.optional(),
-});
-export type GenerationCommandContext = z.infer<
-  typeof generationCommandContextSchema
->;
-
-export const generationCommandEnvelopeSchema = z.object({
-  context: generationCommandContextSchema.optional(),
-  params: z.unknown().optional(),
-});
-
-export function generationCommandEnvelope(
-  params: unknown,
-  context?: GenerationCommandContextInput
-): {
-  readonly context?: GenerationCommandContextInput;
-  readonly params?: unknown;
-} {
-  return {
-    ...(context === undefined ? {} : { context }),
-    ...(params === undefined ? {} : { params }),
-  };
-}
-
-export const readParamsSchema = z.object({
-  file: z.string(),
-  readAt: z.number(),
-  root: z.string(),
-});
+export type StartResult = z.infer<typeof startResultSchema>;
 
 export const retireParamsSchema = z.object({
-  successor: identitySchema,
+  successor: stewardPeerSchema,
+});
+
+export const peersNotificationSchema = z.object({
+  peers: z.array(stewardPeerSchema),
 });
 
 export const lineParamsSchema = z.object({
   id: z.string().optional(),
   line: z.string(),
-  root: z.string().optional(),
 });
-
-export const CLIENT_NOTIFICATIONS = {
-  line: "line",
-  workspace: "workspace",
-} as const;
