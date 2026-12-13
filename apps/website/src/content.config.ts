@@ -11,6 +11,7 @@ const articles = defineCollection({
     draft: z.boolean().default(false),
     exercise: z.string().min(1),
     illustration: z.string(),
+    margin: z.string().min(1).optional(),
     panorama: z.string().optional(),
     published: z.coerce.date(),
     shortTitle: z.string().optional(),

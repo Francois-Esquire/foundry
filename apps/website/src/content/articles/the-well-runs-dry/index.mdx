@@ -3,12 +3,15 @@ title: The well runs dry.
 description: Find out how far a week’s allowance will stretch.
 chapter: 8
 exercise: Measure out the water
+margin: Usage and budget routing
 topics: [Budgets, Models, Routing]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/pail.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import InkCode from "../../../components/ink-code.astro";
 import "./study.css";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Figure from "../../../components/notes/figure.astro";
@@ -35,5 +38,21 @@ Before an expensive chore, [check the remaining allowance](https://francois-esqu
 Look at your last few runs. Which one read the same material twice? Which needed a second opinion? Which would have worked with [a little ordinary code](/field-notes/the-software-you-never-ship/)?
 
 Try letting the cheap, predictable part go first. Skip the model when the notebook hasn’t changed. For an unfamiliar page, [route the harder judgment](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) to a model that’s done well on your exercises.
+
+<InMargins title="Save some for Friday">
+  The little trough above runs on make-believe water. Where do we put the pencil mark on a real account?
+
+  <details>
+    <summary>When there’s a fifth left</summary>
+
+    <InkCode code={`const left = await usage.share("claude-code", "weekly");
+  if (left === undefined || left <= 0.2) return "wait";
+  return "go ahead";`} />
+
+    Inside a step, [`usage.share`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage) reads the fraction left on a configured account. We wait if a fifth or less remains, or if we can’t get a reading. I’d take that over losing Friday.
+
+    For a spending cap you’ve registered yourself, use `await usage.budget("movie-fund")` instead. You can send the easy pages to a cheaper model and keep the last few dollars for Jo’s question.
+  </details>
+</InMargins>
 
 I’d happily pay for a second look at a promise I’m about to make. The bicycle bell can go straight on the list.

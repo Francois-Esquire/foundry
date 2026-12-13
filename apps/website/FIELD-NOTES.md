@@ -28,6 +28,14 @@ Begin with a small, recognizable moment. Give the reader a decision to make, som
 
 Keep a few objects in circulation. The notebook, Saturday’s screening, Jo’s projector and the troublesome tripod give earlier lessons a second life. A drawing can carry a memory. An interactive drawing should reveal something the reader can test. Keep the guide useful on paper and with scripting disabled.
 
+## In the margins
+
+Let the reader meet a small convenience just as they have a reason to want it. Give it a familiar object, a question and a short answer. Leave the implementation under a disclosure, with a link to the relevant documentation. The chapter should still make sense if the reader walks right past.
+
+The notebook introduces the ambient runtime and comes back when a schedule needs a job. Keep the projector question fixed to compare agents. Let the packing list travel between harnesses. Read the allowance at the trough, then use the tripod cards to compare skills. Return to the notebook to see how a type follows a step. The printer’s proof sets up the last decision about a commit.
+
+Use the Index to find these examples directly. Leave space between them. A chapter can do its job without one.
+
 ## Permission and practice
 
 Independence starts with a machine and data the reader is entitled to use. Check permission separately for shared resources, other people’s information and actions on their behalf. A sandbox limits access. It cannot grant authority.

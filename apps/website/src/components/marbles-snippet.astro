@@ -1,7 +1,7 @@
 ---
-import { Code } from "astro:components";
 import { site } from "../site";
 import Arrow from "./arrow.astro";
+import InkCode from "./ink-code.astro";
 
 type Props = {
   end?: string;
@@ -37,30 +37,6 @@ const code = excerpt.map((line) => line.slice(indent)).join("\n");
 const href = download
   ? `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`
   : `${site.repository}/blob/main/${path}#L${first + 1}-L${last + 1}`;
-
-const ink = {
-  bg: "#f4f1ea",
-  fg: "#302c27",
-  name: "foundry-ink",
-  settings: [
-    {
-      scope: ["keyword", "storage", "constant.language", "constant.numeric"],
-      settings: { fontStyle: "bold", foreground: "#191714" },
-    },
-    {
-      scope: ["entity.name.function", "support.function"],
-      settings: { fontStyle: "bold italic", foreground: "#191714" },
-    },
-    {
-      scope: ["string", "comment"],
-      settings: { fontStyle: "italic", foreground: "#645e54" },
-    },
-    {
-      scope: ["punctuation", "keyword.operator"],
-      settings: { foreground: "#6b655c" },
-    },
-  ],
-};
 ---
 <figure class="source" style={`counter-reset: source-line ${first}`}>
   <figcaption>
@@ -68,5 +44,5 @@ const ink = {
       {download && "Download "}{label} <Arrow />
     </a>
   </figcaption>
-  <Code code={code} lang={lang} theme={ink} />
+  <InkCode code={code} lang={lang} />
 </figure>

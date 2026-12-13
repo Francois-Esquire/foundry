@@ -1,0 +1,17 @@
+import { agent, prompt, skills } from "@foundry.sh/marbles";
+
+const packing = skills.define({
+  manifest: `---
+name: packing-list
+description: Prepare a packing list for an upcoming outing.
+---
+Quote each promise. Put uncertain offers under Questions.
+Leave out stories about past outings.`,
+});
+
+export const helper = agent({
+  prompt: "Help plan Saturday’s outing.",
+  skills: skills.none().add(packing),
+});
+
+export const saturday = prompt`${packing} @notebook.md`;

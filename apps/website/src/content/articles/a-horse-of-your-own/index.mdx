@@ -3,12 +3,15 @@ title: A horse of your own.
 description: Give one agent a peculiar little chore and get to know its judgment.
 chapter: 5
 exercise: Compare three readings
+margin: Switching models and harnesses
 topics: [Agents, Models, Sessions, Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/barn.webp
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import InkCode from "../../../components/ink-code.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
 
 There are things you learn about a horse by reading about horses. The rest you learn by spending an afternoon with one.
@@ -50,5 +53,24 @@ Read it once yourself, then unfold each of these imaginary replies. Which one wo
 The model supplies the judgment. The harness runs the conversation and mediates access to tools. In Marbles an [agent](https://francois-esquire.github.io/foundry/marbles/core/agents) brings instructions and capabilities together. A [session](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions) keeps the conversation going.
 
 Try a second model with the same instructions in a fresh session. Did it catch the *if*? A single good answer earns another outing.
+
+<InMargins title="Keep the question still">
+  If I change the wording and the model together, I’ll never know which one noticed the projector.
+
+  <details>
+    <summary>Give the same job to two models</summary>
+
+    <InkCode code={`const helper = agent({
+    prompt: "What have I promised to bring?",
+  });
+
+  const first = helper.extend({ provider: "codex" });
+  const second = helper.extend({ provider: "claude-code" });`} />
+
+    [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend) keeps the agent’s identity, instructions and skills. These two routes use different harnesses, each with its default model. To compare models alone, keep the provider fixed and set `model` on each copy.
+
+    With tools disabled in each harness, pass the same invented page to `first.generate(page)` and `second.generate(page)` inside a step. Each starts a fresh conversation. Check what each provider will receive before you send it.
+  </details>
+</InMargins>
 
 I liked the one that asked about the projector. I’m still thinking about the one that wanted to visit the library. What if it could make reservations?

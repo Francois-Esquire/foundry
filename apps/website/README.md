@@ -74,6 +74,12 @@ Write down the last thing you checked and the first thing you’ll try next.
   A margin note can sit on either side and flows inline on smaller screens.
   A figure takes a `caption` and an optional `wide` flag. Give
   `marbles-snippet.astro` a repository `path` or a `download` filename.
+- For an optional **In the margins** example, set `margin` in the frontmatter
+  to the technical subject shown in the Index. Use one `InMargins` from
+  `../../../components/notes/in-margins.astro` and give it a story-specific
+  `title`. The Index links directly to its `#in-the-margins` anchor.
+  Use `ink-code.astro` for small fragments and `marbles-snippet.astro`
+  for complete downloads or excerpts from the repository.
 - Keep interactive components and their CSS beside the chapter. The kite
   exercise shows how to embed a React sketch with `client:visible` and
   leave a useful drawing when scripting is unavailable.

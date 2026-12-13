@@ -3,12 +3,17 @@ title: He knows the way home.
 description: Turn the instruction you keep repeating into a skill you can use again.
 chapter: 7
 exercise: Rewrite one instruction
+margin: Portable prompts and skills
 topics: [Skills, Prompts, Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/camera.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import Saddle from "./saddle.astro";
+import packing from "./packing.txt?raw";
 import MarginNote from "../../../components/notes/margin-note.astro";
 
 There’s a bend in the lane where the horse picks up the pace, all on his own. You’re still a good mile from the barn. He knows.
@@ -40,5 +45,21 @@ Try this instruction first. *Find everything we need for Saturday.* Before you l
 A [Marbles skill](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills) gives a set of instructions a name and a description of when to use it. Give ours a narrow job. *Prepare a packing list from plans for an upcoming outing.*
 
 Check it in a fresh session. Then ask the same helper to write a birthday invitation. If somebody gets a packing list for their birthday, the skill still needs work.
+
+<InMargins title="A change of saddle">
+  Saturday morning we borrowed a different horse. I was halfway through explaining the packing list again when I remembered we’d already written it down.
+
+  <Saddle />
+
+  Switch harnesses. Watch the first word. Marbles translates the [prompt](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills) for the session. Each harness still needs the skill and access to the page.
+
+  <details>
+    <summary>Give the instruction a name</summary>
+
+    <Snippet source={packing} download="packing.ts" />
+
+    Here we put the skill itself inside the prompt. Change its name in the manifest and the reference follows. Inside a step, pass the prompt to `helper.generate(saturday)` once you’ve set the [permissions](/field-notes/the-gate-was-open/) and supplied a practice file the harness can read. Try the same trick with [an agent](/prompts/).
+  </details>
+</InMargins>
 
 The gate stays where we left it. A fine set of instructions doesn’t change which tools the agent can reach.

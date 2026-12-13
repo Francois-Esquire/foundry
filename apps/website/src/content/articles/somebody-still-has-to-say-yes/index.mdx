@@ -3,12 +3,16 @@ title: Somebody still has to say yes.
 description: Work out who can make a decision and what they need to see.
 chapter: 12
 exercise: Open the envelope
+margin: Approvals and replay
 topics: [Approvals, Artifacts, Review]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/envelope.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import proof from "./proof.txt?raw";
 import MarginNote from "../../../components/notes/margin-note.astro";
 
 An envelope came back from the printer with a lovely proof of our Saturday poster. Jo put a tick in the corner. The printer ran off two hundred copies.
@@ -44,5 +48,21 @@ Take one thing waiting for approval on your team. Finish this sentence together.
 </MarginNote>
 
 Save the exact version for inspection as an [artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts). Put [the approval](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) in a step of its own. If the answer is missing, wait. If the proof changes, bring the new one back.
+
+<InMargins title="Sleep on it">
+  The printer can wait until morning. So can the run, even if you shut the computer down.
+
+  <details>
+    <summary>Leave the third proof on the table</summary>
+
+    Save this beside [the notebook](/field-notes/the-software-you-never-ship/#give-the-rule-a-name). It records a decision about an imaginary order. Nothing goes to the printer.
+
+    <Snippet download="proof.ts" source={proof} />
+
+    Run `marbles trigger proof --async`, then `marbles runs list`. Note the ID of the suspended run. In this practice workspace, run `marbles stop` and `marbles start`. Check the list again. Same ID? Open the dashboard with `marbles` and decline the request in the Feed.
+
+    Marbles [replays the step](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) from the beginning. This time the question returns your recorded answer. That’s why the order belongs in a later step that checks the answer and the proof.
+  </details>
+</InMargins>
 
 The same question comes up when an agent wants to ship a change to software. What, exactly, is going out the door?

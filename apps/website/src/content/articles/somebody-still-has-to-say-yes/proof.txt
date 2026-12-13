@@ -1,0 +1,8 @@
+import { run, step } from "@foundry.sh/marbles";
+
+export const proof = step("proof").do(() =>
+  run.ask.approval({
+    title: "Print 100 copies of proof 3 for $30?",
+    body: "Pickup on Friday. Jo checked the names.",
+  })
+);

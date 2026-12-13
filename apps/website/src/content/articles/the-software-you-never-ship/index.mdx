@@ -3,12 +3,15 @@ title: The software you never ship.
 description: Turn a page of errands into a little tool with an audience of one.
 chapter: 3
 exercise: Edit the notebook
+margin: Ambient runtime
 topics: [Steps, Personal automation, Sandboxes]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/notebook.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import practice from "../personal-automation/practice.txt?raw";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Figure from "../../../components/notes/figure.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
@@ -41,6 +44,20 @@ Save this next to [practice.ts](/field-notes/personal-automation/#set-up-a-sandb
 <Snippet download="tomorrow.ts" source={source} />
 
 Run **`marbles trigger tomorrow`** from the project root. You should get the film and the bicycle bell. Change the sample page in `practice.ts` and try again. The browser copy and your local copy are independent.
+
+<InMargins title="Who’s asking?">
+  Look at the empty parentheses in `readPage()`. First `practice` asked for the page. Now `tomorrow` does. How does the helper know who called?
+
+  <details>
+    <summary>Follow the call back to the notebook</summary>
+
+    <Snippet source={practice} label="readPage() in practice.ts" path="apps/website/src/content/articles/personal-automation/practice.txt" start="export async function readPage" end="}" />
+
+    The helper imports `run` once. Marbles connects it to [whichever run is active](https://francois-esquire.github.io/foundry/marbles/core/runtime#works-inside-helpers-automatically), so the working directory and cancellation signal follow the call. That’s what we mean by an *ambient runtime*.
+
+    Try logging `run.id` inside the helper. Trigger `practice` and `tomorrow` in turn. Same page, two different run IDs. The `yard` argument still decides where the command runs.
+  </details>
+</InMargins>
 
 ## Live with it for a week
 

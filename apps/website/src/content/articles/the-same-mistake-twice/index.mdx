@@ -3,12 +3,15 @@ title: The same mistake twice.
 description: Build a set of exercises from yesterday’s surprises.
 chapter: 9
 exercise: Test the new rule
+margin: Skill evaluations
 topics: [Evaluations, Skills, Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/notebook.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
+import InkCode from "../../../components/ink-code.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
 
 We’ve packed the tripod again. It’s a very well-traveled tripod for something nobody has asked for since June.
@@ -47,6 +50,27 @@ Suppose we amend [our skill](/field-notes/he-knows-the-way-home/) to ignore ever
 
 Run those cards with the old skill and the revision in fresh sessions. Keep the model fixed. Record which promises were missed and which ones appeared out of thin air. Try a few repetitions before deciding which version to keep.
 
-The [Marbles evaluation example](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) records the skill version and compares results on fixed cases. Replace its review examples with your own awkward pages.
+<InMargins title="Write on the back in ink">
+  Jo’s three cards stay put. First change the skill. Once you’ve picked a version, keep it fixed and try another model.
+
+  <details>
+    <summary>What goes in the drawer?</summary>
+
+    <InkCode code={`const cards = [
+    ["We brought the tripod last time.", "leave out"],
+    ["Like last time, I’ll bring the tripod.", "pack"],
+    ["Could we borrow that tripod again?", "ask"],
+  ] as const;
+
+  for (const [sentence, expected] of cards) {
+    const reply = await helper.generate(sentence);
+    feed.log(sentence, expected, reply.text);
+  }`} />
+
+    Inside a step, give [our helper](/field-notes/he-knows-the-way-home/#in-the-margins) only the sentence on the front. Each call opens a fresh session. Keep the answer on the back for scoring. Put the reply beside the exact skill text, provider and model you used. A missing reply deserves a mark of its own.
+
+    The [working evaluation](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) compares a reviewer with and without a skill. It saves the trials with `feed.artifact`. Keep both version IDs so you can open the pair again after tomorrow’s run.
+  </details>
+</InMargins>
 
 This time I’d keep the instruction about future plans and retire the rule about two particular words.

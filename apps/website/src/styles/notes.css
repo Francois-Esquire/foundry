@@ -348,6 +348,9 @@
   font: italic 1.3em / 1.3 var(--book);
   letter-spacing: normal;
 }
+.in-margins p {
+  margin-block: 0.72em;
+}
 .prose details p {
   margin: 0.5em 0 1em;
 }
@@ -385,5 +388,70 @@ astro-island[ssr] .round fieldset {
 @media (max-width: 740px) {
   .contents nav {
     font-size: clamp(20px, 5.8vw, 26px);
+  }
+}
+
+.in-margins,
+.margin-index {
+  margin-block: 2.3em;
+  scroll-margin-top: 2em;
+}
+.in-margins {
+  clear: both;
+  font-size: 0.91em;
+}
+.margin-index-link {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  width: fit-content;
+  margin-bottom: 0.55em;
+  font: italic 20px / 1.3 var(--book);
+  color: var(--muted);
+  text-decoration: none;
+}
+.margin-index-link:hover,
+.margin-index a:hover {
+  text-decoration: underline;
+}
+.in-margins h3 {
+  font: italic 1.78em / 1.18 var(--book);
+  letter-spacing: -0.015em;
+}
+.in-margins summary {
+  width: fit-content;
+  padding-block: 0.32em;
+  cursor: pointer;
+}
+.in-margins summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.in-margins :where(pre):not(.source pre) {
+  margin-block: 1.2em;
+  font: clamp(13px, 1.05vw, 16px) / 1.65 var(--mono);
+  white-space: pre-wrap;
+}
+.in-margins pre code {
+  font: inherit;
+}
+.margin-index {
+  margin-top: 0;
+}
+.margin-index ol {
+  gap: 0;
+  margin-top: 1em;
+}
+.margin-index a {
+  padding-block: 0.45em;
+  line-height: 1.4;
+}
+.contents .topics {
+  margin-top: 1.5em;
+}
+@media (min-width: 1240px) {
+  .margin-index-link {
+    float: left;
+    margin: 0.3em 0 0 max(-20vw, -278px);
   }
 }

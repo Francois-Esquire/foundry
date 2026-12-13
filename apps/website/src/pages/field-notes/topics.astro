@@ -8,6 +8,19 @@ const topics = Array.from(
 ).sort();
 ---
 <Guide>
+  <section id="in-the-margins" class="margin-index">
+    <h2>In the margins</h2>
+    <p>Little things Marbles does for you, tucked into the chapters where you’ll use them.</p>
+    <ol>
+      {notes.filter(note=>note.data.margin).map(note=>(
+        <li><a href={`${noteUrl(note)}#in-the-margins`}>
+          <span class="folio">{numberOf(note)}</span>
+          <span>{note.data.margin}</span>
+        </a></li>
+      ))}
+    </ol>
+  </section>
+  <h2>By topic</h2>
   <dl class="topics">
     {topics.map(topic=>(
       <div>

@@ -4,12 +4,14 @@ panorama: /art/range.webp
 description: Follow one bug from the first report to the decision to open a pull request.
 chapter: 13
 exercise: Review the change
+margin: Parallel checks and delivery
 topics: [Workflows, Approvals, Review, Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/barn.webp
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
 import "./study.css";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Figure from "../../../components/notes/figure.astro";
@@ -37,25 +39,27 @@ Start with the brief. Read the patch. Check the evidence. Then try a run where s
   <Run client:visible />
 </Figure>
 
-In this [working example](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory), the builder uses a separate Git checkout. Tests and a review run against the same commit. After three unsuccessful attempts, the task comes back to its owner.
+<InMargins title="One change, two pairs of eyes">
+  Send the same commit down two paths. One counts the rows. The other asks whether we thought to try an empty file. Both reports have to come back before we decide.
 
-<details>
-  <summary>Walk through the Marbles steps</summary>
+  <details>
+    <summary>Walk through the Marbles steps</summary>
 
-  First, check that the builder left a new commit and a clean checkout. A worktree shares Git history. Use a sandbox for untrusted work.
+    The builder works in a separate Git checkout. Check for a new commit and a clean checkout. A worktree shares Git history. Use a sandbox for untrusted work.
 
-  <Excerpt stage="build" />
+    <Excerpt stage="build" />
 
-  Run the tests and the review in parallel. Keep their findings together for the next attempt.
+    `verdict.parallel` gives the tests and the reviewer the same input. Their results arrive as `tests` and `review`. After three unsuccessful attempts, the task goes back to its owner.
 
-  <Excerpt stage="verify" />
+    <Excerpt stage="verify" />
 
-  Approval belongs to the exact commit you inspected. Stop if the branch has moved.
+    Remember [the printer’s proof](/field-notes/somebody-still-has-to-say-yes/#in-the-margins)? Here the proof is a commit and an artifact version. Stop if the branch has moved. Push only the approved commit.
 
-  <Excerpt stage="deliver" />
+    <Excerpt stage="deliver" />
 
-  <a className="text-link" href={site.docs+"marbles/use-cases/software-factory"}>Open the full workflow →</a>
-</details>
+    <a className="text-link" href={site.docs+"marbles/use-cases/software-factory"}>Open the full workflow →</a>
+  </details>
+</InMargins>
 
 ## Before you head in
 

@@ -162,7 +162,7 @@
   white-space: pre-wrap;
   counter-increment: source-line;
 }
-.paper .line::before {
+.paper .source .line::before {
   position: absolute;
   right: calc(100% + 17px);
   color: #70695f;
@@ -176,7 +176,7 @@
   .paper .source figcaption {
     padding: 16px 0 0;
   }
-  .paper .line::before {
+  .paper .source .line::before {
     display: none;
   }
 }

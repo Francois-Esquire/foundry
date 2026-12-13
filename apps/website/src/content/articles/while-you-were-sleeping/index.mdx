@@ -3,12 +3,14 @@ title: While you were sleeping.
 description: Set a morning round and see what deserves your attention when you wake up.
 chapter: 4
 exercise: Move the clock
+margin: Scheduling an existing step
 topics: [Schedules, Artifacts, Feed, Monitors]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/clock.svg
 ---
 
+import InMargins from "../../../components/notes/in-margins.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
 import Figure from "../../../components/notes/figure.astro";
 import Clock from "./clock";
@@ -35,7 +37,17 @@ Start small. Once the [notebook step](/field-notes/the-software-you-never-ship/#
 
 Check `marbles list` for the daily 07:30 entry. Run `marbles start` in the practice workspace and keep the computer awake and Marbles running when the time comes. Look for the run in [the dashboard](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui). To retire the schedule, move `morning.ts` out of the module folder and check the list again.
 
-The [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) runs the same little checklist on local time. A [monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) makes sense when you care about a change more than the hour.
+<InMargins title="Who winds the clock?">
+  Notice the missing parentheses after `tomorrow` in `schedule(tomorrow)`. We gave the clock the job itself. It can ask for a fresh list every morning.
+
+  <details>
+    <summary>Try it before breakfast</summary>
+
+    Set the [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) a few minutes ahead in local time. Add `- [ ] Find the sheet` to the sample page in `practice.ts`. Trigger `tomorrow` by hand, then let the clock take its turn. Both lists should include the sheet.
+
+    Want the list when the file changes? A [monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) can watch a file on your computer. The notebook in our sandbox is a fresh copy each time.
+  </details>
+</InMargins>
 
 ## What changed overnight?
 

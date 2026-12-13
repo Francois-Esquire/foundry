@@ -1,17 +1,20 @@
 ---
-import { prompt } from "@foundry/prompts";
+import { type Prompt, prompt } from "@foundry/prompts";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
 import { pi } from "@foundry/prompts/providers/pi";
 
 interface Props {
+  request?: Prompt;
   withAgent?: boolean;
 }
-const review = Astro.props.withAgent
-  ? prompt`$review-checklist @src/cart.ts and ask @"reviewer (agent)".`
-  : prompt`$review-checklist @src/cart.ts`;
+const request =
+  Astro.props.request ??
+  (Astro.props.withAgent
+    ? prompt`$review-checklist @src/cart.ts and ask @"reviewer (agent)".`
+    : prompt`$review-checklist @src/cart.ts`);
 const versions = [claudeCode, codex, pi].map((dialect) => {
-  const { text } = review.render(dialect);
+  const { text } = request.render(dialect);
   const space = text.indexOf(" ");
   return {
     label: dialect.label,
@@ -54,4 +57,10 @@ input:focus-visible + span {outline:2px solid;outline-offset:3px;}
 code {grid-area:2/1/3/-1;padding-block:12px; font:clamp(13px,1.17vw,17px) / 1.7 var(--mono); overflow-wrap:anywhere; color:var(--muted);}
 strong {color:var(--ink);}
 input:not(:checked) ~ code {visibility:hidden;}
+@media print {
+  .dialects {display:block;}
+  label {display:block;}
+  span {display:inline-block;width:8em;}
+  input:not(:checked) ~ code {visibility:visible;}
+}
 </style>
