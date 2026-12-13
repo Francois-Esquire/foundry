@@ -1,7 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type {
+  Options,
+  Query,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type {
   HarnessActivityEvent,
   HarnessSession,
@@ -16,7 +20,6 @@ import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { nodeStartedAt } from "@foundry/lib/node/process-identity";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
@@ -213,35 +216,30 @@ it("redacts secrets, preserves durable sandbox activities across crash recovery 
   const makeStore = () =>
     new DatabaseActivityStore({ database: opened.database, scope: "ws" });
 
-  const makeDriver = (
-    script: (settings: ClaudeCodeSettings) => Promise<void>
-  ) =>
+  const makeDriver = (script: (settings: Options) => Promise<void>) =>
     createClaudeCodeDriver({
       agentId: "reviewer",
-      createModel: (modelId, settings) => {
-        const model: LanguageModelV4 = {
-          doGenerate: () => Promise.reject(new Error("unused")),
-          async doStream() {
-            await script(settings);
-            return {
-              stream: new ReadableStream({
-                start(controller) {
-                  controller.enqueue({
-                    delta: "ok",
-                    id: "t-1",
-                    type: "text-delta",
-                  });
-                  controller.close();
-                },
-              }),
-            };
-          },
-          modelId,
-          provider: "claude-code",
-          specificationVersion: "v4",
-          supportedUrls: {},
-        };
-        return model;
+      createQuery: ({ options }) => {
+        const generator = (async function* (): AsyncGenerator<
+          SDKMessage,
+          void
+        > {
+          await script(options ?? {});
+          yield {
+            event: {
+              delta: { text: "ok", type: "text_delta" },
+              index: 0,
+              type: "content_block_delta",
+            },
+            parent_tool_use_id: null,
+            type: "stream_event",
+          } as unknown as SDKMessage;
+        })();
+        return Object.assign(generator, {
+          close: () => undefined,
+          interrupt: async () => undefined,
+          stopTask: async () => undefined,
+        }) as unknown as Query;
       },
       cwd: root,
       modelId: "sonnet",
@@ -251,7 +249,7 @@ it("redacts secrets, preserves durable sandbox activities across crash recovery 
     });
 
   const invokeHook = (
-    settings: ClaudeCodeSettings,
+    settings: Options,
     name: "PostToolUse" | "Stop",
     data: Record<string, unknown>
   ) => {
@@ -614,35 +612,32 @@ it("reopens a Claude task after restart when an unordered terminal notification 
     mode: "scheduled" as const,
     unresolved: "deny" as const,
   };
-  const makeDriver = (
-    script: (settings: ClaudeCodeSettings) => Promise<void>
-  ) =>
+  const makeDriver = (messages: readonly SDKMessage[]) =>
     createClaudeCodeDriver({
       agentId: "reviewer",
-      createModel: (modelId, settings) => {
-        const fakeModel: LanguageModelV4 = {
-          doGenerate: () => Promise.reject(new Error("unused")),
-          async doStream() {
-            await script(settings);
-            return {
-              stream: new ReadableStream({
-                start(controller) {
-                  controller.enqueue({
-                    delta: "ok",
-                    id: "t-1",
-                    type: "text-delta",
-                  });
-                  controller.close();
-                },
-              }),
-            };
-          },
-          modelId,
-          provider: "claude-code",
-          specificationVersion: "v4",
-          supportedUrls: {},
-        };
-        return fakeModel;
+      createQuery: () => {
+        const generator = (async function* (): AsyncGenerator<
+          SDKMessage,
+          void
+        > {
+          for (const msg of messages) {
+            yield msg;
+          }
+          yield {
+            event: {
+              delta: { text: "ok", type: "text_delta" },
+              index: 0,
+              type: "content_block_delta",
+            },
+            parent_tool_use_id: null,
+            type: "stream_event",
+          } as unknown as SDKMessage;
+        })();
+        return Object.assign(generator, {
+          close: () => undefined,
+          interrupt: async () => undefined,
+          stopTask: async () => undefined,
+        }) as unknown as Query;
       },
       cwd: root,
       modelId: "sonnet",
@@ -661,8 +656,8 @@ it("reopens a Claude task after restart when an unordered terminal notification 
       sessionId: "session-restart",
       store: sessionStore,
     },
-    makeDriver(async (settings) => {
-      await settings.onSdkMessage?.({
+    makeDriver([
+      {
         description: "Initial run",
         is_backgrounded: true,
         run_id: "run-001",
@@ -672,8 +667,8 @@ it("reopens a Claude task after restart when an unordered terminal notification 
         task_type: "local_agent",
         type: "system",
         uuid,
-      });
-    })
+      },
+    ])
   );
   await firstSession.generate("turn 1");
 
@@ -690,8 +685,8 @@ it("reopens a Claude task after restart when an unordered terminal notification 
       sessionId: "session-restart",
       store: sessionStore,
     },
-    makeDriver(async (settings) => {
-      await settings.onSdkMessage?.({
+    makeDriver([
+      {
         output_file: "/tmp/task-restart",
         session_id: "sdk-1",
         status: "completed",
@@ -700,8 +695,8 @@ it("reopens a Claude task after restart when an unordered terminal notification 
         task_id: "task-restart",
         type: "system",
         uuid,
-      });
-      await settings.onSdkMessage?.({
+      },
+      {
         description: "Resumed run 2",
         is_backgrounded: true,
         run_id: "run-002",
@@ -711,8 +706,8 @@ it("reopens a Claude task after restart when an unordered terminal notification 
         task_type: "local_agent",
         type: "system",
         uuid,
-      });
-    })
+      },
+    ])
   );
   await secondSession.generate("turn 2");
 

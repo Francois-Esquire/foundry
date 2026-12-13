@@ -3,8 +3,9 @@ import type { Readable, Writable } from "node:stream";
 
 import { credits, type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { within } from "../machine";
+import { isCustomOrigin, isNonEmptyEnv, within } from "../machine";
 import { dateFrom, finite, record, text } from "../payload";
+import { terminateProcess } from "../process";
 
 export interface OpenAIDetails {
   readonly limitReached?: string;
@@ -48,8 +49,6 @@ const FIVE_HOUR_MINS = 300;
 const WEEK_MINS = 10_080;
 const MONTH_MINS = 43_200;
 const NO_METHOD = -32_601;
-
-const KILL_GRACE_MS = 250;
 
 const connect = (child: CodexProcess) => {
   const pending = new Map<
@@ -162,52 +161,6 @@ const connect = (child: CodexProcess) => {
   };
 };
 
-const safeKill = (child: CodexProcess, signal: NodeJS.Signals): void => {
-  try {
-    child.kill(signal);
-  } catch {
-    // Process may have already exited or failed to spawn.
-  }
-};
-
-const terminateChild = async (
-  child: CodexProcess,
-  hasExited: () => boolean
-): Promise<void> => {
-  if (hasExited()) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      child.off?.("exit", onDone);
-      child.off?.("error", onDone);
-      resolve();
-    };
-    const onDone = () => {
-      finish();
-    };
-    const timer = setTimeout(() => {
-      if (!hasExited()) {
-        safeKill(child, "SIGKILL");
-      }
-      finish();
-    }, KILL_GRACE_MS);
-    timer.unref?.();
-    child.on("exit", onDone);
-    child.on("error", onDone);
-    safeKill(child, "SIGTERM");
-    if (hasExited()) {
-      finish();
-    }
-  });
-};
-
 export const readCodexLimits = async (options: {
   readonly binPath?: string;
   readonly cwd: string;
@@ -251,7 +204,7 @@ export const readCodexLimits = async (options: {
     );
   } finally {
     server.close();
-    await terminateChild(child, server.hasExited);
+    await terminateProcess(child, server.hasExited);
   }
 };
 
@@ -260,49 +213,25 @@ export interface OpenAIEnvBillingDetection {
   readonly reason: string;
 }
 
-const isNonEmptyEnv = (value: string | undefined): boolean =>
-  Boolean(value?.trim());
-
-const isCustomOrigin = (
-  raw: string | undefined,
-  firstPartyOrigin: string
-): boolean => {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return false;
-  }
-  try {
-    return new URL(trimmed).origin !== firstPartyOrigin;
-  } catch {
-    return true;
-  }
-};
+const meteredCodex = (what: string): OpenAIEnvBillingDetection => ({
+  billing: "metered",
+  reason: `This Codex instance uses ${what}, which has no plan limits.`,
+});
 
 export const detectOpenAIEnvBilling = (
   env: Readonly<Record<string, string | undefined>>
 ): OpenAIEnvBillingDetection | undefined => {
   if (isCustomOrigin(env.OPENAI_BASE_URL, "https://api.openai.com")) {
-    return {
-      billing: "metered",
-      reason:
-        "This Codex instance uses a custom OpenAI base URL, which has no plan limits.",
-    };
+    return meteredCodex("a custom OpenAI base URL");
   }
   if (
     isNonEmptyEnv(env.AZURE_OPENAI_ENDPOINT) ||
     isNonEmptyEnv(env.AZURE_OPENAI_API_KEY)
   ) {
-    return {
-      billing: "metered",
-      reason:
-        "This Codex instance uses Azure OpenAI, which has no plan limits.",
-    };
+    return meteredCodex("Azure OpenAI");
   }
   if (isNonEmptyEnv(env.CODEX_API_KEY) || isNonEmptyEnv(env.OPENAI_API_KEY)) {
-    return {
-      billing: "metered",
-      reason: "This Codex instance uses an API key, which has no plan limits.",
-    };
+    return meteredCodex("an API key");
   }
   return undefined;
 };

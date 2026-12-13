@@ -13,6 +13,7 @@ import {
 } from "@foundry/agents";
 import {
   type AccessRequest,
+  agentPrincipal,
   agentPrincipalMatcher,
   type Capability,
   capabilityToAccessRequest,
@@ -110,7 +111,11 @@ async function drain(stream: AsyncIterable<SessionEvent>) {
 }
 
 describe("approvals across turns", () => {
-  async function pending(store: MemorySessionStore, executed = false) {
+  async function pending(
+    store: MemorySessionStore,
+    executed = false,
+    approvalId = "a1"
+  ) {
     const sessions = new Sessions({ store });
     await sessions.createSession({ id: "s" });
     await seed(sessions, ["do it"]);
@@ -123,8 +128,12 @@ describe("approvals across turns", () => {
           type: "tool_call",
         },
         {
-          approvalId: "a1",
-          capability: { kind: "mcp.tool", serverId: "s", tool: "dangerous" },
+          approvalId,
+          capability: {
+            kind: "tool.call",
+            source: "declared",
+            tool: "dangerous",
+          },
           input: { target: "prod" },
           name: "dangerous",
           toolCallId: "c1",
@@ -145,10 +154,10 @@ describe("approvals across turns", () => {
     });
     return sessions;
   }
-  const answer = (approved: boolean, scope?: "always") => ({
+  const answer = (approved: boolean, scope?: "always", approvalId = "a1") => ({
     parts: [
       {
-        approvalId: "a1",
+        approvalId,
         approved,
         type: "tool_approval_response" as const,
         ...(scope ? { scope } : {}),
@@ -170,19 +179,33 @@ describe("approvals across turns", () => {
 
   it("runs an approved call once, even once the tool no longer asks, and refuses a second answer", async () => {
     const store = new MemorySessionStore();
-    const sessions = await pending(store);
+    const authorization = createMemoryAuthorization();
+    const grant = await authorization.request({
+      holder: agentPrincipalMatcher("agent"),
+      invocationId: "agent:s:c1",
+      requestedBy: agentPrincipal("agent"),
+      scope: capabilityToScope({
+        kind: "tool.call",
+        source: "declared",
+        tool: "dangerous",
+      }),
+      sessionId: "s",
+    });
+    const sessions = await pending(store, false, grant.id);
     const ran: string[] = [];
     const harness = new SessionHarness({
+      authorization,
       instructions: "x",
       model: scripted([reply([say("done")])]),
       sessionId: "s",
       store,
       tools: { dangerous: dangerous(ran, () => false) },
     });
-    const done = await harness.generate(answer(true, "always"));
+    const done = await harness.generate(answer(true, "always", grant.id));
     expect(ran).toEqual(["prod"]);
     expect(done.parts).toContainEqual({
       output: "did prod",
+      status: "complete",
       toolCallId: "c1",
       type: "tool_result",
     });
@@ -192,9 +215,9 @@ describe("approvals across turns", () => {
       "tool",
       "assistant",
     ]);
-    const twice = await harness.generate(answer(false));
+    const twice = await harness.generate(answer(false, undefined, grant.id));
     expect(twice.parts.at(-1)).toEqual({
-      message: 'Approval "a1" already has a response',
+      message: `Approval "${grant.id}" already has a response`,
       type: "error",
     });
   });
@@ -217,19 +240,43 @@ describe("approvals across turns", () => {
 
     const denied = new MemorySessionStore();
     await pending(denied);
-    const model = scripted([reply([say("understood")])]);
-    const reply_ = await new SessionHarness({
+    const model = scripted([
+      reply([say("understood")]),
+      reply([say("follow-up")]),
+    ]);
+    const harness = new SessionHarness({
       instructions: "x",
       model,
       sessionId: "s",
       store: denied,
       tools: { dangerous: dangerous(ran) },
-    }).generate(answer(false));
+    });
+    const deniedEvents: { status?: string; toolCallId: string }[] = [];
+    const reply_ = await harness.generate(answer(false), {
+      onToolResult: (event) =>
+        deniedEvents.push({
+          status: event.status,
+          toolCallId: event.toolCallId,
+        }),
+    });
     expect(ran).toEqual([]);
     expect(reply_.status).toBe("complete");
+    expect(deniedEvents).toEqual([{ status: "denied", toolCallId: "c1" }]);
+    expect(reply_.parts).toContainEqual({
+      status: "denied",
+      toolCallId: "c1",
+      type: "tool_result",
+    });
     expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain(
-      "Tool call execution denied."
+      '"execution-denied"'
     );
+
+    const followUpEvents: unknown[] = [];
+    const next = await harness.generate("continue", {
+      onToolResult: (event) => followUpEvents.push(event),
+    });
+    expect(next.status).toBe("complete");
+    expect(followUpEvents).toEqual([]);
   });
 
   it("keeps asking for a call once it has asked, even when authorization now allows it", async () => {
@@ -427,13 +474,16 @@ describe("a harness's identity", () => {
     let asked = false;
     const ran: string[] = [];
     const harness = new AgentHarness({
+      approvalHook: () => {
+        asked = true;
+        return { decision: "allow" };
+      },
       authorization,
       instructions: "x",
-      model: scripted([reply([call("c1", "bash", { command: "ls" })])]),
-      permission: () => {
-        asked = true;
-        return Promise.resolve({ behavior: "allow" });
-      },
+      model: scripted([
+        reply([call("c1", "bash", { command: "ls" })]),
+        reply([say("cannot run bash")]),
+      ]),
       tools: {
         bash: tool({
           execute: ({ command }: { command: string }) => {
@@ -444,16 +494,32 @@ describe("a harness's identity", () => {
         }),
       },
     });
+    const denied: { reason?: string; toolCallId: string }[] = [];
     const outputs: unknown[] = [];
+    const reasons = new Map<string, string>();
     for await (const part of (await harness.stream({ prompt: "go" })).parts) {
       if (part.type === "tool-result") {
         outputs.push(part.output);
       }
+      if (
+        part.type === "tool-approval-response" &&
+        !part.approved &&
+        part.reason !== undefined
+      ) {
+        reasons.set(part.toolCall.toolCallId, part.reason);
+      }
+      if (part.type === "tool-output-denied") {
+        denied.push({
+          reason: reasons.get(part.toolCallId),
+          toolCallId: part.toolCallId,
+        });
+      }
     }
     expect(asked).toBe(false);
     expect(ran).toEqual([]);
-    expect(outputs).toEqual([
-      { approved: false, reason: "Denied by capability kind policy." },
+    expect(outputs).toEqual([]);
+    expect(denied).toEqual([
+      { reason: "Denied by capability kind policy.", toolCallId: "c1" },
     ]);
   });
 });

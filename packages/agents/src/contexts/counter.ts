@@ -31,7 +31,10 @@ function partTokens(part: SessionPart): number {
     case "tool_call":
       return textTokens(part.name) + serializedTokens(part.input);
     case "tool_result":
-      return serializedTokens(part.output);
+      return (
+        serializedTokens(part.output) +
+        (part.reason ? textTokens(part.reason) : 0)
+      );
     case "error":
       return textTokens(part.message);
     case "tool_approval_request":

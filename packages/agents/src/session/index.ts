@@ -12,6 +12,7 @@ export {
   SessionValidationError,
 } from "../errors";
 export type {
+  HarnessToolOutcome,
   MessageMetadata,
   MessageStatus,
   SessionChangeEvent,
@@ -22,7 +23,12 @@ export type {
   SessionStatus,
   SessionUsage,
   ToolProvenance,
+  ToolResultSessionPart,
+  ToolResultStatus,
 } from "../schema";
+export { toolResultStatus } from "../schema";
+export type { HarnessSessionPart, NativeSessionBinding } from "./bindings";
+export { NativeSessionBindings } from "./bindings";
 export type {
   CompactionOptions,
   ModelSummarizerOptions,
@@ -50,6 +56,7 @@ export type {
   SessionTurnOutcome,
   StreamHandlers,
   ToolCallResult,
+  ToolResultSessionEvent,
 } from "./events";
 export type { RawMessageMetadata, RawUsage } from "./metadata";
 export { normalizeMessageMetadata } from "./metadata";

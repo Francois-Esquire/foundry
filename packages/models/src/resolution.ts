@@ -12,6 +12,7 @@ import type {
 } from "./model-definition";
 import type { Provider, TurnLimit } from "./provider";
 import type { Route } from "./selection";
+import type { TextGenerator } from "./text-generator";
 
 export interface KindModels {
   embedding: EmbeddingModelV4;
@@ -40,6 +41,7 @@ export interface Resolution<K extends ModelKind = ModelKind> {
   release(): void;
   readonly reportedCallCost?: Provider["reportedCallCost"];
   readonly route: Route;
+  readonly textGenerator?: TextGenerator;
   readonly turnLimit: TurnLimit;
   [Symbol.dispose](): void;
 }
@@ -73,6 +75,39 @@ export function resolution<K extends ModelKind>(
       leases.give(provider);
     }
   };
+  const withDefaultModel = <T extends { readonly modelId?: string }>(
+    request: T
+  ): T =>
+    request.modelId === undefined
+      ? { ...request, modelId: definition.modelId }
+      : request;
+  const withCallLease = async <T>(call: () => Promise<T>): Promise<T> => {
+    if (!leases.take(provider)) {
+      throw modelErrors.ROUTE_STALE(route);
+    }
+    try {
+      return await call();
+    } finally {
+      leases.give(provider);
+    }
+  };
+  const textGenerator: TextGenerator | undefined =
+    kind === "text" && provider.textGenerator !== undefined
+      ? {
+          generate: (request) => {
+            const generator = provider.textGenerator as TextGenerator;
+            return withCallLease(() =>
+              generator.generate(withDefaultModel(request))
+            );
+          },
+          generateObject: (request) => {
+            const generator = provider.textGenerator as TextGenerator;
+            return withCallLease(() =>
+              generator.generateObject(withDefaultModel(request))
+            );
+          },
+        }
+      : undefined;
   return {
     definition,
     hold,
@@ -103,6 +138,7 @@ export function resolution<K extends ModelKind>(
     }),
     release,
     route,
+    ...(textGenerator === undefined ? {} : { textGenerator }),
     [Symbol.dispose]: release,
     turnLimit,
   };
@@ -130,8 +166,11 @@ function build<K extends ModelKind>(
       }
       return provider.imageModel(modelId);
     },
-    text: () =>
-      agentModel(
+    text: () => {
+      if (!provider.languageModel) {
+        throw missing("language models");
+      }
+      return agentModel(
         provider.languageModel(modelId, {
           ...(options?.nativeMaxTurns === undefined
             ? {}
@@ -146,7 +185,8 @@ function build<K extends ModelKind>(
             ? { limits: windowLimits(definition.limits) }
             : {}),
         }
-      ),
+      );
+    },
   };
   return models[kind]();
 }

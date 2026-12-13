@@ -47,7 +47,12 @@ export type {
 
 const DEFAULT_POOL = "default";
 const ORIGIN_LINE = /:\d+$/;
-const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set(CLI_HARNESS_IDS);
+const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  ...CLI_HARNESS_IDS,
+  "antigravity",
+  "hermes",
+  "cursor",
+]);
 
 export class Catalog {
   readonly pools = new Map<

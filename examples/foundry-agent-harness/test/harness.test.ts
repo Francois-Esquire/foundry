@@ -21,6 +21,7 @@ vi.mock("@foundry.sh/marbles", () => ({
   artifact: (definition: unknown) => definition,
   skills: {
     define: () => ({ description: "", name: "skill" }),
+    load: () => ({ kind: "skills", ops: [{ kind: "load" }] }),
   },
   tasks: {
     cancel: (id: string) => {
@@ -46,7 +47,13 @@ vi.mock("@foundry.sh/marbles", () => ({
 }));
 
 vi.mock("@foundry.sh/marbles/providers/claude-code", () => ({
-  claudeCodeProvider: () => ({}),
+  claudeCode: {
+    catalog: () => [],
+    create: () => ({}),
+    id: "claude-code",
+    label: "Claude Code",
+    settings: {},
+  },
 }));
 
 vi.mock("@foundry.sh/marbles/lib", () => {
@@ -77,12 +84,18 @@ vi.mock("@foundry.sh/marbles/lib", () => {
     dispose = () => Promise.resolve();
   }
   const Empty = class {};
+  class ProviderConfiguration {
+    load = () => undefined;
+    read = () => Promise.resolve();
+  }
   return {
     Artifacts: Empty,
     Engine,
+    McpClient: Empty,
     MemoryArtifactStore: Empty,
     MemorySessionStore: Empty,
     Models: Empty,
+    ProviderConfiguration,
   };
 });
 

@@ -1,5 +1,7 @@
 import type { SessionPart } from "../schema";
+import { toolResultStatus } from "../schema";
 import { isDeferredQuestionResult } from "./question";
+import { longestFittingPrefix } from "./truncate";
 
 export type ToolSessionPart = Extract<
   SessionPart,
@@ -185,6 +187,15 @@ function assertPreservedPartIdentity(
       `${source} must preserve approvalId "${original.approvalId}".`
     );
   }
+  if (
+    original.type === "tool_result" &&
+    replacement.type === "tool_result" &&
+    toolResultStatus(replacement) !== toolResultStatus(original)
+  ) {
+    throw new TypeError(
+      `${source} must preserve tool_result status "${toolResultStatus(original)}".`
+    );
+  }
 }
 
 function truncatePart(
@@ -213,23 +224,47 @@ function truncatePart(
         type: "error",
       };
     case "tool_result": {
-      const output = isDeferredQuestionResult(part.output)
-        ? {
-            deferred: true,
-            originalBytes,
-            outcome: "declined",
-            questionId: part.output.questionId,
-            reason: "",
-            truncated: true,
-          }
-        : { originalBytes, truncated: true };
-      const compact: Extract<SessionPart, { type: "tool_result" }> = {
+      let output: unknown;
+      if (part.output !== undefined) {
+        output = isDeferredQuestionResult(part.output)
+          ? {
+              deferred: true,
+              originalBytes,
+              outcome: "declined",
+              questionId: part.output.questionId,
+              reason: "",
+              truncated: true,
+            }
+          : { originalBytes, truncated: true };
+      }
+      const base: Extract<SessionPart, { type: "tool_result" }> = {
         ...(part.isError === undefined ? {} : { isError: part.isError }),
-        output,
+        ...(output === undefined ? {} : { output }),
+        ...(part.status === undefined ? {} : { status: part.status }),
         toolCallId: part.toolCallId,
         type: "tool_result",
       };
-      return compact;
+      if (part.reason === undefined) {
+        return base;
+      }
+      const withReason: Extract<SessionPart, { type: "tool_result" }> = {
+        ...base,
+        reason: part.reason,
+      };
+      if (serializedPartBytes(withReason) <= maxPartBytes) {
+        return withReason;
+      }
+      if (serializedPartBytes({ ...base, reason: "" }) > maxPartBytes) {
+        return base;
+      }
+      return {
+        ...base,
+        reason: truncateJsonStringField(
+          (candidate) => ({ ...base, reason: candidate }),
+          part.reason,
+          maxPartBytes
+        ),
+      };
     }
     case "tool_call": {
       const compact: Extract<SessionPart, { type: "tool_call" }> = {
@@ -255,10 +290,6 @@ function truncatePart(
   }
 }
 
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd8_00 && code <= 0xdb_ff;
-}
-
 function truncateJsonStringField(
   build: (candidate: string) => SessionPart,
   text: string,
@@ -267,30 +298,9 @@ function truncateJsonStringField(
   const fits = (candidate: string) =>
     serializedPartBytes(build(candidate)) <= maxPartBytes;
   if (!fits(TRUNCATED_SUFFIX)) {
-    let low = 0;
-    let high = TRUNCATED_SUFFIX.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (fits(TRUNCATED_SUFFIX.slice(0, mid))) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return TRUNCATED_SUFFIX.slice(0, low);
+    return longestFittingPrefix(TRUNCATED_SUFFIX, fits);
   }
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (fits(`${text.slice(0, mid)}${TRUNCATED_SUFFIX}`)) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  if (low > 0 && isHighSurrogate(text.charCodeAt(low - 1))) {
-    low -= 1;
-  }
-  return `${text.slice(0, low)}${TRUNCATED_SUFFIX}`;
+  return `${longestFittingPrefix(text, (prefix) =>
+    fits(`${prefix}${TRUNCATED_SUFFIX}`)
+  )}${TRUNCATED_SUFFIX}`;
 }

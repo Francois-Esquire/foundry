@@ -1,6 +1,6 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createNodeMcpClient } from "@foundry/agents/node";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
@@ -33,6 +33,11 @@ import {
   setDefaultRoot,
   setDefaultRuntime,
 } from "~/authoring/runtime";
+import {
+  isUsageAccessAllowed,
+  loadSettings,
+  settingsPath,
+} from "~/cli/settings";
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
@@ -52,7 +57,7 @@ import {
 } from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
@@ -94,6 +99,7 @@ import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
 import { defaultStateRoot } from "~/state/workspace";
+import { gateUsage } from "~/workspace/provider-usage";
 
 installNodeContextRuntime();
 
@@ -309,6 +315,20 @@ function modelsFor(
     modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
   );
   const fixed = options.providers;
+  const rawUsage = createUsage({ catalog: priceFeed.current });
+  const usageStateRoot =
+    options.stateRoot ??
+    (options.stores === undefined &&
+    options.database === undefined &&
+    options.stateDir === undefined
+      ? layout().state
+      : undefined);
+  const usage =
+    usageStateRoot === undefined
+      ? rawUsage
+      : gateUsage(rawUsage, () =>
+          isUsageAccessAllowed(loadSettings(settingsPath(usageStateRoot)))
+        );
   const providers = new ProviderConfiguration({
     environment,
     ...(fixed ? { fixed } : {}),
@@ -317,7 +337,7 @@ function modelsFor(
     models,
     plugins: pluginsFor(options),
     store: providerStoreFor(options, fallback),
-    usage: createUsage({ catalog: priceFeed.current }),
+    usage,
     ...(options.stateDir
       ? {
           workspace: {
@@ -492,7 +512,16 @@ function realPath(file: string | undefined): string | undefined {
     return;
   }
   try {
-    return realpathSync(file);
+    let current = resolve(file);
+    for (let hops = 0; hops < 40; hops += 1) {
+      const parent = realpathSync(dirname(current));
+      current = join(parent, basename(current));
+      if (!lstatSync(current).isSymbolicLink()) {
+        return current;
+      }
+      current = resolve(parent, readlinkSync(current));
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -604,7 +633,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     root,
     sandboxGuest: {
       drivers: FIRST_PARTY_DRIVERS,
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: root }),

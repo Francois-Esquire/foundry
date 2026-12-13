@@ -1,4 +1,15 @@
 import type {
+  SDKMessage,
+  SDKTaskNotificationMessage,
+  SDKTaskProgressMessage,
+  SDKTaskStartedMessage,
+  SDKTaskUpdatedMessage,
+  SessionCronSummary,
+  StopHookInput,
+  SubagentStartHookInput,
+  SubagentStopHookInput,
+} from "@anthropic-ai/claude-agent-sdk";
+import type {
   AgentInput,
   AgentOutput,
   BashInput,
@@ -20,17 +31,6 @@ import {
   isActivityTerminalStatus,
   stopUnavailable,
 } from "@foundry/core/agents";
-import type {
-  SDKMessage,
-  SDKTaskNotificationMessage,
-  SDKTaskProgressMessage,
-  SDKTaskStartedMessage,
-  SDKTaskUpdatedMessage,
-  SessionCronSummary,
-  StopHookInput,
-  SubagentStartHookInput,
-  SubagentStopHookInput,
-} from "ai-sdk-provider-claude-code";
 import {
   type ActivityStatus,
   activityStatus,

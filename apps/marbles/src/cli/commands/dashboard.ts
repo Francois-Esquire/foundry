@@ -1,60 +1,103 @@
 import { defineCommand, noPositionals } from "~/cli/command";
 import type { CliContext } from "~/cli/context";
-import type { Hosted } from "~/process/access";
-import { describeDisconnect } from "~/process/client";
+import { type Hosted, reconnectProcess } from "~/process/access";
+import {
+  describeDisconnect,
+  type MarblesClient,
+  ProcessMismatchError,
+} from "~/process/client";
+import { resolveSource } from "~/workspace/source";
 
-function interrupted(): { readonly done: Promise<void>; release(): void } {
-  let finish: () => void = () => undefined;
-  const done = new Promise<void>((settle) => {
-    finish = settle;
-  });
-  const stop = () => finish();
+function interrupted() {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const aborted = new Promise<"interrupted">((resolve) =>
+    controller.signal.addEventListener("abort", () => resolve("interrupted"), {
+      once: true,
+    })
+  );
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   return {
-    done,
+    aborted,
     release() {
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);
     },
+    signal: controller.signal,
   };
+}
+
+async function followUntilClosed(
+  client: MarblesClient,
+  id: string,
+  aborted: Promise<"interrupted">,
+  print: (line: string) => void
+) {
+  const unsubscribe = client.subscribe(id, {
+    line: print,
+    workspace(summary) {
+      print(
+        `[workspace] ${summary.state}${summary.error ? `: ${summary.error}` : ""}`
+      );
+    },
+  });
+  try {
+    return await Promise.race([aborted, client.closed]);
+  } finally {
+    unsubscribe();
+  }
 }
 
 async function runUntilStopped(ctx: CliContext, hosted: Hosted): Promise<void> {
   if (hosted.kind !== "remote") {
     return;
   }
-  const signal = interrupted();
+  const { aborted, release, signal } = interrupted();
+  let { client, id } = hosted;
+  let ownsClient = false;
+  const { root } = hosted.workspace;
+  const source = resolveSource(ctx.flags.config, ctx.flags.directory);
   try {
-    const { client, id, workspace } = hosted;
     ctx.io.print(
-      `[process] pid ${String(client.hello.pid)} hosts ${workspace.root} (${id}); Ctrl+C detaches and leaves it running`
+      `[process] pid ${String(client.hello.pid)} hosts ${root} (${id}); Ctrl+C detaches and leaves it running`
     );
-    const unsubscribe = client.subscribe(id, {
-      line: ctx.io.print,
-      workspace(summary) {
-        ctx.io.print(
-          `[workspace] ${summary.state}${summary.error ? `: ${summary.error}` : ""}`
-        );
-      },
-    });
-    try {
-      const ended = await Promise.race([
-        signal.done.then(() => "interrupted" as const),
-        client.closed,
-      ]);
-      if (ended === "interrupted") {
+    for (;;) {
+      const ended = await followUntilClosed(client, id, aborted, ctx.io.print);
+      if (ended === "interrupted" || signal.aborted) {
         return;
       }
-      ctx.io.print(`[process] ${describeDisconnect(ended)}`);
-      if (ended.kind !== "stopped") {
-        process.exitCode = 1;
+      ctx.io.print(
+        `[process] ${describeDisconnect(ended)} — waiting to reconnect...`
+      );
+      if (ownsClient) {
+        client.close();
+        ownsClient = false;
       }
-    } finally {
-      unsubscribe();
+      let reconnected: Awaited<ReturnType<typeof reconnectProcess>>;
+      try {
+        reconnected = await reconnectProcess(source, root, signal);
+      } catch (error) {
+        if (error instanceof ProcessMismatchError) {
+          ctx.io.print(`[process] ${error.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      }
+      if (reconnected === undefined) {
+        return;
+      }
+      ({ client } = reconnected);
+      ({ id } = reconnected.attached);
+      ownsClient = true;
+      ctx.io.print(`[process] reconnected to pid ${String(client.hello.pid)}`);
     }
   } finally {
-    signal.release();
+    if (ownsClient) {
+      client.close();
+    }
+    release();
   }
 }
 

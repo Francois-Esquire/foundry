@@ -3,6 +3,7 @@ import type {
   DeferredQuestionRequest,
   HarnessActivityEvent,
   HarnessToolEvent,
+  ToolResultStatus,
 } from "@foundry/core/agents";
 import type {
   InferGenerateOutput,
@@ -29,6 +30,16 @@ export type SessionTurnOutcome =
   | "yielded"
   | "failed";
 
+export interface ToolResultSessionEvent {
+  isError?: boolean;
+  output: unknown;
+  preliminary?: boolean;
+  reason?: string;
+  status?: ToolResultStatus;
+  toolCallId: string;
+  type: "tool-result";
+}
+
 export type SessionEvent =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
@@ -42,13 +53,7 @@ export type SessionEvent =
       input: unknown;
       provenance?: ToolProvenance;
     }
-  | {
-      type: "tool-result";
-      toolCallId: string;
-      output: unknown;
-      isError?: boolean;
-      preliminary?: boolean;
-    }
+  | ToolResultSessionEvent
   | ({ type: "tool-approval-request" } & AgentApprovalRequest)
   | { type: "error"; error: Error }
   | { type: "finish"; message: SessionMessage; usage: SessionUsage };
@@ -68,12 +73,7 @@ export interface StreamHandlers {
     input: unknown;
     provenance?: ToolProvenance;
   }) => void;
-  onToolResult?: (event: {
-    toolCallId: string;
-    output: unknown;
-    isError?: boolean;
-    preliminary?: boolean;
-  }) => void;
+  onToolResult?: (event: Omit<ToolResultSessionEvent, "type">) => void;
 }
 
 export interface SessionStream<OUTPUT extends Output.Output = never>

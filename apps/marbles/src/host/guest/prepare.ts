@@ -5,15 +5,25 @@ import { join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type { Container } from "@foundry/sandbox";
 import { z } from "zod";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import {
+  assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
+  type GuestArchive,
   type GuestArtifact,
-  type GuestAuth,
+  type GuestDescriptor,
+  type GuestProvisioningMode,
+  isCliHarness,
   isGuestArchitecture,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 
 const execute = execFileRecorded;
+const SHA256_HEX_PATTERN = /^[0-9a-fA-F]{64}$/;
+const SHA512_HEX_PATTERN = /^[0-9a-fA-F]{128}$/;
+const SHA512_SRI_PATTERN = /^sha512-([A-Za-z0-9+/]{86}==)$/;
+const REGEX_META_PATTERN = /[.*+?^${}()|[\]\\]/g;
 const manifestSchema = z.object({
   dist: z.object({
     integrity: z.string().startsWith("sha512-"),
@@ -22,14 +32,19 @@ const manifestSchema = z.object({
 });
 
 export function guestArtifact(
-  harness: CliHarness,
+  harness: CliHarness | Pick<GuestDescriptor<unknown>, "artifact">,
   architecture: string
 ): GuestArtifact {
   const machine = architecture.trim();
   if (!isGuestArchitecture(machine)) {
     throw new Error(`Unsupported guest architecture: ${machine}`);
   }
-  return CLI_HARNESSES[harness].artifact(machine);
+  const descriptor =
+    typeof harness === "string" ? CLI_HARNESSES[harness] : harness;
+  if (descriptor.artifact === undefined) {
+    throw new Error("Guest harness descriptor does not define an artifact.");
+  }
+  return descriptor.artifact(machine);
 }
 
 async function downloadGuestCli(
@@ -63,6 +78,69 @@ async function downloadGuestCli(
   }
 }
 
+function parseArchiveChecksum(archive: GuestArchive): {
+  readonly algorithm: "sha256" | "sha512";
+  readonly encoding: "hex" | "base64";
+  readonly expected: string;
+} {
+  if ("sha512" in archive) {
+    const value = archive.sha512.trim();
+    if (SHA512_HEX_PATTERN.test(value)) {
+      return {
+        algorithm: "sha512",
+        encoding: "hex",
+        expected: value.toLowerCase(),
+      };
+    }
+    const sriMatch = SHA512_SRI_PATTERN.exec(value);
+    if (sriMatch?.[1] !== undefined) {
+      return {
+        algorithm: "sha512",
+        encoding: "base64",
+        expected: sriMatch[1],
+      };
+    }
+    throw new Error("CLI archive sha512 checksum is invalid.");
+  }
+  const value = archive.sha256.trim();
+  if (!SHA256_HEX_PATTERN.test(value)) {
+    throw new Error("CLI archive sha256 checksum is invalid.");
+  }
+  return {
+    algorithm: "sha256",
+    encoding: "hex",
+    expected: value.toLowerCase(),
+  };
+}
+
+function matchesExpectedVersion(
+  stdout: string,
+  expectedVersion: string
+): boolean {
+  const escaped = expectedVersion.replace(REGEX_META_PATTERN, "\\$&");
+  const prefix = expectedVersion.startsWith("v") ? "" : "v?";
+  return new RegExp(
+    `(?:^|[^0-9A-Za-z._-])${prefix}${escaped}(?=$|[^0-9A-Za-z._-])`
+  ).test(stdout);
+}
+
+function isAllowedReleaseUrl(source: URL, releaseBaseURL?: string): boolean {
+  if (source.protocol !== "https:" || !releaseBaseURL) {
+    return false;
+  }
+  const base = URL.parse(releaseBaseURL);
+  if (base === null || base.protocol !== "https:") {
+    return false;
+  }
+  if (source.origin !== base.origin) {
+    return false;
+  }
+  const basePath = base.pathname.endsWith("/")
+    ? base.pathname
+    : `${base.pathname}/`;
+  return source.pathname.startsWith(basePath);
+}
+
 async function fetchGuestArchive(
   artifact: GuestArtifact,
   signal: AbortSignal,
@@ -71,20 +149,18 @@ async function fetchGuestArchive(
   let url: string;
   let expected: string;
   let algorithm: "sha256" | "sha512";
+  let encoding: "hex" | "base64";
   if (artifact.archive) {
     const source = new URL(artifact.archive.url);
-    if (
-      source.protocol !== "https:" ||
-      !releaseBaseURL ||
-      !source.href.startsWith(releaseBaseURL)
-    ) {
+    if (!isAllowedReleaseUrl(source, releaseBaseURL)) {
       throw new Error(
         "CLI archive must come from its pinned official release."
       );
     }
     url = source.href;
-    expected = artifact.archive.sha256;
-    algorithm = "sha256";
+    ({ algorithm, encoding, expected } = parseArchiveChecksum(
+      artifact.archive
+    ));
   } else {
     const response = await fetch(
       `https://registry.npmjs.org/${encodeURIComponent(artifact.packageName)}/${artifact.version}`,
@@ -104,15 +180,14 @@ async function fetchGuestArchive(
     url = source.href;
     expected = dist.integrity.slice("sha512-".length);
     algorithm = "sha512";
+    encoding = "base64";
   }
   const response = await fetch(url, { signal });
   if (!response.ok) {
     throw new Error(`CLI archive fetch failed: HTTP ${response.status}`);
   }
   const archive = new Uint8Array(await response.arrayBuffer());
-  const actual = createHash(algorithm)
-    .update(archive)
-    .digest(algorithm === "sha256" ? "hex" : "base64");
+  const actual = createHash(algorithm).update(archive).digest(encoding);
   if (actual !== expected) {
     throw new Error("CLI archive integrity check failed.");
   }
@@ -124,76 +199,207 @@ export interface PreparedGuest {
   readonly executable: string;
 }
 
-type GuestProvisioningMode = "auto" | "prebaked" | "upload";
-
-interface PrepareGuestOptions<H extends CliHarness> {
-  readonly auth: GuestAuth<H>;
+export interface PrepareGuestOptions<Auth = unknown> {
+  readonly auth: Auth;
   readonly download?: typeof downloadGuestCli;
-  readonly harness: H;
+  readonly guest?: GuestDescriptor<Auth>;
+  readonly harness: string;
   readonly preinstalledExecutable?: string;
   readonly provisioning?: GuestProvisioningMode;
   readonly sessionId: string;
   readonly signal: AbortSignal;
 }
 
-const preparedHarnesses = new WeakMap<Container, Map<CliHarness, string>>();
+interface CachedExecutable {
+  readonly descriptor: GuestDescriptor<unknown>;
+  readonly executable: string;
+  readonly paths: readonly string[];
+}
 
-export async function prepareGuest<H extends CliHarness>(
+interface ContainerCache {
+  readonly entries: Map<string, CachedExecutable>;
+  epoch: number;
+}
+
+const preparedHarnesses = new WeakMap<Container, ContainerCache>();
+
+function containerCache(container: Container): ContainerCache {
+  let state = preparedHarnesses.get(container);
+  if (state === undefined) {
+    state = { entries: new Map(), epoch: 0 };
+    preparedHarnesses.set(container, state);
+  }
+  return state;
+}
+
+function invalidatePreparedPaths(
   container: Container,
-  options: PrepareGuestOptions<H>
-): Promise<PreparedGuest> {
-  const exec = async (argv: string[]) => {
-    const result = await container.commands.exec(argv, {
-      signal: options.signal,
-    });
-    if (result.exitCode !== 0) {
+  paths: readonly string[]
+): number {
+  const state = containerCache(container);
+  state.epoch += 1;
+  const touched = new Set(paths);
+  for (const [key, entry] of state.entries) {
+    if (
+      touched.has(entry.executable) ||
+      entry.paths.some((path) => touched.has(path))
+    ) {
+      state.entries.delete(key);
+    }
+  }
+  return state.epoch;
+}
+
+function getCachedPreparedExecutable(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  cacheKey: string
+): string | undefined {
+  const cached = preparedHarnesses.get(container)?.entries.get(cacheKey);
+  return cached?.descriptor === descriptor ? cached.executable : undefined;
+}
+
+function cachePreparedExecutable(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  cacheKey: string,
+  executable: string,
+  expectedEpoch: number,
+  paths: readonly string[] = [executable]
+): void {
+  const state = containerCache(container);
+  if (state.epoch !== expectedEpoch) {
+    return;
+  }
+  state.entries.set(cacheKey, { descriptor, executable, paths });
+}
+
+function assertValidStateDir(stateDir: string): void {
+  if (
+    stateDir.length === 0 ||
+    stateDir.startsWith("/") ||
+    stateDir.split("/").some((segment) => segment === "" || segment === "..")
+  ) {
+    throw new Error(`Invalid guest state directory: "${stateDir}".`);
+  }
+}
+
+function assertValidExecutablePath(
+  executable: string,
+  harness: string
+): string {
+  if (
+    !executable.startsWith("/") ||
+    executable.includes("\0") ||
+    executable.includes("\n") ||
+    executable.includes("\r")
+  ) {
+    throw new Error(
+      `Invalid guest executable path for "${harness}": "${executable}".`
+    );
+  }
+  return executable;
+}
+
+async function preparePrebakedGuest(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  executable: string,
+  options: {
+    readonly harness: string;
+    readonly provisioning: GuestProvisioningMode;
+    readonly signal: AbortSignal;
+    readonly state: string;
+  },
+  exec: (argv: string[]) => Promise<string>
+): Promise<string> {
+  const validExecutable = assertValidExecutablePath(
+    executable,
+    options.harness
+  );
+  const cacheKey = `${options.harness}:${options.provisioning}:${validExecutable}:${descriptor.expectedVersion ?? ""}`;
+  await exec(["mkdir", "-p", `${options.state}/${descriptor.stateDir}`]);
+  const cached = getCachedPreparedExecutable(container, descriptor, cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const validatedEpoch = containerCache(container).epoch;
+  const regularFile = await container.commands.exec(
+    ["test", "-f", validExecutable],
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
+  );
+  const executableFile =
+    regularFile.exitCode === 0
+      ? await container.commands.exec(["test", "-x", validExecutable], {
+          environment: TRUSTED_PREPARE_ENVIRONMENT,
+          signal: options.signal,
+        })
+      : { exitCode: 1 };
+  if (regularFile.exitCode !== 0 || executableFile.exitCode !== 0) {
+    throw new Error(
+      `Pre-baked guest CLI for "${options.harness}" is missing or not executable (regular file required) at "${validExecutable}".`
+    );
+  }
+  if (descriptor.expectedVersion !== undefined) {
+    const version = await container.commands.exec(
+      [validExecutable, "--version"],
+      { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
+    );
+    if (
+      version.exitCode !== 0 ||
+      !matchesExpectedVersion(version.stdout, descriptor.expectedVersion)
+    ) {
       throw new Error(
-        `Guest preparation command failed (${argv[0]}, exit ${result.exitCode}).`
+        `Pre-baked guest CLI for "${options.harness}" does not match expected version ${descriptor.expectedVersion}.`
       );
     }
-    return result.stdout;
-  };
-  const descriptor = CLI_HARNESSES[options.harness];
-  const state = `/var/lib/foundry/sessions/${createHash("sha256").update(options.sessionId).digest("hex")}`;
-  const provisioning = options.provisioning ?? "auto";
+  }
+  cachePreparedExecutable(
+    container,
+    descriptor,
+    cacheKey,
+    validExecutable,
+    validatedEpoch
+  );
+  return validExecutable;
+}
 
-  const prepared = (executable: string): PreparedGuest => ({
-    environment: {
-      HOME: state,
-      LANG: "C.UTF-8",
-      PATH: [
-        "/opt/foundry/bin",
-        ...(descriptor.pathEntries ?? []),
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-      ].join(":"),
-      ...descriptor.env(state, options.auth),
-    },
-    executable,
-  });
-  const existing =
-    options.preinstalledExecutable ??
-    preparedHarnesses.get(container)?.get(options.harness);
-  if (existing !== undefined) {
-    await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
-    return prepared(existing);
+async function prepareArtifactGuest(
+  container: Container,
+  descriptor: GuestDescriptor<unknown>,
+  options: {
+    readonly download?: typeof downloadGuestCli;
+    readonly harness: string;
+    readonly provisioning: GuestProvisioningMode;
+    readonly signal: AbortSignal;
+    readonly state: string;
+  },
+  exec: (argv: string[]) => Promise<string>
+): Promise<string> {
+  const cacheKey = `${options.harness}:${options.provisioning}:${descriptor.expectedVersion ?? ""}`;
+  const cached = getCachedPreparedExecutable(container, descriptor, cacheKey);
+  if (cached !== undefined) {
+    await exec(["mkdir", "-p", `${options.state}/${descriptor.stateDir}`]);
+    return cached;
   }
 
-  const artifact = guestArtifact(options.harness, await exec(["uname", "-m"]));
+  let validatedEpoch = containerCache(container).epoch;
+  const artifact = guestArtifact(descriptor, await exec(["uname", "-m"]));
+  const expectedVersion = descriptor.expectedVersion ?? artifact.version;
   await exec([
     "mkdir",
     "-p",
     "/opt/foundry/bin",
-    `${state}/${descriptor.stateDir}`,
+    `${options.state}/${descriptor.stateDir}`,
   ]);
   const exists = await container.commands.exec(
     ["sh", "-c", 'test -x "$1"', "check-cli", artifact.executable],
-    { signal: options.signal }
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
   );
   const installed =
     exists.exitCode === 0
       ? await container.commands.exec([artifact.executable, "--version"], {
+          environment: TRUSTED_PREPARE_ENVIRONMENT,
           signal: options.signal,
         })
       : { exitCode: 127, stdout: "" };
@@ -205,16 +411,16 @@ export async function prepareGuest<H extends CliHarness>(
       "check-files",
       ...artifact.files.map((file) => file.path),
     ],
-    { signal: options.signal }
+    { environment: TRUSTED_PREPARE_ENVIRONMENT, signal: options.signal }
   );
   if (
     installed.exitCode !== 0 ||
-    !installed.stdout.includes(descriptor.expectedVersion) ||
+    !matchesExpectedVersion(installed.stdout, expectedVersion) ||
     supportsPresent.exitCode !== 0
   ) {
-    if (provisioning === "prebaked") {
+    if (options.provisioning === "prebaked") {
       throw new Error(
-        `Pre-baked guest CLI for "${options.harness}" is missing or does not match expected version ${descriptor.expectedVersion}.`
+        `Pre-baked guest CLI for "${options.harness}" is missing or does not match expected version ${expectedVersion}.`
       );
     }
     const files = await (options.download ?? downloadGuestCli)(
@@ -222,13 +428,20 @@ export async function prepareGuest<H extends CliHarness>(
       options.signal,
       descriptor.releaseBaseURL
     );
-    await container.files.copyIn(files);
+    const writtenPaths = [...Object.keys(files), artifact.executable];
+    invalidatePreparedPaths(container, writtenPaths);
+    try {
+      await container.files.copyIn(files);
+    } finally {
+      validatedEpoch = invalidatePreparedPaths(container, writtenPaths);
+    }
     for (const file of artifact.files) {
       await exec(["chmod", file.executable ? "755" : "644", file.path]);
     }
     if (
-      !(await exec([artifact.executable, "--version"])).includes(
-        descriptor.expectedVersion
+      !matchesExpectedVersion(
+        await exec([artifact.executable, "--version"]),
+        expectedVersion
       )
     ) {
       throw new Error(
@@ -236,8 +449,128 @@ export async function prepareGuest<H extends CliHarness>(
       );
     }
   }
-  const cached = preparedHarnesses.get(container) ?? new Map();
-  cached.set(options.harness, artifact.executable);
-  preparedHarnesses.set(container, cached);
-  return prepared(artifact.executable);
+  cachePreparedExecutable(
+    container,
+    descriptor,
+    cacheKey,
+    artifact.executable,
+    validatedEpoch,
+    [...artifact.files.map((file) => file.path), artifact.executable]
+  );
+  return artifact.executable;
+}
+
+export async function prepareGuest<Auth = unknown>(
+  container: Container,
+  options: PrepareGuestOptions<Auth>
+): Promise<PreparedGuest> {
+  const exec = async (argv: string[]) => {
+    const result = await container.commands.exec(argv, {
+      environment: TRUSTED_PREPARE_ENVIRONMENT,
+      signal: options.signal,
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `Guest preparation command failed (${argv[0]}, exit ${result.exitCode}).`
+      );
+    }
+    return result.stdout;
+  };
+  const provided = options.guest as GuestDescriptor<unknown> | undefined;
+  if (
+    isCliHarness(options.harness) &&
+    provided !== undefined &&
+    provided !== (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>) &&
+    provided !== (GUEST_HARNESSES[options.harness] as GuestDescriptor<unknown>)
+  ) {
+    throw new Error(
+      `Built-in harness "${options.harness}" cannot be paired with a foreign guest descriptor.`
+    );
+  }
+  const descriptor =
+    provided ??
+    (isCliHarness(options.harness)
+      ? (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>)
+      : undefined);
+  if (descriptor === undefined) {
+    throw new Error(
+      `Guest harness "${options.harness}" requires a guest descriptor.`
+    );
+  }
+  assertSafeContainerEnvironment(options.harness, container.env, descriptor);
+  assertValidStateDir(descriptor.stateDir);
+  const state = `/var/lib/foundry/sessions/${createHash("sha256").update(options.sessionId).digest("hex")}`;
+  const provisioning =
+    options.provisioning ?? descriptor.provisioning ?? "auto";
+  const explicitPrebaked =
+    provisioning === "prebaked"
+      ? (descriptor.prebakedExecutable ?? descriptor.executable)
+      : undefined;
+
+  let executable: string;
+  if (options.preinstalledExecutable !== undefined) {
+    executable = assertValidExecutablePath(
+      options.preinstalledExecutable,
+      options.harness
+    );
+    await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
+  } else if (provisioning === "prebaked" && explicitPrebaked !== undefined) {
+    executable = await preparePrebakedGuest(
+      container,
+      descriptor,
+      explicitPrebaked,
+      {
+        harness: options.harness,
+        provisioning,
+        signal: options.signal,
+        state,
+      },
+      exec
+    );
+  } else if (descriptor.artifact === undefined) {
+    throw new Error(
+      provisioning === "prebaked"
+        ? `Pre-baked guest harness "${options.harness}" requires prebakedExecutable, executable, or artifact.`
+        : `Guest harness "${options.harness}" requires an artifact builder for "${provisioning}" provisioning.`
+    );
+  } else {
+    executable = await prepareArtifactGuest(
+      container,
+      descriptor,
+      {
+        ...(options.download === undefined
+          ? {}
+          : { download: options.download }),
+        harness: options.harness,
+        provisioning,
+        signal: options.signal,
+        state,
+      },
+      exec
+    );
+  }
+
+  await descriptor.prepare?.({
+    auth: options.auth as never,
+    container,
+    executable,
+    sessionId: options.sessionId,
+    signal: options.signal,
+    state,
+  });
+  return {
+    environment: {
+      HOME: state,
+      LANG: "C.UTF-8",
+      PATH: [
+        "/opt/foundry/bin",
+        ...(descriptor.pathEntries ?? []),
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+      ].join(":"),
+      ...descriptor.env(state, options.auth as never),
+    },
+    executable,
+  };
 }

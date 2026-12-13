@@ -4,6 +4,7 @@ import { PI_DEFAULT_MODELS, piProvider } from "@foundry/models/providers/pi";
 import { pi as piDialect } from "@foundry/prompts/providers/pi";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
+import { createLocalPiDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -14,7 +15,6 @@ import {
   guestOf,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
-import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = BIN.extend({
   agentDir: z
@@ -91,7 +91,15 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       return {
         dialect: piDialect,
         execution: {
-          ...guestOf("pi", accountEnv, path),
+          ...guestOf(
+            "pi",
+            accountEnv,
+            path,
+            createLocalPiDriver({
+              ...(key ? { apiKey: key } : {}),
+              binPath: path,
+            })
+          ),
           ...(key ? { apiKey: key } : {}),
           ...(assertAccount ? { assertAccount } : {}),
         },
@@ -101,7 +109,7 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
             ...(assertAccount ? { assertAccount } : {}),
             ...(key ? { apiKey: key } : {}),
             ...(agentDir ? { defaultSettings: { agentDir } } : {}),
-            available: path !== null && providerInstalled("ai-sdk-provider-pi"),
+            available: path !== null,
           },
           id,
           models: [...models],
@@ -109,12 +117,8 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
         }),
       };
     },
-    detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-pi") && cli("pi", {}, env) !== null
-        ? {}
-        : null,
-    diagnose: ({ env }) =>
-      cliUnavailableReason("pi", "ai-sdk-provider-pi", env),
+    detect: ({ env }) => (cli("pi", {}, env) === null ? null : {}),
+    diagnose: ({ env }) => cliUnavailableReason("pi", undefined, env),
     id: "pi",
     label: "Pi",
     secrets: ["apiKey"],

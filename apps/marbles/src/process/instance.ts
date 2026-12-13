@@ -1,9 +1,13 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { lockOwner } from "@foundry/lib/node/file-lock";
+import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 
+import {
+  type StewardGeneration,
+  stewardGenerationSchema,
+} from "~/process/protocol";
 import { isRecord, readJson, writeJson } from "~/state/json";
 import { acquireLock, PROCESS_LOCK as LOCK } from "~/state/locks";
 
@@ -25,6 +29,7 @@ export interface ProcessInfo {
 
 export interface ProcessInstance extends ProcessInfo {
   release(): void;
+  updateGenerations(generations: readonly StewardGeneration[]): boolean;
 }
 
 export interface ProcessStatus {
@@ -67,6 +72,7 @@ export function claimProcess(
     startedAt: new Date().toISOString(),
   };
   const path = join(dir, FILE);
+  const lockPath = join(dir, "locks", LOCK);
   try {
     writeJson(path, { ...recorded, marbles: info.version, version: 1 });
   } catch (error) {
@@ -85,6 +91,18 @@ export function claimProcess(
         rmSync(path, { force: true });
       }
       lock.release();
+    },
+    updateGenerations(generations) {
+      if (released || !holdsLock(lockPath)) {
+        return false;
+      }
+      writeJson(path, {
+        ...recorded,
+        generations,
+        marbles: info.version,
+        version: 1,
+      });
+      return true;
     },
   };
 }
@@ -113,6 +131,23 @@ export function readProcess(dir: string): ProcessStatus | undefined {
     startedAt: field("startedAt"),
     version: field("version"),
   };
+}
+
+export function readProcessGenerations(
+  dir: string
+): readonly StewardGeneration[] {
+  const parsed = readJson(join(dir, FILE));
+  if (!(isRecord(parsed) && Array.isArray(parsed.generations))) {
+    return [];
+  }
+  const generations: StewardGeneration[] = [];
+  for (const entry of parsed.generations) {
+    const result = stewardGenerationSchema.safeParse(entry);
+    if (result.success) {
+      generations.push(result.data);
+    }
+  }
+  return generations;
 }
 
 function isHost(value: unknown): value is ProcessHost {

@@ -15,7 +15,12 @@ import {
   type ProcessIdentity,
 } from "@foundry/lib/node/process-identity";
 import type { ChannelMessage } from "@foundry/workflows/channels";
+import { asBusy } from "~/database/busy";
+import { readExecution } from "~/database/executions";
+import { readDatabase } from "~/database/open";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
+import { stateDatabase } from "~/layout";
+import type { ExecutionRun } from "~/lib/executions/record";
 import {
   type EndRecord,
   type OutputRecord,
@@ -34,6 +39,54 @@ export type RunHolding =
   | { readonly kind: "settled"; readonly end: EndRecord };
 
 export type RunHolder = () => Promise<RunHolding>;
+
+const SETTLED_AS: Partial<Record<ExecutionRun["status"], EndRecord["status"]>> =
+  {
+    cancelled: "cancelled",
+    complete: "completed",
+    failed: "failed",
+  };
+
+export function holdingOf(record: ExecutionRun | null | undefined): RunHolding {
+  if (record === null || record === undefined) {
+    return { kind: "lost" };
+  }
+  const settled = SETTLED_AS[record.status];
+  if (settled !== undefined) {
+    const error = record.error?.message ?? record.error?.code;
+    return {
+      end: {
+        status: settled,
+        type: "end",
+        ...(error === undefined ? {} : { error }),
+      },
+      kind: "settled",
+    };
+  }
+  if (record.status === "queued" || record.status === "suspended") {
+    return { kind: "held" };
+  }
+  if (
+    record.status === "running" &&
+    record.owner !== undefined &&
+    !isGone(record.owner)
+  ) {
+    return { kind: "held" };
+  }
+  return { kind: "lost" };
+}
+
+export function storedRun(state: string, runId: string) {
+  return asBusy(() =>
+    readDatabase(stateDatabase(state), (database) =>
+      readExecution(database, runId)
+    )
+  );
+}
+
+export function databaseRunHolder(state: string, runId: string): RunHolder {
+  return async () => holdingOf(await storedRun(state, runId));
+}
 
 const POLL_MS = 100;
 const HANDOVER_POLL_MS = 1000;
@@ -283,13 +336,15 @@ async function nextChunk(
 export function runOutputStream(
   state: string,
   runId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  holder: RunHolder = databaseRunHolder(state, runId)
 ): ReadableStream<ChannelMessage> {
   const reading = new AbortController();
   const records = readRunOutput(
     state,
     runId,
-    signal ? AbortSignal.any([signal, reading.signal]) : reading.signal
+    signal ? AbortSignal.any([signal, reading.signal]) : reading.signal,
+    holder
   );
   let cancelled = false;
   let closing: Promise<void> | undefined;

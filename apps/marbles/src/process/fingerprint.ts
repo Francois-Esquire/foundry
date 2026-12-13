@@ -155,38 +155,6 @@ function digestOfTree(files: ReadonlyMap<string, string>): string {
   return hash.digest("hex");
 }
 
-export function differences(was: Fingerprint, now: Fingerprint): string[] {
-  const lines: string[] = [];
-  if (was.installation !== now.installation) {
-    lines.push("the installation changed");
-  }
-  const ids = new Set([...was.sources.keys(), ...now.sources.keys()]);
-  for (const id of [...ids].sort()) {
-    const before = was.sources.get(id);
-    const after = now.sources.get(id);
-    if (before === undefined || after === undefined) {
-      lines.push(
-        `workspace ${id} ${before === undefined ? "added" : "removed"}`
-      );
-      continue;
-    }
-    for (const [label, one, other] of [
-      ["under its root", before.files, after.files],
-      ["read outside its root", before.outside, after.outside],
-    ] as const) {
-      const paths = new Set([...one.keys(), ...other.keys()]);
-      for (const path of [...paths].sort()) {
-        if (one.get(path) !== other.get(path)) {
-          lines.push(
-            `workspace ${id}: ${path} ${label} (${one.get(path) ?? "absent"} → ${other.get(path) ?? "absent"})`
-          );
-        }
-      }
-    }
-  }
-  return lines;
-}
-
 export function withRead(
   print: WorkspacePrint,
   file: string,

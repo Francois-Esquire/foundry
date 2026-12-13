@@ -1,6 +1,6 @@
 import type { CommitEffects } from "@foundry/core/storage";
 import { INITIAL_REVISION, nextRevision } from "@foundry/lib/revision";
-import { type Clock, systemClock } from "@foundry/lib/time";
+import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import { prepareApproval, validateParentDelegations } from "./delegation";
 import {
@@ -11,8 +11,10 @@ import {
 } from "./errors";
 import {
   evaluateRequestAgainstGrants,
+  findAffectingRestrictions,
   findBlockingDenyForGrantScope,
   isExpired,
+  type RestrictionsAffectingOptions,
   restrictionMatchesGrantPath,
   scopeFromRequest,
   validateGrantForReplay,
@@ -63,7 +65,7 @@ import {
   grantId as asGrantId,
   restrictionId as asRestrictionId,
 } from "./schema";
-import type { AccessRequest, NarrowOptions } from "./scope";
+import type { AccessRequest, NarrowOptions, Principal, Scope } from "./scope";
 import type {
   AuthorizationStore,
   AuthorizationStoreDurability,
@@ -133,6 +135,10 @@ export class Authorization {
     }
     this.#hub = binding?.hub ?? createEventHub();
     this.#defaultEffects = binding?.defaultEffects;
+  }
+
+  now(): Timestamp {
+    return this.#clock();
   }
 
   within(store: AuthorizationStore, effects?: CommitEffects): Authorization {
@@ -621,6 +627,44 @@ export class Authorization {
 
   listRestrictions(query?: RestrictionQuery): Promise<readonly Restriction[]> {
     return this.#store.listRestrictions(query);
+  }
+
+  async restrictionsAffecting(
+    principal: Principal,
+    scopes: readonly Scope[],
+    options: RestrictionsAffectingOptions = {}
+  ): Promise<readonly Restriction[]> {
+    if (scopes.length === 0) {
+      return [];
+    }
+    const actions = new Set(scopes.map((scope) => scope.action));
+    const query = actions.size === 1 ? { action: [...actions][0] } : undefined;
+    const { grants, now, restrictions } = await this.#inTransaction(
+      async (view) => {
+        const loadedRestrictions = await view.listRestrictions(query);
+        const loadedGrants = loadedRestrictions.some(
+          (r) => r.appliesUnder !== undefined
+        )
+          ? await loadGrantsWithAncestors(
+              view,
+              await view.listGrants({ state: "active" })
+            )
+          : [];
+        return {
+          grants: loadedGrants,
+          now: this.#clock(),
+          restrictions: loadedRestrictions,
+        };
+      }
+    );
+    return findAffectingRestrictions(
+      principal,
+      scopes,
+      grants,
+      restrictions,
+      now,
+      options
+    );
   }
 
   watch(listener: (event: AuthorizationEvent) => void): () => void {

@@ -2,6 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { basename } from "node:path";
 
 import { expectHost, releaseEngine } from "~/authoring/runtime";
+import {
+  isUsageAccessAllowed,
+  loadSettings,
+  settingsPath,
+} from "~/cli/settings";
 import type { MarblesDatabase } from "~/database/open";
 
 import { openHostDatabase } from "~/database/open";
@@ -280,6 +285,7 @@ export async function stageWorkspace(
           setStatus: (line) => {
             status = line;
           },
+          state: hostOptions.state,
           status: () => status,
         });
       } catch (error) {
@@ -300,6 +306,7 @@ interface Status {
   readonly others?: (now: number) => Promise<OtherWorkspaces>;
   readonly print: (line: string) => void;
   readonly setStatus: (line: string) => void;
+  readonly state: string;
   readonly status: () => string;
 }
 
@@ -411,6 +418,7 @@ function hosted(
     others,
     print,
     setStatus,
+    state,
     status,
   }: Status
 ): GenerationHost {
@@ -555,6 +563,7 @@ function hosted(
     models: engine.models,
     ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
     usage: engine.providerUsage,
+    usageAccess: () => isUsageAccessAllowed(loadSettings(settingsPath(state))),
   });
 
   let closing: Promise<void> | undefined;

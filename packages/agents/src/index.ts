@@ -1,6 +1,7 @@
 // biome-ignore-all lint/performance/noBarrelFile: Public Web-standard package root for @foundry/agents.
 export type {
   AgentModel,
+  HarnessPermissionProfile,
   ModelLimits,
   ModelRoute,
   ObserveTurn,
@@ -33,6 +34,12 @@ export type {
   AgentHarnessStream,
 } from "./harness/agent-harness";
 export { AgentHarness } from "./harness/agent-harness";
+export type {
+  ApprovalContext,
+  ApprovalHook,
+  ApprovalHookResult,
+} from "./harness/approvals";
+export { composeApprovalHooks } from "./harness/approvals";
 export { composeTools } from "./harness/compose-tools";
 export type {
   HarnessSession,
@@ -43,6 +50,10 @@ export type {
   PartPolicy,
   ToolSessionPart,
 } from "./harness/part-policy";
+export {
+  createDefaultHarnessProfile,
+  DEFAULT_ALLOWED_SKILL_TOOLS,
+} from "./harness/permission-profile";
 export type {
   CompactionSettings,
   SessionHarnessSettings,
@@ -55,12 +66,16 @@ export type {
   SessionPart,
   SessionRecord,
   SessionUsage,
+  ToolResultSessionPart,
+  ToolResultStatus,
 } from "./schema";
+export { toolResultStatus } from "./schema";
 export type {
   SessionEvent,
   SessionInput,
   SessionStream,
   SessionTurnOutcome,
+  ToolResultSessionEvent,
 } from "./session/events";
 export type { SessionsOptions } from "./session/sessions";
 export { Sessions } from "./session/sessions";

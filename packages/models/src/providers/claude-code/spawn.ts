@@ -1,55 +1,64 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import {
+  type GroupStopResult,
+  recordManagedProcess,
+} from "@foundry/lib/node/spawn-record";
 
-type SpawnHook = NonNullable<ClaudeCodeSettings["spawnClaudeCodeProcess"]>;
+type SpawnHook = NonNullable<Options["spawnClaudeCodeProcess"]>;
+type StopRecordedGroup = () => Promise<GroupStopResult>;
 
-const STDERR_TAIL_BYTES = 8 * 1024;
-const STDERR_MARKER = " | stderr (tail):";
-
-const calls = new AsyncLocalStorage<{ tail: string }>();
+const recordedStops = new WeakMap<object, StopRecordedGroup>();
 
 export const spawnRecordedCli: SpawnHook = (options) => {
   const child = spawn(options.command, options.args, {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-    detached: true,
+    detached: process.platform !== "win32",
     env: options.env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
-  const call = calls.getStore();
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    if (call) {
-      call.tail = (call.tail + chunk).slice(-STDERR_TAIL_BYTES);
-    }
-  });
-  recordGroup(child, { signal: options.signal });
+  const stop = recordManagedProcess(child, { signal: options.signal });
+  if (child.pid !== undefined) {
+    recordedStops.set(child, stop);
+  }
   return child;
 };
 
-export function withCliStderr<T>(work: () => PromiseLike<T>): {
-  readonly result: Promise<T>;
-  explain(error: unknown): unknown;
+export function trackRecordedCliSpawner(spawnHook: SpawnHook): {
+  readonly spawn: SpawnHook;
+  readonly stopAll: () => Promise<void>;
 } {
-  const call = { tail: "" };
-  const explain = (error: unknown): unknown => {
-    const tail = call.tail.trim();
-    if (
-      tail === "" ||
-      !(error instanceof Error) ||
-      error.message.includes(STDERR_MARKER)
-    ) {
-      return error;
-    }
-    error.message = `${error.message}${STDERR_MARKER} ${tail}`;
-    return error;
+  const active = new Set<StopRecordedGroup>();
+  const runStop = (stop: StopRecordedGroup): Promise<void> =>
+    stop()
+      .catch(() => undefined)
+      .then(() => undefined)
+      .finally(() => {
+        active.delete(stop);
+      });
+  return {
+    spawn: (options) => {
+      const child = spawnHook(options);
+      if (typeof child === "object" && child !== null) {
+        const stop = recordedStops.get(child);
+        if (stop !== undefined) {
+          active.add(stop);
+          const maybeEmitter = child as {
+            readonly once?: (event: string, listener: () => void) => unknown;
+          };
+          if (typeof maybeEmitter.once === "function") {
+            maybeEmitter.once("exit", () => {
+              runStop(stop).catch(() => undefined);
+            });
+          }
+        }
+      }
+      return child;
+    },
+    async stopAll() {
+      const pending = [...active];
+      await Promise.all(pending.map(runStop));
+    },
   };
-  const result = calls
-    .run(call, async () => await work())
-    .catch((error: unknown) => {
-      throw explain(error);
-    });
-  return { explain, result };
 }

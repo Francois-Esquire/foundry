@@ -14,7 +14,7 @@ import type { SessionMessage } from "../schema";
 import { listActiveRoleMessages } from "../session/queries";
 import { Sessions } from "../session/sessions";
 import type { SessionStore } from "../store";
-import { redactHarnessDetail, redactHarnessSummary } from "./permission";
+import { redactHarnessDetail, redactHarnessSummary } from "./redact";
 
 export interface RecordHarnessActivityOptions
   extends HarnessActivityObservationOptions {

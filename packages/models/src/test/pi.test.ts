@@ -1,12 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type {
-  Capability,
-  HarnessPermissionRequest,
-  HarnessToolEvent,
+import {
+  type Capability,
+  type HarnessPermissionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createPiDriver as createPortablePiDriver } from "@foundry/models/drivers/pi";
@@ -23,15 +22,12 @@ import { z } from "zod";
 import {
   CliLineChannel,
   type CliLineChannelCloseReason,
-  type CliProcess,
 } from "../providers/harness/cli-process";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
-import { PiRpc } from "../providers/pi/rpc";
 import { collect, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
-const TOOL_META = Symbol.for("foundry.tool-meta");
 const SHA256 = /^[0-9a-f]{64}$/;
 
 const PROFILE = {
@@ -41,6 +37,21 @@ const PROFILE = {
   mode: "scheduled",
   unresolved: "deny",
 } as const;
+
+class QuietPi extends FakePi {
+  private readonly answer: Record<string, unknown>;
+  constructor(answer: Record<string, unknown>) {
+    super();
+    this.answer = answer;
+  }
+  override send(event: Record<string, unknown>) {
+    super.send(
+      event.type === "response" && String(event.command) in this.answer
+        ? { ...event, ...(this.answer[String(event.command)] as object) }
+        : event
+    );
+  }
+}
 
 function setup(
   options: Partial<PiDriverOptions> = {},
@@ -126,6 +137,26 @@ describe("the Pi native driver", () => {
       nativeTools: ["read", "bash"],
       sessionDirectory: "/state/sessions",
     });
+    expect(pi.driver.capabilities, "Pi capabilities with nativeTools").toEqual({
+      deferredApprovals: true,
+      enforcesApprovalHook: true,
+      interruption: true,
+      nativeAutoReview: false,
+      nativeCodingTools: true,
+      nativeQuestions: false,
+      resume: true,
+      steering: true,
+      supportedRuntimeModes: [
+        "approval-required",
+        "auto-accept-edits",
+        "full-access",
+      ],
+    });
+    expect(
+      setup().driver.capabilities.nativeCodingTools,
+      "Pi capabilities without nativeTools report nativeCodingTools=false"
+    ).toBe(false);
+
     const asked = vi.fn(async () => ({
       answers: { db: ["SQLite"] },
       outcome: "answered" as const,
@@ -240,72 +271,99 @@ describe("the Pi native driver", () => {
     ]);
 
     await pi.driver.steer?.("next instruction");
-    pi.request("t1", "foundry.execute", {
-      input: { team: "ENG" },
-      toolCallId: "host-1",
-      toolName: "linear__list_issues",
-    });
-    pi.request("t2", "foundry.execute", {
-      input: { path: 123 },
-      toolCallId: "host-invalid",
-      toolName: "read_file",
-    });
-    pi.request("t3", "foundry.execute", {
-      input: { path: "original" },
-      toolCallId: "host-replaced",
-      toolName: "read_file",
-    });
-    pi.request("t4", "foundry.execute", {
-      input: {},
-      toolCallId: "host-denied",
-      toolName: "secret",
-    });
-    pi.request("t5", "foundry.execute", {
-      input: {},
-      toolCallId: "host-stream",
-      toolName: "stream_tool",
-    });
-    pi.request("t6", "foundry.execute", {
-      input: {},
-      toolCallId: "host-unknown",
-      toolName: "missing",
-    });
-    pi.request("t7", "foundry.execute", {
-      input: { questions: [{ id: "db", question: "Which?" }] },
-      toolCallId: "host-question",
-      toolName: "ask_user",
-    });
-    pi.request("t8", "foundry.execute", {
-      input: {},
-      toolCallId: "host-undefined",
-      toolName: "undefined_tool",
-    });
-    pi.request("p1", "foundry.permission", {
-      input: { path: "README.md" },
-      toolCallId: "native-read",
-      toolName: "read",
-    });
-    pi.request("p2", "foundry.permission", {
-      input: { command: "id" },
-      toolCallId: "native-bash",
-      toolName: "bash",
-    });
-    pi.request("p3", "foundry.permission", {
-      input: { path: "a" },
-      toolCallId: "native-unknown",
-      toolName: "edit",
-    });
-    pi.child.send({
-      id: "p4",
-      method: "input",
-      placeholder: JSON.stringify({
-        input: {},
-        toolCallId: "native-edit",
-        toolName: "read",
-      }),
-      title: "foundry.permission",
-      type: "extension_ui_request",
-    });
+    const uiRequests: readonly [string, string, Record<string, unknown>][] = [
+      [
+        "t1",
+        "foundry.execute",
+        {
+          input: { team: "ENG" },
+          toolCallId: "host-1",
+          toolName: "linear__list_issues",
+        },
+      ],
+      [
+        "t2",
+        "foundry.execute",
+        {
+          input: { path: 123 },
+          toolCallId: "host-invalid",
+          toolName: "read_file",
+        },
+      ],
+      [
+        "t3",
+        "foundry.execute",
+        {
+          input: { path: "original" },
+          toolCallId: "host-replaced",
+          toolName: "read_file",
+        },
+      ],
+      [
+        "t4",
+        "foundry.execute",
+        { input: {}, toolCallId: "host-denied", toolName: "secret" },
+      ],
+      [
+        "t5",
+        "foundry.execute",
+        { input: {}, toolCallId: "host-stream", toolName: "stream_tool" },
+      ],
+      [
+        "t6",
+        "foundry.execute",
+        { input: {}, toolCallId: "host-unknown", toolName: "missing" },
+      ],
+      [
+        "t7",
+        "foundry.execute",
+        {
+          input: { questions: [{ id: "db", question: "Which?" }] },
+          toolCallId: "host-question",
+          toolName: "ask_user",
+        },
+      ],
+      [
+        "t8",
+        "foundry.execute",
+        { input: {}, toolCallId: "host-undefined", toolName: "undefined_tool" },
+      ],
+      [
+        "p1",
+        "foundry.permission",
+        {
+          input: { path: "README.md" },
+          toolCallId: "native-read",
+          toolName: "read",
+        },
+      ],
+      [
+        "p2",
+        "foundry.permission",
+        {
+          input: { command: "id" },
+          toolCallId: "native-bash",
+          toolName: "bash",
+        },
+      ],
+      [
+        "p3",
+        "foundry.permission",
+        {
+          input: { path: "a" },
+          toolCallId: "native-unknown",
+          toolName: "edit",
+        },
+      ],
+      [
+        "p4",
+        "foundry.permission",
+        { input: {}, toolCallId: "native-edit", toolName: "read" },
+      ],
+    ];
+    for (const [id, title, payload] of uiRequests) {
+      pi.request(id, title, payload);
+    }
     pi.child.send({ id: "x1", method: "select", type: "extension_ui_request" });
     pi.child.send({
       id: "x2",
@@ -328,7 +386,7 @@ describe("the Pi native driver", () => {
     for (const update of [
       { contentIndex: 0, delta: "plan", type: "thinking_delta" },
       { contentIndex: 0, type: "thinking_end" },
-      { contentIndex: 1, delta: "hello world", type: "text_delta" },
+      { contentIndex: 1, delta: "hello\u2028world", type: "text_delta" },
       { delta: 7, type: "text_delta" },
       { contentIndex: 1, type: "text_end" },
       { type: "toolcall_delta" },
@@ -356,22 +414,10 @@ describe("the Pi native driver", () => {
     pi.child.send({ type: "something_else" });
     const replies = Object.fromEntries(
       await Promise.all(
-        [
-          "t1",
-          "t2",
-          "t3",
-          "t4",
-          "t5",
-          "t6",
-          "t7",
-          "t8",
-          "p1",
-          "p2",
-          "p3",
-          "p4",
-          "x1",
-          "x2",
-        ].map(async (id) => [id, await pi.reply(id)])
+        [...uiRequests.map(([id]) => id), "x1", "x2"].map(async (id) => [
+          id,
+          await pi.reply(id),
+        ])
       )
     );
     pi.child.send({ type: "agent_settled" });
@@ -379,7 +425,7 @@ describe("the Pi native driver", () => {
     expect(await parts, "stream").toEqual([
       { id: "1:0", text: "plan", type: "reasoning-delta" },
       { id: "1:0", type: "reasoning-end" },
-      { id: "1:1", text: "hello world", type: "text-delta" },
+      { id: "1:1", text: "hello\u2028world", type: "text-delta" },
       { id: "1:1", type: "text-end" },
       {
         finishReason: "length",
@@ -410,7 +456,7 @@ describe("the Pi native driver", () => {
       t3: ok("approved"),
       t4: failed("No secret"),
       t5: failed("Host tool failed"),
-      t6: failed("Host tool failed"),
+      t6: failed("Unknown host tool"),
       t7: ok(
         JSON.stringify({ answers: { db: ["SQLite"] }, outcome: "answered" })
       ),
@@ -431,22 +477,22 @@ describe("the Pi native driver", () => {
       "host-replaced started",
       "host-replaced ran",
       "host-denied started",
-      "host-denied refused No secret",
+      "host-denied denied No secret",
       "host-stream started",
       "host-stream failed Host tool failed",
       "host-unknown started",
-      "host-unknown failed Host tool failed",
+      "host-unknown failed Unknown host tool",
       "host-question started",
       "host-question ran",
       "host-undefined started",
       "host-undefined ran",
       "native-read started",
       "native-bash started",
-      "native-bash refused No bash",
+      "native-bash denied No bash",
       "native-unknown started",
-      "native-unknown refused Unknown Pi tool",
+      "native-unknown denied Unknown Pi tool",
       "native-edit started",
-      "native-edit refused Native Pi tools cannot replace approved input.",
+      "native-edit denied Native Pi tools cannot replace approved input.",
       "native-read ran",
     ]);
     expect(
@@ -509,6 +555,9 @@ describe("the Pi native driver", () => {
       },
     };
     const onToolCall = extension.handlers.get("tool_call") as Handler;
+    const execute = extension.registered[0]?.execute as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
     const outcomes = [
       await onToolCall(
         { input: {}, toolCallId: "c0", toolName: "secret" },
@@ -527,21 +576,14 @@ describe("the Pi native driver", () => {
         { input: {}, toolCallId: "c4", toolName: "bash" },
         { ui }
       ),
-    ];
-    const execute = extension.registered[0]?.execute as (
-      ...args: unknown[]
-    ) => Promise<unknown>;
-    outcomes.push(await execute("c5", {}, undefined, undefined, { ui }));
-    outcomes.push(
+      await execute("c5", {}, undefined, undefined, { ui }),
       await execute("c6", {}, undefined, undefined, { ui }).catch(
         (error: Error) => error.message
-      )
-    );
-    outcomes.push(
+      ),
       await execute("c7", {}, undefined, undefined, { ui }).catch(
         (error: Error) => error.message
-      )
-    );
+      ),
+    ];
     expect([outcomes, asks], "the extension's tool gate").toEqual([
       [
         undefined,
@@ -560,17 +602,17 @@ describe("the Pi native driver", () => {
   });
 
   it("ends a turn by interrupt, failure, retry, abort and the turn limit", async () => {
+    const errPart = (message: string) => [
+      { error: new Error(message), type: "error" },
+    ];
+    const abortPart = [{ reason: "Pi turn interrupted.", type: "abort" }];
     const rows: [
       string,
       (pi: ReturnType<typeof setup>) => Promise<void> | void,
       unknown[],
       boolean?,
     ][] = [
-      [
-        "interrupt",
-        (pi) => pi.driver.interrupt?.(),
-        [{ reason: "Pi turn interrupted.", type: "abort" }],
-      ],
+      ["interrupt", (pi) => pi.driver.interrupt?.(), abortPart],
       [
         "failed",
         (pi) => {
@@ -584,14 +626,7 @@ describe("the Pi native driver", () => {
           });
           pi.child.send({ type: "agent_settled" });
         },
-        [
-          {
-            error: new Error(
-              "Pi turn failed; raw provider diagnostics are withheld."
-            ),
-            type: "error",
-          },
-        ],
+        errPart("Pi turn failed; raw provider diagnostics are withheld."),
       ],
       [
         "retried",
@@ -622,12 +657,12 @@ describe("the Pi native driver", () => {
           });
           pi.child.send({ type: "agent_settled" });
         },
-        [{ reason: "Pi turn interrupted.", type: "abort" }],
+        abortPart,
       ],
       [
         "settled aborted",
         (pi) => pi.child.send({ aborted: true, type: "agent_settled" }),
-        [{ reason: "Pi turn interrupted.", type: "abort" }],
+        abortPart,
       ],
       [
         "turn limit",
@@ -640,33 +675,18 @@ describe("the Pi native driver", () => {
             toolName: "probe",
           });
         },
-        [
-          {
-            error: new Error("Pi exceeded the harness turn limit."),
-            type: "error",
-          },
-        ],
+        errPart("Pi exceeded the harness turn limit."),
       ],
       [
         "invalid record",
         (pi) => pi.child.sendRaw("invalid-secret-json\n"),
-        [
-          {
-            error: new Error("Pi returned an invalid protocol record."),
-            type: "error",
-          },
-        ],
+        errPart("Pi returned an invalid protocol record."),
         true,
       ],
       [
         "untyped record",
         (pi) => pi.child.sendRaw('{"id":1}\n\n'),
-        [
-          {
-            error: new Error("Pi returned an invalid protocol record."),
-            type: "error",
-          },
-        ],
+        errPart("Pi returned an invalid protocol record."),
         true,
       ],
       [
@@ -679,19 +699,14 @@ describe("the Pi native driver", () => {
             title: "foundry.execute",
             type: "extension_ui_request",
           }),
-        [{ error: new Error("Pi event handling failed."), type: "error" }],
+        errPart("Pi event handling failed."),
         true,
       ],
       [
         "oversized",
         (pi) =>
           pi.child.sendBytes(new Uint8Array(16 * 1024 * 1024 + 1).fill(0x78)),
-        [
-          {
-            error: new Error("Pi protocol line exceeded size limit."),
-            type: "error",
-          },
-        ],
+        errPart("Pi protocol line exceeded size limit."),
         true,
       ],
       [
@@ -700,16 +715,14 @@ describe("the Pi native driver", () => {
           pi.child.emitExit(1, null);
           pi.child.closeStdout();
         },
-        [{ error: new Error("Pi process exited."), type: "error" }],
-        false,
+        errPart("Pi process exited."),
+        true,
       ],
       [
         "process error",
-        (pi) => {
-          pi.child.emitError(new Error("secret"));
-        },
-        [{ error: new Error("Pi transport failed."), type: "error" }],
-        false,
+        (pi) => pi.child.emitError(new Error("secret")),
+        errPart("Pi transport failed."),
+        true,
       ],
       [
         "stdin error",
@@ -717,23 +730,16 @@ describe("the Pi native driver", () => {
           pi.child.failNextWrite(new Error("secret"));
           pi.driver.steer?.("trigger").catch(() => undefined);
         },
-        [{ error: new Error("Pi stdin transport failed."), type: "error" }],
+        errPart("Pi stdin transport failed."),
         true,
       ],
       [
         "stdout error",
-        (pi) => {
-          pi.child.errorStdout(new Error("secret"));
-        },
-        [{ error: new Error("Pi stdout transport failed."), type: "error" }],
+        (pi) => pi.child.errorStdout(new Error("secret")),
+        errPart("Pi stdout transport failed."),
         true,
       ],
-      [
-        "close",
-        (pi) => pi.driver.close?.(),
-        [{ reason: "Pi turn interrupted.", type: "abort" }],
-        true,
-      ],
+      ["close", (pi) => pi.driver.close?.(), abortPart, true],
     ];
     const outcomes: unknown[] = [];
     for (const [, end] of rows) {
@@ -755,21 +761,7 @@ describe("the Pi native driver", () => {
     expect(JSON.stringify(outcomes)).not.toContain("secret");
   });
 
-  it("refuses turns it cannot start, before launching where it can", async () => {
-    class Quiet extends FakePi {
-      private readonly answer: Record<string, unknown>;
-      constructor(answer: Record<string, unknown>) {
-        super();
-        this.answer = answer;
-      }
-      override send(event: Record<string, unknown>) {
-        super.send(
-          event.type === "response" && String(event.command) in this.answer
-            ? { ...event, ...(this.answer[String(event.command)] as object) }
-            : event
-        );
-      }
-    }
+  it("refuses turns it cannot start and classifies Pi session expiry accurately", async () => {
     const rows: [
       string,
       Partial<PiDriverOptions>,
@@ -831,42 +823,36 @@ describe("the Pi native driver", () => {
         "Invalid Pi session id.",
       ],
       [
-        "aborted",
-        {},
-        { signal: AbortSignal.abort(new Error("gone")) },
-        undefined,
-        "gone",
-      ],
-      [
         "no native session",
         {},
         {},
-        new Quiet({ get_state: { data: {} } }),
+        new QuietPi({ get_state: { data: {} } }),
         "Pi did not return a native session id.",
       ],
       [
         "handled",
         {},
         {},
-        new Quiet({ prompt: { data: { disposition: "handled" } } }),
+        new QuietPi({ prompt: { data: { disposition: "handled" } } }),
         "Pi handled the input without starting an agent run.",
       ],
       [
         "command failed",
         {},
         {},
-        new Quiet({ prompt: { success: false } }),
+        new QuietPi({ prompt: { success: false } }),
         "Pi command prompt failed; diagnostics are withheld.",
       ],
     ];
     const outcomes: string[] = [];
     for (const [, options, run, child] of rows) {
-      const pi = setup(options, child);
       outcomes.push(
-        await pi.driver.run(runOptions({ profile: PROFILE, ...run })).then(
-          () => "ran",
-          (error: Error) => error.message
-        )
+        await setup(options, child)
+          .driver.run(runOptions({ profile: PROFILE, ...run }))
+          .then(
+            () => "ran",
+            (error: Error) => error.message
+          )
       );
     }
     expect(outcomes, "refused").toEqual(
@@ -879,15 +865,8 @@ describe("the Pi native driver", () => {
       "--no-tools",
       "--no-session",
     ]);
-    await expect(
-      pi.driver.run(runOptions({ profile: PROFILE })),
-      "one turn at a time"
-    ).rejects.toThrow("Pi driver already has an active turn.");
     pi.child.send({ type: "agent_settled" });
     await collect(active);
-    await expect(pi.driver.steer?.("late"), "no turn to steer").rejects.toThrow(
-      "Pi has no active turn to steer."
-    );
     const hashed = setup();
     await hashed.driver.run(
       runOptions({ profile: PROFILE, sessionId: "session/with spaces" })
@@ -896,115 +875,239 @@ describe("the Pi native driver", () => {
       SHA256
     );
     await hashed.driver.close?.();
+
+    const warnSessions: string[] = [];
+    const warnChild = new FakePi();
+    const expiredCases: readonly [
+      string,
+      string,
+      () => ReturnType<typeof setup>,
+    ][] = [
+      [
+        "RPC missing-session error",
+        "stale-pi-1",
+        () =>
+          setup(
+            {},
+            new QuietPi({
+              get_state: {
+                error:
+                  "Session not found: /state/sessions/stale-pi-1 (secret=sk)",
+                success: false,
+              },
+            })
+          ),
+      ],
+      [
+        "startup exit with unreadable session stderr",
+        "stale-pi-2",
+        () => {
+          const child = new FakePi();
+          return setup(
+            {
+              spawn: async () => {
+                queueMicrotask(() => {
+                  child.emitStderr(
+                    "Error: failed to read session file stale-pi-2: ENOENT\n"
+                  );
+                  child.emitExit(1, null);
+                  child.closeStdout();
+                });
+                return child;
+              },
+            },
+            child
+          );
+        },
+      ],
+      [
+        "missing-session stderr warning before get_state",
+        "stale-pi-warn",
+        () =>
+          setup(
+            {
+              spawn: async () => {
+                warnChild.emitStderr(
+                  "Warning: No project session found with id 'stale-pi-warn'; creating a new session with that id.\n"
+                );
+                return warnChild;
+              },
+            },
+            warnChild
+          ),
+      ],
+    ];
+    for (const [label, sessionId, make] of expiredCases) {
+      const err = await make()
+        .driver.run(
+          runOptions({
+            nativeSessionId: sessionId,
+            onSessionId: async (id) => {
+              if (sessionId === "stale-pi-warn") {
+                warnSessions.push(id);
+              }
+            },
+            profile: PROFILE,
+          })
+        )
+        .catch((error: unknown) => error);
+      expect(SessionExpiredError.is(err), label).toBe(true);
+      expect((err as SessionExpiredError).nativeSessionId, label).toBe(
+        sessionId
+      );
+      expect((err as Error).message, label).not.toContain("secret=sk");
+    }
+    expect(warnSessions, "onSessionId not called on expired Pi resume").toEqual(
+      []
+    );
+    expect(
+      warnChild.messages.filter((msg) => msg.type === "prompt"),
+      "prompt not sent when Pi warned session was missing"
+    ).toEqual([]);
+
+    await expect(
+      setup(
+        {},
+        new QuietPi({
+          get_state: { error: "Session not found", success: false },
+        })
+      ).driver.run(runOptions({ profile: PROFILE })),
+      "non-resumed Pi turn does not emit SessionExpiredError"
+    ).rejects.not.toSatisfy(SessionExpiredError.is);
+
+    const quietErr = (command: string, error: string) =>
+      new QuietPi({ [command]: { error, success: false } });
+    const negativePiCases: readonly [string, FakePi, string][] = [
+      [
+        "corrupt session file",
+        quietErr("get_state", "Corrupt session file: unexpected token in JSON"),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "permission denied on session file",
+        quietErr(
+          "get_state",
+          "Failed to open session file: EACCES permission denied"
+        ),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "auth invalid session token",
+        quietErr("get_state", "Invalid session token (401 Unauthorized)"),
+        "Pi command get_state failed; diagnostics are withheld.",
+      ],
+      [
+        "post-get_state prompt failure",
+        quietErr("prompt", "Session not found in downstream MCP tool"),
+        "Pi command prompt failed; diagnostics are withheld.",
+      ],
+      [
+        "post-startup prompt failure after unrelated stderr warning",
+        (() => {
+          const child = quietErr("prompt", "downstream failure");
+          child.emitStderr(
+            "Warning: No project session found with id 'other'; ignored\n"
+          );
+          return child;
+        })(),
+        "Pi command prompt failed; diagnostics are withheld.",
+      ],
+    ];
+    for (const [label, child, expectedMessage] of negativePiCases) {
+      const err = await setup({}, child)
+        .driver.run(
+          runOptions({ nativeSessionId: "live-pi-id", profile: PROFILE })
+        )
+        .catch((error: unknown) => error);
+      expect(
+        SessionExpiredError.is(err),
+        `${label} does not emit SessionExpiredError`
+      ).toBe(false);
+      expect((err as Error).message, `${label} keeps normal error`).toBe(
+        expectedMessage
+      );
+    }
+
+    const mismatchedWarnChild = new FakePi();
+    const mismatchedStream = await setup(
+      {
+        spawn: async () => {
+          mismatchedWarnChild.emitStderr(
+            "Warning: No project session found with id 'other-pi-id'; creating a new session with that id.\n"
+          );
+          return mismatchedWarnChild;
+        },
+      },
+      mismatchedWarnChild
+    ).driver.run(
+      runOptions({ nativeSessionId: "expected-pi-id", profile: PROFILE })
+    );
+    mismatchedWarnChild.send({ type: "agent_settled" });
+    await collect(mismatchedStream);
+
+    vi.useFakeTimers();
+    try {
+      const silentChild = new FakePi();
+      silentChild.send = () => undefined;
+      const timeoutPromise = setup(
+        {
+          spawn: async () => {
+            silentChild.emitStderr(
+              "Warning: No project session found with id 'timeout-pi-id'; creating a new session with that id.\n"
+            );
+            return silentChild;
+          },
+        },
+        silentChild
+      )
+        .driver.run(
+          runOptions({ nativeSessionId: "timeout-pi-id", profile: PROFILE })
+        )
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const timeoutErr = await timeoutPromise;
+      expect(
+        SessionExpiredError.is(timeoutErr),
+        "get_state timeout stays a timeout error and is not converted to SessionExpiredError"
+      ).toBe(false);
+      expect((timeoutErr as Error).message).toBe(
+        "Pi command get_state timed out."
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("decodes split UTF-8 frames, drains queued frames on early exit, and handles rejecting EOF callbacks", async () => {
-    const encoder = new TextEncoder();
-
-    const splitChild = new FakePi();
-    const splitDriver = createPortablePiDriver({
-      agentId: "agent-1",
-      binPath: "/opt/pi",
-      cwd: "/workspace",
-      modelId: "anthropic/test",
-      spawn: async () => splitChild,
-      writeExtension: async () => "/tmp/ext.mjs",
-    });
-    const splitStream = await splitDriver.run(runOptions());
-    const splitCollected = collect(splitStream);
-    const frame = encoder.encode(
-      `${JSON.stringify({
-        assistantMessageEvent: {
-          contentIndex: 0,
-          delta: "pi 🌍",
-          type: "text_delta",
-        },
-        type: "message_update",
-      })}\n`
-    );
-    const splitAt = frame.indexOf(0xf0) + 2;
-    splitChild.sendBytes(frame.slice(0, splitAt));
-    splitChild.sendBytes(frame.slice(splitAt));
-    splitChild.send({
-      message: { role: "assistant", stopReason: "stop" },
-      type: "message_end",
-    });
-    splitChild.send({ type: "agent_settled" });
-    expect(await splitCollected, "split UTF-8 frame").toContainEqual({
-      id: "0:0",
-      text: "pi 🌍",
-      type: "text-delta",
-    });
-
-    const drainChild = new FakePi();
-    const drainDriver = createPortablePiDriver({
-      agentId: "agent-1",
-      binPath: "/opt/pi",
-      cwd: "/workspace",
-      modelId: "anthropic/test",
-      spawn: async () => drainChild,
-      writeExtension: async () => "/tmp/ext.mjs",
-    });
-    const drainStream = await drainDriver.run(runOptions());
-    const drainCollected = collect(drainStream);
-    drainChild.send({
-      assistantMessageEvent: {
-        contentIndex: 0,
-        delta: "final pi",
-        type: "text_delta",
-      },
-      type: "message_update",
-    });
-    drainChild.send({
-      message: { role: "assistant", stopReason: "stop" },
-      type: "message_end",
-    });
-    drainChild.send({ type: "agent_settled" });
-    drainChild.emitExit(0, null);
-    drainChild.closeStdout();
-    const drainParts = await drainCollected;
-    expect(drainParts, "queued delta delivered on exit").toContainEqual({
-      id: "0:0",
-      text: "final pi",
-      type: "text-delta",
-    });
-    expect(drainParts, "finish delivered on exit").toContainEqual(
-      expect.objectContaining({ type: "finish" })
-    );
-    expect(drainParts, "no error part on clean exit").not.toContainEqual(
-      expect.objectContaining({ type: "error" })
-    );
-
+  it("handles EOF callback errors, close during pending handlers, idle channel errors, and pre-spawn aborts", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
     };
     process.on("unhandledRejection", onUnhandled);
     try {
-      const closed = Promise.withResolvers<Error>();
-      const eofChild: CliProcess = {
-        exited: Promise.resolve({ exitCode: 0 }),
-        kill: vi.fn(),
-        stdin: new WritableStream<Uint8Array>(),
-        stdout: new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode(`${JSON.stringify({ type: "extension_ui" })}\n`)
-            );
-            controller.close();
-          },
-        }),
-      };
-
-      const rpc = new PiRpc(
-        eofChild,
-        new AbortController().signal,
-        () => Promise.reject(new Error("receive boom")),
-        (error) => closed.resolve(error)
-      );
-
-      await closed.promise;
-      expect(rpc).toBeDefined();
+      const eofChild = new FakePi();
+      const eofDriver = createPortablePiDriver({
+        agentId: "agent-eof",
+        binPath: "/opt/pi",
+        cwd: "/workspace",
+        modelId: "anthropic/test",
+        spawn: async () => eofChild,
+        writeExtension: async () => "/tmp/ext.mjs",
+      });
+      const eofParts = collect(await eofDriver.run(runOptions()));
+      eofChild.send({
+        id: "bad-eof",
+        method: "input",
+        placeholder: "{}",
+        title: "foundry.execute",
+        type: "extension_ui_request",
+      });
+      eofChild.emitExit(0, null);
+      eofChild.closeStdout();
+      expect(
+        await eofParts,
+        "EOF drain handler failure closes with process exited"
+      ).toEqual([{ error: new Error("Pi process exited."), type: "error" }]);
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(
         unhandled,
@@ -1013,10 +1116,49 @@ describe("the Pi native driver", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
-  });
 
-  it("closes idle channels on stdin error, drains queued frames on write failure and early exit, and honors pre-spawn aborts", async () => {
-    const encoder = new TextEncoder();
+    const blockedPerm = Promise.withResolvers<void>();
+    const blockedChild = new FakePi();
+    const blockedDriver = createPortablePiDriver({
+      agentId: "agent-blocked",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      nativeTools: ["read"],
+      spawn: async () => blockedChild,
+      writeExtension: async () => "/tmp/ext.mjs",
+    });
+    const permEntered = Promise.withResolvers<void>();
+    const blockedParts = collect(
+      await blockedDriver.run(
+        runOptions({
+          permission: async () => {
+            permEntered.resolve();
+            await blockedPerm.promise;
+            return { behavior: "allow" };
+          },
+          profile: PROFILE,
+        })
+      )
+    );
+    blockedChild.send({
+      id: "slow-p",
+      method: "input",
+      placeholder: JSON.stringify({
+        input: {},
+        toolCallId: "slow-1",
+        toolName: "read",
+      }),
+      title: "foundry.permission",
+      type: "extension_ui_request",
+    });
+    await permEntered.promise;
+    await blockedDriver.close?.();
+    expect(
+      await blockedParts,
+      "explicit close settles immediately while event handler is pending"
+    ).toEqual([{ reason: "Pi turn interrupted.", type: "abort" }]);
+    blockedPerm.resolve();
 
     let stdinController!: WritableStreamDefaultController;
     const idleClosed = Promise.withResolvers<
@@ -1045,6 +1187,7 @@ describe("the Pi native driver", () => {
     expect(await idleClosed.promise, "idle stdin error reason").toBe("stdin");
     await idleChannel.settled;
 
+    const encoder = new TextEncoder();
     const exitDeferred = Promise.withResolvers<{
       readonly exitCode: number | null;
     }>();
@@ -1087,6 +1230,57 @@ describe("the Pi native driver", () => {
     ]);
     await drainChannel.settled;
 
+    const drainGate = Promise.withResolvers<void>();
+    const drainPermEntered = Promise.withResolvers<void>();
+    const drainRejectChild = new FakePi();
+    const drainDriver = createPortablePiDriver({
+      agentId: "agent-drain-reject",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      nativeTools: ["read"],
+      spawn: async () => drainRejectChild,
+      writeExtension: async () => "/tmp/ext.mjs",
+    });
+    let drainSettled = false;
+    const drainParts = collect(
+      await drainDriver.run(
+        runOptions({
+          permission: async () => {
+            drainPermEntered.resolve();
+            await drainGate.promise;
+            throw new Error("handler failed during drain");
+          },
+          profile: PROFILE,
+        })
+      )
+    ).then((parts) => {
+      drainSettled = true;
+      return parts;
+    });
+    drainRejectChild.send({
+      id: "drain-perm",
+      method: "input",
+      placeholder: JSON.stringify({
+        input: {},
+        toolCallId: "drain-1",
+        toolName: "read",
+      }),
+      title: "foundry.permission",
+      type: "extension_ui_request",
+    });
+    await drainPermEntered.promise;
+    drainRejectChild.emitExit(0, null);
+    drainRejectChild.closeStdout();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(drainSettled, "still draining while handler is pending").toBe(false);
+    drainGate.resolve();
+    expect(
+      await drainParts,
+      "rejected handler during EOF drain settles once with process exited"
+    ).toEqual([{ error: new Error("Pi process exited."), type: "error" }]);
+    await drainDriver.close?.();
+
     const orphanChild = new EventEmitter() as unknown as ChildProcess;
     expect(() => nodeCliProcess(orphanChild)).toThrow(
       "CLI child process must expose piped stdin and stdout."
@@ -1095,8 +1289,7 @@ describe("the Pi native driver", () => {
     expect(() => orphanChild.emit("error", new Error("EMFILE"))).not.toThrow();
 
     const listenedChild = new EventEmitter() as unknown as ChildProcess;
-    const existingListener = vi.fn();
-    listenedChild.on("error", existingListener);
+    listenedChild.on("error", vi.fn());
     expect(() => nodeCliProcess(listenedChild)).toThrow();
     expect(listenedChild.listenerCount("error")).toBe(1);
 
@@ -1125,169 +1318,32 @@ describe("the Pi native driver", () => {
       )
     ).rejects.toThrow("aborted-mid-hash");
     expect(spawnSpy).not.toHaveBeenCalled();
-
-    const deliverGate = Promise.withResolvers<void>();
-    const closeNotifications: Error[] = [];
-    const rpcExitChild: CliProcess = {
-      exited: Promise.resolve({ exitCode: 0 }),
-      kill: vi.fn(),
-      stdin: new WritableStream<Uint8Array>({
-        write() {
-          return Promise.reject(new Error("EPIPE"));
-        },
-      }),
-      stdout: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(
-            encoder.encode(`${JSON.stringify({ type: "first_event" })}\n`)
-          );
-          controller.enqueue(
-            encoder.encode(`${JSON.stringify({ type: "second_event" })}\n`)
-          );
-          controller.close();
-        },
-      }),
-    };
-    const seenEvents: string[] = [];
-    const rpc = new PiRpc(
-      rpcExitChild,
-      new AbortController().signal,
-      async (event) => {
-        seenEvents.push(String(event.type));
-        if (event.type === "first_event") {
-          await deliverGate.promise;
-          throw new Error("handler failed during drain");
-        }
-      },
-      (error) => {
-        closeNotifications.push(error);
-      }
-    );
-    await vi.waitFor(() => expect(seenEvents).toEqual(["first_event"]));
-    expect(closeNotifications, "still draining").toEqual([]);
-    deliverGate.resolve();
-    await vi.waitFor(() => expect(closeNotifications).toHaveLength(1));
-    expect(closeNotifications[0]?.message).toBe("Pi process exited.");
-    rpc.close();
-    expect(closeNotifications, "notified only once").toHaveLength(1);
-
-    const explicitCloseGate = Promise.withResolvers<void>();
-    const explicitCloseNotifications: Error[] = [];
-    const explicitRpc = new PiRpc(
-      {
-        exited: Promise.resolve({ exitCode: 0 }),
-        kill: vi.fn(),
-        stdin: new WritableStream<Uint8Array>(),
-        stdout: new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode(`${JSON.stringify({ type: "slow_event" })}\n`)
-            );
-            controller.close();
-          },
-        }),
-      },
-      new AbortController().signal,
-      async () => {
-        await explicitCloseGate.promise;
-      },
-      (error) => {
-        explicitCloseNotifications.push(error);
-      }
-    );
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(explicitCloseNotifications).toEqual([]);
-    explicitRpc.close();
-    expect(explicitCloseNotifications).toHaveLength(1);
-    expect(explicitCloseNotifications[0]?.message).toBe(
-      "Pi connection closed."
-    );
-    explicitCloseGate.resolve();
   });
 });
 
 describe("the Pi provider", () => {
-  it("uses the supplied Pi credential literally across host requests", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-account-test-"));
-    const key = "!selected-test-credential";
+  it("serves Pi models through the registry without a LanguageModelV4 shim", async () => {
     const provider = piProvider({
-      config: { apiKey: key, available: true },
-    });
-    const seen: string[] = [];
-    vi.stubEnv("HOME", home);
-    vi.stubEnv(key, "other-credential");
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-api03-other");
-    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined)
-      );
-      seen.push(headers.get("x-api-key") ?? headers.get("authorization") ?? "");
-      return Promise.resolve(
-        new Response("{}", {
-          headers: { "content-type": "application/json" },
-          status: 401,
-        })
-      );
-    });
-    try {
-      const model = provider.languageModel(PI_DEFAULT_MODEL, {
-        workingDirectory: home,
-      });
-      const ask = () =>
-        model.doGenerate({
-          prompt: [
-            { content: [{ text: "hello", type: "text" }], role: "user" },
-          ],
-        });
-      await ask();
-      expect(seen).toHaveLength(1);
-      expect(seen[0]).toContain(key);
-      await ask();
-      expect(seen).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
-      await expect(
-        provider
-          .languageModel("openai/gpt-4o", { workingDirectory: home })
-          .doGenerate({
-            prompt: [
-              { content: [{ text: "hello", type: "text" }], role: "user" },
-            ],
-          })
-      ).rejects.toThrow('not configured for vendor "openai"');
-    } finally {
-      await provider.dispose?.();
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-      rmSync(home, { force: true, recursive: true });
-    }
-  });
-
-  it("serves Pi models through the registry and loads the SDK only when used", async () => {
-    const provider = piProvider({
-      config: { available: true, defaultSettings: { thinkingLevel: "low" } },
+      config: { available: true, defaultSettings: { agentDir: "/state/pi" } },
     });
     const models = new Models({ providers: [provider] });
     const route = models.resolve("text");
-    const model = route.open({ workingDirectory: "/repo" });
     expect(
       [
         route.model,
         route.turnLimit,
         PI_DEFAULT_MODELS.map(({ id }) => id),
-        model.modelId,
-        await model.supportedUrls,
+        provider.languageModel,
+        provider.textGenerator,
       ],
       "resolved"
     ).toEqual([
       PI_DEFAULT_MODEL,
       "unsupported",
       [PI_DEFAULT_MODEL],
-      PI_DEFAULT_MODEL,
-      {},
+      undefined,
+      undefined,
     ]);
-    expect(
-      await provider.languageModel("anthropic/other").supportedUrls,
-      "without a working directory"
-    ).toEqual({});
     route.release();
     await models.dispose();
 

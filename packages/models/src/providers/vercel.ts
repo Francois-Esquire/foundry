@@ -4,7 +4,7 @@ import {
   wrapLanguageModel,
 } from "ai";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
-import type { Provider } from "../provider";
+import { type Provider, providerTextGenerator } from "../provider";
 import {
   composeAbortSignal,
   fetchWithHeaders,
@@ -70,6 +70,14 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
   const config = options.config ?? {};
   const client = build(config);
 
+  const id = options.id ?? "vercel";
+  const models = options.models ?? [];
+  const languageModel = (modelId: string) =>
+    wrapLanguageModel({
+      middleware: extractReasoningMiddleware({ tagName: "think" }),
+      model: client.languageModel(modelId),
+    });
+
   return {
     get available() {
       if (config.available !== undefined) {
@@ -79,14 +87,14 @@ export function vercelProvider(options: VercelProviderOptions = {}): Provider {
     },
     ...(options.defaults ? { defaults: options.defaults } : {}),
     embeddingModel: (modelId) => client.embeddingModel(modelId),
-    id: options.id ?? "vercel",
+    id,
     imageModel: (modelId) => client.imageModel(modelId),
-    languageModel: (modelId) =>
-      wrapLanguageModel({
-        middleware: extractReasoningMiddleware({ tagName: "think" }),
-        model: client.languageModel(modelId),
-      }),
-    models: options.models ?? [],
+    languageModel,
+    models,
+    textGenerator: providerTextGenerator(
+      { defaults: options.defaults, id, models },
+      languageModel
+    ),
   };
 }
 

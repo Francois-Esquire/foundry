@@ -1,4 +1,3 @@
-import { isPolicyDeniedOutput } from "@foundry/agents/harness";
 import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
 import type { Container } from "@foundry/sandbox";
 import type {
@@ -49,15 +48,15 @@ export type AuthoringQuestionHandler = NonNullable<
   SandboxAgentOptions["question"]
 >;
 export type AuthoringApprovalHandler = NonNullable<
-  NonNullable<SandboxAgentOptions["authority"]>["approve"]
+  NonNullable<SandboxAgentOptions["authority"]>["approvalHook"]
 >;
 
 interface AuthoringTurnRun {
-  readonly approve: AuthoringApprovalHandler;
+  readonly approvalHook: AuthoringApprovalHandler;
   readonly container: Container;
   readonly context: TaskContext;
   readonly maxSteps: number;
-  readonly onEvent: (event: SessionEvent, policyDenied?: boolean) => void;
+  readonly onEvent: (event: SessionEvent) => void;
   readonly prompt: string;
   readonly question: AuthoringQuestionHandler;
   readonly route: AuthoringRoute;
@@ -77,7 +76,7 @@ export const runAuthoringAgent: AuthoringTurnRunner = async (run) => {
       provider: run.route.provider,
     },
     {
-      authority: { approve: run.approve },
+      authority: { approvalHook: run.approvalHook },
       profile: authoringProfile(run.maxSteps),
       question: run.question,
       sandbox: run.context.sandbox(authoringGuest(run.container)),
@@ -86,10 +85,7 @@ export const runAuthoringAgent: AuthoringTurnRunner = async (run) => {
   );
   const stream = session.stream(run.prompt, { signal: run.signal });
   for await (const event of stream) {
-    run.onEvent(
-      event,
-      event.type === "tool-result" && isPolicyDeniedOutput(event.output)
-    );
+    run.onEvent(event);
   }
   await stream.message;
 };

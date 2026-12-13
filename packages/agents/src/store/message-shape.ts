@@ -275,7 +275,7 @@ const harnessToolEvent = object({
     agentId: string,
     harness: string,
     inputSummary: string,
-    outcome: oneOf(["started", "ran", "refused", "failed"]),
+    outcome: oneOf(["started", "ran", "denied", "failed", "refused"]),
     sessionId: recordId,
     toolCallId: string,
     toolName: string,
@@ -361,7 +361,12 @@ const PART_FIELDS: Readonly<Record<string, Fields>> = {
     required: { name: string, toolCallId: string },
   },
   tool_result: {
-    optional: { isError: boolean, output: anything },
+    optional: {
+      isError: boolean,
+      output: anything,
+      reason: string,
+      status: oneOf(["complete", "failed", "denied"]),
+    },
     required: { toolCallId: string },
   },
 };

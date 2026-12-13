@@ -12,6 +12,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { openLanguageModel } from "./helpers/fake-provider";
 import { type FakeApi, fakeApi, reply, vercelGateway } from "./helpers/http";
 
 const MODELS = [{ id: "m", kind: "text" as const, modelId: "m" }];
@@ -224,7 +225,7 @@ describe("vercel discovery", () => {
       },
       models: MODELS,
     });
-    const dynamicModel = dynamicProvider.languageModel("m");
+    const dynamicModel = openLanguageModel(dynamicProvider, "m");
     await dynamicModel.doGenerate({ prompt });
     await dynamicModel.doGenerate({ prompt });
     expect(seenAuth, "per-request dynamic headers").toEqual(["tok-1", "tok-2"]);
@@ -242,7 +243,7 @@ describe("vercel discovery", () => {
       models: MODELS,
     });
     await expect(
-      missingAuthProvider.languageModel("m").doGenerate({ prompt }),
+      openLanguageModel(missingAuthProvider, "m").doGenerate({ prompt }),
       "missing credentials fail instead of bypassing SDK auth"
     ).rejects.toThrow();
     expect(unauthFetch).not.toHaveBeenCalled();
@@ -275,7 +276,7 @@ describe("vercel discovery", () => {
       },
       models: MODELS,
     });
-    await overrideProvider.languageModel("m").doGenerate({ prompt });
+    await openLanguageModel(overrideProvider, "m").doGenerate({ prompt });
     expect(
       generateAuthSeen[0]?.get("authorization"),
       "case-insensitive Authorization in generation"
@@ -301,9 +302,9 @@ describe("vercel discovery", () => {
     expect(envProvider.available, "non-auth static header is not auth").toBe(
       false
     );
-    const envResult = await envProvider
-      .languageModel("m")
-      .doGenerate({ prompt });
+    const envResult = await openLanguageModel(envProvider, "m").doGenerate({
+      prompt,
+    });
     expect(envResult.content, "generation outlives header timeoutMs").toEqual([
       { text: "streamed-ok", type: "text" },
     ]);
@@ -329,7 +330,7 @@ describe("vercel discovery", () => {
       },
       models: MODELS,
     });
-    await envDynamicProvider.languageModel("m").doGenerate({ prompt });
+    await openLanguageModel(envDynamicProvider, "m").doGenerate({ prompt });
     expect(
       [
         envDynamicHeaders[0]?.get("authorization"),
@@ -363,7 +364,7 @@ describe("vercel discovery", () => {
       models: MODELS,
     });
     await expect(
-      timedOutProvider.languageModel("m").doGenerate({ prompt }),
+      openLanguageModel(timedOutProvider, "m").doGenerate({ prompt }),
       "hung generation headers abort within timeoutMs"
     ).rejects.toThrow();
     expect(

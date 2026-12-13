@@ -27,7 +27,7 @@ export function runOptions(patch: Partial<Run> = {}): Run {
   };
 }
 
-export class FakeAppServer implements CliProcess {
+export class FakeCliProcess implements CliProcess {
   readonly stdin: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -35,7 +35,6 @@ export class FakeAppServer implements CliProcess {
     readonly exitCode: number | null;
     readonly signal?: string | null;
   }>;
-  readonly resumeResponses = new Map<string, Record<string, unknown>>();
   readonly messages: Record<string, unknown>[] = [];
   killed = false;
   stderrCanceled = false;
@@ -45,7 +44,7 @@ export class FakeAppServer implements CliProcess {
   private readonly encoder = new TextEncoder();
   private stderrController!: ReadableStreamDefaultController<Uint8Array>;
   private stdoutController!: ReadableStreamDefaultController<Uint8Array>;
-  private readonly exitDeferred = Promise.withResolvers<{
+  protected readonly exitDeferred = Promise.withResolvers<{
     readonly exitCode: number | null;
     readonly signal?: string | null;
   }>();
@@ -77,35 +76,15 @@ export class FakeAppServer implements CliProcess {
         this.buffer = lines.pop() ?? "";
         for (const line of lines) {
           if (line.trim()) {
-            this.handleMessage(JSON.parse(line) as Record<string, unknown>);
+            this.onLine(JSON.parse(line) as Record<string, unknown>);
           }
         }
       },
     });
   }
 
-  private handleMessage(message: Record<string, unknown>): void {
+  protected onLine(message: Record<string, unknown>): void {
     this.messages.push(message);
-    switch (message.method) {
-      case "initialize":
-      case "account/login/start":
-      case "turn/interrupt":
-      case "turn/steer":
-        this.send({ id: message.id, result: {} });
-        break;
-      case "thread/start":
-      case "thread/resume":
-        this.send({ id: message.id, result: this.threadResult(message) });
-        break;
-      case "turn/start":
-        this.send({
-          id: message.id,
-          result: { turn: { id: "turn-1", status: "inProgress" } },
-        });
-        break;
-      default:
-        break;
-    }
   }
 
   emitExit(exitCode: number | null = 0, signal: string | null = null): void {
@@ -132,15 +111,6 @@ export class FakeAppServer implements CliProcess {
     this.nextWriteError = error;
   }
 
-  private threadResult(message: Record<string, unknown>) {
-    const params = message.params as Record<string, unknown>;
-    return (
-      this.resumeResponses.get(String(params.threadId)) ?? {
-        thread: { id: "thread-1" },
-      }
-    );
-  }
-
   send(message: unknown): void {
     this.sendRaw(`${JSON.stringify(message)}\n`);
   }
@@ -155,6 +125,64 @@ export class FakeAppServer implements CliProcess {
 
   kill(): void {
     this.killed = true;
+  }
+}
+
+export class FakeAppServer extends FakeCliProcess {
+  readonly resumeResponses = new Map<string, Record<string, unknown>>();
+  onModelList?: (message: Record<string, unknown>) => void;
+  private holdInterrupt: ((reply: () => void) => void) | undefined;
+
+  protected override onLine(message: Record<string, unknown>): void {
+    super.onLine(message);
+    switch (message.method) {
+      case "initialize":
+      case "account/login/start":
+      case "turn/steer":
+        this.send({ id: message.id, result: {} });
+        break;
+      case "turn/interrupt": {
+        const reply = () => this.send({ id: message.id, result: {} });
+        if (this.holdInterrupt) {
+          const release = this.holdInterrupt;
+          this.holdInterrupt = undefined;
+          release(reply);
+        } else {
+          reply();
+        }
+        break;
+      }
+      case "thread/start":
+      case "thread/resume":
+        this.send({ id: message.id, result: this.threadResult(message) });
+        break;
+      case "turn/start":
+        this.send({
+          id: message.id,
+          result: { turn: { id: "turn-1", status: "inProgress" } },
+        });
+        break;
+      case "model/list":
+        this.onModelList?.(message);
+        break;
+      default:
+        break;
+    }
+  }
+
+  holdNextInterrupt(): Promise<() => void> {
+    return new Promise<() => void>((resolve) => {
+      this.holdInterrupt = resolve;
+    });
+  }
+
+  private threadResult(message: Record<string, unknown>) {
+    const params = message.params as Record<string, unknown>;
+    return (
+      this.resumeResponses.get(String(params.threadId)) ?? {
+        thread: { id: "thread-1" },
+      }
+    );
   }
 }
 

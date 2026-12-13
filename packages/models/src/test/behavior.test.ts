@@ -1,19 +1,12 @@
 import { spawn } from "node:child_process";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
-import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessPermissionRequest } from "@foundry/core/agents";
 import { Models, ModelsEventEmitter } from "@foundry/models";
+import { createAcpDriver } from "@foundry/models/drivers/acp";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
-import {
-  codexProvider,
-  createCodexDriver,
-} from "@foundry/models/providers/codex";
+import { createCodexDriver } from "@foundry/models/providers/codex";
 import { createPiDriver } from "@foundry/models/providers/pi";
-import { MockLanguageModelV4 } from "ai/test";
-import type { ClaudeCodeSettings } from "ai-sdk-provider-claude-code";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { deferredLanguageModel } from "../deferred-language-model";
+import { describe, expect, it, vi } from "vitest";
 import {
   CliLineChannel,
   type CliLineChannelCloseReason,
@@ -21,8 +14,10 @@ import {
   drainDeliveryOnExit,
 } from "../providers/harness/cli-process";
 import { nodeCliProcess } from "../providers/harness/node-cli-process";
+import { FakeAcpPeer } from "./helpers/fake-acp";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
-import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import { createScriptedClaudeQuery } from "./helpers/fake-claude-query";
+import { ManagedProcessScope } from "./helpers/fake-cli";
 import { FakePi } from "./helpers/fake-pi";
 import { fakeProvider } from "./helpers/fake-provider";
 import { createTestQuestionTool } from "./helpers/question-tool";
@@ -35,27 +30,11 @@ const PROFILE = {
   unresolved: "ask",
 } as const;
 
-function claudeDriver(
-  exercise: (settings: ClaudeCodeSettings) => Promise<void>
-) {
+function claudeDriver(exercise: (settings: Options) => Promise<void>) {
   return createClaudeCodeDriver({
     agentId: "agent-1",
-    createModel: (_, settings) =>
-      ({
-        doGenerate: () => Promise.reject(new Error("unused")),
-        async doStream() {
-          await exercise(settings);
-          return {
-            stream: new ReadableStream({
-              start: (controller) => controller.close(),
-            }),
-          };
-        },
-        modelId: "sonnet",
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      }) satisfies LanguageModelV4,
+    createQuery: ({ options }) =>
+      createScriptedClaudeQuery(() => exercise(options ?? {})).query,
     cwd: "/workspace",
     modelId: "sonnet",
     spawnClaudeCodeProcess: () => {
@@ -64,10 +43,7 @@ function claudeDriver(
   });
 }
 
-const preToolUse = (
-  settings: ClaudeCodeSettings,
-  data: Record<string, unknown>
-) =>
+const preToolUse = (settings: Options, data: Record<string, unknown>) =>
   (
     (settings.hooks?.PreToolUse?.[0]?.hooks[0] ?? unregistered) as (
       data: unknown
@@ -191,14 +167,19 @@ describe("native questions", () => {
   it("aborts a pending Claude question even when the host ignores cancellation", async () => {
     const abort = new AbortController();
     let started = false;
+    let hookOutcome: Promise<unknown> | undefined;
     const driver = claudeDriver(async (settings) => {
-      await preToolUse(settings, {
-        tool_input: { questions: [{ question: "Continue?" }] },
-        tool_name: "AskUserQuestion",
-        tool_use_id: "ask-1",
-      });
+      const pending = Promise.resolve(
+        preToolUse(settings, {
+          tool_input: { questions: [{ question: "Continue?" }] },
+          tool_name: "AskUserQuestion",
+          tool_use_id: "ask-1",
+        })
+      );
+      hookOutcome = pending;
+      await pending.catch(() => undefined);
     });
-    const turn = driver.run(
+    const stream = await driver.run(
       runOptions({
         question: () => {
           started = true;
@@ -207,9 +188,11 @@ describe("native questions", () => {
         signal: abort.signal,
       })
     );
+    const consumed = collect(stream);
     await vi.waitFor(() => expect(started).toBe(true));
     abort.abort();
-    await expect(turn).rejects.toMatchObject({ name: "AbortError" });
+    await expect(hookOutcome).rejects.toMatchObject({ name: "AbortError" });
+    await expect(consumed).resolves.toContainEqual({ type: "abort" });
   });
 
   it("trusts host question tools by identity in Claude, never by name", async () => {
@@ -224,6 +207,9 @@ describe("native questions", () => {
       ]) {
         decisions.push(
           await preToolUse(settings, {
+            ...(name.startsWith("mcp__foundry__")
+              ? { mcp_server: { name: "foundry", source: "sdk" } }
+              : {}),
             tool_input: { questions: [] },
             tool_name: name,
             tool_use_id: name,
@@ -362,164 +348,6 @@ it("waits for Pi to settle after agent_end before finishing the turn", async () 
   expect(await parts).toMatchObject([{ type: "finish" }]);
 });
 
-describe("Codex app-servers", () => {
-  const made: FakeCli[] = [];
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    for (const fake of made.splice(0)) {
-      fake.remove();
-    }
-  });
-  const CALL = { prompt: [] };
-
-  function provider() {
-    const fake = fakeCodexCli({ hang: true });
-    made.push(fake);
-    return {
-      codex: codexProvider({
-        config: { available: true, binPath: fake.bin },
-        env: { CODEX_HOME: fake.root, PATH: process.env.PATH ?? "" },
-      }),
-      fake,
-    };
-  }
-
-  function hang(call: PromiseLike<unknown>) {
-    const pending = Promise.resolve(call);
-    pending.catch(() => undefined);
-    return pending;
-  }
-
-  it("still stops an app-server superseded when its environment comes back", async () => {
-    const { codex, fake } = provider();
-    const model = codex.languageModel("gpt-5.5");
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
-    hang(model.doGenerate(CALL));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(
-      fake.pids(),
-      "one app-server while the environment holds"
-    ).toHaveLength(1);
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "b");
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
-    vi.stubEnv("MARBLES_CODEX_DRIFT", undefined);
-    hang(model.doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(3));
-    expect(
-      fake.pids().filter(alive),
-      "superseded servers wait for their calls"
-    ).toHaveLength(3);
-    await codex.dispose?.();
-    expect(fake.pids().filter(alive), "all stopped").toEqual([]);
-  }, 20_000);
-
-  it("releases a stream dropped unread once it is collected", async () => {
-    setFlagsFromString("--expose-gc");
-    const gc = runInNewContext("gc") as () => void;
-    const { codex, fake } = provider();
-    await (async () => {
-      await codex.languageModel("gpt-5.5").doStream(CALL);
-    })();
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(1));
-    vi.stubEnv("MARBLES_CODEX_DRIFT", "late");
-    hang(codex.languageModel("gpt-5.5").doGenerate(CALL));
-    await vi.waitFor(() => expect(fake.pids()).toHaveLength(2));
-    const [dropped = 0] = fake.pids();
-    await vi.waitFor(
-      async () => {
-        gc();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(alive(dropped), "the dropped stream's app-server stops").toBe(
-          false
-        );
-      },
-      { interval: 20, timeout: 8000 }
-    );
-    await codex.dispose?.();
-  }, 20_000);
-
-  it("refuses every call once disposed, even on a model opened before", async () => {
-    const { codex, fake } = provider();
-    const model = codex.languageModel("gpt-5.5");
-    await codex.dispose?.();
-    await expect(model.doGenerate(CALL)).rejects.toThrow(
-      'Provider "codex" is disposed and takes no calls'
-    );
-    expect(fake.pids()).toEqual([]);
-  });
-});
-
-describe("deferred language models", () => {
-  const usage: LanguageModelV4Usage = {
-    inputTokens: {
-      cacheRead: undefined,
-      cacheWrite: undefined,
-      noCache: 1,
-      total: 1,
-    },
-    outputTokens: { reasoning: undefined, text: 1, total: 1 },
-  };
-  const mockModel = (modelId: string): LanguageModelV4 =>
-    new MockLanguageModelV4({
-      doGenerate: () =>
-        Promise.resolve({
-          content: [{ text: "ok", type: "text" }],
-          finishReason: { raw: undefined, unified: "stop" },
-          usage,
-          warnings: [],
-        }),
-      modelId,
-    });
-
-  it("retries after async or synchronous open() failures and caches once opened", async () => {
-    let asyncAttempts = 0;
-    const underlying = mockModel("deferred/m");
-    const asyncDeferred = deferredLanguageModel(
-      "test",
-      "deferred/m",
-      async () => {
-        asyncAttempts += 1;
-        if (asyncAttempts === 1) {
-          throw new Error("transient init failure");
-        }
-        return underlying;
-      }
-    );
-
-    await expect(
-      asyncDeferred.doGenerate({ prompt: [] }),
-      "first async open fails"
-    ).rejects.toThrow("transient init failure");
-    const retried = await asyncDeferred.doGenerate({ prompt: [] });
-    expect(retried.content, "second async open succeeds").toEqual([
-      { text: "ok", type: "text" },
-    ]);
-    await asyncDeferred.doGenerate({ prompt: [] });
-    expect(asyncAttempts, "resolved model is cached").toBe(2);
-
-    let syncAttempts = 0;
-    const syncDeferred = deferredLanguageModel("test", "deferred/sync", () => {
-      syncAttempts += 1;
-      if (syncAttempts === 1) {
-        throw new Error("sync boom");
-      }
-      return Promise.resolve(mockModel("deferred/sync"));
-    });
-
-    await expect(
-      syncDeferred.doGenerate({ prompt: [] }),
-      "sync throw surfaces"
-    ).rejects.toThrow("sync boom");
-    await expect(
-      syncDeferred.doGenerate({ prompt: [] }),
-      "recovers after sync throw"
-    ).resolves.toMatchObject({ content: [{ text: "ok", type: "text" }] });
-    expect(syncAttempts, "retried once").toBe(2);
-  });
-});
-
 describe("CLI line transport", () => {
   it("drains queued stdout lines on early exit, bounds hung stdout/delivery drains, and enforces per-line limits", async () => {
     const encoder = new TextEncoder();
@@ -583,8 +411,8 @@ describe("CLI line transport", () => {
     ).toEqual([["exited"], true, false, false, false]);
     expect(
       exitingChild.kill,
-      "already-exited child not killed"
-    ).not.toHaveBeenCalled();
+      "exited child still triggers single-flight group teardown"
+    ).toHaveBeenCalledOnce();
 
     let hungStderrCanceled = false;
     const hungChild: CliProcess = {
@@ -692,51 +520,571 @@ describe("CLI line transport", () => {
   });
 
   it("drains queued stdout lines from a real Node child exiting immediately via nodeCliProcess", async () => {
-    const child = spawn(
-      process.execPath,
-      [
-        "-e",
-        [
-          'process.stderr.write("diagnostic\\n");',
-          'process.stdout.write(\'{"seq":1}\\n{"seq":2}\\n{"seq":3}\\n\');',
-        ].join(" "),
-      ],
-      { stdio: ["pipe", "pipe", "pipe"] }
-    );
-    const processHandle = nodeCliProcess(child);
-    const lines: string[] = [];
-    let closeReason: CliLineChannelCloseReason | undefined;
+    const scope = new ManagedProcessScope();
+    try {
+      const child = scope.track(
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            [
+              'process.stderr.write("diagnostic\\n");',
+              'process.stdout.write(\'{"seq":1}\\n{"seq":2}\\n{"seq":3}\\n\');',
+            ].join(" "),
+          ],
+          { stdio: ["pipe", "pipe", "pipe"] }
+        )
+      );
+      const processHandle = nodeCliProcess(child);
+      const lines: string[] = [];
+      let closeReason: CliLineChannelCloseReason | undefined;
 
-    const channel = new CliLineChannel(processHandle, {
-      label: "Node CLI",
+      const channel = new CliLineChannel(processHandle, {
+        label: "Node CLI",
+        maxLineBytes: 1024,
+        onClose: (_error, reason) => {
+          closeReason = reason;
+        },
+        onLine: (line) => {
+          lines.push(line);
+        },
+        signal: new AbortController().signal,
+      });
+
+      await channel.settled;
+      expect(await processHandle.exited, "child exit status").toEqual({
+        exitCode: 0,
+        signal: null,
+      });
+      expect(lines, "all stdout lines drained").toEqual([
+        '{"seq":1}',
+        '{"seq":2}',
+        '{"seq":3}',
+      ]);
+      expect(
+        [
+          closeReason,
+          processHandle.stdout.locked,
+          processHandle.stdin.locked,
+          processHandle.stderr?.locked,
+        ],
+        "stream locks released"
+      ).toEqual(["exited", false, false, false]);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it("awaits async child.kill() in CliLineChannel and drivers, bounds blocked teardown, handles late spawn, and orders ACP bridge cleanup after settlement", async () => {
+    const channelOrder: string[] = [];
+    const killDeferred = Promise.withResolvers<void>();
+    const channelChild: CliProcess = {
+      exited: new Promise(() => undefined),
+      kill: vi.fn(() => {
+        channelOrder.push("kill:start");
+        return killDeferred.promise.then(() => {
+          channelOrder.push("kill:done");
+        });
+      }),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
+    };
+    const channel = new CliLineChannel(channelChild, {
+      killSettleTimeoutMs: 500,
+      label: "AsyncKill",
       maxLineBytes: 1024,
-      onClose: (_error, reason) => {
-        closeReason = reason;
-      },
-      onLine: (line) => {
-        lines.push(line);
-      },
+      onClose: () => undefined,
+      onLine: () => undefined,
       signal: new AbortController().signal,
     });
-
-    await channel.settled;
-    expect(await processHandle.exited, "child exit status").toEqual({
-      exitCode: 0,
-      signal: null,
+    const settledTask = channel.settled.then(() => {
+      channelOrder.push("settled");
     });
-    expect(lines, "all stdout lines drained").toEqual([
-      '{"seq":1}',
-      '{"seq":2}',
-      '{"seq":3}',
+    channel.close(new Error("close"));
+    await Promise.resolve();
+    expect(
+      channelOrder,
+      "CliLineChannel.settled waits for async kill()"
+    ).toEqual(["kill:start"]);
+    killDeferred.resolve();
+    await settledTask;
+    expect(channelOrder, "settled runs strictly after kill finishes").toEqual([
+      "kill:start",
+      "kill:done",
+      "settled",
     ]);
+
+    const exitedOrder: string[] = [];
+    const exitedKill = Promise.withResolvers<void>();
+    const exitedChild: CliProcess = {
+      exited: Promise.resolve({ exitCode: 0 }),
+      kill: vi.fn(() => {
+        exitedOrder.push("group-stop:start");
+        return exitedKill.promise.then(() => {
+          exitedOrder.push("group-stop:done");
+        });
+      }),
+      stdin: new WritableStream<Uint8Array>(),
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      }),
+    };
+    const exitedChannel = new CliLineChannel(exitedChild, {
+      killSettleTimeoutMs: 500,
+      label: "ExitedGroupStop",
+      maxLineBytes: 1024,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    const exitedSettled = exitedChannel.settled.then(() => {
+      exitedOrder.push("settled");
+    });
+    await vi.waitFor(() => {
+      expect(exitedOrder).toEqual(["group-stop:start"]);
+    });
+    exitedKill.resolve();
+    await exitedSettled;
+    expect(
+      exitedOrder,
+      "parent exit still awaits async group kill before settled"
+    ).toEqual(["group-stop:start", "group-stop:done", "settled"]);
+    expect(exitedChild.kill).toHaveBeenCalledOnce();
+
+    const blockedStdinChild: CliProcess = {
+      exited: new Promise(() => undefined),
+      kill: vi.fn(() => new Promise<void>(() => undefined)),
+      stdin: new WritableStream<Uint8Array>({
+        abort: () => new Promise<void>(() => undefined),
+        write: () => new Promise<void>(() => undefined),
+      }),
+      stdout: new ReadableStream<Uint8Array>({ start: () => undefined }),
+    };
+    const blockedChannel = new CliLineChannel(blockedStdinChild, {
+      killSettleTimeoutMs: 40,
+      label: "BlockedTeardown",
+      maxLineBytes: 1024,
+      onClose: () => undefined,
+      onLine: () => undefined,
+      signal: new AbortController().signal,
+    });
+    blockedChannel.writeLine("blocked").catch(() => undefined);
+    blockedChannel.close(new Error("close blocked"));
+    await blockedChannel.settled;
     expect(
       [
-        closeReason,
-        processHandle.stdout.locked,
-        processHandle.stdin.locked,
-        processHandle.stderr?.locked,
+        blockedStdinChild.kill,
+        blockedStdinChild.stdout.locked,
+        blockedStdinChild.stdin.locked,
       ],
-      "stream locks released"
-    ).toEqual(["exited", false, false, false]);
+      "blocked stdin write and hanging kill bounded and locks released"
+    ).toEqual([expect.any(Function), false, false]);
+    expect(blockedStdinChild.kill).toHaveBeenCalledOnce();
+
+    const piOrder: string[] = [];
+    const piSpawnStarted = Promise.withResolvers<void>();
+    const piSpawnGate = Promise.withResolvers<CliProcess>();
+    const piKill = Promise.withResolvers<void>();
+    const piChild = new FakePi();
+    const originalPiKill = piChild.kill.bind(piChild);
+    piChild.kill = () => {
+      piOrder.push("kill:start");
+      originalPiKill();
+      return piKill.promise.then(() => {
+        piOrder.push("kill:done");
+      });
+    };
+    const piDriver = createPiDriver({
+      agentId: "agent-pi-late-spawn",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      modelId: "anthropic/test",
+      spawn: () => {
+        piSpawnStarted.resolve();
+        return piSpawnGate.promise;
+      },
+      writeExtension: async () => ({
+        cleanup: async () => {
+          piOrder.push("extension:cleanup");
+        },
+        path: "/state/host.mjs",
+      }),
+    });
+    const piRunTask = piDriver
+      .run(runOptions({ profile: PROFILE }))
+      .catch(() => undefined);
+    await piSpawnStarted.promise;
+    const piCloseTask = piDriver.close?.().then(() => {
+      piOrder.push("close:done");
+    });
+    await Promise.resolve();
+    expect(
+      piOrder,
+      "Pi close() waits for pending spawn before running extension cleanup"
+    ).toEqual([]);
+    piSpawnGate.resolve(piChild);
+    await vi.waitFor(() => {
+      expect(piOrder).toEqual(["kill:start"]);
+    });
+    piKill.resolve();
+    await Promise.all([piCloseTask, piRunTask]);
+    expect(
+      piOrder,
+      "Pi close() terminates late-spawned child strictly before extension cleanup"
+    ).toEqual(["kill:start", "kill:done", "extension:cleanup", "close:done"]);
+
+    const codexOrder: string[] = [];
+    const codexKill = Promise.withResolvers<void>();
+    const codexChild = new FakeAppServer();
+    const originalCodexKill = codexChild.kill.bind(codexChild);
+    codexChild.kill = () => {
+      codexOrder.push("kill:start");
+      originalCodexKill();
+      return codexKill.promise.then(() => {
+        codexOrder.push("kill:done");
+      });
+    };
+    const codexDriver = createCodexDriver({
+      agentId: "agent-codex-transport-fail",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => codexChild,
+    });
+    const codexStream = await codexDriver.run(runOptions({ profile: PROFILE }));
+    const codexCollected = collect(codexStream);
+    codexChild.errorStdout(new Error("transport drop"));
+    await codexCollected;
+    const codexCloseTask = codexDriver.close?.().then(() => {
+      codexOrder.push("close:done");
+    });
+    await Promise.resolve();
+    expect(
+      codexOrder,
+      "Codex close() still awaits async kill after transport failure cleared connection"
+    ).toEqual(["kill:start"]);
+    codexKill.resolve();
+    await codexCloseTask;
+    expect(codexOrder).toEqual(["kill:start", "kill:done", "close:done"]);
+
+    const acpOrder: string[] = [];
+    const acpKill = Promise.withResolvers<void>();
+    const acpPeer = new FakeAcpPeer();
+    const originalAcpKill = acpPeer.kill.bind(acpPeer);
+    acpPeer.kill = () => {
+      acpOrder.push("kill:start");
+      originalAcpKill();
+      return acpKill.promise.then(() => {
+        acpOrder.push("kill:done");
+      });
+    };
+    const acpDriver = createAcpDriver({
+      agentId: "agent-acp-bridge-order",
+      binPath: "/opt/acp",
+      createMcpBridge: async (context) => ({
+        close: async () => {
+          acpOrder.push("bridge:close");
+        },
+        mcpServers: [{ name: context.serverName, serverId: "s", type: "acp" }],
+        serverName: context.serverName,
+        suspend: () => {
+          acpOrder.push("bridge:suspend");
+        },
+      }),
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: async () => acpPeer,
+    });
+    const acpStream = await acpDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: {
+            description: "ping",
+            execute: async () => "pong",
+            inputSchema: { jsonSchema: { type: "object" } },
+          } as never,
+        },
+      })
+    );
+    const acpCollected = collect(acpStream);
+    acpPeer.sendRaw("not-json\n");
+    await vi.waitFor(() => {
+      expect(acpOrder).toContain("kill:start");
+    });
+    const acpCloseTask = acpDriver.close?.().then(() => {
+      acpOrder.push("close:done");
+    });
+    await Promise.resolve();
+    expect(
+      acpOrder.includes("bridge:close"),
+      "ACP defers bridge.close() until after process teardown settles"
+    ).toBe(false);
+    expect(
+      acpOrder.includes("bridge:suspend"),
+      "ACP suspends bridge immediately on teardown"
+    ).toBe(true);
+    acpKill.resolve();
+    await Promise.all([acpCloseTask, acpCollected]);
+    expect(
+      acpOrder.indexOf("kill:done") < acpOrder.indexOf("bridge:close"),
+      "ACP runs bridge.close() strictly after kill:done"
+    ).toBe(true);
+    expect(
+      acpOrder.indexOf("bridge:close") < acpOrder.indexOf("close:done"),
+      "ACP close() awaits bridge.close() before resolving"
+    ).toBe(true);
+  });
+
+  it("handles pre-aborted spawn in Codex/ACP without TDZ crash, bounds hanging Pi spawn in close(), and preserves replacement ACP reusable bridge", async () => {
+    const codexOrder: string[] = [];
+    const codexSpawnStarted = Promise.withResolvers<void>();
+    const codexSpawnGate = Promise.withResolvers<CliProcess>();
+    const codexKill = Promise.withResolvers<void>();
+    const codexChild = new FakeAppServer();
+    const originalCodexKill = codexChild.kill.bind(codexChild);
+    codexChild.kill = () => {
+      codexOrder.push("kill:start");
+      originalCodexKill();
+      return codexKill.promise.then(() => {
+        codexOrder.push("kill:done");
+      });
+    };
+    const codexAbort = new AbortController();
+    const codexDriver = createCodexDriver({
+      agentId: "agent-codex-abort-spawn",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: () => {
+        codexSpawnStarted.resolve();
+        return codexSpawnGate.promise;
+      },
+    });
+    let codexRunRejected: unknown;
+    const codexRunTask = codexDriver
+      .run(runOptions({ profile: PROFILE, signal: codexAbort.signal }))
+      .catch((error: unknown) => {
+        codexRunRejected = error;
+        codexOrder.push("run:rejected");
+      });
+    await codexSpawnStarted.promise;
+    codexAbort.abort(new Error("aborted during codex spawn"));
+    codexSpawnGate.resolve(codexChild);
+    await vi.waitFor(() => {
+      expect(codexOrder).toEqual(["kill:start"]);
+    });
+    expect(
+      codexRunRejected,
+      "Codex run() waits for async kill settlement before rejecting"
+    ).toBeUndefined();
+    codexKill.resolve();
+    await codexRunTask;
+    expect(
+      codexRunRejected instanceof ReferenceError,
+      "Codex pre-aborted spawn never throws TDZ ReferenceError"
+    ).toBe(false);
+    expect(codexOrder, "Codex run rejects only after kill settles").toEqual([
+      "kill:start",
+      "kill:done",
+      "run:rejected",
+    ]);
+    await codexDriver.close?.();
+
+    const acpSpawnOrder: string[] = [];
+    const acpSpawnStarted = Promise.withResolvers<void>();
+    const acpSpawnGate = Promise.withResolvers<CliProcess>();
+    const acpSpawnKill = Promise.withResolvers<void>();
+    const acpSpawnPeer = new FakeAcpPeer();
+    const originalAcpSpawnKill = acpSpawnPeer.kill.bind(acpSpawnPeer);
+    acpSpawnPeer.kill = () => {
+      acpSpawnOrder.push("kill:start");
+      originalAcpSpawnKill();
+      return acpSpawnKill.promise.then(() => {
+        acpSpawnOrder.push("kill:done");
+      });
+    };
+    const acpAbort = new AbortController();
+    const acpAbortDriver = createAcpDriver({
+      agentId: "agent-acp-abort-spawn",
+      binPath: "/opt/acp",
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: () => {
+        acpSpawnStarted.resolve();
+        return acpSpawnGate.promise;
+      },
+    });
+    let acpRunRejected: unknown;
+    const acpRunTask = acpAbortDriver
+      .run(runOptions({ profile: PROFILE, signal: acpAbort.signal }))
+      .catch((error: unknown) => {
+        acpRunRejected = error;
+        acpSpawnOrder.push("run:rejected");
+      });
+    await acpSpawnStarted.promise;
+    acpAbort.abort(new Error("aborted during acp spawn"));
+    acpSpawnGate.resolve(acpSpawnPeer);
+    await vi.waitFor(() => {
+      expect(acpSpawnOrder).toEqual(["kill:start"]);
+    });
+    expect(
+      acpRunRejected,
+      "ACP run() waits for async kill settlement before rejecting"
+    ).toBeUndefined();
+    acpSpawnKill.resolve();
+    await acpRunTask;
+    expect(
+      acpRunRejected instanceof ReferenceError,
+      "ACP pre-aborted spawn never throws TDZ ReferenceError"
+    ).toBe(false);
+    expect(acpSpawnOrder, "ACP run rejects only after kill settles").toEqual([
+      "kill:start",
+      "kill:done",
+      "run:rejected",
+    ]);
+    await acpAbortDriver.close?.();
+
+    const oldKill = Promise.withResolvers<void>();
+    const peer1 = new FakeAcpPeer({ mcpAcp: true });
+    const originalPeer1Kill = peer1.kill.bind(peer1);
+    peer1.kill = () => {
+      originalPeer1Kill();
+      return oldKill.promise;
+    };
+    const peer2 = new FakeAcpPeer({ mcpAcp: true });
+    const peers = [peer1, peer2];
+    const bridgeStates: { closed: boolean; id: number }[] = [];
+    const replacementDriver = createAcpDriver({
+      agentId: "agent-acp-reusable-race",
+      binPath: "/opt/acp",
+      createMcpBridge: async (context) => {
+        const state = { closed: false, id: bridgeStates.length + 1 };
+        bridgeStates.push(state);
+        return {
+          close: async () => {
+            state.closed = true;
+          },
+          mcpServers: [
+            { name: context.serverName, serverId: "s", type: "acp" },
+          ],
+          rebind: async () => undefined,
+          serverName: context.serverName,
+          suspend: () => undefined,
+        };
+      },
+      cwd: "/workspace",
+      modelId: "acp-model",
+      spawn: async () => peers.shift() as FakeAcpPeer,
+    });
+    const hostTools = {
+      ping: {
+        description: "ping",
+        execute: async () => "pong",
+        inputSchema: { jsonSchema: { type: "object" } },
+      } as never,
+    };
+    const failedTurn1 = replacementDriver
+      .run(
+        runOptions({
+          onSessionId: async () => {
+            peer1.sendRaw("not-json\n");
+          },
+          profile: PROFILE,
+          tools: hostTools,
+        })
+      )
+      .catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(peer1.killed).toBe(true);
+    });
+    const turn2Stream = await replacementDriver.run(
+      runOptions({
+        profile: PROFILE,
+        tools: hostTools,
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    await peer2.waitForPrompt();
+    expect(bridgeStates, "two distinct reusable bridges created").toEqual([
+      { closed: false, id: 1 },
+      { closed: false, id: 2 },
+    ]);
+    oldKill.resolve();
+    await failedTurn1;
+    expect(
+      bridgeStates,
+      "failed turn cleanup closes only its own bridge and preserves replacement reusable bridge"
+    ).toEqual([
+      { closed: true, id: 1 },
+      { closed: false, id: 2 },
+    ]);
+    peer2.finishPrompt("end_turn");
+    await turn2Parts;
+    await replacementDriver.close?.();
+
+    vi.useFakeTimers();
+    try {
+      const piOrder: string[] = [];
+      const hangSpawnStarted = Promise.withResolvers<void>();
+      const hangSpawnGate = Promise.withResolvers<CliProcess>();
+      const lateKill = Promise.withResolvers<void>();
+      const lateChild = new FakePi();
+      const originalLateKill = lateChild.kill.bind(lateChild);
+      lateChild.kill = () => {
+        piOrder.push("kill:start");
+        originalLateKill();
+        return lateKill.promise.then(() => {
+          piOrder.push("kill:done");
+        });
+      };
+      const hangDriver = createPiDriver({
+        agentId: "agent-pi-hanging-spawn",
+        binPath: "/opt/pi",
+        cwd: "/workspace",
+        modelId: "anthropic/test",
+        spawn: () => {
+          hangSpawnStarted.resolve();
+          return hangSpawnGate.promise;
+        },
+        writeExtension: async () => ({
+          cleanup: async () => {
+            piOrder.push("extension:cleanup");
+          },
+          path: "/state/late.mjs",
+        }),
+      });
+      const hangRun = hangDriver
+        .run(runOptions({ profile: PROFILE }))
+        .catch(() => undefined);
+      await hangSpawnStarted.promise;
+      const hangClose = hangDriver.close?.().then(() => {
+        piOrder.push("close:done");
+      });
+      await vi.advanceTimersByTimeAsync(8000);
+      await hangClose;
+      expect(
+        piOrder,
+        "Pi close() returns bounded without deleting extension while hanging spawn is still pending"
+      ).toEqual(["close:done"]);
+
+      hangSpawnGate.resolve(lateChild);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        piOrder,
+        "late-resolving Pi spawn kills child before extension cleanup"
+      ).toEqual(["close:done", "kill:start"]);
+      lateKill.resolve();
+      await hangRun;
+      expect(
+        piOrder,
+        "late Pi extension cleanup runs strictly after late child kill settles"
+      ).toEqual(["close:done", "kill:start", "kill:done", "extension:cleanup"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

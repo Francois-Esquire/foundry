@@ -10,15 +10,33 @@ vi.mock("~/providers/installed", () => ({
   providerInstalled: () => false,
 }));
 
-it("does not offer or enable CLI providers whose adapters are absent", async () => {
+it("disables Claude Code when the Agent SDK is absent while Codex and Pi remain CLI-driven", async () => {
   const root = mkdtempSync(join(tmpdir(), "marbles-no-adapters-"));
   try {
     for (const name of ["claude", "codex", "pi"]) {
       writeFileSync(join(root, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     }
     const env = { PATH: root };
-    for (const plugin of [claudeCode, codex, pi]) {
-      expect(plugin.detect?.({ env })).toBeNull();
+    expect(claudeCode.detect?.({ env })).toBeNull();
+    const claudeInstance = claudeCode.create({
+      env,
+      id: claudeCode.id,
+      models: [{ id: "test", kind: "text", modelId: "test" }],
+      scope: "machine",
+      settings: {},
+    });
+    expect(claudeInstance.provider.available).toBe(false);
+    expect(
+      await claudeCode.list?.({
+        env,
+        settings: {},
+        signal: new AbortController().signal,
+      })
+    ).toEqual([]);
+    await claudeInstance.provider.dispose?.();
+
+    for (const plugin of [codex, pi]) {
+      expect(plugin.detect?.({ env })).not.toBeNull();
       const instance = plugin.create({
         env,
         id: plugin.id,
@@ -26,16 +44,7 @@ it("does not offer or enable CLI providers whose adapters are absent", async () 
         scope: "machine",
         settings: {},
       });
-      expect(instance.provider.available).toBe(false);
-      if (plugin.list) {
-        expect(
-          await plugin.list({
-            env,
-            settings: {},
-            signal: new AbortController().signal,
-          })
-        ).toEqual([]);
-      }
+      expect(instance.provider.available).toBe(true);
       await instance.provider.dispose?.();
     }
   } finally {

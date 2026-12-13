@@ -869,7 +869,12 @@ describe("a turn's values the session keeps", () => {
     expect(reply_.status).toBe("complete");
     expect(progress).toContainEqual({ count: 1n });
     expect(results(await store.listMessages("s"))).toEqual([
-      { output: { count: 1 }, toolCallId: "call-1", type: "tool_result" },
+      {
+        output: { count: 1 },
+        status: "complete",
+        toolCallId: "call-1",
+        type: "tool_result",
+      },
     ]);
   });
 
@@ -886,6 +891,7 @@ describe("a turn's values the session keeps", () => {
           at: "1970-01-01T00:00:00.000Z",
           link: "https://example.com/a",
         },
+        status: "complete",
         toolCallId: "call-1",
         type: "tool_result",
       },
@@ -918,6 +924,7 @@ describe("a turn's values the session keeps", () => {
         {
           isError: true,
           output: why,
+          status: "failed",
           toolCallId: "call-1",
           type: "tool_result",
         },

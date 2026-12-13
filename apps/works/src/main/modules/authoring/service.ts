@@ -396,12 +396,11 @@ export class ModuleAuthoring {
     try {
       await seedWorkspace(loan.container, source, signal);
       await this.#runner({
-        approve: live.inputs.approval(callbacks),
+        approvalHook: live.inputs.approval(callbacks),
         container: loan.container,
         context,
         maxSteps: limits.maxSteps,
-        onEvent: (event, policyDenied) =>
-          this.#event(state, turn, event, policyDenied),
+        onEvent: (event) => this.#event(state, turn, event),
         prompt: turn.prompt,
         question: live.inputs.question(callbacks),
         route: turn.route,
@@ -500,13 +499,8 @@ export class ModuleAuthoring {
     this.#keep(state, turn);
   }
 
-  #event(
-    state: ModuleState,
-    turn: TurnRecord,
-    event: SessionEvent,
-    policyDenied = false
-  ): void {
-    const update = applySessionEvent(turn.items, event, policyDenied);
+  #event(state: ModuleState, turn: TurnRecord, event: SessionEvent): void {
+    const update = applySessionEvent(turn.items, event);
     if (!update) {
       return;
     }

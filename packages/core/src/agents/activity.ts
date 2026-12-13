@@ -48,12 +48,19 @@ export interface HarnessActivityEvent extends HarnessActivity {
   sessionId: string;
 }
 
+export type HarnessToolOutcome =
+  | "started"
+  | "ran"
+  | "denied"
+  | "failed"
+  | "refused";
+
 export interface HarnessToolEvent {
   activityId?: string;
   agentId: string;
   harness: string;
   inputSummary: string;
-  outcome: "started" | "ran" | "refused" | "failed";
+  outcome: HarnessToolOutcome;
   reason?: string;
   sessionId: string;
   toolCallId: string;

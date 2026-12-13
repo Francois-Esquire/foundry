@@ -17,6 +17,7 @@ import {
   dispatchCommand,
 } from "~/process/contract";
 import { type Daemon, startDaemon } from "~/process/daemon";
+import { readProcessGenerations } from "~/process/instance";
 import { testHome } from "./helpers/home";
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
@@ -199,6 +200,23 @@ describe("daemon validated command interface", () => {
         code: "unknown_command",
         name: "DaemonCommandError",
       });
+      for (const internal of [
+        "retire",
+        "stop",
+        "load",
+        "start",
+        "peerRequest",
+      ]) {
+        await expect(wire.request(internal, {})).rejects.toMatchObject({
+          code: "unknown_command",
+          name: "DaemonCommandError",
+        });
+      }
+      expect((await client.workspaces())[0]).toMatchObject({
+        id: summary.id,
+        pid: summary.pid,
+        state: "ready",
+      });
 
       await expect(
         wire.request("runs.dispatchWorkflow", {
@@ -215,6 +233,15 @@ describe("daemon validated command interface", () => {
           extra: true,
           tasks: [{ title: "bad" }],
           workspace: summary.id,
+        })
+      ).rejects.toMatchObject({
+        code: "invalid_argument",
+        name: "DaemonCommandError",
+      });
+      await expect(
+        wire.request("runs.launch", {
+          name: 42,
+          workspace: "ghost",
         })
       ).rejects.toMatchObject({
         code: "invalid_argument",
@@ -441,4 +468,114 @@ describe("daemon validated command interface", () => {
       client.close();
     }
   }, 60_000);
+
+  it("serves resource and workspace reads with zero attached workspaces and routes canonical commands across retiring generations", async () => {
+    const home = testHome({ providers: false });
+    const daemon = await startDaemon({ layout: home.layout });
+    daemons.push(daemon);
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      const [
+        workspaces,
+        hostedWorkspaces,
+        tasks,
+        runs,
+        sessions,
+        artifacts,
+        sandboxes,
+      ] = await Promise.all([
+        client.command("workspaces.list", {}),
+        client.command("workspaces.list", { hostedOnly: true }),
+        client.command("tasks.list", {}),
+        client.command("runs.list", {}),
+        client.command("sessions.list", {}),
+        client.command("artifacts.list", {}),
+        client.command("sandboxes.list", {}),
+      ]);
+      expect(workspaces).toEqual({ items: [], total: 0 });
+      expect(hostedWorkspaces).toEqual({ items: [], total: 0 });
+      expect(tasks).toEqual({ items: [], total: 0 });
+      expect(runs).toEqual({ items: [], total: 0 });
+      expect(sessions).toEqual({ items: [], total: 0 });
+      expect(artifacts).toEqual({ items: [], total: 0 });
+      expect(sandboxes).toEqual({ items: [], total: 0 });
+
+      expect(readProcessGenerations(home.layout.state)).toHaveLength(1);
+      await expect(
+        client.command("workspaces.get", { id: "missing-workspace" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "DaemonCommandError",
+      });
+      await expect(
+        client.command("workspaces.resolve", { selector: "missing-workspace" })
+      ).rejects.toMatchObject({
+        code: "not_found",
+        name: "DaemonCommandError",
+      });
+
+      const root = join(home.path, "retiring-app");
+      mkdirSync(root, { recursive: true });
+      const startedFile = join(root, "started.txt");
+      const gateFile = join(root, "gate.txt");
+      const source = join(root, "marbles.config.ts");
+      writeFileSync(
+        source,
+        [
+          'import { existsSync, writeFileSync } from "node:fs";',
+          'import { step } from "@foundry.sh/marbles";',
+          'export const hold = step("hold").do(async () => {',
+          `  writeFileSync(${JSON.stringify(startedFile)}, String(process.pid));`,
+          `  while (!existsSync(${JSON.stringify(gateFile)})) {`,
+          "    await new Promise((resolve) => setTimeout(resolve, 25));",
+          "  }",
+          "  return process.pid;",
+          "});",
+          "",
+        ].join("\n")
+      );
+
+      const first = await client.attach(source, { root });
+      const dispatched = await client.command("runs.dispatchWorkflow", {
+        name: "hold",
+        workspace: first.id,
+      });
+      expect(await waitForFile(startedFile)).toBe(String(first.pid));
+
+      const reloaded = await client.reload(first.id);
+      expect(reloaded.pid).not.toBe(first.pid);
+
+      const liveByWorkspace = await client.command("runs.get", {
+        id: dispatched.runId,
+        workspace: first.id,
+      });
+      expect(liveByWorkspace.item.status).toBe("running");
+      const liveByIdOnly = await client.command("runs.get", {
+        id: dispatched.runId,
+      });
+      expect(liveByIdOnly.item.status).toBe("running");
+      expect(liveByIdOnly.item.workspaceId).toBe(first.id);
+
+      const snapshot = await client.command("dashboard.snapshot", {
+        workspace: first.id,
+      });
+      expect(
+        snapshot.runs.some(
+          (run) =>
+            typeof run === "object" &&
+            run !== null &&
+            "id" in run &&
+            run.id === dispatched.runId
+        )
+      ).toBe(true);
+
+      const cancelled = await client.command("runs.cancel", {
+        runId: dispatched.runId,
+        workspace: first.id,
+      });
+      expect(cancelled.status).toBe("cancelled");
+    } finally {
+      client.close();
+    }
+  }, 90_000);
 });

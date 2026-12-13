@@ -78,9 +78,15 @@ export type TurnCallSettings<OUTPUT extends Output.Output = never> =
   TurnSettings & { output?: OUTPUT };
 
 export type LoopAgentCallParameters<OUTPUT extends Output.Output = never> =
-  AgentCallParameters<never, ToolSet> & TurnCallSettings<OUTPUT>;
+  AgentCallParameters<never, ToolSet> &
+    TurnCallSettings<OUTPUT> & {
+      runtimeContext?: Record<PropertyKey, unknown>;
+    };
 export type LoopAgentStreamParameters<OUTPUT extends Output.Output = never> =
-  AgentStreamParameters<never, ToolSet> & TurnCallSettings<OUTPUT>;
+  AgentStreamParameters<never, ToolSet> &
+    TurnCallSettings<OUTPUT> & {
+      runtimeContext?: Record<PropertyKey, unknown>;
+    };
 
 export interface TurnContext {
   sessionId: string;

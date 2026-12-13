@@ -1,3 +1,4 @@
+import type { HarnessToolOutcome } from "@foundry/core/agents";
 import { classifyFile } from "@foundry/lib/file-classification";
 import { z } from "zod";
 
@@ -62,11 +63,25 @@ export type ThreadPart = z.infer<typeof threadPartSchema>;
 type ThreadTool = Extract<ThreadPart, { type: "thread-tool" }>;
 
 const HARNESS_STATUS = {
+  denied: "denied",
   failed: "failed",
   ran: "complete",
   refused: "denied",
   started: "running",
-} as const satisfies Record<string, ThreadTool["status"]>;
+} as const satisfies Record<HarnessToolOutcome, ThreadTool["status"]>;
+
+function toolResultThreadStatus(
+  written: Record<string, unknown>
+): ThreadTool["status"] {
+  if (
+    written.status === "denied" ||
+    written.status === "failed" ||
+    written.status === "complete"
+  ) {
+    return written.status;
+  }
+  return written.isError === true ? "failed" : "complete";
+}
 
 function fields(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -315,7 +330,7 @@ function translated(written: Record<string, unknown>): ThreadPart | undefined {
     case "tool-result":
       return {
         id: label(written.toolCallId, "unknown"),
-        status: written.isError === true ? "failed" : "complete",
+        status: toolResultThreadStatus(written),
         type: "thread-tool",
       };
     default:

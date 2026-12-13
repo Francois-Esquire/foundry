@@ -34,3 +34,11 @@ export type { CliProcess, CliSpawn } from "./providers/harness/cli-process";
 export type { KindModels, OpenOptions, Resolution } from "./resolution";
 export type { ModelSelection, Route } from "./selection";
 export { formatSelection } from "./selection";
+export type {
+  StructuredGenerationOptions,
+  StructuredGenerationResult,
+  TextGenerationOptions,
+  TextGenerationResult,
+  TextGenerator,
+} from "./text-generator";
+export { languageModelTextGenerator } from "./text-generator";

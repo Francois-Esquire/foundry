@@ -1,14 +1,14 @@
+import type { Capability, ToolSource } from "@foundry/agents/authorization";
 import type {
-  ApprovalResolution,
-  Capability,
-  ToolSource,
-} from "@foundry/agents/authorization";
-import type {
+  ApprovalHook,
   HarnessAuthoritySettings,
   HarnessQuestionRequest,
   HarnessQuestionResult,
 } from "@foundry/agents/harness";
-import { resolveHarnessApproval } from "@foundry/agents/harness";
+import {
+  composeApprovalHooks,
+  resolveHarnessApproval,
+} from "@foundry/agents/harness";
 import type { AgentApprovalRequest } from "@foundry/agents/session";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization, Grant } from "@foundry/authorization";
@@ -22,7 +22,6 @@ import type { SandboxAuthority } from "~/lib/sandbox";
 import {
   approvalPrompt,
   deferredPrompt,
-  type LiveApproval,
   type Prompt,
   type PromptAnswer,
   questionPrompt,
@@ -174,29 +173,54 @@ export class HarnessInteractions {
     }
   }
 
+  interactiveApprovalHook(
+    source: InteractionSource,
+    wrapWait?: <T>(run: () => Promise<T>) => Promise<T>
+  ): ApprovalHook | undefined {
+    if (!this.#options.askable) {
+      return undefined;
+    }
+    return async (context) => {
+      if (
+        context.profile.mode !== "attended" ||
+        context.profile.unresolved !== "ask"
+      ) {
+        return { decision: "defer" };
+      }
+      await context.publishLive();
+      const wait = () =>
+        this.#wait(source, approvalPrompt(context), context.signal);
+      return wrapWait ? await wrapWait(wait) : await wait();
+    };
+  }
+
   authority(
     source: InteractionSource,
     override?: Partial<
       Pick<
         HarnessAuthoritySettings,
-        | "approve"
+        | "approvalHook"
         | "authorization"
         | "onApprovalRequest"
         | "principalAttributes"
       >
-    >
+    >,
+    options?: { readonly interactive?: boolean }
   ): SandboxAuthority {
     const authorization =
       override?.authorization ?? this.#options.authorization;
     const durable = authorization === this.#options.authorization;
-    const approve =
-      override?.approve ??
-      (this.#options.askable
-        ? (request: LiveApproval) => this.#approve(source, request)
-        : undefined);
+    const interactiveHook =
+      options?.interactive === false
+        ? undefined
+        : this.interactiveApprovalHook(source);
+    const approvalHook =
+      override?.approvalHook && interactiveHook
+        ? composeApprovalHooks(override.approvalHook, interactiveHook)
+        : (override?.approvalHook ?? interactiveHook);
     return {
+      ...(approvalHook === undefined ? {} : { approvalHook }),
       authorization,
-      ...(approve ? { approve } : {}),
       onApprovalRequest: async (request) => {
         if (request.approvalMode === "deferred") {
           const { agentId } = request;
@@ -316,13 +340,6 @@ export class HarnessInteractions {
         this.#pending.delete(id);
       }
     }
-  }
-
-  #approve(
-    source: InteractionSource,
-    request: LiveApproval
-  ): Promise<ApprovalResolution> {
-    return this.#wait(source, approvalPrompt(request), request.signal);
   }
 
   async #publishDeferred(

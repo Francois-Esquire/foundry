@@ -1,22 +1,29 @@
-import {
-  type HarnessPermissionResult,
-  isHarnessQuestionTool,
-} from "@foundry/core/agents";
+import type { HarnessPermissionResult } from "@foundry/core/agents";
 import { asSchema } from "ai";
 import { askQuestions, nativeQuestions } from "../harness/questions";
-import { toolPermissionMeta } from "../harness/tool-meta";
+import { executeAuthorizedTool } from "../harness/tool-exec";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 import type { AppServerConnection } from "./app-server";
+import { WRITE_TOOLS } from "./authorization";
 
 export interface CodexRequestContext {
   activityId?: string;
   agentId: string;
+  holdPermit: (
+    toolCallId: string,
+    permit: Pick<
+      Extract<HarnessPermissionResult, { behavior: "allow" }>,
+      "release" | "signal"
+    >
+  ) => boolean;
+  onDeferredInterrupt: (toolCallId: string, message: string) => void;
   recordStep: (call: {
     input: unknown;
     toolCallId: string;
     toolName: string;
   }) => Promise<boolean>;
 }
+
 export async function dynamicTools(run: DriverRun) {
   const result: {
     name: string;
@@ -83,12 +90,21 @@ export async function answerRequest(
       toolName,
     });
     if (!withinLimit) {
-      connection.respond(
-        id,
-        method === "item/permissions/requestApproval"
-          ? { permissions: {}, scope: "turn" }
-          : { decision: "decline" }
-      );
+      connection.respond(id, approvalRpcResponse(method, params, false));
+      return;
+    }
+    if (
+      method === "item/fileChange/requestApproval" &&
+      run.profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool))
+    ) {
+      await report({
+        input: params,
+        outcome: "denied",
+        reason: "Denied by harness profile.",
+        toolCallId,
+        toolName,
+      });
+      connection.respond(id, approvalRpcResponse(method, params, false));
       return;
     }
     const result = await run.permission({
@@ -99,22 +115,35 @@ export async function answerRequest(
       toolName,
     });
     if (result.behavior === "deny") {
+      if (result.deferred === true && result.interrupt === true) {
+        connection.respond(id, approvalRpcResponse(method, params, false));
+        context.onDeferredInterrupt(toolCallId, result.message);
+        return;
+      }
       await report({
         input: params,
-        outcome: "refused",
+        outcome: "denied",
         reason: result.message,
         toolCallId,
         toolName,
       });
+      connection.respond(id, approvalRpcResponse(method, params, false));
+      return;
     }
-    const response =
-      method === "item/permissions/requestApproval"
-        ? {
-            permissions: result.behavior === "allow" ? params.permissions : {},
-            scope: "turn",
-          }
-        : { decision: result.behavior === "allow" ? "accept" : "decline" };
-    connection.respond(id, response);
+    if (result.updatedInput !== undefined) {
+      result.release?.();
+      await report({
+        input: params,
+        outcome: "denied",
+        reason: "Native Codex tools cannot replace approved input.",
+        toolCallId,
+        toolName,
+      });
+      connection.respond(id, approvalRpcResponse(method, params, false));
+      return;
+    }
+    const held = context.holdPermit(toolCallId, result);
+    connection.respond(id, approvalRpcResponse(method, params, held));
     return;
   }
   if (method === "item/tool/requestUserInput") {
@@ -126,6 +155,20 @@ export async function answerRequest(
     return;
   }
   connection.reject(id);
+}
+
+function approvalRpcResponse(
+  method: string,
+  params: Record<string, unknown>,
+  allowed: boolean
+): Record<string, unknown> {
+  if (method === "item/permissions/requestApproval") {
+    return {
+      permissions: allowed ? params.permissions : {},
+      scope: "turn",
+    };
+  }
+  return { decision: allowed ? "accept" : "decline" };
 }
 
 async function answerUserQuestion(
@@ -174,80 +217,21 @@ async function callHostTool(
 ) {
   const toolName = String(params.tool);
   const toolCallId = String(params.callId ?? id);
-  const call = { input: params.arguments, toolCallId, toolName };
-  await report({ ...call, outcome: "started" });
-  if (!(await context.recordStep(call))) {
-    connection.respond(
-      id,
-      toolResponse("Harness tool step limit exceeded", false)
-    );
-    return;
-  }
-  const tool =
-    run.tools && Object.hasOwn(run.tools, toolName)
-      ? run.tools[toolName]
-      : undefined;
-  const result: HarnessPermissionResult =
-    tool && isHarnessQuestionTool(tool)
-      ? { behavior: "allow" }
-      : await run.permission({
-          input: params.arguments,
-          sessionId: run.sessionId,
-          signal: run.signal,
-          ...toolPermissionMeta(tool, {
-            agentId: context.agentId,
-            input: params.arguments,
-            sessionId: run.sessionId,
-            toolCallId,
-          }),
-          toolCallId,
-          toolName,
-        });
-  if (result.behavior === "deny") {
-    await report({ ...call, outcome: "refused", reason: result.message });
-    connection.respond(id, toolResponse(result.message, false));
-    return;
-  }
-  if (!tool?.execute) {
-    connection.respond(id, toolResponse("Unknown host tool", false));
-    return;
-  }
-  try {
-    const input = result.updatedInput ?? params.arguments;
-    const validated = await asSchema(tool.inputSchema).validate?.(input);
-    if (validated && !validated.success) {
-      throw new Error("Invalid host tool arguments");
-    }
-    const output = await tool.execute(
-      validated?.success ? validated.value : input,
-      {
-        abortSignal: run.signal,
-        context: { activityId: context.activityId },
-        messages: [],
-        toolCallId,
-      }
-    );
-    if (
-      typeof output === "object" &&
-      output !== null &&
-      Symbol.asyncIterator in output
-    ) {
-      throw new Error("Streaming host tools are not supported by Codex.");
-    }
-    await report({ ...call, outcome: "ran" });
-    connection.respond(
-      id,
-      toolResponse(
-        typeof output === "string"
-          ? output
-          : (JSON.stringify(output) ?? "null"),
-        true
-      )
-    );
-  } catch {
-    await report({ ...call, outcome: "failed", reason: "Host tool failed" });
-    connection.respond(id, toolResponse("Host tool failed", false));
-  }
+  const result = await executeAuthorizedTool({
+    activityId: context.activityId,
+    agentId: context.agentId,
+    input: params.arguments,
+    onDeferredInterrupt: (message) =>
+      context.onDeferredInterrupt(toolCallId, message),
+    recordStep: context.recordStep,
+    report,
+    run,
+    streamingUnsupportedMessage:
+      "Streaming host tools are not supported by Codex.",
+    toolCallId,
+    toolName,
+  });
+  connection.respond(id, toolResponse(result.text, result.success));
 }
 
 function toolResponse(text: string, success: boolean) {

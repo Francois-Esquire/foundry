@@ -1,4 +1,4 @@
-import type { ModelInfo } from "ai-sdk-provider-claude-code";
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderModelDefinition } from "../../model-definition";
 
 export function fromClaudeCodeListing(

@@ -1,19 +1,24 @@
 import { isAbsolute } from "node:path";
-import { codexModels, codexProvider } from "@foundry/models/providers/codex";
+import {
+  codexModels,
+  codexProvider,
+  createCodexTextGenerator,
+} from "@foundry/models/providers/codex";
 import { codex as codexDialect } from "@foundry/prompts/providers/codex";
 import { openai } from "@foundry/usage/providers/openai";
 import { z } from "zod";
+import { createLocalCodexDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
   cli,
   cliUnavailableReason,
+  createCatalogTextGenerator,
   guestOf,
   withoutVariables,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
-import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   codexHome: z
@@ -53,22 +58,21 @@ export const codex = configurableProvider<CodexSettings>(
     create: ({ defaults, env: host, id, models, settings }) => {
       const env = codexEnvironment(host, settings);
       const path = cli("codex", settings, env);
-      return {
-        dialect: codexDialect,
-        execution: guestOf(
-          "codex",
-          settings.apiKey
-            ? { OPENAI_API_KEY: credential(env, "OPENAI_API_KEY") }
-            : env,
-          path
-        ),
-        provider: codexProvider({
+      const subscription = Boolean(settings.auth || settings.codexHome);
+      const textGenerator = createCatalogTextGenerator(
+        createCodexTextGenerator({
+          ...(path === null ? {} : { binPath: path }),
+          env,
+          ...(subscription ? { subscription: true } : {}),
+        }),
+        models,
+        defaults?.text
+      );
+      const provider = Object.assign(
+        codexProvider({
           config: {
-            available:
-              path !== null &&
-              models.length > 0 &&
-              providerInstalled("ai-sdk-provider-codex-cli"),
-            subscription: Boolean(settings.auth || settings.codexHome),
+            available: path !== null && models.length > 0,
+            subscription,
             ...(path === null ? {} : { binPath: path }),
           },
           env,
@@ -76,6 +80,18 @@ export const codex = configurableProvider<CodexSettings>(
           models: [...models],
           ...(defaults ? { defaults } : {}),
         }),
+        { textGenerator }
+      );
+      return {
+        dialect: codexDialect,
+        execution: guestOf(
+          "codex",
+          env,
+          path,
+          createLocalCodexDriver({ binPath: path, subscription })
+        ),
+        provider,
+        textGenerator,
         usage: openai({
           auth: "env",
           ...(path === null ? {} : { binPath: path }),
@@ -86,18 +102,15 @@ export const codex = configurableProvider<CodexSettings>(
     },
     detect: ({ env }) => {
       const path = cli("codex", {}, env);
-      return path === null || !providerInstalled("ai-sdk-provider-codex-cli")
-        ? null
-        : { binPath: path };
+      return path === null ? null : { binPath: path };
     },
-    diagnose: ({ env }) =>
-      cliUnavailableReason("codex", "ai-sdk-provider-codex-cli", env),
+    diagnose: ({ env }) => cliUnavailableReason("codex", undefined, env),
     id: "codex",
     label: "Codex",
     list: async ({ env: host, settings, signal }) => {
       const env = codexEnvironment(host, settings);
       const binPath = cli("codex", settings, env);
-      return binPath === null || !providerInstalled("ai-sdk-provider-codex-cli")
+      return binPath === null
         ? []
         : await codexModels({
             binPath,

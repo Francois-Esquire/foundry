@@ -9,7 +9,7 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { defineProvider } from "~/authoring/providers";
 import { environmentSnapshot } from "~/host/environment";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { prepareGuest } from "~/host/guest/prepare";
 import type {
   ProviderConfigurationOptions,
@@ -1641,6 +1641,11 @@ describe("an instance that reads the process environment", () => {
       get id() {
         return this.#id;
       }
+      get readPrivate() {
+        return function (this: ProviderWithPrivateState) {
+          return this.#id;
+        };
+      }
       async dispose() {
         if (this.#id !== "private") {
           throw new Error("wrong receiver");
@@ -1657,14 +1662,58 @@ describe("an instance that reads the process environment", () => {
         }) as never;
     }
     const original = Object.freeze(new ProviderWithPrivateState());
-    const view = refusingWhenChanged(original, [], {});
+    const view = refusingWhenChanged(original, [], {}) as Provider & {
+      readonly readPrivate: () => string;
+    };
     expect(view.available).toBe(true);
     expect(view.id).toBe("private");
-    await expect(view.languageModel("model").doGenerate(CALL)).resolves.toBe(
+    expect(
+      view.readPrivate(),
+      "getter-returned method retains target receiver for private fields"
+    ).toBe("private");
+    await expect(view.languageModel?.("model").doGenerate(CALL)).resolves.toBe(
       "ran"
     );
     await expect(view.dispose?.()).resolves.toBeUndefined();
     expect(Object.keys(view)).toEqual(Object.keys(original));
+
+    let currentEnv = { ACCOUNT_TOKEN: "initial" };
+    const textGenOnly = refusingWhenChanged(
+      {
+        available: true,
+        id: "gen-only",
+        models: [],
+        textGenerator: {
+          generate: () => Promise.resolve({ text: "ok" }),
+          generateObject: () =>
+            Promise.resolve({
+              output: { ok: true } as never,
+              text: '{"ok":true}',
+            }),
+        },
+      },
+      ["ACCOUNT_TOKEN"],
+      { ACCOUNT_TOKEN: "initial" },
+      () => currentEnv
+    );
+    expect(textGenOnly.languageModel).toBeUndefined();
+    await expect(
+      textGenOnly.textGenerator?.generate({ prompt: "hi" })
+    ).resolves.toEqual({ text: "ok" });
+    currentEnv = { ACCOUNT_TOKEN: "changed" };
+    await expect(
+      textGenOnly.textGenerator?.generate({ prompt: "hi" })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
+    await expect(
+      textGenOnly.textGenerator?.generateObject({
+        prompt: "hi",
+        schema: z.object({ ok: z.boolean() }),
+      })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
+    const desc = Object.getOwnPropertyDescriptor(textGenOnly, "textGenerator");
+    await expect(
+      (desc?.value as Provider["textGenerator"])?.generate({ prompt: "hi" })
+    ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
   });
   const AMBIENT = [
     pluginOf(
@@ -1790,7 +1839,7 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     providers,
     root,
     sandboxGuest: {
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest: async (box, options) => {
         const guest = await prepareGuest(box, {
           ...options,

@@ -1,5 +1,10 @@
-import type { Provider } from "@foundry/models";
-import type { ProviderPlugin, ProviderScope } from "~/lib/providers/plugins";
+import type { HarnessTurnDriver } from "@foundry/core/agents";
+import type { Provider, TextGenerator } from "@foundry/models";
+import type {
+  Execution,
+  ProviderPlugin,
+  ProviderScope,
+} from "~/lib/providers/plugins";
 import type { ProviderEntryRecord } from "~/lib/providers/store";
 import { ConfigurationError } from "~/lib/providers/store";
 
@@ -49,70 +54,228 @@ export function ambientProblem(
   liveEnv?: LiveEnvironment
 ): string | undefined {
   const live = liveDifference(patterns, env, liveEnv);
-  if (live.length > 0) {
-    return `reads the process environment, which holds another account in ${live.join(", ")} than the one supplied`;
+  return live.length > 0
+    ? `reads the process environment, which holds another account in ${live.join(", ")} than the one supplied`
+    : undefined;
+}
+
+function environmentAdmitter(
+  providerId: string,
+  patterns: readonly string[],
+  env: Environment,
+  liveEnv?: LiveEnvironment
+): () => void {
+  return () => {
+    const differing = liveDifference(patterns, env, liveEnv);
+    if (differing.length > 0) {
+      throw new ConfigurationError(
+        "PROVIDER_ENVIRONMENT_CHANGED",
+        `"${providerId}" reads the process environment, which changed in ${differing.join(", ")} after it was configured`
+      );
+    }
+  };
+}
+
+function buildMemberDescriptor<T extends object>(
+  target: T,
+  key: PropertyKey,
+  desc: PropertyDescriptor,
+  enumerable: boolean,
+  override?: () => unknown
+): PropertyDescriptor {
+  if (override !== undefined) {
+    return "value" in desc
+      ? { configurable: true, enumerable, value: override() }
+      : { configurable: true, enumerable, get: override };
   }
-  return undefined;
+  if (typeof desc.value === "function") {
+    return {
+      configurable: true,
+      enumerable,
+      value: desc.value.bind(target),
+      writable: desc.writable,
+    };
+  }
+  return {
+    configurable: true,
+    enumerable,
+    ...("get" in desc || "value" in desc
+      ? {
+          get: () => {
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }
+      : {}),
+    ...(desc.set || desc.writable
+      ? { set: (value: unknown) => Reflect.set(target, key, value, target) }
+      : {}),
+  };
+}
+
+function propertyOwners(
+  target: object,
+  proto: object | null
+): readonly { readonly enumerable?: boolean; readonly obj: object }[] {
+  const owners: { readonly enumerable?: boolean; readonly obj: object }[] = [
+    { obj: target },
+  ];
+  for (
+    let cur = proto;
+    cur !== null && cur !== Object.prototype;
+    cur = Object.getPrototypeOf(cur)
+  ) {
+    owners.push({ enumerable: false, obj: cur });
+  }
+  return owners;
+}
+
+export function overrideMembers<T extends object>(
+  target: T,
+  overrides: Partial<Record<keyof T, () => unknown>>
+): T {
+  const proto = Object.getPrototypeOf(target);
+  const view = Object.create(proto) as T;
+  const seen = new Set<PropertyKey>();
+  for (const { enumerable: forcedEnumerable, obj } of propertyOwners(
+    target,
+    proto
+  )) {
+    for (const key of Reflect.ownKeys(obj)) {
+      if ((obj !== target && key === "constructor") || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc) {
+        const override = Object.hasOwn(overrides, key)
+          ? overrides[key as keyof T]
+          : undefined;
+        Object.defineProperty(
+          view,
+          key,
+          buildMemberDescriptor(
+            target,
+            key,
+            desc,
+            forcedEnumerable ?? desc.enumerable === true,
+            override
+          )
+        );
+      }
+    }
+  }
+  for (const key of Reflect.ownKeys(overrides)) {
+    const override = overrides[key as keyof T];
+    if (!seen.has(key) && override !== undefined) {
+      Object.defineProperty(view, key, {
+        configurable: true,
+        enumerable: true,
+        value: override(),
+      });
+    }
+  }
+  return view;
+}
+
+export function guardExecution(
+  providerId: string,
+  execution: Execution,
+  patterns: readonly string[],
+  env: Environment,
+  liveEnv?: LiveEnvironment
+): Execution {
+  const admit = environmentAdmitter(providerId, patterns, env, liveEnv);
+  const { assertAccount, localDriver } = execution;
+  return {
+    ...execution,
+    ...(assertAccount
+      ? {
+          assertAccount: (modelId, options) => {
+            admit();
+            return assertAccount(modelId, options);
+          },
+        }
+      : {}),
+    ...(localDriver
+      ? {
+          localDriver: async (input) => {
+            admit();
+            const driver = await localDriver(input);
+            const guardedRun: HarnessTurnDriver["run"] = (run) => {
+              admit();
+              return driver.run(run);
+            };
+            return overrideMembers(driver, { run: () => guardedRun });
+          },
+        }
+      : {}),
+  };
 }
 
 export function refusingWhenChanged(
   provider: Provider,
   patterns: readonly string[],
   env: Environment,
-  liveEnv?: LiveEnvironment
+  liveEnv?: LiveEnvironment,
+  fallbackTextGenerator?: TextGenerator
 ): Provider {
-  const admit = () => {
-    const differing = liveDifference(patterns, env, liveEnv);
-    if (differing.length > 0) {
-      throw new ConfigurationError(
-        "PROVIDER_ENVIRONMENT_CHANGED",
-        `"${provider.id}" reads the process environment, which changed in ${differing.join(", ")} after it was configured`
-      );
-    }
-  };
-  const languageModel: Provider["languageModel"] = (modelId, options) => {
-    const model = provider.languageModel(modelId, options);
-    return {
-      doGenerate: async (call) => {
-        admit();
-        return await model.doGenerate(call);
-      },
-      doStream: async (call) => {
-        admit();
-        return await model.doStream(call);
-      },
-      modelId: model.modelId,
-      provider: model.provider,
-      specificationVersion: model.specificationVersion,
-      get supportedUrls() {
-        return model.supportedUrls;
-      },
+  const admit = environmentAdmitter(provider.id, patterns, env, liveEnv);
+  const overrides: Partial<Record<keyof Provider, () => unknown>> = {};
+
+  if ("languageModel" in provider) {
+    overrides.languageModel = (): Provider["languageModel"] => {
+      const raw = Reflect.get(provider, "languageModel", provider);
+      if (typeof raw !== "function") {
+        return undefined;
+      }
+      const bound = raw.bind(provider) as NonNullable<
+        Provider["languageModel"]
+      >;
+      return (modelId, options) => {
+        const model = bound(modelId, options);
+        return {
+          doGenerate: async (call) => {
+            admit();
+            return await model.doGenerate(call);
+          },
+          doStream: async (call) => {
+            admit();
+            return await model.doStream(call);
+          },
+          modelId: model.modelId,
+          provider: model.provider,
+          specificationVersion: model.specificationVersion,
+          get supportedUrls() {
+            return model.supportedUrls;
+          },
+        };
+      };
     };
-  };
-  const methods = new Map<PropertyKey, unknown>();
-  return new Proxy(Object.create(null) as Provider, {
-    get: (_, name) => {
-      if (name === "languageModel") {
-        return languageModel;
-      }
-      const value = Reflect.get(provider, name, provider);
-      if (typeof value !== "function") {
-        return value;
-      }
-      if (!methods.has(name)) {
-        methods.set(name, value.bind(provider));
-      }
-      return methods.get(name);
-    },
-    getOwnPropertyDescriptor: (_, name) => {
-      const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
-    },
-    getPrototypeOf: () => Reflect.getPrototypeOf(provider),
-    has: (_, name) => Reflect.has(provider, name),
-    ownKeys: () => Reflect.ownKeys(provider),
-    set: (_, name, value) => Reflect.set(provider, name, value, provider),
-  });
+  }
+
+  if ("textGenerator" in provider || fallbackTextGenerator !== undefined) {
+    overrides.textGenerator = (): Provider["textGenerator"] => {
+      const raw =
+        (Reflect.get(provider, "textGenerator", provider) as
+          | Provider["textGenerator"]
+          | undefined) ?? fallbackTextGenerator;
+      return raw === undefined
+        ? undefined
+        : {
+            generate: async (options) => {
+              admit();
+              return await raw.generate(options);
+            },
+            generateObject: async (options) => {
+              admit();
+              return await raw.generateObject(options);
+            },
+          };
+    };
+  }
+
+  return overrideMembers(provider, overrides);
 }
 
 function isAccountName(patterns: readonly string[], name: string): boolean {
@@ -132,8 +295,7 @@ function liveDifference(
     return [];
   }
   const current = liveEnv();
-  const names = new Set([...Object.keys(env), ...Object.keys(current)]);
-  return [...names]
+  return [...new Set([...Object.keys(env), ...Object.keys(current)])]
     .filter(
       (name) => isAccountName(patterns, name) && current[name] !== env[name]
     )

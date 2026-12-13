@@ -11,6 +11,16 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./providers/acp": {
+      "types": "./dist/src/providers/acp.d.ts",
+      "import": "./src/providers/acp.ts",
+      "default": "./src/providers/acp.ts"
+    },
+    "./providers/antigravity": {
+      "types": "./dist/src/providers/antigravity.d.ts",
+      "import": "./src/providers/antigravity.ts",
+      "default": "./src/providers/antigravity.ts"
+    },
     "./providers/claude-code": {
       "types": "./dist/src/providers/claude-code.d.ts",
       "import": "./src/providers/claude-code.ts",
@@ -21,30 +31,70 @@
       "import": "./src/providers/codex.ts",
       "default": "./src/providers/codex.ts"
     },
-    "./providers/pi": {
-      "types": "./dist/src/providers/pi.d.ts",
-      "import": "./src/providers/pi.ts",
-      "default": "./src/providers/pi.ts"
+    "./providers/cursor": {
+      "types": "./dist/src/providers/cursor.d.ts",
+      "import": "./src/providers/cursor.ts",
+      "default": "./src/providers/cursor.ts"
+    },
+    "./providers/cursor/worker": {
+      "types": "./dist/src/providers/cursor/worker.d.ts",
+      "import": "./src/providers/cursor/worker.ts",
+      "default": "./src/providers/cursor/worker.ts"
     },
     "./providers/gateway": {
       "types": "./dist/src/providers/gateway.d.ts",
       "import": "./src/providers/gateway.ts",
       "default": "./src/providers/gateway.ts"
     },
+    "./providers/hermes": {
+      "types": "./dist/src/providers/hermes.d.ts",
+      "import": "./src/providers/hermes.ts",
+      "default": "./src/providers/hermes.ts"
+    },
+    "./providers/pi": {
+      "types": "./dist/src/providers/pi.d.ts",
+      "import": "./src/providers/pi.ts",
+      "default": "./src/providers/pi.ts"
+    },
     "./providers/vercel": {
       "types": "./dist/src/providers/vercel.d.ts",
       "import": "./src/providers/vercel.ts",
       "default": "./src/providers/vercel.ts"
+    },
+    "./drivers/acp": {
+      "types": "./dist/src/drivers/acp.d.ts",
+      "import": "./src/drivers/acp.ts",
+      "default": "./src/drivers/acp.ts"
+    },
+    "./drivers/antigravity": {
+      "types": "./dist/src/drivers/antigravity.d.ts",
+      "import": "./src/drivers/antigravity.ts",
+      "default": "./src/drivers/antigravity.ts"
     },
     "./drivers/codex": {
       "types": "./dist/src/drivers/codex.d.ts",
       "import": "./src/drivers/codex.ts",
       "default": "./src/drivers/codex.ts"
     },
+    "./drivers/cursor": {
+      "types": "./dist/src/drivers/cursor.d.ts",
+      "import": "./src/drivers/cursor.ts",
+      "default": "./src/drivers/cursor.ts"
+    },
+    "./drivers/hermes": {
+      "types": "./dist/src/drivers/hermes.d.ts",
+      "import": "./src/drivers/hermes.ts",
+      "default": "./src/drivers/hermes.ts"
+    },
     "./drivers/pi": {
       "types": "./dist/src/drivers/pi.d.ts",
       "import": "./src/drivers/pi.ts",
       "default": "./src/drivers/pi.ts"
+    },
+    "./node": {
+      "types": "./dist/src/node.d.ts",
+      "import": "./src/node.ts",
+      "default": "./src/node.ts"
     }
   },
   "files": [
@@ -65,39 +115,30 @@
     "@ai-sdk/provider": "4.0.39",
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "ai": "7.0.184",
     "evlog": "^2.37.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
+    "@cursor/sdk": "1.5.4",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
-    "ai-sdk-provider-claude-code": "4.4.1",
-    "ai-sdk-provider-codex-cli": "2.4.0",
-    "ai-sdk-provider-pi": "0.1.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.330",
-    "ai-sdk-provider-claude-code": "^4.4.1",
-    "ai-sdk-provider-codex-cli": "^2.4.0",
-    "ai-sdk-provider-pi": "^0.1.0"
+    "@cursor/sdk": "^1.5.4"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
       "optional": true
     },
-    "ai-sdk-provider-claude-code": {
-      "optional": true
-    },
-    "ai-sdk-provider-codex-cli": {
-      "optional": true
-    },
-    "ai-sdk-provider-pi": {
+    "@cursor/sdk": {
       "optional": true
     }
   }

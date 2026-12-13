@@ -203,32 +203,72 @@ export function selectMarker(
   return markerIndex > 0 ? messages[markerIndex]?.id : undefined;
 }
 
+interface ResolutionIndex {
+  readonly earliestApprovalResponseAt: Map<string, number>;
+  readonly earliestToolResultAt: Map<string, number>;
+  readonly latestToolResultAt: Map<string, number>;
+}
+
+function indexResolutions(messages: SessionMessage[]): ResolutionIndex {
+  const earliestApprovalResponseAt = new Map<string, number>();
+  const earliestToolResultAt = new Map<string, number>();
+  const latestToolResultAt = new Map<string, number>();
+  for (let i = 0; i < messages.length; i += 1) {
+    for (const p of messages[i]?.parts ?? []) {
+      if (p.type === "tool_approval_response") {
+        if (!earliestApprovalResponseAt.has(p.approvalId)) {
+          earliestApprovalResponseAt.set(p.approvalId, i);
+        }
+      } else if (p.type === "tool_result") {
+        if (!earliestToolResultAt.has(p.toolCallId)) {
+          earliestToolResultAt.set(p.toolCallId, i);
+        }
+        latestToolResultAt.set(p.toolCallId, i);
+      }
+    }
+  }
+  return {
+    earliestApprovalResponseAt,
+    earliestToolResultAt,
+    latestToolResultAt,
+  };
+}
+
+function partCrossesBoundary(
+  part: SessionMessage["parts"][number],
+  limit: number,
+  index: ResolutionIndex
+): boolean {
+  if (part.type === "tool_approval_request") {
+    const responseAt =
+      index.earliestApprovalResponseAt.get(part.approvalId) ??
+      Number.POSITIVE_INFINITY;
+    const resultAt =
+      index.earliestToolResultAt.get(part.toolCallId) ??
+      Number.POSITIVE_INFINITY;
+    return responseAt >= limit && resultAt >= limit;
+  }
+  if (part.type === "tool_call") {
+    const latestResult = index.latestToolResultAt.get(part.toolCallId);
+    return latestResult !== undefined && latestResult >= limit;
+  }
+  return false;
+}
+
 function protectUnresolvedApprovals(
   messages: SessionMessage[],
   markerIndex: number
 ): number {
-  const resolvedApprovalIds = new Set<string>();
-  for (const m of messages) {
-    for (const p of m.parts) {
-      if (p.type === "tool_approval_response") {
-        resolvedApprovalIds.add(p.approvalId);
-      }
+  const index = indexResolutions(messages);
+  let limit = markerIndex;
+  for (let i = markerIndex - 1; i >= 0; i -= 1) {
+    if (
+      (messages[i]?.parts ?? []).some((p) =>
+        partCrossesBoundary(p, limit, index)
+      )
+    ) {
+      limit = i;
     }
   }
-
-  for (let i = 0; i < markerIndex; i += 1) {
-    const m = messages[i];
-    if (!m) {
-      continue;
-    }
-    const hasUnresolved = m.parts.some(
-      (p) =>
-        p.type === "tool_approval_request" &&
-        !resolvedApprovalIds.has(p.approvalId)
-    );
-    if (hasUnresolved) {
-      return i;
-    }
-  }
-  return markerIndex;
+  return limit;
 }

@@ -1,60 +1,17 @@
 import { setTimeout } from "node:timers/promises";
 import { isGone } from "@foundry/lib/node/process-identity";
-import { asBusy } from "~/database/busy";
-import { readExecution } from "~/database/executions";
-import { readDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
-import type { ExecutionRun } from "~/lib/executions/record";
 import {
   type EndRecord,
   RunOutputError,
   type TerminalStatus,
 } from "~/lib/runs/output";
-import { hasRunOutput, type RunHolding, readRunOutput } from "~/state/output";
-
-const SETTLED_AS: Partial<Record<ExecutionRun["status"], EndRecord["status"]>> =
-  {
-    cancelled: "cancelled",
-    complete: "completed",
-    failed: "failed",
-  };
-
-function holdingOf(record: ExecutionRun | null | undefined): RunHolding {
-  if (record === null || record === undefined) {
-    return { kind: "lost" };
-  }
-  const settled = SETTLED_AS[record.status];
-  if (settled !== undefined) {
-    const error = record.error?.message ?? record.error?.code;
-    return {
-      end: {
-        status: settled,
-        type: "end",
-        ...(error === undefined ? {} : { error }),
-      },
-      kind: "settled",
-    };
-  }
-  if (record.status === "queued" || record.status === "suspended") {
-    return { kind: "held" };
-  }
-  if (
-    record.status === "running" &&
-    record.owner !== undefined &&
-    !isGone(record.owner)
-  ) {
-    return { kind: "held" };
-  }
-  return { kind: "lost" };
-}
-
-function storedRun(state: string, runId: string) {
-  return asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
-      readExecution(database, runId)
-    )
-  );
-}
+import {
+  databaseRunHolder,
+  hasRunOutput,
+  holdingOf,
+  readRunOutput,
+  storedRun,
+} from "~/state/output";
 
 const QUEUED_POLL_MS = 250;
 
@@ -117,8 +74,11 @@ export async function watchRun(
     line(`[run] ${runId} ${ended.status}`);
     return ended.status;
   }
-  for await (const record of readRunOutput(state, runId, signal, async () =>
-    holdingOf(await storedRun(state, runId))
+  for await (const record of readRunOutput(
+    state,
+    runId,
+    signal,
+    databaseRunHolder(state, runId)
   )) {
     if (record.type === "start") {
       line(`[run] ${runId} ${record.name} running`);

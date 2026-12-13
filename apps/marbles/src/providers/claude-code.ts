@@ -2,16 +2,20 @@ import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import {
   claudeCodeModels,
   claudeCodeProvider,
+  createClaudeCodeTextGenerator,
 } from "@foundry/models/providers/claude-code";
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
+import { createClaudeCodeGuestDriver } from "~/host/guest/drivers";
+import { createLocalClaudeCodeDriver } from "~/host/local/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
   ACCOUNT,
   cli,
   cliUnavailableReason,
+  createCatalogTextGenerator,
   credentialReference,
   guestOf,
   withoutVariables,
@@ -21,7 +25,9 @@ import { providerInstalled } from "~/providers/installed";
 
 const SETTINGS = ACCOUNT.extend({
   baseURL: z.httpUrl().optional(),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   oauthToken: credentialReference.optional(),
+  promptCacheTtl: z.enum(["5m", "1h"]).optional(),
 }).refine(
   (s) => !((s.auth || s.oauthToken) && (s.apiKey || s.baseURL)),
   "Subscription credentials cannot be combined with API key or endpoint settings"
@@ -96,6 +102,15 @@ function subscriptionCheck(
   };
 }
 
+function claudeDriverOptions(settings: ClaudeSettings) {
+  return {
+    ...(settings.effort ? { effort: settings.effort } : {}),
+    ...(settings.promptCacheTtl
+      ? { promptCacheTtl: settings.promptCacheTtl }
+      : {}),
+  };
+}
+
 export const claudeCode = configurableProvider<ClaudeSettings>(
   {
     accountEnv: [
@@ -121,20 +136,30 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
     create: ({ defaults, env: host, id, models, settings }) => {
       const env = accountEnvironment(host, settings);
       const path = cli("claude", settings, env);
-      return {
-        dialect: claudeCodeDialect,
-        execution: guestOf("claude-code", env, path),
-        provider: claudeCodeProvider({
-          assertAccount: subscriptionCheck(settings, env, path),
+      const assertAccount = subscriptionCheck(settings, env, path);
+      const textGenerator = createCatalogTextGenerator(
+        createClaudeCodeTextGenerator({
+          ...(path === null ? {} : { binPath: path }),
+          ...(settings.effort ? { effort: settings.effort } : {}),
+          env,
+        }),
+        models,
+        defaults?.text,
+        assertAccount ? (signal) => assertAccount(undefined, signal) : undefined
+      );
+      const provider = Object.assign(
+        claudeCodeProvider({
+          assertAccount,
           config: {
             available:
               path !== null &&
               models.length > 0 &&
-              providerInstalled("ai-sdk-provider-claude-code"),
-            ...(path
+              providerInstalled("@anthropic-ai/claude-agent-sdk"),
+            ...(path || settings.effort
               ? {
                   defaultSettings: {
-                    pathToClaudeCodeExecutable: path,
+                    ...(settings.effort ? { effort: settings.effort } : {}),
+                    ...(path ? { pathToClaudeCodeExecutable: path } : {}),
                   },
                 }
               : {}),
@@ -144,6 +169,31 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
           models: [...models],
           ...(defaults ? { defaults } : {}),
         }),
+        { textGenerator }
+      );
+      const driverOptions = claudeDriverOptions(settings);
+      return {
+        dialect: claudeCodeDialect,
+        execution: {
+          ...guestOf(
+            "claude-code",
+            env,
+            path,
+            createLocalClaudeCodeDriver({
+              binPath: path,
+              ...driverOptions,
+            })
+          ),
+          driver: createClaudeCodeGuestDriver(driverOptions),
+          ...(assertAccount
+            ? {
+                assertAccount: (_modelId, context) =>
+                  assertAccount(context?.cwd, context?.signal),
+              }
+            : {}),
+        },
+        provider,
+        textGenerator,
         usage: anthropic({
           auth: "env",
           ...(path === null ? {} : { binPath: path }),
@@ -153,12 +203,12 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       };
     },
     detect: ({ env }) =>
-      providerInstalled("ai-sdk-provider-claude-code") &&
+      providerInstalled("@anthropic-ai/claude-agent-sdk") &&
       cli("claude", {}, env) !== null
         ? {}
         : null,
     diagnose: ({ env }) =>
-      cliUnavailableReason("claude", "ai-sdk-provider-claude-code", env),
+      cliUnavailableReason("claude", "@anthropic-ai/claude-agent-sdk", env),
     id: "claude-code",
     label: "Claude Code",
     list: async ({ env: host, settings, signal }) => {
@@ -166,7 +216,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       const binPath = cli("claude", settings, env);
       if (
         binPath === null ||
-        !providerInstalled("ai-sdk-provider-claude-code")
+        !providerInstalled("@anthropic-ai/claude-agent-sdk")
       ) {
         return [];
       }

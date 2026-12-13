@@ -1,4 +1,5 @@
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
+import type { Container } from "@foundry/sandbox";
 
 export const CLI_HARNESS_IDS = ["claude-code", "codex", "pi"] as const;
 export type CliHarness = (typeof CLI_HARNESS_IDS)[number];
@@ -16,8 +17,12 @@ export interface GuestFile {
   readonly path: string;
 }
 
+export type GuestArchive =
+  | { readonly sha256: string; readonly url: string }
+  | { readonly sha512: string; readonly url: string };
+
 export interface GuestArtifact {
-  readonly archive?: { readonly sha256: string; readonly url: string };
+  readonly archive?: GuestArchive;
   readonly executable: string;
   readonly files: readonly GuestFile[];
   readonly packageName: string;
@@ -65,21 +70,73 @@ export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
   options: GuestAuthOptions
 ) => Promise<GuestAuth<H>>;
 
-export interface CliHarnessDescriptor<H extends CliHarness> {
-  artifact(architecture: GuestArchitecture): GuestArtifact;
-  env(state: string, auth: GuestAuth<H>): Readonly<Record<string, string>>;
-  readonly executor: TurnExecutorRef & { readonly harness: H };
-  readonly expectedVersion: string;
+export type GuestProvisioningMode = "auto" | "prebaked" | "upload";
+
+export interface GuestPrepareContext<Auth = unknown> {
+  readonly auth: Auth;
+  readonly container: Container;
+  readonly executable: string;
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+  readonly state: string;
+}
+
+interface GuestDescriptorBase<Auth = unknown> {
+  authenticate?(options: GuestAuthOptions): Promise<Auth>;
+  env(state: string, auth: Auth): Readonly<Record<string, string>>;
+  readonly ignoresOauthToken?: true;
   readonly pathEntries?: readonly string[];
+  prepare?(context: GuestPrepareContext<Auth>): Promise<void>;
   readonly releaseBaseURL?: string;
   readonly reservedEnvironment: readonly string[];
   readonly stateDir: string;
   readonly usesHostCodingTools?: true;
 }
 
+interface ArtifactGuestDescriptor<Auth = unknown>
+  extends GuestDescriptorBase<Auth> {
+  artifact(architecture: GuestArchitecture): GuestArtifact;
+  readonly executable?: string;
+  readonly expectedVersion: string;
+  readonly prebakedExecutable?: string;
+  readonly provisioning?: "auto" | "upload";
+}
+
+type PrebakedExecutableSource =
+  | {
+      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable?: string;
+      readonly prebakedExecutable: string;
+    }
+  | {
+      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable: string;
+      readonly prebakedExecutable?: string;
+    }
+  | {
+      artifact(architecture: GuestArchitecture): GuestArtifact;
+      readonly executable?: string;
+      readonly prebakedExecutable?: string;
+    };
+
+type PrebakedGuestDescriptor<Auth = unknown> = GuestDescriptorBase<Auth> &
+  PrebakedExecutableSource & {
+    readonly expectedVersion?: string;
+    readonly provisioning: "prebaked";
+  };
+
+export type GuestDescriptor<Auth = unknown> =
+  | ArtifactGuestDescriptor<Auth>
+  | PrebakedGuestDescriptor<Auth>;
+
+export interface CliHarnessDescriptor<H extends CliHarness>
+  extends ArtifactGuestDescriptor<GuestAuth<H>> {
+  readonly executor: TurnExecutorRef & { readonly harness: H };
+}
+
 const CLAUDE_SDK_VERSION = "0.3.330";
 const CLAUDE_CLI_VERSION = "2.1.330";
-const CODEX_VERSION = "0.144.6";
+const CODEX_VERSION = "0.166.0";
 const PI_VERSION = "1.3.0";
 const PI_RELEASE = `https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/`;
 const PI_CHECKSUMS: Record<GuestArchitecture, string> = {
@@ -94,12 +151,11 @@ const CODEX_MEMBERS = [
   "bin/codex",
   "bin/codex-code-mode-host",
   "codex-resources/bwrap",
-  "codex-resources/zsh/bin/zsh",
   "codex-path/rg",
   "codex-package.json",
 ];
 
-const TRANSPORT_TRUST_ENVIRONMENT = [
+export const TRANSPORT_TRUST_ENVIRONMENT = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
@@ -109,9 +165,49 @@ const TRANSPORT_TRUST_ENVIRONMENT = [
   "all_proxy",
   "no_proxy",
   "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
 ] as const;
+
+export const PROCESS_INJECTION_ENVIRONMENT = [
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "LD_DEBUG",
+  "LD_ORIGIN_PATH",
+  "GCONV_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
+  "DYLD_FALLBACK_FRAMEWORK_PATH",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "BUN_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PYTHONINSPECT",
+  "PERL5OPT",
+  "PERL5LIB",
+  "RUBYOPT",
+  "RUBYLIB",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
+  "JDK_JAVA_OPTIONS",
+] as const;
+
+export const GUEST_SECURITY_ENVIRONMENT = [
+  ...TRANSPORT_TRUST_ENVIRONMENT,
+  ...PROCESS_INJECTION_ENVIRONMENT,
+] as const;
+
+export const TRUSTED_PREPARE_ENVIRONMENT: Readonly<Record<string, string>> = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+};
 
 export const CLI_HARNESSES: {
   readonly [H in CliHarness]: CliHarnessDescriptor<H>;
@@ -152,7 +248,7 @@ export const CLI_HARNESSES: {
       "CLAUDE_CODE_USE_BEDROCK",
       "CLAUDE_CODE_USE_VERTEX",
       "CLAUDE_CODE_USE_FOUNDRY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: CLAUDE_STATE_DIR,
   },
@@ -173,6 +269,7 @@ export const CLI_HARNESSES: {
     }),
     executor: { harness: "codex", model: "gpt-5.5", provider: "codex" },
     expectedVersion: CODEX_VERSION,
+    ignoresOauthToken: true,
     pathEntries: ["/opt/foundry/codex-path"],
     reservedEnvironment: [
       "OPENAI_API_KEY",
@@ -180,7 +277,7 @@ export const CLI_HARNESSES: {
       "OPENAI_BASE_URL",
       "AZURE_OPENAI_ENDPOINT",
       "AZURE_OPENAI_API_KEY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: CODEX_STATE_DIR,
   },
@@ -219,6 +316,7 @@ export const CLI_HARNESSES: {
       provider: "pi",
     },
     expectedVersion: PI_VERSION,
+    ignoresOauthToken: true,
     releaseBaseURL: PI_RELEASE,
     reservedEnvironment: [
       "ANTHROPIC_API_KEY",
@@ -231,7 +329,7 @@ export const CLI_HARNESSES: {
       "AZURE_OPENAI_API_KEY",
       "GOOGLE_GEMINI_BASE_URL",
       "FOUNDRY_PI_API_KEY",
-      ...TRANSPORT_TRUST_ENVIRONMENT,
+      ...GUEST_SECURITY_ENVIRONMENT,
     ],
     stateDir: "pi",
     usesHostCodingTools: true,
@@ -264,12 +362,36 @@ export function isGuestArchitecture(name: string): name is GuestArchitecture {
   return Object.hasOwn(NPM_ARCHITECTURE, name);
 }
 
+export function reservedEnvironmentFor(
+  harness: string,
+  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
+): readonly string[] {
+  const builtin = isCliHarness(harness)
+    ? CLI_HARNESSES[harness].reservedEnvironment
+    : undefined;
+  if (builtin === undefined) {
+    if (guest === undefined) {
+      return harness === DIRECT_HARNESS ? [] : GUEST_SECURITY_ENVIRONMENT;
+    }
+    return [
+      ...new Set([...GUEST_SECURITY_ENVIRONMENT, ...guest.reservedEnvironment]),
+    ];
+  }
+  if (guest === undefined) {
+    return builtin;
+  }
+  return [...new Set([...builtin, ...guest.reservedEnvironment])];
+}
+
 export function assertSafeContainerEnvironment(
-  harness: CliHarness,
+  harness: string,
   containerEnv: Readonly<Record<string, string>>,
-  guest?: Pick<CliHarnessDescriptor<CliHarness>, "reservedEnvironment">
+  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
 ): void {
-  const { reservedEnvironment } = guest ?? CLI_HARNESSES[harness];
+  const reservedEnvironment = reservedEnvironmentFor(harness, guest);
+  if (reservedEnvironment.length === 0) {
+    return;
+  }
   const conflicts = reservedEnvironment.filter(
     (key) => Object.hasOwn(containerEnv, key) && containerEnv[key] !== undefined
   );

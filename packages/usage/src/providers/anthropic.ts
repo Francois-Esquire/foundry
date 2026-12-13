@@ -15,10 +15,21 @@ import { childEnv, type Env, exists, expandHome, which } from "./machine";
 
 export type {
   AnthropicDetails,
+  AnthropicEarlyResetKind,
+  AnthropicEarlyResetOption,
+  AnthropicEarlyResets,
   EnvBillingDetection,
 } from "./anthropic/limits";
-// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector.
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector and stateless OAuth usage reader.
 export { detectAnthropicEnvBilling } from "./anthropic/limits";
+export type {
+  AnthropicFetch,
+  AnthropicOAuthUsageOptions,
+} from "./anthropic/oauth";
+export {
+  decodeAnthropicOAuthUsage,
+  readAnthropicOAuthUsage,
+} from "./anthropic/oauth";
 
 export interface AnthropicOptions {
   readonly auth?: "login" | "env";

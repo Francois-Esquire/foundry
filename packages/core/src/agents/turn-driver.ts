@@ -6,9 +6,11 @@ import type {
   HarnessActivityPopulationSnapshot,
   HarnessToolEvent,
 } from "./activity";
+import type { ToolSource } from "./capability";
 import type {
   HarnessPermissionCallback,
   HarnessPermissionProfile,
+  RuntimeMode,
 } from "./permission";
 import type {
   DeferredQuestionRequest,
@@ -24,10 +26,44 @@ export interface HarnessCapabilities {
   deferredApprovals?: boolean;
   deferredQuestions?: boolean;
   detach?: boolean;
+  enforcesApprovalHook?: boolean;
   interruption: boolean;
+  nativeAutoReview?: boolean;
+  nativeCodingTools?: boolean;
+  nativeQuestions?: boolean;
+  nativeTools?: readonly string[];
   resume?: boolean;
   steering: boolean;
   structuredOutput?: boolean;
+  supportedRuntimeModes?: readonly RuntimeMode[];
+}
+
+export type HarnessPolicyTarget =
+  | { readonly kind: "any" }
+  | { readonly kind: "exact"; readonly value: string }
+  | { readonly kind: "prefix"; readonly value: string }
+  | { readonly kind: "in"; readonly values: readonly string[] };
+
+export interface HarnessPolicyScope {
+  readonly action: string;
+  readonly source?: ToolSource;
+  readonly target: HarnessPolicyTarget;
+}
+
+export interface HarnessPolicyRestriction {
+  readonly id?: string;
+  readonly kind: "deny" | "require-direct-grant";
+  readonly reason: string;
+  readonly scope: HarnessPolicyScope;
+}
+
+export interface HarnessPolicyPreflightContext {
+  readonly attachedHostTools?: readonly string[];
+  readonly hasCallerApprovalHook: boolean;
+  readonly profile: HarnessPermissionProfile;
+  readonly restrictionsAffecting: (
+    scopes: readonly HarnessPolicyScope[]
+  ) => Promise<readonly HarnessPolicyRestriction[]>;
 }
 
 export type HarnessResponseFormat = Extract<
@@ -49,6 +85,10 @@ type RegisteredApprovalRequestPart = Extract<
     Pick<AgentApprovalRequest, "agentGeneration" | "agentId" | "capability">
   >;
 
+type FinishPart = Extract<SdkStreamPart, { type: "finish" }> & {
+  providerMetadata?: Record<string, Record<string, unknown>>;
+};
+
 export type HarnessStreamPart =
   | { type: "harness-activity"; event: HarnessActivityEvent }
   | { type: "harness-tool"; event: HarnessToolEvent }
@@ -56,18 +96,26 @@ export type HarnessStreamPart =
   | ({ type: "harness-question-request" } & DeferredQuestionRequest);
 
 export type StreamPart =
-  | Exclude<SdkStreamPart, { type: "tool-call" | "tool-approval-request" }>
+  | Exclude<
+      SdkStreamPart,
+      { type: "finish" | "tool-call" | "tool-approval-request" }
+    >
+  | FinishPart
   | RegisteredToolCallPart
   | RegisteredApprovalRequestPart
   | HarnessStreamPart;
 
 export interface HarnessTurnDriver {
+  assertPolicyEnforceable?: (
+    context: HarnessPolicyPreflightContext
+  ) => Promise<void> | void;
   capabilities: HarnessCapabilities;
   close?: () => Promise<void>;
   detach?: () => Promise<void>;
   id: string;
   interrupt?: () => Promise<void>;
   run(options: {
+    agentGeneration?: number;
     input: SessionInput;
     sessionId: string;
     nativeSessionId?: string;

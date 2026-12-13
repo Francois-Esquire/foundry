@@ -83,12 +83,21 @@ export type {
   CliHarness,
   CliHarnessDescriptor,
   GuestArchitecture,
+  GuestArchive,
   GuestArtifact,
   GuestAuth,
+  GuestAuthOptions,
+  GuestDescriptor,
   GuestFile,
+  GuestPrepareContext,
+  GuestProvisioningMode,
   TurnExecutorRef,
 } from "~/lib/managers/cli-harnesses";
-export { CLI_HARNESS_IDS, CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
+export {
+  CLI_HARNESS_IDS,
+  CLI_HARNESSES,
+  TRANSPORT_TRUST_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
 export { TurnLimitUnsupportedError } from "~/lib/managers/session-options";
 export type { ProviderEntry } from "~/lib/providers";
 export { ProviderConfiguration } from "~/lib/providers";
@@ -114,7 +123,13 @@ export {
 export type { RunRecord } from "~/lib/runs/records";
 export type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 export { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
-export type { SandboxAuthority, SandboxGuestSetup } from "~/lib/sandbox";
+export type {
+  GuestDriver,
+  GuestDriverInput,
+  PreparedGuest,
+  SandboxAuthority,
+  SandboxGuestSetup,
+} from "~/lib/sandbox";
 export type {
   Change,
   FileChange,

@@ -11,17 +11,28 @@ import type {
 } from "@foundry/core/agents";
 import type { JsonValue } from "@foundry/lib/json";
 import type { Output, ToolSet } from "ai";
-import type { ApprovalResolution } from "../authorization/authorization";
 import type { SessionMessage } from "../schema";
 import type {
   AgentApprovalRequest,
   SessionInput,
   SessionStream,
+  StreamHandlers,
 } from "../session/events";
 import type { SessionStore } from "../store";
+import type { ApprovalHook } from "./approvals";
+import type { TurnCallSettings } from "./loop-agent";
 import type { PartPolicy } from "./part-policy";
-import type { TurnOptions } from "./session-harness";
 import type { TurnLease } from "./turn-gate";
+
+export type TurnOptions<OUTPUT extends Output.Output = never> =
+  TurnCallSettings<OUTPUT> &
+    StreamHandlers &
+    PartPolicy & {
+      deadlineMs?: number;
+      maxBuffer?: number;
+      signal?: AbortSignal;
+      turnBudgetMs?: number;
+    };
 
 export type SessionActivity = "idle" | "running" | "closed";
 
@@ -56,15 +67,7 @@ export interface SessionExpiredContext {
 export interface HarnessAuthoritySettings {
   agentGeneration?: number;
   agentId: string;
-  approve?: (
-    request: AgentApprovalRequest & {
-      inputSummary?: string;
-      sessionId: string;
-      signal: AbortSignal;
-      title?: string;
-      suggestions?: unknown;
-    }
-  ) => Promise<ApprovalResolution>;
+  approvalHook?: ApprovalHook;
   authoritySessionId?: string;
   authorization: Authorization;
   onApprovalRequest?: (
@@ -83,6 +86,8 @@ export interface DriverSessionSettings
   extends HarnessAuthoritySettings,
     PartPolicy {
   clock?: () => number;
+  handoffMaxBytes?: number;
+  hasCallerApprovalHook?: boolean;
   maxBuffer?: number;
   model: ModelRoute;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
@@ -94,6 +99,7 @@ export interface DriverSessionSettings
   ) => SessionInput | undefined | Promise<SessionInput | undefined>;
   onToolEvent?: (event: HarnessToolEvent) => void;
   parentActivityId?: string;
+  providerInstanceId?: string;
   question?: HarnessQuestionCallback;
   questionMode?: "live" | "deferred";
   recoverExpiredSession?: boolean;

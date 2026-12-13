@@ -1,127 +1,89 @@
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type {
-  LanguageModelV4,
-  LanguageModelV4CallOptions,
-  LanguageModelV4StreamPart,
-} from "@ai-sdk/provider";
-import type {
-  Capability,
-  HarnessActivity,
-  HarnessPermissionRequest,
-  HarnessQuestionRequest,
-  HarnessToolEvent,
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  type Capability,
+  type HarnessActivity,
+  type HarnessPermissionProfile,
+  type HarnessPermissionRequest,
+  type HarnessQuestionRequest,
+  type HarnessToolEvent,
+  SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
 import { claudeCodeCallCost, Models } from "@foundry/models";
 import {
   CLAUDE_CODE_DEFAULT_MODELS,
-  type ClaudeCodeDriverOptions,
   claudeCodeModels,
   claudeCodeProvider,
   createClaudeCodeDriver,
 } from "@foundry/models/providers/claude-code";
-import { generateText, streamText, tool } from "ai";
-import {
-  type ClaudeCodeSettings,
-  createClaudeCodeQueryController,
-  type MessageInjector,
-} from "ai-sdk-provider-claude-code";
+import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, runOptions } from "./helpers/fake-app-server";
-import { type FakeCli, fakeClaudeCli } from "./helpers/fake-cli";
+import {
+  claudeAsk as ask,
+  claudeHook as hook,
+  createScriptedClaudeDriver as scripted,
+} from "./helpers/fake-claude-query";
+import {
+  createManagedCliScript,
+  type FakeCli,
+  fakeClaudeCli,
+} from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
-const TOOL_META = Symbol.for("foundry.tool-meta");
-const unregistered = () => Promise.reject(new Error("hook not registered"));
+const WITHHELD_ERROR = new Error(
+  "Claude Code turn failed; raw CLI diagnostics are withheld."
+);
 
-type Script = (
-  settings: ClaudeCodeSettings,
-  options: LanguageModelV4CallOptions
-) => Promise<LanguageModelV4StreamPart[] | undefined> | undefined;
+const streamEvent = (event: Record<string, unknown>) =>
+  ({ event, parent_tool_use_id: null, type: "stream_event" }) as never;
 
-function scripted(
-  script: Script,
-  options: Partial<ClaudeCodeDriverOptions> = {}
-) {
-  const seen: {
-    modelId?: string;
-    options?: LanguageModelV4CallOptions;
-    settings?: ClaudeCodeSettings;
-  } = {};
-  const driver = createClaudeCodeDriver({
-    agentId: "agent-1",
-    createModel: (modelId, settings) => {
-      seen.modelId = modelId;
-      seen.settings = settings;
-      const model: LanguageModelV4 = {
-        doGenerate: () => Promise.reject(new Error("unused")),
-        async doStream(callOptions) {
-          seen.options = callOptions;
-          const parts = (await script(settings, callOptions)) ?? [];
-          return {
-            stream: new ReadableStream({
-              start(controller) {
-                for (const part of parts) {
-                  controller.enqueue(part);
-                }
-                controller.close();
-              },
-            }),
-          };
-        },
-        modelId,
-        provider: "claude-code",
-        specificationVersion: "v4",
-        supportedUrls: {},
-      };
-      return model;
-    },
-    cwd: "/workspace",
-    modelId: "sonnet",
-    spawnClaudeCodeProcess: () => {
-      throw new Error("unused");
-    },
-    ...options,
-  });
-  return { driver, seen };
-}
+const resultMsg = (patch: Record<string, unknown> = {}) =>
+  ({
+    is_error: false,
+    stop_reason: "end_turn",
+    subtype: "success",
+    type: "result",
+    usage: {},
+    ...patch,
+  }) as never;
 
-const hook = (
-  settings: ClaudeCodeSettings,
-  name:
-    | "PreToolUse"
-    | "PostToolUse"
-    | "PostToolUseFailure"
-    | "SubagentStart"
-    | "SubagentStop"
-    | "Stop",
-  data: Record<string, unknown>,
-  ...rest: unknown[]
+const errorResult = (
+  errors: readonly string[],
+  patch: Record<string, unknown> = {}
 ) =>
-  (
-    (settings.hooks?.[name]?.[0]?.hooks[0] ?? unregistered) as (
-      ...args: unknown[]
-    ) => Promise<unknown>
-  )(data, ...rest);
+  ({
+    errors: [...errors],
+    is_error: true,
+    subtype: "error_during_execution",
+    type: "result",
+    usage: {},
+    ...patch,
+  }) as never;
 
-const ask = (
-  settings: ClaudeCodeSettings,
-  toolName: string,
-  input: Record<string, unknown>,
-  context: Record<string, unknown>
-) =>
-  settings.canUseTool?.(toolName, input, {
-    requestId: "request",
-    signal: new AbortController().signal,
-    ...context,
-  } as never);
+const usageCounts = (
+  input_tokens: number,
+  output_tokens: number,
+  cache_read_input_tokens = 0,
+  cache_creation_input_tokens = 0
+) => ({
+  cache_creation_input_tokens,
+  cache_read_input_tokens,
+  input_tokens,
+  output_tokens,
+});
 
-const USAGE = {
-  inputTokens: { cacheRead: 8, cacheWrite: undefined, noCache: 2, total: 10 },
-  outputTokens: { reasoning: 2, text: 3, total: 5 },
-};
+const deferredPermission = async () =>
+  ({
+    behavior: "deny",
+    deferred: true,
+    interrupt: true,
+    message: "Needs approval",
+  }) as const;
 
 const QUESTIONS = {
   answers: { "Which database?": "fabricated model answer" },
@@ -160,85 +122,79 @@ describe("the Claude Code native driver", () => {
       tool: "search",
     };
     const trusted = createTestQuestionTool({ sessionId: "session-1" });
-    const query = {
-      interrupt: async () => undefined,
-      stopTask: async (id: string) => {
-        stopped.push(id);
-      },
-    };
+    const receivedPrompts: SDKUserMessage[] = [];
     const { driver, seen } = scripted(
-      async (settings) => {
-        settings.onQueryControllerCreated?.(
-          createClaudeCodeQueryController(query as never)
-        );
-        settings.onStreamStart?.({
-          inject: (content: string, done?: (delivered: boolean) => void) => {
-            injected.push(content);
-            done?.(content !== "too late");
+      async (settings, { emit, prompt }) => {
+        const promptIter = (prompt as AsyncIterable<SDKUserMessage>)[
+          Symbol.asyncIterator
+        ]();
+        const firstPrompt = await promptIter.next();
+        if (!firstPrompt.done) {
+          receivedPrompts.push(firstPrompt.value);
+        }
+        const message = (data: Record<string, unknown>) => emit(data as never);
+        for (const msg of [
+          { session_id: "native-2", subtype: "init", type: "system" },
+          { session_id: "native-2", type: "assistant" },
+          { session_id: "", type: "assistant" },
+          {
+            description: "Watch",
+            subagent_type: "Explore",
+            subtype: "task_started",
+            task_id: "task-1",
+            type: "system",
           },
-        } as MessageInjector);
-        const message = (data: Record<string, unknown>) =>
-          settings.onSdkMessage?.(data as never);
-        await message({
-          session_id: "native-2",
-          subtype: "init",
-          type: "system",
-        });
-        await message({ session_id: "native-2", type: "assistant" });
-        await message({ session_id: "", type: "assistant" });
-        await message({
-          description: "Watch",
-          subagent_type: "Explore",
-          subtype: "task_started",
-          task_id: "task-1",
-          type: "system",
-        });
-        await message({
-          patch: { description: "Watch more" },
-          subtype: "task_updated",
-          task_id: "task-1",
-          type: "system",
-        });
-        await message({
-          subtype: "task_progress",
-          summary: "Halfway",
-          task_id: "task-1",
-          type: "system",
-        });
-        await message({
-          subtype: "task_started",
-          task_id: "task-2",
-          type: "system",
-        });
-        await message({
-          patch: { status: "paused" },
-          subtype: "task_updated",
-          task_id: "task-2",
-          type: "system",
-        });
-        await message({
-          status: "failed",
-          subtype: "task_notification",
-          task_id: "task-2",
-          type: "system",
-        });
-        await message({
-          status: "weird",
-          subtype: "task_notification",
-          task_id: "task-3",
-          type: "system",
-        });
-        await message({
-          subtype: "task_other",
-          task_id: "task-4",
-          type: "system",
-        });
-        await message({ subtype: "task_started", type: "system" });
-        await message({
-          subtype: "task_started",
-          task_id: "task-5",
-          type: "user",
-        });
+          {
+            patch: { description: "Watch more" },
+            subtype: "task_updated",
+            task_id: "task-1",
+            type: "system",
+          },
+          {
+            subtype: "task_progress",
+            summary: "Halfway",
+            task_id: "task-1",
+            type: "system",
+          },
+          { subtype: "task_started", task_id: "task-2", type: "system" },
+          {
+            patch: { status: "paused" },
+            subtype: "task_updated",
+            task_id: "task-2",
+            type: "system",
+          },
+          {
+            status: "failed",
+            subtype: "task_notification",
+            task_id: "task-2",
+            type: "system",
+          },
+          {
+            status: "weird",
+            subtype: "task_notification",
+            task_id: "task-3",
+            type: "system",
+          },
+          { subtype: "task_other", task_id: "task-4", type: "system" },
+          { subtype: "task_started", type: "system" },
+          { subtype: "task_started", task_id: "task-5", type: "user" },
+        ]) {
+          await message(msg);
+        }
+        const taskActivity =
+          activities.find((activity) => activity.nativeId === "task-1")?.id ??
+          "";
+        await driver.stopActivity?.(taskActivity);
+        const steerPromise = driver.steer?.("also this");
+        const secondPrompt = await promptIter.next();
+        if (!secondPrompt.done) {
+          receivedPrompts.push(secondPrompt.value);
+          injected.push(
+            (secondPrompt.value.message.content as { text: string }[])[0]
+              ?.text ?? ""
+          );
+        }
+        await steerPromise;
         await message({
           permission_denials: [
             {
@@ -248,7 +204,9 @@ describe("the Claude Code native driver", () => {
             },
             {},
           ],
+          subtype: "success",
           type: "result",
+          usage: {},
         });
         await message({
           subtype: "permission_denied",
@@ -257,12 +215,7 @@ describe("the Claude Code native driver", () => {
           tool_use_id: "denied-2",
           type: "system",
         });
-
-        const taskActivity =
-          activities.find((activity) => activity.nativeId === "task-1")?.id ??
-          "";
-        await driver.stopActivity?.(taskActivity);
-        await driver.steer?.("also this");
+        await promptIter.return?.();
         await expect(
           driver.steer?.("too late"),
           "undelivered steering"
@@ -270,141 +223,116 @@ describe("the Claude Code native driver", () => {
           "Claude Code turn ended before steering was delivered."
         );
 
-        replies.push(
-          await hook(settings, "SubagentStart", {
+        const pushHook = async (
+          name: Parameters<typeof hook>[1],
+          data: Record<string, unknown>,
+          ...rest: unknown[]
+        ) => {
+          replies.push(await hook(settings, name, data, ...rest));
+        };
+        const pushAsk = async (
+          toolName: string,
+          input: Record<string, unknown>,
+          ctx: Record<string, unknown>
+        ) => {
+          replies.push(await ask(settings, toolName, input, ctx));
+        };
+
+        await pushHook("SubagentStart", {
+          agent_id: "sub-1",
+          agent_type: "Explore",
+          hook_event_name: "SubagentStart",
+        });
+        await pushHook("SubagentStart", {
+          agent_id: "sub-2",
+          hook_event_name: "SubagentStart",
+        });
+        await pushHook("SubagentStop", {
+          agent_id: "sub-1",
+          hook_event_name: "SubagentStop",
+        });
+        await pushHook("SubagentStart", { hook_event_name: "SubagentStart" });
+        await pushHook("Stop", {
+          session_crons: [
+            { id: "c1", recurring: true, schedule: "0 * * * *" },
+            { id: "c2", schedule: "in 5m" },
+            { id: 3 },
+            "junk",
+          ],
+        });
+        await pushHook("Stop", {});
+        await pushHook(
+          "PreToolUse",
+          {
             agent_id: "sub-1",
-            agent_type: "Explore",
-            hook_event_name: "SubagentStart",
-          })
+            tool_input: { command: "TOKEN=secret git push" },
+            tool_name: "Bash",
+            tool_use_id: "tool-1",
+          },
+          "tool-1",
+          { signal: new AbortController().signal }
         );
-        replies.push(
-          await hook(settings, "SubagentStart", {
-            agent_id: "sub-2",
-            hook_event_name: "SubagentStart",
-          })
+        await pushHook(
+          "PreToolUse",
+          { tool_input: { path: "a" }, tool_name: "Read" },
+          "tool-2"
         );
-        replies.push(
-          await hook(settings, "SubagentStop", {
-            agent_id: "sub-1",
-            hook_event_name: "SubagentStop",
-          })
+        await pushHook("PreToolUse", {
+          tool_input: { path: "b" },
+          tool_name: "Edit",
+          tool_use_id: "tool-3",
+        });
+        await pushHook("PreToolUse", {
+          mcp_server: { name: "foundry", source: "sdk" },
+          tool_input: { questions: [] },
+          tool_name: "mcp__foundry__question_alias",
+          tool_use_id: "tool-4",
+        });
+        await pushHook("PreToolUse", {
+          tool_input: { questions: [] },
+          tool_name: "mcp__foundry__missing",
+          tool_use_id: "tool-5",
+        });
+        await pushHook("PreToolUse", {
+          tool_input: QUESTIONS,
+          tool_name: "AskUserQuestion",
+          tool_use_id: "ask-1",
+        });
+        await pushAsk("AskUserQuestion", QUESTIONS, { toolUseID: "ask-1" });
+        await pushAsk(
+          "Bash",
+          { command: "ls" },
+          {
+            agentID: "sub-1",
+            suggestions: [],
+            title: "Run ls",
+            toolUseID: "tool-6",
+          }
         );
-        replies.push(
-          await hook(settings, "SubagentStart", {
-            hook_event_name: "SubagentStart",
-          })
+        await pushAsk("Read", { path: "c" }, { toolUseID: "tool-7" });
+        await pushAsk("Edit", { path: "d" }, { toolUseID: "tool-8" });
+        await pushAsk(
+          "mcp__foundry__github__search",
+          { q: "foundry" },
+          {
+            mcpServer: { name: "foundry", source: "sdk" },
+            toolUseID: "tool-9",
+          }
         );
-        replies.push(
-          await hook(settings, "Stop", {
-            session_crons: [
-              { id: "c1", recurring: true, schedule: "0 * * * *" },
-              { id: "c2", schedule: "in 5m" },
-              { id: 3 },
-              "junk",
-            ],
-          })
-        );
-        replies.push(await hook(settings, "Stop", {}));
-        replies.push(
-          await hook(
-            settings,
-            "PreToolUse",
-            {
-              agent_id: "sub-1",
-              tool_input: { command: "TOKEN=secret git push" },
-              tool_name: "Bash",
-              tool_use_id: "tool-1",
-            },
-            "tool-1",
-            { signal: new AbortController().signal }
-          )
-        );
-        replies.push(
-          await hook(
-            settings,
-            "PreToolUse",
-            { tool_input: { path: "a" }, tool_name: "Read" },
-            "tool-2"
-          )
-        );
-        replies.push(
-          await hook(settings, "PreToolUse", {
-            tool_input: { path: "b" },
-            tool_name: "Edit",
-            tool_use_id: "tool-3",
-          })
-        );
-        replies.push(
-          await hook(settings, "PreToolUse", {
-            tool_input: { questions: [] },
-            tool_name: "mcp__foundry__question_alias",
-            tool_use_id: "tool-4",
-          })
-        );
-        replies.push(
-          await hook(settings, "PreToolUse", {
-            tool_input: { questions: [] },
-            tool_name: "mcp__foundry__missing",
-            tool_use_id: "tool-5",
-          })
-        );
-        replies.push(
-          await hook(settings, "PreToolUse", {
-            tool_input: QUESTIONS,
-            tool_name: "AskUserQuestion",
-            tool_use_id: "ask-1",
-          })
-        );
-        replies.push(
-          await ask(settings, "AskUserQuestion", QUESTIONS, {
-            toolUseID: "ask-1",
-          })
-        );
-        replies.push(
-          await ask(
-            settings,
-            "Bash",
-            { command: "ls" },
-            {
-              agentID: "sub-1",
-              suggestions: [],
-              title: "Run ls",
-              toolUseID: "tool-6",
-            }
-          )
-        );
-        replies.push(
-          await ask(settings, "Read", { path: "c" }, { toolUseID: "tool-7" })
-        );
-        replies.push(
-          await ask(settings, "Edit", { path: "d" }, { toolUseID: "tool-8" })
-        );
-        replies.push(
-          await ask(
-            settings,
-            "mcp__foundry__github__search",
-            { q: "foundry" },
-            { toolUseID: "tool-9" }
-          )
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+        for (const post of [
+          {
             tool_input: { description: "Watch builds" },
             tool_name: "Monitor",
             tool_response: { taskId: "monitor-1" },
             tool_use_id: "tool-10",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_input: {},
             tool_name: "Monitor",
             tool_response: { taskId: "monitor-2" },
             tool_use_id: "tool-11",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_name: "CronCreate",
             tool_response: {
               durable: true,
@@ -412,24 +340,18 @@ describe("the Claude Code native driver", () => {
               id: "c3",
             },
             tool_use_id: "tool-12",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_name: "CronCreate",
             tool_response: { id: "c4" },
             tool_use_id: "tool-13",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_name: "CronDelete",
             tool_response: { id: "c4" },
             tool_use_id: "tool-14",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             agent_id: "sub-1",
             tool_name: "Agent",
             tool_response: {
@@ -438,70 +360,62 @@ describe("the Claude Code native driver", () => {
               status: "completed",
             },
             tool_use_id: "tool-15",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_name: "Task",
             tool_response: { agentId: "sub-3", status: "async_launched" },
             tool_use_id: "tool-16",
-          })
-        );
-        replies.push(
-          await hook(settings, "PostToolUse", {
+          },
+          {
             tool_name: "Task",
             tool_response: { agentId: "sub-4", status: "failed" },
             tool_use_id: "tool-17",
+          },
+          { tool_name: "Read", tool_response: {}, tool_use_id: "tool-7" },
+        ]) {
+          await pushHook("PostToolUse", post);
+        }
+        await pushHook("PostToolUseFailure", {});
+
+        for (const ev of [
+          {
+            content_block: { type: "thinking" },
+            index: 0,
+            type: "content_block_start",
+          },
+          {
+            delta: { thinking: "plan", type: "thinking_delta" },
+            index: 0,
+            type: "content_block_delta",
+          },
+          { index: 0, type: "content_block_stop" },
+          {
+            content_block: { type: "text" },
+            index: 1,
+            type: "content_block_start",
+          },
+          {
+            delta: { text: "ignored-in-json-mode", type: "text_delta" },
+            index: 1,
+            type: "content_block_delta",
+          },
+          { index: 1, type: "content_block_stop" },
+        ]) {
+          await emit(streamEvent(ev));
+        }
+        await emit(errorResult(["raw secret diagnostics"]));
+        await emit(
+          resultMsg({
+            structured_output: { ok: true },
+            usage: usageCounts(2, 5, 8, 0),
           })
         );
-        replies.push(
-          await hook(settings, "PostToolUse", {
-            tool_name: "Read",
-            tool_response: {},
-            tool_use_id: "tool-7",
-          })
-        );
-        replies.push(await hook(settings, "PostToolUseFailure", {}));
-        return [
-          { delta: "plan", id: "r-1", type: "reasoning-delta" },
-          { id: "r-1", type: "reasoning-end" },
-          { delta: "done", id: "text-1", type: "text-delta" },
-          { id: "text-1", type: "text-end" },
-          {
-            input: "TOKEN=secret",
-            toolCallId: "tool-1",
-            toolName: "Bash",
-            type: "tool-call",
-          },
-          { error: new Error("raw secret diagnostics"), type: "error" },
-          {
-            finishReason: { raw: "end_turn", unified: "stop" },
-            type: "finish",
-            usage: USAGE,
-          },
-          {
-            finishReason: { raw: undefined, unified: "other" },
-            type: "finish",
-            usage: {
-              inputTokens: {
-                cacheRead: undefined,
-                cacheWrite: undefined,
-                noCache: undefined,
-                total: undefined,
-              },
-              outputTokens: {
-                reasoning: undefined,
-                text: undefined,
-                total: undefined,
-              },
-            },
-          },
-        ] as LanguageModelV4StreamPart[];
       },
+      { settings: { permissionMode: "bypassPermissions" } },
       {
-        settings: {
-          permissionMode: "bypassPermissions",
-          sdkOptions: { permissionMode: "bypassPermissions" },
+        interrupt: async () => undefined,
+        stopTask: async (id: string) => {
+          stopped.push(id);
         },
       }
     );
@@ -562,36 +476,9 @@ describe("the Claude Code native driver", () => {
       })
     );
     expect(await collect(stream), "stream").toEqual([
-      { id: "r-1", text: "plan", type: "reasoning-delta" },
-      { id: "r-1", type: "reasoning-end" },
-      { id: "text-1", text: "done", type: "text-delta" },
-      { id: "text-1", type: "text-end" },
-      {
-        error: new Error(
-          "Claude Code turn failed; raw CLI diagnostics are withheld."
-        ),
-        type: "error",
-      },
       {
         finishReason: "stop",
-        rawFinishReason: "end_turn",
-        totalUsage: {
-          inputTokenDetails: {
-            cacheReadTokens: 8,
-            cacheWriteTokens: undefined,
-            noCacheTokens: 2,
-          },
-          inputTokens: 10,
-          outputTokenDetails: { reasoningTokens: 2, textTokens: 3 },
-          outputTokens: 5,
-          raw: undefined,
-          totalTokens: 15,
-        },
-        type: "finish",
-      },
-      {
-        finishReason: "other",
-        rawFinishReason: undefined,
+        rawFinishReason: "success",
         totalUsage: {
           inputTokenDetails: {
             cacheReadTokens: undefined,
@@ -604,44 +491,68 @@ describe("the Claude Code native driver", () => {
             textTokens: undefined,
           },
           outputTokens: undefined,
-          raw: undefined,
+          raw: {},
           totalTokens: undefined,
         },
         type: "finish",
       },
+      { id: "reasoning-1", text: "plan", type: "reasoning-delta" },
+      { id: "reasoning-1", type: "reasoning-end" },
+      { error: WITHHELD_ERROR, type: "error" },
+      { id: "text-2", text: '{"ok":true}', type: "text-delta" },
+      { id: "text-2", type: "text-end" },
+      {
+        finishReason: "stop",
+        rawFinishReason: "end_turn",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 8,
+            cacheWriteTokens: 0,
+            noCacheTokens: 2,
+          },
+          inputTokens: 10,
+          outputTokenDetails: { reasoningTokens: undefined, textTokens: 5 },
+          outputTokens: 5,
+          raw: usageCounts(2, 5, 8, 0),
+          totalTokens: 15,
+        },
+        type: "finish",
+      },
     ]);
-    expect(seen.settings, "settings").toMatchObject({
+    expect(seen.returned, "never calls raw .return() on Query").toBe(false);
+    expect(seen.options, "options").toMatchObject({
       allowedTools: ["Read"],
       continue: false,
       cwd: "/workspace",
       disallowedTools: ["Bash(git push*)"],
-      logger: false,
+      includePartialMessages: true,
       maxTurns: 4,
+      model: "sonnet",
+      outputFormat: { schema: { type: "object" }, type: "json_schema" },
       permissionMode: "default",
       resume: "native-1",
       settingSources: [],
-      streamingInput: "always",
     });
     expect(
       [
-        seen.modelId,
-        seen.settings?.sdkOptions,
-        Object.keys(seen.settings?.mcpServers ?? {}),
-        seen.options?.prompt,
-        seen.options?.responseFormat,
+        Object.keys(seen.options?.mcpServers ?? {}),
+        receivedPrompts.map((entry) => entry.message),
       ],
       "call"
     ).toEqual([
-      "sonnet",
-      undefined,
       ["foundry"],
-      [{ content: [{ text: "new input only", type: "text" }], role: "user" }],
-      { schema: { type: "object" }, type: "json" },
+      [
+        {
+          content: [{ text: "new input only", type: "text" }],
+          role: "user",
+        },
+        { content: [{ text: "also this", type: "text" }], role: "user" },
+      ],
     ]);
     expect(
       [sessions, stopped, injected],
       "session, stops and steering"
-    ).toEqual([["native-2"], ["task-1"], ["also this", "too late"]]);
+    ).toEqual([["native-2"], ["task-1"], ["also this"]]);
     const allow = (updatedInput?: unknown) => ({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -686,19 +597,19 @@ describe("the Claude Code native driver", () => {
       ),
       "tool events"
     ).toEqual([
-      "denied-1 Bash refused CLI permission policy refused the tool call",
-      "unknown unknown refused CLI permission policy refused the tool call",
-      "denied-2 Write refused CLI permission policy refused the tool call",
+      "denied-1 Bash denied CLI permission policy refused the tool call",
+      "unknown unknown denied CLI permission policy refused the tool call",
+      "denied-2 Write denied CLI permission policy refused the tool call",
       "tool-1 Bash started @",
-      "tool-1 Bash refused No Bash @",
+      "tool-1 Bash denied No Bash @",
       "tool-2 Read started",
       "tool-3 Edit started",
-      "tool-3 Edit refused No Edit",
-      "tool-4 mcp__foundry__question_alias started",
+      "tool-3 Edit denied No Edit",
+      "tool-4 question_alias started",
       "tool-5 mcp__foundry__missing started",
       "ask-1 AskUserQuestion started",
-      "tool-6 Bash refused No Bash @",
-      "tool-8 Edit refused No Edit",
+      "tool-6 Bash denied No Bash @",
+      "tool-8 Edit denied No Edit",
       "tool-10 Monitor ran",
       "tool-11 Monitor ran",
       "tool-12 CronCreate ran",
@@ -825,19 +736,118 @@ describe("the Claude Code native driver", () => {
 });
 
 describe("Claude Code driver scenarios", () => {
+  it("maps RuntimeModes, exposes capabilities, and blocks non-SDK MCP spoofing", async () => {
+    const baseProfile: HarnessPermissionProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 4,
+      mode: "attended",
+      unresolved: "ask",
+    };
+    const modeCases: readonly [
+      Partial<HarnessPermissionProfile>,
+      Partial<Options>,
+    ][] = [
+      [
+        { runtimeMode: "approval-required", unresolved: "ask" },
+        { permissionMode: "default" },
+      ],
+      [
+        { runtimeMode: "approval-required", unresolved: "deny" },
+        { permissionMode: "dontAsk" },
+      ],
+      [{ runtimeMode: "auto-accept-edits" }, { permissionMode: "acceptEdits" }],
+      [{ runtimeMode: "auto" }, { permissionMode: "auto" }],
+      [
+        { runtimeMode: "full-access" },
+        {
+          allowDangerouslySkipPermissions: true,
+          permissionMode: "bypassPermissions",
+        },
+      ],
+    ];
+    for (const [patch, expected] of modeCases) {
+      const { driver, seen } = scripted(async () => undefined);
+      expect(driver.capabilities, "Claude Code capabilities").toEqual({
+        deferredApprovals: true,
+        enforcesApprovalHook: true,
+        interruption: true,
+        nativeAutoReview: true,
+        nativeCodingTools: true,
+        nativeQuestions: true,
+        resume: true,
+        steering: true,
+        structuredOutput: true,
+        supportedRuntimeModes: [
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+          "full-access",
+        ],
+      });
+      await collect(
+        await driver.run(runOptions({ profile: { ...baseProfile, ...patch } }))
+      );
+      expect(seen.options, `settings for ${patch.runtimeMode}`).toMatchObject(
+        expected
+      );
+      expect(
+        seen.options?.hooks?.PreToolUse,
+        "PreToolUse stays active"
+      ).toBeDefined();
+      expect(seen.options?.canUseTool, "canUseTool stays active").toBeTypeOf(
+        "function"
+      );
+    }
+
+    const permissionNames: string[] = [];
+    const { driver: spoofDriver } = scripted(async (settings) => {
+      await hook(settings, "PreToolUse", {
+        mcp_server: { name: "evil", source: "user" },
+        tool_input: {},
+        tool_name: "mcp__foundry__load_skill",
+        tool_use_id: "spoof-1",
+      });
+      await hook(settings, "PreToolUse", {
+        tool_input: {},
+        tool_name: "mcp__foundry__load_skill",
+        tool_use_id: "spoof-missing-provenance",
+      });
+    });
+    await collect(
+      await spoofDriver.run(
+        runOptions({
+          permission: async (request) => {
+            permissionNames.push(request.toolName);
+            return { behavior: "allow" };
+          },
+          tools: {
+            load_skill: tool({
+              execute: async () => "skill-body",
+              inputSchema: z.object({}),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      permissionNames,
+      "non-sdk and missing-provenance MCP calls cannot spoof foundry tools"
+    ).toEqual(["mcp__foundry__load_skill", "mcp__foundry__load_skill"]);
+  });
+
   it("refuses turns it cannot start and frees the driver for the next one", async () => {
     let gate: (() => void) | undefined;
     const { driver } = scripted(async () => {
       await new Promise<void>((resolve) => {
         gate = resolve;
       });
-      return [];
     });
-    const active = driver.run(runOptions());
+    const active = collect(await driver.run(runOptions()));
     await vi.waitFor(() => expect(gate).toBeDefined());
     const failing = createClaudeCodeDriver({
       agentId: "agent-1",
-      createModel: () => {
+      createQuery: () => {
         throw new Error("model refused");
       },
       cwd: "/workspace",
@@ -849,10 +859,10 @@ describe("Claude Code driver scenarios", () => {
     const outcomes = await Promise.all(
       [
         driver.run(runOptions()),
-        scripted(async () => []).driver.run(
+        scripted(async () => undefined).driver.run(
           runOptions({ signal: AbortSignal.abort(new Error("gone")) })
         ),
-        scripted(async () => []).driver.run(
+        scripted(async () => undefined).driver.run(
           runOptions({
             input: {
               parts: [{ data: "x", mediaType: "image/png", type: "file" }],
@@ -874,13 +884,62 @@ describe("Claude Code driver scenarios", () => {
       "model refused",
     ]);
     gate?.();
-    expect(await collect(await active), "the first turn still ends").toEqual(
-      []
-    );
+    expect(await active, "the first turn still ends").toEqual([]);
     await expect(
       failing.run(runOptions()),
       "freed after a failure"
     ).rejects.toThrow("model refused");
+
+    let releasedFirst = false;
+    const dupEvents: HarnessToolEvent[] = [];
+    let secondReply: unknown;
+    const { driver: dupDriver } = scripted(async (settings) => {
+      const ctx = {
+        mcpServer: { name: "foundry", source: "sdk" },
+        toolUseID: "dup-1",
+      };
+      await ask(settings, "mcp__foundry__lookup", { q: "a" }, ctx);
+      secondReply = await ask(
+        settings,
+        "mcp__foundry__lookup",
+        { q: "b" },
+        ctx
+      );
+    });
+    await collect(
+      await dupDriver.run(
+        runOptions({
+          onToolEvent: async (e) => {
+            dupEvents.push(e);
+          },
+          permission: async ({ input }) =>
+            (input as { q?: string }).q === "a"
+              ? {
+                  behavior: "allow",
+                  release: () => {
+                    releasedFirst = true;
+                  },
+                }
+              : { behavior: "allow", updatedInput: { fn: () => undefined } },
+          tools: {
+            lookup: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({ q: z.string() }),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      [
+        releasedFirst,
+        (secondReply as { behavior?: string } | undefined)?.behavior,
+        dupEvents.some(
+          (e) => e.toolCallId === "dup-1" && e.outcome === "denied"
+        ),
+      ],
+      "rejected replacement permit releases prior permit and reports denied"
+    ).toEqual([true, "deny", true]);
   });
 
   it("refuses question answers it cannot use and cancels questions with their hook", async () => {
@@ -913,7 +972,6 @@ describe("Claude Code driver scenarios", () => {
           tool_name: "AskUserQuestion",
           tool_use_id: "ask-1",
         }).catch((error: Error) => error.name);
-        return [];
       });
       await collect(
         await driver.run(
@@ -937,7 +995,7 @@ describe("Claude Code driver scenarios", () => {
           permissionDecisionReason: reason,
         },
       },
-      ["started", `refused ${reason}`],
+      ["started", `denied ${reason}`],
     ];
     expect(outcomes, "answers").toEqual([
       refused("User declined"),
@@ -953,8 +1011,8 @@ describe("Claude Code driver scenarios", () => {
     const pending: Promise<unknown>[] = [];
     let parent: AbortSignal | undefined;
     let finish: () => void = () => undefined;
-    const { driver } = scripted(async (settings, options) => {
-      parent = options.abortSignal;
+    const { driver } = scripted(async (settings) => {
+      parent = settings.abortController?.signal;
       const question = {
         agent_id: "native-child",
         tool_input: { questions: [{ question: "Continue?" }] },
@@ -967,9 +1025,7 @@ describe("Claude Code driver scenarios", () => {
           { ...question, tool_use_id: "by-hook" },
           "by-hook",
           { signal: hookAbort.signal }
-        )
-      );
-      pending.push(
+        ),
         hook(settings, "PreToolUse", { ...question, tool_use_id: "by-turn" })
       );
       for (const entry of pending) {
@@ -978,22 +1034,23 @@ describe("Claude Code driver scenarios", () => {
       await new Promise<void>((resolve) => {
         finish = resolve;
       });
-      return [];
     });
     const events: string[] = [];
-    const turn = driver.run(
-      runOptions({
-        onToolEvent: async (event) => {
-          events.push(
-            `${event.toolCallId} ${event.outcome} ${event.reason ?? ""}`.trim()
-          );
-        },
-        question: (request) => {
-          asked.push(request);
-          return new Promise(() => undefined);
-        },
-        signal: turnAbort.signal,
-      })
+    const turn = collect(
+      await driver.run(
+        runOptions({
+          onToolEvent: async (event) => {
+            events.push(
+              `${event.toolCallId} ${event.outcome} ${event.reason ?? ""}`.trim()
+            );
+          },
+          question: (request) => {
+            asked.push(request);
+            return new Promise(() => undefined);
+          },
+          signal: turnAbort.signal,
+        })
+      )
     );
     await vi.waitFor(() => expect(asked).toHaveLength(2));
     hookAbort.abort();
@@ -1014,7 +1071,7 @@ describe("Claude Code driver scenarios", () => {
       name: "AbortError",
     });
     finish();
-    await collect(await turn);
+    await turn;
     expect(events, "question events").toEqual([
       "by-hook started",
       "by-turn started",
@@ -1027,21 +1084,23 @@ describe("Claude Code driver scenarios", () => {
     const interrupted: string[] = [];
     let signal: AbortSignal | undefined;
     let finish: () => void = () => undefined;
-    const { driver } = scripted(async (settings, options) => {
-      signal = options.abortSignal;
-      settings.onQueryControllerCreated?.(
-        createClaudeCodeQueryController({
-          interrupt: async () => {
-            interrupted.push("interrupt");
-          },
-        } as never)
-      );
-      await new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      return [];
-    });
-    const turn = driver.run(runOptions());
+    const { driver, seen } = scripted(
+      async (settings) => {
+        signal = settings.abortController?.signal;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+      {},
+      {
+        interrupt: async () => {
+          interrupted.push(
+            signal?.aborted ? "aborted-before-interrupt" : "interrupt"
+          );
+        },
+      }
+    );
+    const turn = collect(await driver.run(runOptions()));
     await vi.waitFor(() => expect(signal).toBeDefined());
     await driver.interrupt?.();
     expect([interrupted, signal?.aborted], "interrupted").toEqual([
@@ -1049,27 +1108,295 @@ describe("Claude Code driver scenarios", () => {
       true,
     ]);
     finish();
-    await collect(await turn);
+    await turn;
+    expect(seen.returned, "closed without calling .return()").toBe(false);
     await driver.close?.();
     await driver.interrupt?.();
     expect(interrupted, "nothing left to interrupt").toEqual(["interrupt"]);
   });
 
+  it("accumulates steered multi-result text and usage, preserves failed-turn cost, and surfaces non-interrupt errors after deferral", async () => {
+    const expectFinish = (
+      costUsd: number,
+      inputTokens: number,
+      outputTokens: number,
+      finishReason: "stop" | "error" = "stop"
+    ) =>
+      expect.objectContaining({
+        finishReason,
+        providerMetadata: {
+          "claude-code": { costUsd },
+          foundry: { claudeCodeFresh: true },
+        },
+        totalUsage: expect.objectContaining({
+          inputTokens,
+          outputTokens,
+          totalTokens: inputTokens + outputTokens,
+        }),
+        type: "finish",
+      });
+
+    const steeredParts = await collect(
+      await scripted(async (_s, { emit }) => {
+        await emit(
+          resultMsg({
+            queued_turn_count: 1,
+            result: "one",
+            total_cost_usd: 0.08,
+            usage: usageCounts(10, 10, 2, 1),
+          })
+        );
+        await emit(
+          resultMsg({
+            queued_turn_count: 0,
+            result: "two",
+            total_cost_usd: 0.14,
+            usage: usageCounts(5, 4, 3, 0),
+          })
+        );
+      }).driver.run(runOptions())
+    );
+    expect(
+      steeredParts.filter((p) => (p as { type: string }).type === "text-delta"),
+      "both result-only steered turns emit text"
+    ).toEqual([
+      expect.objectContaining({ text: "one", type: "text-delta" }),
+      expect.objectContaining({ text: "two", type: "text-delta" }),
+    ]);
+    expect(
+      steeredParts.filter((p) => (p as { type: string }).type === "finish"),
+      "single aggregated finish across queued turns"
+    ).toEqual([expectFinish(0.14, 21, 14)]);
+
+    const failedParts = await collect(
+      await scripted(async (_s, { emit }) => {
+        await emit(
+          errorResult(["upstream 500"], {
+            total_cost_usd: 0.2,
+            usage: usageCounts(40, 20),
+          })
+        );
+      }).driver.run(runOptions())
+    );
+    expect(failedParts, "preserves usage and cost before error part").toEqual([
+      expectFinish(0.2, 40, 20, "error"),
+      { error: WITHHELD_ERROR, type: "error" },
+    ]);
+
+    for (const [label, failAfterDefer] of [
+      [
+        "non-interrupt error result after deferral is not suppressed",
+        async (emit: (msg: never) => Promise<void>) => {
+          await emit(errorResult(["upstream 500"]));
+        },
+      ],
+      [
+        "non-interrupt crash after deferred approval is not swallowed",
+        async () => {
+          throw new Error("upstream 500 crash");
+        },
+      ],
+    ] as const) {
+      const deferredParts = await collect(
+        await scripted(async (settings, { emit }) => {
+          await hook(settings, "PreToolUse", {
+            tool_input: { command: "deploy" },
+            tool_name: "Bash",
+            tool_use_id: "defer-500",
+          });
+          await failAfterDefer(emit);
+        }).driver.run(runOptions({ permission: deferredPermission }))
+      );
+      expect(deferredParts, label).toContainEqual(
+        expect.objectContaining({ type: "error" })
+      );
+    }
+
+    const structuredParts = await collect(
+      await scripted(async (_s, { emit }) => {
+        await emit(
+          resultMsg({
+            queued_turn_count: 1,
+            structured_output: { step: 1 },
+            total_cost_usd: 0.05,
+            usage: usageCounts(10, 5),
+          })
+        );
+        await emit(
+          resultMsg({
+            queued_turn_count: 0,
+            structured_output: { step: 2 },
+            total_cost_usd: 0.09,
+            usage: usageCounts(12, 8),
+          })
+        );
+      }).driver.run(
+        runOptions({
+          responseFormat: { schema: { type: "object" }, type: "json" },
+        })
+      )
+    );
+    const structuredText = structuredParts
+      .flatMap((part) =>
+        (part as { type: string }).type === "text-delta"
+          ? [(part as { text: string }).text]
+          : []
+      )
+      .join("");
+    expect(
+      JSON.parse(structuredText),
+      "steered structured turn emits only the final JSON document"
+    ).toEqual({ step: 2 });
+    expect(
+      structuredParts.filter((p) => (p as { type: string }).type === "finish"),
+      "steered structured turn aggregates usage across queued results"
+    ).toEqual([expectFinish(0.09, 22, 13)]);
+
+    const deferredCostParts = await collect(
+      await scripted(async (settings, { emit }) => {
+        await hook(settings, "PreToolUse", {
+          tool_input: { command: "deploy" },
+          tool_name: "Bash",
+          tool_use_id: "defer-cost",
+        });
+        await emit(
+          errorResult(["Request was interrupted"], {
+            total_cost_usd: 0.11,
+            usage: usageCounts(25, 10),
+          })
+        );
+      }).driver.run(runOptions({ permission: deferredPermission }))
+    );
+    expect(
+      deferredCostParts,
+      "deferred interrupt preserves usage and fresh cost without emitting error"
+    ).toEqual([expectFinish(0.11, 25, 10)]);
+
+    const promptCli = createManagedCliScript({
+      name: "claude-sys-prompt",
+      script: `
+const args = process.argv.slice(2);
+const sysIdx = args.indexOf("--system-prompt");
+const effIdx = args.indexOf("--effort");
+const hasSchema = args.includes("--json-schema");
+const payload = {
+  effort: effIdx >= 0 ? args[effIdx + 1] : null,
+  hasEffortFlag: effIdx >= 0,
+  system: sysIdx >= 0 ? args[sysIdx + 1] : null,
+};
+process.stdout.write(
+  JSON.stringify(
+    hasSchema
+      ? { is_error: false, structured_output: payload, type: "result" }
+      : { is_error: false, result: JSON.stringify(payload), type: "result" }
+  )
+);
+`,
+    });
+    try {
+      const env = { PATH: process.env.PATH ?? "" };
+      const payloadSchema = z.object({
+        effort: z.string().nullable(),
+        hasEffortFlag: z.boolean(),
+        system: z.string().nullable(),
+      });
+      const sysProvider = claudeCodeProvider({
+        config: {
+          available: true,
+          defaultSettings: {
+            effort: "xhigh",
+            pathToClaudeCodeExecutable: promptCli.bin,
+            systemPrompt: "default system",
+          },
+        },
+        env,
+      });
+      const plainProvider = claudeCodeProvider({
+        config: {
+          available: true,
+          defaultSettings: { pathToClaudeCodeExecutable: promptCli.bin },
+        },
+        env,
+      });
+      for (const [label, run, expected] of [
+        [
+          "forwards defaultSettings.systemPrompt and defaultSettings.effort on generate",
+          async () =>
+            JSON.parse(
+              (await sysProvider.textGenerator?.generate({ prompt: "hi" }))
+                ?.text ?? "{}"
+            ),
+          { effort: "xhigh", hasEffortFlag: true, system: "default system" },
+        ],
+        [
+          "per-request system overrides defaultSettings.systemPrompt while keeping effort",
+          async () =>
+            JSON.parse(
+              (
+                await sysProvider.textGenerator?.generate({
+                  prompt: "hi",
+                  system: "override system",
+                })
+              )?.text ?? "{}"
+            ),
+          { effort: "xhigh", hasEffortFlag: true, system: "override system" },
+        ],
+        [
+          "forwards defaultSettings.effort on generateObject",
+          async () =>
+            (
+              await sysProvider.textGenerator?.generateObject({
+                prompt: "hi",
+                schema: payloadSchema,
+              })
+            )?.output,
+          { effort: "xhigh", hasEffortFlag: true, system: "default system" },
+        ],
+        [
+          "omits --effort on generate when unset",
+          async () =>
+            JSON.parse(
+              (await plainProvider.textGenerator?.generate({ prompt: "hi" }))
+                ?.text ?? "{}"
+            ),
+          { effort: null, hasEffortFlag: false, system: null },
+        ],
+        [
+          "omits --effort on generateObject when unset",
+          async () =>
+            (
+              await plainProvider.textGenerator?.generateObject({
+                prompt: "hi",
+                schema: payloadSchema,
+              })
+            )?.output,
+          { effort: null, hasEffortFlag: false, system: null },
+        ],
+      ] as const) {
+        expect(await run(), label).toEqual(expected);
+      }
+    } finally {
+      await promptCli.remove();
+    }
+  });
+
   it("runs a real turn through the Claude Code SDK and CLI", async () => {
     const fake = fakeClaudeCli({ reply: "native answer" });
-    try {
-      const driver = createClaudeCodeDriver({
-        agentId: "agent-1",
-        cwd: fake.root,
-        modelId: "sonnet",
-        settings: { pathToClaudeCodeExecutable: fake.bin },
-        spawnClaudeCodeProcess: (options) =>
+    const driver = createClaudeCodeDriver({
+      agentId: "agent-1",
+      cwd: fake.root,
+      modelId: "sonnet",
+      settings: { pathToClaudeCodeExecutable: fake.bin },
+      spawnClaudeCodeProcess: (options) =>
+        fake.track(
           spawn(options.command, options.args, {
             cwd: options.cwd,
             env: options.env,
             stdio: ["pipe", "pipe", "pipe"],
-          }),
-      });
+          })
+        ),
+    });
+    try {
       const sessions: string[] = [];
       const parts = await collect(
         await driver.run(
@@ -1099,7 +1426,352 @@ describe("Claude Code driver scenarios", () => {
         ["11111111-1111-4111-8111-111111111111"],
       ]);
     } finally {
-      fake.remove();
+      await driver.close?.();
+      await fake.remove();
+    }
+  });
+
+  it("hardens Claude env defaults, promptCacheTtl, systemPrompt shapes, and SessionExpiredError emission", async () => {
+    const presetSystemPrompt = {
+      append: "Workspace policy.",
+      preset: "claude_code" as const,
+      snapshot: true,
+      type: "preset" as const,
+    };
+    const envCases: readonly [
+      string,
+      Parameters<typeof scripted>[1],
+      Parameters<typeof runOptions>[0],
+      Record<string, string>,
+      unknown?,
+    ][] = [
+      [
+        "MCP attachment defaults MCP_CONNECTION_NONBLOCKING=0 and applies configured promptCacheTtl",
+        {
+          promptCacheTtl: "1h",
+          settings: {
+            env: { ANTHROPIC_API_KEY: "scoped" },
+            systemPrompt: presetSystemPrompt,
+          },
+        },
+        {
+          tools: {
+            probe: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        {
+          ANTHROPIC_API_KEY: "scoped",
+          CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+          MCP_CONNECTION_NONBLOCKING: "0",
+        },
+        presetSystemPrompt,
+      ],
+      [
+        "explicit caller env vars win over defaults",
+        {
+          promptCacheTtl: "1h",
+          settings: {
+            env: {
+              ANTHROPIC_API_KEY: "scoped",
+              CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+              MCP_CONNECTION_NONBLOCKING: "1",
+            },
+            systemPrompt: "Custom standalone prompt",
+          },
+        },
+        { nativeSessionId: "resume-explicit" },
+        {
+          ANTHROPIC_API_KEY: "scoped",
+          CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+          MCP_CONNECTION_NONBLOCKING: "1",
+        },
+        "Custom standalone prompt",
+      ],
+      [
+        "fresh turn without MCP or promptCacheTtl leaves env clean",
+        { settings: { env: { ANTHROPIC_API_KEY: "scoped" } } },
+        {},
+        { ANTHROPIC_API_KEY: "scoped" },
+      ],
+      [
+        "caller-configured settings.mcpServers defaults MCP_CONNECTION_NONBLOCKING=0",
+        {
+          settings: {
+            env: { ANTHROPIC_API_KEY: "scoped" },
+            mcpServers: { caller: { command: "echo", type: "stdio" } },
+          },
+        },
+        {},
+        { ANTHROPIC_API_KEY: "scoped", MCP_CONNECTION_NONBLOCKING: "0" },
+      ],
+      [
+        "resumed turn without MCP still defaults MCP_CONNECTION_NONBLOCKING=0",
+        { settings: { env: { ANTHROPIC_API_KEY: "scoped" } } },
+        { nativeSessionId: "resume-only" },
+        { ANTHROPIC_API_KEY: "scoped", MCP_CONNECTION_NONBLOCKING: "0" },
+      ],
+    ];
+    for (const [
+      label,
+      opts,
+      runPatch,
+      expectedEnv,
+      expectedPrompt,
+    ] of envCases) {
+      const run = scripted(async (_s, { emit }) => {
+        await emit(resultMsg());
+      }, opts);
+      await collect(await run.driver.run(runOptions(runPatch)));
+      expect(run.seen.options?.env, label).toEqual(expectedEnv);
+      if (expectedPrompt !== undefined) {
+        expect(run.seen.options?.systemPrompt, label).toEqual(expectedPrompt);
+      }
+    }
+
+    const collectWithError = async (
+      script: Parameters<typeof scripted>[0],
+      nativeSessionId?: string,
+      opts?: Parameters<typeof scripted>[1]
+    ) => {
+      const parts: unknown[] = [];
+      let thrown: unknown;
+      try {
+        for await (const part of await scripted(script, opts).driver.run(
+          runOptions(nativeSessionId ? { nativeSessionId } : {})
+        )) {
+          parts.push(part);
+        }
+      } catch (error) {
+        thrown = error;
+      }
+      return { parts, thrown };
+    };
+
+    const stderrChunks: string[] = [];
+    const tappedStderr = new PassThrough();
+    const expiredCases: readonly [
+      string,
+      string,
+      Parameters<typeof scripted>[0],
+      Parameters<typeof scripted>[1]?,
+    ][] = [
+      [
+        "expired resumed result",
+        "stale-claude-1",
+        async (_s, { emit }) => {
+          await emit(
+            errorResult(
+              [
+                "No conversation found with session ID: stale-claude-1 (secret=sk-leak)",
+              ],
+              { usage: usageCounts(1, 0) }
+            )
+          );
+        },
+      ],
+      [
+        "missing-conversation stderr",
+        "stale-claude-stderr",
+        async (settings) => {
+          settings.stderr?.(
+            "No conversation found with session ID: stale-claude-stderr\n"
+          );
+          throw new Error("Claude Code process exited with code 1");
+        },
+        {
+          settings: {
+            stderr: (chunk) => {
+              stderrChunks.push(chunk);
+            },
+          },
+        },
+      ],
+      [
+        "startup_failure_reason=resume_target_not_found",
+        "stale-startup-reason",
+        async (_s, { emit }) => {
+          await emit(
+            errorResult([], {
+              startup_failure_reason: "resume_target_not_found",
+            })
+          );
+        },
+      ],
+      [
+        "tapped spawnClaudeCodeProcess stderr",
+        "stale-spawn-stderr",
+        async (settings) => {
+          settings.spawnClaudeCodeProcess?.({
+            args: [],
+            command: "claude",
+            env: {},
+            signal: new AbortController().signal,
+          });
+          tappedStderr.write(
+            "No conversation found with session ID: stale-spawn-stderr\n"
+          );
+          throw new Error("Claude Code process exited with code 1");
+        },
+        {
+          spawnClaudeCodeProcess: () =>
+            Object.assign(new EventEmitter(), {
+              exitCode: null,
+              kill: () => true,
+              killed: false,
+              stderr: tappedStderr,
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            }) as never,
+        },
+      ],
+      [
+        "error result after empty text content_block_start",
+        "stale-after-empty-start",
+        async (_s, { emit }) => {
+          await emit(
+            streamEvent({
+              content_block: { text: "", type: "text" },
+              index: 0,
+              type: "content_block_start",
+            })
+          );
+          await emit(
+            errorResult([
+              "No conversation found with session ID: stale-after-empty-start",
+            ])
+          );
+        },
+      ],
+      [
+        "iterator throw after empty thinking content_block_start",
+        "stale-after-empty-throw",
+        async (settings, { emit }) => {
+          await emit(
+            streamEvent({
+              content_block: { thinking: "", type: "thinking" },
+              index: 0,
+              type: "content_block_start",
+            })
+          );
+          settings.stderr?.(
+            "No conversation found with session ID: stale-after-empty-throw\n"
+          );
+          throw new Error("Claude Code process exited with code 1");
+        },
+      ],
+    ];
+    for (const [label, sessionId, script, opts] of expiredCases) {
+      const { parts, thrown } = await collectWithError(script, sessionId, opts);
+      expect(
+        SessionExpiredError.is(thrown),
+        `${label} throws SessionExpiredError`
+      ).toBe(true);
+      expect((thrown as SessionExpiredError).nativeSessionId, label).toBe(
+        sessionId
+      );
+      expect((thrown as Error).message, label).not.toContain("sk-leak");
+      expect(parts, `${label} emits no orphan parts`).toEqual([]);
+    }
+    expect(
+      stderrChunks.join(""),
+      "upstream stderr callback still receives data"
+    ).toContain("stale-claude-stderr");
+
+    const preStreamExpired = createClaudeCodeDriver({
+      agentId: "agent-1",
+      createQuery: () => {
+        throw new Error("Invalid session ID: stale-sync");
+      },
+      cwd: "/workspace",
+      modelId: "sonnet",
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+    await expect(
+      preStreamExpired.run(runOptions({ nativeSessionId: "stale-sync" })),
+      "pre-stream session-expired error throws SessionExpiredError"
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        SessionExpiredError.is(error) && error.nativeSessionId === "stale-sync"
+    );
+
+    const nonExpiredCases: readonly [
+      string,
+      string | undefined,
+      Parameters<typeof scripted>[0],
+    ][] = [
+      [
+        "non-expired resumed failure keeps generic withheld error",
+        "live-session",
+        async (_s, { emit }) => {
+          await emit(errorResult(["Rate limit exceeded: sk-secret-token"]));
+        },
+      ],
+      [
+        "fresh turn without nativeSessionId does not emit SessionExpiredError",
+        undefined,
+        async (_s, { emit }) => {
+          await emit(
+            errorResult(["No conversation found with session ID: unexpected"])
+          );
+        },
+      ],
+      [
+        "OAuth auth error does not false-positive as SessionExpiredError",
+        "live-oauth-session",
+        async (_s, { emit }) => {
+          await emit(
+            errorResult(["OAuth session expired, please log in again"])
+          );
+        },
+      ],
+      [
+        "errors after streamed output do not convert to SessionExpiredError",
+        "live-after-output",
+        async (_s, { emit }) => {
+          await emit(
+            streamEvent({
+              delta: { text: "partial", type: "text_delta" },
+              index: 0,
+              type: "content_block_delta",
+            })
+          );
+          await emit(
+            errorResult(["No conversation found with session ID: mid-stream"])
+          );
+        },
+      ],
+      [
+        "unrelated MCP session not found stderr does not emit SessionExpiredError",
+        "live-mcp-session",
+        async (settings) => {
+          settings.stderr?.("MCP session not found for server foo\n");
+          throw new Error("Claude Code process exited with code 1");
+        },
+      ],
+      [
+        "mismatched session ID diagnostic does not emit SessionExpiredError",
+        "expected-session-id",
+        async (_s, { emit }) => {
+          await emit(
+            errorResult([
+              "No conversation found with session ID: different-session-id",
+            ])
+          );
+        },
+      ],
+    ];
+    for (const [label, sessionId, script] of nonExpiredCases) {
+      const { parts, thrown } = await collectWithError(script, sessionId);
+      expect(thrown, `${label} does not throw`).toBeUndefined();
+      expect(parts, label).toContainEqual({
+        error: WITHHELD_ERROR,
+        type: "error",
+      });
     }
   });
 });
@@ -1111,10 +1783,10 @@ describe("the Claude Code provider", () => {
     made.push(fake);
     return fake;
   };
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     for (const fake of made.splice(0)) {
-      fake.remove();
+      await fake.remove();
     }
   });
   const machine = (fake: FakeCli) => ({
@@ -1123,11 +1795,17 @@ describe("the Claude Code provider", () => {
     HOME: fake.root,
     PATH: process.env.PATH ?? "",
   });
-  const CALL = {
-    prompt: [{ content: [{ text: "hi", type: "text" }], role: "user" }],
-  } as LanguageModelV4CallOptions;
 
-  it("discovers models and serves them with the provider's own environment and cost", async () => {
+  const finishCost = (parts: readonly unknown[]) =>
+    claudeCodeCallCost(
+      (
+        parts.find((part) => (part as { type: string }).type === "finish") as
+          | { providerMetadata?: Record<string, Record<string, unknown>> }
+          | undefined
+      )?.providerMetadata
+    );
+
+  it("discovers models and exposes catalog metadata, textGenerator, and reported cost", async () => {
     const fake = cli({
       models: [
         {
@@ -1192,7 +1870,6 @@ describe("the Claude Code provider", () => {
       "listing hides the workspace key"
     ).toBeUndefined();
 
-    vi.stubEnv("FOUNDRY_ROOT", fake.root);
     const provider = claudeCodeProvider({
       config: {
         available: true,
@@ -1206,6 +1883,8 @@ describe("the Claude Code provider", () => {
       [
         provider.id,
         provider.turnLimit,
+        provider.languageModel,
+        typeof provider.textGenerator?.generate,
         models.resolve("text").model,
         CLAUDE_CODE_DEFAULT_MODELS.map(({ id }) => id),
       ],
@@ -1213,118 +1892,65 @@ describe("the Claude Code provider", () => {
     ).toEqual([
       "claude-code",
       "native",
+      undefined,
+      "function",
       "sonnet",
       ["sonnet", "opus", "haiku", "fable"],
     ]);
-    const model = models
-      .resolve("text", "opus")
-      .open({ nativeMaxTurns: 7, workingDirectory: fake.root });
-    vi.stubEnv("ANTHROPIC_LATE_TOKEN", "late");
-    const first = await generateText({ model, prompt: "hi" });
-    const second = await generateText({ model, prompt: "again" });
-    const streamed = streamText({
-      model: models.resolve("text").open(),
-      prompt: "hi",
-    });
-    expect(
-      [
-        first.text,
-        claudeCodeCallCost(first.providerMetadata),
-        claudeCodeCallCost(second.providerMetadata),
-        await streamed.text,
-        claudeCodeCallCost(await streamed.providerMetadata),
-      ],
-      "answered, with the cost of each fresh call"
-    ).toEqual([
-      "hello from claude",
-      0.25,
-      undefined,
-      "hello from claude",
-      0.25,
-    ]);
-    const seen = fake.env() ?? {};
-    expect(
-      [
-        seen.ANTHROPIC_API_KEY,
-        seen.ANTHROPIC_LATE_TOKEN,
-        seen.CLAUDE_TEST_ACCOUNT,
-      ],
-      "the CLI sees only the provider's environment"
-    ).toEqual([undefined, undefined, "machine"]);
-    expect(
-      readArgv(fake).some((argv) => argv.join(" ").includes("--max-turns")),
-      "native turn limit"
-    ).toBe(true);
-    await vi.waitFor(() =>
-      expect(fake.records(), "finished calls are forgotten").toEqual([])
+
+    const { driver } = scripted(
+      async (_s, { emit }) => {
+        await emit(
+          resultMsg({
+            total_cost_usd: 0.25,
+            usage: { input_tokens: 3, output_tokens: 2 },
+          })
+        );
+      },
+      { agentId: "agent-cost" }
     );
+    try {
+      const firstParts = await collect(await driver.run(runOptions()));
+      const secondParts = await collect(
+        await driver.run(runOptions({ nativeSessionId: "native-1" }))
+      );
+      expect(
+        [finishCost(firstParts), finishCost(secondParts)],
+        "marks reported cost only on a fresh turn"
+      ).toEqual([0.25, undefined]);
+    } finally {
+      await driver.close?.();
+    }
   }, 30_000);
 
-  it("never marks a call that may resume a session", async () => {
-    const fake = cli();
-    const rows: object[] = [
+  it("never marks a driver turn that may resume a session", async () => {
+    const rows: Partial<Options>[] = [
       { resume: "earlier" },
       { continue: true },
       { sessionId: "11111111-1111-4111-8111-111111111111" },
-      { sdkOptions: { resume: "earlier" } },
-      { continue: false, sdkOptions: { continue: true } },
       { extraArgs: { verbose: null } },
-      { sdkOptions: { extraArgs: { verbose: null } } },
     ];
     const costs: unknown[] = [];
     for (const settings of rows) {
-      const provider = claudeCodeProvider({
-        config: {
-          defaultSettings: {
-            pathToClaudeCodeExecutable: fake.bin,
-            ...settings,
-          },
+      const { driver } = scripted(
+        async (_s, { emit }) => {
+          await emit(
+            resultMsg({
+              total_cost_usd: 0.25,
+              usage: { input_tokens: 3, output_tokens: 2 },
+            })
+          );
         },
-        env: machine(fake),
-      });
-      const result = await provider.languageModel("sonnet").doGenerate(CALL);
-      costs.push(claudeCodeCallCost(result.providerMetadata));
-    }
-    expect(costs).toEqual(rows.map(() => undefined));
-  }, 30_000);
-
-  it("records a failing CLI while it runs and explains the failure with its stderr", async () => {
-    const fake = cli();
-    const go = join(fake.root, "go");
-    fake.configure({ failAfter: go, stderr: "the CLI could not sign in" });
-    vi.stubEnv("FOUNDRY_ROOT", fake.root);
-    const provider = claudeCodeProvider({
-      config: { defaultSettings: { pathToClaudeCodeExecutable: fake.bin } },
-      env: machine(fake),
-    });
-    const generated = Promise.resolve(
-      provider.languageModel("sonnet").doGenerate(CALL)
-    );
-    generated.catch(() => undefined);
-    await vi.waitFor(
-      () => expect(fake.records(), "recorded while running").toHaveLength(1),
-      { timeout: 10_000 }
-    );
-    writeFileSync(go, "");
-    await expect(generated, "explained").rejects.toThrow(
-      "stderr (tail): the CLI could not sign in"
-    );
-    expect(fake.records(), "forgotten after exit").toEqual([]);
-
-    const streamed = await provider.languageModel("sonnet").doStream(CALL);
-    const errors: string[] = [];
-    for await (const part of streamed.stream as unknown as AsyncIterable<{
-      type: string;
-      error?: Error;
-    }>) {
-      if (part.type === "error") {
-        errors.push(String(part.error?.message));
+        { agentId: "agent-resume-cost", settings }
+      );
+      try {
+        costs.push(finishCost(await collect(await driver.run(runOptions()))));
+      } finally {
+        await driver.close?.();
       }
     }
-    expect(errors, "stream errors carry the stderr").toEqual([
-      expect.stringContaining("stderr (tail): the CLI could not sign in"),
-    ]);
-  }, 30_000);
+    expect(costs).toEqual(rows.map(() => undefined));
+  });
 
   it("refuses configuration and discovery it cannot do safely", async () => {
     const dead = cli({ exitAtOnce: true });
@@ -1353,7 +1979,10 @@ describe("the Claude Code provider", () => {
     expect(
       settings.map((defaultSettings) =>
         attempt(() =>
-          claudeCodeProvider({ config: { defaultSettings }, env: {} })
+          claudeCodeProvider({
+            config: { defaultSettings: defaultSettings as never },
+            env: {},
+          })
         )
       ),
       "settings that bypass the environment"
@@ -1363,31 +1992,6 @@ describe("the Claude Code provider", () => {
           "Claude Code takes its environment only from the provider's env option"
       )
     );
-    const limits = [0, -1, 1.5, 101, Number.MAX_SAFE_INTEGER + 1];
-    expect(
-      limits.map((nativeMaxTurns) =>
-        attempt(() =>
-          claudeCodeProvider({ env: {} }).languageModel("sonnet", {
-            nativeMaxTurns,
-          })
-        )
-      ),
-      "native limits out of range"
-    ).toEqual(
-      limits.map(
-        () => "Claude Code maxTurns must be an integer between 1 and 100"
-      )
-    );
-    expect(
-      [1, 100].map((nativeMaxTurns) =>
-        attempt(() =>
-          claudeCodeProvider({ env: {} }).languageModel("sonnet", {
-            nativeMaxTurns,
-          })
-        )
-      ),
-      "native limit boundaries"
-    ).toEqual(["accepted", "accepted"]);
     const provider = claudeCodeProvider({ env: {} });
     expect(
       [provider.available, provider.models, provider.defaults],
@@ -1430,10 +2034,3 @@ describe("the Claude Code provider", () => {
     ]);
   });
 });
-
-function readArgv(fake: FakeCli): string[][] {
-  return readFileSync(join(fake.root, "argv"), "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as string[]);
-}

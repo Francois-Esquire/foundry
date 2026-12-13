@@ -26,6 +26,11 @@ import type {
 import { normalizeUsage } from "../session/metadata";
 import { keptValue, stringifyValue } from "../session/serialize";
 
+import {
+  createDenialLog,
+  type DenialLog,
+  readToolDenialReason,
+} from "./denials";
 import { createEventQueue } from "./event-queue";
 import type { PartPolicy } from "./part-policy";
 import { applyPartPolicy } from "./part-policy";
@@ -43,6 +48,8 @@ type RegisteredApprovalRequestPart = Extract<
   { type: "tool-approval-request" }
 >;
 
+type FinishPart = Extract<StreamPart, { type: "finish" }>;
+
 export type StreamSource =
   | AsyncIterable<StreamPart>
   | Promise<AsyncIterable<StreamPart>>;
@@ -54,6 +61,7 @@ export interface TransformOptions<OUTPUT extends Output.Output = never> {
   clock?: () => number;
   commit?: (message: SessionMessage) => Promise<SessionMessage>;
   deadlineMs?: number;
+  denials?: DenialLog;
   discardEvents?: boolean;
   handlers?: StreamHandlers;
   isQuestionTool?: (toolName: string) => boolean;
@@ -165,9 +173,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         break;
       case "tool-result":
         handlers?.onToolResult?.({
-          isError: event.isError,
+          ...(event.isError === undefined ? {} : { isError: event.isError }),
           output: event.output,
-          preliminary: event.preliminary,
+          ...(event.preliminary === undefined
+            ? {}
+            : { preliminary: event.preliminary }),
+          ...(event.reason === undefined ? {} : { reason: event.reason }),
+          ...(event.status === undefined ? {} : { status: event.status }),
           toolCallId: event.toolCallId,
         });
         break;
@@ -204,7 +216,8 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let textBuf = "";
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
-    let finish: Extract<SdkStreamPart, { type: "finish" }> | undefined;
+    let finish: FinishPart | undefined;
+    const denials = options.denials ?? createDenialLog();
     let hasApprovalRequest = false;
     let hasDeferredQuestion = false;
     let yielded = false;
@@ -262,7 +275,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       error?: Error
     ): Promise<SessionMessage> => {
       await flushOpen(status === "error");
-      const metadata = buildMetadata(options.model, usageAcc, startedAt, clock);
+      const metadata = buildMetadata(
+        options.model,
+        usageAcc,
+        startedAt,
+        clock,
+        finish?.providerMetadata
+      );
       const assembled = assembleMessage(
         parts,
         status,
@@ -326,6 +345,9 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
 
     const approvalRequest = async (part: RegisteredApprovalRequestPart) => {
+      if (part.isAutomatic === true) {
+        return;
+      }
       const { approvalId, capability, signature, toolCall: call } = part;
       if (!capability) {
         throw new Error(
@@ -376,13 +398,34 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const stored = await append({
         isError: true,
         output,
+        status: "failed",
         toolCallId,
         type: "tool_result",
       });
       await emit({
         isError: true,
         output: stored.output,
+        status: "failed",
         toolCallId,
+        type: "tool-result",
+      });
+    };
+
+    const toolOutputDenied = async (
+      part: Extract<SdkStreamPart, { type: "tool-output-denied" }>
+    ) => {
+      const reason = denials.take(part.toolCallId);
+      const stored = await append({
+        ...(reason === undefined ? {} : { reason }),
+        status: "denied",
+        toolCallId: part.toolCallId,
+        type: "tool_result",
+      });
+      await emit({
+        output: undefined,
+        ...(stored.reason === undefined ? {} : { reason: stored.reason }),
+        status: "denied",
+        toolCallId: part.toolCallId,
         type: "tool-result",
       });
     };
@@ -426,6 +469,29 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       });
     };
 
+    const emitDeniedToolResult = async (
+      part: Extract<SdkStreamPart, { type: "tool-result" }>,
+      kept: Extract<SessionPart, { type: "tool_result" }>,
+      deniedReason: string
+    ) => {
+      const stored = await append({
+        output: kept.output,
+        reason: deniedReason,
+        status: "denied",
+        toolCallId: part.toolCallId,
+        type: "tool_result",
+      });
+      const emittedOutput =
+        options.partPolicy === undefined ? part.output : stored.output;
+      await emit({
+        output: emittedOutput,
+        reason: stored.reason,
+        status: "denied",
+        toolCallId: part.toolCallId,
+        type: "tool-result",
+      });
+    };
+
     const toolResult = async (
       part: Extract<SdkStreamPart, { type: "tool-result" }>
     ) => {
@@ -442,6 +508,12 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const kept = keptToolResult(part, (error) => {
         unkept ??= error;
       });
+      const loggedReason = denials.take(part.toolCallId);
+      const deniedReason = readToolDenialReason(part.output) ?? loggedReason;
+      if (deniedReason !== undefined) {
+        await emitDeniedToolResult(part, kept, deniedReason);
+        return;
+      }
       const stored = await append(kept);
       const fallbackOutput = kept.isError === true ? kept.output : part.output;
       const emittedOutput =
@@ -451,11 +523,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           ? {
               isError: true,
               output: emittedOutput,
+              status: "failed",
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
           : {
               output: emittedOutput,
+              status: "complete",
               toolCallId: part.toolCallId,
               type: "tool-result",
             }
@@ -465,11 +539,17 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     const harnessApprovalRequest = async (
       part: Extract<StreamPart, { type: "harness-approval-request" }>
     ) => {
+      if (part.approvalMode === "deferred") {
+        hasApprovalRequest = true;
+      }
       let emittedInput = part.input;
       if (options.partPolicy !== undefined) {
         const processed = await applyPartPolicy(
           {
             approvalId: part.approvalId,
+            ...(part.approvalMode === undefined
+              ? {}
+              : { approvalMode: part.approvalMode }),
             capability: part.capability,
             input: part.input,
             name: part.toolName,
@@ -531,6 +611,14 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           break;
         case "tool-approval-request":
           await approvalRequest(part);
+          break;
+        case "tool-approval-response":
+          if (!part.approved && part.reason !== undefined) {
+            denials.record(part.toolCall.toolCallId, part.reason);
+          }
+          break;
+        case "tool-output-denied":
+          await toolOutputDenied(part);
           break;
         case "harness-approval-request":
           await harnessApprovalRequest(part);
@@ -785,6 +873,7 @@ function keptToolResult(
   try {
     return {
       output: keepToolOutput(output, toolName, toolCallId),
+      status: "complete",
       toolCallId,
       type: "tool_result",
     };
@@ -794,6 +883,7 @@ function keptToolResult(
     return {
       isError: true,
       output: error.message,
+      status: "failed",
       toolCallId,
       type: "tool_result",
     };
@@ -910,7 +1000,8 @@ function buildMetadata(
   model: ModelRoute | undefined,
   usage: SessionUsage,
   startedAt: number,
-  clock: () => number
+  clock: () => number,
+  providerMetadata?: Record<string, Record<string, unknown>>
 ): MessageMetadata {
   const completedAt = clock();
   return {
@@ -919,6 +1010,9 @@ function buildMetadata(
           model: { id: model.id, provider: model.provider },
         }
       : {}),
+    ...(providerMetadata === undefined
+      ? {}
+      : { providerOptions: providerMetadata }),
     timing: { completedAt, durationMs: completedAt - startedAt, startedAt },
     usage,
   };

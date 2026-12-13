@@ -23,16 +23,22 @@ function vercelConfig(
 
 export const vercel = configurableProvider<z.infer<typeof VERCEL>>({
   catalog: () => [],
-  create: ({ defaults, env, id, models, settings }) => ({
-    dialect: direct,
-    provider: vercelProvider({
+  create: ({ defaults, env, id, models, settings }) => {
+    const provider = vercelProvider({
       config: vercelConfig(settings, env),
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
-    }),
-    usage: meteredAccount({ name: id }),
-  }),
+    });
+    return {
+      dialect: direct,
+      provider,
+      ...(provider.textGenerator
+        ? { textGenerator: provider.textGenerator }
+        : {}),
+      usage: meteredAccount({ name: id }),
+    };
+  },
   detect: ({ env }) =>
     env.AI_GATEWAY_API_KEY === undefined
       ? null

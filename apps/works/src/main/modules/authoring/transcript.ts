@@ -1,4 +1,4 @@
-import type { SessionEvent } from "@foundry/agents/session";
+import { type SessionEvent, toolResultStatus } from "@foundry/agents/session";
 import { type AuthoringItem, appendText } from "~/shared/authoring";
 
 export type TranscriptUpdate =
@@ -11,8 +11,7 @@ export type TranscriptUpdate =
 
 export function applySessionEvent(
   items: readonly AuthoringItem[],
-  event: SessionEvent,
-  policyDenied = false
+  event: SessionEvent
 ): TranscriptUpdate | null {
   if (event.type === "text-delta") {
     return {
@@ -36,7 +35,11 @@ export function applySessionEvent(
     };
   }
   if (event.type === "tool-result" && !event.preliminary) {
-    const denial = policyDenied ? deniedReason(event.output) : undefined;
+    const status = toolResultStatus(event);
+    const denial =
+      status === "denied"
+        ? (event.reason ?? "Tool call execution denied.")
+        : undefined;
     return {
       items: items.map((item) => {
         if (item.kind !== "tool" || item.id !== event.toolCallId) {
@@ -45,7 +48,10 @@ export function applySessionEvent(
         if (denial !== undefined) {
           return { ...item, reason: denial, status: "denied" };
         }
-        return { ...item, status: event.isError ? "failed" : "complete" };
+        return {
+          ...item,
+          status: status === "failed" ? "failed" : "complete",
+        };
       }),
       kind: "turn",
     };
@@ -90,13 +96,4 @@ function isOpenInput(item: AuthoringItem): boolean {
     (item.kind === "question" || item.kind === "approval") &&
     item.status === "open"
   );
-}
-
-function deniedReason(output: unknown): string | undefined {
-  if (typeof output === "object" && output !== null) {
-    return "reason" in output && typeof output.reason === "string"
-      ? output.reason
-      : "Denied.";
-  }
-  return undefined;
 }

@@ -36,14 +36,31 @@ export async function codexSubscriptionTokens(
   env?: Readonly<Record<string, string>>
 ): Promise<{ accessToken: string; chatgptAccountId: string }> {
   const dir = env?.CODEX_HOME ?? join(env?.HOME ?? homedir(), ".codex");
-  let login: ReturnType<typeof codexLogin.safeParse> | undefined;
+  const authPath = join(dir, "auth.json");
+  let raw: string;
   try {
-    const raw = await readFile(join(dir, "auth.json"), "utf8");
-    login = codexLogin.safeParse(JSON.parse(raw));
-  } catch {
-    login = undefined;
+    raw = await readFile(authPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error(
+        "Codex subscription login is unavailable. Sign in with Codex on the host before starting a sandbox session.",
+        { cause: error }
+      );
+    }
+    throw new Error(`Failed to read Codex credentials from ${authPath}.`, {
+      cause: error,
+    });
   }
-  if (login?.success) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Failed to parse Codex credentials in ${authPath}.`, {
+      cause: error,
+    });
+  }
+  const login = codexLogin.safeParse(parsed);
+  if (login.success) {
     return {
       accessToken: login.data.tokens.access_token,
       chatgptAccountId: login.data.tokens.account_id,

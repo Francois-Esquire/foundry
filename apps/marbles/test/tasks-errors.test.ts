@@ -209,10 +209,8 @@ describe("a task command the database refuses", { timeout: 60_000 }, () => {
           name: "list",
         })
       )
-    ).toContain("marbles start");
-    expect(toolError(await change(client, "Refused"))).toContain(
-      "marbles start"
-    );
+    ).toMatch(NEWER);
+    expect(toolError(await change(client, "Refused"))).toMatch(NEWER);
   });
 
   it("says the database stayed busy, in one line", async () => {

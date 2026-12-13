@@ -294,7 +294,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
       guest.executable,
       "--version",
     ]);
-    expect(version.stdout).toContain("0.144.6");
+    expect(version.stdout).toContain("0.166.0");
     const child = prepareSandboxProcess(() =>
       requireSpawn(container)([guest.executable, "app-server"], {
         cwd: "/workspace",

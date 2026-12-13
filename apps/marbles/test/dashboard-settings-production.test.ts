@@ -25,24 +25,36 @@ import { applyTheme } from "~/tui/theme";
 import { testHome } from "./helpers/home";
 
 interface Captured {
+  attachOptions: Client.AttachOptions[];
+  connectCalls: number;
   controller?: AbortController;
+  disconnect?: () => void;
   extraWorkspaces: WorkspaceSummary[];
   failSnapshot: boolean;
+  readonly handlers: Map<string, Client.SubscriptionHandlers>;
+  launch?: (name: string, input: undefined) => Promise<string>;
   noWorkspaces: boolean;
+  offline: boolean;
   providerReviews?: boolean[];
   rollResult?: RollResult;
   rollSchedule?: (key: string) => Promise<void>;
   settings?: (changes: SettingsChange) => Promise<void>;
-  readonly subscribed: Set<string>;
+  snapshotCount: number;
+  snapshotStatus: string;
   readonly updates: DashboardSnapshot[];
 }
 
 const captured = vi.hoisted(
   (): Captured => ({
+    attachOptions: [],
+    connectCalls: 0,
     extraWorkspaces: [],
     failSnapshot: false,
+    handlers: new Map(),
     noWorkspaces: false,
-    subscribed: new Set(),
+    offline: false,
+    snapshotCount: 0,
+    snapshotStatus: "ready",
     updates: [],
   })
 );
@@ -53,9 +65,11 @@ vi.mock("~/tui/app", () => ({
     return Promise.resolve({
       close: () => undefined,
       connect: (host: {
+        launch?: (name: string, input: undefined) => Promise<string>;
         settings?: (changes: SettingsChange) => Promise<void>;
         rollSchedule?: (key: string) => Promise<void>;
       }) => {
+        captured.launch = host.launch;
         captured.settings = host.settings;
         captured.rollSchedule = host.rollSchedule;
       },
@@ -80,64 +94,98 @@ vi.mock("~/tui/app", () => ({
 
 vi.mock("~/workspace/host", () => ({ hostWorkspace: vi.fn() }));
 
-vi.mock("~/process/client", async (importOriginal) => ({
-  ...(await importOriginal<typeof Client>()),
-  connect: () => {
-    const summary = (root: string): WorkspaceSummary => ({
-      config: null,
-      id: "ws",
-      root,
-      state: "ready",
-    });
-    let attached: WorkspaceSummary | undefined;
-    return Promise.resolve({
-      attach: (source: string) => {
-        attached = summary(source);
-        return Promise.resolve(attached);
-      },
-      close: () => undefined,
-      closed: new Promise(() => undefined),
-      subscribe: (id: string) => {
-        captured.subscribed.add(id);
-        return () => captured.subscribed.delete(id);
-      },
-      workspace: (target: WorkspaceSummary) =>
-        ({
-          actions: {},
-          roll: () => Promise.resolve(captured.rollResult ?? { lines: [] }),
-          snapshot: () =>
-            captured.failSnapshot
-              ? Promise.reject(new Error("workspace unreachable"))
-              : Promise.resolve({
-                  definitions: [],
-                  feed: [],
-                  mode: "live",
-                  runs: [],
-                  status: "ready",
-                  triggers: [],
-                  workspace: "ws",
-                  workspaceConfig: {
-                    configPath: join(target.root, ".foundry", "marbles"),
-                    indexPath: null,
-                    pools: ["default"],
-                    profile: "default",
-                    sandbox: "off",
-                    sourceKind: "directory" as const,
-                    workspaceName: "ws",
-                    worktree: "off",
-                  },
-                  workspaceId: target.id,
-                }),
-        }) as unknown as WorkspaceConnection,
-      workspaces: () =>
-        Promise.resolve(
-          attached && !captured.noWorkspaces
-            ? [attached, ...captured.extraWorkspaces]
-            : []
-        ),
-    });
-  },
-}));
+vi.mock("~/process/client", async (importOriginal) => {
+  const original = await importOriginal<typeof Client>();
+  return {
+    ...original,
+    connect: () => {
+      captured.connectCalls += 1;
+      if (captured.offline) {
+        return Promise.reject(new original.NoProcessError("offline"));
+      }
+      const summary = (root: string): WorkspaceSummary => ({
+        config: null,
+        id: "ws",
+        root,
+        state: "ready",
+      });
+      let attached: WorkspaceSummary | undefined;
+      let isClosed = false;
+      const closed = Promise.withResolvers<Client.Disconnect>();
+      captured.disconnect = () => {
+        isClosed = true;
+        closed.resolve({ kind: "stopped" });
+      };
+      const requireOpen = <T>(work: () => Promise<T>): Promise<T> =>
+        isClosed ? Promise.reject(new Error("the connection closed")) : work();
+      return Promise.resolve({
+        attach: (source: string, options: Client.AttachOptions = {}) => {
+          captured.attachOptions.push(options);
+          attached = summary(source);
+          return Promise.resolve(attached);
+        },
+        close: () => {
+          isClosed = true;
+        },
+        closed: closed.promise,
+        subscribe: (id: string, handlers: Client.SubscriptionHandlers) => {
+          captured.handlers.set(id, handlers);
+          return () => {
+            captured.handlers.delete(id);
+          };
+        },
+        workspace: (target: WorkspaceSummary) =>
+          ({
+            actions: {
+              launch: () => requireOpen(() => Promise.resolve("rn-1")),
+            },
+            roll: () =>
+              requireOpen(() =>
+                Promise.resolve(captured.rollResult ?? { lines: [] })
+              ),
+            snapshot: () => {
+              captured.snapshotCount += 1;
+              return captured.failSnapshot
+                ? Promise.reject(new Error("workspace unreachable"))
+                : Promise.resolve({
+                    definitions: [
+                      {
+                        description: "Greet",
+                        id: "greet",
+                        kind: "step",
+                        name: "greet",
+                      },
+                    ],
+                    feed: [],
+                    mode: "live",
+                    runs: [],
+                    status: captured.snapshotStatus,
+                    triggers: [],
+                    workspace: "ws",
+                    workspaceConfig: {
+                      configPath: join(target.root, ".foundry", "marbles"),
+                      indexPath: null,
+                      pools: ["default"],
+                      profile: "default",
+                      sandbox: "off",
+                      sourceKind: "directory" as const,
+                      workspaceName: "ws",
+                      worktree: "off",
+                    },
+                    workspaceId: target.id,
+                  });
+            },
+          }) as unknown as WorkspaceConnection,
+        workspaces: () =>
+          Promise.resolve(
+            attached && !captured.noWorkspaces
+              ? [attached, ...captured.extraWorkspaces]
+              : []
+          ),
+      });
+    },
+  };
+});
 
 const DARK_BACKGROUND = "#10141b";
 const LIGHT_BACKGROUND = "#f6f9fc";
@@ -153,7 +201,15 @@ async function useHome(providers: boolean) {
   vi.stubEnv(SPAWN_RECORD_ENV, home.env[SPAWN_RECORD_ENV]);
   ({ state } = home.layout);
   captured.updates.length = 0;
+  captured.attachOptions = [];
+  captured.connectCalls = 0;
+  captured.disconnect = undefined;
+  captured.handlers.clear();
+  captured.launch = undefined;
+  captured.offline = false;
   captured.settings = undefined;
+  captured.snapshotCount = 0;
+  captured.snapshotStatus = "ready";
   captured.controller = undefined;
   captured.providerReviews = [];
   captured.rollSchedule = undefined;
@@ -161,7 +217,6 @@ async function useHome(providers: boolean) {
   captured.extraWorkspaces = [];
   captured.failSnapshot = false;
   captured.noWorkspaces = false;
-  captured.subscribed.clear();
   await mkdir(state, { recursive: true });
 }
 
@@ -295,23 +350,26 @@ it("stops following a workspace once it leaves the list", async () => {
     { config: null, id: "gone", root: join(dir, "gone"), state: "ready" },
   ];
   captured.failSnapshot = true;
+  captured.handlers.get("ws")?.generation?.();
   await vi.waitFor(() => {
-    expect(captured.subscribed.has("gone")).toBe(true);
+    expect(captured.handlers.has("gone")).toBe(true);
   });
   captured.extraWorkspaces = [];
+  captured.handlers.get("ws")?.generation?.();
   await vi.waitFor(() => {
-    expect(captured.subscribed.has("gone")).toBe(false);
+    expect(captured.handlers.has("gone")).toBe(false);
   });
-  expect(captured.subscribed.has("ws")).toBe(true);
+  expect(captured.handlers.has("ws")).toBe(true);
 });
 
 it("shows the workspace stopped and follows nothing once the last one is detached", async () => {
   await open();
-  expect(captured.subscribed.has("ws")).toBe(true);
+  expect(captured.handlers.has("ws")).toBe(true);
   captured.noWorkspaces = true;
   captured.failSnapshot = true;
+  captured.handlers.get("ws")?.generation?.();
   await vi.waitFor(() => {
-    expect(captured.subscribed.size).toBe(0);
+    expect(captured.handlers.size).toBe(0);
   });
   await vi.waitFor(() => {
     expect(shown()?.status).toBe(
@@ -346,4 +404,62 @@ it("forwards read-only workspaceConfig and updates machine providers through set
   expect(
     shown()?.settings?.providers?.find((entry) => entry.id === "codex")?.enabled
   ).toBe(true);
+});
+
+it("preserves lastSnapshot during reload, refreshes promptly on changed notifications, and passively reconnects offline", async () => {
+  const settings = await open();
+  const initialCount = captured.snapshotCount;
+
+  captured.handlers.get("ws")?.workspace?.({
+    config: null,
+    id: "ws",
+    root: join(dir, "workspace"),
+    state: "reloading",
+  });
+  expect(shown()?.status).toBe("workspace reloading");
+  expect(shown()?.definitions).toHaveLength(1);
+
+  captured.snapshotStatus = "after-change";
+  captured.handlers.get("ws")?.workspace?.({
+    config: null,
+    id: "ws",
+    root: join(dir, "workspace"),
+    state: "ready",
+  });
+  captured.handlers.get("ws")?.changed?.();
+  await vi.waitFor(
+    () => {
+      expect(shown()?.status).toBe("after-change");
+      expect(captured.snapshotCount).toBeGreaterThan(initialCount);
+    },
+    { timeout: 500 }
+  );
+
+  captured.offline = true;
+  captured.disconnect?.();
+  await vi.waitFor(() => {
+    expect(shown()?.status).toBe("daemon offline — reconnecting...");
+  });
+  expect(shown()?.definitions).toHaveLength(1);
+  await expect(captured.rollSchedule?.("daily")).rejects.toThrow(
+    "the connection closed"
+  );
+  await expect(captured.launch?.("greet", undefined)).rejects.toThrow(
+    "the connection closed"
+  );
+  await change(settings, { theme: "light" });
+  expect(shown()?.settings?.theme).toBe("light");
+  expect(shown()?.status).toBe("daemon offline — reconnecting...");
+
+  captured.snapshotStatus = "reconnected";
+  captured.offline = false;
+  await vi.waitFor(
+    () => {
+      expect(shown()?.status).toBe("reconnected");
+      expect(captured.connectCalls).toBeGreaterThanOrEqual(2);
+    },
+    { timeout: 4000 }
+  );
+  expect(captured.attachOptions.at(-1)?.setup).toBeUndefined();
+  await expect(captured.launch?.("greet", undefined)).resolves.toBe("rn-1");
 });

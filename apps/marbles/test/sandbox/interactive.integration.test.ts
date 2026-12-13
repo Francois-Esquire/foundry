@@ -23,8 +23,11 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
       "claude-code": "sonnet",
       codex: "gpt-5.5",
     }[harness];
-    const questionTool =
-      harness === "claude-code" ? "AskUserQuestion" : "ask_user";
+    const questionTool = {
+      builtin: "ask_user",
+      "claude-code": "AskUserQuestion",
+      codex: "your native user-input tool",
+    }[harness];
     let bodies = 0;
     let phase = 0;
     let session: Session | undefined;

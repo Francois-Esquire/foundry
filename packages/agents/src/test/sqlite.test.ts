@@ -388,6 +388,39 @@ const SHAPE_REFUSALS: [SessionStoreWrite, string][] = [
     "putMessages[0].parts[0].scope: holds",
   ],
   [
+    {
+      putMessages: [
+        message("m", "a", {
+          parts: [
+            {
+              status: "blocked",
+              toolCallId: "c",
+              type: "tool_result",
+            },
+          ],
+        }),
+      ],
+    },
+    "putMessages[0].parts[0].status: holds",
+  ],
+  [
+    {
+      putMessages: [
+        message("m", "a", {
+          parts: [
+            {
+              reason: 42,
+              status: "denied",
+              toolCallId: "c",
+              type: "tool_result",
+            },
+          ],
+        }),
+      ],
+    },
+    "putMessages[0].parts[0].reason: holds 42, not a string",
+  ],
+  [
     { putMessages: [message("m", "a", { role: "invalid" })] },
     'putMessages[0].role: holds "invalid", which is no role',
   ],
@@ -690,6 +723,21 @@ describe("SqliteSessionStore", () => {
             '[{"approvalId":"ap","approved":true,"scope":"forever","type":"tool_approval_response"}]',
         },
         "field parts[0].scope holds",
+      ],
+      [
+        "a tool_result with unknown status",
+        {
+          parts: '[{"type":"tool_result","toolCallId":"c","status":"blocked"}]',
+        },
+        "field parts[0].status holds",
+      ],
+      [
+        "a tool_result with non-string reason",
+        {
+          parts:
+            '[{"type":"tool_result","toolCallId":"c","status":"denied","reason":7}]',
+        },
+        "field parts[0].reason holds 7, not a string",
       ],
       [
         "a number too large for a double",

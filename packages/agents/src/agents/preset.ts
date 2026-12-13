@@ -84,7 +84,12 @@ export type AgentConfigurationFactory = (
   spec: AgentSpec
 ) => SessionHarnessSettings | Promise<SessionHarnessSettings>;
 
-type SessionSettings = Omit<SessionHarnessSettings, keyof AgentHarnessSettings>;
+type SessionSettings = Omit<
+  SessionHarnessSettings,
+  keyof AgentHarnessSettings
+> & {
+  store?: SessionStore;
+};
 
 interface Configuration {
   agent: AgentHarnessSettings;

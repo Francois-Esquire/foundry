@@ -250,6 +250,7 @@ export function recordGroup(
     }
   };
   let stopping: Promise<GroupStopResult> | undefined;
+  let onAbort: (() => void) | undefined;
   const stop = (): Promise<GroupStopResult> => {
     stopping ??= stopGroup(pid, system, {
       graceMs: options.graceMs ?? GROUP_GRACE_MS,
@@ -265,21 +266,128 @@ export function recordGroup(
           );
         }
       },
-    }).then((emptied) => {
-      if (emptied && record !== undefined && started !== undefined) {
-        forgetRecord(record, { pid, started });
-      }
-      return { emptied, saved };
-    });
+    })
+      .then((emptied) => {
+        if (emptied && record !== undefined && started !== undefined) {
+          forgetRecord(record, { pid, started });
+        }
+        return { emptied, saved };
+      })
+      .finally(() => {
+        if (onAbort !== undefined) {
+          options.signal?.removeEventListener("abort", onAbort);
+        }
+      });
     return stopping;
   };
-  options.signal?.addEventListener("abort", () => stop().catch(() => false), {
-    once: true,
-  });
+  if (options.signal !== undefined) {
+    if (options.signal.aborted) {
+      stop().catch(() => false);
+    } else {
+      onAbort = () => {
+        stop().catch(() => false);
+      };
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
   child.once("exit", () => {
     reaped = true;
     stop().catch(() => false);
   });
+  return stop;
+}
+
+const hasProcessExited = (
+  child: Pick<ChildProcess, "exitCode" | "signalCode">
+): boolean => child.exitCode !== null || child.signalCode !== null;
+
+function waitChildExit(
+  child: Pick<ChildProcess, "exitCode" | "off" | "once" | "signalCode">,
+  timeoutMs: number
+): Promise<boolean> {
+  if (hasProcessExited(child)) {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const done = (exited: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      child.off("close", onExit);
+      resolve(exited);
+    };
+    const onExit = () => done(true);
+    const timer = setTimeout(() => done(hasProcessExited(child)), timeoutMs);
+    timer.unref();
+    child.once("exit", onExit);
+    child.once("close", onExit);
+    if (hasProcessExited(child)) {
+      done(true);
+    }
+  });
+}
+
+export function recordManagedProcess(
+  child: Pick<
+    ChildProcess,
+    "exitCode" | "kill" | "off" | "once" | "pid" | "signalCode"
+  >,
+  options: RecordGroupOptions = {}
+): () => Promise<GroupStopResult> {
+  if (process.platform !== "win32") {
+    return recordGroup(child, options);
+  }
+  if (child.pid === undefined) {
+    return () => Promise.resolve({ emptied: true, saved: true });
+  }
+  recordChild(child, false, options);
+  const graceMs = options.graceMs ?? GROUP_GRACE_MS;
+  const killMs = options.killMs ?? GROUP_KILL_MS;
+  let stopping: Promise<GroupStopResult> | undefined;
+  let onAbort: (() => void) | undefined;
+  const detach = () => {
+    if (onAbort) {
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  };
+  const tryKill = (signal: NodeJS.Signals): boolean => {
+    try {
+      return child.kill(signal);
+    } catch {
+      return false;
+    }
+  };
+  const stop = (): Promise<GroupStopResult> => {
+    stopping ??= (async (): Promise<GroupStopResult> => {
+      if (hasProcessExited(child)) {
+        return { emptied: true, saved: true };
+      }
+      tryKill("SIGTERM");
+      if (await waitChildExit(child, graceMs)) {
+        return { emptied: true, saved: true };
+      }
+      if (!hasProcessExited(child)) {
+        tryKill("SIGKILL");
+      }
+      return { emptied: await waitChildExit(child, killMs), saved: true };
+    })().finally(detach);
+    return stopping;
+  };
+  if (options.signal !== undefined) {
+    if (options.signal.aborted) {
+      stop().catch(() => false);
+    } else {
+      onAbort = () => {
+        stop().catch(() => false);
+      };
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+  child.once("exit", detach);
   return stop;
 }
 
