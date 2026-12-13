@@ -134,14 +134,33 @@ export const HERMES_KNOWN_PROVIDER_NAMES: ReadonlySet<string> = new Set([
   "zhipu",
 ]);
 
+export const HERMES_NATIVE_CODING_TOOLS = [
+  "terminal",
+  "process",
+  "execute_code",
+  "read_file",
+  "write_file",
+  "patch",
+  "search_files",
+  "Bash",
+  "shell",
+  "Edit",
+  "Write",
+  "Read",
+  "Glob",
+  "Grep",
+] as const;
+
 export const HERMES_CAPABILITIES = {
   deferredApprovals: false,
   deferredQuestions: false,
   detach: false,
+  enforcesApprovalHook: false,
   interruption: true,
   nativeAutoReview: false,
   nativeCodingTools: true,
   nativeQuestions: false,
+  nativeTools: HERMES_NATIVE_CODING_TOOLS,
   resume: true,
   steering: false,
   structuredOutput: false,

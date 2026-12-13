@@ -1,5 +1,6 @@
 import { createMemoryAuthorization } from "@foundry/agents/authorization";
 import {
+  assertDriverEnforceable,
   createBuiltinCodingHarness,
   createDriverSession,
   type DriverSessionSettings,
@@ -2256,5 +2257,136 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       throughMessageId: priorReply.id,
       type: "harness_session",
     });
+  });
+
+  it("enforces driver policy preflight via capabilities and custom hooks preserving receiver", async () => {
+    const baseProfile: HarnessPermissionProfile = {
+      allowedTools: [],
+      disallowedTools: [],
+      maxSteps: 4,
+      mode: "attended",
+      unresolved: "ask",
+    };
+    const genericDriver: HarnessTurnDriver = {
+      capabilities: {
+        enforcesApprovalHook: false,
+        interruption: true,
+        nativeCodingTools: true,
+        nativeTools: ["write_file", "terminal"],
+        steering: false,
+      },
+      id: "generic-native",
+      async run() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("ok");
+          },
+        };
+      },
+    };
+    const baseAuth = createMemoryAuthorization();
+    await expect(
+      assertDriverEnforceable(genericDriver, {
+        agentId: "coder",
+        authorization: baseAuth,
+        hasCallerApprovalHook: true,
+        profile: baseProfile,
+        sessionId: "s-policy-hook",
+      }),
+      "generic capability guard rejects caller approvalHook"
+    ).rejects.toThrow("cannot enforce a caller approvalHook");
+
+    await expect(
+      assertDriverEnforceable(genericDriver, {
+        agentId: "coder",
+        authorization: baseAuth,
+        hasCallerApprovalHook: false,
+        profile: { ...baseProfile, disallowedTools: ["write_file"] },
+        sessionId: "s-policy-profile",
+      }),
+      "generic capability guard rejects disallowed native tool"
+    ).rejects.toThrow("cannot enforce Authorization deny");
+
+    const nativeAuth = createMemoryAuthorization();
+    await nativeAuth.restrict({
+      kind: "deny",
+      reason: "Block native write_file",
+      scope: {
+        action: "tool.call",
+        target: { kind: "exact", value: "write_file" },
+      },
+    });
+    await expect(
+      assertDriverEnforceable(genericDriver, {
+        agentId: "coder",
+        authorization: nativeAuth,
+        hasCallerApprovalHook: false,
+        profile: baseProfile,
+        sessionId: "s-policy-native",
+      }),
+      "generic capability guard rejects Authorization deny on native tool"
+    ).rejects.toThrow("cannot enforce Authorization deny");
+
+    const mcpOnlyAuth = createMemoryAuthorization();
+    await mcpOnlyAuth.restrict({
+      kind: "deny",
+      reason: "Block MCP lookup",
+      scope: {
+        action: "tool.call",
+        constraints: { source: { op: "eq", value: "mcp" } },
+        target: { kind: "exact", value: "lookup" },
+      },
+    });
+    await expect(
+      assertDriverEnforceable(genericDriver, {
+        agentId: "coder",
+        authorization: mcpOnlyAuth,
+        hasCallerApprovalHook: false,
+        profile: baseProfile,
+        sessionId: "s-policy-mcp",
+      }),
+      "generic capability guard allows MCP-only restrictions"
+    ).resolves.toBeUndefined();
+
+    class PrivateReceiverDriver implements HarnessTurnDriver {
+      readonly #blockedMode = "full-access";
+      readonly capabilities = { interruption: true, steering: false };
+      readonly id = "class-driver";
+      assertPolicyEnforceable(context: {
+        readonly profile: HarnessPermissionProfile;
+      }) {
+        if (context.profile.runtimeMode === this.#blockedMode) {
+          throw new Error("class receiver policy rejected");
+        }
+      }
+      async run() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("ok");
+          },
+        };
+      }
+    }
+    const classDriver = new PrivateReceiverDriver();
+    await expect(
+      assertDriverEnforceable(classDriver, {
+        agentId: "coder",
+        authorization: baseAuth,
+        hasCallerApprovalHook: false,
+        profile: { ...baseProfile, runtimeMode: "full-access" },
+        sessionId: "s-policy-class",
+      }),
+      "preserves driver receiver when calling assertPolicyEnforceable"
+    ).rejects.toThrow("class receiver policy rejected");
+    await expect(
+      assertDriverEnforceable(classDriver, {
+        agentId: "coder",
+        authorization: baseAuth,
+        hasCallerApprovalHook: false,
+        profile: baseProfile,
+        sessionId: "s-policy-class-ok",
+      }),
+      "allows class driver when custom policy passes"
+    ).resolves.toBeUndefined();
   });
 });

@@ -1,5 +1,3 @@
-import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
-import { guestSpawn } from "~/host/guest/drivers";
 import {
   buildHermesNeutralizationDotenv,
   HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
@@ -7,7 +5,9 @@ import {
   HERMES_UPSTREAM_ENV_KEYS,
   type HermesUpstreamEnvKey,
   type HermesUpstreamProvider,
-} from "~/host/local/hermes";
+} from "@foundry/models/providers/hermes";
+import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
+import { guestSpawn } from "~/host/guest/drivers";
 import {
   GUEST_SECURITY_ENVIRONMENT,
   type GuestAuthOptions,

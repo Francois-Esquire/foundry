@@ -17,7 +17,7 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { prepareGuest } from "~/host/guest/prepare";
 import { stateDatabase } from "~/layout";
 import { selectExecutor } from "~/lib/managers/executor";
@@ -270,7 +270,7 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
     providers: configuration,
     root,
     sandboxGuest: {
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest: async (box, options) => {
         const guest = await prepareGuest(box, {
           ...options,

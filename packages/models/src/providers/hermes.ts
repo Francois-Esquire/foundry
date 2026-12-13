@@ -15,9 +15,20 @@ export {
   HERMES_DEFAULT_POST_PROMPT_SETTLE_MS,
   HERMES_KNOWN_PROVIDER_NAMES,
   HERMES_MCP_SERVER_NAME,
+  HERMES_NATIVE_CODING_TOOLS,
   matchHermesFoundryMcpTool,
   resolveHermesArgv,
 } from "./hermes/driver";
+export {
+  buildHermesNeutralizationDotenv,
+  HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
+  HERMES_UPSTREAM_ENV_KEY_LIST,
+  HERMES_UPSTREAM_ENV_KEYS,
+  type HermesUpstreamEnvKey,
+  type HermesUpstreamProvider,
+  resolveHermesUpstreamEnvKey,
+  resolveHermesUpstreamProvider,
+} from "./hermes/env";
 export {
   type HermesModelsOptions,
   hermesModels,

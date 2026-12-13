@@ -3,7 +3,7 @@ import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import type { Container } from "@foundry/sandbox";
 import { beforeEach, expect, it, vi } from "vitest";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
@@ -33,13 +33,6 @@ vi.mock("@foundry/models/drivers/codex", async (importOriginal) => ({
     return { first: "party" };
   },
 }));
-vi.mock("~/host/guest/credentials", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/host/guest/credentials")>()),
-  guestAuth: (_harness: string, options: unknown) => {
-    seen.auth.push(options);
-    return { apiKey: "key", kind: "apiKey" };
-  },
-}));
 vi.mock("~/host/guest/prepare", () => ({
   prepareGuest: async () => ({
     environment: { HOME: "/guest" },
@@ -49,6 +42,23 @@ vi.mock("~/host/guest/prepare", () => ({
 vi.mock("~/lib/sandbox/session-state", () => ({
   assertGuestSessionState: async () => undefined,
 }));
+
+const testGuests = {
+  "claude-code": {
+    ...GUEST_HARNESSES["claude-code"],
+    authenticate: async (options: unknown) => {
+      seen.auth.push(options);
+      return { apiKey: "key", kind: "apiKey" as const };
+    },
+  },
+  codex: {
+    ...GUEST_HARNESSES.codex,
+    authenticate: async (options: unknown) => {
+      seen.auth.push(options);
+      return { apiKey: "key", kind: "apiKey" as const };
+    },
+  },
+};
 
 const container = {
   env: {},
@@ -62,7 +72,7 @@ function open(execution?: Execution, wireModelId?: string) {
     container,
     drivers: FIRST_PARTY_DRIVERS,
     ...(execution ? { execution } : {}),
-    guestAuth,
+    guests: testGuests,
     harness: "codex",
     hostCwd: process.cwd(),
     instructions: "inspect",
@@ -169,7 +179,7 @@ it("does not override a per-session Claude OAuth token with an execution API key
       driver: vi.fn(() => driver),
       harness: "claude-code",
     },
-    guestAuth,
+    guests: testGuests,
     harness: "claude-code",
     hostCwd: process.cwd(),
     instructions: "inspect",

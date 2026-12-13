@@ -11,7 +11,11 @@ import { inputText, nonEmpty, record } from "../../providers/harness/payload";
 import { executeAuthorizedTool } from "../../providers/harness/tool-exec";
 import type { DriverRun } from "../../providers/harness/tool-report";
 import { createCursorEvents } from "./events";
-import { CURSOR_CAPABILITIES, resolveCursorPosture } from "./policy";
+import {
+  assertCursorPolicyEnforceable,
+  CURSOR_CAPABILITIES,
+  resolveCursorPosture,
+} from "./policy";
 import {
   CURSOR_METHOD_NOT_FOUND_CODE,
   type CursorWorkerCustomTool,
@@ -574,6 +578,7 @@ export function createCursorDriver(
   };
 
   return {
+    assertPolicyEnforceable: assertCursorPolicyEnforceable,
     capabilities: CURSOR_CAPABILITIES,
     async close() {
       const livePeer = peer;

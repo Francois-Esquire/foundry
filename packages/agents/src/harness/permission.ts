@@ -35,12 +35,8 @@ import { Sessions } from "../session/sessions";
 import type { SessionStore } from "../store";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import { createProfileReconciler } from "./permission-profile";
-import { redactSecrets } from "./redact";
+import { redactHarnessSummary, summarizeHarnessInput } from "./redact";
 import { deriveInvocationId } from "./tool-compiler";
-
-const MAX_SUMMARY = 240;
-const MAX_DETAIL = 2000;
-const TRUNCATION_MARKER = "… [truncated]";
 
 interface AuthenticPermitRecord {
   readonly authorization: Authorization;
@@ -164,56 +160,6 @@ export type HarnessPermissionSettings = Omit<
 > & {
   store?: SessionStore;
 };
-
-export function summarizeHarnessInput(input: unknown): string {
-  if (typeof input === "string") {
-    return `[string: ${input.length} characters]`;
-  }
-  if (!input || typeof input !== "object") {
-    return `[${input === null ? "null" : typeof input}]`;
-  }
-  if (Array.isArray(input)) {
-    return `[array: ${input.length} items]`;
-  }
-  const keys = Object.keys(input)
-    .slice(0, 12)
-    .map((key) => key.slice(0, 40));
-  return redactHarnessSummary(`fields: ${keys.join(", ")}`);
-}
-
-function assertMaxLength(maxLength: number): void {
-  if (
-    maxLength !== Number.POSITIVE_INFINITY &&
-    (!Number.isSafeInteger(maxLength) || maxLength < 1)
-  ) {
-    throw new Error(
-      "Harness summary length must be a positive safe integer or Infinity."
-    );
-  }
-}
-
-export function redactHarnessSummary(
-  summary: string,
-  maxLength = MAX_SUMMARY
-): string {
-  assertMaxLength(maxLength);
-  return redactSecrets(summary).slice(0, maxLength);
-}
-
-export function redactHarnessDetail(
-  detail: string,
-  maxLength = MAX_DETAIL
-): string {
-  assertMaxLength(maxLength);
-  const redacted = redactSecrets(detail);
-  if (redacted.length <= maxLength) {
-    return redacted;
-  }
-  if (maxLength <= TRUNCATION_MARKER.length) {
-    return TRUNCATION_MARKER.slice(0, maxLength);
-  }
-  return `${redacted.slice(0, maxLength - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`;
-}
 
 function defaultDeferredMessage(toolName: string): string {
   return `Needs approval: ${toolName}. The request was recorded for a future run.`;

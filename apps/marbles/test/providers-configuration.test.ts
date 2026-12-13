@@ -9,7 +9,7 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { defineProvider } from "~/authoring/providers";
 import { environmentSnapshot } from "~/host/environment";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { prepareGuest } from "~/host/guest/prepare";
 import type {
   ProviderConfigurationOptions,
@@ -1828,7 +1828,7 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     providers,
     root,
     sandboxGuest: {
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest: async (box, options) => {
         const guest = await prepareGuest(box, {
           ...options,

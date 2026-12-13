@@ -1,18 +1,7 @@
-import { EventEmitter } from "node:events";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { Models } from "@foundry/models";
-import type { Container, SandboxPipedProcess } from "@foundry/sandbox";
+import type { Container } from "@foundry/sandbox";
 import { createUsage } from "@foundry/usage";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,22 +22,17 @@ import {
   createProviderUsageCache,
   gateUsage,
 } from "~/workspace/provider-usage";
+import {
+  createTempDirs,
+  fakePipedProcess,
+  makeGuestDriverSettings,
+  runDriverTurn,
+  writeExecutable,
+} from "./helpers/provider-fixtures";
 
-const dirs: string[] = [];
+const temps = createTempDirs();
 const GUEST_GEMINI_HOME_PATTERN =
   /^\/var\/lib\/foundry\/sessions\/[0-9a-f]{64}\/gemini$/;
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
-}
-
-function writeExecutable(path: string, body: string): string {
-  writeFileSync(path, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  chmodSync(path, 0o755);
-  return path;
-}
 
 function fakeAgyScript(logPath: string, usageCountPath: string): string {
   return `import { appendFileSync, writeFileSync } from "node:fs";
@@ -61,15 +45,10 @@ if (args[0] === "usage" && args[1] === "--json") {
     command: {
       name: "usage",
       data: {
-        groups: [
-          {
-            name: "Gemini",
-            buckets: [
-              { id: "g5", window: "5h", remaining_fraction: 0.75, reset_time: "2026-12-12T04:00:00Z" },
-              { id: "gw", window: "weekly", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" },
-            ],
-          },
-        ],
+        groups: [{ name: "Gemini", buckets: [
+          { id: "g5", window: "5h", remaining_fraction: 0.75, reset_time: "2026-12-12T04:00:00Z" },
+          { id: "gw", window: "weekly", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" },
+        ] }],
       },
     },
   }));
@@ -96,15 +75,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (req.method) seen.methods.push({ method: req.method, params: req.params });
   if (req.method === "initialize") {
     send({
-      id: req.id,
-      jsonrpc: "2.0",
+      id: req.id, jsonrpc: "2.0",
       result: {
-        agentCapabilities: {
-          _meta: { antigravity: { systemPrompt: { append: true } } },
-          loadSession: true,
-          mcpCapabilities: {},
-          sessionCapabilities: { resume: {} },
-        },
+        agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } }, loadSession: true, mcpCapabilities: {}, sessionCapabilities: { resume: {} } },
         protocolVersion: 1,
       },
     });
@@ -113,35 +86,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (req.method === "session/new") {
     writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(seen));
     send({
-      id: req.id,
-      jsonrpc: "2.0",
+      id: req.id, jsonrpc: "2.0",
       result: {
         configOptions: [
-          {
-            category: "model",
-            currentValue: "gemini-4-pro",
-            id: "model",
-            options: [
-              { name: "Gemini 4 Pro", value: "gemini-4-pro" },
-              { name: "Gemini 3 Flash", value: "gemini-3-flash" },
-            ],
-            type: "select",
-          },
-          {
-            category: "thought_level",
-            currentValue: "medium",
-            id: "thinking_level",
-            options: [
-              { name: "Medium", value: "medium" },
-              { name: "High", value: "high" },
-            ],
-            type: "select",
-          },
+          { category: "model", currentValue: "gemini-4-pro", id: "model", options: [{ name: "Gemini 4 Pro", value: "gemini-4-pro" }, { name: "Gemini 3 Flash", value: "gemini-3-flash" }], type: "select" },
+          { category: "thought_level", currentValue: "medium", id: "thinking_level", options: [{ name: "Medium", value: "medium" }, { name: "High", value: "high" }], type: "select" },
         ],
-        modes: {
-          availableModes: [{ id: "default" }, { id: "auto" }],
-          currentModeId: "default",
-        },
+        modes: { availableModes: [{ id: "default" }, { id: "auto" }], currentModeId: "default" },
         sessionId: "agy-sess-1",
       },
     });
@@ -149,17 +100,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: req.id, jsonrpc: "2.0", result: { configOptions: [] } });
   } else if (req.method === "session/prompt") {
     writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(seen));
-    send({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: "agy-sess-1",
-        update: {
-          content: { text: "antigravity-local-ok", type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        },
-      },
-    });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-sess-1", update: { content: { text: "antigravity-local-ok", type: "text" }, sessionUpdate: "agent_message_chunk" } } });
     send({ id: req.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } });
   }
 }`;
@@ -167,14 +108,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
+  temps.cleanup();
 });
 
 describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and fail-closed sandbox", () => {
   it("supports detect/list/create, gates usageAccess fail-closed, and runs local OAuth vs isolated API-key turns", async () => {
-    const root = tempDir("marbles-agy-");
+    const root = temps.tempDir("marbles-agy-");
     const binDir = join(root, "bin");
     mkdirSync(binDir, { recursive: true });
     const launchLog = join(root, "agy-launch.json");
@@ -183,6 +122,15 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       join(binDir, "agy"),
       fakeAgyScript(launchLog, usageLog)
     );
+    const readLaunch = () =>
+      JSON.parse(readFileSync(launchLog, "utf8")) as {
+        readonly argv: readonly string[];
+        readonly env: Record<string, string | null>;
+        readonly methods: {
+          readonly method: string;
+          readonly params?: Record<string, unknown>;
+        }[];
+      };
 
     vi.stubEnv("AMBIENT_SECRET", "must-not-leak");
     vi.stubEnv("GEMINI_API_KEY", "ambient-gemini-key");
@@ -266,17 +214,15 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     if (oauthInstance.usage) {
       rawUsage.add(oauthInstance.usage);
     }
-    const gated = gateUsage(rawUsage, () => usageAllowed);
     const cache = createProviderUsageCache({
       models: new Models({ providers: [oauthInstance.provider] }),
-      usage: gated,
+      usage: gateUsage(rawUsage, () => usageAllowed),
       usageAccess: () => usageAllowed,
     });
-
-    const deniedReport = await cache.read();
     expect(
-      deniedReport.accounts.find((entry) => entry.name === "antigravity")
-        ?.unsupported
+      (await cache.read()).accounts.find(
+        (entry) => entry.name === "antigravity"
+      )?.unsupported
     ).toContain("disabled in settings");
     expect(
       existsSync(usageLog),
@@ -284,8 +230,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     ).toBe(false);
 
     usageAllowed = true;
-    const allowedReport = await cache.read({ force: true });
-    const agyAccount = allowedReport.accounts.find(
+    const agyAccount = (await cache.read({ force: true })).accounts.find(
       (entry) => entry.name === "antigravity"
     );
     expect(agyAccount?.billing).toBe("allowance");
@@ -306,38 +251,12 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       signal: new AbortController().signal,
     });
     try {
-      const stream = await oauthDriver.run({
+      const { text } = await runDriverTurn(oauthDriver, {
         input: "hello oauth",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
         sessionId: "sess-agy-oauth",
-        signal: new AbortController().signal,
       });
-      let output = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          output += part.text;
-        }
-      }
-      expect(output).toBe("antigravity-local-ok");
-      const launch = JSON.parse(readFileSync(launchLog, "utf8")) as {
-        readonly argv: readonly string[];
-        readonly env: Record<string, string | null>;
-        readonly methods: {
-          readonly method: string;
-          readonly params?: Record<string, unknown>;
-        }[];
-      };
+      expect(text).toBe("antigravity-local-ok");
+      const launch = readLaunch();
       expect(launch.argv).toEqual([
         "acp",
         "--gemini-dir",
@@ -379,13 +298,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       "gemini-4-pro",
       "gemini-3-flash",
     ]);
-    const listLaunch = JSON.parse(readFileSync(launchLog, "utf8")) as {
-      readonly env: Record<string, string | null>;
-      readonly methods: {
-        readonly method: string;
-        readonly params?: Record<string, unknown>;
-      }[];
-    };
+    const listLaunch = readLaunch();
     expect(listLaunch.env.GEMINI_API_KEY).toBe("ambient-key-for-list");
     expect(listLaunch.env.GOOGLE_API_KEY).toBeNull();
     expect(listLaunch.env.GEMINI_HOME).not.toBe(hostGeminiHome);
@@ -439,9 +352,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       prompt: "short title",
     });
     expect(generated?.text).toBe("antigravity-local-ok");
-    const textGenLaunch = JSON.parse(readFileSync(launchLog, "utf8")) as {
-      readonly env: Record<string, string | null>;
-    };
+    const textGenLaunch = readLaunch();
     expect(textGenLaunch.env.GEMINI_API_KEY).toBe("scoped-gemini-key");
     expect(textGenLaunch.env.GOOGLE_API_KEY).toBeNull();
     expect(textGenLaunch.env.GEMINI_HOME).not.toBe(hostGeminiHome);
@@ -463,37 +374,12 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       signal: new AbortController().signal,
     });
     try {
-      const stream = await apiKeyDriver.run({
+      const { text } = await runDriverTurn(apiKeyDriver, {
         input: "hello api key",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
         sessionId: "sess-agy-key",
-        signal: new AbortController().signal,
       });
-      let apiKeyOutput = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          apiKeyOutput += part.text;
-        }
-      }
-      expect(apiKeyOutput).toBe("antigravity-local-ok");
-      const launch = JSON.parse(readFileSync(launchLog, "utf8")) as {
-        readonly env: Record<string, string | null>;
-        readonly methods: {
-          readonly method: string;
-          readonly params?: Record<string, unknown>;
-        }[];
-      };
+      expect(text).toBe("antigravity-local-ok");
+      const launch = readLaunch();
       expect(launch.env.AMBIENT_SECRET).toBeNull();
       expect(launch.env.GEMINI_API_KEY).toBe("scoped-gemini-key");
       expect(launch.env.GEMINI_HOME).not.toBe(hostGeminiHome);
@@ -528,35 +414,44 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       expect(ANTIGRAVITY_RESERVED_ENVIRONMENT).toContain(requiredKey);
     }
 
-    await expect(
-      authenticateAntigravityGuest({ env: { HOME: "/Users/me" } }),
-      "refuses host OAuth when no explicit API key exists"
-    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
-    await expect(
-      authenticateAntigravityGuest(
-        { env: { GEMINI_API_KEY: "ignored" } },
-        "oauth-personal"
-      ),
-      "refuses oauth-personal in sandbox"
-    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
-    await expect(
-      authenticateAntigravityGuest(
-        { env: { GEMINI_API_KEY: "ignored" } },
-        "oauth-business"
-      ),
-      "refuses oauth-business in sandbox"
-    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
-    await expect(
-      authenticateAntigravityGuest({ oauthToken: "host-oauth-token" }),
-      "refuses oauthToken override in sandbox"
-    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
-    await expect(
-      authenticateAntigravityGuest({
-        apiKey: "   ",
-        env: { GEMINI_API_KEY: "must-not-fall-back" },
-      }),
-      "blank explicit guest apiKey fails closed instead of falling through to env"
-    ).rejects.toThrow("refuse host OAuth / Keychain forwarding");
+    for (const [label, call] of [
+      [
+        "refuses host OAuth when no explicit API key exists",
+        () => authenticateAntigravityGuest({ env: { HOME: "/Users/me" } }),
+      ],
+      [
+        "refuses oauth-personal in sandbox",
+        () =>
+          authenticateAntigravityGuest(
+            { env: { GEMINI_API_KEY: "ignored" } },
+            "oauth-personal"
+          ),
+      ],
+      [
+        "refuses oauth-business in sandbox",
+        () =>
+          authenticateAntigravityGuest(
+            { env: { GEMINI_API_KEY: "ignored" } },
+            "oauth-business"
+          ),
+      ],
+      [
+        "refuses oauthToken override in sandbox",
+        () => authenticateAntigravityGuest({ oauthToken: "host-oauth-token" }),
+      ],
+      [
+        "blank explicit guest apiKey fails closed instead of falling through to env",
+        () =>
+          authenticateAntigravityGuest({
+            apiKey: "   ",
+            env: { GEMINI_API_KEY: "must-not-fall-back" },
+          }),
+      ],
+    ] as const) {
+      await expect(call(), label).rejects.toThrow(
+        "refuse host OAuth / Keychain forwarding"
+      );
+    }
 
     const googleOnlyInstance = antigravity.create({
       env: {
@@ -592,11 +487,11 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       authMethodId: "gemini-api-key",
       kind: "apiKey",
     });
-
-    const platformAuth = await authenticateAntigravityGuest({
-      env: { GOOGLE_API_KEY: "sandbox-google-key" },
-    });
-    expect(platformAuth).toEqual({
+    expect(
+      await authenticateAntigravityGuest({
+        env: { GOOGLE_API_KEY: "sandbox-google-key" },
+      })
+    ).toEqual({
       apiKey: "sandbox-google-key",
       authMethodId: "agent-platform",
       kind: "apiKey",
@@ -624,20 +519,12 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       processes: {
         spawn: vi.fn(async (argv: readonly string[], opts) => {
           spawnRequests.push({ argv, env: opts?.environment });
-          const stdin = new PassThrough();
-          const stdout = new PassThrough();
-          const stderr = new PassThrough();
-          const emitter = new EventEmitter();
-          let resolveExited!: (value: { exitCode: number | null }) => void;
-          const exited = new Promise<{ exitCode: number | null }>((resolve) => {
-            resolveExited = resolve;
-          });
+          const { proc } = fakePipedProcess();
           let pendingPromptId: number | undefined;
           let mcpConnectionId: string | undefined;
-          const writeJson = (payload: unknown): void => {
-            stdout.write(`${JSON.stringify(payload)}\n`);
-          };
-          const finishPrompt = (text: string): void => {
+          const writeJson = (payload: unknown) =>
+            proc.stdout.write(`${JSON.stringify(payload)}\n`);
+          const finishPrompt = (text: string) => {
             if (pendingPromptId === undefined) {
               return;
             }
@@ -660,7 +547,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
               result: { stopReason: "end_turn" },
             });
           };
-          stdin.on("data", (chunk: Buffer) => {
+          proc.stdin.on("data", (chunk: Buffer) => {
             for (const line of chunk.toString("utf8").split("\n")) {
               if (!line.trim()) {
                 continue;
@@ -753,18 +640,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
               }
             }
           });
-          return Object.assign(emitter, {
-            exited,
-            kill: () => {
-              stdout.end();
-              stderr.end();
-              resolveExited({ exitCode: 0 });
-              emitter.emit("exit", 0, null);
-            },
-            stderr,
-            stdin,
-            stdout,
-          }) as unknown as SandboxPipedProcess;
+          return proc;
         }),
       },
       row: { id: "ctr-1", nativeId: "vm-1" },
@@ -787,57 +663,31 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     expect(execCalls).toContainEqual(["test", "-f", "/opt/foundry/bin/agy"]);
     expect(execCalls).toContainEqual(["test", "-x", "/opt/foundry/bin/agy"]);
 
-    const guestDriver = await createAntigravityGuestDriver()({
-      auth: geminiAuth,
-      guest: prepared,
-      settings: {
-        agentId: "agent-guest",
-        container: fakeContainer,
-        execution: {
-          env: { GEMINI_API_KEY: "sandbox-gemini-key" },
-          guest: descriptor,
+    const openGuestDriver = (sessionId: string) =>
+      createAntigravityGuestDriver()({
+        auth: geminiAuth,
+        guest: prepared,
+        settings: makeGuestDriverSettings({
+          container: fakeContainer,
+          execution: {
+            env: { GEMINI_API_KEY: "sandbox-gemini-key" },
+            guest: descriptor,
+            harness: "antigravity",
+          },
           harness: "antigravity",
-        },
-        harness: "antigravity",
-        hostCwd: "/host",
-        instructions: "Guest rules.",
-        modelId: "gemini-4-pro",
-        options: {
-          authority: {} as never,
-          sandbox: {} as never,
-        },
-        provider: "antigravity",
-        sessionId: "sandbox-sess-1",
-        signal: new AbortController().signal,
-        store: {} as never,
-        write: () => undefined,
-      },
-    });
-    try {
-      const stream = await guestDriver.run({
-        input: "hello guest",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
-        sessionId: "sandbox-sess-1",
-        signal: new AbortController().signal,
+          instructions: "Guest rules.",
+          modelId: "gemini-4-pro",
+          sessionId,
+        }),
       });
-      let guestText = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          guestText += part.text;
-        }
-      }
-      expect(guestText).toBe("guest-ok");
+
+    const guestDriver = await openGuestDriver("sandbox-sess-1");
+    try {
+      const { text } = await runDriverTurn(guestDriver, {
+        input: "hello guest",
+        sessionId: "sandbox-sess-1",
+      });
+      expect(text).toBe("guest-ok");
       expect(spawnRequests[0]?.argv).toEqual([
         "/opt/foundry/bin/agy",
         "acp",
@@ -848,22 +698,9 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       ]);
 
       await expect(
-        guestDriver.run({
+        runDriverTurn(guestDriver, {
           input: "host tool in sandbox",
-          onActivity: async () => undefined,
-          onSessionId: async () => undefined,
-          onToolEvent: async () => undefined,
-          permission: async () => ({ behavior: "deny", message: "unused" }),
-          profile: {
-            allowedTools: [],
-            disallowedTools: [],
-            maxSteps: 5,
-            mode: "attended",
-            unresolved: "ask",
-          },
-          question: async () => ({ outcome: "declined", reason: "unused" }),
           sessionId: "sandbox-sess-1",
-          signal: new AbortController().signal,
           tools: {
             host_ping: tool({
               execute: async () => "pong",
@@ -878,52 +715,15 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     }
 
     guestState.advertiseAcpMcp = true;
-    const mcpGuestDriver = await createAntigravityGuestDriver()({
-      auth: geminiAuth,
-      guest: prepared,
-      settings: {
-        agentId: "agent-guest-mcp",
-        container: fakeContainer,
-        execution: {
-          env: { GEMINI_API_KEY: "sandbox-gemini-key" },
-          guest: descriptor,
-          harness: "antigravity",
-        },
-        harness: "antigravity",
-        hostCwd: "/host",
-        instructions: "Guest MCP rules.",
-        modelId: "gemini-4-pro",
-        options: {
-          authority: {} as never,
-          sandbox: {} as never,
-        },
-        provider: "antigravity",
-        sessionId: "sandbox-sess-mcp",
-        signal: new AbortController().signal,
-        store: {} as never,
-        write: () => undefined,
-      },
-    });
+    const mcpGuestDriver = await openGuestDriver("sandbox-sess-mcp");
     try {
-      const mcpStream = await mcpGuestDriver.run({
+      const { text } = await runDriverTurn(mcpGuestDriver, {
         input: "host tool over acp",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
         permission: async (request) =>
           request.toolName === "host_ping"
             ? { behavior: "allow" }
             : { behavior: "deny", message: "unused" },
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
         sessionId: "sandbox-sess-mcp",
-        signal: new AbortController().signal,
         tools: {
           host_ping: tool({
             execute: async () => {
@@ -934,13 +734,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
           }),
         },
       });
-      let mcpText = "";
-      for await (const part of mcpStream) {
-        if (part.type === "text-delta") {
-          mcpText += part.text;
-        }
-      }
-      expect(mcpText).toBe("guest-mcp-ok");
+      expect(text).toBe("guest-mcp-ok");
       expect(guestState.hostToolInvocations).toBe(1);
       expect(JSON.stringify(guestState.mcpToolResponse)).toContain("pong");
     } finally {

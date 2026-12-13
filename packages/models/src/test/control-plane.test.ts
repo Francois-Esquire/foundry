@@ -329,6 +329,7 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
         nativeAutoReview: true,
         nativeCodingTools: true,
         nativeQuestions: true,
+        nativeTools: ["Bash", "shell", "Write", "Edit", "fileChange"],
         resume: true,
         steering: true,
         structuredOutput: true,
@@ -517,6 +518,7 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
       });
       expect(claudeDriver.capabilities, "Claude Code capabilities").toEqual({
         deferredApprovals: true,
+        enforcesApprovalHook: true,
         interruption: true,
         nativeAutoReview: true,
         nativeCodingTools: true,
@@ -697,6 +699,7 @@ describe("control plane runtime, MCP tool server, RuntimeModes, and CLI text gen
     });
     expect(piDriver.capabilities, "Pi capabilities with nativeTools").toEqual({
       deferredApprovals: true,
+      enforcesApprovalHook: true,
       interruption: true,
       nativeAutoReview: false,
       nativeCodingTools: true,

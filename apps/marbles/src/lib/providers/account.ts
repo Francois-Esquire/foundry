@@ -1,5 +1,5 @@
 import type { HarnessTurnDriver } from "@foundry/core/agents";
-import type { Provider } from "@foundry/models";
+import type { Provider, TextGenerator } from "@foundry/models";
 import type {
   Execution,
   ProviderPlugin,
@@ -54,10 +54,9 @@ export function ambientProblem(
   liveEnv?: LiveEnvironment
 ): string | undefined {
   const live = liveDifference(patterns, env, liveEnv);
-  if (live.length > 0) {
-    return `reads the process environment, which holds another account in ${live.join(", ")} than the one supplied`;
-  }
-  return undefined;
+  return live.length > 0
+    ? `reads the process environment, which holds another account in ${live.join(", ")} than the one supplied`
+    : undefined;
 }
 
 function environmentAdmitter(
@@ -77,44 +76,101 @@ function environmentAdmitter(
   };
 }
 
-function guardDriver(
-  driver: HarnessTurnDriver,
-  admit: () => void
-): HarnessTurnDriver {
-  const methods = new Map<PropertyKey, unknown>();
-  const guardedRun: HarnessTurnDriver["run"] = (run) => {
-    admit();
-    return driver.run(run);
+function buildMemberDescriptor<T extends object>(
+  target: T,
+  key: PropertyKey,
+  desc: PropertyDescriptor,
+  enumerable: boolean,
+  override?: () => unknown
+): PropertyDescriptor {
+  if (override !== undefined) {
+    return "value" in desc
+      ? { configurable: true, enumerable, value: override() }
+      : { configurable: true, enumerable, get: override };
+  }
+  if (typeof desc.value === "function") {
+    return {
+      configurable: true,
+      enumerable,
+      value: desc.value.bind(target),
+      writable: desc.writable,
+    };
+  }
+  return {
+    configurable: true,
+    enumerable,
+    ...("get" in desc || "value" in desc
+      ? { get: () => Reflect.get(target, key, target) }
+      : {}),
+    ...(desc.set || desc.writable
+      ? { set: (value: unknown) => Reflect.set(target, key, value, target) }
+      : {}),
   };
-  return new Proxy(Object.create(null) as HarnessTurnDriver, {
-    get: (_, name) => {
-      if (name === "run") {
-        return guardedRun;
+}
+
+function propertyOwners(
+  target: object,
+  proto: object | null
+): readonly { readonly enumerable?: boolean; readonly obj: object }[] {
+  const owners: { readonly enumerable?: boolean; readonly obj: object }[] = [
+    { obj: target },
+  ];
+  for (
+    let cur = proto;
+    cur !== null && cur !== Object.prototype;
+    cur = Object.getPrototypeOf(cur)
+  ) {
+    owners.push({ enumerable: false, obj: cur });
+  }
+  return owners;
+}
+
+export function overrideMembers<T extends object>(
+  target: T,
+  overrides: Partial<Record<keyof T, () => unknown>>
+): T {
+  const proto = Object.getPrototypeOf(target);
+  const view = Object.create(proto) as T;
+  const seen = new Set<PropertyKey>();
+  for (const { enumerable: forcedEnumerable, obj } of propertyOwners(
+    target,
+    proto
+  )) {
+    for (const key of Reflect.ownKeys(obj)) {
+      if ((obj !== target && key === "constructor") || seen.has(key)) {
+        continue;
       }
-      const value = Reflect.get(driver, name, driver);
-      if (typeof value !== "function") {
-        return value;
+      seen.add(key);
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc) {
+        const override = Object.hasOwn(overrides, key)
+          ? overrides[key as keyof T]
+          : undefined;
+        Object.defineProperty(
+          view,
+          key,
+          buildMemberDescriptor(
+            target,
+            key,
+            desc,
+            forcedEnumerable ?? desc.enumerable === true,
+            override
+          )
+        );
       }
-      if (!methods.has(name)) {
-        methods.set(name, value.bind(driver));
-      }
-      return methods.get(name);
-    },
-    getOwnPropertyDescriptor: (_, name) => {
-      const descriptor = Reflect.getOwnPropertyDescriptor(driver, name);
-      if (!descriptor) {
-        return;
-      }
-      if (name === "run") {
-        return { ...descriptor, configurable: true, value: guardedRun };
-      }
-      return { ...descriptor, configurable: true };
-    },
-    getPrototypeOf: () => Reflect.getPrototypeOf(driver),
-    has: (_, name) => Reflect.has(driver, name),
-    ownKeys: () => Reflect.ownKeys(driver),
-    set: (_, name, value) => Reflect.set(driver, name, value, driver),
-  });
+    }
+  }
+  for (const key of Reflect.ownKeys(overrides)) {
+    const override = overrides[key as keyof T];
+    if (!seen.has(key) && override !== undefined) {
+      Object.defineProperty(view, key, {
+        configurable: true,
+        enumerable: true,
+        value: override(),
+      });
+    }
+  }
+  return view;
 }
 
 export function guardExecution(
@@ -128,22 +184,27 @@ export function guardExecution(
   const { assertAccount, localDriver } = execution;
   return {
     ...execution,
-    ...(assertAccount === undefined
-      ? {}
-      : {
+    ...(assertAccount
+      ? {
           assertAccount: (modelId, options) => {
             admit();
             return assertAccount(modelId, options);
           },
-        }),
-    ...(localDriver === undefined
-      ? {}
-      : {
+        }
+      : {}),
+    ...(localDriver
+      ? {
           localDriver: async (input) => {
             admit();
-            return guardDriver(await localDriver(input), admit);
+            const driver = await localDriver(input);
+            const guardedRun: HarnessTurnDriver["run"] = (run) => {
+              admit();
+              return driver.run(run);
+            };
+            return overrideMembers(driver, { run: () => guardedRun });
           },
-        }),
+        }
+      : {}),
   };
 }
 
@@ -151,92 +212,65 @@ export function refusingWhenChanged(
   provider: Provider,
   patterns: readonly string[],
   env: Environment,
-  liveEnv?: LiveEnvironment
+  liveEnv?: LiveEnvironment,
+  fallbackTextGenerator?: TextGenerator
 ): Provider {
   const admit = environmentAdmitter(provider.id, patterns, env, liveEnv);
-  const guardedLanguageModel = (): Provider["languageModel"] => {
-    const raw = Reflect.get(provider, "languageModel", provider);
-    if (typeof raw !== "function") {
-      return undefined;
-    }
-    const bound = raw.bind(provider) as NonNullable<Provider["languageModel"]>;
-    return (modelId, options) => {
-      const model = bound(modelId, options);
-      return {
-        doGenerate: async (call) => {
-          admit();
-          return await model.doGenerate(call);
-        },
-        doStream: async (call) => {
-          admit();
-          return await model.doStream(call);
-        },
-        modelId: model.modelId,
-        provider: model.provider,
-        specificationVersion: model.specificationVersion,
-        get supportedUrls() {
-          return model.supportedUrls;
-        },
+  const overrides: Partial<Record<keyof Provider, () => unknown>> = {};
+
+  if ("languageModel" in provider) {
+    overrides.languageModel = (): Provider["languageModel"] => {
+      const raw = Reflect.get(provider, "languageModel", provider);
+      if (typeof raw !== "function") {
+        return undefined;
+      }
+      const bound = raw.bind(provider) as NonNullable<
+        Provider["languageModel"]
+      >;
+      return (modelId, options) => {
+        const model = bound(modelId, options);
+        return {
+          doGenerate: async (call) => {
+            admit();
+            return await model.doGenerate(call);
+          },
+          doStream: async (call) => {
+            admit();
+            return await model.doStream(call);
+          },
+          modelId: model.modelId,
+          provider: model.provider,
+          specificationVersion: model.specificationVersion,
+          get supportedUrls() {
+            return model.supportedUrls;
+          },
+        };
       };
     };
-  };
-  const guardedTextGenerator = (): Provider["textGenerator"] => {
-    const raw = Reflect.get(provider, "textGenerator", provider) as
-      | Provider["textGenerator"]
-      | undefined;
-    if (raw === undefined) {
-      return undefined;
-    }
-    return {
-      generate: async (options) => {
-        admit();
-        return await raw.generate(options);
-      },
-      generateObject: async (options) => {
-        admit();
-        return await raw.generateObject(options);
-      },
+  }
+
+  if ("textGenerator" in provider || fallbackTextGenerator !== undefined) {
+    overrides.textGenerator = (): Provider["textGenerator"] => {
+      const raw =
+        (Reflect.get(provider, "textGenerator", provider) as
+          | Provider["textGenerator"]
+          | undefined) ?? fallbackTextGenerator;
+      return raw === undefined
+        ? undefined
+        : {
+            generate: async (options) => {
+              admit();
+              return await raw.generate(options);
+            },
+            generateObject: async (options) => {
+              admit();
+              return await raw.generateObject(options);
+            },
+          };
     };
-  };
-  const methods = new Map<PropertyKey, unknown>();
-  return new Proxy(Object.create(null) as Provider, {
-    get: (_, name) => {
-      if (name === "languageModel") {
-        return guardedLanguageModel();
-      }
-      if (name === "textGenerator") {
-        return guardedTextGenerator();
-      }
-      const value = Reflect.get(provider, name, provider);
-      if (typeof value !== "function") {
-        return value;
-      }
-      if (!methods.has(name)) {
-        methods.set(name, value.bind(provider));
-      }
-      return methods.get(name);
-    },
-    getOwnPropertyDescriptor: (_, name) => {
-      const descriptor = Reflect.getOwnPropertyDescriptor(provider, name);
-      if (!descriptor) {
-        return;
-      }
-      if (name === "languageModel" || name === "textGenerator") {
-        const guarded =
-          name === "languageModel"
-            ? guardedLanguageModel
-            : guardedTextGenerator;
-        return "value" in descriptor
-          ? { ...descriptor, configurable: true, value: guarded() }
-          : { ...descriptor, configurable: true, get: guarded };
-      }
-      return { ...descriptor, configurable: true };
-    },
-    getPrototypeOf: () => Reflect.getPrototypeOf(provider),
-    has: (_, name) => Reflect.has(provider, name),
-    ownKeys: () => Reflect.ownKeys(provider),
-    set: (_, name, value) => Reflect.set(provider, name, value, provider),
-  });
+  }
+
+  return overrideMembers(provider, overrides);
 }
 
 function isAccountName(patterns: readonly string[], name: string): boolean {
@@ -256,8 +290,7 @@ function liveDifference(
     return [];
   }
   const current = liveEnv();
-  const names = new Set([...Object.keys(env), ...Object.keys(current)]);
-  return [...names]
+  return [...new Set([...Object.keys(env), ...Object.keys(current)])]
     .filter(
       (name) => isAccountName(patterns, name) && current[name] !== env[name]
     )

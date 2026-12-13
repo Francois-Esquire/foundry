@@ -84,9 +84,9 @@ export interface HarnessAuthoritySettings {
 export interface DriverSessionSettings
   extends HarnessAuthoritySettings,
     PartPolicy {
-  allowLegacySessionBindingFallback?: boolean;
   clock?: () => number;
   handoffMaxBytes?: number;
+  hasCallerApprovalHook?: boolean;
   maxBuffer?: number;
   model: ModelRoute;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;

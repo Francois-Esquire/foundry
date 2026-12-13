@@ -16,6 +16,7 @@ import { Sessions } from "@foundry/agents/session";
 import { defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Models } from "@foundry/models";
+import { assertCodexPolicyEnforceable } from "@foundry/models/drivers/codex";
 import { simulateReadableStream, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -88,6 +89,9 @@ describe("local driver and control-plane routing", () => {
     ) => Promise<void> | void;
   }): HarnessTurnDriver {
     return {
+      ...(options.id === "codex"
+        ? { assertPolicyEnforceable: assertCodexPolicyEnforceable }
+        : {}),
       capabilities: {
         deferredApprovals: true,
         interruption: true,
@@ -205,6 +209,22 @@ describe("local driver and control-plane routing", () => {
       let builtinDecision: unknown;
       let deferredDecision: unknown;
 
+      const askPermit = (
+        run: Parameters<HarnessTurnDriver["run"]>[0],
+        source: "harness" | "mcp" | "skill",
+        toolName: string,
+        toolCallId: string,
+        input: Record<string, unknown>
+      ) =>
+        run.permission({
+          input,
+          sessionId: run.sessionId,
+          signal: run.signal,
+          source,
+          toolCallId,
+          toolName,
+        });
+
       const execution: Execution = {
         assertAccount,
         env: { SCOPED_KEY: "isolated-value" },
@@ -219,74 +239,60 @@ describe("local driver and control-plane routing", () => {
               seenTools.push(Object.keys(run.tools ?? {}).sort());
               seenRuntimeModes.push(run.profile.runtimeMode);
               if (turnAction === "skills-and-mcp") {
-                const listPermit = await run.permission({
-                  input: {},
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "skill",
-                  toolCallId: "tc-list",
-                  toolName: "list_skills",
-                });
-                expect(
-                  listPermit.behavior,
-                  "list_skills allowed by default grant"
-                ).toBe("allow");
-                skillListResult = await run.tools?.list_skills?.execute?.(
+                const runPermitted = async (
+                  source: "mcp" | "skill",
+                  toolName: string,
+                  toolCallId: string,
+                  args: Record<string, unknown>,
+                  label: string
+                ) => {
+                  const permit = await askPermit(
+                    run,
+                    source,
+                    toolName,
+                    toolCallId,
+                    args
+                  );
+                  expect(permit.behavior, label).toBe("allow");
+                  const out = await run.tools?.[toolName]?.execute?.(args, {
+                    context: {},
+                    messages: [],
+                    toolCallId,
+                  });
+                  if (permit.behavior === "allow") {
+                    permit.release?.();
+                  }
+                  return out;
+                };
+                skillListResult = await runPermitted(
+                  "skill",
+                  "list_skills",
+                  "tc-list",
                   {},
-                  { context: {}, messages: [], toolCallId: "tc-list" }
+                  "list_skills allowed by default grant"
                 );
-                if (listPermit.behavior === "allow") {
-                  listPermit.release?.();
-                }
-
-                const loadPermit = await run.permission({
-                  input: { name: "release-check" },
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "skill",
-                  toolCallId: "tc-load",
-                  toolName: "load_skill",
-                });
-                expect(
-                  loadPermit.behavior,
-                  "load_skill allowed by default grant"
-                ).toBe("allow");
-                skillLoadResult = await run.tools?.load_skill?.execute?.(
+                skillLoadResult = await runPermitted(
+                  "skill",
+                  "load_skill",
+                  "tc-load",
                   { name: "release-check" },
-                  { context: {}, messages: [], toolCallId: "tc-load" }
+                  "load_skill allowed by default grant"
                 );
-                if (loadPermit.behavior === "allow") {
-                  loadPermit.release?.();
-                }
-
-                const mcpPermit = await run.permission({
-                  input: { text: "hello-mcp" },
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "mcp",
-                  toolCallId: "tc-mcp",
-                  toolName: "fixture__echo",
-                });
-                expect(
-                  mcpPermit.behavior,
-                  "mcp tool allowed via hook/approve"
-                ).toBe("allow");
-                mcpResult = await run.tools?.fixture__echo?.execute?.(
+                mcpResult = await runPermitted(
+                  "mcp",
+                  "fixture__echo",
+                  "tc-mcp",
                   { text: "hello-mcp" },
-                  { context: {}, messages: [], toolCallId: "tc-mcp" }
+                  "mcp tool allowed via hook/approve"
                 );
-                if (mcpPermit.behavior === "allow") {
-                  mcpPermit.release?.();
-                }
               } else if (turnAction === "denied-skill") {
-                deniedSkillDecision = await run.permission({
-                  input: { name: "release-check" },
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "skill",
-                  toolCallId: "tc-denied-skill",
-                  toolName: "load_skill",
-                });
+                deniedSkillDecision = await askPermit(
+                  run,
+                  "skill",
+                  "load_skill",
+                  "tc-denied-skill",
+                  { name: "release-check" }
+                );
                 await run.onToolEvent({
                   agentId: "local-agent",
                   harness: executor.harness,
@@ -298,14 +304,13 @@ describe("local driver and control-plane routing", () => {
                   toolName: "load_skill",
                 });
               } else if (turnAction === "builtin-gate") {
-                builtinDecision = await run.permission({
-                  input: { command: "rm -rf /tmp/test" },
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "harness",
-                  toolCallId: "tc-bash",
-                  toolName: "Bash",
-                });
+                builtinDecision = await askPermit(
+                  run,
+                  "harness",
+                  "Bash",
+                  "tc-bash",
+                  { command: "rm -rf /tmp/test" }
+                );
                 if (
                   builtinDecision &&
                   (builtinDecision as { behavior: string }).behavior === "allow"
@@ -313,14 +318,13 @@ describe("local driver and control-plane routing", () => {
                   (builtinDecision as { release?: () => void }).release?.();
                 }
               } else if (turnAction === "defer-turn") {
-                deferredDecision = await run.permission({
-                  input: { command: "deploy" },
-                  sessionId: run.sessionId,
-                  signal: run.signal,
-                  source: "harness",
-                  toolCallId: "tc-defer",
-                  toolName: "Bash",
-                });
+                deferredDecision = await askPermit(
+                  run,
+                  "harness",
+                  "Bash",
+                  "tc-defer",
+                  { command: "deploy" }
+                );
               }
             },
             supportedRuntimeModes,
@@ -958,49 +962,80 @@ describe("local driver and control-plane routing", () => {
       await reopenedWithoutEditDeny.generate("Reopened after removing Edit");
       await reopenedWithoutEditDeny.harness?.close?.();
 
+      const codexRef = (id: string) => ({
+        id,
+        model: CODEX.model,
+        provider: CODEX.provider,
+      });
+      const grantDelegatedSubtree = async (
+        auth: ReturnType<typeof createMemoryAuthorization>,
+        opts: {
+          readonly childDigest?: string;
+          readonly childExpiresAt?: number;
+          readonly childTarget?:
+            | { readonly kind: "any" }
+            | { readonly kind: "exact"; readonly value: string };
+          readonly kind: "deny" | "require-direct-grant";
+          readonly parentExpiresAt?: number;
+          readonly reason: string;
+          readonly restrictTool: string;
+          readonly sessionId: string;
+        }
+      ) => {
+        const parent = await auth.grant({
+          canDelegate: true,
+          ...(opts.parentExpiresAt === undefined
+            ? {}
+            : { expiresAt: opts.parentExpiresAt }),
+          holder: agentPrincipalMatcher("orchestrator"),
+          issuer: HOST_APPROVER,
+          reason: `Parent for ${opts.sessionId}`,
+          requestedBy: agentPrincipal("orchestrator"),
+          scope: { action: "tool.call", target: { kind: "any" } },
+          sessionId: opts.sessionId,
+        });
+        const child = await auth.grant({
+          ...(opts.childExpiresAt === undefined
+            ? {}
+            : { expiresAt: opts.childExpiresAt }),
+          holder: agentPrincipalMatcher("codex-agent"),
+          issuer: agentPrincipal("orchestrator"),
+          parentIds: [parent.id],
+          reason: `Child for ${opts.sessionId}`,
+          requestedBy: agentPrincipal("codex-agent"),
+          scope: {
+            action: "tool.call",
+            ...(opts.childDigest === undefined
+              ? {}
+              : { constraintsDigest: opts.childDigest }),
+            target: opts.childTarget ?? { kind: "exact", value: "shell" },
+          },
+          sessionId: opts.sessionId,
+        });
+        const restriction = await auth.restrict({
+          appliesUnder: parent.id,
+          kind: opts.kind,
+          reason: opts.reason,
+          scope: {
+            action: "tool.call",
+            target: { kind: "exact", value: opts.restrictTool },
+          },
+        });
+        return { child, parent, restriction };
+      };
+
       await legacySessions.createSession({ id: "codex-grant-a" });
       await legacySessions.createSession({ id: "codex-grant-b" });
-      const parentGrantA = await codexAuth.grant({
-        canDelegate: true,
-        holder: agentPrincipalMatcher("orchestrator"),
-        issuer: HOST_APPROVER,
-        reason: "Parent grant for session A",
-        requestedBy: agentPrincipal("orchestrator"),
-        scope: {
-          action: "tool.call",
-          target: { kind: "any" },
-        },
-        sessionId: "codex-grant-a",
-      });
-      const childGrantA = await codexAuth.grant({
-        holder: agentPrincipalMatcher("codex-agent"),
-        issuer: agentPrincipal("orchestrator"),
-        parentIds: [parentGrantA.id],
-        reason: "Delegated grant for session A",
-        requestedBy: agentPrincipal("codex-agent"),
-        scope: {
-          action: "tool.call",
-          target: { kind: "exact", value: "shell" },
-        },
-        sessionId: "codex-grant-a",
-      });
-      const grantPathRestriction = await codexAuth.restrict({
-        appliesUnder: parentGrantA.id,
+      const grantA = await grantDelegatedSubtree(codexAuth, {
         kind: "require-direct-grant",
         reason: "Direct grant required under session A parent grant",
-        scope: {
-          action: "tool.call",
-          target: { kind: "exact", value: "shell" },
-        },
+        restrictTool: "shell",
+        sessionId: "codex-grant-a",
       });
       await expect(
         codexManager.session(codexAgent, {
           runtimeMode: "full-access",
-          session: {
-            id: "codex-grant-a",
-            model: CODEX.model,
-            provider: CODEX.provider,
-          },
+          session: codexRef("codex-grant-a"),
         }),
         "appliesUnder require-direct-grant blocks session A whose grant path includes parentGrantA"
       ).rejects.toThrow(
@@ -1008,57 +1043,26 @@ describe("local driver and control-plane routing", () => {
       );
       const sessionBUnaffected = await codexManager.session(codexAgent, {
         runtimeMode: "full-access",
-        session: {
-          id: "codex-grant-b",
-          model: CODEX.model,
-          provider: CODEX.provider,
-        },
+        session: codexRef("codex-grant-b"),
       });
       await sessionBUnaffected.generate("Session B unaffected by A grant path");
       await sessionBUnaffected.harness?.close?.();
-      await codexAuth.liftRestriction(grantPathRestriction.id);
-      await codexAuth.revoke({ grantId: childGrantA.id, kind: "grant" });
-      await codexAuth.revoke({ grantId: parentGrantA.id, kind: "grant" });
+      await codexAuth.liftRestriction(grantA.restriction.id);
+      await codexAuth.revoke({ grantId: grantA.child.id, kind: "grant" });
+      await codexAuth.revoke({ grantId: grantA.parent.id, kind: "grant" });
 
       let clockNow = 1000;
       const fixedClockAuth = createMemoryAuthorization({
         clock: () => clockNow,
       });
       await legacySessions.createSession({ id: "codex-custom-clock" });
-      const clockParentGrant = await fixedClockAuth.grant({
-        canDelegate: true,
-        expiresAt: 2000,
-        holder: agentPrincipalMatcher("orchestrator"),
-        issuer: HOST_APPROVER,
-        reason: "Short-lived grant under custom clock",
-        requestedBy: agentPrincipal("orchestrator"),
-        scope: {
-          action: "tool.call",
-          target: { kind: "any" },
-        },
-        sessionId: "codex-custom-clock",
-      });
-      await fixedClockAuth.grant({
-        expiresAt: 2000,
-        holder: agentPrincipalMatcher("codex-agent"),
-        issuer: agentPrincipal("orchestrator"),
-        parentIds: [clockParentGrant.id],
-        reason: "Child grant under custom clock",
-        requestedBy: agentPrincipal("codex-agent"),
-        scope: {
-          action: "tool.call",
-          target: { kind: "exact", value: "shell" },
-        },
-        sessionId: "codex-custom-clock",
-      });
-      await fixedClockAuth.restrict({
-        appliesUnder: clockParentGrant.id,
+      await grantDelegatedSubtree(fixedClockAuth, {
+        childExpiresAt: 2000,
         kind: "require-direct-grant",
+        parentExpiresAt: 2000,
         reason: "Direct grant required under custom-clock parent",
-        scope: {
-          action: "tool.call",
-          target: { kind: "exact", value: "shell" },
-        },
+        restrictTool: "shell",
+        sessionId: "codex-custom-clock",
       });
       const customClockManager = new AgentsManager({
         ...baseDeps(),
@@ -1086,11 +1090,7 @@ describe("local driver and control-plane routing", () => {
         await expect(
           customClockManager.session(codexAgent, {
             runtimeMode: "full-access",
-            session: {
-              id: "codex-custom-clock",
-              model: CODEX.model,
-              provider: CODEX.provider,
-            },
+            session: codexRef("codex-custom-clock"),
           }),
           "custom-clock Authorization active grant is not falsely expired against Date.now()"
         ).rejects.toThrow(
@@ -1109,99 +1109,35 @@ describe("local driver and control-plane routing", () => {
           },
           sessionId: "codex-custom-clock",
         });
-        const afterExpirySession = await customClockManager.session(
-          codexAgent,
-          {
+        await (
+          await customClockManager.session(codexAgent, {
             runtimeMode: "full-access",
-            session: {
-              id: "codex-custom-clock",
-              model: CODEX.model,
-              provider: CODEX.provider,
-            },
-          }
-        );
-        await afterExpirySession.harness?.close?.();
+            session: codexRef("codex-custom-clock"),
+          })
+        ).harness?.close?.();
 
         await legacySessions.createSession({ id: "codex-digest-expiry" });
-        const digestNonExpiringRoot = await fixedClockAuth.grant({
-          canDelegate: true,
-          holder: agentPrincipalMatcher("orchestrator"),
-          issuer: HOST_APPROVER,
-          reason: "Non-expiring parent for expiring digest leaf",
-          requestedBy: agentPrincipal("orchestrator"),
-          scope: {
-            action: "tool.call",
-            target: { kind: "any" },
-          },
-          sessionId: "codex-digest-expiry",
-        });
-        await fixedClockAuth.grant({
-          expiresAt: 5500,
-          holder: agentPrincipalMatcher("codex-agent"),
-          issuer: agentPrincipal("orchestrator"),
-          parentIds: [digestNonExpiringRoot.id],
-          reason: "Expiring digest-scoped leaf",
-          requestedBy: agentPrincipal("codex-agent"),
-          scope: {
-            action: "tool.call",
-            constraintsDigest: "sha256:digest-leaf",
-            target: { kind: "exact", value: "shell" },
-          },
-          sessionId: "codex-digest-expiry",
-        });
-        await fixedClockAuth.restrict({
-          appliesUnder: digestNonExpiringRoot.id,
+        await grantDelegatedSubtree(fixedClockAuth, {
+          childDigest: "sha256:digest-leaf",
+          childExpiresAt: 5500,
           kind: "deny",
           reason: "Shell denied under expiring digest leaf root",
-          scope: {
-            action: "tool.call",
-            target: { kind: "exact", value: "shell" },
-          },
-        });
-        const digestParent = await fixedClockAuth.grant({
-          canDelegate: true,
-          expiresAt: 5800,
-          holder: agentPrincipalMatcher("orchestrator"),
-          issuer: HOST_APPROVER,
-          reason: "Expiring ancestor for digest leaf",
-          requestedBy: agentPrincipal("orchestrator"),
-          scope: {
-            action: "tool.call",
-            target: { kind: "any" },
-          },
+          restrictTool: "shell",
           sessionId: "codex-digest-expiry",
         });
-        await fixedClockAuth.grant({
-          expiresAt: 5800,
-          holder: agentPrincipalMatcher("codex-agent"),
-          issuer: agentPrincipal("orchestrator"),
-          parentIds: [digestParent.id],
-          reason: "Digest leaf under expiring ancestor",
-          requestedBy: agentPrincipal("codex-agent"),
-          scope: {
-            action: "tool.call",
-            constraintsDigest: "sha256:digest-under-expiring-parent",
-            target: { kind: "exact", value: "shell" },
-          },
-          sessionId: "codex-digest-expiry",
-        });
-        await fixedClockAuth.restrict({
-          appliesUnder: digestParent.id,
+        await grantDelegatedSubtree(fixedClockAuth, {
+          childDigest: "sha256:digest-under-expiring-parent",
+          childExpiresAt: 5800,
           kind: "deny",
+          parentExpiresAt: 5800,
           reason: "Shell denied under expiring digest ancestor",
-          scope: {
-            action: "tool.call",
-            target: { kind: "exact", value: "shell" },
-          },
+          restrictTool: "shell",
+          sessionId: "codex-digest-expiry",
         });
         await expect(
           customClockManager.session(codexAgent, {
             runtimeMode: "full-access",
-            session: {
-              id: "codex-digest-expiry",
-              model: CODEX.model,
-              provider: CODEX.provider,
-            },
+            session: codexRef("codex-digest-expiry"),
           }),
           "live digest-scoped subtree still blocks Codex"
         ).rejects.toThrow("cannot enforce Authorization deny restriction");
@@ -1210,25 +1146,18 @@ describe("local driver and control-plane routing", () => {
         await expect(
           customClockManager.session(codexAgent, {
             runtimeMode: "full-access",
-            session: {
-              id: "codex-digest-expiry",
-              model: CODEX.model,
-              provider: CODEX.provider,
-            },
+            session: codexRef("codex-digest-expiry"),
           }),
           "expiring digest ancestor still blocks Codex until its own expiry"
         ).rejects.toThrow("Shell denied under expiring digest ancestor");
 
         clockNow = 6000;
-        const afterDigestExpiry = await customClockManager.session(codexAgent, {
-          runtimeMode: "full-access",
-          session: {
-            id: "codex-digest-expiry",
-            model: CODEX.model,
-            provider: CODEX.provider,
-          },
-        });
-        await afterDigestExpiry.harness?.close?.();
+        await (
+          await customClockManager.session(codexAgent, {
+            runtimeMode: "full-access",
+            session: codexRef("codex-digest-expiry"),
+          })
+        ).harness?.close?.();
 
         await legacySessions.createSession({ id: "codex-narrow-deny" });
         await fixedClockAuth.grant({
@@ -1236,55 +1165,22 @@ describe("local driver and control-plane routing", () => {
           issuer: HOST_APPROVER,
           reason: "Alternate broad direct grant",
           requestedBy: agentPrincipal("codex-agent"),
-          scope: {
-            action: "tool.call",
-            target: { kind: "any" },
-          },
+          scope: { action: "tool.call", target: { kind: "any" } },
           sessionId: "codex-narrow-deny",
         });
-        const narrowParent = await fixedClockAuth.grant({
-          canDelegate: true,
-          expiresAt: 9000,
-          holder: agentPrincipalMatcher("orchestrator"),
-          issuer: HOST_APPROVER,
-          reason: "Live expiring parent with narrow deny",
-          requestedBy: agentPrincipal("orchestrator"),
-          scope: {
-            action: "tool.call",
-            target: { kind: "any" },
-          },
-          sessionId: "codex-narrow-deny",
-        });
-        await fixedClockAuth.grant({
-          expiresAt: 9000,
-          holder: agentPrincipalMatcher("codex-agent"),
-          issuer: agentPrincipal("orchestrator"),
-          parentIds: [narrowParent.id],
-          reason: "Live expiring child grant",
-          requestedBy: agentPrincipal("codex-agent"),
-          scope: {
-            action: "tool.call",
-            target: { kind: "any" },
-          },
-          sessionId: "codex-narrow-deny",
-        });
-        await fixedClockAuth.restrict({
-          appliesUnder: narrowParent.id,
+        await grantDelegatedSubtree(fixedClockAuth, {
+          childExpiresAt: 9000,
+          childTarget: { kind: "any" },
           kind: "deny",
+          parentExpiresAt: 9000,
           reason: "Narrow Bash deny under live expiring parent",
-          scope: {
-            action: "tool.call",
-            target: { kind: "exact", value: "bash" },
-          },
+          restrictTool: "bash",
+          sessionId: "codex-narrow-deny",
         });
         await expect(
           customClockManager.session(codexAgent, {
             runtimeMode: "full-access",
-            session: {
-              id: "codex-narrow-deny",
-              model: CODEX.model,
-              provider: CODEX.provider,
-            },
+            session: codexRef("codex-narrow-deny"),
           }),
           "live expiring grant with narrowly scoped deny still blocks Codex even with alternate grant"
         ).rejects.toThrow("cannot enforce Authorization deny restriction");
@@ -1763,37 +1659,66 @@ describe("local driver and control-plane routing", () => {
       ).toContain("User: Turn 4 back on claude-code");
 
       const legacySessions = new Sessions({ store });
-      await legacySessions.createSession({ id: "s-legacy-account-boundary" });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy work prompt", type: "text" }],
-        role: "user",
-        sessionId: "s-legacy-account-boundary",
-      });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy work answer", type: "text" }],
-        role: "assistant",
-        sessionId: "s-legacy-account-boundary",
-      });
-      await legacySessions.appendMessage({
-        parts: [
-          {
-            harness: "claude-code",
-            nativeSessionId: "legacy-work-native-id",
-            type: "harness_session",
-          },
-        ],
-        role: "system",
-        sessionId: "s-legacy-account-boundary",
-      });
-
-      const handedOffLegacy = await manager.session(claudeAgent, {
-        allowHandoff: true,
-        session: {
-          id: "s-legacy-account-boundary",
+      const seedLegacyClaude = async (
+        id: string,
+        opts: {
+          readonly answer: string;
+          readonly envId?: string;
+          readonly nativeSessionId: string;
+          readonly prompt: string;
+        }
+      ) => {
+        await legacySessions.createSession({ id });
+        if (opts.envId !== undefined) {
+          await legacySessions.appendMessage({
+            metadata: {
+              harnessEnvironment: { harness: "claude-code", id: opts.envId },
+            },
+            parts: [],
+            role: "system",
+            sessionId: id,
+          });
+        }
+        await legacySessions.appendMessage({
+          parts: [{ text: opts.prompt, type: "text" }],
+          role: "user",
+          sessionId: id,
+        });
+        await legacySessions.appendMessage({
+          parts: [{ text: opts.answer, type: "text" }],
+          role: "assistant",
+          sessionId: id,
+        });
+        await legacySessions.appendMessage({
+          parts: [
+            {
+              harness: "claude-code",
+              nativeSessionId: opts.nativeSessionId,
+              type: "harness_session",
+            },
+          ],
+          role: "system",
+          sessionId: id,
+        });
+        return {
+          id,
           instance: "claude-inst-1",
           model: "opus",
           provider: "claude-code",
-        },
+        };
+      };
+
+      const legacyBoundaryRef = await seedLegacyClaude(
+        "s-legacy-account-boundary",
+        {
+          answer: "legacy work answer",
+          nativeSessionId: "legacy-work-native-id",
+          prompt: "legacy work prompt",
+        }
+      );
+      const handedOffLegacy = await manager.session(claudeAgent, {
+        allowHandoff: true,
+        session: legacyBoundaryRef,
       });
       await handedOffLegacy.generate("continue under personal instance");
       expect(
@@ -1805,37 +1730,14 @@ describe("local driver and control-plane routing", () => {
         "allowHandoff seeds legacy conversation via HarnessHandoff"
       ).toContain("User: legacy work prompt");
 
-      await legacySessions.createSession({ id: "s-legacy-close-reopen" });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy pre-close prompt", type: "text" }],
-        role: "user",
-        sessionId: "s-legacy-close-reopen",
+      const legacyCloseRef = await seedLegacyClaude("s-legacy-close-reopen", {
+        answer: "legacy pre-close answer",
+        nativeSessionId: "legacy-close-reopen-native-id",
+        prompt: "legacy pre-close prompt",
       });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy pre-close answer", type: "text" }],
-        role: "assistant",
-        sessionId: "s-legacy-close-reopen",
-      });
-      await legacySessions.appendMessage({
-        parts: [
-          {
-            harness: "claude-code",
-            nativeSessionId: "legacy-close-reopen-native-id",
-            type: "harness_session",
-          },
-        ],
-        role: "system",
-        sessionId: "s-legacy-close-reopen",
-      });
-
       const openedWithoutGenerate = await manager.session(claudeAgent, {
         allowHandoff: true,
-        session: {
-          id: "s-legacy-close-reopen",
-          instance: "claude-inst-1",
-          model: "opus",
-          provider: "claude-code",
-        },
+        session: legacyCloseRef,
       });
       const publishedDestinationRef = openedWithoutGenerate.ref;
       await openedWithoutGenerate.harness.close?.();
@@ -1853,38 +1755,15 @@ describe("local driver and control-plane routing", () => {
         "implicit reopen after close seeds durable transcript via HarnessHandoff"
       ).toContain("User: legacy pre-close prompt");
 
-      await legacySessions.createSession({ id: "s-legacy-handback" });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy account A prompt", type: "text" }],
-        role: "user",
-        sessionId: "s-legacy-handback",
+      const legacyHandbackRef = await seedLegacyClaude("s-legacy-handback", {
+        answer: "legacy account A answer",
+        nativeSessionId: "legacy-handback-native-id",
+        prompt: "legacy account A prompt",
       });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy account A answer", type: "text" }],
-        role: "assistant",
-        sessionId: "s-legacy-handback",
-      });
-      await legacySessions.appendMessage({
-        parts: [
-          {
-            harness: "claude-code",
-            nativeSessionId: "legacy-handback-native-id",
-            type: "harness_session",
-          },
-        ],
-        role: "system",
-        sessionId: "s-legacy-handback",
-      });
-
       claudeInstance = "claude-inst-2";
       const accountB = await manager.session(claudeAgent, {
         allowHandoff: true,
-        session: {
-          id: "s-legacy-handback",
-          instance: "claude-inst-1",
-          model: "opus",
-          provider: "claude-code",
-        },
+        session: legacyHandbackRef,
       });
       await accountB.generate("intervening turn on account B");
 
@@ -1903,46 +1782,16 @@ describe("local driver and control-plane routing", () => {
         "handback to original account receives account B's intervening turn"
       ).toContain("User: intervening turn on account B");
 
-      await legacySessions.createSession({ id: "s-legacy-guest-to-host" });
-      await legacySessions.appendMessage({
-        metadata: {
-          harnessEnvironment: { harness: "claude-code", id: "guest-vm-legacy" },
-        },
-        parts: [],
-        role: "system",
-        sessionId: "s-legacy-guest-to-host",
+      const legacyGuestRef = await seedLegacyClaude("s-legacy-guest-to-host", {
+        answer: "legacy guest answer",
+        envId: "guest-vm-legacy",
+        nativeSessionId: "guest-legacy-native-id",
+        prompt: "legacy guest prompt",
       });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy guest prompt", type: "text" }],
-        role: "user",
-        sessionId: "s-legacy-guest-to-host",
-      });
-      await legacySessions.appendMessage({
-        parts: [{ text: "legacy guest answer", type: "text" }],
-        role: "assistant",
-        sessionId: "s-legacy-guest-to-host",
-      });
-      await legacySessions.appendMessage({
-        parts: [
-          {
-            harness: "claude-code",
-            nativeSessionId: "guest-legacy-native-id",
-            type: "harness_session",
-          },
-        ],
-        role: "system",
-        sessionId: "s-legacy-guest-to-host",
-      });
-
       claudeInstance = "claude-inst-2";
       const guestHandoffB = await manager.session(claudeAgent, {
         allowHandoff: true,
-        session: {
-          id: "s-legacy-guest-to-host",
-          instance: "claude-inst-1",
-          model: "opus",
-          provider: "claude-code",
-        },
+        session: legacyGuestRef,
       });
       await guestHandoffB.harness.close?.();
 

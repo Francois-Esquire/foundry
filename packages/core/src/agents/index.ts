@@ -121,6 +121,10 @@ export {
 } from "./tool-meta";
 export type {
   HarnessCapabilities,
+  HarnessPolicyPreflightContext,
+  HarnessPolicyRestriction,
+  HarnessPolicyScope,
+  HarnessPolicyTarget,
   HarnessResponseFormat,
   HarnessStreamPart,
   HarnessTurnDriver,

@@ -5,6 +5,12 @@ import {
 } from "../schema";
 import type { SessionInput } from "../session/events";
 import { redactSecrets } from "./redact";
+import {
+  isHighSurrogate,
+  isLowSurrogate,
+  truncateUtf8,
+  utf8Bytes,
+} from "./truncate";
 
 export const DEFAULT_HANDOFF_MAX_BYTES = 32_768;
 
@@ -22,60 +28,9 @@ const SUMMARY_BUDGET_RATIO = 0.6;
 const WHITESPACE_PATTERN = /\s+/g;
 const CLOSING_TRANSCRIPT_TAG = /<\/transcript>/gi;
 
-const encoder = new TextEncoder();
-
 export interface HarnessHandoffOptions {
   readonly afterMessageId?: string;
   readonly maxBytes?: number;
-}
-
-function utf8Bytes(text: string): number {
-  return encoder.encode(text).byteLength;
-}
-
-function isHighSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xd8_00 && codeUnit <= 0xdb_ff;
-}
-
-function isLowSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xdc_00 && codeUnit <= 0xdf_ff;
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) {
-    return "";
-  }
-  if (utf8Bytes(text) <= maxBytes) {
-    return text;
-  }
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    let mid = Math.ceil((low + high) / 2);
-    if (isLowSurrogate(text.charCodeAt(mid))) {
-      if (mid - 1 > low) {
-        mid -= 1;
-      } else if (mid + 1 <= high) {
-        mid += 1;
-      } else {
-        break;
-      }
-    }
-    if (utf8Bytes(text.slice(0, mid)) <= maxBytes) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  if (
-    low > 0 &&
-    low < text.length &&
-    isHighSurrogate(text.charCodeAt(low - 1)) &&
-    isLowSurrogate(text.charCodeAt(low))
-  ) {
-    low -= 1;
-  }
-  return text.slice(0, low);
 }
 
 function truncateUtf8WithEllipsis(text: string, maxBytes: number): string {

@@ -371,6 +371,7 @@ export function createClaudeCodeDriver(
   return {
     capabilities: {
       deferredApprovals: true,
+      enforcesApprovalHook: true,
       interruption: true,
       nativeAutoReview: true,
       nativeCodingTools: true,

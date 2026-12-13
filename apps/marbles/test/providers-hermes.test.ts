@@ -1,22 +1,21 @@
-import { EventEmitter } from "node:events";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative } from "node:path";
-import { PassThrough } from "node:stream";
-import type { HarnessTurnDriver } from "@foundry/agents/harness";
+import {
+  assertDriverEnforceable,
+  type HarnessTurnDriver,
+} from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Authorization } from "@foundry/authorization";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
+import { HERMES_CAPABILITIES } from "@foundry/models/providers/hermes";
 import type { Container, SandboxPipedProcess } from "@foundry/sandbox";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,27 +29,22 @@ import {
 import { prepareGuest } from "~/host/guest/prepare";
 import { localHermesEnvironment } from "~/host/local/hermes";
 import { TRANSPORT_TRUST_ENVIRONMENT } from "~/lib/managers/cli-harnesses";
-import { guardCodexDriverPolicy } from "~/lib/managers/session-controls";
 import { createSandboxSession } from "~/lib/sandbox";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { hermes } from "~/providers/hermes";
+import {
+  createTempDirs,
+  DEFAULT_ATTENDED_PROFILE,
+  fakePipedProcess,
+  makeGuestDriverSettings,
+  runDriverTurn,
+  writeExecutable,
+} from "./helpers/provider-fixtures";
 
 const GUEST_HERMES_HOME_PATTERN =
   /^\/var\/lib\/foundry\/sessions\/[0-9a-f]{64}\/hermes$/;
 
-const dirs: string[] = [];
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
-}
-
-function writeExecutable(path: string, body: string): string {
-  writeFileSync(path, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  chmodSync(path, 0o755);
-  return path;
-}
+const temps = createTempDirs();
 
 function fakeHermesAcpScript(logPath?: string): string {
   return `import { createInterface } from "node:readline";
@@ -88,30 +82,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   const req = JSON.parse(line);
   if (req.method) seen.methods.push({ method: req.method, params: req.params });
   if (req.method === "initialize") {
-    send({
-      id: req.id,
-      jsonrpc: "2.0",
-      result: {
-        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
-        agentInfo: { name: "hermes-agent", version: "0.9.0" },
-        protocolVersion: 1,
-      },
-    });
+    send({ id: req.id, jsonrpc: "2.0", result: { agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } }, agentInfo: { name: "hermes-agent", version: "0.9.0" }, protocolVersion: 1 } });
   } else if (req.method === "session/new") {
     seen.mcpServers = req.params?.mcpServers ?? [];
     if (logPath) writeFileSync(logPath, JSON.stringify(seen));
     send({
-      id: req.id,
-      jsonrpc: "2.0",
+      id: req.id, jsonrpc: "2.0",
       result: {
         models: {
-          availableModels: [
-            {
-              description: "Provider: OpenRouter • current",
-              modelId: "openrouter:anthropic/claude-sonnet-4.6",
-              name: "anthropic/claude-sonnet-4.6",
-            },
-          ],
+          availableModels: [{ description: "Provider: OpenRouter • current", modelId: "openrouter:anthropic/claude-sonnet-4.6", name: "anthropic/claude-sonnet-4.6" }],
           currentModelId: "openrouter:anthropic/claude-sonnet-4.6",
         },
         sessionId: "hermes-local-1",
@@ -121,17 +100,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: req.id, jsonrpc: "2.0", result: {} });
   } else if (req.method === "session/prompt") {
     if (logPath) writeFileSync(logPath, JSON.stringify(seen));
-    send({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: req.params.sessionId,
-        update: {
-          content: { text: "hermes-local-ok", type: "text" },
-          sessionUpdate: "agent_message_chunk",
-        },
-      },
-    });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: req.params.sessionId, update: { content: { text: "hermes-local-ok", type: "text" }, sessionUpdate: "agent_message_chunk" } } });
     send({ id: req.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } });
   }
 }`;
@@ -152,9 +121,6 @@ function fakeSandboxContainer(options: {
     commands: {
       exec: async (command: string[]) => {
         execCalls.push(command);
-        if (command[0] === "mkdir" || command[0] === "chmod") {
-          return { exitCode: 0, stderr: "", stdout: "" };
-        }
         if (
           command[0] === "test" &&
           (command[1] === "-f" || command[1] === "-x")
@@ -186,20 +152,10 @@ function fakeSandboxContainer(options: {
 }
 
 function fakeGuestAcpProcess(): SandboxPipedProcess {
-  const emitter = new EventEmitter();
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  let exitedResolve: (value: { exitCode: number | null }) => void = () =>
-    undefined;
-  const exited = new Promise<{ exitCode: number | null }>((resolve) => {
-    exitedResolve = resolve;
-  });
+  const { proc } = fakePipedProcess();
   let buffer = "";
-  const send = (msg: unknown) => {
-    stdout.write(`${JSON.stringify(msg)}\n`);
-  };
-  stdin.on("data", (chunk: Buffer) => {
+  const send = (msg: unknown) => proc.stdout.write(`${JSON.stringify(msg)}\n`);
+  proc.stdin.on("data", (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
@@ -248,25 +204,12 @@ function fakeGuestAcpProcess(): SandboxPipedProcess {
       }
     }
   });
-  return Object.assign(emitter, {
-    exited,
-    kill: () => {
-      exitedResolve({ exitCode: 0 });
-      stdout.end();
-      stderr.end();
-      emitter.emit("exit", 0, "SIGTERM");
-    },
-    stderr,
-    stdin,
-    stdout,
-  }) as unknown as SandboxPipedProcess;
+  return proc;
 }
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
+  temps.cleanup();
 });
 
 describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, and fail-closed prebaked sandbox", () => {
@@ -278,17 +221,19 @@ describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, an
     ]);
     expect(DEFAULT_PROVIDERS.map((plugin) => plugin.id)).toContain("hermes");
 
-    const root = tempDir("marbles-hermes-detect-");
-    const emptyBin = join(root, "empty-bin");
-    const acpOnlyBin = join(root, "acp-only-bin");
-    const cliOnlyBin = join(root, "cli-only-bin");
-    const reactNativeBin = join(root, "rn-hermes-bin");
-    const bothBin = join(root, "both-bin");
-    mkdirSync(emptyBin);
-    mkdirSync(acpOnlyBin);
-    mkdirSync(cliOnlyBin);
-    mkdirSync(reactNativeBin);
-    mkdirSync(bothBin);
+    const root = temps.tempDir("marbles-hermes-detect-");
+    const mkBin = (name: string) => {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      return dir;
+    };
+    const [emptyBin, acpOnlyBin, cliOnlyBin, reactNativeBin, bothBin] = [
+      "empty-bin",
+      "acp-only-bin",
+      "cli-only-bin",
+      "rn-hermes-bin",
+      "both-bin",
+    ].map(mkBin) as [string, string, string, string, string];
 
     const acpBin = writeExecutable(
       join(acpOnlyBin, "hermes-acp"),
@@ -321,8 +266,7 @@ describe("Marbles Hermes provider, local HERMES_HOME isolation, policy guard, an
     expect(hermes.detect?.({ env: { PATH: cliOnlyBin } })).toEqual({});
     expect(hermes.diagnose?.({ env: { PATH: cliOnlyBin } })).toBeUndefined();
 
-    const probeSpyBin = join(root, "probe-spy-bin");
-    mkdirSync(probeSpyBin);
+    const probeSpyBin = mkBin("probe-spy-bin");
     const probeLog = join(root, "probe-log.jsonl");
     const probeHermesBin = writeExecutable(
       join(probeSpyBin, "hermes"),
@@ -338,11 +282,10 @@ if (process.argv.includes("--help")) {
 }
 process.exit(0);`
     );
-    const fallbackPath = `${reactNativeBin}${delimiter}${probeSpyBin}`;
     const probeHostEnv = {
       HERMES_PROBE_SENTINEL_SECRET: "must-not-leak-to-probe",
       HOME: root,
-      PATH: fallbackPath,
+      PATH: `${reactNativeBin}${delimiter}${probeSpyBin}`,
     };
     expect(
       hermes.detect?.({ env: probeHostEnv }),
@@ -381,37 +324,28 @@ process.exit(0);`
       realpathSync(tmpdir())
     );
 
-    const relAcpInstance = hermes.create({
-      env: { HOME: root, PATH: relative(process.cwd(), acpOnlyBin) },
-      id: "hermes-rel-acp",
-      models: [],
-      scope: "machine",
-      settings: {},
-    });
-    expect(isAbsolute(relAcpInstance.execution?.bin ?? "")).toBe(true);
-    expect(relAcpInstance.execution?.bin).toBe(acpBin);
+    for (const [id, dir, expected] of [
+      ["hermes-rel-acp", acpOnlyBin, acpBin],
+      ["hermes-rel-cli", cliOnlyBin, cliBin],
+    ] as const) {
+      const inst = hermes.create({
+        env: { HOME: root, PATH: relative(process.cwd(), dir) },
+        id,
+        models: [],
+        scope: "machine",
+        settings: {},
+      });
+      expect(isAbsolute(inst.execution?.bin ?? "")).toBe(true);
+      expect(inst.execution?.bin).toBe(expected);
+    }
 
-    const relCliInstance = hermes.create({
-      env: { HOME: root, PATH: relative(process.cwd(), cliOnlyBin) },
-      id: "hermes-rel-cli",
-      models: [],
-      scope: "machine",
-      settings: {},
-    });
-    expect(isAbsolute(relCliInstance.execution?.bin ?? "")).toBe(true);
-    expect(relCliInstance.execution?.bin).toBe(cliBin);
-
-    const flakyBin = join(root, "flaky-bin");
-    mkdirSync(flakyBin);
+    const flakyBin = mkBin("flaky-bin");
     const flakyMarker = join(root, "flaky-probed-once");
     writeExecutable(
       join(flakyBin, "hermes"),
       `import { existsSync, writeFileSync } from "node:fs";
 const marker = ${JSON.stringify(flakyMarker)};
-if (!existsSync(marker)) {
-  writeFileSync(marker, "failed-once");
-  process.exit(1);
-}
+if (!existsSync(marker)) { writeFileSync(marker, "failed-once"); process.exit(1); }
 process.stdout.write("Hermes Agent - AI assistant\\n  acp  Start ACP adapter\\n");
 process.exit(0);`
     );
@@ -444,12 +378,9 @@ process.exit(0);`
       );
     }
 
-    const hostDefaultEnv = localHermesEnvironment({
-      HERMES_YOLO_MODE: "1",
-      HOME: root,
-    });
     expect(
-      hostDefaultEnv.HERMES_YOLO_MODE,
+      localHermesEnvironment({ HERMES_YOLO_MODE: "1", HOME: root })
+        .HERMES_YOLO_MODE,
       "always deletes HERMES_YOLO_MODE even in default host mode"
     ).toBeUndefined();
 
@@ -482,8 +413,6 @@ process.exit(0);`
       join(hostHermesHome, ".env"),
       "OPENROUTER_API_KEY=host-dotenv-secret\n"
     );
-    const stateDbPath = join(hostHermesHome, "state.db");
-
     const isolatedLog = join(root, "isolated-launch.json");
     const isolatedBin = writeExecutable(
       join(root, "isolated-hermes-acp"),
@@ -525,21 +454,26 @@ process.exit(0);`
     expect(listLaunch.env.OPENROUTER_API_KEY).toBe(
       "explicit-openrouter-secret"
     );
-    expect(listLaunch.env.ANTHROPIC_API_KEY).toBeNull();
-    expect(listLaunch.env.GOOGLE_API_KEY).toBeNull();
-    expect(listLaunch.env.GLM_API_KEY).toBeNull();
-    expect(listLaunch.env.DEEPSEEK_API_KEY).toBeNull();
-    expect(listLaunch.env.CUSTOM_BASE_URL).toBeNull();
-    expect(listLaunch.env.OPENROUTER_BASE_URL).toBeNull();
-    expect(listLaunch.env.HERMES_INFERENCE_PROVIDER).toBeNull();
-    expect(listLaunch.env.HERMES_CA_BUNDLE).toBeNull();
-    expect(listLaunch.env.REQUESTS_CA_BUNDLE).toBeNull();
-    expect(listLaunch.env.HERMES_YOLO_MODE).toBeNull();
+    for (const nulled of [
+      "ANTHROPIC_API_KEY",
+      "GOOGLE_API_KEY",
+      "GLM_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "CUSTOM_BASE_URL",
+      "OPENROUTER_BASE_URL",
+      "HERMES_INFERENCE_PROVIDER",
+      "HERMES_CA_BUNDLE",
+      "REQUESTS_CA_BUNDLE",
+      "HERMES_YOLO_MODE",
+    ]) {
+      expect(listLaunch.env[nulled]).toBeNull();
+    }
     expect(listLaunch.env.HERMES_HOME).toContain("/accounts/hermes/");
     expect(listLaunch.env.HERMES_HOME).not.toBe(hostHermesHome);
-    expect(existsSync(stateDbPath), "host ~/.hermes/state.db untouched").toBe(
-      false
-    );
+    expect(
+      existsSync(join(hostHermesHome, "state.db")),
+      "host ~/.hermes/state.db untouched"
+    ).toBe(false);
 
     const isolatedDotenvPath = join(listLaunch.env.HERMES_HOME ?? "", ".env");
     expect(
@@ -572,12 +506,15 @@ process.exit(0);`
     });
     expect(apiKeyInstance.provider.available).toBe(true);
     expect(
-      apiKeyInstance.usage,
+      apiKeyInstance.usage?.name,
       "wires meteredAccount when configured with apiKey"
-    ).toBeDefined();
-    expect(apiKeyInstance.usage?.name).toBe("hermes-api");
+    ).toBe("hermes-api");
 
-    const localDriver = await apiKeyInstance.execution?.localDriver?.({
+    const openHermesLocal = apiKeyInstance.execution?.localDriver;
+    if (!(openHermesLocal && apiKeyInstance.execution)) {
+      throw new Error("Expected local Hermes driver");
+    }
+    const localDriver = await openHermesLocal({
       agentId: "coder",
       cwd: root,
       env: apiKeyInstance.execution.env,
@@ -586,40 +523,17 @@ process.exit(0);`
       sessionId: "sess-1",
       signal: new AbortController().signal,
     });
-    expect(localDriver).toBeDefined();
-    const turnStream = await localDriver?.run({
+    const { parts } = await runDriverTurn(localDriver, {
       input: "Hello Hermes",
-      onActivity: async () => undefined,
-      onSessionId: async () => undefined,
-      onToolEvent: async () => undefined,
       permission: async () => ({ behavior: "allow" }),
-      profile: {
-        allowedTools: [],
-        disallowedTools: [],
-        maxSteps: 10,
-        mode: "attended",
-        unresolved: "ask",
-      },
-      question: async () => ({ outcome: "declined", reason: "No questions" }),
-      sessionId: "sess-1",
-      signal: new AbortController().signal,
       tools: {
-        ping: tool({
-          execute: async () => "pong",
-          inputSchema: z.object({}),
-        }),
+        ping: tool({ execute: async () => "pong", inputSchema: z.object({}) }),
       },
     });
-    const parts: unknown[] = [];
-    if (turnStream) {
-      for await (const part of turnStream) {
-        parts.push(part);
-      }
-    }
     expect(parts).toContainEqual(
       expect.objectContaining({ text: "hermes-local-ok", type: "text-delta" })
     );
-    await localDriver?.close?.();
+    await localDriver.close?.();
 
     const driverLaunch = JSON.parse(readFileSync(cliLog, "utf8")) as {
       argv: string[];
@@ -638,10 +552,7 @@ process.exit(0);`
       driverLaunch.mcpServers,
       "respects stdio mcpTransport fallback"
     ).toEqual([
-      expect.objectContaining({
-        command: expect.any(String),
-        name: "foundry",
-      }),
+      expect.objectContaining({ command: expect.any(String), name: "foundry" }),
     ]);
 
     expect(
@@ -679,11 +590,15 @@ process.exit(0);`
       settings: { binPath: homeBin, hermesHome: customHome },
     });
     expect(homeInstance.execution?.env.HERMES_HOME).toBe(customHome);
-    expect(homeInstance.execution?.env.OPENROUTER_API_KEY).toBeUndefined();
-    expect(homeInstance.execution?.env.OPENROUTER_BASE_URL).toBeUndefined();
-    expect(homeInstance.execution?.env.HERMES_YOLO_MODE).toBeUndefined();
-    expect(homeInstance.execution?.env.HERMES_ACCEPT_HOOKS).toBeUndefined();
-    expect(homeInstance.execution?.env.SSL_CERT_FILE).toBeUndefined();
+    for (const stripped of [
+      "OPENROUTER_API_KEY",
+      "OPENROUTER_BASE_URL",
+      "HERMES_YOLO_MODE",
+      "HERMES_ACCEPT_HOOKS",
+      "SSL_CERT_FILE",
+    ]) {
+      expect(homeInstance.execution?.env[stripped]).toBeUndefined();
+    }
 
     await hermes.list?.({
       env: homeEnv,
@@ -694,24 +609,28 @@ process.exit(0);`
       env: Record<string, string | null>;
     };
     expect(homeLaunch.env.HERMES_HOME).toBe(customHome);
-    expect(homeLaunch.env.OPENROUTER_API_KEY).toBeNull();
-    expect(homeLaunch.env.OPENROUTER_BASE_URL).toBeNull();
-    expect(homeLaunch.env.HERMES_YOLO_MODE).toBeNull();
-    expect(homeLaunch.env.HERMES_ACCEPT_HOOKS).toBeNull();
-    expect(homeLaunch.env.SSL_CERT_FILE).toBeNull();
+    for (const stripped of [
+      "OPENROUTER_API_KEY",
+      "OPENROUTER_BASE_URL",
+      "HERMES_YOLO_MODE",
+      "HERMES_ACCEPT_HOOKS",
+      "SSL_CERT_FILE",
+    ]) {
+      expect(homeLaunch.env[stripped]).toBeNull();
+    }
   });
 
   it("enforces Hermes native-tool policy guard, fail-closed prebaked guest preparation with .env neutralization, and sandbox mcpTransport acp", async () => {
-    const authorization = new Authorization({
-      store: new MemoryAuthorizationStore(),
-    });
+    expect(
+      HERMES_CAPABILITIES.enforcesApprovalHook,
+      "Hermes declares enforcesApprovalHook: false for canonical policy preflight"
+    ).toBe(false);
+    expect(
+      HERMES_CAPABILITIES.nativeTools,
+      "Hermes declares built-in coding tools for canonical policy preflight"
+    ).toContain("write_file");
     const stubDriver: HarnessTurnDriver = {
-      capabilities: {
-        deferredApprovals: false,
-        interruption: true,
-        nativeCodingTools: true,
-        steering: false,
-      },
+      capabilities: HERMES_CAPABILITIES,
       id: "hermes",
       run: async () => ({
         async *[Symbol.asyncIterator]() {
@@ -719,80 +638,19 @@ process.exit(0);`
         },
       }),
     };
-    const baseProfile = {
-      allowedTools: [],
-      disallowedTools: [],
-      maxSteps: 10,
-      mode: "attended" as const,
-      unresolved: "ask" as const,
-    };
-
+    const authorization = new Authorization({
+      store: new MemoryAuthorizationStore(),
+    });
     await expect(
-      guardCodexDriverPolicy("hermes", stubDriver, {
+      assertDriverEnforceable(stubDriver, {
         agentId: "coder",
         authorization,
         hasCallerApprovalHook: true,
-        profile: baseProfile,
+        profile: DEFAULT_ATTENDED_PROFILE,
         sessionId: "sess-guard-hook",
       }),
-      "fails closed when caller attaches approvalHook with Hermes native coding tools"
+      "Hermes driver fails closed on caller approvalHook"
     ).rejects.toThrow("cannot enforce a caller approvalHook");
-
-    await expect(
-      guardCodexDriverPolicy("hermes", stubDriver, {
-        agentId: "coder",
-        authorization,
-        hasCallerApprovalHook: false,
-        profile: { ...baseProfile, disallowedTools: ["write_file"] },
-        sessionId: "sess-guard-deny",
-      }),
-      "fails closed when profile disallows a native Hermes coding tool"
-    ).rejects.toThrow("Hermes ACP cannot enforce Authorization deny");
-
-    const nativeAuth = new Authorization({
-      store: new MemoryAuthorizationStore(),
-    });
-    await nativeAuth.restrict({
-      kind: "deny",
-      reason: "Block native write_file",
-      scope: {
-        action: "tool.call",
-        target: { kind: "exact", value: "write_file" },
-      },
-    });
-    await expect(
-      guardCodexDriverPolicy("hermes", stubDriver, {
-        agentId: "coder",
-        authorization: nativeAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
-        sessionId: "sess-guard-native-auth",
-      }),
-      "fails closed when Authorization denies a native Hermes coding tool"
-    ).rejects.toThrow("Hermes ACP cannot enforce Authorization deny");
-
-    const mcpOnlyAuth = new Authorization({
-      store: new MemoryAuthorizationStore(),
-    });
-    await mcpOnlyAuth.restrict({
-      kind: "deny",
-      reason: "Block MCP lookup",
-      scope: {
-        action: "tool.call",
-        constraints: { source: { op: "eq", value: "mcp" } },
-        target: { kind: "exact", value: "lookup" },
-      },
-    });
-    await expect(
-      guardCodexDriverPolicy("hermes", stubDriver, {
-        agentId: "coder",
-        authorization: mcpOnlyAuth,
-        hasCallerApprovalHook: false,
-        profile: baseProfile,
-        sessionId: "sess-guard-mcp",
-      }),
-      "allows Authorization deny restrictions scoped strictly to MCP host tools"
-    ).resolves.toBeDefined();
 
     const guest = createHermesGuestDescriptor();
     expect(guest.provisioning).toBe("prebaked");
@@ -820,7 +678,7 @@ process.exit(0);`
       expect(guest.reservedEnvironment).toContain(key);
     }
 
-    const hostHome = tempDir("marbles-hermes-guest-host-");
+    const hostHome = temps.tempDir("marbles-hermes-guest-host-");
     mkdirSync(join(hostHome, ".hermes"), { recursive: true });
     writeFileSync(
       join(hostHome, ".hermes", ".env"),
@@ -833,22 +691,16 @@ process.exit(0);`
       }),
       "refuses host ~/.hermes/.env when no explicit API key is supplied"
     ).rejects.toThrow("require an explicit API key");
-
     await expect(
       guest.authenticate?.({ apiKey: "   ", env: {} }),
       "refuses blank API key"
     ).rejects.toThrow("require an explicit API key");
-
     await expect(
       guest.authenticate?.({ oauthToken: "oauth-tok" }),
       "refuses oauthToken"
     ).rejects.toThrow("do not support oauthToken");
-
-    const hermesHomeGuest = createHermesGuestDescriptor({
-      refuseAmbientEnv: true,
-    });
     await expect(
-      hermesHomeGuest.authenticate?.({
+      createHermesGuestDescriptor({ refuseAmbientEnv: true }).authenticate?.({
         env: { OPENROUTER_API_KEY: "ambient-key" },
       }),
       "hermesHome configuration refuses ambient key in sandbox without per-session apiKey"
@@ -872,10 +724,11 @@ process.exit(0);`
       }),
       "configured upstreamProvider refuses unrelated provider key"
     ).rejects.toThrow("require an explicit API key");
-    const anthropicAuth = await anthropicGuest.authenticate?.({
-      env: { ANTHROPIC_API_KEY: "ant-sandbox-key" },
-    });
-    expect(anthropicAuth).toEqual({
+    expect(
+      await anthropicGuest.authenticate?.({
+        env: { ANTHROPIC_API_KEY: "ant-sandbox-key" },
+      })
+    ).toEqual({
       apiKey: "ant-sandbox-key",
       envKey: "ANTHROPIC_API_KEY",
       kind: "apiKey",
@@ -940,44 +793,39 @@ process.exit(0);`
       executablePresent: true,
     });
     await expect(
-      createSandboxSession({
-        agentId: "coder",
-        container: poisonedContainer.container,
-        execution: {
-          driver: createHermesGuestDriver(),
-          env: { OPENROUTER_API_KEY: "or-sandbox-key" },
-          guest,
+      createSandboxSession(
+        makeGuestDriverSettings({
+          agentId: "coder",
+          container: poisonedContainer.container,
+          execution: {
+            driver: createHermesGuestDriver(),
+            env: { OPENROUTER_API_KEY: "or-sandbox-key" },
+            guest,
+            harness: "hermes",
+          },
           harness: "hermes",
-        },
-        harness: "hermes",
-        hostCwd: hostHome,
-        instructions: "Work.",
-        modelId: "openrouter:anthropic/claude-sonnet-4.6",
-        options: {
-          authority: { authorization },
-          sandbox: { image: "hermes-prebaked" } as never,
-        },
-        prepareGuest,
-        provider: "hermes",
-        sessionId: "sess-poisoned",
-        signal: new AbortController().signal,
-        store: new MemorySessionStore(),
-        write: () => undefined,
-      }),
+          hostCwd: hostHome,
+          instructions: "Work.",
+          modelId: "openrouter:anthropic/claude-sonnet-4.6",
+          options: {
+            authority: { authorization },
+            sandbox: { image: "hermes-prebaked" } as never,
+          },
+          prepareGuest,
+          sessionId: "sess-poisoned",
+          store: new MemorySessionStore(),
+        })
+      ),
       "rejects container defining reserved HERMES_YOLO_MODE"
     ).rejects.toThrow("reserved variable(s): HERMES_YOLO_MODE");
 
     const guestDriver = await createHermesGuestDriver()({
       auth: openrouterAuth as never,
       guest: prepared,
-      settings: {
+      settings: makeGuestDriverSettings({
         agentId: "coder",
         container: presentBinary.container,
-        execution: {
-          env: {},
-          guest,
-          harness: "hermes",
-        },
+        execution: { env: {}, guest, harness: "hermes" },
         harness: "hermes",
         hostCwd: hostHome,
         instructions: "Work.",
@@ -986,31 +834,16 @@ process.exit(0);`
           authority: { authorization },
           sandbox: { image: "hermes-prebaked" } as never,
         },
-        provider: "hermes",
         sessionId: "sess-present-bin",
-        signal: new AbortController().signal,
         store: new MemorySessionStore(),
-        write: () => undefined,
-      },
+      }),
     });
 
     await expect(
-      guestDriver.run({
+      runDriverTurn(guestDriver, {
         input: "Use host tool",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
         permission: async () => ({ behavior: "allow" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 10,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "No questions" }),
         sessionId: "sess-present-bin",
-        signal: new AbortController().signal,
         tools: {
           delegate: tool({
             execute: async () => "ok",
@@ -1021,27 +854,11 @@ process.exit(0);`
       "sandbox guest driver fails closed when host tools are attached without mcpCapabilities.acp"
     ).rejects.toThrow('mcpTransport "acp"');
 
-    const zeroToolsStream = await guestDriver.run({
+    const { parts: guestParts } = await runDriverTurn(guestDriver, {
       input: "No host tools",
-      onActivity: async () => undefined,
-      onSessionId: async () => undefined,
-      onToolEvent: async () => undefined,
       permission: async () => ({ behavior: "allow" }),
-      profile: {
-        allowedTools: [],
-        disallowedTools: [],
-        maxSteps: 10,
-        mode: "attended",
-        unresolved: "ask",
-      },
-      question: async () => ({ outcome: "declined", reason: "No questions" }),
       sessionId: "sess-present-bin",
-      signal: new AbortController().signal,
     });
-    const guestParts: unknown[] = [];
-    for await (const part of zeroToolsStream) {
-      guestParts.push(part);
-    }
     expect(guestParts).toContainEqual(
       expect.objectContaining({ text: "hermes-guest-ok", type: "text-delta" })
     );

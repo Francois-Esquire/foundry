@@ -1,5 +1,6 @@
 import {
   type HarnessPermissionProfile,
+  type HarnessPolicyPreflightContext,
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/core/agents";
@@ -47,7 +48,75 @@ export interface CodexRuntimePosture {
   readonly sandboxPolicy: CodexSandboxPolicy;
 }
 
+const CODEX_COMMAND_TOOLS = ["Bash", "shell"] as const;
 export const WRITE_TOOLS = ["Write", "Edit", "fileChange"];
+export const CODEX_NATIVE_TOOLS: readonly string[] = [
+  ...CODEX_COMMAND_TOOLS,
+  ...WRITE_TOOLS,
+];
+
+export async function assertCodexPolicyEnforceable(
+  context: HarnessPolicyPreflightContext
+): Promise<void> {
+  const routesApprovalsNatively =
+    context.profile.runtimeMode === "full-access" ||
+    context.profile.runtimeMode === "auto";
+  if (routesApprovalsNatively && context.hasCallerApprovalHook) {
+    throw new Error(
+      `Codex runtime mode "${context.profile.runtimeMode}" routes built-in approvals natively and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.`
+    );
+  }
+  const hasDisallowedWrite = context.profile.disallowedTools.some((tool) =>
+    WRITE_TOOLS.includes(tool)
+  );
+  if (routesApprovalsNatively && hasDisallowedWrite) {
+    throw new Error(
+      `Codex runtime mode "${context.profile.runtimeMode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
+    );
+  }
+  const scopeOf = (tool: string) => ({
+    action: "tool.call",
+    source: "harness" as const,
+    target: { kind: "exact" as const, value: tool.toLowerCase() },
+  });
+  const [commandRestriction] = await context.restrictionsAffecting(
+    CODEX_COMMAND_TOOLS.map(scopeOf)
+  );
+  if (commandRestriction !== undefined) {
+    throw new Error(
+      `Codex cannot enforce Authorization ${commandRestriction.kind} restriction (${commandRestriction.reason}) on built-in commands through app-server. Remove this restriction or use Claude Code.`
+    );
+  }
+  if (!routesApprovalsNatively && hasDisallowedWrite) {
+    return;
+  }
+  const promptsFileChangesAsEdit =
+    !routesApprovalsNatively &&
+    context.profile.runtimeMode === "approval-required";
+  const writeRestrictions = await context.restrictionsAffecting(
+    WRITE_TOOLS.map(scopeOf)
+  );
+  const editIds = promptsFileChangesAsEdit
+    ? new Set(
+        (await context.restrictionsAffecting([scopeOf("Edit")])).map(
+          (restriction) => restriction.id
+        )
+      )
+    : undefined;
+  const blocked = writeRestrictions.find(
+    (restriction) =>
+      !(
+        editIds !== undefined &&
+        restriction.id !== undefined &&
+        editIds.has(restriction.id)
+      )
+  );
+  if (blocked !== undefined) {
+    throw new Error(
+      `Codex cannot enforce Authorization ${blocked.kind} restriction (${blocked.reason}) on built-in write tools under the current posture. Include write tools in disallowedTools or use Claude Code.`
+    );
+  }
+}
 
 const FULL_ACCESS_APPROVAL_POLICY: CodexApprovalPolicy = {
   granular: {

@@ -97,6 +97,22 @@ export function compileHarnessRule(rule: string): Scope {
   };
 }
 
+function harnessProfileKeyPrefix(options: {
+  readonly agentGeneration?: number;
+  readonly agentId: string;
+  readonly sessionId: string;
+}): string {
+  return `harness-profile:${options.sessionId}:${options.agentId}:${options.agentGeneration ?? ""}`;
+}
+
+export function harnessProfileDenyPrefix(options: {
+  readonly agentGeneration?: number;
+  readonly agentId: string;
+  readonly sessionId: string;
+}): string {
+  return `${harnessProfileKeyPrefix(options)}:deny:`;
+}
+
 export function compileHarnessProfile(
   profile: HarnessPermissionProfile,
   options: CompileHarnessProfileOptions
@@ -120,7 +136,7 @@ export function compileHarnessProfile(
     kind: "match",
     principalKind: AGENT_SUBJECT_NAMESPACE,
   };
-  const keyPrefix = `harness-profile:${options.sessionId}:${options.agentId}:${options.agentGeneration ?? ""}`;
+  const keyPrefix = harnessProfileKeyPrefix(options);
 
   const restrictions: AddRestrictionInput[] = profile.disallowedTools.map(
     (rule, index) => ({
@@ -238,11 +254,11 @@ export async function applyHarnessProfile(
   readonly restrictionIds: readonly RestrictionId[];
 }> {
   const compiled = compileHarnessProfile(profile, options);
-  const keyPrefix = `harness-profile:${options.sessionId}:${options.agentId}:${options.agentGeneration ?? ""}`;
+  const keyPrefix = harnessProfileKeyPrefix(options);
   const restrictionIds = await reconcileProfileRestrictions(
     authorization,
     compiled.restrictions,
-    `${keyPrefix}:deny:`
+    harnessProfileDenyPrefix(options)
   );
   await reconcileProfileGrants(
     authorization,
