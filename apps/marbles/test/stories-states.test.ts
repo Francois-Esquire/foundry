@@ -131,3 +131,99 @@ describe("stories catalog", () => {
     expect(exit, stderr).toBe(0);
   });
 });
+
+test("the command menu isolates input, opens a run and respects workspace changes", async () => {
+  const script = `
+    import assert from "node:assert/strict";
+    import { createTestRenderer } from "@opentui/core/testing";
+    import { Dashboard } from "./stories/next/control-room/room.stories";
+    const ui = await createTestRenderer({ width: 80, height: 24, kittyKeyboard: true });
+    const { renderer, mockInput } = ui;
+    async function press(key, modifiers) {
+      mockInput.pressKey(key, modifiers);
+      await Bun.sleep(0);
+      await ui.renderOnce();
+    }
+    async function see(text) {
+      const deadline = Date.now() + 2000;
+      do {
+        await ui.renderOnce();
+        const frame = ui.captureCharFrame();
+        if (frame.includes(text)) return frame;
+        await Bun.sleep(10);
+      } while(Date.now() < deadline);
+      assert.fail("Missing " + text + " in " + ui.captureCharFrame());
+    }
+    try {
+      renderer.root.add(await Dashboard.render(renderer));
+      await see("Review permission");
+      await press("RETURN");
+      const before = await see("1 Approve once");
+      await press("k", { super: true });
+      await see("Search pages");
+      for (const key of "w1qz") await press(key);
+      await see("No matches");
+      await press("ESCAPE");
+      assert.equal(await see("1 Approve once"), before, "typing did not operate the feed");
+
+      await press("k", { ctrl: true });
+      await see("Search pages");
+      for (const key of "doc") await press(key);
+      await see("Space Peek");
+      await press(" ");
+      await see("Audits CLI docs");
+      await press("ARROW_DOWN");
+      await see("Workspace agents");
+      await press("ARROW_DOWN");
+      await see("cli-flags.diff · Artifact");
+      await press("ESCAPE");
+      const results = await see("Space Peek");
+      assert.ok(results.includes("› Artifact"), "Esc kept the selected resource");
+      await press(" ");
+      await see("Space Back");
+      await press(" ");
+      await see("Space Peek");
+      for (const key of "s refresh") await press(key);
+      await see("› docs refresh");
+      await press("ESCAPE");
+      assert.equal(await see("1 Approve once"), before, "preview left the approval untouched");
+
+      await press("/");
+      await see("Search pages");
+      for (const key of "r-214") await press(key);
+      await see("CLI reference");
+      await press(" ");
+      await see("CLI reference · Run");
+      await press("RETURN");
+      await see("Current job");
+      await see("Waiting for permission");
+      await press("w");
+      await press("ARROW_DOWN");
+      await press("RETURN");
+      await see("spyglass ▾");
+      await press("/");
+      await see("Search pages");
+      for (const key of "r-214") await press(key);
+      await see("No matches");
+      await press("ESCAPE");
+      ui.resize(36, 12);
+      await press("/");
+      await see("Search…");
+      await press("ARROW_UP");
+      await press("RETURN");
+      await see("Keyboard hints");
+    } finally {
+      renderer.destroy();
+    }
+  `;
+  const child = spawn([process.execPath, "--no-env-file", "-e", script], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    stderr: "pipe",
+    stdout: "ignore",
+  });
+  const [exit, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+  ]);
+  expect(exit, stderr).toBe(0);
+}, 30_000);
