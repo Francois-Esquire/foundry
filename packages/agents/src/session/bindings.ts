@@ -33,6 +33,20 @@ function buildPart(options: {
   };
 }
 
+function harnessParts(
+  messages: readonly SessionMessage[],
+  harness: string
+): HarnessSessionPart[] {
+  return messages.flatMap((message) =>
+    message.role === "system" && !message.summarized
+      ? message.parts.filter(
+          (part): part is HarnessSessionPart =>
+            part.type === "harness_session" && part.harness === harness
+        )
+      : []
+  );
+}
+
 function scanBindings(
   messages: readonly SessionMessage[],
   harness: string,
@@ -45,22 +59,22 @@ function scanBindings(
   let exact: HarnessSessionPart | undefined;
   let hasScoped = false;
   let latestUnscoped: HarnessSessionPart | undefined;
-  for (const message of messages) {
-    if (message.role !== "system" || message.summarized) {
+  for (const part of harnessParts(messages, harness)) {
+    if (part.providerInstanceId?.startsWith("quarantined:")) {
+      hasScoped = true;
+      latestUnscoped = undefined;
+      if (providerInstanceId === undefined) {
+        exact = undefined;
+      }
       continue;
     }
-    for (const part of message.parts) {
-      if (part.type !== "harness_session" || part.harness !== harness) {
-        continue;
-      }
-      if (part.providerInstanceId === providerInstanceId) {
-        exact = part;
-      }
-      if (part.providerInstanceId === undefined) {
-        latestUnscoped = part;
-      } else {
-        hasScoped = true;
-      }
+    if (part.providerInstanceId === providerInstanceId) {
+      exact = part;
+    }
+    if (part.providerInstanceId === undefined) {
+      latestUnscoped = part;
+    } else {
+      hasScoped = true;
     }
   }
   return {

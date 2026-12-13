@@ -357,7 +357,10 @@ async function cliSession(
   const { container, options } = settings;
   const requestedRuntimeMode =
     options.runtimeMode ?? options.profile?.runtimeMode;
-  const usesHostCodingTools = descriptor?.usesHostCodingTools ?? false;
+  const usesHostCodingTools =
+    (isCliHarness(harness)
+      ? CLI_HARNESSES[harness].usesHostCodingTools
+      : descriptor?.usesHostCodingTools) ?? false;
   const nativeId = container.row?.nativeId;
 
   return await openDriverSession({
@@ -379,10 +382,14 @@ async function cliSession(
       : { callerApprovalHook: approvals.approvalHook }),
     compaction: options.compaction,
     createDriver: async () => {
+      const reserved = [
+        ...(settings.execution?.guest?.reservedEnvironment ?? []),
+        ...(descriptor?.reservedEnvironment ?? []),
+      ];
       assertSafeContainerEnvironment(
         harness,
         container.env,
-        settings.execution?.guest ?? descriptor
+        reserved.length > 0 ? { reservedEnvironment: reserved } : undefined
       );
       if (!nativeId) {
         throw new Error("Sandbox has no active guest instance.");

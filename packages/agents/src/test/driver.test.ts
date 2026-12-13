@@ -19,7 +19,12 @@ import {
   type StreamPart,
   type TurnLease,
 } from "@foundry/agents/harness";
-import { compact, Sessions, toModelMessages } from "@foundry/agents/session";
+import {
+  compact,
+  NativeSessionBindings,
+  Sessions,
+  toModelMessages,
+} from "@foundry/agents/session";
 import type { SessionStore } from "@foundry/agents/store";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
@@ -2388,5 +2393,77 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       }),
       "allows class driver when custom policy passes"
     ).resolves.toBeUndefined();
+
+    const unlistedDriver: HarnessTurnDriver = {
+      capabilities: {
+        enforcesApprovalHook: false,
+        interruption: true,
+        nativeCodingTools: true,
+        steering: false,
+      },
+      id: "unlisted-native",
+      async run() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield textDelta("ok");
+          },
+        };
+      },
+    };
+    await expect(
+      assertDriverEnforceable(unlistedDriver, {
+        agentId: "coder",
+        authorization: nativeAuth,
+        hasCallerApprovalHook: false,
+        profile: baseProfile,
+        sessionId: "s-policy-unlisted",
+      }),
+      "omitted nativeTools fails closed against harness tool restrictions"
+    ).rejects.toThrow("cannot enforce Authorization deny");
+
+    const bindingStore = new MemorySessionStore();
+    const bindingSessions = new Sessions({ store: bindingStore });
+    await bindingSessions.createSession({ id: "s-quarantine" });
+    await bindingSessions.appendMessage({
+      parts: [
+        NativeSessionBindings.buildPart({
+          harness: "codex",
+          nativeSessionId: "legacy-1",
+        }),
+      ],
+      role: "system",
+      sessionId: "s-quarantine",
+    });
+    expect(
+      await NativeSessionBindings.quarantineUnscoped(bindingStore, {
+        harness: "codex",
+        reasonId: "handoff-1",
+        sessionId: "s-quarantine",
+      })
+    ).toBe(true);
+    expect(
+      await NativeSessionBindings.latest(bindingStore, {
+        harness: "codex",
+        sessionId: "s-quarantine",
+      }),
+      "quarantined unscoped binding is retired for unscoped lookup too"
+    ).toBeUndefined();
+    await bindingSessions.appendMessage({
+      parts: [
+        NativeSessionBindings.buildPart({
+          harness: "codex",
+          nativeSessionId: "fresh-unscoped",
+        }),
+      ],
+      role: "system",
+      sessionId: "s-quarantine",
+    });
+    expect(
+      await NativeSessionBindings.latest(bindingStore, {
+        harness: "codex",
+        sessionId: "s-quarantine",
+      }),
+      "fresh unscoped binding written after quarantine is still adopted"
+    ).toEqual({ nativeSessionId: "fresh-unscoped" });
   });
 });

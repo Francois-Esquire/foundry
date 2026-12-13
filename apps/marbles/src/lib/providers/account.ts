@@ -100,7 +100,12 @@ function buildMemberDescriptor<T extends object>(
     configurable: true,
     enumerable,
     ...("get" in desc || "value" in desc
-      ? { get: () => Reflect.get(target, key, target) }
+      ? {
+          get: () => {
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }
       : {}),
     ...(desc.set || desc.writable
       ? { set: (value: unknown) => Reflect.set(target, key, value, target) }

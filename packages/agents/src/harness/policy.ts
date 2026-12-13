@@ -114,12 +114,15 @@ export async function assertDriverEnforceable(
       `${driver.id} cannot enforce a caller approvalHook on built-in coding tools. Omit approvalHook or use Claude Code.`
     );
   }
+  const nativeTools = capabilities?.nativeTools;
   const [blocked] = await restrictionsAffecting(
-    (driver.capabilities.nativeTools ?? []).map((tool) => ({
-      action: "tool.call",
-      source: "harness",
-      target: { kind: "exact", value: tool.toLowerCase() },
-    }))
+    nativeTools !== undefined && nativeTools.length > 0
+      ? nativeTools.map((tool) => ({
+          action: "tool.call",
+          source: "harness",
+          target: { kind: "exact", value: tool.toLowerCase() },
+        }))
+      : [{ action: "tool.call", source: "harness", target: { kind: "any" } }]
   );
   if (blocked !== undefined) {
     throw new Error(

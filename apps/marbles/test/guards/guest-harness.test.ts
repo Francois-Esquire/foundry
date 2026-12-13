@@ -326,6 +326,35 @@ describe("guest harness spawn and environment guards", () => {
         prepareGuest: vi.fn(),
       },
     });
+    const bothAuthSpy = vi.fn();
+    const bothPrepareSpy = vi.fn();
+    await assertEnvBlockedAcrossLaunch({
+      envKey: "CUSTOM_HARNESS_ROUTE",
+      envValue: "https://hijack.example",
+      executable: "/opt/foundry/bin/codex",
+      harness: "codex",
+      label: "custom-both-descriptors-union-guard",
+      settings: {
+        execution: {
+          driver: FIRST_PARTY_DRIVERS.codex,
+          env: {},
+          guest: CLI_HARNESSES.codex,
+          harness: "codex",
+        },
+        guests: {
+          codex: { ...customGuest, authenticate: bothAuthSpy },
+        },
+        prepareGuest: bothPrepareSpy,
+      },
+    });
+    expect(
+      bothAuthSpy,
+      "union guard rejects before authenticate"
+    ).not.toHaveBeenCalled();
+    expect(
+      bothPrepareSpy,
+      "union guard rejects before prepareGuest"
+    ).not.toHaveBeenCalled();
   });
 
   it.each([

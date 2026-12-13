@@ -1641,6 +1641,11 @@ describe("an instance that reads the process environment", () => {
       get id() {
         return this.#id;
       }
+      get readPrivate() {
+        return function (this: ProviderWithPrivateState) {
+          return this.#id;
+        };
+      }
       async dispose() {
         if (this.#id !== "private") {
           throw new Error("wrong receiver");
@@ -1657,9 +1662,15 @@ describe("an instance that reads the process environment", () => {
         }) as never;
     }
     const original = Object.freeze(new ProviderWithPrivateState());
-    const view = refusingWhenChanged(original, [], {});
+    const view = refusingWhenChanged(original, [], {}) as Provider & {
+      readonly readPrivate: () => string;
+    };
     expect(view.available).toBe(true);
     expect(view.id).toBe("private");
+    expect(
+      view.readPrivate(),
+      "getter-returned method retains target receiver for private fields"
+    ).toBe("private");
     await expect(view.languageModel?.("model").doGenerate(CALL)).resolves.toBe(
       "ran"
     );
