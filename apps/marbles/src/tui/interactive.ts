@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
 import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
+import { openMedia, readImage } from "~/host/media";
 import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
@@ -20,6 +21,7 @@ import {
   loadProviderSettings,
 } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
+import { clientInventory } from "./client-inventory";
 
 const REFRESH_MS = 200;
 const WORKSPACES_REFRESH_MS = 3000;
@@ -372,10 +374,13 @@ function remoteSession(
     republish();
   };
   const connectActions = (): void => {
+    const bound = connection;
     terminal.connect({
-      ...connection.actions,
-      providerUsage: (options) => connection.providerUsage(options),
-      rollSchedule: (key) => rollSchedule(connection, key),
+      inventory: clientInventory(client, currentId),
+      media: { open: openMedia, readImage },
+      ...bound.actions,
+      providerUsage: (options) => bound.providerUsage(options),
+      rollSchedule: (key) => rollSchedule(bound, key),
       settings,
       switchWorkspace,
     });

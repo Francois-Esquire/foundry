@@ -14,6 +14,7 @@ import { canRunSchedule, OTHER_WORKSPACE_STOP_REASON } from "~/model/dashboard";
 import type { JsonValue } from "~/model/json";
 import type { LogEntry } from "~/model/log";
 import { statusDisplay } from "~/model/run-status";
+import type { ThreadMedia } from "../hooks/use-thread-images";
 import {
   canStopActivity,
   type DashboardSelection,
@@ -39,6 +40,7 @@ type Gone = Extract<ResolvedSelection, { kind: "gone" }>;
 export interface InspectorModel {
   readonly active: boolean;
   readonly configurationShown: boolean;
+  readonly media?: ThreadMedia;
   readonly onFilter: (selection: CatalogSelection) => void;
   readonly onInspect: (selection: DashboardSelection) => void;
   readonly onLaunch?: (id: string) => void;

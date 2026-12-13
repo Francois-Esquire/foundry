@@ -11,6 +11,7 @@ import {
   THEME_NAMES,
 } from "~/model/settings";
 import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
+import type { RoomController } from "./control-room/controller";
 import {
   actionTarget,
   canStopActivity,
@@ -47,6 +48,7 @@ export interface KeyPress {
   readonly name: string;
   readonly sequence: string;
   readonly shift: boolean;
+  readonly super?: boolean;
 }
 
 export interface CommandContext {
@@ -83,6 +85,7 @@ export interface CommandContext {
     "move" | "refresh" | "subTab" | "toggleSubTab"
   >;
   readonly resolved: ResolvedSelection;
+  readonly room?: RoomController;
   readonly settings?: {
     readonly change?: (changes: SettingsChange) => Promise<void>;
     readonly current: SettingsSnapshot;
@@ -110,6 +113,7 @@ interface CommandEffects {
 export type Dashboard = CommandContext & CommandEffects;
 
 const SECTIONS = [
+  "Control Room",
   "Anywhere",
   "Dashboard",
   "Run controls",
@@ -167,6 +171,7 @@ function writing(context: CommandContext): boolean {
 
 export function capturesKeys(context: CommandContext): boolean {
   return (
+    context.state.room?.menu !== undefined ||
     writing(context) ||
     context.state.help ||
     context.state.searching ||
@@ -181,6 +186,7 @@ export function goesHome(context: CommandContext): boolean {
 function onDashboard(context: CommandContext): boolean {
   return (
     context.state.drawer === undefined &&
+    !context.room?.browsing &&
     isBrowserView(context.state.view) &&
     !context.state.breakdown &&
     !capturesKeys(context)
@@ -342,7 +348,10 @@ function awaited(context: CommandContext): readonly string[] {
   if (!controlled(context) || resolved.kind !== "run") {
     return [];
   }
-  return underSelection(resolved).flatMap((step) => step.awaiting ?? []);
+  return (
+    context.room?.awaiting ??
+    underSelection(resolved).flatMap((step) => step.awaiting ?? [])
+  );
 }
 
 function managedTrigger(context: CommandContext) {
@@ -420,6 +429,46 @@ function isPaneKey(name: string): name is keyof typeof PANE_KEYS {
 }
 
 const COMMANDS: readonly Command[] = [
+  {
+    help: "Search pages and resources. Space previews a result.",
+    key: "Ctrl+K / ⌘K",
+    section: "Control Room",
+  },
+  {
+    help: "Select and open work or a step. Esc returns.",
+    key: "↑↓ / Enter",
+    section: "Control Room",
+  },
+  {
+    help: "Filter Activity or change step. Tab switches dashboard columns or related pages.",
+    key: "←→ / Tab",
+    section: "Control Room",
+  },
+  {
+    help: "Expand or fold the selected Activity entry",
+    key: "Space on a post",
+    section: "Control Room",
+  },
+  {
+    help: "Open the run linked to this Activity entry",
+    key: "r on a post",
+    section: "Control Room",
+  },
+  {
+    help: "Show or hide timing, usage and metadata for the open run or step",
+    key: "o",
+    section: "Control Room",
+  },
+  {
+    help: "Inspect input, output, logs and stream from a run or step",
+    key: "[ / ]",
+    keys: ["[", "]"],
+    run: ({ send }, key) =>
+      send({ by: key.name === "[" ? -1 : 1, type: "cycle-tab" }),
+    section: "Control Room",
+    when: (context) => Boolean(context.room && inspectingRun(context)),
+  },
+
   {
     help: "Move the prompt to the next live target in the step",
     key: "Tab",
@@ -817,7 +866,13 @@ const COMMANDS: readonly Command[] = [
       }
     },
     section: "Dashboard",
-    when: onDashboard,
+    when: (context) =>
+      onDashboard(context) ||
+      Boolean(
+        context.room?.browsing &&
+          !context.state.drawer &&
+          !capturesKeys(context)
+      ),
   },
   {
     help: "Focus Marbles",
@@ -962,7 +1017,12 @@ const COMMANDS: readonly Command[] = [
       const targets = interactive(dashboard);
       if (target && targets.length > 0) {
         dashboard.send({
-          prompt: { chosen: 0, kind: "send", runId: target.run.id, targets },
+          prompt: {
+            chosen: dashboard.state.room && targets.length > 1 ? -1 : 0,
+            kind: "send",
+            runId: target.run.id,
+            targets,
+          },
           type: "prompt",
         });
       }
@@ -979,6 +1039,15 @@ const COMMANDS: readonly Command[] = [
     run: (dashboard) => {
       const [entry] = awaited(dashboard);
       if (entry) {
+        if (dashboard.state.room) {
+          dashboard.send({
+            navigation: {
+              ...dashboard.state.room,
+              feedOrigin: dashboard.state.selected,
+            },
+            type: "room",
+          });
+        }
         dashboard.send({ type: "view", view: "feed" });
         dashboard.feed.open(entry);
       }
@@ -1239,7 +1308,12 @@ const COMMANDS: readonly Command[] = [
     run: (dashboard) => dashboard.toggleWorkspaces(),
     section: "Dashboard",
     when: (context) =>
-      onDashboard(context) &&
+      (onDashboard(context) ||
+        Boolean(
+          context.room?.browsing &&
+            !context.state.drawer &&
+            !capturesKeys(context)
+        )) &&
       (context.workspaces.others || context.workspaces.everywhere),
   },
 
@@ -1336,6 +1410,19 @@ export function commandFor(
   key: KeyPress,
   context: CommandContext
 ): Binding | undefined {
+  const action = context.room?.command(key);
+  if (action) {
+    return {
+      key: key.name,
+      keys: [key.name],
+      run: action,
+      section: "Control Room",
+      when: () => true,
+    };
+  }
+  if (context.state.room?.menu) {
+    return;
+  }
   return COMMANDS.filter(isBinding).find(
     (command) => takes(command, key) && command.when(context)
   );
@@ -1362,6 +1449,9 @@ function labels(context: CommandContext, lasting: boolean) {
 function promptName(prompt: RunPrompt): string {
   if (prompt.kind === "resume") {
     return "resume";
+  }
+  if (prompt.chosen < 0) {
+    return "select target";
   }
   const verb = inputVerb(promptTarget(prompt));
   return prompt.targets.length > 1
@@ -1412,16 +1502,40 @@ export function footer(context: CommandContext) {
   };
 }
 
-export function helpSections(): readonly {
+function roomHelp(command: Command) {
+  if (command.section === "Dashboard") {
+    switch (command.key) {
+      case "1 / 2 / 3":
+        return "Open triggers, definitions, or Work";
+      case "m":
+        return "Open Library";
+      case "Tab / Shift+Tab":
+        return "Switch lists in Catalog";
+      case "← / →":
+      case "← / → in details":
+        return;
+      default:
+        return command.help;
+    }
+  }
+  if (command.key === "Shift+D / C / F / U / L / S") {
+    return "Dashboard, Catalog, Activity, Usage, Diagnostics, or Settings";
+  }
+  return command.help;
+}
+export function helpSections(room = false): readonly {
   readonly title: Section;
   readonly items: readonly { readonly key: string; readonly value: string }[];
 }[] {
-  return SECTIONS.map((title) => ({
-    items: COMMANDS.flatMap((command) =>
-      command.section === title && command.help
-        ? [{ key: command.key, value: command.help }]
-        : []
-    ),
-    title,
-  }));
+  return SECTIONS.filter((title) => room || title !== "Control Room").map(
+    (title) => ({
+      items: COMMANDS.flatMap((command) => {
+        const value = room ? roomHelp(command) : command.help;
+        return command.section === title && value
+          ? [{ key: command.key, value }]
+          : [];
+      }),
+      title,
+    })
+  );
 }

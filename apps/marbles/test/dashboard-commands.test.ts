@@ -197,7 +197,14 @@ describe("another workspace's runs and triggers", () => {
     const running = shown.runs.find((run) => run.status === "running");
     const { context: built, press } = context({
       events: [
-        { selection: { id: running?.id ?? "", kind: "run" }, type: "select" },
+        {
+          selection: {
+            id: running?.id ?? "",
+            kind: "run",
+            workspace: elsewhere.id,
+          },
+          type: "select",
+        },
       ],
       snapshot: shown,
     });

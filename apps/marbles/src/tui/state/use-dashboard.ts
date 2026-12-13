@@ -14,6 +14,9 @@ import {
 } from "~/tui/hooks/use-provider-usage";
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import { settingsView } from "../theme";
+import { roomController } from "./control-room/controller";
+import { type InventoryLoader, useInventory } from "./control-room/inventory";
+import { useNewPosts } from "./control-room/use-activity";
 import {
   activeSettingsScope,
   type CommandContext,
@@ -26,6 +29,7 @@ import {
 import {
   type DashboardSelection,
   type DashboardSnapshot,
+  flattenSteps,
   resolveSelection,
 } from "./dashboard-model";
 import { workspaceDetails, workspaceRows } from "./dashboard-rows";
@@ -77,7 +81,10 @@ export interface HostedWorkspace {
 
 export interface DashboardOptions {
   readonly actions?: RunActions;
+  readonly controlRoom?: boolean;
   readonly hosted?: HostedWorkspace;
+  readonly inventory?: InventoryLoader;
+  readonly media?: InspectorModel["media"];
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
   readonly onLaunch?: Launcher;
@@ -106,6 +113,9 @@ function selectLog(
 }
 
 export function useDashboard({
+  controlRoom,
+  inventory: loadInventory,
+  media,
   actions,
   hosted,
   onAnswer,
@@ -124,6 +134,12 @@ export function useDashboard({
   const snapshot = workspaceScoped(whole, everywhere);
   const [stored, setState] = useState(() => {
     const initial = initialState(snapshot);
+    if (controlRoom) {
+      return {
+        ...reduce(initial, { type: "view", view: "overview" }, snapshot),
+        room: { page: "dashboard" as const },
+      };
+    }
     return hosted
       ? reduce(initial, { type: "view", view: "overview" }, snapshot)
       : initial;
@@ -203,6 +219,27 @@ export function useDashboard({
       return;
     }
     control.run(async () => {
+      const run = snapshot.runs.find(
+        (item) => item.id === prompt.runId && !item.workspace
+      );
+      if (
+        run?.status !== "running" ||
+        !flattenSteps(run.steps).some(
+          ({ step }) =>
+            step.id === target.stepId &&
+            step.status === "running" &&
+            step.work?.some(
+              (work) =>
+                work.id === target.id &&
+                work.stepId === target.stepId &&
+                work.input === target.input
+            )
+        )
+      ) {
+        throw new Error(
+          "This target is no longer live. Your draft is still here."
+        );
+      }
       await actions.send(prompt.runId, target.stepId, {
         target: target.id,
         text: target.input === "stdin" ? draft : text,
@@ -214,12 +251,34 @@ export function useDashboard({
   const allLogs = useMemo(() => operatingLogs(snapshot), [snapshot]);
   const logs = filterLogs(allLogs, state.logs);
   const log = selectedLog(state, logs);
+  const inventory = useInventory(
+    state.room?.page,
+    state.room?.menu?.query,
+    loadInventory
+  );
+  const newPosts = useNewPosts(state, snapshot, everywhere);
+  const room =
+    state.room &&
+    roomController(state.room, {
+      choose: chooseWorkspace,
+      feed,
+      global: everywhere,
+      inventory,
+      newPosts,
+      resolved,
+      scope: setEverywhere,
+      send,
+      snapshot,
+      state,
+      workspaces,
+    });
   const context: CommandContext = {
     actions,
     canLaunch: onLaunch !== undefined,
     canRollSchedule: onRollSchedule !== undefined,
     canSwitchWorkspace: workspaces.length > 0,
     feed,
+    room,
     ...(log ? { log } : {}),
     providerUsage,
     resolved,
@@ -253,6 +312,9 @@ export function useDashboard({
       return;
     }
     const command = commandFor(key, context);
+    if (room && command?.section === "Control Room") {
+      key.preventDefault();
+    }
     command?.run(
       {
         ...context,
@@ -279,6 +341,7 @@ export function useDashboard({
   const setQuery = (value: string) => send({ type: "query", value });
   const finishSearch = () => send({ open: false, type: "search" });
   const inputActive =
+    state.room?.menu !== undefined ||
     state.picker !== undefined ||
     state.searching ||
     state.help ||
@@ -354,8 +417,9 @@ export function useDashboard({
     return {
       active,
       configurationShown: state.configuration,
+      media,
       onFilter: (filter: CatalogSelection) => send({ filter, type: "filter" }),
-      onInspect: inspect,
+      onInspect: room ? unlessModal(inspect) : inspect,
       onLaunch: onLaunch ? unlessModal(launch) : undefined,
       onRollSchedule: onRollSchedule ? unlessModal(rollSchedule) : undefined,
       onTab: (tab: InspectorTab) => send({ tab, type: "tab" }),
@@ -419,6 +483,7 @@ export function useDashboard({
     : undefined;
 
   return {
+    answering: state.view === "feed" && feed.answer.typing,
     control,
     drawer,
     footer: footer(context),
@@ -443,10 +508,12 @@ export function useDashboard({
             workspaces: workspaceRows(workspaces),
           }
         : undefined,
+    room,
     schedule,
-    search: browsing(state)
-      ? browseSearch(snapshot, state, searchBar)
-      : undefined,
+    search:
+      !room?.browsing && browsing(state)
+        ? browseSearch(snapshot, state, searchBar)
+        : undefined,
     setDraft,
     setView: unlessModal((view: DashboardViewKey) =>
       send({ type: "view", view })

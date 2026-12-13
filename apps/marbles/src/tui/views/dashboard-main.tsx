@@ -27,6 +27,7 @@ export function DashboardMain({
           active={main.active}
           usage={main.providers}
           wide={wide}
+          width={width}
         />
       );
     case "details":

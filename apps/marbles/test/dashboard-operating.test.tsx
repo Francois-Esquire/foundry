@@ -164,11 +164,11 @@ test("kind badges and status labels draw in the light palette once it is applied
   applyTheme("light");
   const ui = await render();
   expect(styledText(ui, "failed")?.bg.toInts()).toEqual(
-    RGBA.fromHex("#9d0006").toInts()
+    RGBA.fromHex("#b32937").toInts()
   );
   await press(ui, "2");
   expect(styledText(ui, "[workflow]")?.fg.toInts()).toEqual(
-    RGBA.fromHex("#b57614").toInts()
+    RGBA.fromHex("#175fa3").toInts()
   );
 });
 
@@ -216,7 +216,7 @@ test("Settings changes the theme through the host and redraws in its palette", a
   expect(background?.bg.toInts()).toEqual(
     RGBA.fromHex(theme.colors.background).toInts()
   );
-  expect(theme.colors.background).toBe("#fbf1c7");
+  expect(theme.colors.background).toBe("#f6f9fc");
 });
 
 test("Settings scrolls to the chosen termCN theme and applies its palette", async () => {
@@ -259,13 +259,13 @@ test("a theme change recolours the Feed entry beside the docked Settings", async
       await sleep(25);
     }
   };
-  expect(await bodyColour("#ebdbb2")).toBe(
-    RGBA.fromHex("#ebdbb2").toInts().join()
+  expect(await bodyColour("#e3e8ee")).toBe(
+    RGBA.fromHex("#e3e8ee").toInts().join()
   );
   await press(ui, "ARROW_RIGHT");
   expect(ui.captureCharFrame()).toContain("Theme: Light");
-  expect(await bodyColour("#3c3836")).toBe(
-    RGBA.fromHex("#3c3836").toInts().join()
+  expect(await bodyColour("#192534")).toBe(
+    RGBA.fromHex("#192534").toInts().join()
   );
 });
 

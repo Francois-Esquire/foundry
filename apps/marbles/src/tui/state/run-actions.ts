@@ -92,5 +92,5 @@ export function promptLabels(prompt: RunPrompt): readonly string[] {
         promptLabel(prompt),
         `${inputVerb(target)} ${target.stepId} · #${target.id.slice(0, IDENTIFIER_WIDTH)} ›`,
       ]
-    : [promptLabel(prompt)];
+    : ["Tab to choose a live target ›"];
 }

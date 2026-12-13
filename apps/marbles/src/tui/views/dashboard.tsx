@@ -13,12 +13,14 @@ import {
   type DashboardPanels,
   dashboardMain,
 } from "~/components/layouts/dashboard";
-import { PanelShortcuts } from "~/components/ui/panel";
+import { PanelShortcuts, PanelStyle } from "~/components/ui/panel";
 import { Text } from "~/components/ui/text";
+import { roomTheme } from "~/components/ui/theme";
 import { helpSections } from "../state/dashboard-commands";
 import type { DashboardViewKey } from "../state/dashboard-state";
 import { promptLabels } from "../state/run-actions";
 import { type DashboardOptions, useDashboard } from "../state/use-dashboard";
+import { Header, Menu, RoomFooter, RoomMain } from "./control-room";
 import { DashboardDrawer } from "./dashboard-drawer";
 import { DashboardMain } from "./dashboard-main";
 import { BrowseSearch } from "./dashboard-search";
@@ -33,16 +35,22 @@ const VIEW_TABS: readonly ViewTabItem<DashboardViewKey>[] = [
 
 type DashboardProps = DashboardOptions & {
   readonly toolbar?: ReactNode;
+  readonly viewportHeight?: number;
   readonly viewportWidth?: number;
 };
 
 export function DashboardView({
   toolbar,
+  viewportHeight,
   viewportWidth,
   ...options
 }: DashboardProps) {
   const { onClose, onLaunch, hosted } = options;
-  const dimensions = useTerminalDimensions();
+  const terminal = useTerminalDimensions();
+  const dimensions = {
+    height: Math.min(viewportHeight ?? terminal.height, terminal.height),
+    width: terminal.width,
+  };
   const width = Math.min(viewportWidth ?? dimensions.width, dimensions.width);
   const [localRail, setLocalRail] = useState(false);
   const rail = options.workspaceRail ?? localRail;
@@ -64,7 +72,13 @@ export function DashboardView({
       />
     );
   }
-  const { drawer } = ui;
+  const { drawer, room } = ui;
+  const frame = room && {
+    height: dimensions.height,
+    room,
+    ui,
+    width: Math.max(1, width - 2),
+  };
   const main = dashboardMain({
     drawer: drawer !== undefined,
     drawerDock: drawer?.dock,
@@ -83,88 +97,121 @@ export function DashboardView({
     },
     main: main.shown ? (
       <PanelShortcuts.Provider value={drawer ? undefined : ui.footer.hints}>
-        <DashboardMain
-          height={dimensions.height}
-          main={ui.main({ wide: main.wide })}
-          wide={main.wide}
-          width={main.width}
-        />
+        {frame ? (
+          <RoomMain
+            {...frame}
+            height={Math.max(
+              1,
+              dimensions.height -
+                2 -
+                (state.prompt ? 2 : 0) -
+                (toolbar === undefined ? 0 : 1) -
+                (snapshot.notices?.length ?? 0)
+            )}
+            wide={main.wide}
+            width={Math.max(1, main.width)}
+          />
+        ) : (
+          <DashboardMain
+            height={dimensions.height}
+            main={ui.main({ wide: main.wide })}
+            wide={main.wide}
+            width={main.width}
+          />
+        )}
       </PanelShortcuts.Provider>
     ) : undefined,
     rail: ui.rail && <WorkspacesPanel compact {...ui.rail} />,
   });
 
   return (
-    <DashboardLayout
-      above={
-        <>
-          {ui.search && <BrowseSearch search={ui.search} />}
-          {state.help && (
-            <KeyboardHelp
-              active={!ui.quit.quitting}
-              sections={helpSections()}
+    <PanelStyle.Provider value={frame ? "flat" : "framed"}>
+      <DashboardLayout
+        above={
+          <>
+            {ui.search && <BrowseSearch search={ui.search} />}
+            {state.help && (
+              <KeyboardHelp
+                active={!ui.quit.quitting}
+                sections={helpSections(Boolean(frame))}
+              />
+            )}
+            {(snapshot.notices ?? []).map((notice) => (
+              <Text key={notice}>{notice}</Text>
+            ))}
+          </>
+        }
+        background={frame ? roomTheme().colors.background : undefined}
+        below={
+          <>
+            {state.prompt && (
+              <PromptBar
+                draft={state.draft}
+                focused={!ui.quit.quitting}
+                labels={promptLabels(state.prompt)}
+                onInput={ui.setDraft}
+                onSubmit={ui.submitPrompt}
+                stacked={Boolean(room)}
+              />
+            )}
+            <WorkStatus
+              busy={ui.control.busy}
+              error={ui.control.error}
+              label="Working…"
             />
-          )}
-          {(snapshot.notices ?? []).map((notice) => (
-            <Text key={notice}>{notice}</Text>
-          ))}
-        </>
-      }
-      below={
-        <>
-          {state.prompt && (
-            <PromptBar
-              draft={state.draft}
-              focused={!ui.quit.quitting}
-              labels={promptLabels(state.prompt)}
-              onInput={ui.setDraft}
-              onSubmit={ui.submitPrompt}
+            <WorkStatus
+              busy={ui.schedule.busy}
+              error={ui.schedule.error}
+              label="Waiting for schedule run…"
             />
-          )}
-          <WorkStatus
-            busy={ui.control.busy}
-            error={ui.control.error}
-            label="Working…"
-          />
-          <WorkStatus
-            busy={ui.schedule.busy}
-            error={ui.schedule.error}
-            label="Waiting for schedule run…"
-          />
-          <DashboardFooter
-            onDiagnostics={ui.openDiagnostics}
-            onSettings={ui.openSettings}
-            onWorkspaces={openWorkspaces}
-            shortcuts={ui.footer.lasting}
-          />
-          <WorkStatus
-            busy={ui.starting.busy}
-            error={ui.starting.error}
-            label="Launching..."
-          />
-          {!state.help && toolbar}
-          {ui.quit.quitting && (
-            <QuitDialog
-              hosted={hosted !== undefined}
-              onCancel={ui.quit.cancel}
-              onConfirm={onClose}
+            {frame ? (
+              <RoomFooter {...frame} />
+            ) : (
+              <DashboardFooter
+                onDiagnostics={ui.openDiagnostics}
+                onSettings={ui.openSettings}
+                onWorkspaces={openWorkspaces}
+                shortcuts={ui.footer.lasting}
+              />
+            )}
+            {frame && <Menu {...frame} />}
+            <WorkStatus
+              busy={ui.starting.busy}
+              error={ui.starting.error}
+              label="Launching..."
             />
-          )}
-        </>
-      }
-      header={
-        <>
-          <WorkspaceHeader
-            onHome={ui.goHome}
-            onWorkspaces={openWorkspaces}
-            state={hosted?.state}
-            workspace={snapshot.workspace}
-          />
-          <ViewTabs onChange={ui.setView} tabs={VIEW_TABS} view={state.view} />
-        </>
-      }
-      panels={state.help ? undefined : panels()}
-      width={width}
-    />
+            {!state.help && toolbar}
+            {ui.quit.quitting && (
+              <QuitDialog
+                hosted={hosted !== undefined}
+                onCancel={ui.quit.cancel}
+                onConfirm={onClose}
+              />
+            )}
+          </>
+        }
+        header={
+          frame ? (
+            <Header {...frame} />
+          ) : (
+            <>
+              <WorkspaceHeader
+                onHome={ui.goHome}
+                onWorkspaces={openWorkspaces}
+                state={hosted?.state}
+                workspace={snapshot.workspace}
+              />
+              <ViewTabs
+                onChange={ui.setView}
+                tabs={VIEW_TABS}
+                view={state.view}
+              />
+            </>
+          )
+        }
+        panels={state.help ? undefined : panels()}
+        width={width}
+      />
+    </PanelStyle.Provider>
   );
 }

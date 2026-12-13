@@ -42,12 +42,12 @@ describe("the dashboard's workspace scope", () => {
     expect(showsOthers(dashboardSnapshot)).toBe(false);
   });
 
-  it("selects runs by ID and distinguishes same-named triggers by workspace", () => {
+  it("distinguishes runs and triggers with the same IDs across workspaces", () => {
     const id = "recent:99";
     const mine = { ...first, id, status: "complete" as const, triggerId: id };
     const theirs = {
       ...first,
-      id: `ws-docs:${id}`,
+      id,
       status: "failed" as const,
       triggerId: id,
       workspace: docs,
@@ -70,9 +70,18 @@ describe("the dashboard's workspace scope", () => {
     expect(selectionKey(runSelection(mine))).not.toBe(
       selectionKey(runSelection(theirs))
     );
-    expect(selectionKey({ id: theirs.id, kind: "run" })).toBe(
+    expect(selectionKey({ id, kind: "run" })).toBe(
+      selectionKey(runSelection(mine))
+    );
+    expect(selectionKey({ id, kind: "run", workspace: docs.id })).toBe(
       selectionKey(runSelection(theirs))
     );
+    expect(
+      resolveSelection(
+        workspaceScoped(sharedTrigger, false),
+        runSelection(theirs)
+      )
+    ).toMatchObject({ kind: "gone" });
     const [own, other] = sharedTrigger.triggers;
     if (own === undefined || other === undefined) {
       throw new Error("two triggers");

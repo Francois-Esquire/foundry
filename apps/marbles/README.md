@@ -393,6 +393,39 @@ lists every workspace the process hosts (`w` moves between them) and can
 answer questions; a run that asks waits on the Feed for one. Source edits bring up the next
 engine generation on their own.
 
+The interactive dashboard opens in Control Room. Press `Ctrl+K` (or `⌘K`
+when your terminal forwards it) to find a page, run, step, or resource.
+Use `Space` to preview a match, `Enter` to open it, and `Esc` to go back.
+Use `w` to pick a workspace or Global. Global shows work across the process.
+Switch to the owning workspace to control a run. Usage and inventory stay
+scoped to the connected workspace.
+
+On the dashboard, `Tab` moves between Activity and In progress. In a narrow
+terminal it swaps the two lists. Use `←` and `→` to filter Activity. Press
+`Space` to expand or fold a post, `Enter` to read or answer it, or `r` to
+open its linked run. Pending approvals appear first. When you return to
+Activity, new posts since the previous visit are marked for that visit.
+The terminal tracks this per scope for the current session.
+Work includes queued and finished runs. Its Horizon page lists triggers.
+
+Open a run and select a step with `↑`, `↓`, and `Enter`. Indentation shows
+parentage. Bars share a time axis and appear only for measured intervals.
+Press `o` for the run or step overview, timing and usage. Inside a step,
+`←` and `→` move between steps. Use `[` and `]` for input,
+output, logs, and the stream. Press `s` to steer a live agent or send a line
+to a process. When several targets accept input, use `Tab` to choose one.
+Press `i` to open a pending question or approval. The stream shows a bounded
+window of output. Leaving the step closes the reader and work continues.
+
+Use `Shift+S` to open Settings. Dark and Light apply the Control Room palette
+across setup, the dashboard, inspectors and status. Classic Dark and Classic
+Light keep the earlier colors available. `Shift+L` opens Diagnostics.
+
+The terminal binds to one Marbles client. It holds navigation, drafts,
+display buffers and pending requests. The process owns execution, Feed
+decisions and resource records. The terminal derives each view from client
+snapshots, streams and queries. Textbook supplies its own example data.
+
 ### Engine generations
 
 The Marbles process hosts every registered workspace in one engine

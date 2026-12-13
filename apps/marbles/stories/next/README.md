@@ -1,6 +1,12 @@
 # Marbles TUI · Adoption audit
 
-**Recommendation** — Make the run and step views the first production integration. Open a real run from the existing dashboard, then reuse the same destination from the new Work page, Activity, search and diagnostics. Keep the existing client responsible for workspace connections, actions, settings and input handling.
+**Implementation update** — The [interactive client](../../src/tui/app.tsx) now opens Control Room. [Run and Step](../../src/tui/views/workflow.tsx) share the dashboard connection, commands and Feed. The [dashboard guide](../../README.md#dashboard) describes the live controls. The audit below records the starting point and the accepted Textbook examples. Keep simulations in the stories. The live reports use measured run durations, usage and outcomes. Compare runs shows consecutive executions of a workflow without attributing the difference to an experiment.
+
+## Current client
+
+Use [Views / Control Room](../views/control-room.stories.tsx) in Textbook for the production shell. These stories replay keyboard navigation against sample client data. [Blocks / Control Room](../blocks/control-room.stories.tsx) isolates the dashboard summary, Activity, In progress, cost ribbon and workflow map. The Next stories and earlier dashboard examples remain available for comparison.
+
+The client applies the selected theme across views. Activity marks posts received between visits in the same session. Run and Step use measured intervals, a bounded stream and the selected workspace's live controls. The table below records the original migration audit.
 
 ## Scope
 

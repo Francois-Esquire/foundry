@@ -1,0 +1,479 @@
+import type { ChannelMessage } from "@foundry/workflows/channels";
+import { RGBA } from "@opentui/core";
+import { act, useState } from "react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { DashboardSnapshot, StepSnapshot } from "~/model/dashboard";
+import type { RunActions } from "~/tui/state/run-actions";
+import { applyTheme, terminalTheme } from "~/tui/theme";
+import { DashboardView } from "~/tui/views/dashboard";
+import { sampleReport } from "../stories/fixtures/provider-usage";
+import { dashboardSnapshot } from "../stories/fixtures/snapshot";
+import {
+  flush,
+  frameWith,
+  mount,
+  press,
+  type Rendered,
+  unmount,
+} from "./helpers/render";
+
+afterEach(unmount);
+const close = () => undefined;
+function actions(): RunActions {
+  return { cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), send: vi.fn() };
+}
+async function search(ui: Rendered, query: string) {
+  await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
+  await flush(ui);
+  await act(async () => ui.mockInput.typeText(query));
+  await flush(ui);
+}
+function snapshotWith(step: Partial<StepSnapshot>): DashboardSnapshot {
+  return {
+    ...dashboardSnapshot,
+    runs: dashboardSnapshot.runs.map((run) => ({
+      ...run,
+      steps: run.steps.map((parent) => ({
+        ...parent,
+        children: parent.children.map((child) =>
+          child.id === "write" ? { ...child, ...step } : child
+        ),
+      })),
+    })),
+  };
+}
+
+test("opens a live step from the run map and releases its scoped stream on Back", async () => {
+  const host = actions();
+  const signals: AbortSignal[] = [];
+  const stream = (id: string, signal?: AbortSignal) => {
+    expect(id).toBe("run-104");
+    if (signal) {
+      signals.push(signal);
+    }
+    return new ReadableStream<ChannelMessage>({
+      start(controller) {
+        for (const step of ["read", "write"]) {
+          controller.enqueue({
+            _tag: "chunk",
+            chunk: {
+              at: "2026-09-22T14:32:09.000Z",
+              path: [step],
+              payload: { kind: "text", text: `message from ${step}` },
+              stepId: step,
+            },
+          });
+        }
+      },
+    });
+  };
+  const ui = await mount(
+    <DashboardView
+      actions={{ ...host, stream }}
+      controlRoom
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />
+  );
+  expect(ui.captureCharFrame()).toContain("In progress");
+  await press(ui, "TAB");
+  await press(ui, "RETURN");
+  const lines = ui.captureCharFrame().split("\n");
+  const at = (name: string) =>
+    lines.find((line) => line.includes(name))?.indexOf(name);
+  expect(at("Write changes")).toBe(at("Read existing docs"));
+  expect(at("Write changes")).toBeGreaterThan(at("Find changed files") ?? 0);
+  expect(signals).toHaveLength(0);
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  const thread = await frameWith(ui, "message from write");
+  expect(thread).toContain("message from write");
+  expect(thread).not.toContain("message from read");
+  await press(ui, "s");
+  await act(async () => ui.mockInput.typeText("check links"));
+  await press(ui, "RETURN");
+  expect(host.send).toHaveBeenCalledWith("run-104", "write", {
+    target: "work-write",
+    text: "check links",
+  });
+  await press(ui, "ESCAPE");
+  expect(signals[0]?.aborted).toBe(true);
+  expect(ui.captureCharFrame()).toContain("Write changes · running");
+});
+
+test("previews a search match without starting a stream, then restores the query in a narrow terminal", async () => {
+  const stream = vi.fn();
+  const ui = await mount(
+    <DashboardView
+      actions={{ ...actions(), stream }}
+      controlRoom
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />,
+    { height: 14, width: 46 }
+  );
+  await search(ui, "write");
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("Space back");
+  expect(stream).not.toHaveBeenCalled();
+  await press(ui, "RETURN");
+  expect(stream).toHaveBeenCalledTimes(1);
+  await press(ui, "ESCAPE");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("Write changes");
+  expect(ui.captureCharFrame()).toContain("write");
+});
+
+test("requires a target selection and preserves the draft when that exact work disappears", async () => {
+  const host = actions();
+  const work = [
+    {
+      command: "task",
+      id: "first",
+      input: "stdin",
+      kind: "command",
+      stepId: "write",
+    },
+    {
+      command: "other",
+      id: "second",
+      input: "stdin",
+      kind: "command",
+      stepId: "write",
+    },
+  ] as const;
+  let end: () => void = () => {
+    throw new Error("not mounted");
+  };
+  function Terminal() {
+    const [snapshot, update] = useState(() => snapshotWith({ work }));
+    end = () => {
+      update(snapshotWith({ work: work.slice(1) }));
+    };
+    return (
+      <DashboardView
+        actions={host}
+        controlRoom
+        onClose={close}
+        snapshot={snapshot}
+      />
+    );
+  }
+  const ui = await mount(<Terminal />);
+  await search(ui, "write");
+  await press(ui, "RETURN");
+  await press(ui, "s");
+  await act(async () => ui.mockInput.typeText("keep this draft"));
+  await press(ui, "RETURN");
+  expect(host.send).not.toHaveBeenCalled();
+  await press(ui, "TAB");
+  await act(async () => end());
+  await flush(ui);
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("no longer live");
+  expect(ui.captureCharFrame()).toContain("keep this draft");
+  expect(host.send).not.toHaveBeenCalled();
+});
+
+test("uses the actual waiting Feed entry and returns to the step after answering", async () => {
+  const source = snapshotWith({
+    attention: "question",
+    awaiting: ["feed-merge"],
+  });
+  const snapshot = {
+    ...source,
+    feed: source.feed.map((post) =>
+      post.id === "feed-merge" ? { ...post, step: "write" } : post
+    ),
+  };
+  const answer = vi.fn();
+  const ui = await mount(
+    <DashboardView
+      actions={actions()}
+      controlRoom
+      onAnswer={answer}
+      onClose={close}
+      snapshot={snapshot}
+    />
+  );
+  await search(ui, "write");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("Merge the docs update?");
+  await press(ui, "i");
+  await press(ui, "1");
+  expect(answer).toHaveBeenCalledWith("feed-merge", "merge");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain(
+    "Update documentation / Write changes"
+  );
+});
+
+test("uses measured intervals for sibling tracks and leaves untimed work blank", async () => {
+  const snapshot = {
+    ...dashboardSnapshot,
+    runs: dashboardSnapshot.runs.map((run) => ({
+      ...run,
+      steps: run.steps.map((parent) => ({
+        ...parent,
+        children: parent.children.map((child) => ({
+          ...child,
+          timing:
+            child.id === "read"
+              ? { endedAt: 5000, startedAt: 1000 }
+              : { startedAt: 3000 },
+        })),
+      })),
+      timing: { createdAt: 0, sampledAt: 10_000, startedAt: 0 },
+    })),
+  };
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={snapshot} />
+  );
+  await press(ui, "TAB");
+  await press(ui, "RETURN");
+  const lines = ui.captureCharFrame().split("\n");
+  const line = (name: string) =>
+    lines.find((item) => item.includes(name)) ?? "";
+  expect(line("Find changed files")).not.toContain("━");
+  expect(line("Read existing docs").indexOf("━")).toBeGreaterThan(0);
+  expect(line("Write changes").indexOf("━")).toBeGreaterThan(
+    line("Read existing docs").indexOf("━")
+  );
+  expect(line("Write changes").indexOf("━")).toBeLessThan(
+    line("Read existing docs").lastIndexOf("━")
+  );
+});
+
+test("global runs are visible but cannot open a local stream or target local actions", async () => {
+  const host = actions();
+  const stream = vi.fn();
+  const snapshot = {
+    ...dashboardSnapshot,
+    runs: dashboardSnapshot.runs.map((run) => ({
+      ...run,
+      workspace: { id: "remote", name: "Elsewhere" },
+    })),
+  };
+  const ui = await mount(
+    <DashboardView
+      actions={{ ...host, stream }}
+      controlRoom
+      hosted={{
+        state: "ready",
+        workspaces: [
+          { config: null, id: "ws-foundry", root: "/foundry", state: "ready" },
+        ],
+      }}
+      onClose={close}
+      snapshot={snapshot}
+    />
+  );
+  await press(ui, "w");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  await search(ui, "write");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("Switch to Elsewhere");
+  await press(ui, "p");
+  await press(ui, "k");
+  await press(ui, "s");
+  expect(host.pause).not.toHaveBeenCalled();
+  expect(host.cancel).not.toHaveBeenCalled();
+  expect(stream).not.toHaveBeenCalled();
+  expect(ui.captureCharFrame()).not.toContain("Enter send");
+});
+
+test("loads inventory on demand, peeks at an artifact, and drops the request when leaving", async () => {
+  const signals: AbortSignal[] = [];
+  const inventory = vi.fn((kind: string, signal: AbortSignal) => {
+    signals.push(signal);
+    return Promise.resolve(
+      kind === "artifacts"
+        ? [
+            {
+              description: "Release notes",
+              id: "a1",
+              kind: "Artifact" as const,
+              status: "ready",
+              title: "report.md",
+              workspace: "ws-foundry",
+            },
+          ]
+        : []
+    );
+  });
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      inventory={inventory}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+    />
+  );
+  expect(inventory).not.toHaveBeenCalled();
+  await search(ui, "report.md");
+  expect(await frameWith(ui, "report.md")).toContain("Artifact · ready");
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("Release notes");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("Release notes");
+  await press(ui, "h");
+  expect(signals.every((signal) => signal.aborted)).toBe(true);
+});
+
+test.each([
+  ["work", "Work"],
+  ["horizon", "Horizon"],
+  ["library", "Library"],
+  ["artifacts", "Inventory unavailable"],
+  ["infra", "Infrastructure"],
+  ["agents", "Agent coverage"],
+  ["usage", "Usage   /"],
+  ["cost", "Cost drivers"],
+  ["task", "Task spend"],
+  ["mix", "Project mix"],
+  ["insights", "Insights"],
+  ["compare", "Compare runs"],
+  ["settings", "Settings"],
+])("routes %s through the command menu at 60 columns", async (query, label) => {
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />,
+    { height: 16, width: 60 }
+  );
+  await search(ui, query);
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain(label);
+  expect(ui.captureCharFrame()).not.toContain("Space peek");
+});
+
+test("respects the selected palette even when it shares the old dark background", async () => {
+  applyTheme("gruvbox");
+  try {
+    const ui = await mount(
+      <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
+    );
+    const { colors } = terminalTheme("gruvbox");
+    const logo = ui
+      .captureSpans()
+      .lines[0]?.spans.find((span) => span.text.includes("marbles"));
+    expect(logo?.bg.toInts()).toEqual(RGBA.fromHex(colors.background).toInts());
+    expect(logo?.fg.toInts()).toEqual(RGBA.fromHex(colors.accent).toInts());
+  } finally {
+    applyTheme("dark");
+  }
+});
+test("expands and folds a result in Activity without entering the reader", async () => {
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
+  );
+  await press(ui, "ARROW_DOWN");
+  expect(ui.captureCharFrame()).not.toContain("walkthrough.mp4");
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("walkthrough.mp4");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).not.toContain("walkthrough.mp4");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("Entry ·");
+});
+test("marks posts received while away until the next visit to Activity", async () => {
+  let update: () => void = () => {
+    throw new Error("unmounted");
+  };
+  function Terminal() {
+    const [snapshot, setSnapshot] = useState<DashboardSnapshot>({
+      ...dashboardSnapshot,
+      feed: dashboardSnapshot.feed.slice(1),
+    });
+    update = () => setSnapshot(dashboardSnapshot);
+    return <DashboardView controlRoom onClose={close} snapshot={snapshot} />;
+  }
+  const ui = await mount(<Terminal />);
+  expect(ui.captureCharFrame()).not.toContain("New ·");
+  await press(ui, "TAB");
+  await act(async () => update());
+  await press(ui, "TAB");
+  expect(ui.captureCharFrame()).toContain("New · Merge the docs update?");
+  await press(ui, "TAB");
+  await press(ui, "TAB");
+  expect(ui.captureCharFrame()).not.toContain("New ·");
+});
+test("keeps the run behind Settings and restores the search on close", async () => {
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />,
+    { height: 38, width: 150 }
+  );
+  await press(ui, "TAB");
+  await press(ui, "RETURN");
+  await search(ui, "settings");
+  await press(ui, "RETURN");
+  const frame = ui.captureCharFrame();
+  expect(frame).toContain("Theme: Dark");
+  expect(frame).toContain("Write changes");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("settings");
+  await press(ui, "ESCAPE");
+  await press(ui, "o");
+  expect(ui.captureCharFrame()).toContain("Observed steps");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("Read existing docs");
+});
+test("keeps account limits readable at 48 columns", async () => {
+  const report = () => Promise.resolve(sampleReport);
+  const ui = await mount(
+    <DashboardView
+      controlRoom
+      onClose={close}
+      onProviderUsage={report}
+      snapshot={dashboardSnapshot}
+    />,
+    { height: 24, width: 48 }
+  );
+  await search(ui, "accounts");
+  await press(ui, "RETURN");
+  const frame = await frameWith(ui, "Hourly");
+  expect(frame).toContain("Hourly");
+  expect(frame).toContain("Weekly");
+  expect(frame).not.toContain("Model List Prices");
+});
+
+test("keeps a remote step and its parent distinct from a local run with the same ID", async () => {
+  const [local] = dashboardSnapshot.runs;
+  if (!local) {
+    throw new Error("missing local run");
+  }
+  const other = {
+    ...local,
+    name: "handbook-docs",
+    workspace: { id: "other", name: "Handbook" },
+  };
+  const host = actions();
+  const stream = vi.fn();
+  const ui = await mount(
+    <DashboardView
+      actions={{ ...host, stream }}
+      controlRoom
+      onClose={close}
+      snapshot={{ ...dashboardSnapshot, runs: [local, other] }}
+    />
+  );
+  await press(ui, "g");
+  await search(ui, "handbook-docs");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame()).toContain("Switch to Handbook");
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame()).toContain("handbook-docs");
+  await press(ui, "p");
+  expect(ui.captureCharFrame()).not.toContain("Enter pause");
+  expect(stream).not.toHaveBeenCalled();
+});
+test("finds an attachment by name and shows the whole post in preview", async () => {
+  const ui = await mount(
+    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
+  );
+  await search(ui, "walkthrough.mp4");
+  await press(ui, " ");
+  expect(ui.captureCharFrame()).toContain("Feed entries are Artifacts");
+  expect(ui.captureCharFrame()).toContain("walkthrough.mp4");
+});

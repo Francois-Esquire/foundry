@@ -1,4 +1,5 @@
 import type { SettingsScope } from "~/model/settings";
+import type { Navigation } from "./control-room/navigation";
 import {
   type DashboardSelection,
   type DashboardSnapshot,
@@ -83,6 +84,7 @@ export interface DashboardState {
   readonly remembered: Readonly<
     Partial<Record<BrowserPane, DashboardSelection>>
   >;
+  readonly room?: Navigation;
   readonly searching: boolean;
   readonly selected?: DashboardSelection;
   readonly settingsProvider: number;
@@ -92,6 +94,7 @@ export interface DashboardState {
 }
 
 export type DashboardEvent =
+  | { readonly type: "room"; readonly navigation: Navigation }
   | { readonly type: "view"; readonly view: DashboardViewKey }
   | { readonly type: "focus"; readonly pane: BrowserPane }
   | { readonly type: "cycle"; readonly backwards: boolean }
@@ -442,11 +445,15 @@ function filter(
       };
 }
 
+function clearFacts(room?: Navigation) {
+  return room && { ...room, facts: undefined };
+}
 function cycleTab(state: DashboardState, by: number): DashboardState {
   const count = INSPECTOR_TABS.length;
   const index = INSPECTOR_TABS.indexOf(state.tab);
   return {
     ...state,
+    room: clearFacts(state.room),
     tab: INSPECTOR_TABS[(index + by + count) % count] ?? state.tab,
   };
 }
@@ -540,6 +547,8 @@ export function reduce(
   snapshot: DashboardSnapshot
 ): DashboardState {
   switch (event.type) {
+    case "room":
+      return { ...state, room: event.navigation };
     case "view": {
       const next = showView(state, snapshot, event.view);
       return event.view === "logs"
@@ -552,10 +561,8 @@ export function reduce(
       return cyclePane(state, snapshot, event.backwards);
     case "select":
       return select(state, event.selection);
-    case "inspect": {
-      const next = event.selection ? select(state, event.selection) : state;
-      return { ...next, inspecting: true };
-    }
+    case "inspect":
+      return roomInspect(state, event);
     case "close-utility":
       return { ...state, drawer: undefined };
     case "picker":
@@ -576,13 +583,20 @@ export function reduce(
         expanded: toggled(state.expanded, selectionKey(event.selection)),
       };
     case "tab":
-      return { ...state, inspecting: true, tab: event.tab };
+      return {
+        ...state,
+        inspecting: true,
+        room: clearFacts(state.room),
+        tab: event.tab,
+      };
     case "cycle-tab":
       return cycleTab(state, event.by);
     case "jump":
       return jump(state, snapshot, event.status);
-    case "filter":
-      return filter(state, snapshot, event.filter);
+    case "filter": {
+      const filtered = filter(state, snapshot, event.filter);
+      return state.room ? { ...filtered, room: { page: "work" } } : filtered;
+    }
     case "clear-filters":
       return { ...state, filter: undefined, queries: NO_QUERIES };
     case "search":
@@ -622,17 +636,7 @@ export function reduce(
     case "help":
       return { ...state, help: event.open };
     case "home":
-      return {
-        ...state,
-        breakdown: false,
-        configuration: false,
-        drawer: undefined,
-        help: false,
-        inspecting: false,
-        picker: undefined,
-        searching: false,
-        view: viewOfPane(state.focus),
-      };
+      return roomHome(state, snapshot);
     case "prompt":
       return { ...state, draft: "", prompt: event.prompt };
     case "prompt-target":
@@ -654,22 +658,7 @@ export function reduce(
     case "draft":
       return { ...state, draft: event.value };
     case "show-run":
-      return select(
-        {
-          ...state,
-          expanded: new Set([
-            ...state.expanded,
-            selectionKey({ id: event.id, kind: "run" }),
-          ]),
-          filter: undefined,
-          help: false,
-          launching: undefined,
-          queries: NO_QUERIES,
-          searching: false,
-          tab: "overview",
-        },
-        { id: event.id, kind: "run" }
-      );
+      return roomShowRun(state, event);
     case "launch-form":
       return { ...state, launching: event.id };
     case "log-run":
@@ -721,4 +710,74 @@ export function reduce(
     default:
       return state;
   }
+}
+
+function roomInspect(
+  state: DashboardState,
+  event: Extract<DashboardEvent, { type: "inspect" }>
+): DashboardState {
+  const next = event.selection ? select(state, event.selection) : state;
+  if (state.room) {
+    const selection = next.selected;
+    const track =
+      selection?.kind === "run" && (selection.stepId || selection.activityId)
+        ? selectionKey(selection)
+        : state.room.track;
+    return {
+      ...next,
+      inspecting: true,
+      room: { ...state.room, facts: undefined, track },
+      tab: "overview",
+    };
+  }
+  return { ...next, inspecting: true };
+}
+
+function roomHome(
+  state: DashboardState,
+  snapshot: DashboardSnapshot
+): DashboardState {
+  if (state.room) {
+    return {
+      ...focus(state, snapshot, "run"),
+      help: false,
+      room: { page: "dashboard" },
+    };
+  }
+  return {
+    ...state,
+    breakdown: false,
+    configuration: false,
+    drawer: undefined,
+    help: false,
+    inspecting: false,
+    picker: undefined,
+    searching: false,
+    view: viewOfPane(state.focus),
+  };
+}
+
+function roomShowRun(
+  state: DashboardState,
+  event: Extract<DashboardEvent, { type: "show-run" }>
+): DashboardState {
+  const launched = select(
+    {
+      ...state,
+      expanded: new Set([
+        ...state.expanded,
+        selectionKey({ id: event.id, kind: "run" }),
+      ]),
+      filter: undefined,
+      help: false,
+      launching: undefined,
+      queries: NO_QUERIES,
+      searching: false,
+      tab: "overview",
+    },
+    { id: event.id, kind: "run" }
+  );
+  return state.room
+    ? { ...launched, inspecting: true, room: { page: "work" } }
+    : launched;
 }

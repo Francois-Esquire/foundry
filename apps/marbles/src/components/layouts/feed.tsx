@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { theme } from "~/components/ui/theme";
 
 const LIST_SHARE = 0.38;
 const MAX_LIST_WIDTH = 52;
@@ -30,7 +31,16 @@ export function FeedLayout({
       >
         {list}
       </box>
-      <box flexDirection="column" flexGrow={1} minHeight={0} minWidth={0}>
+      <box
+        {...(stacked
+          ? {}
+          : { border: ["left"] as const, borderColor: theme.border.color })}
+        flexDirection="column"
+        flexGrow={1}
+        minHeight={0}
+        minWidth={0}
+        paddingLeft={stacked ? 0 : 1}
+      >
         {reader}
       </box>
     </box>

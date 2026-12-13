@@ -136,7 +136,8 @@ export function useFeed(
     };
   const visible = scopedFeed(entries, activeScope.id);
   const selected =
-    visible.find((entry) => feedKey(entry) === selectedKey) ?? visible[0];
+    visible.find((entry) => feedKey(entry) === selectedKey) ??
+    (focus === "reader" && selectedKey ? undefined : visible[0]);
 
   const select = useCallback((entry: FeedEntrySnapshot) => {
     setSelectedKey(feedKey(entry));
@@ -164,11 +165,12 @@ export function useFeed(
     }
   }
 
-  function open(entryId: string) {
-    const entry = entries.find(
-      (item) =>
-        item.id === entryId &&
-        (workspaceId === undefined || item.workspace.id === workspaceId)
+  function open(entryId: string, scopedKey?: string) {
+    const entry = entries.find((item) =>
+      scopedKey
+        ? feedKey(item) === scopedKey
+        : item.id === entryId &&
+          (workspaceId === undefined || item.workspace.id === workspaceId)
     );
     if (!entry) {
       return;

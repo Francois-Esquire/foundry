@@ -19,6 +19,7 @@ export type LogSource = "all" | "host" | "run";
 export const LOG_SOURCES: readonly LogSource[] = ["all", "run", "host"];
 
 export interface OperatingLogEntry extends LogEntry {
+  readonly owner?: { readonly id: string };
   readonly runId?: string;
   readonly runName?: string;
   readonly setup?: boolean;
@@ -42,7 +43,7 @@ export function logRun(
   runId: string
 ): DashboardSelection {
   return runSelection(
-    { id: runId },
+    { id: runId, workspace: entry.owner },
     entry.stepId === undefined ? {} : { stepId: entry.stepId }
   );
 }
@@ -59,7 +60,8 @@ export function operatingLogs(
         ...entry,
         runId,
         runName:
-          snapshot.runs.find((run) => run.id === runId)?.name ?? workflow,
+          snapshot.runs.find((run) => run.id === runId && !run.workspace)
+            ?.name ?? workflow,
         setup: true,
         source: "run",
       })
@@ -70,6 +72,7 @@ export function operatingLogs(
           ...entry,
           runId: run.id,
           runName: run.name,
+          ...(run.workspace ? { owner: run.workspace } : {}),
           source: "run",
         })
       )

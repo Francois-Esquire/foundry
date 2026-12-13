@@ -10,6 +10,7 @@ export function Action<T>({
   value,
   onAction,
   active = false,
+  color,
   id,
   truncate = false,
 }: {
@@ -17,6 +18,7 @@ export function Action<T>({
   readonly value: T;
   readonly onAction: (value: T) => void;
   readonly active?: boolean;
+  readonly color?: string;
   readonly id?: string;
   readonly truncate?: boolean;
 }) {
@@ -32,7 +34,10 @@ export function Action<T>({
     // biome-ignore lint/a11y/noStaticElementInteractions: Terminal action; its host exposes the equivalent key binding.
     <box flexShrink={0} id={id} onMouseDown={press} {...(truncate && SHRINKS)}>
       <text
-        fg={active ? theme.colors.primary : theme.colors.mutedForeground}
+        fg={
+          color ??
+          (active ? theme.colors.primary : theme.colors.mutedForeground)
+        }
         {...(truncate && TRUNCATES)}
       >
         {active ? <strong>{label}</strong> : label}

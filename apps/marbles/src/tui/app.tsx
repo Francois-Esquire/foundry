@@ -24,6 +24,8 @@ import {
 import { SplashView } from "~/tui/views/splash";
 import type { discoverProviderSetup } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
+import type { ThreadMedia } from "./hooks/use-thread-images";
+import type { InventoryLoader } from "./state/control-room/inventory";
 
 const ROUTINE_STATUS = new Set([
   "Ready · no triggers configured",
@@ -32,7 +34,9 @@ const ROUTINE_STATUS = new Set([
 
 interface HostActions {
   readonly answer: AnswerHandler;
+  readonly inventory?: InventoryLoader;
   readonly launch: Launcher;
+  readonly media?: ThreadMedia;
   readonly providerUsage?: ProviderUsageLoader;
   readonly rollSchedule?: (key: string) => Promise<void>;
   readonly runs: RunActions;
@@ -78,8 +82,11 @@ function DashboardApp({
     return (
       <DashboardView
         actions={host?.runs}
+        controlRoom
         hosted={hosted}
+        inventory={host?.inventory}
         key={snapshot.workspaceId ?? snapshot.workspace}
+        media={host?.media}
         onAnswer={host?.answer}
         onClose={onClose}
         onLaunch={host?.launch}

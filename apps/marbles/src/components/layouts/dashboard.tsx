@@ -71,6 +71,9 @@ function Drawer({
   return (
     <box
       backgroundColor={theme.colors.background}
+      {...(docked
+        ? { border: ["left"] as const, borderColor: theme.border.color }
+        : {})}
       flexDirection="column"
       flexShrink={0}
       minHeight={0}
@@ -110,6 +113,8 @@ function DashboardBody({
       )}
       {arrangement.rail && (
         <box
+          border={["right"]}
+          borderColor={theme.border.color}
           flexDirection="column"
           flexShrink={0}
           paddingRight={1}
@@ -135,6 +140,7 @@ function DashboardBody({
 }
 
 export function DashboardLayout({
+  background = theme.colors.background,
   width,
   header,
   above,
@@ -142,6 +148,7 @@ export function DashboardLayout({
   below,
 }: {
   readonly width: number;
+  readonly background?: string;
   readonly header: ReactNode;
   readonly above: ReactNode;
   readonly panels?: DashboardPanels;
@@ -149,7 +156,7 @@ export function DashboardLayout({
 }) {
   return (
     <box
-      backgroundColor={theme.colors.background}
+      backgroundColor={background}
       flexDirection="column"
       height="100%"
       paddingX={PADDING_X}

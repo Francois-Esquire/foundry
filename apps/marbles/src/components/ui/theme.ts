@@ -20,8 +20,10 @@ export interface Palette {
   };
 }
 
-export const BUILT_IN_PALETTES: Readonly<Record<"dark" | "light", Palette>> = {
-  dark: {
+export const BUILT_IN_PALETTES: Readonly<
+  Record<"dark" | "light" | "classic-dark" | "classic-light", Palette>
+> = {
+  "classic-dark": {
     border: { color: "#665c54", focusColor: "#fabd2f", style: "rounded" },
     colors: {
       accent: "#8ec07c",
@@ -38,7 +40,7 @@ export const BUILT_IN_PALETTES: Readonly<Record<"dark" | "light", Palette>> = {
       warning: "#fabd2f",
     },
   },
-  light: {
+  "classic-light": {
     border: { color: "#bdae93", focusColor: "#b57614", style: "rounded" },
     colors: {
       accent: "#427b58",
@@ -53,6 +55,40 @@ export const BUILT_IN_PALETTES: Readonly<Record<"dark" | "light", Palette>> = {
       secondary: "#8f3f71",
       success: "#79740e",
       warning: "#b57614",
+    },
+  },
+  dark: {
+    border: { color: "#394758", focusColor: "#81baff", style: "rounded" },
+    colors: {
+      accent: "#60dfbc",
+      background: "#10141b",
+      error: "#ff807b",
+      foreground: "#e3e8ee",
+      info: "#81baff",
+      muted: "#212c3a",
+      mutedForeground: "#9ba9bc",
+      primary: "#81baff",
+      primaryForeground: "#10141b",
+      secondary: "#b0a0d6",
+      success: "#60dfbc",
+      warning: "#ffca68",
+    },
+  },
+  light: {
+    border: { color: "#c6d1de", focusColor: "#175fa3", style: "rounded" },
+    colors: {
+      accent: "#00745e",
+      background: "#f6f9fc",
+      error: "#b32937",
+      foreground: "#192534",
+      info: "#175fa3",
+      muted: "#e1eaf4",
+      mutedForeground: "#506379",
+      primary: "#175fa3",
+      primaryForeground: "#ffffff",
+      secondary: "#694ca2",
+      success: "#00745e",
+      warning: "#915000",
     },
   },
 };
@@ -70,4 +106,8 @@ export const theme: {
 export function applyPalette(palette: Palette): void {
   Object.assign(theme.border, palette.border);
   Object.assign(theme.colors, palette.colors);
+}
+
+export function roomTheme(): Palette {
+  return theme;
 }
