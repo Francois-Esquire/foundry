@@ -91,7 +91,7 @@ export function connectRun(section: HTMLElement) {
     caption.textContent = opening ? "Run again" : "Lift the gate";
     status.textContent = opening
       ? "Run complete. Try another trigger."
-      : "Checks passed. Waiting for your approval.";
+      : "Checks finished. Review the results before approving.";
   };
 
   const play = (opening: boolean) => {

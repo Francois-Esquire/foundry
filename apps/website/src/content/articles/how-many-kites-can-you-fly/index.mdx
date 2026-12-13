@@ -59,11 +59,13 @@ Imagine clipping four clothespins to the board. A ticket takes a pin when an age
 
 In Marbles, **[defineConfig](https://francois-esquire.github.io/foundry/marbles/core/configuration)** `pools` limits how many runs execute simultaneously. That limit alone gives the pin back the second the coding run finishes, even while the pull request still sits unreviewed.
 
-To enforce a real work-in-progress limit across review, track tickets in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)** and keep each task `active` until review finishes. Run `claimNext` through a single serialized dispatcher (such as a concurrency-1 pool in `defineConfig`) so the global cap of four holds across different tickets, while `expectedRevision` and `requireReady` keep two writers from claiming the same ticket.
+Track the tickets in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)**. Each `active` task holds a pin until a reviewer merges or closes the patch.
 
-Save this dispatcher step as `.foundry/marbles/dispatch.ts`.
+Save this as `.foundry/marbles/dispatch.ts`. Have everyone claim work through `marbles trigger claim-next` in the same workspace.
 
 <Snippet source={source} download="dispatch.ts" />
+
+The `dispatch` pool lets one run at a time count the pins and claim a ticket. If two people ask for the last pin, the second run sees four active tickets and returns `waiting`. Starting a ticket outside this dispatcher bypasses the count. The `expectedRevision` and `requireReady` checks protect only the ticket you picked.
 
 Pair that cap with Git **[worktree](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces#git-worktrees)** isolation (`workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)`) so the agents that *are* in flight never step on each other's branch or working tree.
 

@@ -1,4 +1,9 @@
-import { step, tasks } from "@foundry.sh/marbles";
+import { defineConfig, step, tasks } from "@foundry.sh/marbles";
+
+export default defineConfig({
+  pools: { dispatch: 1 },
+  pool: "dispatch",
+});
 
 const wipLimit = 4;
 

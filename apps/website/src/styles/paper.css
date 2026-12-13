@@ -62,7 +62,7 @@
     width: 88%;
   }
   .paper .site-header nav {
-    gap: 20px;
+    column-gap: 20px;
     margin-left: 32px;
   }
 }
@@ -76,7 +76,7 @@
     --header: 72px;
   }
   .paper .site-header nav {
-    gap: clamp(12px, 2.4vw, 20px);
+    column-gap: clamp(12px, 2.4vw, 20px);
     margin-left: clamp(12px, 3vw, 30px);
   }
   .paper .resources {
@@ -97,7 +97,7 @@
   }
   .paper .site-header nav,
   .paper .resources {
-    gap: clamp(7px, 2.3vw, 14px);
+    column-gap: clamp(7px, 2.3vw, 14px);
   }
   .paper .site-header nav {
     margin-left: clamp(8px, 2.8vw, 16px);
@@ -114,7 +114,7 @@
   }
   .paper .site-header nav,
   .paper .resources {
-    gap: 6px;
+    column-gap: 6px;
   }
   .paper .site-header nav {
     margin-left: 7px;
