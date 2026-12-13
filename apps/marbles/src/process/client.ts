@@ -7,7 +7,6 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -48,6 +47,7 @@ import {
 } from "~/process/protocol";
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
+import { dialSocket, withTimeout } from "~/process/transport";
 import { runOutputStream } from "~/state/output";
 import { version } from "../../package.json";
 
@@ -194,34 +194,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function within<T>(
-  work: Promise<T>,
-  ms: number,
-  what: string
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new ProcessTimeoutError(`${what} timed out`)),
-      ms
-    );
-  });
-  try {
-    return await Promise.race([work, limit]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function dial(path: string): Promise<Socket> {
-  return new Promise((resolve, reject) => {
-    const socket = connectSocket(path);
-    socket.once("connect", () => {
-      socket.off("error", reject);
-      resolve(socket);
-    });
-    socket.once("error", reject);
-  });
+function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  return withTimeout(
+    work,
+    ms,
+    what,
+    (message) => new ProcessTimeoutError(message)
+  );
 }
 
 export function daemonAlive(layout: Layout): boolean {
@@ -340,7 +319,7 @@ function deliver(
 }
 
 async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
-  const socket = await dial(layout.socket);
+  const socket = await dialSocket(layout.socket);
   const subscriptions = new Map<string, Set<SubscriptionHandlers>>();
   let subTurn: Promise<unknown> = Promise.resolve();
   const sendSub = (method: string, id: string): void => {
@@ -725,6 +704,18 @@ function asTaskError(error: unknown): unknown {
   return error;
 }
 
+function mapTaskPage<T>(page: {
+  readonly items: readonly { readonly task: T }[];
+  readonly nextCursor?: number;
+  readonly total: number;
+}) {
+  return {
+    items: page.items.map(({ task }) => task),
+    ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    total: page.total,
+  };
+}
+
 const REMOTE_TASKS: {
   readonly [K in TaskCommandKind]: (
     command: CommandCaller,
@@ -762,22 +753,10 @@ const REMOTE_TASKS: {
       dependsOn: item.dependsOn ?? [],
     };
   },
-  list: async (command, workspace, { query }) => {
-    const page = await command("tasks.list", { query, workspace });
-    return {
-      items: page.items.map(({ task }) => task),
-      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-      total: page.total,
-    };
-  },
-  ready: async (command, workspace, { query }) => {
-    const page = await command("tasks.ready", { query, workspace });
-    return {
-      items: page.items.map(({ task }) => task),
-      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-      total: page.total,
-    };
-  },
+  list: async (command, workspace, { query }) =>
+    mapTaskPage(await command("tasks.list", { query, workspace })),
+  ready: async (command, workspace, { query }) =>
+    mapTaskPage(await command("tasks.ready", { query, workspace })),
   remove: (command, workspace, { expectedRevision, id }) =>
     command("tasks.remove", {
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
@@ -810,71 +789,54 @@ function remoteWorkspace(
   { config, id, root }: Pick<WorkspaceSummary, "config" | "id" | "root">,
   layout: Layout
 ): WorkspaceConnection {
+  const send = async <K extends CommandMethod>(
+    method: K,
+    input: CommandWireInput<K>
+  ): Promise<void> => {
+    await command(method, input);
+  };
   return {
     actions: {
-      async answer(entryId, answer) {
-        await command("feed.answer", { answer, entryId, workspace: id });
-      },
-      async launch(name, input) {
-        const { runId } = await command("runs.launch", {
-          ...(input === undefined ? {} : { input }),
-          name,
-          workspace: id,
-        });
-        return runId;
-      },
+      answer: (entryId, answer) =>
+        send("feed.answer", { answer, entryId, workspace: id }),
+      launch: async (name, input) =>
+        (
+          await command("runs.launch", {
+            ...(input === undefined ? {} : { input }),
+            name,
+            workspace: id,
+          })
+        ).runId,
       runs: {
-        async cancel(runId) {
-          await command("runs.abort", { runId, workspace: id });
-        },
-        async deleteTrigger(triggerId) {
-          await command("triggers.delete", { triggerId, workspace: id });
-        },
-        async pause(runId, stepId) {
-          await command("runs.pause", { runId, stepId, workspace: id });
-        },
-        async resume(runId, stepId, prompt) {
-          await command("runs.resume", {
+        cancel: (runId) => send("runs.abort", { runId, workspace: id }),
+        deleteTrigger: (triggerId) =>
+          send("triggers.delete", { triggerId, workspace: id }),
+        pause: (runId, stepId) =>
+          send("runs.pause", { runId, stepId, workspace: id }),
+        resume: (runId, stepId, prompt) =>
+          send("runs.resume", {
             ...(prompt === undefined ? {} : { prompt }),
             runId,
             stepId,
             workspace: id,
-          });
-        },
-        async send(runId, stepId, input) {
-          await command("runs.send", {
-            ...input,
-            runId,
-            stepId,
-            workspace: id,
-          });
-        },
-        async setTriggerEnabled(triggerId, enabled) {
-          await command("triggers.setEnabled", {
-            enabled,
-            triggerId,
-            workspace: id,
-          });
-        },
-        async steer(runId, stepId, prompt) {
-          await command("runs.steer", { prompt, runId, stepId, workspace: id });
-        },
-        async stopActivity(sessionId, activityId) {
-          await command("activities.stop", {
-            activityId,
-            sessionId,
-            workspace: id,
-          });
-        },
+          }),
+        send: (runId, stepId, input) =>
+          send("runs.send", { ...input, runId, stepId, workspace: id }),
+        setTriggerEnabled: (triggerId, enabled) =>
+          send("triggers.setEnabled", { enabled, triggerId, workspace: id }),
+        steer: (runId, stepId, prompt) =>
+          send("runs.steer", { prompt, runId, stepId, workspace: id }),
+        stopActivity: (sessionId, activityId) =>
+          send("activities.stop", { activityId, sessionId, workspace: id }),
         stream: (runId, signal) => runOutputStream(layout.state, runId, signal),
-        async toolOutputs(sessionId, toolCallIds) {
-          const { outputs } = await command("sessions.toolOutputs", {
-            sessionId,
-            toolCallIds: [...toolCallIds],
-            workspace: id,
-          });
-          return outputs;
-        },
+        toolOutputs: async (sessionId, toolCallIds) =>
+          (
+            await command("sessions.toolOutputs", {
+              sessionId,
+              toolCallIds: [...toolCallIds],
+              workspace: id,
+            })
+          ).outputs,
       },
     },
     cancelRun: (runId) => command("runs.cancel", { runId, workspace: id }),

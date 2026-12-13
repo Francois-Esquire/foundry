@@ -4,6 +4,12 @@ export const PROTOCOL = 3;
 
 export const STEWARD_RETRY_RETIRING_CODE = "steward_retry_retiring";
 export const PEER_GONE_CODE = "peer_gone";
+export const PEER_TIMEOUT_CODE = "peer_timeout";
+
+export const PEER_METHODS = {
+  liveWork: "peer.liveWork",
+  unhost: "peer.unhost",
+} as const;
 
 const requestSchema = z.object({
   id: z.number().int().nonnegative(),
@@ -236,7 +242,6 @@ export const registerParamsSchema = z.object({ token: z.string().min(1) });
 export const subscriptionParamsSchema = z.object({ id: z.string().min(1) });
 
 export const stewardReloadParamsSchema = z.object({
-  fingerprint: z.string().optional(),
   force: z.boolean().optional(),
   params: z.unknown().optional(),
   reason: z.string().optional(),
@@ -248,7 +253,6 @@ export const stewardReloadResultSchema = z.object({
   id: z.string().optional(),
   ok: z.boolean(),
   pid: z.number().int().optional(),
-  refused: z.boolean().optional(),
   started: z.string().nullable().optional(),
   superseded: z.boolean().optional(),
 });
@@ -258,7 +262,7 @@ export const stewardPeerCallParamsSchema = z.object({
   genId: z.string().min(1),
   method: z.string().min(1),
   params: z.unknown().optional(),
-  timeoutMs: z.number().int().nonnegative().optional(),
+  timeoutMs: z.number().int().positive().optional(),
 });
 
 export const peerRequestParamsSchema = z.object({
@@ -273,7 +277,6 @@ export const loadParamsSchema = z.object({
 export const loadResultSchema = z.object({
   details: z.unknown().optional(),
   error: z.string().optional(),
-  fingerprint: z.string().optional(),
   identity: z
     .object({
       pid: z.number().int(),
@@ -329,6 +332,13 @@ export const stewardNotifyParamsSchema = z.object({
 export const stewardLogParamsSchema = z.object({
   line: z.string(),
 });
+
+export const loadEntrySchema = z.object({
+  error: z.string().optional(),
+  id: z.string().optional(),
+  root: z.string(),
+});
+export type WorkspaceLoadEntry = z.infer<typeof loadEntrySchema>;
 
 export const changedParamsSchema = z.object({
   workspace: z.string().min(1),

@@ -12,18 +12,14 @@ import {
 } from "~/process/resolve";
 import type { WorkspaceRecord } from "~/state/workspace";
 
-interface HostedWorkspace {
-  readonly summary: WorkspaceSummary;
-}
-
-interface WorkspaceLifecycleCommandDeps<T extends HostedWorkspace> {
+interface WorkspaceLifecycleCommandDeps {
   attach(
     source: string,
     setup?: SetupDraftParams,
     root?: string
   ): Promise<WorkspaceSummary>;
   detach(id: string): Promise<void>;
-  readonly hosted: ReadonlyMap<string, T>;
+  readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "read">;
   reload(id: string): Promise<WorkspaceSummary>;
 }
@@ -90,8 +86,8 @@ export async function requireHostedWorkspace<T>(
   });
 }
 
-export function workspaceLifecycleCommands<T extends HostedWorkspace>(
-  deps: WorkspaceLifecycleCommandDeps<T>
+export function workspaceLifecycleCommands(
+  deps: WorkspaceLifecycleCommandDeps
 ): WorkspaceLifecycleCommandHandlers {
   return {
     async "workspaces.attach"({ root, setup, source }) {

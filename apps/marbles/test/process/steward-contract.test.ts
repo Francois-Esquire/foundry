@@ -7,7 +7,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { connect as connectSocket, type Socket } from "node:net";
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import {
   nodeStartedAt,
@@ -15,8 +14,15 @@ import {
 } from "@foundry/lib/node/process-identity";
 import { Transpiler } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Channel, socketTransport } from "~/process/channel";
-import { type Daemon, type DaemonClock, startDaemon } from "~/process/daemon";
+import { Channel, socketTransport, type Transport } from "~/process/channel";
+import { type Daemon, startDaemon } from "~/process/daemon";
+import { FileDigests } from "~/process/fingerprint";
+import {
+  GenerationRetiringError,
+  GenerationRuntime,
+} from "~/process/generation/runtime";
+import { SourceWatcher } from "~/process/generation/source-watcher";
+import { WorkspaceCoordinator } from "~/process/generation/workspace-coordinator";
 import {
   ProcessHeldError,
   readProcess,
@@ -25,16 +31,22 @@ import {
 import {
   CLIENT_NOTIFICATIONS,
   DAEMON_METHODS,
+  GENERATION_METHODS,
   helloResultSchema,
+  type Message,
   PEER_GONE_CODE,
+  PEER_TIMEOUT_CODE,
   PROTOCOL,
+  RemoteError,
+  STEWARD_NOTIFICATIONS,
   STEWARD_RETRY_RETIRING_CODE,
   stewardStatusSchema,
 } from "~/process/protocol";
+import { dialSocket } from "~/process/transport";
+import { handClock } from "../helpers/clock";
 import { testHome } from "../helpers/home";
 
 const SHEBANG_RE = /^#!.*\r?\n/;
-
 const ALLOWED_EXACT_PACKAGES = new Set([
   "@foundry/core/paths",
   "@foundry/lib/json",
@@ -42,21 +54,24 @@ const ALLOWED_EXACT_PACKAGES = new Set([
   "@noble/hashes/utils.js",
   "zod",
 ]);
-
-const FORBIDDEN_LOCAL_PREFIXES = ["database/", "process/routes/", "workspace/"];
-
+const FORBIDDEN_LOCAL_PREFIXES = [
+  "database/",
+  "process/generation/",
+  "process/routes/",
+  "workspace/",
+];
 const FORBIDDEN_LOCAL_FILES = new Set([
   "process/contract.ts",
   "process/contract-schemas.ts",
   "process/fingerprint.ts",
 ]);
 
-function readLoadCount(controlDir: string): number {
-  const file = join(controlDir, "loads.log");
-  if (!existsSync(file)) {
+function readLogCount(controlDir: string, file: string): number {
+  const path = join(controlDir, file);
+  if (!existsSync(path)) {
     return 0;
   }
-  return readFileSync(file, "utf8")
+  return readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line.trim().length > 0).length;
 }
@@ -77,62 +92,16 @@ afterEach(async () => {
   }
 });
 
-function dial(path: string): Promise<Socket> {
-  return new Promise((resolve, reject) => {
-    const socket = connectSocket(path);
-    socket.once("connect", () => {
-      socket.off("error", reject);
-      resolve(socket);
-    });
-    socket.once("error", reject);
-  });
-}
-
 async function openWire(
   socketPath: string,
   onNotification?: (method: string, params: unknown) => void
 ): Promise<Channel> {
-  const socket = await dial(socketPath);
+  const socket = await dialSocket(socketPath);
   const channel = new Channel(socketTransport(socket), {
     ...(onNotification === undefined ? {} : { notification: onNotification }),
   });
   channels.push(channel);
   return channel;
-}
-
-function handClock(): DaemonClock & { advance(ms: number): void } {
-  let now = 0;
-  let next = 1;
-  const timers = new Map<
-    number,
-    { readonly at: number; readonly work: () => void }
-  >();
-  return {
-    advance(ms: number) {
-      now += ms;
-      for (;;) {
-        const [due] = [...timers.entries()]
-          .filter(([, entry]) => entry.at <= now)
-          .sort((a, b) => a[1].at - b[1].at);
-        if (due === undefined) {
-          return;
-        }
-        timers.delete(due[0]);
-        due[1].work();
-      }
-    },
-    clearTimeout(handle: unknown) {
-      if (typeof handle === "number") {
-        timers.delete(handle);
-      }
-    },
-    setTimeout(work: () => void, ms: number) {
-      const id = next;
-      next += 1;
-      timers.set(id, { at: now + ms, work });
-      return id;
-    },
-  };
 }
 
 function writeMockGeneration(dir: string): string {
@@ -145,245 +114,113 @@ function writeMockGeneration(dir: string): string {
 import { connect } from "node:net";
 import { join } from "node:path";
 
-const TTL = setTimeout(() => process.exit(0), 20_000);
-TTL.unref();
-
+setTimeout(() => process.exit(0), 20_000).unref();
 const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i += 2) {
-  const key = process.argv[i];
-  const val = process.argv[i + 1];
-  if (key?.startsWith("--") && val !== undefined) {
-    args.set(key.slice(2), val);
-  }
+  const key = process.argv[i], val = process.argv[i + 1];
+  if (key?.startsWith("--") && val !== undefined) args.set(key.slice(2), val);
 }
-
-const socketPath = args.get("socket") ?? "";
-const token = args.get("token") ?? "";
 const controlDir = ${JSON.stringify(controlDir)};
-
-let genId = "0";
-let resolveRegistered: (() => void) | undefined;
-const registered = new Promise<void>((resolve) => {
-  resolveRegistered = resolve;
-});
-let peers: { id: string; pid: number; started: string | null }[] = [];
+let genId = "0", peers: { id: string; pid: number; started: string | null }[] = [], retiring = false, nextReqId = 1;
 const closedClients: string[] = [];
-let retiring = false;
-let nextReqId = 1;
+const registered = Promise.withResolvers<void>();
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-
-const socket = connect(socketPath);
+const socket = connect(args.get("socket") ?? "");
 socket.setEncoding("utf8");
-socket.once("close", () => process.exit(0));
-socket.once("error", () => process.exit(1));
-process.stdin.once("end", () => process.exit(0));
-process.stdin.once("close", () => process.exit(0));
-process.once("SIGTERM", () => process.exit(0));
-process.once("SIGINT", () => process.exit(0));
+for (const ev of ["close", "error"] as const) socket.once(ev, () => process.exit(ev === "error" ? 1 : 0));
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => process.exit(0));
 
-function send(msg: unknown): void {
-  if (!socket.destroyed) {
-    socket.write(JSON.stringify(msg) + "\\n");
-  }
-}
+const send = (msg: unknown) => { if (!socket.destroyed) socket.write(JSON.stringify(msg) + "\\n"); };
+const request = (method: string, params?: unknown) => new Promise((resolve, reject) => {
+  const id = nextReqId++;
+  pending.set(id, { reject, resolve });
+  send(params === undefined ? { id, method } : { id, method, params });
+});
+const readControl = (name: string) => { const f = join(controlDir, name); return existsSync(f) ? readFileSync(f, "utf8").trim() : undefined; };
+const takeControl = (name: string) => { const v = readControl(name); if (v !== undefined) rmSync(join(controlDir, name), { force: true }); return v; };
+const waitRemoved = (file: string) => !existsSync(file) ? Promise.resolve() : new Promise<void>((r) => {
+  const t = setInterval(() => { if (!existsSync(file)) { clearInterval(t); r(); } }, 20);
+});
+const coded = (code: string, msg: string) => Object.assign(new Error(msg), { code });
 
-function request(method: string, params?: unknown): Promise<unknown> {
-  const id = nextReqId;
-  nextReqId += 1;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { reject, resolve });
-    send(params === undefined ? { id, method } : { id, method, params });
-  });
-}
-
-function readControl(name: string): string | undefined {
-  const file = join(controlDir, name);
-  return existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
-}
-
-function takeControl(name: string): string | undefined {
-  const file = join(controlDir, name);
-  if (!existsSync(file)) {
-    return undefined;
-  }
-  const value = readFileSync(file, "utf8").trim();
-  rmSync(file, { force: true });
-  return value;
-}
-
-function waitForRetireRelease(): Promise<void> {
-  const holdFile = join(controlDir, "hold-retire-" + genId);
-  if (!existsSync(holdFile)) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    const timer = setInterval(() => {
-      if (!existsSync(holdFile)) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 25);
-  });
-}
-
-async function handleClientRequest(method: string, params: unknown, clientId?: string): Promise<unknown> {
-  if (method === "mock.triggerReload") {
-    return await request("steward.reload", params);
-  }
-  if (method === "mock.peerCall") {
-    return await request("steward.peerCall", params);
-  }
-  if (method === "mock.peers") {
-    return { genId, peers, pid: process.pid };
-  }
-  if (method === "mock.closedClients") {
-    return { closedClients };
-  }
-  if (method === "mock.crash") {
-    setTimeout(() => process.exit(1), 10);
-    return { crashing: true, genId, pid: process.pid };
-  }
-  if (method === "mock.notify") {
-    send({ method: "steward.notify", params });
-    return { sent: true };
-  }
-  if (method === "mock.log") {
-    send({ method: "steward.log", params });
-    return { logged: true };
-  }
+async function handleClient(method: string, params: unknown, clientId?: string): Promise<unknown> {
+  if (method === "mock.triggerReload") return await request("steward.reload", params);
+  if (method === "mock.peerCall") return await request("steward.peerCall", params);
+  if (method === "mock.peers") return { genId, peers, pid: process.pid };
+  if (method === "mock.closedClients") return { closedClients };
+  if (method === "mock.crash") { setTimeout(() => process.exit(1), 10); return { crashing: true, genId, pid: process.pid }; }
+  if (method === "mock.notify") { send({ method: "steward.notify", params }); return { sent: true }; }
+  if (method === "mock.log") { send({ method: "steward.log", params }); return { logged: true }; }
   if (method === "mock.retryOnce") {
-    if (takeControl("bounce-once") !== undefined) {
-      const err = new Error("retiring bounce") as Error & { code: string };
-      err.code = "steward_retry_retiring";
-      throw err;
-    }
+    if (takeControl("bounce-once") !== undefined) throw coded("steward_retry_retiring", "retiring bounce");
     return { handledBy: genId, pid: process.pid };
   }
   if (method === "mock.alwaysBounce") {
-    const err = new Error("still retiring") as Error & { code: string };
-    err.code = "steward_retry_retiring";
-    throw err;
+    appendFileSync(join(controlDir, "bounces.log"), genId + "\\n");
+    throw coded("steward_retry_retiring", "still retiring");
   }
-  if (retiring) {
-    const err = new Error("retiring") as Error & { code: string };
-    err.code = "steward_retry_retiring";
-    throw err;
-  }
-  return {
-    clientId: clientId ?? null,
-    echoed: { method, params: params ?? null },
-    genId,
-    pid: process.pid,
-  };
+  if (retiring) throw coded("steward_retry_retiring", "retiring");
+  return { clientId: clientId ?? null, echoed: { method, params: params ?? null }, genId, pid: process.pid };
 }
 
 async function handleRequest(method: string, params: unknown): Promise<unknown> {
-  await registered;
+  await registered.promise;
   if (method === "load") {
     appendFileSync(join(controlDir, "loads.log"), genId + "\\n");
     const holdLoad = join(controlDir, "hold-load");
     if (existsSync(holdLoad)) {
       writeFileSync(join(controlDir, "load-entered-" + genId), String(process.pid));
-      await new Promise<void>((resolve) => {
-        const timer = setInterval(() => {
-          if (!existsSync(holdLoad)) {
-            clearInterval(timer);
-            resolve();
-          }
-        }, 20);
-      });
+      await waitRemoved(holdLoad);
     }
-    const failFp = readControl("fail-load");
-    if (failFp !== undefined) {
-      return {
-        details: { reason: "mock load failure" },
-        error: "mock refused load: " + failFp,
-        fingerprint: failFp,
-        identity: { pid: process.pid, started: null },
-        ok: false,
-      };
+    const fail = readControl("fail-load");
+    if (fail !== undefined) {
+      return { details: { reason: "mock load failure" }, error: "mock refused load: " + fail, identity: { pid: process.pid, started: null }, ok: false };
     }
     return { ok: true };
   }
   if (method === "start") {
-    const p = (params ?? {}) as { peers?: typeof peers };
-    peers = p.peers ?? [];
-    writeFileSync(join(controlDir, "started-" + genId), JSON.stringify({ genId, peers, pid: process.pid }));
+    peers = ((params ?? {}) as { peers?: typeof peers }).peers ?? [];
     return { ok: true };
   }
   if (method === "retire") {
     retiring = true;
-    waitForRetireRelease().then(() => {
-      setTimeout(() => process.exit(0), 20);
-    });
+    waitRemoved(join(controlDir, "hold-retire-" + genId)).then(() => setTimeout(() => process.exit(0), 20));
     return null;
   }
-  if (method === "stop") {
-    setTimeout(() => process.exit(0), 10);
-    return null;
-  }
+  if (method === "stop") { setTimeout(() => process.exit(0), 10); return null; }
   if (method === "peerRequest") {
     const req = (params ?? {}) as { method: string; params?: unknown };
-    if (req.method === "mock.triggerReload") {
-      return await request("steward.reload", req.params);
-    }
-    return {
-      fromGenId: genId,
-      fromPid: process.pid,
-      method: req.method,
-      params: req.params ?? null,
-      retiring,
-    };
+    if (req.method === "mock.triggerReload") return await request("steward.reload", req.params);
+    return { fromGenId: genId, fromPid: process.pid, method: req.method, params: req.params ?? null, retiring };
   }
   if (method === "clientRequest") {
     const req = (params ?? {}) as { clientId?: string; method: string; params?: unknown };
-    return handleClientRequest(req.method, req.params, req.clientId);
+    return handleClient(req.method, req.params, req.clientId);
   }
-  const unknown = new Error("unknown generation method: " + method) as Error & { code: string };
-  unknown.code = "unknown_command";
-  throw unknown;
+  throw coded("unknown_command", "unknown generation method: " + method);
 }
 
 let buf = "";
 socket.on("data", (chunk: string) => {
   buf += chunk;
-  for (;;) {
-    const nl = buf.indexOf("\\n");
-    if (nl === -1) {
-      break;
-    }
+  for (let nl = buf.indexOf("\\n"); nl !== -1; nl = buf.indexOf("\\n")) {
     const line = buf.slice(0, nl).trim();
     buf = buf.slice(nl + 1);
-    if (!line) {
-      continue;
-    }
-    const msg = JSON.parse(line) as {
-      error?: { code?: string; message: string; name?: string };
-      id?: number;
-      method?: string;
-      params?: unknown;
-      result?: unknown;
-    };
+    if (!line) continue;
+    const msg = JSON.parse(line) as { error?: { code?: string; message: string }; id?: number; method?: string; params?: unknown; result?: unknown };
     if (msg.id !== undefined && msg.method === undefined) {
-      const waiting = pending.get(msg.id);
-      if (waiting) {
+      const w = pending.get(msg.id);
+      if (w) {
         pending.delete(msg.id);
-        if (msg.error) {
-          const err = new Error(msg.error.message) as Error & { code?: string };
-          err.code = msg.error.code;
-          waiting.reject(err);
-        } else {
-          waiting.resolve(msg.result);
-        }
+        if (msg.error) w.reject(coded(msg.error.code ?? "failed", msg.error.message));
+        else w.resolve(msg.result);
       }
-      continue;
-    }
-    if (msg.id !== undefined && msg.method !== undefined) {
+    } else if (msg.id !== undefined && msg.method !== undefined) {
       const reqId = msg.id;
       handleRequest(msg.method, msg.params).then(
         (result) => send(result === undefined ? { id: reqId } : { id: reqId, result }),
         (error: unknown) => {
-          const rec = error as { code?: string; message?: string; name?: string };
+          const rec = error as { code?: string };
           send({
             error: {
               code: typeof rec?.code === "string" ? rec.code : "failed",
@@ -394,27 +231,18 @@ socket.on("data", (chunk: string) => {
           });
         }
       );
-      continue;
-    }
-    if (msg.method === "peers") {
-      const p = (msg.params ?? {}) as { peers?: typeof peers };
-      peers = p.peers ?? [];
-      writeFileSync(join(controlDir, "peers-" + genId), JSON.stringify(peers));
+    } else if (msg.method === "peers") {
+      peers = ((msg.params ?? {}) as { peers?: typeof peers }).peers ?? [];
     } else if (msg.method === "clientClosed") {
-      const p = (msg.params ?? {}) as { clientId?: string };
-      if (p.clientId) {
-        closedClients.push(p.clientId);
-      }
+      const clientId = ((msg.params ?? {}) as { clientId?: string }).clientId;
+      if (clientId) closedClients.push(clientId);
     }
   }
 });
-
 socket.once("connect", async () => {
-  const reply = (await request("register", { token })) as { id?: string } | undefined;
-  if (reply?.id) {
-    genId = reply.id;
-  }
-  resolveRegistered?.();
+  const reply = (await request("register", { token: args.get("token") ?? "" })) as { id?: string } | undefined;
+  if (reply?.id) genId = reply.id;
+  registered.resolve();
 });
 `
   );
@@ -457,11 +285,9 @@ describe("stateless steward black-box contract", () => {
       nested: { array: [1, "two", { deep: true }], empty: null },
       unicode: "marbles-✓",
     };
-    const opaqueReply = await wire.request(
-      "custom.unknown.opaqueMethod",
-      opaquePayload
-    );
-    expect(opaqueReply).toMatchObject({
+    expect(
+      await wire.request("custom.unknown.opaqueMethod", opaquePayload)
+    ).toMatchObject({
       echoed: { method: "custom.unknown.opaqueMethod", params: opaquePayload },
       genId: "1",
     });
@@ -552,7 +378,7 @@ describe("stateless steward black-box contract", () => {
     expect(existsSync(home.layout.socket)).toBe(false);
   }, 30_000);
 
-  it("rolls back failed candidate reloads, suppresses repeated refused fingerprints, promotes swaps, relays peerCall and peer_gone, and retries steward_retry_retiring at most once", async () => {
+  it("rolls back failed candidate reloads, promotes swaps, relays peerCall and peer_gone, notifies peers without restarting current when a retiring peer dies, and bounds retiring retries", async () => {
     const home = testHome({ providers: false });
     const mockEntry = writeMockGeneration(home.path);
     const controlDir = join(home.path, "control");
@@ -570,25 +396,15 @@ describe("stateless steward black-box contract", () => {
     };
     expect(initial.genId).toBe("1");
 
-    writeFileSync(join(controlDir, "fail-load"), "fp-broken");
-    const refused1 = await wire.request("mock.triggerReload", {
-      fingerprint: "fp-broken",
+    writeFileSync(join(controlDir, "fail-load"), "bad-edit");
+    const refused = await wire.request("mock.triggerReload", {
       reason: "bad edit",
     });
-    expect(refused1).toMatchObject({
+    expect(refused).toMatchObject({
       details: { reason: "mock load failure" },
-      error: "mock refused load: fp-broken",
+      error: "mock refused load: bad-edit",
       ok: false,
     });
-
-    const loadsAfterFirstRefusal = readLoadCount(controlDir);
-    const refused2 = await wire.request("mock.triggerReload", {
-      fingerprint: "fp-broken",
-      reason: "same bad edit",
-    });
-    expect(refused2).toMatchObject({ ok: false, refused: true });
-    expect(readLoadCount(controlDir)).toBe(loadsAfterFirstRefusal);
-
     expect(
       await wire.request("opaque.stillServing", { ok: true })
     ).toMatchObject({ genId: "1", pid: initial.pid });
@@ -596,10 +412,9 @@ describe("stateless steward black-box contract", () => {
     writeFileSync(join(controlDir, "hold-retire-1"), "hold");
     rmSync(join(controlDir, "fail-load"), { force: true });
 
-    const promoted = await wire.request("mock.triggerReload", {
-      fingerprint: "fp-good",
+    const promoted = (await wire.request("mock.triggerReload", {
       reason: "fixed edit",
-    });
+    })) as { readonly id: string; readonly ok: boolean; readonly pid: number };
     expect(promoted).toMatchObject({ id: "3", ok: true });
 
     const status = stewardStatusSchema.parse(
@@ -617,12 +432,13 @@ describe("stateless steward black-box contract", () => {
     expect(currentPeers.genId).toBe("3");
     expect(currentPeers.peers.map((p) => p.id)).toEqual(["1"]);
 
-    const peerReply = await wire.request("mock.peerCall", {
-      genId: "1",
-      method: "opaque.peerWork",
-      params: { runId: "rn-1" },
-    });
-    expect(peerReply).toMatchObject({
+    expect(
+      await wire.request("mock.peerCall", {
+        genId: "1",
+        method: "opaque.peerWork",
+        params: { runId: "rn-1" },
+      })
+    ).toMatchObject({
       fromGenId: "1",
       fromPid: initial.pid,
       method: "opaque.peerWork",
@@ -630,25 +446,32 @@ describe("stateless steward black-box contract", () => {
       retiring: true,
     });
 
-    const loadsBeforeSuperseded = readLoadCount(controlDir);
-    const staleForced = await wire.request("mock.peerCall", {
-      genId: "1",
-      method: "mock.triggerReload",
-      params: { force: true, reason: "stale forced reload" },
-    });
-    expect(staleForced).toMatchObject({ ok: false, superseded: true });
-    expect(readLoadCount(controlDir)).toBe(loadsBeforeSuperseded);
+    const loadsBeforeSuperseded = readLogCount(controlDir, "loads.log");
+    expect(
+      await wire.request("mock.peerCall", {
+        genId: "1",
+        method: "mock.triggerReload",
+        params: { force: true, reason: "stale forced reload" },
+      })
+    ).toMatchObject({ ok: false, superseded: true });
+    expect(readLogCount(controlDir, "loads.log")).toBe(loadsBeforeSuperseded);
 
-    rmSync(join(controlDir, "hold-retire-1"), { force: true });
+    process.kill(initial.pid, "SIGKILL");
     await vi.waitFor(
       async () => {
         const afterExit = (await wire.request("mock.peers")) as {
+          readonly genId: string;
           readonly peers: readonly unknown[];
+          readonly pid: number;
         };
         expect(afterExit.peers).toEqual([]);
+        expect(afterExit.genId).toBe("3");
+        expect(afterExit.pid).toBe(promoted.pid);
       },
       { interval: 50, timeout: 10_000 }
     );
+    expect(await daemon.idle()).toEqual({ scheduled: false });
+    expect(readLogCount(controlDir, "loads.log")).toBe(loadsBeforeSuperseded);
 
     await expect(
       wire.request("mock.peerCall", {
@@ -666,9 +489,10 @@ describe("stateless steward black-box contract", () => {
     await expect(wire.request("mock.alwaysBounce")).rejects.toMatchObject({
       code: STEWARD_RETRY_RETIRING_CODE,
     });
+    expect(readLogCount(controlDir, "bounces.log")).toBe(4);
   }, 30_000);
 
-  it("recovers automatically with bounded backoff when current crashes unexpectedly", async () => {
+  it("recovers automatically with bounded backoff when current crashes and deduplicates concurrent requests during recovery", async () => {
     const home = testHome({ providers: false });
     const mockEntry = writeMockGeneration(home.path);
     const controlDir = join(home.path, "control");
@@ -687,6 +511,7 @@ describe("stateless steward black-box contract", () => {
       readonly pid: number;
     };
     expect(first.genId).toBe("1");
+    expect(readLogCount(controlDir, "loads.log")).toBe(1);
 
     await wire.request("mock.crash");
     await vi.waitFor(() => expect(processAlive(first.pid)).toBe(false), {
@@ -697,57 +522,14 @@ describe("stateless steward black-box contract", () => {
       async () => expect((await daemon.idle()).scheduled).toBe(true),
       { interval: 25, timeout: 5000 }
     );
-    const beforeAdvance = stewardStatusSchema.parse(
-      await wire.request(DAEMON_METHODS.status)
-    );
-    expect(beforeAdvance.generations).toEqual([]);
-
+    expect(
+      stewardStatusSchema.parse(await wire.request(DAEMON_METHODS.status))
+        .generations
+    ).toEqual([]);
     await expect(wire.request("opaque.ping")).rejects.toMatchObject({
       code: "not_ready",
     });
-    expect(readLoadCount(controlDir)).toBe(1);
-
-    clock.advance(1000);
-    await daemon.idle();
-
-    const recovered = (await wire.request("opaque.ping")) as {
-      readonly genId: string;
-      readonly pid: number;
-    };
-    expect(recovered.genId).toBe("2");
-    expect(recovered.pid).not.toBe(first.pid);
-  }, 30_000);
-
-  it("deduplicates concurrent client requests during crash recovery into a single generation spawn", async () => {
-    const home = testHome({ providers: false });
-    const mockEntry = writeMockGeneration(home.path);
-    const controlDir = join(home.path, "control");
-    const clock = handClock();
-    const daemon = await startDaemon({
-      clock,
-      generationEntry: mockEntry,
-      layout: home.layout,
-      print: () => undefined,
-    });
-    daemons.push(daemon);
-
-    const wire = await openWire(home.layout.socket);
-    const first = (await wire.request("opaque.ping")) as {
-      readonly genId: string;
-      readonly pid: number;
-    };
-    expect(first.genId).toBe("1");
-    expect(readLoadCount(controlDir)).toBe(1);
-
-    await wire.request("mock.crash");
-    await vi.waitFor(() => expect(processAlive(first.pid)).toBe(false), {
-      interval: 25,
-      timeout: 5000,
-    });
-    await vi.waitFor(
-      async () => expect((await daemon.idle()).scheduled).toBe(true),
-      { interval: 25, timeout: 5000 }
-    );
+    expect(readLogCount(controlDir, "loads.log")).toBe(1);
 
     const holdLoad = join(controlDir, "hold-load");
     writeFileSync(holdLoad, "hold");
@@ -763,17 +545,18 @@ describe("stateless steward black-box contract", () => {
       )
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(readLoadCount(controlDir)).toBe(2);
+    expect(readLogCount(controlDir, "loads.log")).toBe(2);
 
     rmSync(holdLoad, { force: true });
     const replies = (await pendingReplies) as readonly {
       readonly genId: string;
       readonly pid: number;
     }[];
-    expect(readLoadCount(controlDir)).toBe(2);
+    expect(readLogCount(controlDir, "loads.log")).toBe(2);
     for (const reply of replies) {
       expect(reply.genId).toBe("2");
       expect(reply.pid).toBe(replies[0]?.pid);
+      expect(reply.pid).not.toBe(first.pid);
     }
   }, 30_000);
 
@@ -831,22 +614,14 @@ describe("stateless steward black-box contract", () => {
     );
     expect(status.generations).toEqual([
       expect.objectContaining({ id: "2", pid: ping.pid, role: "current" }),
-      {
-        id: "1",
-        pid: orphanPid,
-        role: "retiring",
-        started: orphanStarted,
-      },
+      { id: "1", pid: orphanPid, role: "retiring", started: orphanStarted },
     ]);
     expect(readProcessGenerations(home.layout.state)).toEqual(
       status.generations
     );
 
     await expect(
-      wire.request("mock.peerCall", {
-        genId: "1",
-        method: "opaque.ping",
-      })
+      wire.request("mock.peerCall", { genId: "1", method: "opaque.ping" })
     ).rejects.toMatchObject({ code: PEER_GONE_CODE });
 
     orphan.kill("SIGTERM");
@@ -865,37 +640,28 @@ describe("stateless steward black-box contract", () => {
 
   it("enforces zero direct or transitive database, drizzle, domain, route, contract, fingerprint, or workspace imports in daemon.ts and daemon-entry.ts", () => {
     const srcRoot = resolvePath(import.meta.dirname, "..", "..", "src");
-    const appRoot = resolvePath(srcRoot, "..");
-    const pkgJsonPath = resolvePath(appRoot, "package.json");
-    const roots = [
+    const pkgJsonPath = resolvePath(srcRoot, "..", "package.json");
+    const transpiler = new Transpiler({ loader: "ts" });
+    const visited = new Set<string>();
+    const queue = [
       resolvePath(srcRoot, "process", "daemon.ts"),
       resolvePath(srcRoot, "process", "daemon-entry.ts"),
     ];
-    const transpiler = new Transpiler({ loader: "ts" });
-    const visited = new Set<string>();
-    const queue = [...roots];
     const violations: string[] = [];
 
-    const isAllowedExternal = (specifier: string): boolean => {
-      if (ALLOWED_EXACT_PACKAGES.has(specifier)) {
-        return true;
-      }
-      if (specifier.startsWith("node:") && specifier !== "node:sqlite") {
-        return true;
-      }
-      return specifier.startsWith("@foundry/lib/node/");
-    };
+    const isAllowedExternal = (specifier: string): boolean =>
+      ALLOWED_EXACT_PACKAGES.has(specifier) ||
+      (specifier.startsWith("node:") && specifier !== "node:sqlite") ||
+      specifier.startsWith("@foundry/lib/node/");
 
-    const resolveLocal = (
-      fromFile: string,
-      specifier: string
-    ): { readonly path: string; readonly traverse: boolean } | null => {
-      let base: string;
+    const resolveLocal = (fromFile: string, specifier: string) => {
+      let base: string | null = null;
       if (specifier.startsWith("~/")) {
         base = resolvePath(srcRoot, specifier.slice(2));
       } else if (specifier.startsWith(".")) {
         base = resolvePath(dirname(fromFile), specifier);
-      } else {
+      }
+      if (base === null) {
         return null;
       }
       const direct = statSync(base, { throwIfNoEntry: false });
@@ -908,26 +674,24 @@ describe("stateless steward black-box contract", () => {
       const candidates = direct?.isDirectory()
         ? [join(base, "index.ts"), join(base, "index.tsx")]
         : [`${base}.ts`, `${base}.tsx`];
-      for (const candidate of candidates) {
-        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-          return { path: candidate, traverse: true };
-        }
-      }
-      return { path: base, traverse: false };
+      const match = candidates.find((c) =>
+        statSync(c, { throwIfNoEntry: false })?.isFile()
+      );
+      return match
+        ? { path: match, traverse: true }
+        : { path: base, traverse: false };
     };
 
-    const isForbiddenLocalPath = (resolvedPath: string): boolean => {
+    const isForbiddenLocal = (resolvedPath: string): boolean => {
       if (resolvedPath === pkgJsonPath) {
         return false;
       }
       const rel = relative(srcRoot, resolvedPath).replaceAll("\\", "/");
-      if (rel.startsWith("..")) {
-        return true;
-      }
-      if (FORBIDDEN_LOCAL_FILES.has(rel)) {
-        return true;
-      }
-      return FORBIDDEN_LOCAL_PREFIXES.some((prefix) => rel.startsWith(prefix));
+      return (
+        rel.startsWith("..") ||
+        FORBIDDEN_LOCAL_FILES.has(rel) ||
+        FORBIDDEN_LOCAL_PREFIXES.some((prefix) => rel.startsWith(prefix))
+      );
     };
 
     while (queue.length > 0) {
@@ -938,24 +702,297 @@ describe("stateless steward black-box contract", () => {
       visited.add(file);
       const source = readFileSync(file, "utf8").replace(SHEBANG_RE, "");
       for (const entry of transpiler.scanImports(source)) {
-        const specifier = entry.path;
-        const resolved = resolveLocal(file, specifier);
+        const resolved = resolveLocal(file, entry.path);
         if (resolved === null) {
-          if (!isAllowedExternal(specifier)) {
-            violations.push(`${file} -> ${specifier}`);
+          if (!isAllowedExternal(entry.path)) {
+            violations.push(`${file} -> ${entry.path}`);
           }
           continue;
         }
-        if (isForbiddenLocalPath(resolved.path)) {
-          violations.push(`${file} -> ${specifier} (${resolved.path})`);
-          continue;
-        }
-        if (resolved.traverse && !visited.has(resolved.path)) {
+        if (isForbiddenLocal(resolved.path)) {
+          violations.push(`${file} -> ${entry.path} (${resolved.path})`);
+        } else if (resolved.traverse && !visited.has(resolved.path)) {
           queue.push(resolved.path);
         }
       }
     }
 
     expect(violations).toEqual([]);
+  });
+});
+
+describe("generation runtime and source watcher in-process", () => {
+  it("suppresses repeated refused fingerprints locally including outside reads and reloads once fixed", async () => {
+    const home = testHome({ providers: false });
+    const root = join(home.path, "project");
+    const outside = join(home.path, "outside.txt");
+    mkdirSync(root, { recursive: true });
+    const config = join(root, "marbles.config.ts");
+    writeFileSync(config, "export const v = 1;\n");
+    writeFileSync(outside, "broken");
+    const record = { config, hosted: true, id: "ws-1", root };
+
+    const outsideDigest = new FileDigests().of(outside) ?? "";
+    const state: { fail: boolean; reloads: number } = {
+      fail: true,
+      reloads: 0,
+    };
+    const refusedLoads: string[] = [];
+    const watcher = new SourceWatcher({
+      debounceMs: 10,
+      ignoredRoots: [home.layout.state],
+      runtime: {
+        acceptingWork: true,
+        forwardLine: () => undefined,
+        phase: "active",
+        requestSteward: async (_method, params) => {
+          state.reloads += 1;
+          expect(
+            typeof params === "object" &&
+              params !== null &&
+              "fingerprint" in params
+          ).toBe(false);
+          return state.fail
+            ? {
+                details: {
+                  loads: [{ error: "boom", id: "ws-1", root }],
+                  outside: { "ws-1": { [outside]: outsideDigest } },
+                },
+                error: "boom",
+                ok: false,
+              }
+            : { id: "2", ok: true };
+        },
+      },
+      selfScript: resolvePath(
+        import.meta.dirname,
+        "..",
+        "..",
+        "src",
+        "process",
+        "generation.ts"
+      ),
+      version: "0.0.0-test",
+    });
+    watcher.bind({
+      announceSourceChanged: () => undefined,
+      applyRefusedLoad: (why) => refusedLoads.push(why),
+      listHostedRecords: async () => [record],
+    });
+    watcher.snapshotHosted([record]);
+
+    writeFileSync(config, "export const v = 2;\n");
+    await watcher.pollOnce();
+    await vi.waitFor(() => expect(state.reloads).toBe(1), { timeout: 2000 });
+    expect(refusedLoads).toEqual(["boom"]);
+
+    await watcher.pollOnce();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(state.reloads).toBe(1);
+
+    state.fail = false;
+    writeFileSync(outside, "fixed");
+    await watcher.pollOnce();
+    await vi.waitFor(() => expect(state.reloads).toBe(2), { timeout: 2000 });
+    watcher.stop();
+  });
+
+  it("enforces Phase FSM transitions, single retiring boundary, peer departure recovery, and retire subscription retention", async () => {
+    const sent: Message[] = [];
+    const transport: Transport = {
+      close: () => undefined,
+      onClose: () => undefined,
+      onMessage: () => undefined,
+      send: (message) => sent.push(message),
+    };
+    const runtime = new GenerationRuntime(() => () => undefined);
+    let departed = 0;
+    const ended = Promise.withResolvers<void>();
+    runtime.bind({
+      coordinator: {
+        escalateOrphanStop: () => undefined,
+        leave: async () => undefined,
+        load: async () => ({ ok: true }),
+        recoverRuns: async () => {
+          departed += 1;
+        },
+        retireHosts: () => [Promise.resolve({ ended: ended.promise })],
+        start: async () => ({ ok: true }),
+      },
+      router: {
+        handlePeerRequest: async () => null,
+        routeClientCommand: async (method) => {
+          if (method === "throw.retiring") {
+            throw new GenerationRetiringError("mid-flight retire");
+          }
+          if (method === "throw.engine") {
+            const err = new Error("engine retiring");
+            err.name = "EngineRetiringError";
+            throw err;
+          }
+          return { ok: true };
+        },
+      },
+      watcher: { start: () => undefined, stop: () => undefined },
+    });
+    // Connect via in-memory transport with immediate register reply.
+    let onMsg: ((m: Message) => void) | undefined;
+    const duplex: Transport = {
+      ...transport,
+      onMessage: (h) => {
+        onMsg = h;
+      },
+      send: (message) => {
+        sent.push(message);
+        if (
+          "id" in message &&
+          "method" in message &&
+          message.method === DAEMON_METHODS.register
+        ) {
+          queueMicrotask(() =>
+            onMsg?.({ id: message.id, result: { id: "7" } })
+          );
+        }
+      },
+    };
+    await runtime.connect(duplex, "tok");
+    expect(runtime.id).toBe("7");
+    expect(runtime.phase).toBe("idle");
+
+    await runtime.handleRequest(GENERATION_METHODS.load, {});
+    expect(runtime.phase).toBe("staged");
+    await runtime.handleRequest(GENERATION_METHODS.start, {
+      peers: [{ id: "6", pid: 100, started: null }],
+    });
+    expect(runtime.phase).toBe("active");
+
+    runtime.handleNotification(STEWARD_NOTIFICATIONS.peers, { peers: [] });
+    expect(departed).toBe(1);
+
+    await runtime.handleRequest(GENERATION_METHODS.clientRequest, {
+      clientId: "c1",
+      method: DAEMON_METHODS.subscribe,
+      params: { id: "ws-1" },
+    });
+    await expect(
+      runtime.handleRequest(GENERATION_METHODS.clientRequest, {
+        clientId: "c1",
+        method: "throw.retiring",
+      })
+    ).rejects.toMatchObject({ code: STEWARD_RETRY_RETIRING_CODE });
+    await expect(
+      runtime.handleRequest(GENERATION_METHODS.clientRequest, {
+        clientId: "c1",
+        method: "throw.engine",
+      })
+    ).rejects.toMatchObject({ code: STEWARD_RETRY_RETIRING_CODE });
+
+    await runtime.handleRequest(GENERATION_METHODS.retire, {
+      successor: { id: "8", pid: 200, started: null },
+    });
+    expect(runtime.phase).toBe("retiring");
+    runtime.forwardLine("ws-1", "draining line");
+    expect(
+      sent.some(
+        (m) =>
+          "method" in m &&
+          m.method === STEWARD_NOTIFICATIONS.notify &&
+          (m.params as { method?: string }).method === CLIENT_NOTIFICATIONS.line
+      )
+    ).toBe(true);
+    await expect(
+      runtime.handleRequest(GENERATION_METHODS.clientRequest, {
+        clientId: "c1",
+        method: "workspaces.list",
+      })
+    ).rejects.toMatchObject({ code: STEWARD_RETRY_RETIRING_CODE });
+
+    ended.resolve();
+    await runtime.finished;
+  });
+
+  it("retries peer.unhost on peer_timeout without false detach rollback and drops detached failing loads before pruning", async () => {
+    const home = testHome({ providers: false });
+    const rootA = join(home.path, "a");
+    const rootB = join(home.path, "b");
+    mkdirSync(rootA, { recursive: true });
+    mkdirSync(rootB, { recursive: true });
+    const configA = join(rootA, "marbles.config.ts");
+    const configB = join(rootB, "marbles.config.ts");
+    writeFileSync(
+      configA,
+      'import { step } from "@foundry.sh/marbles";\nexport const ok = step("ok").do(() => 1);\n'
+    );
+    writeFileSync(configB, 'throw new Error("broken b");\n');
+
+    const runtime = new GenerationRuntime(() => () => undefined);
+    let peerCalls = 0;
+    const origPeerCall = runtime.peerCall.bind(runtime);
+    runtime.peerCall = async (...args) => {
+      peerCalls += 1;
+      if (peerCalls === 1) {
+        throw new RemoteError({
+          code: PEER_TIMEOUT_CODE,
+          message: "timed out",
+        });
+      }
+      return args.length > 0 ? null : origPeerCall(...args);
+    };
+    const watcher = new SourceWatcher({
+      ignoredRoots: [home.layout.state],
+      runtime,
+      selfScript: resolvePath(
+        import.meta.dirname,
+        "..",
+        "..",
+        "src",
+        "process",
+        "generation.ts"
+      ),
+      version: "0.0.0-test",
+    });
+    const coordinator = new WorkspaceCoordinator({
+      machine: home.layout,
+      runtime,
+      watcher,
+    });
+    watcher.bind(coordinator);
+    runtime.bind({
+      coordinator,
+      router: {
+        handlePeerRequest: async () => null,
+        routeClientCommand: async () => null,
+      },
+      watcher,
+    });
+
+    try {
+      const hosted = await coordinator.open();
+      const wsA = home.layout.workspace(rootA);
+      const wsB = home.layout.workspace(rootB);
+      await hosted.registry.touch(wsA, configA, { hosted: true });
+      await hosted.registry.touch(wsB, configB, { hosted: true });
+
+      // Unhost B mid-stage so load() must resolve B's ID before pruning it.
+      const origStage = hosted.stageRegistered.bind(hosted);
+      hosted.stageRegistered = async () => {
+        const staged = await origStage();
+        await hosted.registry.unhost(wsB.id);
+        return staged;
+      };
+      const loaded = await runtime.handleRequest(GENERATION_METHODS.load, {
+        replacing: true,
+      });
+      expect(loaded).toMatchObject({ ok: true });
+
+      await runtime.handleRequest(GENERATION_METHODS.start, {
+        peers: [{ id: "1", pid: process.pid, started: null }],
+      });
+      await coordinator.detach(wsA.id);
+      expect(peerCalls).toBe(2);
+      expect((await hosted.registry.read(wsA.id))?.hosted).toBe(false);
+    } finally {
+      await coordinator.leave(true);
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { connect as connectSocket, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import {
   isGone,
@@ -30,6 +30,7 @@ import {
   type StewardGeneration,
   stewardStatusSchema,
 } from "~/process/protocol";
+import { dialSocket, withTimeout } from "~/process/transport";
 import { isRecord } from "~/state/json";
 import { insideState } from "~/state/workspace";
 
@@ -118,41 +119,6 @@ const NOTHING_SHOWN: Shows = {
 const RECENT = 5;
 const STATUS_TIMEOUT_MS = 2000;
 
-function within<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("status query timed out")), ms);
-  });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
-}
-
-function dialSocket(path: string, timeoutMs: number): Promise<Socket> {
-  return new Promise((resolve, reject) => {
-    const socket = connectSocket(path);
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      socket.off("connect", onConnect);
-      socket.off("error", onError);
-    };
-    const onConnect = (): void => {
-      cleanup();
-      resolve(socket);
-    };
-    const onError = (error: Error): void => {
-      cleanup();
-      socket.destroy();
-      reject(error);
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      socket.destroy();
-      reject(new Error("status socket connect timed out"));
-    }, timeoutMs);
-    socket.once("connect", onConnect);
-    socket.once("error", onError);
-  });
-}
-
 function parseReadyWorkspaces(raw: unknown): Map<string, number> | undefined {
   if (!(isRecord(raw) && Array.isArray(raw.items))) {
     return undefined;
@@ -177,13 +143,14 @@ async function fetchReadyWorkspaces(
   const ready = new Map<string, number>();
   let cursor: number | undefined;
   for (;;) {
-    const listed = await within(
+    const listed = await withTimeout(
       channel.request("workspaces.list", {
         ...(cursor === undefined ? {} : { cursor }),
         hostedOnly: true,
         limit: MAX_LIST_LIMIT,
       }),
-      STATUS_TIMEOUT_MS
+      STATUS_TIMEOUT_MS,
+      "status query"
     );
     const page = parseReadyWorkspaces(listed);
     if (page === undefined) {
@@ -221,7 +188,11 @@ async function queryLiveSteward(
     channel = new Channel(socketTransport(rawSocket));
     rawSocket = undefined;
     const status = stewardStatusSchema.parse(
-      await within(channel.request(DAEMON_METHODS.status), STATUS_TIMEOUT_MS)
+      await withTimeout(
+        channel.request(DAEMON_METHODS.status),
+        STATUS_TIMEOUT_MS,
+        "status query"
+      )
     );
     const hasCurrent = status.generations.some(
       (generation) => generation.role === "current"

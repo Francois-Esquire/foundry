@@ -1,13 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect as connectSocket } from "node:net";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { join } from "node:path";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
@@ -27,8 +21,6 @@ import { readProcessGenerations } from "~/process/instance";
 import { testHome } from "./helpers/home";
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
-const DAEMON_IMPORT_RE =
-  /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
 
 const daemons: Daemon[] = [];
 
@@ -586,81 +578,4 @@ describe("daemon validated command interface", () => {
       client.close();
     }
   }, 90_000);
-
-  it("keeps daemon.ts free of domain resource and execution shim imports", () => {
-    const srcRoot = resolvePath(import.meta.dirname, "..", "src");
-    const daemonFile = resolvePath(srcRoot, "process", "daemon.ts");
-    const forbiddenSpecifiers = new Set([
-      "~/process/routes/resources",
-      "~/process/routes/execution",
-      "~/database/sessions",
-      "~/database/tool-outputs",
-      "@foundry/tasks/store/sqlite",
-    ]);
-    const visited = new Set<string>();
-    const queue = [daemonFile];
-    const violations: string[] = [];
-
-    const resolveLocal = (
-      fromFile: string,
-      specifier: string
-    ): string | null => {
-      let base: string;
-      if (specifier.startsWith("~/")) {
-        base = resolvePath(srcRoot, specifier.slice(2));
-      } else if (specifier.startsWith(".")) {
-        base = resolvePath(dirname(fromFile), specifier);
-      } else {
-        return null;
-      }
-      const direct = statSync(base, { throwIfNoEntry: false });
-      if (direct?.isFile()) {
-        return base.endsWith(".ts") || base.endsWith(".tsx") ? base : null;
-      }
-      const candidates = direct?.isDirectory()
-        ? [join(base, "index.ts"), join(base, "index.tsx")]
-        : [`${base}.ts`, `${base}.tsx`];
-      for (const candidate of candidates) {
-        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
-          return candidate;
-        }
-      }
-      return null;
-    };
-
-    while (queue.length > 0) {
-      const file = queue.pop();
-      if (file === undefined || visited.has(file)) {
-        continue;
-      }
-      visited.add(file);
-      const source = readFileSync(file, "utf8");
-      for (const match of source.matchAll(DAEMON_IMPORT_RE)) {
-        const specifier = match[1] ?? match[2];
-        if (specifier === undefined) {
-          continue;
-        }
-        if (forbiddenSpecifiers.has(specifier)) {
-          violations.push(`${file} -> ${specifier}`);
-          continue;
-        }
-        if (file === daemonFile && specifier === "~/database/resources") {
-          violations.push(`${file} -> ${specifier}`);
-          continue;
-        }
-        if (file === daemonFile && specifier === "~/database/open") {
-          continue;
-        }
-        const next = resolveLocal(file, specifier);
-        if (next !== null && !visited.has(next)) {
-          queue.push(next);
-        }
-      }
-    }
-
-    const daemonSource = readFileSync(daemonFile, "utf8");
-    expect(violations).toEqual([]);
-    expect(daemonSource).not.toContain("queuedRuns");
-    expect(daemonSource).not.toContain("queuedRunsOwnedBy");
-  });
 });
