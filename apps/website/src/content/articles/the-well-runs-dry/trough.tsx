@@ -16,8 +16,8 @@ export function Trough() {
   const level = 120 - water * 10;
   const pause =
     twice && water === reserve + 1
-      ? "One pass fits. A second would dip into Friday’s water."
-      : "Let it wait. Keep what’s left for Friday.";
+      ? "One pass fits. A second would dip into Friday's reserve."
+      : "Let it wait. Keep what is left for Friday.";
   const left = water - needed;
   return (
     <div className="trough">
@@ -79,7 +79,9 @@ export function Trough() {
         Ask for a second pass
       </label>
       <p role="status">
-        {left >= reserve ? `Go ahead. You’ll have ${left} pails left.` : pause}
+        {left >= reserve
+          ? `Go ahead. You will have ${left} pails left.`
+          : pause}
       </p>
     </div>
   );

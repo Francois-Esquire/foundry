@@ -9,10 +9,15 @@ type Props = {
   lang?: "ts" | "tsx";
   source: string;
   start?: string;
-} & ({ download: string; path?: never } | { path: string; download?: never });
+} & (
+  | { download: string; path?: never; passage?: never }
+  | { path: string; download?: never; passage?: never }
+  | { passage: true; path?: never; download?: never }
+);
 
 const {
   source,
+  passage,
   path,
   start,
   end,
@@ -29,7 +34,9 @@ const last = end
   ? lines.findIndex((line, i) => i >= first && line.startsWith(end, indent))
   : lines.length - 1;
 if (first < 0 || last < first) {
-  throw new Error(`Missing excerpt in ${path}: ${start} to ${end}`);
+  throw new Error(
+    `Missing excerpt in ${download ?? path ?? "passage"}: ${start} to ${end}`
+  );
 }
 
 const excerpt = lines.slice(first, last + 1);
@@ -38,11 +45,12 @@ const href = download
   ? `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`
   : `${site.repository}/blob/main/${path}#L${first + 1}-L${last + 1}`;
 ---
-<figure class="source" style={`counter-reset: source-line ${first}`}>
+{passage ? <InkCode code={code} lang={lang} /> : (
+<figure class:list={["source", {short: excerpt.length < 10}]} style={`counter-reset: source-line ${first}`}>
   <figcaption>
     <a class:list={["external",{down:download}]} href={href} download={download}>
       {download && "Download "}{label} <Arrow />
     </a>
   </figcaption>
   <InkCode code={code} lang={lang} />
-</figure>
+</figure>)}

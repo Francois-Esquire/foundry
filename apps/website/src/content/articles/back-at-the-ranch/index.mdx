@@ -1,11 +1,12 @@
 ---
 title: Back at the Ranch.
 panorama: /art/range.webp
-description: Follow one bug from the first report to the decision to open a pull request.
-chapter: 13
+description: Put every habit together on one real change, then step away without leaving work trapped in your head.
+chapter: 14
+stage: Continuity
 exercise: Review the change
-margin: Parallel checks and delivery
-topics: [Workflows, Approvals, Review, Agent husbandry]
+margin: Parallel verification and delivery
+topics: [Workflows, Approvals, Review, Tasks, Artifacts, Feed, Sessions]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/barn.webp
@@ -15,56 +16,52 @@ import InMargins from "../../../components/notes/in-margins.astro";
 import "./study.css";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Figure from "../../../components/notes/figure.astro";
-import Excerpt from "./excerpt.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
 import { Run } from "./run";
 import { site } from "../../../site";
+import ranchVerify from "./ranch-verify.txt?raw";
 
-The first time we came through this gate, we had a single sheet of paper and a question about Saturday. This morning there’s a note from a customer. They exported a hundred orders and got ninety-nine.
+A bug report lands on Friday afternoon. Exporting a hundred orders to CSV drops the last row.
 
-## Take the morning round
+This is where every piece from the guide comes together. You file the report as a **[task](https://francois-esquire.github.io/foundry/marbles/core/tasks)**, give one builder agent an isolated worktree to reproduce and patch it, keep a tight [fence](/field-notes/the-gate-was-open/) around its tools, and leave enough [budget](/field-notes/the-well-runs-dry/) for a second attempt if verification objects.
 
-Make the report a task. Give one agent room to reproduce the problem and propose a change. Keep the [fence](/field-notes/the-gate-was-open/) around what it can reach and leave enough [water](/field-notes/the-well-runs-dry/) for another attempt.
+A test suite can count rows forever. A reviewer agent can think to ask what happens when the selection is empty. Once you turn that question into a regression test, both checks run automatically on every change to come.
 
-The agent has a theory about the last row. A test can tell us whether all hundred orders made it out. A reviewer might think to ask what happens when there are no orders at all.
-
-<MarginNote label="An old exercise" side="left">
-  Save the empty export alongside the missing last row. Those two examples belong in the drawer with the tripod.
+<MarginNote label="Feed the drawer" side="left">
+  Save the empty export alongside the dropped final row. Both belong in your [regression deck](/field-notes/the-same-mistake-twice/).
 </MarginNote>
 
 ## Review the change
 
-Start with the brief. Read the patch. Check the evidence. Then try a run where somebody objects.
+Walk through three outcomes of the same bug fix below. Inspect the brief, the patch, and the checks, then approve or send back with a note when both checks pass.
 
-<Figure caption="Practice on a sample change. Inspect the brief, patch and checks. Make a decision when both checks pass. Nothing leaves this page." wide>
+<Figure caption="Compare a passing run, a reviewer objection, and a three-attempt handback to the owner." wide>
   <Run client:visible />
 </Figure>
 
 <InMargins title="One change, two pairs of eyes">
-  Send the same commit down two paths. One counts the rows. The other asks whether we thought to try an empty file. Both reports have to come back before we decide.
+  Inside a Marbles **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)**, `verdict.parallel` sends the same commit down two paths at once. Deterministic tests count the rows while a reviewer agent checks edge cases. Both finish before `verdict` publishes the evidence artifact and enqueues delivery.
 
-  <details>
-    <summary>Walk through the Marbles steps</summary>
+  <Snippet source={ranchVerify} download="ranch-verify.ts" />
 
-    The builder works in a separate Git checkout. Check for a new commit and a clean checkout. A worktree shares Git history. Use a sandbox for untrusted work.
+  Before pushing, the delivery step checks that the approval is recorded and that the branch still points at the exact approved commit. After three failed verification attempts, the workflow stops looping and hands the task back to a human owner.
 
-    <Excerpt stage="build" />
-
-    `verdict.parallel` gives the tests and the reviewer the same input. Their results arrive as `tests` and `review`. After three unsuccessful attempts, the task goes back to its owner.
-
-    <Excerpt stage="verify" />
-
-    Remember [the printer’s proof](/field-notes/somebody-still-has-to-say-yes/#in-the-margins)? Here the proof is a commit and an artifact version. Stop if the branch has moved. Push only the approved commit.
-
-    <Excerpt stage="deliver" />
-
-    <a className="text-link" href={site.docs+"marbles/use-cases/software-factory"}>Open the full workflow →</a>
-  </details>
+  <a className="text-link" href={site.docs + "marbles/use-cases/software-factory"}>Read the full end-to-end reference workflow -&gt;</a>
 </InMargins>
 
-## Before you head in
+## Step away without losing the thread
 
-Which parts would you trust to run again tonight? Which ones should wait until you’ve had your coffee?
+The real test of everything you built is not what happens while you sit at your desk. It is what happens the morning you take off and a teammate has to pick up an open task.
 
-The machine can count the rows every morning for the rest of its life. I’m glad somebody was curious enough to try an empty file. Tomorrow that question becomes a test, and we get to spend our curiosity on something else.
+If all the context lives in your private chat scrollback, the work stalls until you get back. Marbles splits that state across four durable records anyone on the team can inspect:
 
-There’s a knock at the door. It’s Jo. She’s brought the projector.
+- **[session](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions)** keeps the agent's conversation history so a follow-up run does not start blind.
+- **[task](https://francois-esquire.github.io/foundry/marbles/core/tasks)** tracks what is still open, what blocks it, and how many attempts have run.
+- **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)** pins the exact versioned diff, test log, or report that a decision refers to.
+- **[Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)** holds the live timeline of milestones and pending approvals in the dashboard, and you can inspect or trigger the same workflows straight from your editor with [MCP shortcuts](https://francois-esquire.github.io/foundry/marbles/get-started/mcp-shortcuts).
+
+## Before you close the laptop
+
+Pick one automated workflow you rely on today and close the chat thread that started it. Hand the dashboard link to a teammate who missed yesterday's discussion.
+
+If they can read the task, open the latest artifact, check the Feed, and make the next call without messaging you, the Ranch is doing its job. Close the lid and take the day off.

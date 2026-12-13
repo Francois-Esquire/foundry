@@ -126,7 +126,7 @@ export function StringStudy() {
         </label>
         <label>
           <input checked={incident} onChange={interrupt} type="checkbox" /> Skip
-          Wednesday’s reviews
+          Wednesday's reviews
         </label>
       </div>
       <div className="week">

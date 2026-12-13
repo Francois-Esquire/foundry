@@ -1,0 +1,91 @@
+import {
+  agent,
+  artifact,
+  feed,
+  run,
+  step,
+  workflow,
+  workspace,
+} from "@foundry.sh/marbles";
+import { Output } from "ai";
+import { z } from "zod";
+
+const changeInput = z.object({
+  branch: z.string(),
+  commit: z.string(),
+  task: z.string(),
+});
+
+const findings = z.object({
+  blockers: z.array(z.object({ file: z.string(), problem: z.string() })),
+});
+
+const testReport = z.object({
+  exitCode: z.number(),
+  output: z.string(),
+});
+
+const tests = step("ranch-tests")
+  .input(changeInput)
+  .do(({ commit }) =>
+    workspace.current.git.withWorktree({ base: commit }, async () => {
+      const result = await run.exec(["bun", "run", "test"], { check: false });
+      return {
+        exitCode: result.exitCode,
+        output: `${result.stdout}${result.stderr}`.slice(-4000),
+      };
+    })
+  );
+
+const reviewer = agent({
+  name: "ranch-reviewer",
+  prompt:
+    "Review the checked-out commit for regressions and missing edge cases. Do not edit files.",
+});
+
+const review = step("ranch-review")
+  .input(changeInput)
+  .do(({ commit }) =>
+    workspace.current.git.withWorktree({ base: commit }, async () => {
+      const reply = await reviewer.generate(`Review commit ${commit}.`, {
+        output: Output.object({ schema: findings }),
+      });
+      return findings.parse(reply.output);
+    })
+  );
+
+const evidence = artifact({
+  name: "Verification report",
+  type: "text/markdown",
+});
+
+const verdict = step("ranch-verdict")
+  .input(changeInput.extend({ review: findings, tests: testReport }))
+  .do(async ({ commit, review: reviewResult, task, tests: testResult }) => {
+    const passed =
+      testResult.exitCode === 0 && reviewResult.blockers.length === 0;
+    const body = [
+      `Tests exited ${testResult.exitCode}.`,
+      ...reviewResult.blockers.map((b) => `- ${b.file}: ${b.problem}`),
+    ].join("\n");
+
+    const version = await feed.artifact(
+      evidence,
+      { "tests.txt": testResult.output, "verdict.md": body },
+      {
+        title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
+        body,
+      }
+    );
+
+    return { evidence: version.id, passed };
+  });
+
+export const verifyChange = workflow("ranch-verify")
+  .input(changeInput)
+  .do((input) =>
+    verdict.parallel(
+      { review: review({}, input), tests: tests({}, input) },
+      input
+    )
+  );

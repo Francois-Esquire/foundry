@@ -1,0 +1,59 @@
+---
+title: What did you mean by "probably"?
+description: Give an agent's judgment a typed shape that ordinary TypeScript can branch on.
+chapter: 6
+stage: Composition
+exercise: Check shape against truth
+margin: Ambient runtime and typed results
+topics: [Structured output, Workflows, Steps]
+author: Mike Tobia
+published: 2026-12-13
+illustration: /art/blocks.webp
+---
+
+import Reading from "./reading.astro";
+import Errands from "./errands.astro";
+import InMargins from "../../../components/notes/in-margins.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import source from "./triage-flow.txt?raw";
+
+You read "Safari refresh tokens probably still work" and know to pause the release. Ordinary TypeScript cannot write an `if` statement over "probably" until you agree on a data shape.
+
+## Check shape against truth
+
+Toggle the certainty word in the note below. Then put *probably* back and turn on the checkbox to see what happens when an over-eager model files an uncertain note into the ready list.
+
+<Reading />
+
+<MarginNote label="Shape is not truth" side="left">
+  Both JSON objects pass schema validation. One of them still ships a broken login.
+</MarginNote>
+
+A schema enforces structure, never judgment. Keeping the exact quote beside each item lets a downstream check or a human reviewer spot a bad classification immediately.
+
+## Wire judgment into a workflow
+
+Ask the **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output)** for structured output with `Output.object` from `ai` and `z` from `zod`. Then chain plain code and model judgment inside a **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)**.
+
+Save this as `.foundry/marbles/triage-flow.ts` beside [tomorrow.ts](/field-notes/the-software-you-never-ship/#point-it-at-a-real-file) and run **`marbles trigger triage-flow`**.
+
+<Snippet source={source} download="triage-flow.ts" />
+
+Read the workflow line from the inside out. `classify()` reads `notes.md` and returns a validated `{ ready, questions }` object, then `decide` receives that typed result and decides whether the release can move forward. No regex scraping over markdown bullets, and TypeScript checks the lock between steps at compile time.
+
+<InMargins title="Ambient runtime and typed results">
+  Two quiet things happen behind the scenes here. First, helpers like `readNotes()` in `tomorrow.ts` take no context argument because Marbles binds **[run](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution)** and `workspace.current` to [whichever run is active](https://francois-esquire.github.io/foundry/marbles/core/runtime#works-inside-helpers-automatically).
+
+  Second, when a later step reads an earlier step's output through [`workflow.results.get`](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition#read-upstream-results), passing the step handle carries its TypeScript return type along. Change what `tomorrow` returns below and inspect the inferred type of `errands`.
+
+  <Errands />
+
+  <details>
+    <summary>Why not look it up by string name?</summary>
+
+    Passing the step handle (`workflow.results.get(tomorrow)`) preserves the exact return type plus `undefined`. Looking it up by string (`workflow.results.byName("tomorrow")`) gives TypeScript nothing to check, so it falls back to `unknown`. Neither call starts the step; both read the latest completed output in the current workflow.
+  </details>
+</InMargins>
+
+Now you can mix deterministic TypeScript with bounded model judgment inside one typed pipeline. So far, every run has waited for you to type `marbles trigger`. Next we let trusted work start on its own.

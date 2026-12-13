@@ -8,8 +8,8 @@ interface Props {
 const { code, lang = "ts" } = Astro.props;
 
 const ink = {
-  bg: "#f4f1ea",
-  fg: "#302c27",
+  bg: "#00000000",
+  fg: "#25211e",
   name: "foundry-ink",
   settings: [
     {
@@ -18,15 +18,19 @@ const ink = {
     },
     {
       scope: ["entity.name.function", "support.function"],
-      settings: { fontStyle: "bold italic", foreground: "#191714" },
+      settings: { fontStyle: "bold", foreground: "#203e58" },
     },
     {
-      scope: ["string", "comment"],
+      scope: ["string", "punctuation.definition.string"],
+      settings: { fontStyle: "italic", foreground: "#824233" },
+    },
+    {
+      scope: ["comment"],
       settings: { fontStyle: "italic", foreground: "#645e54" },
     },
     {
       scope: ["punctuation", "keyword.operator"],
-      settings: { foreground: "#6b655c" },
+      settings: { fontStyle: "", foreground: "#655d52" },
     },
   ],
 };

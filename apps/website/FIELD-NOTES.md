@@ -1,45 +1,59 @@
 # Field Notes
 
-A practical guide to life on the Ranch. The reader starts with a question from everyday life and learns how to look after increasingly independent work. Marbles supplies the working parts. The Ranch is the world the reader inhabits throughout.
+A practical guide to personal automation and agent husbandry. The reader starts with a small chore on their own machine and builds up to workflows a whole team can depend on. Marbles supplies the working parts. The Ranch is the voice and point of view throughout.
 
 ## Reading order
 
-These stages are for the editors. On the page, let the titles, the objects and the questions carry the transitions.
+The seven stages appear in Contents. Give each stage one sentence the reader can say about what they can do now.
 
 | Stage | Notes | What the reader takes away |
 | --- | --- | --- |
-| Possibility | 01. You don’t need a software factory. You need a ranch. · 02. You don’t need permission to automate. | Recognize a chore, separate rules from judgment, establish permission and build a place to experiment. |
-| Making something yours | 03. The software you never ship. · 04. While you were sleeping. | Run one local step by hand, then decide when it should run on its own. |
-| Getting acquainted | 05. A horse of your own. · 06. The gate was open. · 07. He knows the way home. | Notice how one agent interprets uncertainty. Limit its reach. Turn repeated instruction into a skill. |
-| Keeping things running | 08. The well runs dry. · 09. The same mistake twice. · 10. A little less to do tomorrow. | Read usage, save mistakes as exercises and use ordinary code for predictable decisions. |
-| Beyond the individual | 11. How many kites can you fly? · 12. Somebody still has to say yes. · 13. Back at the Ranch. | Consider other people’s attention, identify who can approve an action and follow a software change through delivery. |
+| Independence | 01. You don't need a software factory. You need a ranch. · 02. The software you never ship. | I can build something for myself. |
+| Judgment | 03. Eager to help. · 04. The gate was open. | I can give an agent part of the work. |
+| Composition | 05. A whistle it already knows. · 06. What did you mean by "probably"? | I can make its judgment useful to ordinary software. |
+| Autonomy | 07. While you were sleeping. · 08. The dinner bell. | I can let work begin without me. |
+| Stewardship | 09. The well runs dry. · 10. The same mistake twice. | I can keep it healthy, bounded and trustworthy. |
+| Coordination | 11. How many kites can you fly? · 12. Somebody still has to say yes. | Other people can depend on what I've built. |
+| Continuity | 13. The things that happen twice. · 14. Back at the Ranch. | The work can survive my absence. |
 
-The opening asks what deserves our attention when work starts itself. The closing revisits that question with a real workflow. Reserve swarms for a later exploration.
+Stages 1 through 5 stay close to the reader's own desk: local markdown notes, small scripts, and personal workflows. Stages 6 and 7 move explicitly into a shared team repository: review queues, approvals, retries, and clean handoffs. Reserve swarms for a later exploration.
 
 ## Three entrances
 
-- **Contents** follows the story. A numbered page leads to its neighbors. Both ends return to the contents.
-- **Things to try** goes straight to each exercise. Link to the earlier setup wherever a download depends on another note.
-- **Index** groups notes by recurring ideas. Someone arriving through a topic should be able to try the example without reading the entire guide.
+- **Contents** follows the guide in reading order. Each numbered page links to its neighbors, and both ends return to Contents.
+- **Things to try** jumps straight to each chapter's exercise.
+- **Index** groups notes by topic and links straight to every "In the margins" note. Someone arriving through a topic should be able to try the example without reading earlier chapters.
 
-## On the page
+## Voice and craft
 
-Begin with a small, recognizable moment. Give the reader a decision to make, something to move or something to try on paper. Name the Marbles primitive when it becomes useful. Let the consequence raise the next question. Vary the rhythm and length of each note.
+Open with a brief, recognizable image from life with animals, land, or hand tools: a curious creature at the fence, an eager dog fetching the wrong stick, a goat chewing whatever sits past an open gate, a pencil mark inside a water trough, six kite strings tangling in your hands. Keep the analogy loose and light. Never trap the technical examples inside a fictional soap opera.
 
-Keep a few objects in circulation. The notebook, Saturday’s screening, Jo’s projector and the troublesome tripod give earlier lessons a second life. A drawing can carry a memory. An interactive drawing should reveal something the reader can test. Keep the guide useful on paper and with scripting disabled.
+Move quickly into real, concrete work. Give the reader a decision to make, a runnable file, or a small interactive check that proves a non-obvious point. Name each Marbles part when the reader has a real reason to reach for it, not before. Vary the length and rhythm across notes.
+
+Keep the prose direct and opinionated. Avoid em dashes, mid-sentence colons, curly quotes, filler transitions, and paranoid legal disclaimers. One clear note up front explains that examples run locally and that agent steps call a configured provider; do not repeat that warning on every page.
+
+## Naming Marbles parts
+
+Use a single bold link at the point where the reader first needs a part, pointing straight to its Marbles documentation. A person reading straight through should hear a normal sentence. Keep repeated mentions in plain type. Save exact options and signatures for the code example.
+
+Introduce `monitor` in Chapter 02 as the reader's first trigger right after they edit a local file by hand. Introduce `sandbox` in Chapter 04 when the reader first hands an agent tools. Introduce `workflow.results.get` in Chapter 06 alongside workflow composition. Introduce `durable` once in Chapter 13 where retries and replays make it obvious.
+
+## Code on the page
+
+Use `InkCode` for short fragments. When a note offers a file, pull teaching excerpts from that same source with `<Snippet passage source={source} start="..." end="..." />`. Put complete, runnable files right in the main exercise with `download`, tell the reader where to save them, how to run them with `marbles trigger`, and what output to look for. Never bury the chapter's main runnable file inside a collapsed disclosure.
+
+Let the paper show through. Use blue-black for calls and linked parts, oxblood for the strings we give them, and carbon for the surrounding code. Reserve line numbers for longer listings.
 
 ## In the margins
 
-Let the reader meet a small convenience just as they have a reason to want it. Give it a familiar object, a question and a short answer. Leave the implementation under a disclosure, with a link to the relevant documentation. The chapter should still make sense if the reader walks right past.
+Use `InMargins` for short, optional "under the hood" craft notes that a reader can skip without losing the thread:
 
-The notebook introduces the ambient runtime and comes back when a schedule needs a job. Keep the projector question fixed to compare agents. Let the packing list travel between harnesses. Read the allowance at the trough, then use the tripod cards to compare skills. Return to the notebook to see how a type follows a step. The printer’s proof sets up the last decision about a commit.
+- **03** `agent.extend()` for comparing models and harnesses with fixed instructions.
+- **05** Portable `prompt` dialects across Claude Code, Codex, and Pi.
+- **06** Ambient `run` and typed `workflow.results.get(step)` inference.
+- **09** Dollar caps (`usage.budget`) and quota reset windows (`usage.query`).
+- **14** Checking the full parallel verification and delivery workflow.
 
-Use the Index to find these examples directly. Leave space between them. A chapter can do its job without one.
+Use the Index to jump to these directly. Leave breathing room; most chapters do not need one.
 
-## Permission and practice
-
-Independence starts with a machine and data the reader is entitled to use. Check permission separately for shared resources, other people’s information and actions on their behalf. A sandbox limits access. It cannot grant authority.
-
-The opening exercise uses invented seed files, no workspace mount and guest networking off. Explain the host and guest boundary before the reader runs anything. Keep the command, the expected result and a small way to verify the boundary together. Revisit tool permissions and approval once the reader introduces an agent. Distinguish local orchestration from a hosted model or connected service receiving data.
-
-Use the [authoring instructions](./README.md#adding-a-chapter-to-field-notes) for chapter metadata, illustrations and source excerpts.
+Use the [authoring instructions](./README.md#adding-a-chapter-to-field-notes) for chapter metadata, illustrations, and source excerpts.

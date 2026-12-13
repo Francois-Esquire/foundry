@@ -1,0 +1,17 @@
+import { run, sandbox, step } from "@foundry.sh/marbles";
+
+export const yard = sandbox({
+  network: "none",
+  files: {
+    "draft.md": `- [x] Staging checks green
+- [ ] Verify Safari refresh token
+- [ ] Tag v0.4.0`,
+  },
+});
+
+export const inspect = step("inspect").do(async () => {
+  const result = await run.exec(["cat", "draft.md"], {
+    sandbox: yard,
+  });
+  return result.stdout.trim();
+});

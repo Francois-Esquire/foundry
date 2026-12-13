@@ -1,0 +1,48 @@
+import { agent, models, step, usage } from "@foundry.sh/marbles";
+
+// 1. Define a default provider and model, then switch inside a step.
+const reviewer = agent({
+  name: "reviewer",
+  provider: "claude-code",
+  model: "claude-code/sonnet",
+  prompt: "Review the diff for regressions without editing files.",
+});
+
+export const reviewInStep = step("review-in-step").do(async () => {
+  const left = await usage.share("claude-code", "weekly");
+  const low = left === undefined || left <= 0.2;
+
+  const chosen =
+    low && models.available({ provider: "codex" })
+      ? reviewer.extend({ provider: "codex" })
+      : reviewer;
+
+  if (low && chosen === reviewer) {
+    return { status: "waiting", remaining: left ?? null };
+  }
+
+  const reply = await chosen.generate("Review the current changes.");
+  return { status: "reviewed", text: reply.text };
+});
+
+// 2. Put the routing rule on a deferred agent so every caller gets it.
+export const smartReviewer = agent("smart-reviewer", async ({ provider }) => {
+  const prompt = "Review the diff for regressions without editing files.";
+  if (provider) {
+    return { prompt, provider };
+  }
+
+  const left = await usage.share("claude-code", "weekly");
+  const chosen =
+    (left === undefined || left <= 0.2) &&
+    models.available({ provider: "codex" })
+      ? "codex"
+      : "claude-code";
+
+  return { prompt, provider: chosen };
+});
+
+export const reviewDeferred = step("review-deferred").do(async () => {
+  const reply = await smartReviewer.generate("Review the current changes.");
+  return reply.text;
+});

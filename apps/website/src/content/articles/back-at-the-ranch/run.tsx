@@ -13,21 +13,21 @@ const cases = [
     label: "Both checks pass",
     result: "Ready for your approval.",
     review:
-      "All 100 orders appear once. An empty selection still produces a header.",
+      "All 100 orders appear once. An empty selection still outputs the CSV header cleanly.",
   },
   {
     attempt: 1,
     label: "A reviewer objects",
-    result: "Back to the builder for attempt two.",
+    result: "Returned to the builder for attempt two.",
     review:
-      "An empty selection writes “undefined” below the header. Add an empty export test.",
+      "An empty selection joins an undefined row below the header. Add an empty-export test.",
   },
   {
     attempt: 3,
     label: "Three attempts fail",
-    result: "Stop here. The task needs an owner.",
+    result: "Stopped. Handed back to the task owner.",
     review:
-      "The empty export still includes a blank record. The last two patches fixed only the reported input.",
+      "Empty export still appends a trailing blank line. The last two attempts patched only the reported input.",
   },
 ];
 
@@ -41,7 +41,7 @@ export function Run() {
     event.preventDefault();
     const note = String(new FormData(event.currentTarget).get("note")).trim();
     if (note) {
-      decide(`Returned to the builder with your note. “${note}”`);
+      decide(`Returned to the builder with your note: "${note}"`);
     }
   }, []);
   const changeRun = useCallback((event: ChangeEvent<HTMLInputElement>) => {
@@ -50,7 +50,7 @@ export function Run() {
   }, []);
   const approve = useCallback(() => {
     decide(
-      "Approved. Marbles would push this commit and open the pull request."
+      "Approved. The delivery step pushes this pinned commit and opens the pull request."
     );
   }, []);
   const reset = useCallback(() => {
@@ -76,16 +76,15 @@ export function Run() {
       <Evidence />
       <div className="record">
         <div className="brief">
-          <small>Builder’s brief · Attempt {history.attempt} of 3</small>
+          <small>Builder brief · Attempt {history.attempt} of 3</small>
           <p>
-            Reproduce the missing last order. Export all selected orders once,
-            keep the header and add a regression test. Commit the fix in your
-            worktree.
+            Reproduce the dropped last order. Export every selected order once,
+            keep the header row, and add a regression test in your worktree.
           </p>
           {index === 2 && (
             <p>
-              The last reviewer asked for a header on its own when the selection
-              is empty.
+              The previous reviewer requested a header-only CSV when no rows are
+              selected.
             </p>
           )}
         </div>
@@ -93,14 +92,12 @@ export function Run() {
           <small>export.ts · Attempt {history.attempt} of 3</small>
           <pre>
             <code>
-              <del>− const orders = rows.slice(0, -1)</del>
+              <del>- const orders = rows.slice(1, rows.length - 1);</del>
               {"\n"}
-              <ins>+ const orders = rows</ins>
-              {passed && <ins>{"\n"}+ if (!orders.length) return header</ins>}
+              <ins>+ const orders = rows.slice(1);</ins>
+              {passed && <ins>{"\n"}+ if (!orders.length) return header;</ins>}
               {index === 2 && (
-                <ins>
-                  {"\n"}+ if (!orders.length) return header + {'"\\n\\n"'}
-                </ins>
+                <ins>{'\n+ if (!orders.length) return header + "\\n";'}</ins>
               )}
             </code>
           </pre>
@@ -109,7 +106,7 @@ export function Run() {
           <dt>Test suite</dt>
           <dd>
             {index === 2
-              ? "Failed. Expected a header only."
+              ? "Failed. Expected header with no trailing blank line."
               : "Passed. 100 orders in, 100 out."}
           </dd>
           <dt>Review</dt>
@@ -146,7 +143,6 @@ export function Run() {
           Try another decision ↺
         </button>
       )}
-      <small>Simulation only. Nothing is sent or saved.</small>
     </div>
   );
 }

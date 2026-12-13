@@ -1,68 +1,69 @@
 ---
 title: Somebody still has to say yes.
-description: Work out who can make a decision and what they need to see.
+description: Separate verifying a change from authorizing it, and pin the exact version you approved.
 chapter: 12
-exercise: Open the envelope
-margin: Approvals and replay
-topics: [Approvals, Artifacts, Review]
+stage: Coordination
+exercise: Put a name to the decision
+topics: [Approvals, Artifacts, Review, Coordination]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/envelope.svg
 ---
 
-import InMargins from "../../../components/notes/in-margins.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
 import proof from "./proof.txt?raw";
 import MarginNote from "../../../components/notes/margin-note.astro";
 
-An envelope came back from the printer with a lovely proof of our Saturday poster. Jo put a tick in the corner. The printer ran off two hundred copies.
+Checking a fence for loose wire is a job anyone can do. Opening the gate onto a neighbor's pasture takes the person who owns the land.
 
-Jo was checking the spelling of her name.
+Teams blur those two jobs all the time. A teammate checks the spelling in a changelog and leaves a checkmark. An agent sees green tests and a checkmark, assumes it has permission to ship, and publishes a release nobody actually authorized.
 
-## Open the envelope
+## Inspect three release candidates
 
-You’re looking after the neighborhood movie fund. You can spend up to forty dollars. Someone has left you a note asking, *Are we good to go?*
+Take the release maintainer's chair for a minute. You have authority to publish `v0.4.0` as a minor release. Which candidate gets your signature?
 
 <details>
-  <summary>Read the first proof</summary>
+  <summary>Candidate 1 (commit 4a12e8b)</summary>
 
-  Saturday at eight. Two hundred copies, thirty-six dollars. Jo has checked the names. The address is missing. Send it back.
+  Tests pass and the changelog is tidy, but the migration guide for the renamed config field is missing. Send it back.
 </details>
 <details>
-  <summary>Read the second proof</summary>
+  <summary>Candidate 2 (commit 7c90f31)</summary>
 
-  Same time, right address, two hundred copies. Rush delivery takes the total to fifty-two dollars. Who can authorize the extra twelve?
+  Tests pass and docs are updated, but it drops Node 20 support, which makes this a breaking major release. Who on your team has authority to sign off on `v1.0.0`?
 </details>
 <details>
-  <summary>Read the third proof</summary>
+  <summary>Candidate 3 (commit 9f3c2a1)</summary>
 
-  A hundred copies for thirty dollars, ready Friday. If you approve this one, record exactly which proof, quantity and price you agreed to.
+  Tests pass, Node 20 stays intact, migration notes are included. If you approve this one, pin commit `9f3c2a1` and the exact verification report so a late push cannot slip in under your signature.
 </details>
 
 ## Put a name to the decision
 
-Take one thing waiting for approval on your team. Finish this sentence together. *I’m asking ___ to authorize ___ after checking ___.*
+Pick one change waiting for approval on your team today and fill in this sentence together:
+
+*I am asking ___ to authorize ___ after checking ___.*
 
 <MarginNote label="Two different jobs" side="left">
-  Anyone can spot a typo. Only the person entrusted with the fund can spend it.
+  Anyone, or an agent, can spot a missing test. Only the owner accountable for the outcome can approve shipping it.
 </MarginNote>
 
-Save the exact version for inspection as an [artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts). Put [the approval](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) in a step of its own. If the answer is missing, wait. If the proof changes, bring the new one back.
+In Marbles, save the exact evidence for inspection as a versioned **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**, then put **[run.ask.approval](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)** in its own dedicated step. If the branch moves or the artifact changes after approval, fail the delivery step and ask again.
 
-<InMargins title="Sleep on it">
-  The printer can wait until morning. So can the run, even if you shut the computer down.
+## Let a decision survive a restart
 
-  <details>
-    <summary>Leave the third proof on the table</summary>
+Human approvals take hours, not milliseconds. A suspended run in Marbles releases its concurrency pool slot, parks its state on disk, and survives quitting the dashboard or restarting the machine.
 
-    Save this beside [the notebook](/field-notes/the-software-you-never-ship/#give-the-rule-a-name). It records a decision about an imaginary order. Nothing goes to the printer.
+Save this file as `.foundry/marbles/proof.ts`.
 
-    <Snippet download="proof.ts" source={proof} />
+<Snippet download="proof.ts" source={proof} />
 
-    Run `marbles trigger proof --async`, then `marbles runs list`. Note the ID of the suspended run. In this practice workspace, run `marbles stop` and `marbles start`. Check the list again. Same ID? Open the dashboard with `marbles` and decline the request in the Feed.
+Try the full pause-and-resume cycle on your machine:
 
-    Marbles [replays the step](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) from the beginning. This time the question returns your recorded answer. That’s why the order belongs in a later step that checks the answer and the proof.
-  </details>
-</InMargins>
+1. Run **`marbles trigger release-approval --async`**, then **`marbles runs list`**. Note the suspended run ID.
+2. Run **`marbles stop`**, then **`marbles start`**. Check `marbles runs list` again. The same run ID is still waiting.
+3. Open the dashboard with **`marbles`** and approve or decline the request in the Feed.
 
-The same question comes up when an agent wants to ship a change to software. What, exactly, is going out the door?
+When your answer arrives, Marbles [replays the step](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) from the top and returns your recorded decision at `run.ask.approval`. That replay behavior is why you put the approval in its own step and keep side effects like `git push` or `npm publish` in a downstream step that checks both `approved` and the pinned commit SHA.
+
+That leaves the trickiest moment in any automated pipeline. What happens when a step crashes halfway through a side effect and runs a second time?

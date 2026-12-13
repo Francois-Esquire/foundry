@@ -1,4 +1,5 @@
 .paper {
+  --nib: #203e58;
   position: relative;
 }
 .paper::after {

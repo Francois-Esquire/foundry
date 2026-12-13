@@ -1,56 +1,45 @@
 ---
 title: While you were sleeping.
-description: Set a morning round and see what deserves your attention when you wake up.
-chapter: 4
-exercise: Move the clock
-margin: Scheduling an existing step
-topics: [Schedules, Artifacts, Feed, Monitors]
+description: Run a trusted check on a clock and wake up to a clear, versioned brief.
+chapter: 7
+stage: Autonomy
+exercise: Set a morning round
+topics: [Schedules, Artifacts, Feed]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/clock.svg
 ---
 
-import InMargins from "../../../components/notes/in-margins.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
-import Figure from "../../../components/notes/figure.astro";
-import Clock from "./clock";
+import MarginNote from "../../../components/notes/margin-note.astro";
 import source from "./morning.txt?raw";
-import "./clock.css";
 
-At bedtime on Friday we had a white sheet, two extension cords and a promise of a projector. By breakfast on Saturday we had two projectors and no sheet.
+Barn cats work the night shift. You do not stay up watching them. You step out onto the porch in the morning and see what actually changed while the house was dark.
 
-## Move the clock
-
-You left at six. Wind the clock forward. Imagine you’re going to read just one thing before heading out the door.
-
-<Figure caption="A made-up evening in the neighborhood. Move through the messages and see which plans still hold.">
-  <Clock client:visible />
-</Figure>
-
-A list of everything that happened would make you read the entire conversation twice. A useful briefing gives you a decision to make and a way to check the evidence.
+Running a workflow while you sleep flips the design problem. When you trigger a step by hand, you are staring right at the terminal. When a clock triggers it at 7:30, the output needs to stay put until you open your laptop, and it needs to tell you what went wrong as clearly as what succeeded.
 
 ## Set a morning round
 
-Start small. Once the [notebook step](/field-notes/the-software-you-never-ship/#give-the-rule-a-name) works by hand, save this beside it as `morning.ts`.
+Start with a check you already trust. Here we wrap `readNotes` from [tomorrow.ts](/field-notes/the-software-you-never-ship/#point-it-at-a-real-file) inside a morning brief step, save the list as a versioned **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**, post a short summary to the **[Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)**, and put it on a daily **[schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules)**.
+
+Save this file beside `tomorrow.ts` as `.foundry/marbles/morning.ts`.
 
 <Snippet download="morning.ts" source={source} />
 
-Check `marbles list` for the daily 07:30 entry. Run `marbles start` in the practice workspace and keep the computer awake and Marbles running when the time comes. Look for the run in [the dashboard](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui). To retire the schedule, move `morning.ts` out of the module folder and check the list again.
+Notice the missing parentheses in `schedule(morningBrief)`. You hand the scheduler the step definition itself, not a result, so Marbles runs a fresh pass every morning.
 
-<InMargins title="Who winds the clock?">
-  Notice the missing parentheses after `tomorrow` in `schedule(tomorrow)`. We gave the clock the job itself. It can ask for a fresh list every morning.
+Check `marbles list` to confirm the daily 07:30 entry. Run **`marbles trigger morning-brief`** once by hand, then open [the dashboard](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui) with `marbles` to see the Feed card and linked artifact version.
 
-  <details>
-    <summary>Try it before breakfast</summary>
+Edit `notes.md`, add a new `- [ ] ` line, and change `hour` and `minute` to two minutes from now in local time. Run `marbles start` and wait for the clock to fire. A second version of the artifact appears in the Feed with your new item.
 
-    Set the [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) a few minutes ahead in local time. Add `- [ ] Find the sheet` to the sample page in `practice.ts`. Trigger `tomorrow` by hand, then let the clock take its turn. Both lists should include the sheet.
+<MarginNote label="No backlogs" side="left">
+  If your laptop sleeps through 7:30, Marbles does not pile up missed runs. It waits for the next slot and skips overlapping a run that is still open.
+</MarginNote>
 
-    Want the list when the file changes? A [monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) can watch a file on your computer. The notebook in our sandbox is a fresh copy each time.
-  </details>
-</InMargins>
+## Report what stayed silent
 
-## What changed overnight?
+Once your morning round reads external sources, like GitHub issues or a changelog feed, always record which sources failed or timed out. A silent inbox and an unreachable inbox look identical over coffee.
 
-Our [morning briefing](https://francois-esquire.github.io/foundry/marbles/use-cases/productivity) takes the next step. It records when you left, checks authorized sources, saves a versioned report as an artifact and puts the result in the Feed. It tells you which sources it couldn’t check. A silent inbox and an unreachable inbox look awfully similar over coffee.
+Our [morning briefing guide](https://francois-esquire.github.io/foundry/marbles/use-cases/productivity) extends this exact pattern across multiple sources, tracking your last check timestamp and flagging any unreachable source right in the Feed summary.
 
-The clock above used a script. To make sense of a message like *I might have a spare*, we’ll need to try a little judgment.
+A clock works when you want a regular digest. It falls short the minute you want work to start as soon as a file changes or a blocking task finishes.

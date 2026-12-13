@@ -1,9 +1,9 @@
 import { type ChangeEvent, useCallback, useState } from "react";
 
-const page = `- [x] Return the library books
-- [ ] Pick up the film
-Ask Jo about Saturday
-- [ ] Fix the bell on the bike`;
+const page = `- [x] Reply to support thread
+- [ ] Cut v0.4 changelog
+Check if DNS propagated
+- [ ] Cancel unused staging box`;
 
 export function List() {
   const [text, setText] = useState(page);
@@ -31,7 +31,7 @@ export function List() {
       </label>
       <div>
         <em>Tomorrow</em>
-        <output>{open.join("\n") || "A day off."}</output>
+        <output>{open.join("\n") || "Clear list."}</output>
       </div>
     </div>
   );

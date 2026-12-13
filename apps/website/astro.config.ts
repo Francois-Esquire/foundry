@@ -27,8 +27,10 @@ export default defineConfig({
   output: "static",
   redirects: {
     "/blog/": "/field-notes/",
-    "/blog/teaching-a-kite-to-fly/": "/field-notes/teaching-a-kite-to-fly/",
+    "/blog/teaching-a-kite-to-fly/": "/field-notes/how-many-kites-can-you-fly/",
     "/blog/the-ranch/": "/field-notes/the-ranch/",
+    "/field-notes/teaching-a-kite-to-fly/":
+      "/field-notes/how-many-kites-can-you-fly/",
     "/ranch/": "/field-notes/the-ranch/",
   },
   site: "https://foundry.sh",

@@ -48,7 +48,8 @@ exercise readers can try. For example, a draft might begin like this.
 ---
 title: Where did I leave off?
 description: Leave yourself a bookmark when a task stops halfway through.
-chapter: 14
+chapter: 15
+stage: Continuity
 exercise: Leave a bookmark
 topics: [Artifacts, Personal automation]
 author: Mike Tobia
@@ -68,6 +69,10 @@ Write down the last thing you checked and the first thing you’ll try next.
   `panorama: /art/range.webp` with a 5:1 drawing. Use `subtitle` for an
   italic second headline line and `shortTitle` for a shorter name in the
   contents and page links.
+- Choose a `stage` from the seven stages in the editorial plan. Keep chapters
+  of the same stage together. The Contents groups them in reading order.
+  Use `**[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**`
+  for a quiet link to a primitive where the story introduces it.
 - Match `exercise` to one level-two heading so Things to try opens there.
   Reuse the topic names in the index when they apply. The section links come from level-two headings. Import `MarginNote` and
   `Figure` from `../../../components/notes/` for asides and exercises.

@@ -1,76 +1,65 @@
 ---
 title: The same mistake twice.
-description: Build a set of exercises from yesterday’s surprises.
-chapter: 9
+description: Turn yesterday's agent surprises into a small set of regression cards.
+chapter: 10
+stage: Stewardship
 exercise: Test the new rule
-margin: Skill evaluations
-topics: [Evaluations, Skills, Agent husbandry]
+topics: [Evaluations, Skills, Monitors, Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
-illustration: /art/notebook.svg
+illustration: /art/cards.svg
 ---
 
-import InMargins from "../../../components/notes/in-margins.astro";
-import InkCode from "../../../components/ink-code.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
+import source from "./eval-triage.txt?raw";
 
-We’ve packed the tripod again. It’s a very well-traveled tripod for something nobody has asked for since June.
+Once a dog finds a loose board under the fence, it will test that exact gap every morning until you nail it shut. Agents repeat their blind spots the same way.
 
-## Save the awkward page
+## Keep a drawer of mistakes
 
-The first time the agent added the tripod, I corrected the list. The second time, I kept a copy of the page that fooled it.
+The first time an agent misclassifies a note, you fix the output and move on. The second time, save the exact input that fooled it alongside the decision you expected.
 
-You can get surprisingly far with a drawer full of mistakes. Put the original words on one side of a card and the decision you wanted on the back.
+A dozen real failure cases in a small array will catch more regressions than an hour of eyeballing chat transcripts.
 
 ## Test the new rule
 
-Suppose we amend [our skill](/field-notes/he-knows-the-way-home/) to ignore every line that mentions last time. Decide what should happen on each card before you turn it over.
+Suppose you tighten [the release-triage skill](/field-notes/a-whistle-it-already-knows/) with a blunt rule: *"Ignore any line that mentions an earlier version."* Decide what should happen on each card before turning it over.
 
 <details>
-  <summary>“We brought the tripod last time.”</summary>
+  <summary>"v0.3 shipped with the old cookie fix."</summary>
 
-  Leave it out. Our new rule gets this one right.
+  Ignore it. The blunt rule gets this card right.
 </details>
 <details>
-  <summary>“Like last time, I’ll bring the tripod.”</summary>
+  <summary>"Like v0.3, v0.4 needs the migration flag documented."</summary>
 
-  Pack it. The new rule has just thrown away a perfectly good promise.
+  Ready. The blunt rule just threw away a real v0.4 requirement because it saw "v0.3" in the sentence.
 </details>
 <details>
-  <summary>“Could we borrow that tripod again?”</summary>
+  <summary>"Could we drop the legacy cookie fallback in v0.4?"</summary>
 
-  Keep the question open. Nobody has offered yet.
+  Question. Nobody committed to removing it yet.
 </details>
 
-<MarginNote label="A control" side="left">
-  Keep an easy card too. “I’ll bring the film.” A rule that drops every line is excellent at keeping tripods out of the car.
+<MarginNote label="Keep a control card" side="left">
+  Always include one easy win, like "Bump Node floor to 22." Make sure a fix for an edge case does not break the obvious case.
 </MarginNote>
 
-## Ride the same route
+## Run the cards in fresh sessions
 
-Run those cards with the old skill and the revision in fresh sessions. Keep the model fixed. Record which promises were missed and which ones appeared out of thin air. Try a few repetitions before deciding which version to keep.
+Save this standalone evaluation step as `.foundry/marbles/eval-triage.ts` and run **`marbles trigger eval-triage`**. Each card runs in a fresh session and saves the full comparison as a versioned artifact in the Feed.
 
-<InMargins title="Write on the back in ink">
-  Jo’s three cards stay put. First change the skill. Once you’ve picked a version, keep it fixed and try another model.
+<Snippet source={source} download="eval-triage.ts" />
 
-  <details>
-    <summary>What goes in the drawer?</summary>
+Change one thing at a time. Edit the skill wording while keeping the model fixed, run `marbles trigger eval-triage` again, and compare the two artifact versions side by side. Once the skill behaves well across a few repetitions, keep the skill fixed and test a faster or cheaper model with `.extend()`.
 
-    <InkCode code={`const cards = [
-    ["We brought the tripod last time.", "leave out"],
-    ["Like last time, I’ll bring the tripod.", "pack"],
-    ["Could we borrow that tripod again?", "ask"],
-  ] as const;
+The [skill evaluation guide](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) expands this pattern to compare an agent with and without a skill across repeated trials.
 
-  for (const [sentence, expected] of cards) {
-    const reply = await helper.generate(sentence);
-    feed.log(sentence, expected, reply.text);
-  }`} />
+## Mending fences
 
-    Inside a step, give [our helper](/field-notes/he-knows-the-way-home/#in-the-margins) only the sentence on the front. Each call opens a fresh session. Keep the answer on the back for scoring. Put the reply beside the exact skill text, provider and model you used. A missing reply deserves a mark of its own.
+While you are reviewing an agent that has run quietly for a month, check its tool list too. Tools accumulate faster than people remove them. Strip away one permission the agent stopped needing and run your cards again.
 
-    The [working evaluation](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) compares a reviewer with and without a skill. It saves the trials with `feed.artifact`. Keep both version IDs so you can open the pair again after tomorrow’s run.
-  </details>
-</InMargins>
+You can wire a **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** to [re-run evaluations whenever a skill file changes](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/watch). Keep generated reports outside the folder the monitor watches, or every finished report will trigger the next run in a loop.
 
-This time I’d keep the instruction about future plans and retire the rule about two particular words.
+Up to now, every workflow has lived on your own machine for your own desk. Everything changes the week your whole team brings agents to the same repository.

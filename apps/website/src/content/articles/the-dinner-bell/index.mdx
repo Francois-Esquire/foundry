@@ -1,0 +1,51 @@
+---
+title: The dinner bell.
+description: Pick the right signal to start a run, and know what has to finish first.
+chapter: 8
+stage: Autonomy
+exercise: Ring the bell
+topics: [Schedules, Monitors, Observers, Tasks]
+author: Mike Tobia
+published: 2026-12-13
+illustration: /art/bell.svg
+---
+
+import Bell from "./bell.astro";
+import InkCode from "../../../components/ink-code.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+
+A guard dog that barks every ten minutes on a timer teaches you to tune it out. One that barks when someone actually touches the latch saves you a walk down the lane.
+
+Not every job belongs on a clock. If you check a docs folder every hour when it changes twice a week, you burn cycles on noise. If you wait for tomorrow's 7:30 schedule after a blocking PR merges, work sits idle all afternoon.
+
+## Ring the bell
+
+Pick the event below to see which trigger matches it.
+
+<Bell />
+
+A [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) fires on time. A [monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors), like the file watch from [Chapter 02](/field-notes/the-software-you-never-ship/#watch-the-file), polls a file glob or HTTP URL and runs only when the content hash changes. With **[observe](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)**, a handler reacts as soon as Marbles records an event in its own store, like a task moving to ready.
+
+## Track what has to happen first
+
+A single run starts and ends. Real work outlives one run. A release might need a changelog check, a passing staging build, and a sign-off across three separate runs.
+
+Marbles tracks that durable work in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)**. Create tasks with explicit dependencies so downstream work waits until its prerequisites settle.
+
+<InkCode code={`const tests = await tasks.create({ title: "Verify staging build" });
+  const docs = await tasks.create({ title: "Update v0.4 changelog" });
+
+  await tasks.create({
+    title: "Tag v0.4.0",
+    dependsOn: [tests.id, docs.id],
+  });`} />
+
+While `tests` and `docs` remain open, `tasks.ready()` returns those two and holds `Tag v0.4.0` back. Pair `tasks` with `observe(tasks, ...)` and the moment both finish, the observer sees `Tag v0.4.0` become ready and dispatches the next step.
+
+<MarginNote label="Check why it settled" side="left">
+  A cancelled dependency also counts as settled so downstream work is never stranded forever. Before triggering an irreversible step, check that required dependencies completed rather than cancelled.
+</MarginNote>
+
+Follow the [outer-loop walkthrough](https://francois-esquire.github.io/foundry/marbles/get-started/outer-loop) for a complete working example connecting `tasks`, `observe`, and automatic dispatch.
+
+Once monitors and observers can start agents without you, a new problem shows up fast. A file monitor firing on every save can burn through a week of model allowance before lunch.

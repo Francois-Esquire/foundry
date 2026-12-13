@@ -17,6 +17,7 @@ const title =
     <header class="masthead">
       <h1>Field <em>Notes</em></h1>
       <p>{description}</p>
+      {title==="Contents" && <slot name="stages" />}
       <img src="/art/notebook.svg" width="620" height="460" alt="" />
     </header>
     <div class="contents">
