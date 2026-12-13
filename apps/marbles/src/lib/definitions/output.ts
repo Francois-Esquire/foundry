@@ -8,11 +8,11 @@ import type {
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return (
-    typeof value === "object" &&
+    (typeof value === "object" || typeof value === "function") &&
     value !== null &&
     "~standard" in value &&
-    typeof value["~standard"] === "object" &&
-    value["~standard"] !== null
+    typeof (value as { "~standard": unknown })["~standard"] === "object" &&
+    (value as { "~standard": unknown })["~standard"] !== null
   );
 }
 
@@ -23,6 +23,16 @@ export function normalizeOutput<OUTPUT extends OutputSpec>(
     return undefined;
   }
   if (isStandardSchema(output)) {
+    const standard = output["~standard"];
+    const hasJsonSchema =
+      "jsonSchema" in standard &&
+      typeof standard.jsonSchema === "object" &&
+      standard.jsonSchema !== null;
+    if (standard.vendor !== "zod" && !hasJsonSchema) {
+      throw new TypeError(
+        `output schema from vendor "${standard.vendor}" must implement Standard JSON Schema (~standard.jsonSchema) for structured output`
+      );
+    }
     return Output.object({
       schema: output as FlexibleSchema<unknown>,
     }) as ResolvedOutput<OUTPUT>;

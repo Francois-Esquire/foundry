@@ -36,5 +36,17 @@ export function normalizeSkills(
   if (Array.isArray(input)) {
     return input.reduce<SkillSet>((set, entry) => set.add(entry), skillSet([]));
   }
-  return input as SkillSet;
+  if (
+    typeof input === "object" &&
+    input !== null &&
+    "kind" in input &&
+    input.kind === "skills" &&
+    "ops" in input &&
+    Array.isArray(input.ops)
+  ) {
+    return input;
+  }
+  throw new TypeError(
+    "skills must be a SkillSet (from skills.load() / skills.none()) or an array of skill entries"
+  );
 }

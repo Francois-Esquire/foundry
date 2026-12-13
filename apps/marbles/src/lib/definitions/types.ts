@@ -43,7 +43,10 @@ import type {
   WorkspaceGit,
   WorkspaceWorktree,
 } from "@foundry/workspaces";
-import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type {
+  StandardJSONSchemaV1,
+  StandardSchemaV1,
+} from "@standard-schema/spec";
 import type {
   DeepPartial,
   InferGenerateOutput,
@@ -92,7 +95,9 @@ export interface SkillSet {
   pick(...names: readonly string[]): SkillSet;
 }
 
-export type OutputSpec = Output.Output | StandardSchemaV1;
+export type OutputSpec =
+  | Output.Output
+  | (StandardSchemaV1 & StandardJSONSchemaV1);
 
 export type ResolvedOutput<OUTPUT extends OutputSpec = never> = [
   OUTPUT,
@@ -229,7 +234,8 @@ export interface ArtifactDefinition {
   readonly type: string;
 }
 
-export interface SessionRef {
+// biome-ignore lint/style/useConsistentTypeDefinitions: Type alias gives SessionRef an implicit index signature for JSON metadata without an open [key: string] signature.
+export type SessionRef = {
   readonly id: string;
   readonly implementation?: string;
   readonly input?: JsonValue;
@@ -237,8 +243,7 @@ export interface SessionRef {
   readonly model?: string;
   readonly noInput?: true;
   readonly provider?: string;
-  readonly [key: string]: JsonValue | undefined;
-}
+};
 
 type SessionAuthorityOverride = Partial<
   Pick<
@@ -319,9 +324,10 @@ interface AgentCalls<DEFAULT extends Output.Output> {
   ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
-type AgentChanges<OUTPUT extends OutputSpec> = AgentRoute & {
-  readonly settings?: AgentSettings<OUTPUT>;
-};
+export type AgentChanges<OUTPUT extends OutputSpec = OutputSpec> =
+  AgentRoute & {
+    readonly settings?: AgentSettings<OUTPUT>;
+  };
 
 export interface Agent<DEFAULT extends Output.Output = never>
   extends AgentDefinition<DEFAULT>,

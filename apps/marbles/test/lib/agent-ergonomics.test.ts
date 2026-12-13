@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonValue } from "@foundry/lib/json";
+import type { MetadataValue } from "@foundry/lib/patch";
 import { Tasks } from "@foundry/tasks";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import type {
@@ -13,7 +13,11 @@ import { z } from "zod";
 import { agent, skills } from "~/authoring/resources";
 import { dispose, setHost } from "~/authoring/runtime";
 import { skillResolver } from "~/host/skills";
-import type { SessionRef } from "~/lib/definitions/types";
+import { normalizeOutput } from "~/lib/definitions/output";
+import { normalizeSkills } from "~/lib/definitions/skills";
+import type { OutputSpec, SessionRef } from "~/lib/definitions/types";
+import { replyOf } from "~/lib/managers/agent-turns";
+import { buildDefinition } from "~/lib/managers/agents";
 import { testEngine } from "../helpers/engine";
 import { temporaryDirectory } from "../helpers/temporary";
 
@@ -62,6 +66,14 @@ function customStandardSchema(): StandardSchemaV1<unknown, { score: number }> &
       version: 1,
     },
   };
+}
+
+function callableStandardSchema(): (() => void) &
+  StandardSchemaV1<unknown, { score: number }> &
+  StandardJSONSchemaV1<unknown, { score: number }> {
+  const base = customStandardSchema();
+  const fn = () => undefined;
+  return Object.assign(fn, base);
 }
 
 describe("agent authoring ergonomics", () => {
@@ -161,12 +173,64 @@ describe("agent authoring ergonomics", () => {
     expectTypeOf(arrayReply.output).toEqualTypeOf<string[]>();
     expect(arrayReply.output, "AI SDK Output.array").toEqual(["a", "b"]);
 
-    // 6. Invalid output against Standard Schema fails validation
+    // 6. Callable Standard Schema (e.g. ArkType-style function schema)
+    const callableSchema = callableStandardSchema();
+    nextReply = JSON.stringify({ score: 7 });
+    const callableReply = await plain.generate("Score via callable.", {
+      output: callableSchema,
+    });
+    expectTypeOf(callableReply.output).toEqualTypeOf<{ score: number }>();
+    expect(callableReply.output, "callable standard schema").toEqual({
+      score: 7,
+    });
+
+    // 7. Standard Schema without ~standard.jsonSchema fails eagerly with actionable error
+    const withoutJsonSchema: StandardSchemaV1<unknown, { ok: boolean }> = {
+      "~standard": {
+        validate: () => ({ value: { ok: true } }),
+        vendor: "plain-validator",
+        version: 1,
+      },
+    };
+    expect(
+      () => normalizeOutput(withoutJsonSchema as unknown as OutputSpec),
+      "missing jsonSchema converter throws"
+    ).toThrow(
+      'output schema from vendor "plain-validator" must implement Standard JSON Schema'
+    );
+
+    // 8. Invalid output against Standard Schema fails validation
     nextReply = JSON.stringify({ score: "not-a-number" });
     await expect(
       plain.generate("Bad score.", { output: scoreSchema }),
       "invalid structured output rejects"
     ).rejects.toThrow();
+
+    // 9. Durable replay output re-validates against the supplied output schema
+    const replayedMessage = {
+      createdAt: Date.now(),
+      id: "msg-replay-1",
+      metadata: { output: { score: 11 } },
+      parts: [{ text: JSON.stringify({ score: 11 }), type: "text" as const }],
+      role: "assistant" as const,
+      sessionId: "sess-replay-1",
+      status: "complete" as const,
+      updatedAt: Date.now(),
+    };
+    const validReplay = await replyOf(replayedMessage, scoreSchema);
+    expect(validReplay.output, "valid replayed output").toEqual({ score: 11 });
+
+    const invalidReplayMessage = {
+      ...replayedMessage,
+      metadata: { output: { score: "bad" } },
+      parts: [
+        { text: JSON.stringify({ score: "bad" }), type: "text" as const },
+      ],
+    };
+    await expect(
+      replyOf(invalidReplayMessage, scoreSchema),
+      "invalid replayed output rejects"
+    ).rejects.toThrow("Replayed output failed schema validation");
   });
 
   it("accepts a skills array directly on static and deferred agents", async () => {
@@ -226,6 +290,19 @@ describe("agent authoring ergonomics", () => {
       "defined-skill"
     );
     expect(reply.text, "deferred agent raw source").toContain("raw-source");
+
+    expect(
+      () =>
+        normalizeSkills(
+          "./skills/*" as unknown as Parameters<typeof normalizeSkills>[0]
+        ),
+      "rejects non-SkillSet string"
+    ).toThrow("skills must be a SkillSet");
+    expect(
+      () =>
+        normalizeSkills({} as unknown as Parameters<typeof normalizeSkills>[0]),
+      "rejects arbitrary object"
+    ).toThrow("skills must be a SkillSet");
   });
 
   it("clears inherited model on deferred agent extend when provider changes without explicit model", () => {
@@ -254,6 +331,24 @@ describe("agent authoring ergonomics", () => {
     });
   });
 
+  it("does not leak prior provider's model when building a deferred agent extended to a new provider with a kept route", async () => {
+    const seenRoutes: { model?: string; provider?: string }[] = [];
+    const deferred = agent((route) => {
+      seenRoutes.push({ ...route });
+      return { prompt: "Review." };
+    });
+    const switched = deferred.extend({ provider: "codex" });
+    const built = await buildDefinition(switched, {
+      model: "claude-opus-4.7",
+      provider: "claude-code",
+    });
+    expect(seenRoutes, "recipe receives cleared model").toEqual([
+      { provider: "codex" },
+    ]);
+    expect(built.provider, "built provider").toBe("codex");
+    expect(built.model, "built model cleared").toBeUndefined();
+  });
+
   it("makes SessionRef cleanly JSON-serializable and directly assignable to task metadata", async () => {
     const engine = testEngine({
       print: () => undefined,
@@ -265,12 +360,16 @@ describe("agent authoring ergonomics", () => {
     const reviewer = agent({ name: "reviewer", prompt: "Review." });
     const session = await reviewer.session();
 
-    // Type-level assignability without casts or JSON round-tripping
-    const asJson: JsonValue = session.ref;
+    // Type-level assignability without casts or JSON round-tripping, while preserving closed excess-property checks
+    const asMetadata: MetadataValue = session.ref;
     const asRecord: Record<string, unknown> = session.ref;
-    expectTypeOf(session.ref).toExtend<JsonValue>();
-    expect(asJson).toBe(session.ref);
+    expectTypeOf(session.ref).toExtend<MetadataValue>();
+    expect(asMetadata).toBe(session.ref);
     expect(asRecord.id).toBe(session.ref.id);
+
+    // @ts-expect-error SessionRef rejects unknown excess properties
+    const invalidRef: SessionRef = { id: "sess-bad", unknownKey: 123 };
+    expect(invalidRef.id).toBe("sess-bad");
 
     // Runtime round-trip through real Tasks store (strict plainJson check)
     const taskStore = new Tasks({ store: new MemoryTaskStore() });
@@ -289,7 +388,7 @@ describe("agent authoring ergonomics", () => {
       session.ref
     );
 
-    // Also verify a SessionRef with explicit input round-trips cleanly
+    // Also verify a SessionRef with explicit input and optional undefined omits undefined at boundary
     const withInput: SessionRef = {
       id: "sess-1",
       input: { area: "auth", round: 2 },
@@ -297,7 +396,7 @@ describe("agent authoring ergonomics", () => {
       provider: "codex",
     };
     const updatedWithInput = await taskStore.update(created.id, {
-      metadata: { reviewer: withInput },
+      metadata: { reviewer: { ...withInput, instance: undefined } },
     });
     expect(updatedWithInput.metadata.reviewer, "SessionRef with input").toEqual(
       withInput

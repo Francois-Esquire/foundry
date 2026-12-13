@@ -111,7 +111,7 @@ describe("a replayed turn", () => {
   });
 
   it("finishes when its recorded reply completed", async () => {
-    const events = await collect(replayedStream(replyOf(reply({}))));
+    const events = await collect(replayedStream(await replyOf(reply({}))));
 
     expect(events.map((event) => event.type)).toEqual(["finish"]);
   });
@@ -119,7 +119,7 @@ describe("a replayed turn", () => {
   it("ends in an error, with no finish, when its recorded reply failed", async () => {
     const events = await collect(
       replayedStream(
-        replyOf(
+        await replyOf(
           reply({
             parts: [
               { text: "hi", type: "text" },

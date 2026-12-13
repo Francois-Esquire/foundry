@@ -11,6 +11,7 @@ export function ownedEvents<E>(events: unknown): readonly E[] | undefined {
 export interface PlainJsonOptions {
   readonly forbidAccessors?: boolean;
   readonly forbidProto?: boolean;
+  readonly omitUndefined?: boolean;
 }
 
 export function plainJson(
@@ -21,12 +22,14 @@ export function plainJson(
   return copied(at, value, new Set(), {
     forbidAccessors: options?.forbidAccessors === true,
     forbidProto: options?.forbidProto === true,
+    omitUndefined: options?.omitUndefined === true,
   });
 }
 
 interface ResolvedPlainJsonOptions {
   readonly forbidAccessors: boolean;
   readonly forbidProto: boolean;
+  readonly omitUndefined: boolean;
 }
 
 function copied(
@@ -60,41 +63,53 @@ function copied(
     if (Array.isArray(value)) {
       return plainArray(at, value, ancestors, options);
     }
-    if (!isPlainObject(value)) {
-      throw new TypeError(
-        `${at} must be a plain object whose own properties are all enumerable`
-      );
-    }
-    const copy: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      if (options.forbidProto && key === "__proto__") {
-        throw new TypeError(`${at} must not define own "__proto__" property`);
-      }
-      let entry: unknown;
-      if (options.forbidAccessors) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, key);
-        if (
-          descriptor === undefined ||
-          descriptor.get !== undefined ||
-          descriptor.set !== undefined
-        ) {
-          throw new TypeError(`${at}.${key} must be a plain data property`);
-        }
-        entry = descriptor.value;
-      } else {
-        entry = Reflect.get(value, key);
-      }
-      Object.defineProperty(copy, key, {
-        configurable: true,
-        enumerable: true,
-        value: copied(`${at}.${key}`, entry, ancestors, options),
-        writable: true,
-      });
-    }
-    return copy;
+    return plainObject(at, value, ancestors, options);
   } finally {
     ancestors.delete(value);
   }
+}
+
+function plainObject(
+  at: string,
+  value: object,
+  ancestors: Set<object>,
+  options: ResolvedPlainJsonOptions
+): Record<string, unknown> {
+  if (!isPlainObject(value)) {
+    throw new TypeError(
+      `${at} must be a plain object whose own properties are all enumerable`
+    );
+  }
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (options.forbidProto && key === "__proto__") {
+      throw new TypeError(`${at} must not define own "__proto__" property`);
+    }
+    let entry: unknown;
+    if (options.forbidAccessors) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (
+        descriptor === undefined ||
+        descriptor.get !== undefined ||
+        descriptor.set !== undefined
+      ) {
+        throw new TypeError(`${at}.${key} must be a plain data property`);
+      }
+      entry = descriptor.value;
+    } else {
+      entry = Reflect.get(value, key);
+    }
+    if (options.omitUndefined && entry === undefined) {
+      continue;
+    }
+    Object.defineProperty(copy, key, {
+      configurable: true,
+      enumerable: true,
+      value: copied(`${at}.${key}`, entry, ancestors, options),
+      writable: true,
+    });
+  }
+  return copy;
 }
 
 export function isPlainObject(value: unknown): value is object {

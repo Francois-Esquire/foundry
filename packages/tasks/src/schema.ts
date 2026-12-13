@@ -1,5 +1,9 @@
 import type { JsonValue } from "@foundry/lib/json";
-import { cloneMetadataPatch, type MetadataPatch } from "@foundry/lib/patch";
+import {
+  cloneMetadataPatch,
+  type MetadataInput,
+  type MetadataPatch,
+} from "@foundry/lib/patch";
 import { plainJson } from "@foundry/lib/plain-json";
 import type { Revision } from "@foundry/lib/revision";
 import type { Timestamp } from "@foundry/lib/time";
@@ -31,12 +35,18 @@ export const taskStatusSchema = z.enum(TASK_STATUSES);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 
 export interface JsonObject {
-  readonly [key: string]: JsonValue | undefined;
+  readonly [key: string]: JsonValue;
 }
 
 const STRICT_JSON_OPTIONS = {
   forbidAccessors: true,
   forbidProto: true,
+} as const;
+
+const METADATA_INPUT_JSON_OPTIONS = {
+  forbidAccessors: true,
+  forbidProto: true,
+  omitUndefined: true,
 } as const;
 
 export const taskMetadataSchema = z.preprocess(
@@ -56,6 +66,24 @@ export const taskMetadataSchema = z.preprocess(
   },
   z.record(z.string(), z.json())
 ) as z.ZodType<JsonObject, JsonObject>;
+
+export const taskMetadataInputSchema = z.preprocess(
+  (value, context) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return value;
+    }
+    try {
+      return plainJson("metadata", value, METADATA_INPUT_JSON_OPTIONS);
+    } catch (error) {
+      context.addIssue({
+        code: "custom",
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return {};
+    }
+  },
+  z.record(z.string(), z.json())
+) as unknown as z.ZodType<JsonObject, MetadataInput>;
 
 export const taskMetadataPatchSchema = z.preprocess(
   (value, context) => {

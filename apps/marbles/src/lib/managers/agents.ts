@@ -26,7 +26,7 @@ import { NativeSessionBindings, Sessions } from "@foundry/agents/session";
 import { createSkillRegistry, type Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
-import { canonicalizeJson, type JsonValue } from "@foundry/lib/json";
+import { canonicalizeJson } from "@foundry/lib/json";
 import type {
   ModelSelection,
   Models,
@@ -466,9 +466,7 @@ function hostSite(site: {
 }
 
 function refOf(session: SessionRef | Session): SessionRef {
-  return "generate" in session && typeof session.generate === "function"
-    ? (session as Session).ref
-    : (session as SessionRef);
+  return "ref" in session ? session.ref : session;
 }
 
 export class SessionRouteError extends Error {
@@ -749,7 +747,7 @@ function keptInput(kept: SessionRef | undefined): KeptInput {
     );
   }
   if (hasInput) {
-    return { input: inputSnapshot(kept.input) as JsonValue };
+    return { input: inputSnapshot(kept.input) };
   }
   return kept.noInput === true ? { noInput: true } : {};
 }
@@ -776,7 +774,7 @@ function sessionInput(
       `agent "${agentId}": session ${kept.id} was opened with another input; open a new session for this one`
     );
   }
-  return { input: given as JsonValue };
+  return { input: inputSnapshot(given) };
 }
 
 async function connectServers(
@@ -1791,7 +1789,12 @@ export class AgentsManager implements Agents {
         const turn = open(definition);
         const replayed = await turn.replayed();
         if (replayed) {
-          return replyOf(replayed);
+          const outputSpec =
+            options?.output ??
+            ("settings" in definition
+              ? definition.settings?.output
+              : undefined);
+          return replyOf(replayed, outputSpec);
         }
         try {
           const session = await turn.session();
@@ -1807,7 +1810,12 @@ export class AgentsManager implements Agents {
           const turn = open(definition);
           const replayed = await turn.replayed();
           if (replayed) {
-            return replayedStream(replyOf(replayed));
+            const outputSpec =
+              options?.output ??
+              ("settings" in definition
+                ? definition.settings?.output
+                : undefined);
+            return replayedStream(await replyOf(replayed, outputSpec));
           }
           try {
             const stream = (await turn.session()).stream(input, options);

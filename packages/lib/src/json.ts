@@ -4,7 +4,7 @@ export type JsonValue =
   | number
   | string
   | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue | undefined };
+  | { readonly [key: string]: JsonValue };
 
 export function canonicalizeJson(value: unknown): string {
   return canonicalize(value, new WeakSet());

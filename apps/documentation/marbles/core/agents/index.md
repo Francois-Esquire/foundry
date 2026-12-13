@@ -113,9 +113,9 @@ export const audit = step("audit")
 
 ## Structured output
 
-Pass any Standard Schema (such as a Zod or Valibot schema) directly to `output`
-in turn options or agent `settings` — `reply.output` is validated and inferred
-directly from the schema:
+Pass any Standard JSON Schema (such as Zod v4, ArkType, or Valibot with a JSON
+Schema converter) directly to `output` in turn options or agent `settings` —
+`reply.output` is validated and inferred directly from the schema:
 
 ```ts
 import { agent, step } from "@foundry.sh/marbles";

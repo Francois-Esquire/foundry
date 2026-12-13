@@ -17,6 +17,7 @@ import { normalizeOutput, normalizeSettings } from "~/lib/definitions/output";
 import { normalizeSkills } from "~/lib/definitions/skills";
 import type {
   Agent,
+  AgentChanges,
   AgentDefinition,
   AgentLike,
   AgentRoute,
@@ -180,10 +181,6 @@ function mergeRoute(base: AgentRoute, changes: AgentRoute): AgentRoute {
   }
   return pinned(next as AgentRoute);
 }
-
-type AgentChanges<OUTPUT extends OutputSpec = OutputSpec> = AgentRoute & {
-  readonly settings?: AgentSettings<OUTPUT>;
-};
 
 export interface AgentMeta {
   readonly define?: object;
@@ -360,7 +357,7 @@ async function buildRecipe(
   resolvedId?: string
 ): Promise<AgentDefinition<Output.Output>> {
   const id = resolvedId ?? recipe.id;
-  const route = { ...pinned(kept), ...pinned(recipe.route) };
+  const route = mergeRoute(kept, recipe.route);
   const spec = checkedSpec(id, await recipe.define(route, input));
   for (const key of ROUTE_KEYS) {
     const wanted = route[key];

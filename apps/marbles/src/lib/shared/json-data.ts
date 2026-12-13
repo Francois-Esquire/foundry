@@ -142,7 +142,7 @@ function rejectHoles(value: unknown): void {
   }
 }
 
-export function inputSnapshot(value: unknown): unknown {
+export function inputSnapshot(value: unknown): JsonValue {
   rejectHoles(value);
-  return deepFreeze(JSON.parse(canonicalizeJson(value)));
+  return deepFreeze(JSON.parse(canonicalizeJson(value)) as JsonValue);
 }
