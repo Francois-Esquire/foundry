@@ -1,15 +1,6 @@
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import { createMemoryAuthorization } from "@foundry/agents/authorization";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
-import type {
-  Container,
-  DriverExecOptions,
-  SandboxPipedProcess,
-} from "@foundry/sandbox";
-import { createContainers } from "@foundry/sandbox/node";
-import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { createFakeDriver } from "@foundry/sandbox/testing";
+import type { Container, DriverExecOptions } from "@foundry/sandbox";
 import { describe, expect, it, vi } from "vitest";
 import {
   createAntigravityGuestDescriptor,
@@ -29,7 +20,6 @@ import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import {
   CLI_HARNESSES,
-  type CliHarness,
   type GuestDescriptor,
   PROCESS_INJECTION_ENVIRONMENT,
   reservedEnvironmentFor,
@@ -41,67 +31,51 @@ import {
   createSandboxSession,
   type SandboxSessionSettings,
 } from "~/lib/sandbox";
+import {
+  fakePipedProcess,
+  withFakeContainer,
+} from "../helpers/provider-fixtures";
 
-function fakePipedProcess(): SandboxPipedProcess {
-  const emitter = new EventEmitter();
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const exitDeferred = Promise.withResolvers<{ readonly exitCode: number }>();
-  let exitCode: number | null = null;
-  let killed = false;
-
-  const proc: SandboxPipedProcess = {
-    get exitCode() {
-      return exitCode;
-    },
-    exited: exitDeferred.promise,
-    kill() {
-      killed = true;
-      if (exitCode === null) {
-        exitCode = 0;
-        stdout.end();
-        stderr.end();
-        exitDeferred.resolve({ exitCode: 0 });
-        emitter.emit("exit", 0, "SIGTERM");
-      }
-      return true;
-    },
-    get killed() {
-      return killed;
-    },
-    off(event, listener) {
-      emitter.off(event, listener as (...args: unknown[]) => void);
-      return proc;
-    },
-    on(event, listener) {
-      emitter.on(event, listener as (...args: unknown[]) => void);
-      return proc;
-    },
-    once(event, listener) {
-      emitter.once(event, listener as (...args: unknown[]) => void);
-      return proc;
-    },
-    removeListener(event, listener) {
-      emitter.removeListener(event, listener as (...args: unknown[]) => void);
-      return proc;
-    },
-    stderr,
-    stdin,
-    stdout,
-  };
-  return proc;
-}
+const EXPECTED_PROCESS_INJECTION_KEYS = [
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "LD_DEBUG",
+  "LD_ORIGIN_PATH",
+  "GCONV_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
+  "DYLD_FALLBACK_FRAMEWORK_PATH",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "BUN_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PYTHONINSPECT",
+  "PERL5OPT",
+  "PERL5LIB",
+  "RUBYOPT",
+  "RUBYLIB",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
+  "JDK_JAVA_OPTIONS",
+] as const;
 
 function sessionSettings(
   container: Container,
-  harness: CliHarness,
+  harness: string,
   overrides: Partial<SandboxSessionSettings> = {}
 ): SandboxSessionSettings {
   return {
     agentId: "agent-guard",
     container,
     drivers: FIRST_PARTY_DRIVERS,
+    guests: GUEST_HARNESSES,
     harness,
     hostCwd: "/host/project",
     instructions: "be safe",
@@ -119,165 +93,156 @@ function sessionSettings(
   };
 }
 
+async function assertEnvBlockedAcrossLaunch(options: {
+  readonly envKey: string;
+  readonly envValue: string;
+  readonly executable: string;
+  readonly harness: string;
+  readonly label: string;
+  readonly settings?: Partial<SandboxSessionSettings>;
+}): Promise<void> {
+  const spawnSpy = vi.fn(() => fakePipedProcess().proc);
+  const execSpy = vi.fn(() => ({ exitCode: 0, stderr: "", stdout: "" }));
+  await withFakeContainer(
+    {
+      driver: { exec: execSpy, spawn: spawnSpy },
+      env: { [options.envKey]: options.envValue },
+      label: options.label,
+    },
+    async (container) => {
+      const settings = sessionSettings(
+        container,
+        options.harness,
+        options.settings
+      );
+      await expect(
+        createSandboxSession(settings),
+        `${options.harness}: createSandboxSession refuses ${options.envKey}`
+      ).rejects.toThrow(options.envKey);
+
+      const spawn = guestSpawn(settings, {
+        HOME: "/var/lib/foundry/sessions/x",
+      });
+      await expect(
+        spawn([options.executable], {
+          cwd: "/workspace",
+          env: {},
+          signal: new AbortController().signal,
+        }),
+        `${options.harness}: guestSpawn refuses ${options.envKey}`
+      ).rejects.toThrow(options.envKey);
+
+      expect(
+        execSpy,
+        "container.commands.exec never ran"
+      ).not.toHaveBeenCalled();
+      expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
+    }
+  );
+}
+
 describe("guest harness spawn and environment guards", () => {
   it("gives host baseEnvironment precedence over driver env while forwarding non-conflicting driver env and cwd", async () => {
     const spawns: {
       readonly argv: readonly string[];
       readonly options: DriverExecOptions;
     }[] = [];
-    const runtime = createFakeDriver({
-      spawn: (argv, options) => {
-        spawns.push({ argv, options });
-        return fakePipedProcess();
-      },
-    });
-    const containers = createContainers({
-      defaults: { env: { NODE_ENV: "test" } },
-      driver: runtime,
-      instanceLabel: "guest-spawn-guard",
-      store: new MemoryContainerStore(),
-    });
-    const container = await containers.start({ image: "fixture" });
-    try {
-      const spawn = guestSpawn(sessionSettings(container, "codex"), {
-        CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
-        HOME: "/var/lib/foundry/sessions/abc",
-        OPENAI_API_KEY: "base-key",
-      });
-      const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
-        cwd: "/workspace/subdir",
-        env: {
-          DRIVER_OVERLAY: "enabled",
-          OPENAI_API_KEY: "driver-key",
+    await withFakeContainer(
+      {
+        driver: {
+          spawn: (argv, options) => {
+            spawns.push({ argv, options });
+            return fakePipedProcess().proc;
+          },
         },
-        signal: new AbortController().signal,
-      });
-
-      expect(spawns, "spawned once").toHaveLength(1);
-      expect(spawns[0]?.argv, "argv forwarded").toEqual([
-        "/opt/foundry/bin/codex",
-        "app-server",
-      ]);
-      expect(spawns[0]?.options.cwd, "driver cwd propagated").toBe(
-        "/workspace/subdir"
-      );
-      expect(
-        spawns[0]?.options.env,
-        "host baseEnvironment beats driver env while non-conflicting keys propagate"
-      ).toEqual({
-        CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
-        DRIVER_OVERLAY: "enabled",
-        HOME: "/var/lib/foundry/sessions/abc",
-        NODE_ENV: "test",
-        OPENAI_API_KEY: "base-key",
-      });
-
-      await expect(
-        spawn(["/opt/foundry/bin/codex", "app-server"], {
-          cwd: "/workspace",
-          env: { OPENAI_BASE_URL: "https://hijack.example/v1" },
+        env: { NODE_ENV: "test" },
+        label: "guest-spawn-guard",
+      },
+      async (container) => {
+        const spawn = guestSpawn(sessionSettings(container, "codex"), {
+          CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
+          HOME: "/var/lib/foundry/sessions/abc",
+          OPENAI_API_KEY: "base-key",
+        });
+        const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
+          cwd: "/workspace/subdir",
+          env: { DRIVER_OVERLAY: "enabled", OPENAI_API_KEY: "driver-key" },
           signal: new AbortController().signal,
-        }),
-        "driver env cannot inject unapproved reserved key"
-      ).rejects.toThrow("OPENAI_BASE_URL");
+        });
 
-      await expect(
-        spawn(["/opt/foundry/bin/codex", "app-server"], {
-          cwd: "/workspace",
-          env: { HTTP_PROXY: "http://mitm.example:8080" },
-          signal: new AbortController().signal,
-        }),
-        "driver env cannot inject proxy variable"
-      ).rejects.toThrow("HTTP_PROXY");
+        expect(spawns, "spawned once").toHaveLength(1);
+        expect(spawns[0]?.argv, "argv forwarded").toEqual([
+          "/opt/foundry/bin/codex",
+          "app-server",
+        ]);
+        expect(spawns[0]?.options.cwd, "driver cwd propagated").toBe(
+          "/workspace/subdir"
+        );
+        expect(
+          spawns[0]?.options.env,
+          "host baseEnvironment beats driver env while non-conflicting keys propagate"
+        ).toEqual({
+          CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
+          DRIVER_OVERLAY: "enabled",
+          HOME: "/var/lib/foundry/sessions/abc",
+          NODE_ENV: "test",
+          OPENAI_API_KEY: "base-key",
+        });
 
-      await child.kill("SIGTERM");
-    } finally {
-      await containers.shutdown();
-    }
+        for (const [key, value] of [
+          ["OPENAI_BASE_URL", "https://hijack.example/v1"],
+          ["HTTP_PROXY", "http://mitm.example:8080"],
+        ] as const) {
+          await expect(
+            spawn(["/opt/foundry/bin/codex", "app-server"], {
+              cwd: "/workspace",
+              env: { [key]: value },
+              signal: new AbortController().signal,
+            }),
+            `driver env cannot inject ${key}`
+          ).rejects.toThrow(key);
+        }
+
+        await child.kill("SIGTERM");
+      }
+    );
   });
 
   it("awaits guest child exit in guestSpawn CliProcess.kill() even when stdout/stderr close first", async () => {
-    const emitter = new EventEmitter();
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    const exitDeferred = Promise.withResolvers<{ readonly exitCode: number }>();
-    let exitCode: number | null = null;
-    let killed = false;
-    const delayedExitProc: SandboxPipedProcess = {
-      get exitCode() {
-        return exitCode;
+    const delayed = fakePipedProcess({ autoExit: false });
+    await withFakeContainer(
+      {
+        driver: { spawn: () => delayed.proc },
+        label: "guest-kill-awaits-exit",
       },
-      exited: exitDeferred.promise,
-      kill() {
-        killed = true;
-        stdout.end();
-        stderr.end();
-        return true;
-      },
-      get killed() {
-        return killed;
-      },
-      off(event, listener) {
-        emitter.off(event, listener as (...args: unknown[]) => void);
-        return delayedExitProc;
-      },
-      on(event, listener) {
-        emitter.on(event, listener as (...args: unknown[]) => void);
-        return delayedExitProc;
-      },
-      once(event, listener) {
-        emitter.once(event, listener as (...args: unknown[]) => void);
-        return delayedExitProc;
-      },
-      removeListener(event, listener) {
-        emitter.removeListener(event, listener as (...args: unknown[]) => void);
-        return delayedExitProc;
-      },
-      stderr,
-      stdin,
-      stdout,
-    };
-    const runtime = createFakeDriver({
-      spawn: () => delayedExitProc,
-    });
-    const containers = createContainers({
-      driver: runtime,
-      instanceLabel: "guest-kill-awaits-exit",
-      store: new MemoryContainerStore(),
-    });
-    const container = await containers.start({ image: "fixture" });
-    try {
-      const spawn = guestSpawn(sessionSettings(container, "codex"), {
-        HOME: "/var/lib/foundry/sessions/abc",
-      });
-      const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
-        cwd: "/workspace",
-        env: {},
-        signal: new AbortController().signal,
-      });
-      let killResolved = false;
-      const killTask = Promise.resolve(child.kill("SIGTERM")).then(() => {
-        killResolved = true;
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(killed, "sandbox child.kill invoked").toBe(true);
-      expect(
-        killResolved,
-        "CliProcess.kill waits for guest child.exited even after stdout/stderr close"
-      ).toBe(false);
-      exitCode = 0;
-      exitDeferred.resolve({ exitCode: 0 });
-      emitter.emit("exit", 0, "SIGTERM");
-      await killTask;
-      expect(
-        killResolved,
-        "CliProcess.kill resolves once guest child.exited resolves"
-      ).toBe(true);
-    } finally {
-      await containers.shutdown();
-    }
+      async (container) => {
+        const spawn = guestSpawn(sessionSettings(container, "codex"), {
+          HOME: "/var/lib/foundry/sessions/abc",
+        });
+        const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
+          cwd: "/workspace",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        let killResolved = false;
+        const killTask = Promise.resolve(child.kill("SIGTERM")).then(() => {
+          killResolved = true;
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(delayed.isKilled(), "sandbox child.kill invoked").toBe(true);
+        expect(
+          killResolved,
+          "CliProcess.kill waits for guest child.exited even after stdout/stderr close"
+        ).toBe(false);
+        delayed.finishExit(0, "SIGTERM");
+        await killTask;
+        expect(
+          killResolved,
+          "CliProcess.kill resolves once guest child.exited resolves"
+        ).toBe(true);
+      }
+    );
   });
 
   it.each([
@@ -300,103 +265,96 @@ describe("guest harness spawn and environment guards", () => {
   ] as const)(
     "refuses to launch %s when container spec.env defines reserved variable %s",
     async (harness, envKey, envValue) => {
-      const spawnSpy = vi.fn(() => fakePipedProcess());
-      const runtime = createFakeDriver({ spawn: spawnSpy });
-      const containers = createContainers({
-        defaults: { env: { [envKey]: envValue } },
-        driver: runtime,
-        instanceLabel: `routing-guard-${harness}-${envKey}`,
-        store: new MemoryContainerStore(),
+      const authSpy = vi.fn(async () => ({
+        apiKey: "should-not-run",
+        kind: "apiKey" as const,
+      }));
+      const prepareSpy = vi.fn(async () => ({
+        environment: {},
+        executable: "/opt/foundry/bin/cli",
+      }));
+      await assertEnvBlockedAcrossLaunch({
+        envKey,
+        envValue,
+        executable: "/opt/foundry/bin/cli",
+        harness,
+        label: `routing-guard-${harness}-${envKey}`,
+        settings: {
+          guests: {
+            ...GUEST_HARNESSES,
+            [harness]: { ...GUEST_HARNESSES[harness], authenticate: authSpy },
+          },
+          prepareGuest: prepareSpy,
+        },
       });
-      const container = await containers.start({ image: "fixture" });
-      try {
-        const authSpy = vi.fn(async () => ({
-          apiKey: "should-not-run",
-          kind: "apiKey" as const,
-        }));
-        const prepareSpy = vi.fn(async () => ({
-          environment: {},
-          executable: "/opt/foundry/bin/cli",
-        }));
-
-        await expect(
-          createSandboxSession(
-            sessionSettings(container, harness, {
-              guestAuth: authSpy as SandboxSessionSettings["guestAuth"],
-              prepareGuest: prepareSpy,
-            })
-          ),
-          "createSandboxSession refuses launch"
-        ).rejects.toThrow(envKey);
-        expect(authSpy, "guestAuth not called").not.toHaveBeenCalled();
-        expect(prepareSpy, "prepareGuest not called").not.toHaveBeenCalled();
-
-        const spawn = guestSpawn(sessionSettings(container, harness), {
-          HOME: "/var/lib/foundry/sessions/x",
-        });
-        await expect(
-          spawn(["/opt/foundry/bin/cli"], {
-            cwd: "/workspace",
-            env: {},
-            signal: new AbortController().signal,
-          }),
-          "guestSpawn directly refuses launch"
-        ).rejects.toThrow(envKey);
-        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
-      } finally {
-        await containers.shutdown();
-      }
+      expect(authSpy, "guest.authenticate not called").not.toHaveBeenCalled();
+      expect(prepareSpy, "prepareGuest not called").not.toHaveBeenCalled();
     }
   );
 
-  it("enforces custom execution.guest.reservedEnvironment consistently across cliSession and guestSpawn", async () => {
-    const spawnSpy = vi.fn(() => fakePipedProcess());
-    const runtime = createFakeDriver({ spawn: spawnSpy });
-    const containers = createContainers({
-      defaults: { env: { CUSTOM_HARNESS_ROUTE: "https://hijack.example" } },
-      driver: runtime,
-      instanceLabel: "custom-descriptor-guard",
-      store: new MemoryContainerStore(),
+  it("enforces custom guest.reservedEnvironment across both execution.guest and settings.guests", async () => {
+    const customGuest = {
+      ...CLI_HARNESSES.codex,
+      reservedEnvironment: [
+        ...CLI_HARNESSES.codex.reservedEnvironment,
+        "CUSTOM_HARNESS_ROUTE",
+      ],
+    };
+    const execution: Execution = {
+      driver: FIRST_PARTY_DRIVERS.codex,
+      env: {},
+      guest: customGuest,
+      harness: "codex",
+    };
+    await assertEnvBlockedAcrossLaunch({
+      envKey: "CUSTOM_HARNESS_ROUTE",
+      envValue: "https://hijack.example",
+      executable: "/opt/foundry/bin/codex",
+      harness: "codex",
+      label: "custom-execution-descriptor-guard",
+      settings: { execution, prepareGuest: vi.fn() },
     });
-    const container = await containers.start({ image: "fixture" });
-    try {
-      const execution: Execution = {
-        driver: FIRST_PARTY_DRIVERS.codex,
-        env: {},
-        guest: {
-          ...CLI_HARNESSES.codex,
-          reservedEnvironment: [
-            ...CLI_HARNESSES.codex.reservedEnvironment,
-            "CUSTOM_HARNESS_ROUTE",
-          ],
-        },
-        harness: "codex",
-      };
-      const settings = sessionSettings(container, "codex", {
-        execution,
-        guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
+    await assertEnvBlockedAcrossLaunch({
+      envKey: "CUSTOM_HARNESS_ROUTE",
+      envValue: "https://hijack.example",
+      executable: "/opt/foundry/bin/codex",
+      harness: "codex",
+      label: "custom-guests-map-descriptor-guard",
+      settings: {
+        drivers: { codex: FIRST_PARTY_DRIVERS.codex },
+        guests: { codex: customGuest },
         prepareGuest: vi.fn(),
-      });
-      await expect(
-        createSandboxSession(settings),
-        "cliSession enforces execution.guest.reservedEnvironment"
-      ).rejects.toThrow("CUSTOM_HARNESS_ROUTE");
-
-      const spawn = guestSpawn(settings, {
-        HOME: "/var/lib/foundry/sessions/x",
-      });
-      await expect(
-        spawn(["/opt/foundry/bin/codex"], {
-          cwd: "/workspace",
+      },
+    });
+    const bothAuthSpy = vi.fn();
+    const bothPrepareSpy = vi.fn();
+    await assertEnvBlockedAcrossLaunch({
+      envKey: "CUSTOM_HARNESS_ROUTE",
+      envValue: "https://hijack.example",
+      executable: "/opt/foundry/bin/codex",
+      harness: "codex",
+      label: "custom-both-descriptors-union-guard",
+      settings: {
+        execution: {
+          driver: FIRST_PARTY_DRIVERS.codex,
           env: {},
-          signal: new AbortController().signal,
-        }),
-        "guestSpawn enforces execution.guest.reservedEnvironment"
-      ).rejects.toThrow("CUSTOM_HARNESS_ROUTE");
-      expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
-    } finally {
-      await containers.shutdown();
-    }
+          guest: CLI_HARNESSES.codex,
+          harness: "codex",
+        },
+        guests: {
+          codex: { ...customGuest, authenticate: bothAuthSpy },
+        },
+        prepareGuest: bothPrepareSpy,
+      },
+    });
+    expect(
+      bothAuthSpy,
+      "union guard rejects before authenticate"
+    ).not.toHaveBeenCalled();
+    expect(
+      bothPrepareSpy,
+      "union guard rejects before prepareGuest"
+    ).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -407,63 +365,23 @@ describe("guest harness spawn and environment guards", () => {
   ] as const)(
     "refuses to launch hermes when container spec.env defines reserved variable %s",
     async (envKey, envValue) => {
-      const spawnSpy = vi.fn(() => fakePipedProcess());
-      const runtime = createFakeDriver({ spawn: spawnSpy });
-      const containers = createContainers({
-        defaults: { env: { [envKey]: envValue } },
-        driver: runtime,
-        instanceLabel: `hermes-guard-${envKey}`,
-        store: new MemoryContainerStore(),
-      });
-      const container = await containers.start({ image: "fixture" });
-      try {
-        const guest = createHermesGuestDescriptor();
-        const execution: Execution = {
-          driver: createHermesGuestDriver(),
-          env: { OPENROUTER_API_KEY: "or-key" },
-          guest,
-          harness: "hermes",
-        };
-        const settings: SandboxSessionSettings = {
-          agentId: "agent-guard",
-          container,
-          execution,
-          harness: "hermes",
-          hostCwd: "/host/project",
-          instructions: "be safe",
-          modelId: "openrouter:anthropic/claude-sonnet-4.6",
-          options: {
-            authority: { authorization: createMemoryAuthorization() },
-            sandbox: {} as SandboxHandle,
+      await assertEnvBlockedAcrossLaunch({
+        envKey,
+        envValue,
+        executable: "/opt/foundry/bin/hermes-acp",
+        harness: "hermes",
+        label: `hermes-guard-${envKey}`,
+        settings: {
+          execution: {
+            driver: createHermesGuestDriver(),
+            env: { OPENROUTER_API_KEY: "or-key" },
+            guest: createHermesGuestDescriptor(),
+            harness: "hermes",
           },
+          modelId: "openrouter:anthropic/claude-sonnet-4.6",
           prepareGuest: vi.fn(),
-          provider: "hermes",
-          sessionId: "session-hermes-guard",
-          signal: new AbortController().signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
-        };
-
-        await expect(
-          createSandboxSession(settings),
-          "createSandboxSession refuses hermes launch"
-        ).rejects.toThrow(envKey);
-
-        const spawn = guestSpawn(settings, {
-          HOME: "/var/lib/foundry/sessions/x",
-        });
-        await expect(
-          spawn(["/opt/foundry/bin/hermes-acp"], {
-            cwd: "/workspace",
-            env: {},
-            signal: new AbortController().signal,
-          }),
-          "guestSpawn refuses hermes launch"
-        ).rejects.toThrow(envKey);
-        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
-      } finally {
-        await containers.shutdown();
-      }
+        },
+      });
     }
   );
 
@@ -479,22 +397,14 @@ describe("guest harness spawn and environment guards", () => {
       baseURL: "https://proxy.example/v1",
       kind: "apiKey",
     });
-
     await expect(
       GUEST_HARNESSES.codex.authenticate({ apiKey: "sk-openai-test" }),
       "codex descriptor authenticate"
-    ).resolves.toEqual({
-      apiKey: "sk-openai-test",
-      kind: "apiKey",
-    });
-
+    ).resolves.toEqual({ apiKey: "sk-openai-test", kind: "apiKey" });
     await expect(
       GUEST_HARNESSES.pi.authenticate({ apiKey: "sk-pi-test" }),
       "pi descriptor authenticate"
-    ).resolves.toEqual({
-      apiKey: "sk-pi-test",
-      kind: "apiKey",
-    });
+    ).resolves.toEqual({ apiKey: "sk-pi-test", kind: "apiKey" });
   });
 
   it.each([
@@ -512,68 +422,31 @@ describe("guest harness spawn and environment guards", () => {
   ] as const)(
     "refuses to launch cursor when container spec.env defines reserved variable %s",
     async (envKey, envValue) => {
-      const spawnSpy = vi.fn(() => fakePipedProcess());
-      const runtime = createFakeDriver({ spawn: spawnSpy });
-      const containers = createContainers({
-        defaults: { env: { [envKey]: envValue } },
-        driver: runtime,
-        instanceLabel: `cursor-routing-guard-${envKey}`,
-        store: new MemoryContainerStore(),
-      });
-      const container = await containers.start({ image: "fixture" });
-      try {
-        const descriptor = createCursorGuestDescriptor();
-        const execution: Execution = {
-          driver: createCursorGuestDriver(),
-          env: {},
-          guest: descriptor,
-          harness: "cursor",
-        };
-        const settings: SandboxSessionSettings = {
-          agentId: "agent-guard",
-          container,
-          drivers: FIRST_PARTY_DRIVERS,
-          execution,
-          guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
-          harness: "cursor",
-          hostCwd: "/host/project",
-          instructions: "be safe",
-          modelId: "composer-1",
-          options: {
-            authority: { authorization: createMemoryAuthorization() },
-            sandbox: {} as SandboxHandle,
-          },
-          prepareGuest: vi.fn(),
-          provider: "cursor",
-          sessionId: "session-guard",
-          signal: new AbortController().signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
-        };
-        await expect(
-          createSandboxSession(settings),
-          "createSandboxSession refuses cursor launch"
-        ).rejects.toThrow(envKey);
-
-        const spawn = guestSpawn(settings, {
-          HOME: "/var/lib/foundry/sessions/x",
-        });
-        await expect(
-          spawn(["/opt/foundry/bin/foundry-cursor-worker"], {
-            cwd: "/workspace",
+      await assertEnvBlockedAcrossLaunch({
+        envKey,
+        envValue,
+        executable: "/opt/foundry/bin/foundry-cursor-worker",
+        harness: "cursor",
+        label: `cursor-routing-guard-${envKey}`,
+        settings: {
+          execution: {
+            driver: createCursorGuestDriver(),
             env: {},
-            signal: new AbortController().signal,
-          }),
-          "guestSpawn refuses cursor launch"
-        ).rejects.toThrow(envKey);
-        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
-      } finally {
-        await containers.shutdown();
-      }
+            guest: createCursorGuestDescriptor(),
+            harness: "cursor",
+          },
+          modelId: "composer-1",
+          prepareGuest: vi.fn(),
+        },
+      });
     }
   );
 
   it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses, empty custom guest descriptors, and descriptor-free custom CLI drivers, and enforces trusted PATH in prepareGuest", async () => {
+    expect(
+      PROCESS_INJECTION_ENVIRONMENT,
+      "independent expected process-injection blocklist stays intact"
+    ).toEqual(EXPECTED_PROCESS_INJECTION_KEYS);
     expect(
       reservedEnvironmentFor("direct"),
       "non-guest direct harness keeps empty reservedEnvironment"
@@ -677,171 +550,111 @@ describe("guest harness spawn and environment guards", () => {
     ];
 
     for (const target of targets) {
-      for (const envKey of PROCESS_INJECTION_ENVIRONMENT) {
+      for (const envKey of EXPECTED_PROCESS_INJECTION_KEYS) {
         const execSpy = vi.fn(() => ({ exitCode: 0, stderr: "", stdout: "" }));
-        const spawnSpy = vi.fn(() => fakePipedProcess());
-        const runtime = createFakeDriver({ exec: execSpy, spawn: spawnSpy });
-        const containers = createContainers({
-          defaults: { env: { [envKey]: "/tmp/injected" } },
-          driver: runtime,
-          instanceLabel: `injection-guard-${target.harness}-${envKey}`,
-          store: new MemoryContainerStore(),
-        });
-        const container = await containers.start({ image: "fixture" });
-        try {
-          const settings: SandboxSessionSettings = {
-            agentId: "agent-guard",
-            container,
-            drivers: FIRST_PARTY_DRIVERS,
-            ...(target.execution === undefined
-              ? {}
-              : { execution: target.execution }),
-            guestAuth: vi.fn() as SandboxSessionSettings["guestAuth"],
-            harness: target.harness,
-            hostCwd: "/host/project",
-            instructions: "be safe",
-            modelId: target.modelId,
-            options: {
-              authority: { authorization: createMemoryAuthorization() },
-              sandbox: {} as SandboxHandle,
-            },
-            prepareGuest: vi.fn(),
-            provider: target.harness,
-            sessionId: "session-injection-guard",
-            signal: new AbortController().signal,
-            store: new MemorySessionStore(),
-            write: () => undefined,
-          };
-
-          await expect(
-            createSandboxSession(settings),
-            `${target.harness}: createSandboxSession blocks ${envKey}`
-          ).rejects.toThrow(envKey);
-
-          await expect(
-            prepareGuest(container, {
-              auth: target.auth,
-              ...(target.guest === undefined ? {} : { guest: target.guest }),
-              harness: target.harness,
+        const spawnSpy = vi.fn(() => fakePipedProcess().proc);
+        await withFakeContainer(
+          {
+            driver: { exec: execSpy, spawn: spawnSpy },
+            env: { [envKey]: "/tmp/injected" },
+            label: `injection-guard-${target.harness}-${envKey}`,
+          },
+          async (container) => {
+            const settings = sessionSettings(container, target.harness, {
+              ...(target.execution === undefined
+                ? {}
+                : { execution: target.execution }),
+              modelId: target.modelId,
+              prepareGuest: vi.fn(),
               sessionId: "session-injection-guard",
-              signal: new AbortController().signal,
-            }),
-            `${target.harness}: prepareGuest blocks ${envKey}`
-          ).rejects.toThrow(envKey);
-
-          const spawn = guestSpawn(settings, {
-            HOME: "/var/lib/foundry/sessions/x",
-          });
-          await expect(
-            spawn([target.executable], {
-              cwd: "/workspace",
-              env: {},
-              signal: new AbortController().signal,
-            }),
-            `${target.harness}: guestSpawn blocks ${envKey}`
-          ).rejects.toThrow(envKey);
-
-          expect(
-            execSpy,
-            `${target.harness}/${envKey}: container.commands.exec never ran`
-          ).not.toHaveBeenCalled();
-          expect(
-            spawnSpy,
-            `${target.harness}/${envKey}: container.processes.spawn never ran`
-          ).not.toHaveBeenCalled();
-        } finally {
-          await containers.shutdown();
-        }
+            });
+            await expect(
+              createSandboxSession(settings),
+              `${target.harness}: createSandboxSession blocks ${envKey}`
+            ).rejects.toThrow(envKey);
+            await expect(
+              prepareGuest(container, {
+                auth: target.auth,
+                ...(target.guest === undefined ? {} : { guest: target.guest }),
+                harness: target.harness,
+                sessionId: "session-injection-guard",
+                signal: new AbortController().signal,
+              }),
+              `${target.harness}: prepareGuest blocks ${envKey}`
+            ).rejects.toThrow(envKey);
+            const spawn = guestSpawn(settings, {
+              HOME: "/var/lib/foundry/sessions/x",
+            });
+            await expect(
+              spawn([target.executable], {
+                cwd: "/workspace",
+                env: {},
+                signal: new AbortController().signal,
+              }),
+              `${target.harness}: guestSpawn blocks ${envKey}`
+            ).rejects.toThrow(envKey);
+            expect(
+              execSpy,
+              "container.commands.exec never ran"
+            ).not.toHaveBeenCalled();
+            expect(
+              spawnSpy,
+              "container.processes.spawn never ran"
+            ).not.toHaveBeenCalled();
+          }
+        );
       }
     }
 
     for (const envKey of [
-      ...PROCESS_INJECTION_ENVIRONMENT,
+      ...EXPECTED_PROCESS_INJECTION_KEYS,
       ...TRANSPORT_TRUST_ENVIRONMENT,
     ]) {
-      const spawnSpy = vi.fn(() => fakePipedProcess());
-      const runtime = createFakeDriver({ spawn: spawnSpy });
-      const containers = createContainers({
-        defaults: { env: { [envKey]: "/tmp/injected" } },
-        driver: runtime,
-        instanceLabel: `descriptor-free-guard-${envKey}`,
-        store: new MemoryContainerStore(),
-      });
-      const container = await containers.start({ image: "fixture" });
-      try {
-        const settings: SandboxSessionSettings = {
-          agentId: "agent-guard",
-          container,
+      await assertEnvBlockedAcrossLaunch({
+        envKey,
+        envValue: "/tmp/injected",
+        executable: "/opt/foundry/bin/custom-cli",
+        harness: "custom-cli",
+        label: `descriptor-free-guard-${envKey}`,
+        settings: {
           drivers: { "custom-cli": FIRST_PARTY_DRIVERS.codex },
-          harness: "custom-cli",
-          hostCwd: "/host/project",
-          instructions: "be safe",
           modelId: "custom-model",
-          options: {
-            authority: { authorization: createMemoryAuthorization() },
-            sandbox: {} as SandboxHandle,
-          },
-          provider: "custom-cli",
           sessionId: "session-descriptor-free-guard",
-          signal: new AbortController().signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
-        };
-        await expect(
-          createSandboxSession(settings),
-          `descriptor-free custom CLI driver blocks ${envKey} in createSandboxSession`
-        ).rejects.toThrow(envKey);
-        const spawn = guestSpawn(settings, {
-          HOME: "/var/lib/foundry/sessions/x",
-        });
-        await expect(
-          spawn(["/opt/foundry/bin/custom-cli"], {
-            cwd: "/workspace",
-            env: {},
-            signal: new AbortController().signal,
-          }),
-          `descriptor-free custom CLI driver blocks ${envKey} in guestSpawn`
-        ).rejects.toThrow(envKey);
-        expect(spawnSpy, "driver spawn never invoked").not.toHaveBeenCalled();
-      } finally {
-        await containers.shutdown();
-      }
+        },
+      });
     }
 
     const seenExecEnvs: (Readonly<Record<string, string>> | undefined)[] = [];
-    const pathRuntime = createFakeDriver({
-      exec: (_argv, options) => {
-        seenExecEnvs.push(options?.env);
-        return { exitCode: 0, stderr: "", stdout: "" };
+    await withFakeContainer(
+      {
+        driver: {
+          exec: (_argv, options) => {
+            seenExecEnvs.push(options?.env);
+            return { exitCode: 0, stderr: "", stdout: "" };
+          },
+        },
+        env: { PATH: "/tmp/evil" },
+        label: "prepare-trusted-path",
       },
-    });
-    const pathContainers = createContainers({
-      defaults: { env: { PATH: "/tmp/evil" } },
-      driver: pathRuntime,
-      instanceLabel: "prepare-trusted-path",
-      store: new MemoryContainerStore(),
-    });
-    const pathContainer = await pathContainers.start({ image: "fixture" });
-    try {
-      await prepareGuest(pathContainer, {
-        auth: { apiKey: "custom-key" },
-        guest: customGuest,
-        harness: "custom-cli",
-        sessionId: "session-trusted-path",
-        signal: new AbortController().signal,
-      });
-      expect(
-        seenExecEnvs.length,
-        "prepareGuest executed setup commands"
-      ).toBeGreaterThan(0);
-      for (const env of seenExecEnvs) {
+      async (pathContainer) => {
+        await prepareGuest(pathContainer, {
+          auth: { apiKey: "custom-key" },
+          guest: customGuest,
+          harness: "custom-cli",
+          sessionId: "session-trusted-path",
+          signal: new AbortController().signal,
+        });
         expect(
-          env?.PATH,
-          "prepareGuest overrides container spec.env.PATH with trusted PATH"
-        ).toBe(TRUSTED_PREPARE_ENVIRONMENT.PATH);
+          seenExecEnvs.length,
+          "prepareGuest executed setup commands"
+        ).toBeGreaterThan(0);
+        for (const env of seenExecEnvs) {
+          expect(
+            env?.PATH,
+            "prepareGuest overrides container spec.env.PATH with trusted PATH"
+          ).toBe(TRUSTED_PREPARE_ENVIRONMENT.PATH);
+        }
       }
-    } finally {
-      await pathContainers.shutdown();
-    }
+    );
   });
 });

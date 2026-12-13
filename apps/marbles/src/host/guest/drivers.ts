@@ -190,17 +190,20 @@ function assertSafeSpawnEnvironment(
   baseEnvironment: Readonly<Record<string, string>>,
   driverEnvironment?: Readonly<Record<string, string>>
 ): void {
-  const reservedEnvironment = reservedEnvironmentFor(
-    settings.harness,
-    settings.execution?.guest
-  );
+  const reserved = [
+    ...(settings.execution?.guest?.reservedEnvironment ?? []),
+    ...(settings.guests?.[settings.harness]?.reservedEnvironment ?? []),
+  ];
+  const guest =
+    reserved.length > 0 ? { reservedEnvironment: reserved } : undefined;
+  const reservedEnvironment = reservedEnvironmentFor(settings.harness, guest);
   if (reservedEnvironment.length === 0) {
     return;
   }
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,
-    settings.execution?.guest
+    guest
   );
   if (!driverEnvironment) {
     return;

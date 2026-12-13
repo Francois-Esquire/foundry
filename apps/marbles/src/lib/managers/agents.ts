@@ -5,14 +5,12 @@ import type {
   ApprovalHook,
   HarnessPermissionProfile,
   HarnessSession,
-  HarnessTurnDriver,
   RuntimeMode,
   SessionHarness,
   TurnOptions,
 } from "@foundry/agents/harness";
 import {
   createDefaultHarnessProfile,
-  createDriverSession,
   createHarnessPermission,
   createHarnessQuestionTool,
 } from "@foundry/agents/harness";
@@ -23,11 +21,10 @@ import {
 } from "@foundry/agents/mcp";
 import type {
   SessionMessage,
-  SessionPart,
   SessionStream,
   SessionUsage,
 } from "@foundry/agents/session";
-import { Sessions } from "@foundry/agents/session";
+import { NativeSessionBindings, Sessions } from "@foundry/agents/session";
 import { createSkillRegistry, type Skill } from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
@@ -80,10 +77,9 @@ import {
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
 import {
-  composeSessionApprovalHook,
-  guardCodexDriverPolicy,
+  openDriverSession,
   PLAIN_API_SUPPORTED_RUNTIME_MODES,
-  resolveSessionRuntimeMode,
+  resolveSessionControls,
   withDefaultSkillTools,
 } from "~/lib/managers/session-controls";
 import type { Execution } from "~/lib/providers/plugins";
@@ -100,7 +96,7 @@ import type { SandboxGuestSetup, SandboxSessionOptions } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import type { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
-import { observedSession, wrapSession } from "~/lib/sandbox/wrapped-session";
+import { wrapSession } from "~/lib/sandbox/wrapped-session";
 import { inputSnapshot } from "~/lib/shared/json-data";
 import type {
   CostMeter,
@@ -906,7 +902,6 @@ function turnLimitMode(resolution: Resolution<"text">): TurnLimit["kind"] {
 }
 
 interface Opening {
-  readonly allowLegacySessionBindingFallback: boolean;
   readonly definition: AgentDefinition<Output.Output>;
   readonly execution: Execution | null | undefined;
   readonly executor: TurnExecutorRef;
@@ -986,67 +981,6 @@ async function openUnentered<OUTPUT extends Output.Output>(
   }
 }
 
-function findUnscopedHarnessBinding(
-  messages: readonly SessionMessage[],
-  harness: string
-): Extract<SessionPart, { type: "harness_session" }> | undefined {
-  let latestUnscoped:
-    | Extract<SessionPart, { type: "harness_session" }>
-    | undefined;
-  for (const message of messages) {
-    if (message.role !== "system" || message.summarized) {
-      continue;
-    }
-    for (const part of message.parts) {
-      if (part.type !== "harness_session" || part.harness !== harness) {
-        continue;
-      }
-      if (part.providerInstanceId !== undefined) {
-        return undefined;
-      }
-      latestUnscoped = part;
-    }
-  }
-  return latestUnscoped;
-}
-
-async function scopeLegacyHarnessBinding(
-  store: SessionStore,
-  sessionId: string,
-  harness: string,
-  pinned: SessionRef | undefined,
-  allowHandoff: boolean | undefined
-): Promise<void> {
-  if (!(allowHandoff === true && pinned !== undefined)) {
-    return;
-  }
-  if ((await store.getSession(sessionId)) === null) {
-    return;
-  }
-  const latestUnscoped = findUnscopedHarnessBinding(
-    await store.listMessages(sessionId),
-    harness
-  );
-  if (latestUnscoped === undefined) {
-    return;
-  }
-  await new Sessions({ store }).appendMessage({
-    parts: [
-      {
-        harness,
-        nativeSessionId: latestUnscoped.nativeSessionId,
-        providerInstanceId: `legacy-handoff:${encodeURIComponent(pinned.id)}`,
-        ...(latestUnscoped.throughMessageId === undefined
-          ? {}
-          : { throughMessageId: latestUnscoped.throughMessageId }),
-        type: "harness_session",
-      },
-    ],
-    role: "system",
-    sessionId,
-  });
-}
-
 async function openBuilt<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
@@ -1101,9 +1035,6 @@ async function openBuilt<OUTPUT extends Output.Output>(
     ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
   });
   const opening: Opening = {
-    allowLegacySessionBindingFallback: !(
-      options.allowHandoff === true && pinned !== undefined
-    ),
     definition,
     execution,
     executor,
@@ -1133,13 +1064,13 @@ async function openBuilt<OUTPUT extends Output.Output>(
         await startedSandbox(options.sandbox)
       )
     : await openLocalSession(deps, opening, meter);
-  await scopeLegacyHarnessBinding(
-    deps.sessions,
-    id,
-    executor.harness,
-    pinned,
-    options.allowHandoff
-  );
+  if (options.allowHandoff === true && pinned !== undefined) {
+    await NativeSessionBindings.quarantineUnscoped(deps.sessions, {
+      harness: executor.harness,
+      reasonId: pinned.id,
+      sessionId: id,
+    });
+  }
   return retainSession(
     harness,
     id,
@@ -1219,7 +1150,6 @@ function trackDelegatedChild(
 async function openSandboxSession(
   deps: AgentsDeps,
   {
-    allowLegacySessionBindingFallback,
     definition,
     execution,
     executor,
@@ -1239,6 +1169,7 @@ async function openSandboxSession(
     execution?.driver ??
       execution?.guest ??
       deps.sandboxGuest?.drivers?.[executor.harness] ??
+      deps.sandboxGuest?.guests?.[executor.harness] ??
       isCliHarness(executor.harness)
   );
   if (guest) {
@@ -1292,9 +1223,6 @@ async function openSandboxSession(
   };
   const harness = await createSandboxSession({
     agentId: definition.id,
-    ...(allowLegacySessionBindingFallback
-      ? {}
-      : { allowLegacySessionBindingFallback: false }),
     ...(deps.autoApprovalHook === undefined
       ? {}
       : { autoApprovalHook: deps.autoApprovalHook }),
@@ -1303,9 +1231,7 @@ async function openSandboxSession(
       ? { drivers: deps.sandboxGuest.drivers }
       : {}),
     ...(execution ? { execution } : {}),
-    ...(deps.sandboxGuest?.guestAuth
-      ? { guestAuth: deps.sandboxGuest.guestAuth }
-      : {}),
+    ...(deps.sandboxGuest?.guests ? { guests: deps.sandboxGuest.guests } : {}),
     harness: executor.harness,
     hostCwd: workingDirectory(site.cwd),
     hostToolsForSession: (sessionId) =>
@@ -1369,25 +1295,12 @@ function resolveLocalProfile(
   });
 }
 
-function buildLocalControls(
+function resolveLocalAuthority(
   deps: AgentsDeps,
   site: SessionSite,
   id: string,
-  options: SessionOptions,
-  limit: TurnLimit | undefined,
-  capabilities: {
-    readonly nativeAutoReview: boolean;
-    readonly supportedRuntimeModes?: readonly RuntimeMode[];
-  }
+  options: SessionOptions
 ) {
-  const requestedRuntimeMode =
-    options.runtimeMode ?? options.profile?.runtimeMode;
-  const resolvedRuntimeMode = resolveSessionRuntimeMode(
-    requestedRuntimeMode,
-    deps.runtimeModeCeiling,
-    capabilities.supportedRuntimeModes
-  );
-  const profile = resolveLocalProfile(options, limit, resolvedRuntimeMode);
   const legacyAuthorization = options.sandbox
     ? undefined
     : options.authorization;
@@ -1397,12 +1310,6 @@ function buildLocalControls(
       options.authority?.authorization ??
       legacyAuthorization ??
       deps.authorization,
-  });
-  const approvalHook = composeSessionApprovalHook({
-    autoApprovalHook: deps.autoApprovalHook,
-    callerHook: resolvedAuthority.approvalHook,
-    nativeAutoReview: capabilities.nativeAutoReview,
-    requestedRuntimeMode,
   });
   const { approve } = resolvedAuthority;
   const trackedApprove = approve
@@ -1415,32 +1322,65 @@ function buildLocalControls(
         }
       }
     : undefined;
-  const baseQuestion =
-    options.question ??
-    ((request) =>
-      deps.interactions.question(
-        site.source,
-        request,
-        profile.mode === "attended"
-      ));
-  const trackedQuestion: NonNullable<SessionOptions["question"]> = async (
-    request
-  ) => {
-    site.sessions?.setStatus(id, "waiting");
-    try {
-      return await baseQuestion(request);
-    } finally {
-      site.sessions?.setStatus(id, "running");
-    }
+  const questionForProfile = (
+    profile: HarnessPermissionProfile
+  ): NonNullable<SessionOptions["question"]> => {
+    const baseQuestion =
+      options.question ??
+      ((request) =>
+        deps.interactions.question(
+          site.source,
+          request,
+          profile.mode === "attended"
+        ));
+    return async (request) => {
+      site.sessions?.setStatus(id, "waiting");
+      try {
+        return await baseQuestion(request);
+      } finally {
+        site.sessions?.setStatus(id, "running");
+      }
+    };
   };
   return {
-    approvalHook,
     approve: trackedApprove,
     authorization: resolvedAuthority.authorization,
+    callerApprovalHook: resolvedAuthority.approvalHook,
     onApprovalRequest: resolvedAuthority.onApprovalRequest,
     principalAttributes: resolvedAuthority.principalAttributes,
+    questionForProfile,
+  };
+}
+
+function buildLocalControls(
+  deps: AgentsDeps,
+  site: SessionSite,
+  id: string,
+  options: SessionOptions,
+  limit: TurnLimit | undefined,
+  capabilities: {
+    readonly nativeAutoReview: boolean;
+    readonly supportedRuntimeModes?: readonly RuntimeMode[];
+  }
+) {
+  const local = resolveLocalAuthority(deps, site, id, options);
+  const { approvalHook, profile } = resolveSessionControls({
+    autoApprovalHook: deps.autoApprovalHook,
+    callerHook: local.callerApprovalHook,
+    ceiling: deps.runtimeModeCeiling,
+    nativeAutoReview: capabilities.nativeAutoReview,
+    profileForMode: (mode) => resolveLocalProfile(options, limit, mode),
+    requestedRuntimeMode: options.runtimeMode ?? options.profile?.runtimeMode,
+    supportedRuntimeModes: capabilities.supportedRuntimeModes,
+  });
+  return {
+    approvalHook,
+    approve: local.approve,
+    authorization: local.authorization,
+    onApprovalRequest: local.onApprovalRequest,
+    principalAttributes: local.principalAttributes,
     profile,
-    question: trackedQuestion,
+    question: local.questionForProfile(profile),
   };
 }
 
@@ -1452,7 +1392,6 @@ async function openLocalDriverSession(
   }
 ): Promise<HarnessSession> {
   const {
-    allowLegacySessionBindingFallback,
     definition,
     executor,
     id,
@@ -1465,22 +1404,11 @@ async function openLocalDriverSession(
     site,
     skills,
   } = opening;
-  if (options.compaction !== undefined) {
-    throw new Error(
-      "Native CLI sessions manage their own compaction; compaction settings require a network model."
-    );
-  }
   const requestedRuntimeMode =
     options.runtimeMode ?? options.profile?.runtimeMode;
-  if (deps.runtimeModeCeiling !== undefined) {
-    resolveSessionRuntimeMode(requestedRuntimeMode, deps.runtimeModeCeiling);
-  }
   const signal = site.signal();
-  signal.throwIfAborted();
   const cwd = options.cwd ?? workingDirectory(site.cwd);
   const wireModelId = resolution.definition.modelId;
-  await execution.assertAccount?.(wireModelId, { cwd, signal });
-  signal.throwIfAborted();
   const skillRegistry =
     skills.length > 0 ? createSkillRegistry(skills) : undefined;
   const instructions = [prompt, skillRegistry?.instructions]
@@ -1490,100 +1418,73 @@ async function openLocalDriverSession(
     mcp.length > 0
       ? composeTools(...mcp.map((client) => client.tools()))
       : undefined;
+  const local = resolveLocalAuthority(deps, site, id, options);
 
-  resolution.hold();
+  let held = false;
   let retained = false;
-  let driver: HarnessTurnDriver | undefined;
   try {
-    driver = await execution.localDriver({
+    const observed = await openDriverSession({
       agentId: definition.id,
-      cwd,
-      env: execution.env,
-      instructions,
-      modelId: wireModelId,
+      ...(local.approve === undefined ? {} : { approve: local.approve }),
+      authorization: local.authorization,
+      ...(deps.autoApprovalHook === undefined
+        ? {}
+        : { autoApprovalHook: deps.autoApprovalHook }),
+      baseTools: composeTools(skillRegistry?.tools, mcpTools),
+      ...(local.callerApprovalHook === undefined
+        ? {}
+        : { callerApprovalHook: local.callerApprovalHook }),
+      compaction: options.compaction,
+      createDriver: async () => {
+        await execution.assertAccount?.(wireModelId, { cwd, signal });
+        signal.throwIfAborted();
+        resolution.hold();
+        held = true;
+        return await execution.localDriver({
+          agentId: definition.id,
+          cwd,
+          env: execution.env,
+          instructions,
+          modelId: wireModelId,
+          sessionId: id,
+          signal,
+        });
+      },
+      model: {
+        harness: executor.harness,
+        id: executor.model,
+        provider: executor.provider,
+      },
+      onActivity: async (event) => {
+        site.write({ event, type: "harness-activity" });
+        await deps.activities.record(event, site.source);
+      },
+      onApprovalRequest: async (request) => {
+        site.write({ request, type: "harness-approval" });
+        await local.onApprovalRequest?.(request);
+      },
+      onToolEvent: (event) => site.write({ event, type: "harness-tool" }),
+      ...(local.principalAttributes === undefined
+        ? {}
+        : { principalAttributes: local.principalAttributes }),
+      profileForMode: (resolvedRuntimeMode) =>
+        resolveLocalProfile(options, limit, resolvedRuntimeMode),
+      ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
+      questionForProfile: local.questionForProfile,
+      ...(site.observe === undefined ? {} : { record: site.observe }),
+      ...(requestedRuntimeMode === undefined ? {} : { requestedRuntimeMode }),
+      ...(deps.runtimeModeCeiling === undefined
+        ? {}
+        : { runtimeModeCeiling: deps.runtimeModeCeiling }),
       sessionId: id,
       signal,
+      store: deps.sessions,
     });
-    signal.throwIfAborted();
-    const controls = buildLocalControls(deps, site, id, options, limit, {
-      nativeAutoReview: driver.capabilities.nativeAutoReview === true,
-      supportedRuntimeModes: driver.capabilities.supportedRuntimeModes,
-    });
-    const tools = composeTools(
-      skillRegistry?.tools,
-      mcpTools,
-      driver.capabilities.nativeQuestions
-        ? undefined
-        : {
-            ask_user: createHarnessQuestionTool({
-              question: controls.question,
-              sessionId: id,
-            }),
-          }
-    );
-    const enforcedDriver = await guardCodexDriverPolicy(
-      executor.harness,
-      driver,
-      {
-        agentId: definition.id,
-        attachedHostTools: Object.keys(tools),
-        authorization: controls.authorization,
-        hasCallerApprovalHook: options.authority?.approvalHook !== undefined,
-        ...(controls.principalAttributes === undefined
-          ? {}
-          : { principalAttributes: controls.principalAttributes }),
-        profile: controls.profile,
-        sessionId: id,
-      }
-    );
-    const session = createDriverSession(
-      {
-        agentId: definition.id,
-        ...(allowLegacySessionBindingFallback
-          ? {}
-          : { allowLegacySessionBindingFallback: false }),
-        ...(controls.approvalHook === undefined
-          ? {}
-          : { approvalHook: controls.approvalHook }),
-        ...(controls.approve === undefined
-          ? {}
-          : { approve: controls.approve }),
-        authorization: controls.authorization,
-        model: {
-          harness: executor.harness,
-          id: executor.model,
-          provider: executor.provider,
-        },
-        onActivity: async (event) => {
-          site.write({ event, type: "harness-activity" });
-          await deps.activities.record(event, site.source);
-        },
-        onApprovalRequest: async (request) => {
-          site.write({ request, type: "harness-approval" });
-          await controls.onApprovalRequest?.(request);
-        },
-        onToolEvent: (event) => site.write({ event, type: "harness-tool" }),
-        ...(controls.principalAttributes === undefined
-          ? {}
-          : { principalAttributes: controls.principalAttributes }),
-        profile: controls.profile,
-        ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
-        question: controls.question,
-        sessionId: id,
-        store: deps.sessions,
-        ...(Object.keys(tools).length > 0 ? { tools } : {}),
-      },
-      enforcedDriver
-    );
     site.retain({ close: () => resolution.release() });
     retained = true;
-    const observed = site.observe
-      ? observedSession(session, site.observe, { tools: false, turns: true })
-      : session;
     return deps.activities.attach(id, observed);
   } catch (error) {
-    await driver?.close?.().catch(() => undefined);
-    if (!retained) {
+    if (held && !retained) {
       resolution.release();
     }
     throw error;

@@ -166,6 +166,59 @@ export function narrows(
   );
 }
 
+function targetsOverlap(a: ScopeMatcher, b: ScopeMatcher): boolean {
+  if (a.kind === "in") {
+    return a.values.some((v) => matchesTarget(b, v));
+  }
+  if (b.kind === "in") {
+    return b.values.some((v) => matchesTarget(a, v));
+  }
+  if (a.kind === "any" || b.kind === "any") {
+    return true;
+  }
+  if (a.kind === "exact") {
+    return matchesTarget(b, a.value);
+  }
+  if (b.kind === "exact") {
+    return matchesTarget(a, b.value);
+  }
+  return a.value.startsWith(b.value) || b.value.startsWith(a.value);
+}
+
+export function scopesOverlap(
+  restrictionScope: Scope,
+  queryScope: Scope
+): boolean {
+  if (
+    restrictionScope.action !== queryScope.action ||
+    !targetsOverlap(restrictionScope.target, queryScope.target) ||
+    !matchesDigest(
+      restrictionScope.constraintsDigest,
+      queryScope.constraintsDigest,
+      "restrictive"
+    )
+  ) {
+    return false;
+  }
+  if (
+    restrictionScope.constraints === undefined ||
+    queryScope.constraints === undefined
+  ) {
+    return true;
+  }
+  const queryAttributes: Record<string, JsonValue> = {};
+  for (const [key, bound] of Object.entries(queryScope.constraints)) {
+    if (bound.op === "eq") {
+      queryAttributes[key] = bound.value;
+    }
+  }
+  return matchesConstraints(
+    restrictionScope.constraints,
+    queryAttributes,
+    "restrictive"
+  );
+}
+
 function boundNarrows(
   child: ConstraintBound,
   parent: ConstraintBound

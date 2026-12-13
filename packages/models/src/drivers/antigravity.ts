@@ -44,6 +44,7 @@ export const ANTIGRAVITY_CAPABILITIES: HarnessCapabilities = {
   deferredApprovals: true,
   deferredQuestions: false,
   detach: false,
+  enforcesApprovalHook: true,
   interruption: true,
   nativeAutoReview: false,
   nativeCodingTools: true,

@@ -12,7 +12,9 @@ import { createPermitScope } from "../harness/permit-scope";
 import type { DriverRun } from "../harness/tool-report";
 import { AppServerConnection, CodexThreadNotFoundError } from "./app-server";
 import {
+  assertCodexPolicyEnforceable,
   authenticate,
+  CODEX_NATIVE_TOOLS,
   CODEX_SUPPORTED_RUNTIME_MODES,
   refreshSubscription,
   resolveCodexPosture,
@@ -367,12 +369,14 @@ export function createCodexDriver(
   };
 
   return {
+    assertPolicyEnforceable: assertCodexPolicyEnforceable,
     capabilities: {
       deferredApprovals: true,
       interruption: true,
       nativeAutoReview: true,
       nativeCodingTools: true,
       nativeQuestions: true,
+      nativeTools: CODEX_NATIVE_TOOLS,
       resume: true,
       steering: true,
       structuredOutput: true,

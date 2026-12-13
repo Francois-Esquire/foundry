@@ -12,6 +12,7 @@ export {
   translateCursorUpdate,
 } from "./cursor/events";
 export {
+  assertCursorPolicyEnforceable,
   CURSOR_CAPABILITIES,
   CURSOR_NATIVE_CODING_TOOLS,
   CURSOR_SUPPORTED_RUNTIME_MODES,

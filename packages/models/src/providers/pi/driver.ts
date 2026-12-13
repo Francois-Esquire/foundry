@@ -139,6 +139,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
   return {
     capabilities: {
       deferredApprovals: true,
+      enforcesApprovalHook: true,
       interruption: true,
       nativeAutoReview: false,
       nativeCodingTools: Boolean(options.nativeTools?.length),

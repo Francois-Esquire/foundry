@@ -19,10 +19,12 @@ import {
   covers as coversImpl,
   matchesPrincipal as matchesPrincipalImpl,
   narrows as narrowsImpl,
+  scopesOverlap as scopesOverlapImpl,
 } from "./scope";
 
 export type { AuthorizationOptions, Outcome } from "./authorization";
 export type { AuthorizationErrorCode } from "./errors";
+export type { RestrictionsAffectingOptions } from "./evaluation";
 export type {
   AddRestrictionInput,
   ApproveGrantInput,
@@ -83,6 +85,7 @@ export const restrictionId = asRestrictionId;
 export const covers = coversImpl;
 export const matchesPrincipal = matchesPrincipalImpl;
 export const narrows = narrowsImpl;
+export const scopesOverlap = scopesOverlapImpl;
 
 export async function withPermit<T>(
   authorization: Authorization,

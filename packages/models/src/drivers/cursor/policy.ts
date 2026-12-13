@@ -1,6 +1,9 @@
 import {
   type HarnessCapabilities,
   type HarnessPermissionProfile,
+  type HarnessPolicyPreflightContext,
+  type HarnessPolicyRestriction,
+  type HarnessPolicyScope,
   type RuntimeMode,
   validateHarnessProfile,
 } from "@foundry/core/agents";
@@ -10,20 +13,6 @@ export const CURSOR_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "auto",
   "full-access",
 ];
-
-export const CURSOR_CAPABILITIES: HarnessCapabilities = {
-  deferredApprovals: false,
-  deferredQuestions: false,
-  detach: false,
-  interruption: true,
-  nativeAutoReview: true,
-  nativeCodingTools: true,
-  nativeQuestions: false,
-  resume: true,
-  steering: true,
-  structuredOutput: false,
-  supportedRuntimeModes: CURSOR_SUPPORTED_RUNTIME_MODES,
-};
 
 export const CURSOR_NATIVE_CODING_TOOLS: readonly string[] = [
   "Bash",
@@ -58,6 +47,22 @@ export const CURSOR_NATIVE_CODING_TOOLS: readonly string[] = [
   "webFetch",
   "webSearch",
 ];
+
+export const CURSOR_CAPABILITIES: HarnessCapabilities = {
+  deferredApprovals: false,
+  deferredQuestions: false,
+  detach: false,
+  enforcesApprovalHook: false,
+  interruption: true,
+  nativeAutoReview: true,
+  nativeCodingTools: true,
+  nativeQuestions: false,
+  nativeTools: CURSOR_NATIVE_CODING_TOOLS,
+  resume: true,
+  steering: true,
+  structuredOutput: false,
+  supportedRuntimeModes: CURSOR_SUPPORTED_RUNTIME_MODES,
+};
 
 const NATIVE_TOOL_SET = new Set(
   CURSOR_NATIVE_CODING_TOOLS.map((tool) => tool.toLowerCase())
@@ -148,4 +153,91 @@ export function resolveCursorPosture(
     sandboxOptions: { enabled: options.inMicrosandbox !== true },
     settingSources: AUTO_SETTING_SOURCES,
   };
+}
+
+const CURSOR_UNENFORCEABLE_SCOPES: readonly HarnessPolicyScope[] = [
+  "*",
+  "fs.read",
+  "mcp.tool",
+  "tool.call",
+  "web.fetch",
+].map((action) => ({ action, target: { kind: "any" } }));
+
+function isNonNativeToolCallTarget(targetValue: string): boolean {
+  const normalized = targetValue.trim().toLowerCase();
+  return normalized.length > 0 && !isCursorNativeCodingTool(normalized);
+}
+
+function isAttachedHostToolTarget(
+  targetValue: string,
+  attachedHostToolsLower: ReadonlySet<string>
+): boolean {
+  const normalized = targetValue.trim().toLowerCase();
+  return (
+    normalized.length > 0 &&
+    attachedHostToolsLower.has(normalized) &&
+    !isCursorNativeCodingTool(normalized)
+  );
+}
+
+function isStrictlyAttachedHostToolRestriction(
+  restriction: HarnessPolicyRestriction,
+  attachedHostToolsLower: ReadonlySet<string> | undefined
+): boolean {
+  if (restriction.scope.action !== "tool.call") {
+    return false;
+  }
+  const { target } = restriction.scope;
+  const check = (value: string): boolean =>
+    attachedHostToolsLower === undefined
+      ? isNonNativeToolCallTarget(value)
+      : isAttachedHostToolTarget(value, attachedHostToolsLower);
+  if (target.kind === "exact") {
+    return check(target.value);
+  }
+  if (target.kind === "in") {
+    return target.values.length > 0 && target.values.every(check);
+  }
+  return false;
+}
+
+export async function assertCursorPolicyEnforceable(
+  context: HarnessPolicyPreflightContext
+): Promise<void> {
+  const profileToValidate =
+    context.attachedHostTools === undefined
+      ? {
+          ...context.profile,
+          disallowedTools: context.profile.disallowedTools.filter(
+            (tool) => tool.trim().length === 0 || isCursorNativeCodingTool(tool)
+          ),
+        }
+      : context.profile;
+  resolveCursorPosture(profileToValidate, {
+    ...(context.attachedHostTools === undefined
+      ? {}
+      : { attachedHostTools: context.attachedHostTools }),
+    hasCallerApprovalHook: context.hasCallerApprovalHook,
+  });
+  const affecting = await context.restrictionsAffecting(
+    CURSOR_UNENFORCEABLE_SCOPES
+  );
+  const attachedHostToolsLower =
+    context.attachedHostTools === undefined
+      ? undefined
+      : new Set(
+          context.attachedHostTools.map((tool) => tool.trim().toLowerCase())
+        );
+  for (const restriction of affecting) {
+    if (
+      !isStrictlyAttachedHostToolRestriction(
+        restriction,
+        attachedHostToolsLower
+      )
+    ) {
+      throw new Error(
+        `Cursor cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on native tools through @cursor/sdk. Remove this restriction or use Claude Code.`
+      );
+    }
+  }
 }

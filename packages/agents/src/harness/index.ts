@@ -12,6 +12,10 @@ export type {
   HarnessPermissionProfile,
   HarnessPermissionRequest,
   HarnessPermissionResult,
+  HarnessPolicyPreflightContext,
+  HarnessPolicyRestriction,
+  HarnessPolicyScope,
+  HarnessPolicyTarget,
   HarnessQuestion,
   HarnessQuestionCallback,
   HarnessQuestionRequest,
@@ -94,10 +98,7 @@ export type {
 export {
   composeApprovalHooks,
   createHarnessPermission,
-  redactHarnessDetail,
-  redactHarnessSummary,
   resolveHarnessApproval,
-  summarizeHarnessInput,
 } from "./permission";
 export type {
   CompiledHarnessProfile,
@@ -110,6 +111,8 @@ export {
   createDefaultHarnessProfile,
   DEFAULT_ALLOWED_SKILL_TOOLS,
 } from "./permission-profile";
+export type { DriverPolicyCheckOptions } from "./policy";
+export { assertDriverEnforceable } from "./policy";
 export type {
   HarnessQuestionToolSettings,
   ResolveHarnessQuestionSettings,
@@ -120,6 +123,11 @@ export {
   isHarnessQuestionTool,
   resolveHarnessQuestion,
 } from "./question";
+export {
+  redactHarnessDetail,
+  redactHarnessSummary,
+  summarizeHarnessInput,
+} from "./redact";
 export type {
   CompactionSettings,
   SessionHarnessSettings,

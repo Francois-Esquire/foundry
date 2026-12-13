@@ -27,6 +27,8 @@ export type {
   ToolResultStatus,
 } from "../schema";
 export { toolResultStatus } from "../schema";
+export type { HarnessSessionPart, NativeSessionBinding } from "./bindings";
+export { NativeSessionBindings } from "./bindings";
 export type {
   CompactionOptions,
   ModelSummarizerOptions,

@@ -84,6 +84,7 @@ export interface GuestPrepareContext<Auth = unknown> {
 interface GuestDescriptorBase<Auth = unknown> {
   authenticate?(options: GuestAuthOptions): Promise<Auth>;
   env(state: string, auth: Auth): Readonly<Record<string, string>>;
+  readonly ignoresOauthToken?: true;
   readonly pathEntries?: readonly string[];
   prepare?(context: GuestPrepareContext<Auth>): Promise<void>;
   readonly releaseBaseURL?: string;
@@ -268,6 +269,7 @@ export const CLI_HARNESSES: {
     }),
     executor: { harness: "codex", model: "gpt-5.5", provider: "codex" },
     expectedVersion: CODEX_VERSION,
+    ignoresOauthToken: true,
     pathEntries: ["/opt/foundry/codex-path"],
     reservedEnvironment: [
       "OPENAI_API_KEY",
@@ -314,6 +316,7 @@ export const CLI_HARNESSES: {
       provider: "pi",
     },
     expectedVersion: PI_VERSION,
+    ignoresOauthToken: true,
     releaseBaseURL: PI_RELEASE,
     reservedEnvironment: [
       "ANTHROPIC_API_KEY",

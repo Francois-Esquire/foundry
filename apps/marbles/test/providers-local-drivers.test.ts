@@ -1,19 +1,15 @@
-import { EventEmitter } from "node:events";
 import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
-import type { HarnessTurnDriver, StreamPart } from "@foundry/agents/harness";
+import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { Models } from "@foundry/models";
 import type { SandboxPipedProcess } from "@foundry/sandbox";
 import { MockLanguageModelV4 } from "ai/test";
@@ -33,28 +29,16 @@ import { codex } from "~/providers/codex";
 import { gateway } from "~/providers/gateway";
 import { pi } from "~/providers/pi";
 import { vercel } from "~/providers/vercel";
+import {
+  createTempDirs,
+  DEFAULT_ATTENDED_PROFILE,
+  fakePipedProcess,
+  makeGuestDriverSettings,
+  runDriverTurn,
+  writeExecutable,
+} from "./helpers/provider-fixtures";
 
-const dirs: string[] = [];
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
-}
-
-function writeExecutable(path: string, body: string): string {
-  writeFileSync(path, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  chmodSync(path, 0o755);
-  return path;
-}
-
-const DEFAULT_PROFILE = {
-  allowedTools: [],
-  disallowedTools: [],
-  maxSteps: 5,
-  mode: "attended" as const,
-  unresolved: "ask" as const,
-};
+const temps = createTempDirs();
 
 function localDriverInput(
   cwd: string,
@@ -74,25 +58,6 @@ function localDriverInput(
     modelId: overrides.modelId,
     sessionId: overrides.sessionId,
     signal: new AbortController().signal,
-  };
-}
-
-function runInput(
-  input: string,
-  sessionId: string,
-  extra: Partial<Parameters<HarnessTurnDriver["run"]>[0]> = {}
-): Parameters<HarnessTurnDriver["run"]>[0] {
-  return {
-    input,
-    onActivity: async () => undefined,
-    onSessionId: async () => undefined,
-    onToolEvent: async () => undefined,
-    permission: async () => ({ behavior: "deny", message: "unused" }),
-    profile: DEFAULT_PROFILE,
-    question: async () => ({ outcome: "declined", reason: "unused" }),
-    sessionId,
-    signal: new AbortController().signal,
-    ...extra,
   };
 }
 
@@ -123,71 +88,40 @@ async function withLocalDriver(
   }
 }
 
-async function collectText(stream: AsyncIterable<StreamPart>): Promise<string> {
-  let text = "";
-  for await (const part of stream) {
-    if (part.type === "text-delta") {
-      text += part.text;
-    }
-  }
-  return text;
-}
-
 function fakeSandboxProcess(
   onMessage: (
     msg: Record<string, unknown>,
     controls: { finish(): void; send(frame: unknown): void }
   ) => void
 ): SandboxPipedProcess {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const emitter = new EventEmitter();
-  const { promise: exited, resolve: resolveExited } = Promise.withResolvers<{
-    exitCode: number | null;
-  }>();
-  const finish = () => {
-    stdout.end();
-    stderr.end();
-    emitter.emit("exit", 0, null);
-    resolveExited({ exitCode: 0 });
-  };
-  const send = (frame: unknown) => {
-    stdout.write(`${JSON.stringify(frame)}\n`);
-  };
+  const { finishExit, proc } = fakePipedProcess();
+  const send = (frame: unknown) =>
+    proc.stdout.write(`${JSON.stringify(frame)}\n`);
   let buf = "";
-  stdin.on("data", (chunk: Buffer) => {
+  proc.stdin.on("data", (chunk: Buffer) => {
     buf += chunk.toString("utf8");
     const lines = buf.split("\n");
     buf = lines.pop() ?? "";
     for (const line of lines) {
       if (line) {
         onMessage(JSON.parse(line) as Record<string, unknown>, {
-          finish,
+          finish: () => finishExit(0),
           send,
         });
       }
     }
   });
-  return Object.assign(emitter, {
-    exited,
-    kill: finish,
-    stderr,
-    stdin,
-    stdout,
-  }) as unknown as SandboxPipedProcess;
+  return proc;
 }
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
+  temps.cleanup();
 });
 
 describe("Marbles local drivers and TextGenerator wiring", () => {
   it("runs local Codex and Pi drivers with scoped env, no ambient leaks, and subscription/API auth", async () => {
-    const root = tempDir("marbles-local-drivers-");
+    const root = temps.tempDir("marbles-local-drivers-");
     vi.stubEnv("AMBIENT_SECRET", "must-not-leak");
     vi.stubEnv("OPENAI_API_KEY", "ambient-openai-key");
     vi.stubEnv("FOUNDRY_PI_API_KEY", "ambient-pi-key");
@@ -270,9 +204,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (codexDriver) => {
         expect(
-          await collectText(
-            await codexDriver.run(runInput("hello codex", "sess-codex"))
-          )
+          (
+            await runDriverTurn(codexDriver, {
+              input: "hello codex",
+              sessionId: "sess-codex",
+            })
+          ).text
         ).toBe("codex-local-ok");
         const codexLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
           readonly configToml: string | null;
@@ -402,7 +339,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     ).rejects.toThrow("Refusing to use group- or world-writable directory");
     expect(modeBits(groupWritableRoot)).toBe(0o770);
 
-    const daemonBase = tempDir("m-d-");
+    const daemonBase = temps.tempDir("m-d-");
     const freshDaemonRoot = join(daemonBase, "f");
     const existingGroupRoot = join(daemonBase, "g");
     mkdirSync(existingGroupRoot, { recursive: true });
@@ -469,9 +406,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (codexSubDriver) => {
         expect(
-          await collectText(
-            await codexSubDriver.run(runInput("hello sub", "sess-codex-sub"))
-          )
+          (
+            await runDriverTurn(codexSubDriver, {
+              input: "hello sub",
+              sessionId: "sess-codex-sub",
+            })
+          ).text
         ).toBe("codex-local-ok");
         const subLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
           readonly env: Record<string, string | null>;
@@ -498,7 +438,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (codexNonSubDriver) => {
         await expect(
-          codexNonSubDriver.run(runInput("should fail", "sess-codex-nonsub")),
+          runDriverTurn(codexNonSubDriver, {
+            input: "should fail",
+            sessionId: "sess-codex-nonsub",
+          }),
           "subscription Codex driver rejects non-chatgpt account"
         ).rejects.toThrow("requires a signed-in ChatGPT subscription");
       },
@@ -587,7 +530,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (piDriver) => {
         expect(
-          await collectText(await piDriver.run(runInput("hello pi", "sess-pi")))
+          (
+            await runDriverTurn(piDriver, {
+              input: "hello pi",
+              sessionId: "sess-pi",
+            })
+          ).text
         ).toBe("pi-local-ok");
         const piLaunch = JSON.parse(readFileSync(piLog, "utf8")) as {
           readonly env: Record<string, string | null>;
@@ -726,13 +674,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       async (claudeDriver) => {
         expect(
-          await collectText(
-            await claudeDriver.run(
-              runInput("hello claude", "sess-claude", {
-                nativeSessionId: "11111111-1111-4111-8111-111111111111",
-              })
-            )
-          )
+          (
+            await runDriverTurn(claudeDriver, {
+              input: "hello claude",
+              nativeSessionId: "11111111-1111-4111-8111-111111111111",
+              sessionId: "sess-claude",
+            })
+          ).text
         ).toBe("claude-local-ok");
         const claudeLaunch = JSON.parse(readFileSync(claudeLog, "utf8")) as {
           readonly argv: readonly string[];
@@ -765,27 +713,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       modelId: string,
       sessionId: string,
       container: Record<string, unknown>
-    ) => ({
-      agentId: `agent-${harness}-guest`,
-      container: {
-        commands: {
-          exec: vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" })),
-        },
-        env: {},
-        files: { copyIn: vi.fn(async () => undefined) },
-        ...container,
-      } as never,
-      harness,
-      hostCwd: root,
-      instructions: "",
-      modelId,
-      options: {} as never,
-      provider: harness,
-      sessionId,
-      signal: new AbortController().signal,
-      store: {} as never,
-      write: () => undefined,
-    });
+    ) =>
+      makeGuestDriverSettings({
+        agentId: `agent-${harness}-guest`,
+        container: {
+          commands: {
+            exec: vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" })),
+          },
+          env: {},
+          files: { copyIn: vi.fn(async () => undefined) },
+          ...container,
+        } as never,
+        harness,
+        hostCwd: root,
+        modelId,
+        sessionId,
+      });
 
     const guestClaudeRequests: {
       readonly argv: readonly string[];
@@ -845,13 +788,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     try {
       expect(
-        await collectText(
-          await guestClaudeDriver.run(
-            runInput("hello guest claude", "sess-claude-guest", {
-              nativeSessionId: "22222222-2222-4222-8222-222222222222",
-            })
-          )
-        )
+        (
+          await runDriverTurn(guestClaudeDriver, {
+            input: "hello guest claude",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            sessionId: "sess-claude-guest",
+          })
+        ).text
       ).toBe("claude-guest-ok");
       expect(
         guestClaudeRequests[0]?.env,
@@ -926,13 +869,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
       ),
     });
-    const piGuestStream = await piGuestDriver.run(
-      runInput("hello guest pi", "sess-pi-guest")
-    );
-    const piGuestParts: unknown[] = [];
-    for await (const part of piGuestStream) {
-      piGuestParts.push(part);
-    }
+    const { parts: piGuestParts } = await runDriverTurn(piGuestDriver, {
+      input: "hello guest pi",
+      sessionId: "sess-pi-guest",
+    });
     await piGuestDriver.close?.();
     expect(piGuestParts.length).toBeGreaterThan(0);
     expect(piGuestCopied, "guest Pi wrote extension file").toEqual([
@@ -965,7 +905,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   });
 
   it("wires TextGenerator on Claude Code, Codex, Vercel, and Gateway plugins and Models resolutions", async () => {
-    const root = tempDir("marbles-text-gen-");
+    const root = temps.tempDir("marbles-text-gen-");
     vi.stubEnv("AMBIENT_SECRET", "must-not-leak");
 
     const fakeClaudeBin = writeExecutable(
@@ -1236,19 +1176,21 @@ else process.stdout.write(payload);`
       { FROZEN_KEY: "a" },
       () => ({ FROZEN_KEY: "a" })
     );
-    const wrappedFrozen = await guardedFrozen.localDriver?.(
-      localLaunch("s-frozen")
-    );
+    const openFrozen = guardedFrozen.localDriver;
+    if (!openFrozen) {
+      throw new Error("Expected guarded frozen driver");
+    }
+    const wrappedFrozen = await openFrozen(localLaunch("s-frozen"));
     expect(
-      wrappedFrozen?.capabilities.interruption,
+      wrappedFrozen.capabilities.interruption,
       "guardDriver wraps frozen plain driver without Proxy invariant TypeError"
     ).toBe(true);
-    await wrappedFrozen?.run(
-      runInput("hi", "s-frozen", {
-        profile: { ...DEFAULT_PROFILE, maxSteps: 1 },
-      })
-    );
-    await wrappedFrozen?.close?.();
+    await runDriverTurn(wrappedFrozen, {
+      input: "hi",
+      profile: { ...DEFAULT_ATTENDED_PROFILE, maxSteps: 1 },
+      sessionId: "s-frozen",
+    });
+    await wrappedFrozen.close?.();
     expect(frozenPlainClose).toHaveBeenCalledOnce();
 
     let liveAmbientKey = "ambient-initial";
@@ -1315,7 +1257,7 @@ else process.stdout.write(payload);`
   });
 
   it("exports hardened localSpawn and widened isolatedAccountDir for custom namespaces", async () => {
-    const root = tempDir("marbles-local-seams-");
+    const root = temps.tempDir("marbles-local-seams-");
     const env = { FOUNDRY_HOME: root, HOME: root };
 
     const hermesA = isolatedAccountDir("hermes", "secret-1", env);
