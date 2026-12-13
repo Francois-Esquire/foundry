@@ -101,7 +101,11 @@ export async function runEphemeralAcp<T>(
           }
           options.onMessage?.(active, method, params, id, seq);
         },
+        onSessionCreated: (created) => {
+          session = created;
+        },
         protocolVersion: options.protocolVersion,
+        settleOnFailure: false,
         signal: controller.signal,
       });
       const opened = await session.openOrLoad({

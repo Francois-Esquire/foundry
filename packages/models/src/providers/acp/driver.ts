@@ -920,6 +920,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             sessionId: run.nativeSessionId,
             sessionMeta: options.sessionMeta,
           });
+          assertTurnCurrent(liveSession);
           activeSessionId = opened.sessionId;
           activeFoundrySessionId = run.sessionId;
           sessionConfigured = false;
@@ -1008,6 +1009,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             sessionId: targetId,
             sessionResponse: targetResponse,
           });
+          assertTurnCurrent(liveSession);
           if (needsModeChange) {
             appliedRuntimeMode = resolvedMode;
             activeModeId = configured.modeId;

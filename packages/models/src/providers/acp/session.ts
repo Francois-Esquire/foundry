@@ -313,7 +313,9 @@ export interface AcpSessionConnectOptions {
     id?: JsonRpcId,
     seq?: number
   ) => void | Promise<void>;
+  readonly onSessionCreated?: ((session: AcpSession) => void) | undefined;
   readonly protocolVersion?: number | undefined;
+  readonly settleOnFailure?: boolean | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -368,6 +370,7 @@ export class AcpSession {
     options: AcpSessionConnectOptions
   ): Promise<AcpSession> {
     const session = new AcpSession(child, options);
+    options.onSessionCreated?.(session);
     const assertActive =
       options.assertActive ?? (() => options.signal.throwIfAborted());
     const requestedVersion =
@@ -406,7 +409,9 @@ export class AcpSession {
       return session;
     } catch (error) {
       session.close(new Error(`${options.label} initialization failed.`));
-      await session.settled.catch(() => undefined);
+      if (options.settleOnFailure !== false) {
+        await session.settled.catch(() => undefined);
+      }
       throw error;
     }
   }

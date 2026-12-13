@@ -1613,6 +1613,69 @@ describe("the generic ACP turn driver", () => {
     await retryParts;
     await adoptedRetry.driver.close?.();
 
+    let closeRaceBridgeCloses = 0;
+    let closeRaceClosed: Promise<void> | undefined;
+    const closeRacePeers: FakeAcpPeer[] = [];
+    const closeRaceDriver = createPortableAcpDriver({
+      agentId: "agent-close-race",
+      binPath: "/opt/acp",
+      createMcpBridge: async () => ({
+        async close() {
+          closeRaceBridgeCloses += 1;
+        },
+        mcpServers: [{ name: "foundry", serverId: "foundry", type: "acp" }],
+        rebind: async () => undefined,
+        serverName: "foundry",
+      }),
+      cwd: "/workspace",
+      mcpTransport: "acp",
+      spawn: async () => {
+        const peer = new FakeAcpPeer({ mcpAcp: true });
+        const origSend = peer.send.bind(peer);
+        peer.send = (message: unknown) => {
+          origSend(message);
+          const { result } = message as { result?: { sessionId?: unknown } };
+          if (typeof result?.sessionId === "string" && !closeRaceClosed) {
+            closeRaceClosed = Promise.resolve()
+              .then(() => Promise.resolve())
+              .then(() => closeRaceDriver.close?.());
+          }
+        };
+        closeRacePeers.push(peer);
+        return peer;
+      },
+    });
+    await expect(
+      closeRaceDriver.run(
+        runOptions({
+          permission: async () => ({ behavior: "allow" }),
+          profile: ACP_TEST_PROFILE,
+          tools: { lookup: okTool("ok") },
+        })
+      ),
+      "closing during openOrLoad continuation rejects without adopting bridge or binding"
+    ).rejects.toThrow();
+    await closeRaceClosed;
+    expect(closeRaceBridgeCloses).toBe(1);
+    const freshParts = collect(
+      await closeRaceDriver.run(
+        runOptions({
+          nativeSessionId: "acp-session-1",
+          permission: async () => ({ behavior: "allow" }),
+          profile: ACP_TEST_PROFILE,
+          tools: { lookup: okTool("fresh") },
+        })
+      )
+    );
+    await (closeRacePeers.at(-1) as FakeAcpPeer).waitForPrompt();
+    expect(
+      closeRacePeers,
+      "subsequent run after close race starts a clean process instead of reusing stale binding"
+    ).toHaveLength(2);
+    (closeRacePeers.at(-1) as FakeAcpPeer).finishPrompt("end_turn");
+    await freshParts;
+    await closeRaceDriver.close?.();
+
     let bridgeClosed = false;
     const bridgeCloseGate = Promise.withResolvers<void>();
     const teardownPeer = new FakeAcpPeer({ mcpAcp: true });
@@ -3430,6 +3493,34 @@ describe("the generic ACP turn driver", () => {
       stalledStdinGen.generate({ prompt: "Stalled stdin" })
     ).rejects.toThrow("timed out");
     expect(existsSync(stalledStdinCwd)).toBe(false);
+
+    let hungInitCwd = "";
+    const hungInitStart = Date.now();
+    const hungInitGen = createAcpTextGenerator({
+      executable: "/opt/fake-acp",
+      spawn: async (_argv, spawnOptions) => {
+        hungInitCwd = spawnOptions.cwd;
+        const peer = new FakeAcpPeer({
+          initError: { code: -32_000, message: "init boom" },
+        });
+        return {
+          exited: new Promise(() => undefined),
+          kill: () => new Promise(() => undefined),
+          stderr: peer.stderr,
+          stdin: peer.stdin,
+          stdout: peer.stdout,
+        };
+      },
+    });
+    await expect(
+      hungInitGen.generate({ prompt: "Fail init with hung kill" }),
+      "failed init with hung kill respects bounded 2s ephemeral settlement deadline"
+    ).rejects.toThrow("request initialize failed");
+    expect(
+      Date.now() - hungInitStart,
+      "does not block for 8s channel settlement before 2s ephemeral deadline"
+    ).toBeLessThan(5000);
+    expect(existsSync(hungInitCwd)).toBe(false);
 
     const acpResponderScript = (
       sessionId: string,
