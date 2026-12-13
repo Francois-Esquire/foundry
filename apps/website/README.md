@@ -30,9 +30,9 @@ added, load and validate them through Varlock.
 - `src/components/automation.astro` pairs the wooden marble run with observer, monitor and schedule excerpts. The gate simulates a separate approval step. The trigger controls and examples work without JavaScript.
 - `src/components/dialects.astro` renders portable prompts with the workspace Prompts package at build time. Radio buttons switch between the three outputs.
 - `src/components/first-run.astro` puts a playable hopscotch court next to the quickstart using `public/art/court.webp`. The radio buttons and marble follow the perspective of the chalk squares. The squares and guide links work without JavaScript.
-- `src/components/marbles-snippet.astro` renders TypeScript excerpts at build time and links to the matching lines on GitHub. The homepage walkthrough, product pages, and Ranch import their examples as raw text. If you move an example, update its path, the excerpt markers, and the inputs in `turbo.json`.
+- `src/components/marbles-snippet.astro` renders TypeScript excerpts at build time and links to the matching lines on GitHub. [Shared Marbles examples](src/examples/marbles.ts) pair raw imports from [@foundry/assets](../../packages/assets/) with their GitHub paths. Keep standalone Field Notes downloads beside the chapter.
 - `src/layouts/site-layout.astro` owns shared metadata, navigation, and the footer. The standalone scanner at `/spyglass/scan/` mounts the Spyglass app directly.
-- The site uses system serif fonts and self-hosted Inter in `public/fonts/` with its license.
+- The site imports [Inter](../../packages/assets/fonts/inter/) through Vite. The public assets plugin emits the license and [brand files](../../packages/assets/brand/) at stable URLs.
 
 The Astro config isolates Vite caches by command so type generation cannot replace the
 live preview's development React runtime.

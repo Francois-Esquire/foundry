@@ -1,10 +1,10 @@
 ---
-import source from "../../../documentation/marbles/get-started/_example/pre-push.ts?raw";
+import { prePush } from "../examples/marbles";
 import { site } from "../site";
 import Arrow from "./arrow.astro";
 import Snippet from "./marbles-snippet.astro";
 
-const path = "apps/documentation/marbles/get-started/_example/pre-push.ts";
+const { source, path } = prePush;
 const guides = `${site.docs}marbles/get-started/`;
 const codex = source.replace(
   'name: "diff-reviewer",',

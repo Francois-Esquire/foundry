@@ -15,7 +15,7 @@ colors:
   index-active: "#dfd5bc"
 typography:
   display:
-    fontFamily: "SpyglassDisplay, serif"
+    fontFamily: "var(--book)"
     fontSize: "46px"
     fontWeight: 400
     lineHeight: 1.02

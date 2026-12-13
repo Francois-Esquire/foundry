@@ -145,10 +145,12 @@ capabilities.
 
 Every complete code sample on a public page must load and typecheck.
 Clearly label API syntax excerpts and incremental replacements. Put complete
-samples in an `_example/` folder beside the page and include them with
-`<include>`, so readers see the source being checked. For the Software Factory,
-the canonical files live in `use-cases/software-factory/_example/`. Assemble
-the named files in chapter order and check each version of the launch module.
+samples in `packages/assets/examples/marbles/` and export each file by name
+in `packages/assets/package.json`. The docs build preserves subdirectories in
+`_shared/marbles/`. Include the generated file in a guide with
+`<include>/_shared/marbles/pre-push.ts</include>`. For the Software Factory,
+keep `factory.ts` and `_factory/` together in `use-cases/software-factory/`.
+Assemble the named files in chapter order and check each version of the launch module.
 
 Use a scratch project with `zod` and `typescript` resolvable beside the sample,
 then run `bun run marbles -- --source <path> list` to verify module discovery,

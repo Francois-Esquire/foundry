@@ -98,6 +98,7 @@
     "onLanguage:skill"
   ],
   "devDependencies": {
+    "@foundry/assets": "workspace:*",
     "@foundry/prompts": "workspace:*",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",

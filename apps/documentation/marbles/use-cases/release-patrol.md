@@ -15,7 +15,7 @@ and the `tasks` backlog. It needs an authenticated Claude Code or Codex CLI.
 
 Save this as `.foundry/marbles/release-patrol.ts`:
 
-<include>./_example/release-patrol.ts</include>
+<include>/_shared/marbles/use-cases/release-patrol.ts</include>
 
 ## How the pieces work
 

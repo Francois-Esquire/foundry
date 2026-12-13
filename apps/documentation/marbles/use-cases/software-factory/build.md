@@ -10,7 +10,7 @@ returns the commit, and `factory-change` hands it to verification.
 
 Save this as `.foundry/marbles/_factory/build.ts`:
 
-<include>./_example/_factory/build.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/build.ts</include>
 
 ## What the step does
 

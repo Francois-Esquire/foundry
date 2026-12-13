@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import { assetPath, copyAssets } from "@foundry/assets/node";
 import { createVSIX } from "@vscode/vsce";
 import { build, file } from "bun";
 
@@ -14,9 +15,10 @@ const manifest = JSON.parse(
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const sha = git("rev-parse", "HEAD");
-const icon = "../../apps/website/public/foundry.png";
+const icon = "brand/foundry.png";
 const clean =
-  git("status", "--porcelain", "--", ".", "../../LICENSE", icon) === "";
+  git("status", "--porcelain", "--", ".", "../../LICENSE", assetPath(icon)) ===
+  "";
 
 await rm(staging, { force: true, recursive: true });
 await mkdir(staging, { recursive: true });
@@ -40,7 +42,7 @@ for (const path of [".vscodeignore", "README.md", "syntaxes"]) {
   await cp(resolve(root, path), resolve(staging, path), { recursive: true });
 }
 await cp(resolve(root, "../../LICENSE"), resolve(staging, "LICENSE"));
-await cp(resolve(root, icon), resolve(staging, basename(icon)));
+await copyAssets(staging, { [basename(icon)]: icon });
 const changelog = file(resolve(root, "CHANGELOG.md"));
 if (await changelog.exists()) {
   await cp(resolve(root, "CHANGELOG.md"), resolve(staging, "CHANGELOG.md"));

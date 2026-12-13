@@ -97,7 +97,7 @@ async function smoke(): Promise<void> {
       await writeFile(path.join(userData, "expected-module-id"), created.id);
     } else {
       await window.webContents.executeJavaScript("document.fonts.ready");
-      for (const family of ["Public Sans", "IBM Plex Mono"]) {
+      for (const family of ["Inter", "IBM Plex Mono"]) {
         const loaded = await window.webContents.executeJavaScript(
           `Array.from(document.fonts).some(face =>
             face.family.includes(${JSON.stringify(family)}) && face.status === 'loaded')`

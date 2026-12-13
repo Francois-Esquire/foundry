@@ -1,12 +1,10 @@
 ---
-import events from "../../../documentation/marbles/get-started/_example/outer-loop.ts?raw";
-import loop from "../../../documentation/marbles/get-started/outer-loop.md?raw";
+import { triggers as directTriggers, outerLoop } from "../examples/marbles";
 import { site } from "../site";
 import Arrow from "./arrow.astro";
 import MarbleRun from "./marble-run.astro";
 import Snippet from "./marbles-snippet.astro";
 
-const guide = "apps/documentation/marbles/get-started/outer-loop.md";
 const triggers = [
   {
     end: "});",
@@ -14,8 +12,7 @@ const triggers = [
     kind: "observe",
     label: "A task is ready",
     message: "A task marked “checks” is ready.",
-    path: "apps/documentation/marbles/get-started/_example/outer-loop.ts",
-    source: events,
+    ...outerLoop,
     start: "export const dispatchChecks",
   },
   {
@@ -24,8 +21,7 @@ const triggers = [
     kind: "monitor",
     label: "A file changes",
     message: "A TypeScript file changed.",
-    path: guide,
-    source: loop,
+    ...directTriggers,
     start: "export const sourceWatch",
   },
   {
@@ -34,8 +30,7 @@ const triggers = [
     kind: "schedule",
     label: "The clock strikes two",
     message: "It’s 2 a.m.",
-    path: guide,
-    source: loop,
+    ...directTriggers,
     start: "export const nightlyCheck",
   },
 ];

@@ -1,16 +1,18 @@
+@import "@foundry/assets/fonts/book.css";
+
 @font-face {
   font-family: Inter;
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("/fonts/inter-regular.woff2") format("woff2");
+  src: url("@foundry/assets/fonts/inter/inter-regular.woff2") format("woff2");
 }
 @font-face {
   font-family: Inter;
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: url("/fonts/inter-semibold.woff2") format("woff2");
+  src: url("@foundry/assets/fonts/inter/inter-semibold.woff2") format("woff2");
 }
 :root {
   --paper: #f4f1ea;
@@ -19,8 +21,6 @@
   --plate-left: #e2ddd1;
   --plate-right: #cbc4b4;
   --header: clamp(82px, 7.2vw, 112px);
-  --book:
-    Baskerville, "Baskerville Old Face", "Iowan Old Style", Georgia, serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   color: var(--ink);
   background: var(--paper);

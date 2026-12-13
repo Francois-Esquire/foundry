@@ -1,6 +1,8 @@
 import { fileURLToPath } from "node:url";
 import mdx from "@astrojs/mdx";
 import react from "@astrojs/react";
+import { assetsIn } from "@foundry/assets/node";
+import { publicAssets } from "@foundry/assets/node/vite";
 import { wgslVitePlugin } from "@vgpu/wgsl/loader-vite";
 import { defineConfig } from "astro/config";
 import { noNodeBuiltins } from "./no-node-builtins";
@@ -37,6 +39,10 @@ export default defineConfig({
   trailingSlash: "always",
   vite: {
     plugins: [
+      publicAssets({
+        ...assetsIn("brand"),
+        "fonts/OFL.txt": "fonts/inter/OFL.txt",
+      }),
       wgslVitePlugin(),
       {
         ...noNodeBuiltins(),

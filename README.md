@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://foundry.sh">
-  <img alt="Foundry home" src="apps/website/public/foundry.png" width="84" height="84" />
+  <img alt="Foundry home" src="packages/assets/brand/foundry.png" width="84" height="84" />
 </a>
 
 # Foundry
@@ -94,9 +94,9 @@ The [prompt library](packages/prompts/README.md) implements the dialects. The [l
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="apps/documentation/prompts/images/harnesses-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="apps/documentation/prompts/images/harnesses-light.png" />
-    <img alt="Portable prompt references highlighted in VS Code for Claude Code, Codex, and Pi" src="apps/documentation/prompts/images/harnesses-light.png" width="88%" />
+    <source media="(prefers-color-scheme: dark)" srcset="packages/assets/screenshots/prompts/harnesses-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="packages/assets/screenshots/prompts/harnesses-light.png" />
+    <img alt="Portable prompt references highlighted in VS Code for Claude Code, Codex, and Pi" src="packages/assets/screenshots/prompts/harnesses-light.png" width="88%" />
   </picture>
 </p>
 

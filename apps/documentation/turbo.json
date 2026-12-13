@@ -3,12 +3,7 @@
   "tasks": {
     "docs:build": {
       "dependsOn": ["@foundry.sh/spyglass#build"],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/website/public/apple-touch-icon.png",
-        "$TURBO_ROOT$/apps/website/public/favicon.svg",
-        "$TURBO_ROOT$/apps/website/public/foundry.svg"
-      ]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     },
     "docs:dev": {
       "cache": false,
@@ -16,7 +11,11 @@
       "persistent": true
     },
     "typecheck": {
-      "dependsOn": []
+      "dependsOn": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
+    },
+    "docs:check": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
     }
   }
 }

@@ -26,9 +26,9 @@ The homepage should feel like looking up from the grass. Keep the camera fixed. 
 
 The front-facing wooden printing block is Foundry’s default emblem. The F and rounded rim share a raised face. A dark recess separates them. Keep the block square and upright.
 
-- Use [the original SVG](public/foundry.svg) on paper. Its open areas let the texture show through. The documentation uses the same drawing in the surrounding text color for light and dark themes.
-- Use [the PNG](public/foundry.png) on unknown backgrounds, including the repository README and the Foundry Prompts extension. Only the corners are transparent.
-- Use [the simplified block](public/favicon.svg) in browser tabs and [the padded icon](public/apple-touch-icon.png) on home screens.
+- Use [the original SVG](../../packages/assets/brand/foundry.svg) on paper. Its open areas let the texture show through. The documentation uses the same drawing in the surrounding text color for light and dark themes.
+- Use [the PNG](../../packages/assets/brand/foundry.png) on unknown backgrounds, including the repository README and the Foundry Prompts extension. Only the corners are transparent.
+- Use [the simplified block](../../packages/assets/brand/favicon.svg) in browser tabs and [the padded icon](../../packages/assets/brand/apple-touch-icon.png) on home screens.
 
 ## Composition
 

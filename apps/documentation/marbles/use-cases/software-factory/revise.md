@@ -10,7 +10,7 @@ progress.
 
 Save this as `.foundry/marbles/_factory/revise.ts`:
 
-<include>./_example/_factory/revise.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/revise.ts</include>
 
 ## Send work back
 

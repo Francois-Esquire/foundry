@@ -94,11 +94,11 @@ name when called, so one module can trigger another without importing it.
 
 Save the build as `.foundry/marbles/package-build.ts`:
 
-<include>./_example/package-build.ts</include>
+<include>/_shared/marbles/core/workflows/package-build.ts</include>
 
 and the release, which never imports it, as `.foundry/marbles/release.ts`:
 
-<include>./_example/release.ts</include>
+<include>/_shared/marbles/core/workflows/release.ts</include>
 
 Run `marbles trigger release --input '{"ref":"main"}'`. The release resolves
 `main` to a commit, enqueues `package-build` keyed by that commit, and awaits

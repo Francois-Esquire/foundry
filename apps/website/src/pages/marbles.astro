@@ -1,9 +1,8 @@
 ---
-import prePush from "../../../documentation/marbles/get-started/_example/pre-push.ts?raw";
-import quickstart from "../../../documentation/marbles/get-started/quickstart.md?raw";
 import Arrow from "../components/arrow.astro";
 import Snippet from "../components/marbles-snippet.astro";
 import ProductHeader from "../components/product-header.astro";
+import { inventory, prePush } from "../examples/marbles";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 
@@ -23,7 +22,7 @@ const docs = `${site.docs}marbles`;
         <a class="text-link" href={`${docs}/get-started/installation`}>Installation and editor setup <Arrow /></a>
       </div>
       <div>
-        <Snippet source={quickstart} label="inventory.ts" path="apps/documentation/marbles/get-started/quickstart.md" start="import { feed, step, workspace }" end="});" />
+        <Snippet {...inventory} />
         <p>Run <code>marbles trigger inventory</code> from the project root. You’ll see the count in your terminal. Another step can use the same number as input.</p>
       </div>
     </section>
@@ -34,7 +33,7 @@ const docs = `${site.docs}marbles`;
         <a class="text-link" href="/#marbles">Try the pre-push example <Arrow /></a>
       </div>
       <div>
-        <Snippet source={prePush} path="apps/documentation/marbles/get-started/_example/pre-push.ts" start="export const reviewer =" end=");" />
+        <Snippet {...prePush} start="export const reviewer =" end=");" />
         <p>Only the review spends model tokens. Marbles stores run history on disk. If you use a hosted model, its provider receives the requests you send.</p>
       </div>
     </section>

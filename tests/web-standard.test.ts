@@ -12,6 +12,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   collectModuleImports,
+  isAssetFile,
   packageDirs,
   parseSourceFile,
   readManifest,
@@ -114,8 +115,10 @@ function isExtraWebStandardSubpath(
 }
 
 function portableSubpaths(packageDir: string): string[] {
-  const { exports = {} } = readManifest(packageDir);
-  return Object.keys(exports).filter((subpath) => !isOptInSubpath(subpath));
+  const { name, exports = {} } = readManifest(packageDir);
+  return Object.keys(exports).filter(
+    (subpath) => !(isOptInSubpath(subpath) || isAssetFile(name, subpath))
+  );
 }
 
 function splitSpecifier(specifier: string): {

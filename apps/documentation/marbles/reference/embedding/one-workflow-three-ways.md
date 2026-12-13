@@ -11,7 +11,7 @@ server. No model account is required.
 
 `count` counts workspace files ending in a given extension (requires `zod`):
 
-<include>./_example/count.ts</include>
+<include>/_shared/marbles/reference/embedding/count.ts</include>
 
 Exporting `count` registers it with the CLI catalog and lets your own program
 import it directly.
@@ -34,7 +34,7 @@ See the [CLI reference](/marbles/reference/cli).
 `@foundry.sh/marbles/lib` builds an `Engine` from explicit stores. This host
 keeps everything in memory with no agent or sandbox runtime:
 
-<include>./_example/standalone.ts</include>
+<include>/_shared/marbles/reference/embedding/standalone.ts</include>
 
 Nothing here starts the daemon, scans `.foundry/marbles/`, or writes to disk.
 `engine.run` waits for the result, `engine.launch` returns a run ID
@@ -46,7 +46,7 @@ definition. See [Embedding the engine](/marbles/reference/embedding/engine).
 An MCP client spawns `marbles mcp` over stdio. Because the MCP server does not
 start the daemon, host the workspace first with `marbles start`:
 
-<include>./_example/mcp-client.ts</include>
+<include>/_shared/marbles/reference/embedding/mcp-client.ts</include>
 
 `enqueue_workflow` returns a run `id` right away without waiting. Call `get`
 (`resource: "run"`) to poll status and read `output` once settled. You can also

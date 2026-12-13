@@ -1,4 +1,5 @@
 import path from "node:path";
+import { publicAssets } from "@foundry/assets/node/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "electron-vite";
 
@@ -44,7 +45,14 @@ export default defineConfig({
       outDir: "dist/renderer",
       rollupOptions: { input: path.join(import.meta.dirname, "index.html") },
     },
-    plugins: [tailwindcss()],
+    plugins: [
+      publicAssets({
+        "fonts/ibm-plex/LICENSE.txt": "fonts/ibm-plex/LICENSE.txt",
+        "fonts/ibm-plex/README.md": "fonts/ibm-plex/README.md",
+        "fonts/inter/OFL.txt": "fonts/inter/OFL.txt",
+      }),
+      tailwindcss(),
+    ],
     resolve: { alias: { "~": src } },
     root: ".",
   },

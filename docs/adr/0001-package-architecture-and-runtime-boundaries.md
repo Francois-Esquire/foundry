@@ -12,7 +12,7 @@ Foundry packages are consumed by Node/Bun CLI hosts (`marbles`), Electron (`work
 Every package under `packages/*` belongs to exactly one tier:
 
 - **Primitives**: `core`, `lib`
-- **Tools / Engines**: `prompts`, `usage`, `models`
+- **Tools / Engines**: `assets`, `prompts`, `usage`, `models`
 - **Domains**: `workspaces`, `artifacts`, `tasks`, `modules`, `agents`, `sandbox`, `workflows`, `queue`, `scheduling`
 
 Dependency direction is strictly acyclic across tiers (`Primitives` ← `Tools / Engines` ← `Domains`). **Tools / Engines** must never depend on **Domains**. Whenever a tool and a domain share a contract—such as the reference protocol shared by `prompts`, `agents`, and `models`—that contract moves down into `@foundry/core` (for example `@foundry/core/agents`) so each **module** preserves **locality** and avoids upward coupling.
@@ -60,6 +60,8 @@ Source layout mirrors the declared `exports` map:
 - Root `.` is served by `src/index.ts`.
 - Export key `./a/b` is served by `src/a/b.ts` (or `src/a/b/index.ts` for multi-file directory entries such as `./store` or `./node`), with private implementation files in sibling `src/a/b/`.
 - Node-bound public **adapters** sit where their export key puts them (`src/node/`, `src/node.ts`, or `src/providers/`). Private files imported only by `./node*` or `./providers/*` may live beside their importer. What is enforced is that no portable export reaches Node-bound code and that every export mirrors its source path.
+
+In the private `@foundry/assets` package, each static file export mirrors its exact path from the package root. These files include Marbles examples consumed as raw text. The portable entry point and the build helpers under `./node` follow the usual TypeScript layout.
 
 Only subpaths that carry real **implementation** are added; packages do not declare empty stubs.
 

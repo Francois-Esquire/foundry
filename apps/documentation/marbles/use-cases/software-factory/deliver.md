@@ -9,7 +9,7 @@ commit and opens or updates its pull request.
 
 Save this as `.foundry/marbles/_factory/deliver.ts`:
 
-<include>./_example/_factory/deliver.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/deliver.ts</include>
 
 ## Answer the approval
 

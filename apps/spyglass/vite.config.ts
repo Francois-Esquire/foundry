@@ -1,4 +1,5 @@
 import { isBuiltin } from "node:module";
+import { publicAssets } from "@foundry/assets/node/vite";
 import { wgslVitePlugin } from "@vgpu/wgsl/loader-vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
@@ -29,7 +30,12 @@ function noNodeBuiltins(): Plugin {
 export default defineConfig({
   base: "./",
   build: { emptyOutDir: true, outDir: "dist/web" },
-  plugins: [noNodeBuiltins(), wgslVitePlugin(), react()],
+  plugins: [
+    publicAssets({ "fonts/Inter-OFL.txt": "fonts/inter/OFL.txt" }),
+    noNodeBuiltins(),
+    wgslVitePlugin(),
+    react(),
+  ],
   publicDir: "public",
   root: import.meta.dirname,
 });

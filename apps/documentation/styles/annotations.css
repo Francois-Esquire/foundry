@@ -1,14 +1,5 @@
-@font-face {
-  font-family: "Comic Neue";
-  src: url("../public/fonts/ComicNeue-Regular.ttf") format("truetype");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
 .annotation-host {
-  font-family:
-    "Comic Neue", "Comic Sans MS", "Comic Sans", "Chalkboard SE", cursive;
+  font-family: var(--blume-font-body, sans-serif);
   pointer-events: none;
 }
 
@@ -29,9 +20,14 @@
   cursor: crosshair;
 }
 
+.annotation-text,
+.annotation-text-form textarea,
+.annotation-panel textarea {
+  font-family: var(--blume-font-body, sans-serif);
+  font-style: italic;
+}
+
 .annotation-text {
-  font-family:
-    "Comic Neue", "Comic Sans MS", "Comic Sans", "Chalkboard SE", cursive;
   font-size: 22px;
   dominant-baseline: hanging;
 }
@@ -47,7 +43,7 @@
   width: 56px;
   max-height: calc(100dvh - 84px);
   padding: 5px;
-  font-family: var(--blume-font-sans, sans-serif);
+  font-family: var(--blume-font-body, sans-serif);
   color: var(--blume-foreground);
   pointer-events: auto;
   background: var(--blume-background);
@@ -180,7 +176,6 @@
   width: 100%;
   min-height: 5rem;
   padding: 0.25rem;
-  font: inherit;
   font-size: 20px;
   color: inherit;
   resize: vertical;
@@ -280,7 +275,7 @@
 .annotation-feedback {
   position: fixed;
   z-index: 82;
-  font-family: var(--blume-font-sans, sans-serif);
+  font-family: var(--blume-font-body, sans-serif);
   font-size: 13px;
   line-height: 1.5;
   color: var(--blume-foreground);
@@ -344,7 +339,6 @@
   min-height: 100px;
   padding: 8px;
   margin-bottom: 10px;
-  font-family: "Comic Neue", "Comic Sans MS", cursive;
   font-size: 20px;
   color: inherit;
   resize: vertical;

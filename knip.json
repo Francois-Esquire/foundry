@@ -56,8 +56,10 @@
         "components.ts",
         "components/**/*.astro",
         "components/annotations/mount.ts"
-      ],
-      "ignore": ["marbles/**/_example/**"]
+      ]
+    },
+    "packages/assets": {
+      "ignore": ["examples/marbles/**/*.ts"]
     },
     "packages/modules": {
       "entry": ["src/sdk/generator-core.ts"]

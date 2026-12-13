@@ -12,7 +12,8 @@ Foundry's documentation site, built with [Blume](https://github.com/haydenblease
   - [`research/works/`](research/works/index.md) — Foundry Works desktop harness and Modules.
   - [`research/spyglass/`](research/spyglass/index.md) — Spyglass workspace analysis and codebase map viewer.
 - [`components/`](components/) and [`lib/`](lib/) — reading tools and client-side SVG annotation layer (see [`LAYOUT.md`](LAYOUT.md) and [`annotation-sharing.md`](annotation-sharing.md)).
-- [`scripts/prepare-brand.ts`](scripts/prepare-brand.ts) — prepares the [Foundry emblem](../website/DESIGN.md#foundry-emblem) and browser icons from the website before dev and build.
+- [`scripts/prepare-brand.ts`](scripts/prepare-brand.ts) — stages brand files and font licenses in `public/` and standalone examples and screenshots in `_shared/` before validation, development and build. The dev server watches the originals in [@foundry/assets](../../packages/assets/). Edit those originals and add an explicit package export for each new file.
+- Blume loads [local Inter and IBM Plex Mono](../../packages/assets/fonts/README.md) for the theme. Annotations use Inter italic. The site publishes both licenses under `/foundry/licenses/`.
 - [`scripts/build-example.ts`](scripts/build-example.ts) — generates the static Spyglass map of this repository into `public/spyglass/examples/foundry/` before dev and build.
 
 ## Commands

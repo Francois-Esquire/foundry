@@ -3,6 +3,7 @@ import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   exportedNames,
+  isAssetFile,
   PACKAGES_DIR,
   packageDirs,
   parseSourceFile,
@@ -48,7 +49,10 @@ function runtimeTargets(value: unknown, condition = ""): ConditionalTarget[] {
     );
 }
 
-function mirroredTargets(subpath: string): string[] {
+function mirroredTargets(name: string, subpath: string): string[] {
+  if (isAssetFile(name, subpath)) {
+    return [subpath];
+  }
   if (subpath === ".") {
     return ["./src/index.ts"];
   }
@@ -59,7 +63,7 @@ function mirroredTargets(subpath: string): string[] {
 }
 
 describe("package export layout and naming", () => {
-  it("mirrors every packages/* export key to its src path with no wildcards", () => {
+  it("mirrors every packages/* export key to its source file with no wildcards", () => {
     const violations: string[] = [];
     for (const dir of packageDirs()) {
       const manifest = readManifest(dir);
@@ -83,7 +87,9 @@ describe("package export layout and naming", () => {
         for (const { condition, target } of targets) {
           const permitted =
             PERMITTED_CONDITIONAL_TARGETS[`${label} ${subpath} ${condition}`];
-          const expected = permitted ? [permitted] : mirroredTargets(subpath);
+          const expected = permitted
+            ? [permitted]
+            : mirroredTargets(label, subpath);
           if (!expected.includes(target)) {
             violations.push(
               `${label}: export "${subpath}" targets "${target}", expected ${expected.join(" or ")}`

@@ -10,10 +10,7 @@
         "$TURBO_ROOT$/apps/spyglass/src/**",
         "$TURBO_ROOT$/apps/spyglass/README.md",
         "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/quickstart.md",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/outer-loop.md",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/outer-loop.ts",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/pre-push.ts"
+        "$TURBO_ROOT$/packages/assets/**"
       ]
     },
     "dev": {
@@ -30,10 +27,7 @@
         "$TURBO_ROOT$/apps/spyglass/src/**",
         "$TURBO_ROOT$/apps/spyglass/README.md",
         "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/quickstart.md",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/outer-loop.md",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/outer-loop.ts",
-        "$TURBO_ROOT$/apps/documentation/marbles/get-started/_example/pre-push.ts"
+        "$TURBO_ROOT$/packages/assets/**"
       ]
     }
   }

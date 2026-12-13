@@ -19,6 +19,7 @@ type PackageTier = "primitives" | "tools" | "domains";
 const PACKAGE_TIERS: Readonly<Record<string, PackageTier>> = {
   "@foundry/agents": "domains",
   "@foundry/artifacts": "domains",
+  "@foundry/assets": "tools",
   "@foundry/authorization": "domains",
   "@foundry/core": "primitives",
   "@foundry/lib": "primitives",
