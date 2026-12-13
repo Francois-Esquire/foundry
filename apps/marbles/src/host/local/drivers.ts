@@ -1,16 +1,4 @@
-import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
@@ -18,9 +6,13 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
+import {
+  ensureOwnedDirectory,
+  ensurePrivateDirectory,
+  writePrivateFileAtomic,
+} from "@foundry/lib/node/atomic-file";
 import type { CliSpawn } from "@foundry/models";
-import { nodeCliProcess } from "@foundry/models/node";
+import { nodeCliSpawn } from "@foundry/models/node";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
 const LOCAL_PI_NATIVE_TOOLS = [
@@ -33,29 +25,12 @@ const LOCAL_PI_NATIVE_TOOLS = [
   "ls",
 ] as const;
 
-function localSpawn(baseEnv: Readonly<Record<string, string>>): CliSpawn {
-  return async (argv, { cwd, env, signal }) => {
-    signal.throwIfAborted();
-    const [command, ...args] = argv;
-    if (!command) {
-      throw new Error("CLI command argv must be non-empty.");
-    }
-    const child = spawn(command, args, {
-      cwd,
-      detached: true,
-      env: { ...env, ...baseEnv },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stop = recordGroup(child, { signal });
-    const handle = nodeCliProcess(child);
-    return {
-      ...handle,
-      kill: async () => {
-        await stop();
-      },
-    };
-  };
+const ACCOUNT_NAMESPACE_PATTERN = /^[a-z0-9-]+$/;
+
+export function localSpawn(
+  baseEnv: Readonly<Record<string, string>>
+): CliSpawn {
+  return nodeCliSpawn({ baseEnv });
 }
 
 function claudeEnvOverlay(
@@ -73,6 +48,11 @@ function claudeEnvOverlay(
   return overlay;
 }
 
+const CLAUDE_DRIVER_ENV_KEYS = new Set([
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "MCP_CONNECTION_NONBLOCKING",
+]);
+
 function scopedClaudeProcessEnv(
   requested: Readonly<Record<string, string | undefined>>,
   target: Readonly<Record<string, string>>
@@ -82,7 +62,11 @@ function scopedClaudeProcessEnv(
     if (value === undefined) {
       continue;
     }
-    if (Object.hasOwn(target, name) || process.env[name] !== value) {
+    if (
+      Object.hasOwn(target, name) ||
+      CLAUDE_DRIVER_ENV_KEYS.has(name) ||
+      process.env[name] !== value
+    ) {
       env[name] = value;
     }
   }
@@ -94,7 +78,8 @@ function scopedClaudeProcessEnv(
 
 export function createLocalClaudeCodeDriver(options: {
   readonly binPath: string | null;
-  readonly effort?: "low" | "medium" | "high" | "max";
+  readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  readonly promptCacheTtl?: "5m" | "1h";
 }): LocalDriver {
   return async (input) => {
     const { createClaudeCodeDriver, spawnRecordedCli } = await import(
@@ -104,13 +89,27 @@ export function createLocalClaudeCodeDriver(options: {
       agentId: input.agentId,
       cwd: input.cwd,
       modelId: input.modelId,
+      ...(options.promptCacheTtl === undefined
+        ? {}
+        : { promptCacheTtl: options.promptCacheTtl }),
       settings: {
         ...(options.effort === undefined ? {} : { effort: options.effort }),
         env: claudeEnvOverlay(input.env),
         ...(options.binPath === null
           ? {}
           : { pathToClaudeCodeExecutable: options.binPath }),
-        ...(input.instructions ? { systemPrompt: input.instructions } : {}),
+        systemPrompt: input.instructions
+          ? {
+              append: input.instructions,
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            }
+          : {
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            },
       },
       spawnClaudeCodeProcess: (request) =>
         spawnRecordedCli({
@@ -121,58 +120,22 @@ export function createLocalClaudeCodeDriver(options: {
   };
 }
 
-function assertOwnedDirectory(dir: string): void {
-  const stats = lstatSync(dir);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error(
-      `Refusing to use unsafe account directory "${dir}": expected a real directory.`
-    );
-  }
-  if (typeof process.getuid === "function" && stats.uid !== process.getuid()) {
-    throw new Error(
-      `Refusing to use account directory "${dir}": owned by another user.`
-    );
-  }
-  const unsafeWritable =
-    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for group- or world-writable directory.
-    (stats.mode & 0o022) !== 0;
-  if (unsafeWritable) {
-    throw new Error(
-      `Refusing to use group- or world-writable account directory "${dir}".`
-    );
-  }
-}
-
-function ensureParentDirectory(dir: string, recursive = false): void {
-  try {
-    assertOwnedDirectory(dir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-      throw error;
-    }
-    mkdirSync(dir, { mode: 0o700, recursive });
-    assertOwnedDirectory(dir);
-  }
-}
-
-function ensurePrivateDirectory(dir: string): void {
-  ensureParentDirectory(dir);
-  chmodSync(dir, 0o700);
-}
-
-function isolatedAccountDir(
-  namespace: "codex" | "pi",
+export function isolatedAccountDir(
+  namespace: string,
   secret: string,
   env: Readonly<Record<string, string>>
 ): string {
+  if (!ACCOUNT_NAMESPACE_PATTERN.test(namespace)) {
+    throw new Error(`Invalid account namespace: "${namespace}".`);
+  }
   const foundryRoot = env[FOUNDRY_ROOT_ENV];
   const home = env.HOME ? resolve(env.HOME) : homedir();
   const base = foundryRoot
     ? resolve(foundryRoot)
     : join(home, FOUNDRY_ROOT_DIR);
-  ensureParentDirectory(base, true);
+  ensureOwnedDirectory(base, { recursive: true });
   const { marbles: state } = resolveFoundryPaths(base, sep);
-  ensureParentDirectory(state);
+  ensureOwnedDirectory(state);
   const accountsRoot = join(state, "accounts");
   ensurePrivateDirectory(accountsRoot);
   const namespaceDir = join(accountsRoot, namespace);
@@ -184,64 +147,6 @@ function isolatedAccountDir(
   const accountDir = join(namespaceDir, digest);
   ensurePrivateDirectory(accountDir);
   return accountDir;
-}
-
-function assertSafeTargetFile(filePath: string): void {
-  try {
-    const stats = lstatSync(filePath);
-    if (stats.isSymbolicLink() || !stats.isFile()) {
-      throw new Error(
-        `Refusing to overwrite unsafe account file "${filePath}".`
-      );
-    }
-    if (
-      typeof process.getuid === "function" &&
-      stats.uid !== process.getuid()
-    ) {
-      throw new Error(
-        `Refusing to overwrite account file "${filePath}": owned by another user.`
-      );
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-      throw error;
-    }
-  }
-}
-
-function writePrivateFileAtomic(
-  dir: string,
-  fileName: string,
-  content: string
-): void {
-  const targetPath = join(dir, fileName);
-  assertSafeTargetFile(targetPath);
-  const tmpPath = join(
-    dir,
-    `.${fileName}.${randomBytes(8).toString("hex")}.tmp`
-  );
-  const noFollow = constants.O_NOFOLLOW ?? 0;
-  const createFlags =
-    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX openSync flags require bitwise OR.
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow;
-  let created = false;
-  try {
-    const fd = openSync(tmpPath, createFlags, 0o600);
-    created = true;
-    try {
-      writeFileSync(fd, content, { encoding: "utf8" });
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(tmpPath, 0o600);
-    assertSafeTargetFile(targetPath);
-    renameSync(tmpPath, targetPath);
-    created = false;
-  } finally {
-    if (created) {
-      rmSync(tmpPath, { force: true });
-    }
-  }
 }
 
 function isolatedCodexHome(

@@ -1,4 +1,11 @@
 import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import {
   mkdtemp,
   readdir,
   readFile,
@@ -9,6 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ensureOwnedDirectory,
+  ensurePrivateDirectory,
   hasErrorCode,
   isMissingPath,
   readJsonFile,
@@ -16,6 +25,7 @@ import {
   syncDirectorySync,
   writeFileAtomic,
   writeFileAtomicSync,
+  writePrivateFileAtomic,
 } from "@foundry/lib/node/atomic-file";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -187,4 +197,81 @@ it("tells a missing path from other failures by its system error code", async ()
     [missing, underFile, aDirectory, new Error("ENOENT")].map(isMissingPath),
     "missing"
   ).toEqual([true, true, false, false]);
+});
+
+it("enforces POSIX ownership, mode, and symlink safety in ensureOwnedDirectory, ensurePrivateDirectory, and writePrivateFileAtomic", async () => {
+  const modeOf = (path: string) => lstatSync(path).mode % 0o1000;
+  const nested = join(directory, "deep", "owned");
+  ensureOwnedDirectory(nested, { recursive: true });
+  expect(modeOf(nested), "created owned dir mode").toBe(0o700);
+
+  chmodSync(nested, 0o750);
+  ensureOwnedDirectory(nested);
+  expect(
+    modeOf(nested),
+    "existing 0o750 preserved by ensureOwnedDirectory"
+  ).toBe(0o750);
+  ensurePrivateDirectory(nested);
+  expect(modeOf(nested), "tightened to 0o700 by ensurePrivateDirectory").toBe(
+    0o700
+  );
+
+  const groupWritable = join(directory, "gw");
+  mkdirSync(groupWritable);
+  chmodSync(groupWritable, 0o770);
+  expect(
+    () => ensureOwnedDirectory(groupWritable),
+    "rejects group-writable directory"
+  ).toThrow("group- or world-writable");
+  expect(modeOf(groupWritable), "rejected directory mode untouched").toBe(
+    0o770
+  );
+
+  const linkDir = join(directory, "link-dir");
+  symlinkSync(nested, linkDir);
+  expect(
+    () => ensurePrivateDirectory(linkDir),
+    "rejects symlink directory"
+  ).toThrow("unsafe directory");
+
+  writePrivateFileAtomic(nested, "secret.json", '{"v":1}\n');
+  expect(
+    [
+      await readFile(join(nested, "secret.json"), "utf8"),
+      modeOf(join(nested, "secret.json")),
+    ],
+    "created private file"
+  ).toEqual(['{"v":1}\n', 0o600]);
+  writePrivateFileAtomic(nested, "secret.json", '{"v":2}\n');
+  expect(await readFile(join(nested, "secret.json"), "utf8"), "replaced").toBe(
+    '{"v":2}\n'
+  );
+  expect(await readdir(nested), "no temp files left").toEqual(["secret.json"]);
+
+  const outside = join(directory, "outside.txt");
+  writeFileSync(outside, "keep");
+  symlinkSync(outside, join(nested, "link.json"));
+  mkdirSync(join(nested, "subdir"));
+  expect(
+    () => writePrivateFileAtomic(nested, "link.json", "overwrite"),
+    "rejects symlink target"
+  ).toThrow("unsafe file");
+  expect(
+    () => writePrivateFileAtomic(nested, "subdir", "overwrite"),
+    "rejects directory target"
+  ).toThrow("unsafe file");
+  expect(await readFile(outside, "utf8"), "symlink target untouched").toBe(
+    "keep"
+  );
+
+  for (const badName of ["", ".", "..", "a/b", "a\\b", "bad\0name"]) {
+    expect(
+      () => writePrivateFileAtomic(nested, badName, "x"),
+      `rejects invalid fileName "${badName}"`
+    ).toThrow("Invalid private file name");
+  }
+  expect(
+    (await readdir(nested)).filter((name) => name.endsWith(".tmp")),
+    "no temp files left after errors"
+  ).toEqual([]);
 });

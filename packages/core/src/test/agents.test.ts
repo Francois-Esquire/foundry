@@ -1,8 +1,14 @@
 import {
+  metaOf,
   RUNTIME_MODES,
   type RuntimeMode,
   resolveRuntimeMode,
+  TOOL_META,
+  tagTool,
+  tagTools,
+  toolPermissionMeta,
 } from "@foundry/core/agents";
+import type { Tool } from "ai";
 import { describe, expect, it } from "vitest";
 
 describe("resolveRuntimeMode", () => {
@@ -115,5 +121,83 @@ describe("resolveRuntimeMode", () => {
       () => resolveRuntimeMode({ ceiling: "bogus" as RuntimeMode }),
       "unknown ceiling"
     ).toThrow(RangeError);
+  });
+});
+
+describe("tool metadata", () => {
+  it("tags tools with TOOL_META and propagates agentGeneration and experimentalContext through toolPermissionMeta", () => {
+    expect(TOOL_META, "shared symbol").toBe(Symbol.for("foundry.tool-meta"));
+    const base = { description: "demo" } as unknown as Tool;
+    expect(metaOf(base), "untagged tool").toEqual({});
+    expect(
+      toolPermissionMeta(undefined, {
+        agentId: "a1",
+        input: {},
+        sessionId: "s1",
+        toolCallId: "c1",
+      }),
+      "undefined tool"
+    ).toEqual({});
+
+    const seen: unknown[] = [];
+    const tagged = tagTool(base, {
+      capability: (input, context) => {
+        seen.push({ context, input });
+        return { kind: "tool.call", source: "declared", tool: "demo" };
+      },
+      effectLocation: "host",
+      source: "declared",
+    });
+    const set = tagTools({ existing: tagged, plain: base }, "mcp");
+    expect(metaOf(set.existing as Tool).source, "existing source kept").toBe(
+      "declared"
+    );
+    expect(metaOf(set.plain as Tool).source, "plain tagged with fallback").toBe(
+      "mcp"
+    );
+
+    const perm = toolPermissionMeta(tagged, {
+      agentGeneration: 7,
+      agentId: "agent-1",
+      experimentalContext: { traceId: "t-9" },
+      input: { path: "a.txt" },
+      sessionId: "sess-1",
+      toolCallId: "call-1",
+    });
+    expect(perm.source).toBe("declared");
+    expect(perm.capability).toEqual({
+      kind: "tool.call",
+      source: "declared",
+      tool: "demo",
+    });
+    expect(perm.resolveCapability?.({ path: "b.txt" })).toEqual({
+      kind: "tool.call",
+      source: "declared",
+      tool: "demo",
+    });
+    expect(seen, "forwards agentGeneration and experimentalContext").toEqual([
+      {
+        context: {
+          agentGeneration: 7,
+          agentId: "agent-1",
+          experimentalContext: { traceId: "t-9" },
+          messages: [],
+          sessionId: "sess-1",
+          toolCallId: "call-1",
+        },
+        input: { path: "a.txt" },
+      },
+      {
+        context: {
+          agentGeneration: 7,
+          agentId: "agent-1",
+          experimentalContext: { traceId: "t-9" },
+          messages: [],
+          sessionId: "sess-1",
+          toolCallId: "call-1",
+        },
+        input: { path: "b.txt" },
+      },
+    ]);
   });
 });

@@ -226,6 +226,7 @@ describe.each(stores)("an authority tree on the %s store", (_, open) => {
         target: { kind: "prefix", value: "/repo/" },
       },
     });
+    expect(auth.now(), "exposes injected clock timestamp").toBe(clock.now());
     expect(read, "issued").toMatchObject({
       approvals: [],
       canDelegate: false,
@@ -1320,5 +1321,201 @@ describe.each(stores)("an authority tree on the %s store", (_, open) => {
       "committed"
     );
     live.permit.release();
+  });
+
+  it("finds affecting restrictions across delegation DAGs, expiry, invocation/session scope, and conservative constraints", async () => {
+    const { store } = await open();
+    const clock = manualClock(10_000);
+    const auth = new Authorization({ clock: clock.now, store });
+    const toolScope = (value: string): Scope => ({
+      action: "tool.call",
+      target: { kind: "exact", value },
+    });
+
+    const root = await auth.grant({
+      canDelegate: true,
+      expiresAt: 20_000,
+      holder: exact(ALICE),
+      requestedBy: HOST,
+      scope: { action: "tool.call", target: { kind: "any" } },
+      sessionId: "s1",
+    });
+    await auth.grant({
+      canDelegate: true,
+      expiresAt: 20_000,
+      holder: exact(AGENT),
+      parentIds: [root.id],
+      requestedBy: ALICE,
+      scope: { action: "tool.call", target: { kind: "prefix", value: "ba" } },
+      sessionId: "s1",
+    });
+    const oneUseRoot = await auth.grant({
+      canDelegate: true,
+      holder: exact(ALICE),
+      requestedBy: HOST,
+      scope: toolScope("edit"),
+      usesRemaining: 1,
+    });
+    await auth.grant({
+      holder: exact(AGENT),
+      parentIds: [oneUseRoot.id],
+      requestedBy: ALICE,
+      scope: toolScope("edit"),
+      usesRemaining: 1,
+    });
+    const pendingInv = await auth.request({
+      canDelegate: true,
+      holder: exact(AGENT),
+      invocationId: "inv-only",
+      requestedBy: AGENT,
+      scope: toolScope("write"),
+    });
+    const invGrant = await auth.approve(pendingInv.id, {
+      approver: HOST,
+      rootAuthority: true,
+    });
+
+    const globalDeny = await auth.restrict({
+      kind: "deny",
+      reason: "global bash command constraint",
+      scope: {
+        action: "tool.call",
+        constraints: { command: { op: "commandPrefix", value: "rm" } },
+        constraintsDigest: "digest-1",
+        target: { kind: "exact", value: "bash" },
+      },
+    });
+    const directReq = await auth.restrict({
+      holder: { kind: "match", principalKind: "agent" },
+      kind: "require-direct-grant",
+      reason: "agent needs direct grant for shell prefix",
+      scope: { action: "tool.call", target: { kind: "prefix", value: "sh" } },
+    });
+    await auth.restrict({
+      holder: exact(BOB),
+      kind: "deny",
+      reason: "bob only",
+      scope: { action: "tool.call", target: { kind: "any" } },
+    });
+    const underRoot = await auth.restrict({
+      appliesUnder: root.id,
+      kind: "deny",
+      reason: "under delegating root",
+      scope: {
+        action: "tool.call",
+        target: { kind: "in", values: ["bash", "shell"] },
+      },
+    });
+    const underOneUse = await auth.restrict({
+      appliesUnder: oneUseRoot.id,
+      kind: "deny",
+      reason: "under one-use ancestor",
+      scope: toolScope("edit"),
+    });
+    const underInv = await auth.restrict({
+      appliesUnder: invGrant.id,
+      kind: "require-direct-grant",
+      reason: "under invocation-scoped grant",
+      scope: toolScope("write"),
+    });
+
+    expect(await auth.restrictionsAffecting(AGENT, [])).toEqual([]);
+    const preflightScopes = ["bash", "shell", "edit", "write"].map(toolScope);
+    expect(
+      ids(
+        await auth.restrictionsAffecting(AGENT, preflightScopes, {
+          sessionId: "s1",
+        })
+      )
+    ).toEqual(ids([globalDeny, directReq, underRoot, underOneUse]));
+    expect(
+      ids(
+        await auth.restrictionsAffecting(AGENT, preflightScopes, {
+          invocationId: "inv-only",
+          sessionId: "s1",
+        })
+      )
+    ).toEqual(ids([globalDeny, directReq, underRoot, underOneUse, underInv]));
+    expect(
+      ids(
+        await auth.restrictionsAffecting(AGENT, preflightScopes, {
+          sessionId: "s2",
+        })
+      )
+    ).toEqual(ids([globalDeny, directReq, underOneUse]));
+    expect(
+      ids(
+        await auth.restrictionsAffecting(
+          AGENT,
+          [
+            {
+              action: "tool.call",
+              constraints: { command: { op: "eq", value: "ls" } },
+              constraintsDigest: "digest-2",
+              target: { kind: "exact", value: "bash" },
+            },
+          ],
+          { sessionId: "s1" }
+        )
+      )
+    ).toEqual(ids([underRoot]));
+
+    await auth.liftRestriction(underOneUse.id);
+    const consumed = await auth.authorize(
+      { action: "tool.call", principal: AGENT, target: "edit" },
+      "inv-consume-one-use"
+    );
+    expect(consumed.kind).toBe("permitted");
+    if (consumed.kind === "permitted") {
+      consumed.permit.release();
+    }
+    await auth.restrict({
+      appliesUnder: oneUseRoot.id,
+      kind: "deny",
+      reason: "under exhausted ancestor",
+      scope: toolScope("edit"),
+    });
+    expect(
+      ids(
+        await auth.restrictionsAffecting(AGENT, [toolScope("edit")], {
+          sessionId: "s1",
+        })
+      )
+    ).toEqual([]);
+
+    clock.advance(10_000);
+    expect(
+      ids(
+        await auth.restrictionsAffecting(AGENT, [toolScope("bash")], {
+          sessionId: "s1",
+        })
+      )
+    ).toEqual(ids([globalDeny]));
+
+    const liveRoot = await auth.grant({
+      canDelegate: true,
+      holder: exact(ALICE),
+      requestedBy: HOST,
+      scope: { action: "tool.call", target: { kind: "any" } },
+    });
+    await auth.grant({
+      holder: exact(AGENT),
+      parentIds: [liveRoot.id],
+      requestedBy: ALICE,
+      scope: toolScope("read"),
+    });
+    const underLiveRoot = await auth.restrict({
+      appliesUnder: liveRoot.id,
+      kind: "deny",
+      reason: "under live root",
+      scope: toolScope("read"),
+    });
+    expect(
+      ids(await auth.restrictionsAffecting(AGENT, [toolScope("read")]))
+    ).toEqual(ids([underLiveRoot]));
+    await auth.revoke({ grantId: liveRoot.id, kind: "grant" });
+    expect(
+      ids(await auth.restrictionsAffecting(AGENT, [toolScope("read")]))
+    ).toEqual([]);
   });
 });

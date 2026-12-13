@@ -7,7 +7,7 @@ import { claudeCodeCallCost } from "../claude-code-cost";
 import type { ModelKind, ProviderModelDefinition } from "../model-definition";
 import type { Provider } from "../provider";
 import { fromClaudeCodeListing } from "./claude-code/listing";
-import { spawnRecordedCli } from "./claude-code/spawn";
+import { spawnRecordedCli, trackRecordedCliSpawner } from "./claude-code/spawn";
 import {
   type ClaudeCodeEffort,
   createClaudeCodeTextGenerator,
@@ -16,6 +16,7 @@ import { liveEnvironmentOverlay } from "./environment-overlay";
 
 export type {
   ClaudeCodeDriverOptions,
+  ClaudeCodePromptCacheTtl,
   ClaudeCodeQueryFactory,
 } from "./claude-code/driver";
 // biome-ignore lint/performance/noBarrelFile: Existing provider subpath also exposes its native turn driver and text generator.
@@ -74,6 +75,7 @@ export async function claudeCodeModels({
   const cwd = await mkdtemp(join(tmpdir(), "claude-code-models-"));
   const abortController = new AbortController();
   const abort = () => abortController.abort(signal?.reason);
+  const recordedSpawner = trackRecordedCliSpawner(spawnRecordedCli);
   let warm: WarmQuery | undefined;
   let query: Query | undefined;
   try {
@@ -94,7 +96,7 @@ export async function claudeCodeModels({
         persistSession: false,
         settingSources: [],
         settings: { disableAllHooks: true },
-        spawnClaudeCodeProcess: spawnRecordedCli,
+        spawnClaudeCodeProcess: recordedSpawner.spawn,
         strictMcpConfig: true,
         tools: [],
       },
@@ -116,7 +118,11 @@ export async function claudeCodeModels({
       try {
         warm?.close();
       } finally {
-        await rm(cwd, { force: true, recursive: true });
+        try {
+          await recordedSpawner.stopAll();
+        } finally {
+          await rm(cwd, { force: true, recursive: true });
+        }
       }
     }
   }
@@ -137,7 +143,11 @@ function noMessages(signal: AbortSignal): AsyncIterable<never> {
 
 function isClaudeCodeEffort(value: unknown): value is ClaudeCodeEffort {
   return (
-    value === "low" || value === "medium" || value === "high" || value === "max"
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
   );
 }
 

@@ -2,21 +2,22 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { Models } from "@foundry/models";
+import type { SandboxPipedProcess } from "@foundry/sandbox";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
 import { layout as foundryLayout } from "~/layout";
 import { guardExecution } from "~/lib/providers/account";
 import { ProviderConfiguration } from "~/lib/providers/index";
@@ -28,31 +29,99 @@ import { codex } from "~/providers/codex";
 import { gateway } from "~/providers/gateway";
 import { pi } from "~/providers/pi";
 import { vercel } from "~/providers/vercel";
+import {
+  createTempDirs,
+  DEFAULT_ATTENDED_PROFILE,
+  fakePipedProcess,
+  makeGuestDriverSettings,
+  runDriverTurn,
+  writeExecutable,
+} from "./helpers/provider-fixtures";
 
-const dirs: string[] = [];
+const temps = createTempDirs();
 
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
+function localDriverInput(
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+  overrides: {
+    readonly agentId: string;
+    readonly instructions?: string;
+    readonly modelId: string;
+    readonly sessionId: string;
+  }
+) {
+  return {
+    agentId: overrides.agentId,
+    cwd,
+    env,
+    instructions: overrides.instructions ?? "",
+    modelId: overrides.modelId,
+    sessionId: overrides.sessionId,
+    signal: new AbortController().signal,
+  };
 }
 
-function writeExecutable(path: string, body: string): string {
-  writeFileSync(path, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  chmodSync(path, 0o755);
-  return path;
+async function withLocalDriver(
+  execution:
+    | {
+        readonly env: Readonly<Record<string, string>>;
+        readonly localDriver?: (
+          i: ReturnType<typeof localDriverInput>
+        ) => HarnessTurnDriver | Promise<HarnessTurnDriver>;
+      }
+    | undefined,
+  root: string,
+  overrides: Parameters<typeof localDriverInput>[2],
+  run: (driver: HarnessTurnDriver) => Promise<void>,
+  env = execution?.env ?? {}
+): Promise<void> {
+  if (!execution?.localDriver) {
+    throw new Error(`Expected local driver for ${overrides.agentId}`);
+  }
+  const driver = await execution.localDriver(
+    localDriverInput(root, env, overrides)
+  );
+  try {
+    await run(driver);
+  } finally {
+    await driver.close?.();
+  }
+}
+
+function fakeSandboxProcess(
+  onMessage: (
+    msg: Record<string, unknown>,
+    controls: { finish(): void; send(frame: unknown): void }
+  ) => void
+): SandboxPipedProcess {
+  const { finishExit, proc } = fakePipedProcess();
+  const send = (frame: unknown) =>
+    proc.stdout.write(`${JSON.stringify(frame)}\n`);
+  let buf = "";
+  proc.stdin.on("data", (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line) {
+        onMessage(JSON.parse(line) as Record<string, unknown>, {
+          finish: () => finishExit(0),
+          send,
+        });
+      }
+    }
+  });
+  return proc;
 }
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { force: true, recursive: true });
-  }
+  temps.cleanup();
 });
 
 describe("Marbles local drivers and TextGenerator wiring", () => {
   it("runs local Codex and Pi drivers with scoped env, no ambient leaks, and subscription/API auth", async () => {
-    const root = tempDir("marbles-local-drivers-");
+    const root = temps.tempDir("marbles-local-drivers-");
     vi.stubEnv("AMBIENT_SECRET", "must-not-leak");
     vi.stubEnv("OPENAI_API_KEY", "ambient-openai-key");
     vi.stubEnv("FOUNDRY_PI_API_KEY", "ambient-pi-key");
@@ -124,72 +193,55 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!codexExecution?.localDriver) {
       throw new Error("Expected Codex local driver");
     }
-    const codexDriver = await codexExecution.localDriver({
-      agentId: "agent-codex",
-      cwd: root,
-      env: codexExecution.env,
-      instructions: "Be concise.",
-      modelId: "gpt-6.1-sol",
-      sessionId: "sess-codex",
-      signal: new AbortController().signal,
-    });
-    try {
-      const stream = await codexDriver.run({
-        input: "hello codex",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
+    await withLocalDriver(
+      codexExecution,
+      root,
+      {
+        agentId: "agent-codex",
+        instructions: "Be concise.",
+        modelId: "gpt-6.1-sol",
         sessionId: "sess-codex",
-        signal: new AbortController().signal,
-      });
-      let codexText = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          codexText += part.text;
-        }
+      },
+      async (codexDriver) => {
+        expect(
+          (
+            await runDriverTurn(codexDriver, {
+              input: "hello codex",
+              sessionId: "sess-codex",
+            })
+          ).text
+        ).toBe("codex-local-ok");
+        const codexLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
+          readonly configToml: string | null;
+          readonly env: Record<string, string | null>;
+          readonly methods: {
+            readonly method: string;
+            readonly params?: Record<string, unknown>;
+          }[];
+        };
+        expect(codexLaunch.env.AMBIENT_SECRET).toBeNull();
+        expect(codexLaunch.env.OPENAI_API_KEY).toBe("scoped-openai-key");
+        expect(
+          codexLaunch.env.CODEX_HOME,
+          "API-key Codex turn uses per-user Foundry state dir, never host login dir or shared /tmp parent"
+        ).not.toBe(hostCodexHome);
+        expect(codexLaunch.env.CODEX_HOME).toContain(
+          join(root, ".foundry", "marbles", "accounts", "codex")
+        );
+        expect(codexLaunch.configToml).toContain(
+          'cli_auth_credentials_store = "ephemeral"'
+        );
+        expect(
+          readFileSync(join(hostCodexHome, "auth.json"), "utf8"),
+          "host Codex auth.json remains untouched"
+        ).toBe(hostAuthJson);
+        expect(
+          codexLaunch.methods.find(
+            (entry) => entry.method === "account/login/start"
+          )?.params
+        ).toEqual({ apiKey: "scoped-openai-key", type: "apiKey" });
       }
-      expect(codexText).toBe("codex-local-ok");
-      const codexLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
-        readonly configToml: string | null;
-        readonly env: Record<string, string | null>;
-        readonly methods: {
-          readonly method: string;
-          readonly params?: Record<string, unknown>;
-        }[];
-      };
-      expect(codexLaunch.env.AMBIENT_SECRET).toBeNull();
-      expect(codexLaunch.env.OPENAI_API_KEY).toBe("scoped-openai-key");
-      expect(
-        codexLaunch.env.CODEX_HOME,
-        "API-key Codex turn uses per-user Foundry state dir, never host login dir or shared /tmp parent"
-      ).not.toBe(hostCodexHome);
-      expect(codexLaunch.env.CODEX_HOME).toContain(
-        join(root, ".foundry", "marbles", "accounts", "codex")
-      );
-      expect(codexLaunch.configToml).toContain(
-        'cli_auth_credentials_store = "ephemeral"'
-      );
-      expect(
-        readFileSync(join(hostCodexHome, "auth.json"), "utf8"),
-        "host Codex auth.json remains untouched"
-      ).toBe(hostAuthJson);
-      expect(
-        codexLaunch.methods.find(
-          (entry) => entry.method === "account/login/start"
-        )?.params
-      ).toEqual({ apiKey: "scoped-openai-key", type: "apiKey" });
-    } finally {
-      await codexDriver.close?.();
-    }
+    );
 
     const symlinkHome = join(root, "symlink-home");
     const symlinkDecoy = join(root, "decoy-target");
@@ -202,17 +254,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       join(symlinkHome, ".foundry", "marbles", "accounts", "codex")
     );
     await expect(
-      codexExecution.localDriver({
-        agentId: "agent-codex-symlink",
-        cwd: root,
-        env: { ...codexExecution.env, HOME: symlinkHome },
-        instructions: "",
-        modelId: "gpt-6.1-sol",
-        sessionId: "sess-symlink",
-        signal: new AbortController().signal,
-      }),
+      codexExecution.localDriver(
+        localDriverInput(
+          root,
+          { ...codexExecution.env, HOME: symlinkHome },
+          {
+            agentId: "agent-codex-symlink",
+            modelId: "gpt-6.1-sol",
+            sessionId: "sess-symlink",
+          }
+        )
+      ),
       "symlinked account directory is rejected before writing config or spawning CLI"
-    ).rejects.toThrow("Refusing to use unsafe account directory");
+    ).rejects.toThrow("Refusing to use unsafe directory");
 
     const operatorFoundryRoot = join(root, "operator-foundry");
     const operatorMarbles = join(operatorFoundryRoot, "marbles");
@@ -220,20 +274,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     chmodSync(operatorFoundryRoot, 0o750);
     chmodSync(operatorMarbles, 0o750);
     const openCodexLocalDriver = codexExecution.localDriver;
+    const codexIn = (env: Readonly<Record<string, string>>, suffix: string) =>
+      openCodexLocalDriver(
+        localDriverInput(root, env, {
+          agentId: `agent-codex-${suffix}`,
+          modelId: "gpt-6.1-sol",
+          sessionId: `sess-${suffix}`,
+        })
+      );
     const concurrentDrivers = await Promise.all(
       Array.from({ length: 6 }, (_, index) =>
-        openCodexLocalDriver({
-          agentId: `agent-codex-concurrent-${index}`,
-          cwd: root,
-          env: {
-            ...codexExecution.env,
-            FOUNDRY_ROOT: operatorFoundryRoot,
-          },
-          instructions: "",
-          modelId: "gpt-6.1-sol",
-          sessionId: `sess-concurrent-${index}`,
-          signal: new AbortController().signal,
-        })
+        codexIn(
+          { ...codexExecution.env, FOUNDRY_ROOT: operatorFoundryRoot },
+          `concurrent-${index}`
+        )
       )
     );
     for (const driver of concurrentDrivers) {
@@ -269,44 +323,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       join(operatorAccountDir, "config.toml")
     );
     await expect(
-      codexExecution.localDriver({
-        agentId: "agent-codex-symlink-file",
-        cwd: root,
-        env: {
-          ...codexExecution.env,
-          FOUNDRY_ROOT: operatorFoundryRoot,
-        },
-        instructions: "",
-        modelId: "gpt-6.1-sol",
-        sessionId: "sess-symlink-file",
-        signal: new AbortController().signal,
-      }),
+      codexIn(
+        { ...codexExecution.env, FOUNDRY_ROOT: operatorFoundryRoot },
+        "symlink-file"
+      ),
       "symlinked config.toml target is rejected before atomic rename"
-    ).rejects.toThrow("Refusing to overwrite unsafe account file");
+    ).rejects.toThrow("Refusing to overwrite unsafe file");
 
     const groupWritableRoot = join(root, "group-writable-foundry");
     mkdirSync(groupWritableRoot, { recursive: true });
     chmodSync(groupWritableRoot, 0o770);
     await expect(
-      openCodexLocalDriver({
-        agentId: "agent-codex-gw",
-        cwd: root,
-        env: {
-          ...codexExecution.env,
-          FOUNDRY_ROOT: groupWritableRoot,
-        },
-        instructions: "",
-        modelId: "gpt-6.1-sol",
-        sessionId: "sess-gw",
-        signal: new AbortController().signal,
-      }),
+      codexIn({ ...codexExecution.env, FOUNDRY_ROOT: groupWritableRoot }, "gw"),
       "group-writable FOUNDRY_ROOT is rejected without modifying its mode"
-    ).rejects.toThrow(
-      "Refusing to use group- or world-writable account directory"
-    );
+    ).rejects.toThrow("Refusing to use group- or world-writable directory");
     expect(modeBits(groupWritableRoot)).toBe(0o770);
 
-    const daemonBase = tempDir("m-d-");
+    const daemonBase = temps.tempDir("m-d-");
     const freshDaemonRoot = join(daemonBase, "f");
     const existingGroupRoot = join(daemonBase, "g");
     mkdirSync(existingGroupRoot, { recursive: true });
@@ -334,26 +367,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       modeBits(existingGroupRoot),
       "pre-existing 0o750 FOUNDRY_ROOT preserves its group permissions across daemon startup"
     ).toBe(0o750);
-    const freshKeyedDriver = await openCodexLocalDriver({
-      agentId: "agent-codex-fresh-umask",
-      cwd: root,
-      env: { ...codexExecution.env, FOUNDRY_ROOT: freshDaemonRoot },
-      instructions: "",
-      modelId: "gpt-6.1-sol",
-      sessionId: "sess-fresh-umask",
-      signal: new AbortController().signal,
-    });
-    await freshKeyedDriver.close?.();
-    const existingGroupDriver = await openCodexLocalDriver({
-      agentId: "agent-codex-existing-group",
-      cwd: root,
-      env: { ...codexExecution.env, FOUNDRY_ROOT: existingGroupRoot },
-      instructions: "",
-      modelId: "gpt-6.1-sol",
-      sessionId: "sess-existing-group",
-      signal: new AbortController().signal,
-    });
-    await existingGroupDriver.close?.();
+    await (
+      await codexIn(
+        { ...codexExecution.env, FOUNDRY_ROOT: freshDaemonRoot },
+        "fresh-umask"
+      )
+    ).close?.();
+    await (
+      await codexIn(
+        { ...codexExecution.env, FOUNDRY_ROOT: existingGroupRoot },
+        "existing-group"
+      )
+    ).close?.();
     expect(modeBits(existingGroupRoot)).toBe(0o750);
 
     const codexSubInstance = codex.create({
@@ -371,92 +396,57 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
     });
     const codexSubExec = codexSubInstance.execution;
-    if (!codexSubExec?.localDriver) {
-      throw new Error("Expected Codex subscription local driver");
-    }
-    const codexSubDriver = await codexSubExec.localDriver({
-      agentId: "agent-codex-sub",
-      cwd: root,
-      env: codexSubExec.env,
-      instructions: "",
-      modelId: "gpt-6.1-sol",
-      sessionId: "sess-codex-sub",
-      signal: new AbortController().signal,
-    });
-    try {
-      const subStream = await codexSubDriver.run({
-        input: "hello sub",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
+    await withLocalDriver(
+      codexSubExec,
+      root,
+      {
+        agentId: "agent-codex-sub",
+        modelId: "gpt-6.1-sol",
         sessionId: "sess-codex-sub",
-        signal: new AbortController().signal,
-      });
-      let subText = "";
-      for await (const part of subStream) {
-        if (part.type === "text-delta") {
-          subText += part.text;
-        }
+      },
+      async (codexSubDriver) => {
+        expect(
+          (
+            await runDriverTurn(codexSubDriver, {
+              input: "hello sub",
+              sessionId: "sess-codex-sub",
+            })
+          ).text
+        ).toBe("codex-local-ok");
+        const subLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
+          readonly env: Record<string, string | null>;
+          readonly methods: { readonly method: string }[];
+        };
+        expect(subLaunch.env.CODEX_HOME).toBe(hostCodexHome);
+        expect(
+          subLaunch.methods.map((entry) => entry.method),
+          "local subscription uses native account/read without chatgptAuthTokens override"
+        ).toContain("account/read");
+        expect(subLaunch.methods.map((entry) => entry.method)).not.toContain(
+          "account/login/start"
+        );
       }
-      expect(subText).toBe("codex-local-ok");
-      const subLaunch = JSON.parse(readFileSync(codexLog, "utf8")) as {
-        readonly env: Record<string, string | null>;
-        readonly methods: { readonly method: string }[];
-      };
-      expect(subLaunch.env.CODEX_HOME).toBe(hostCodexHome);
-      expect(
-        subLaunch.methods.map((entry) => entry.method),
-        "local subscription uses native account/read without chatgptAuthTokens override"
-      ).toContain("account/read");
-      expect(subLaunch.methods.map((entry) => entry.method)).not.toContain(
-        "account/login/start"
-      );
-    } finally {
-      await codexSubDriver.close?.();
-    }
+    );
 
-    const codexNonSubDriver = await codexSubExec.localDriver({
-      agentId: "agent-codex-nonsub",
-      cwd: root,
-      env: { ...codexSubExec.env, FAKE_CODEX_ACCOUNT_TYPE: "apiKey" },
-      instructions: "",
-      modelId: "gpt-6.1-sol",
-      sessionId: "sess-codex-nonsub",
-      signal: new AbortController().signal,
-    });
-    try {
-      await expect(
-        codexNonSubDriver.run({
-          input: "should fail",
-          onActivity: async () => undefined,
-          onSessionId: async () => undefined,
-          onToolEvent: async () => undefined,
-          permission: async () => ({ behavior: "deny", message: "unused" }),
-          profile: {
-            allowedTools: [],
-            disallowedTools: [],
-            maxSteps: 5,
-            mode: "attended",
-            unresolved: "ask",
-          },
-          question: async () => ({ outcome: "declined", reason: "unused" }),
-          sessionId: "sess-codex-nonsub",
-          signal: new AbortController().signal,
-        }),
-        "subscription Codex driver rejects non-chatgpt account"
-      ).rejects.toThrow("requires a signed-in ChatGPT subscription");
-    } finally {
-      await codexNonSubDriver.close?.();
-    }
+    await withLocalDriver(
+      codexSubExec,
+      root,
+      {
+        agentId: "agent-codex-nonsub",
+        modelId: "gpt-6.1-sol",
+        sessionId: "sess-codex-nonsub",
+      },
+      async (codexNonSubDriver) => {
+        await expect(
+          runDriverTurn(codexNonSubDriver, {
+            input: "should fail",
+            sessionId: "sess-codex-nonsub",
+          }),
+          "subscription Codex driver rejects non-chatgpt account"
+        ).rejects.toThrow("requires a signed-in ChatGPT subscription");
+      },
+      { ...(codexSubExec?.env ?? {}), FAKE_CODEX_ACCOUNT_TYPE: "apiKey" }
+    );
 
     const corruptCodexHome = join(root, "corrupt-codex");
     mkdirSync(corruptCodexHome, { recursive: true });
@@ -529,70 +519,49 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(piInstance.execution?.localDriver).toBeTypeOf("function");
     expect(piInstance.execution?.driver).toBeTypeOf("function");
 
-    const piExecution = piInstance.execution;
-    if (!piExecution?.localDriver) {
-      throw new Error("Expected Pi local driver");
-    }
-    const piDriver = await piExecution.localDriver({
-      agentId: "agent-pi",
-      cwd: root,
-      env: piExecution.env,
-      instructions: "Help locally.",
-      modelId: "anthropic/claude-sonnet-4-5",
-      sessionId: "sess-pi",
-      signal: new AbortController().signal,
-    });
-    try {
-      const stream = await piDriver.run({
-        input: "hello pi",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
+    await withLocalDriver(
+      piInstance.execution,
+      root,
+      {
+        agentId: "agent-pi",
+        instructions: "Help locally.",
+        modelId: "anthropic/claude-sonnet-4-5",
         sessionId: "sess-pi",
-        signal: new AbortController().signal,
-      });
-      let piText = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          piText += part.text;
-        }
+      },
+      async (piDriver) => {
+        expect(
+          (
+            await runDriverTurn(piDriver, {
+              input: "hello pi",
+              sessionId: "sess-pi",
+            })
+          ).text
+        ).toBe("pi-local-ok");
+        const piLaunch = JSON.parse(readFileSync(piLog, "utf8")) as {
+          readonly env: Record<string, string | null>;
+          readonly extExists: boolean;
+          readonly sessionDir: string | null;
+        };
+        expect(piLaunch.env.AMBIENT_SECRET).toBeNull();
+        expect(piLaunch.env.FOUNDRY_PI_API_KEY).toBe("scoped-pi-key");
+        expect(piLaunch.env.PI_SKIP_VERSION_CHECK).toBe("1");
+        expect(piLaunch.env.PI_TELEMETRY).toBe("0");
+        expect(
+          piLaunch.env.PI_CODING_AGENT_DIR,
+          "explicit API-key Pi uses per-user Foundry state dir, not host dir"
+        ).not.toBe(hostPiDir);
+        expect(piLaunch.env.PI_CODING_AGENT_DIR).toContain(
+          join(root, ".foundry", "marbles", "accounts", "pi")
+        );
+        expect(piLaunch.extExists).toBe(true);
+        expect(piLaunch.sessionDir).toBe(
+          join(piLaunch.env.PI_CODING_AGENT_DIR ?? "", "sessions")
+        );
+        expect(readFileSync(join(hostPiDir, "auth.json"), "utf8")).toBe(
+          '{"host":"sentinel"}'
+        );
       }
-      expect(piText).toBe("pi-local-ok");
-      const piLaunch = JSON.parse(readFileSync(piLog, "utf8")) as {
-        readonly env: Record<string, string | null>;
-        readonly extExists: boolean;
-        readonly sessionDir: string | null;
-      };
-      expect(piLaunch.env.AMBIENT_SECRET).toBeNull();
-      expect(piLaunch.env.FOUNDRY_PI_API_KEY).toBe("scoped-pi-key");
-      expect(piLaunch.env.PI_SKIP_VERSION_CHECK).toBe("1");
-      expect(piLaunch.env.PI_TELEMETRY).toBe("0");
-      expect(
-        piLaunch.env.PI_CODING_AGENT_DIR,
-        "explicit API-key Pi uses per-user Foundry state dir, not host dir"
-      ).not.toBe(hostPiDir);
-      expect(piLaunch.env.PI_CODING_AGENT_DIR).toContain(
-        join(root, ".foundry", "marbles", "accounts", "pi")
-      );
-      expect(piLaunch.extExists).toBe(true);
-      expect(piLaunch.sessionDir).toBe(
-        join(piLaunch.env.PI_CODING_AGENT_DIR ?? "", "sessions")
-      );
-      expect(readFileSync(join(hostPiDir, "auth.json"), "utf8")).toBe(
-        '{"host":"sentinel"}'
-      );
-    } finally {
-      await piDriver.close?.();
-    }
+    );
 
     const claudeLog = join(root, "claude-launch.json");
     const fakeClaudeBin = writeExecutable(
@@ -604,17 +573,24 @@ if (process.argv.slice(2).join(" ") === "auth status --json") {
   process.exit(0);
 }
 const logPath = ${JSON.stringify(claudeLog)};
-writeFileSync(logPath, JSON.stringify({
+const seen = {
+  argv: process.argv.slice(2),
   cwd: process.cwd(),
   env: {
     AMBIENT_SECRET: process.env.AMBIENT_SECRET ?? null,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
+    CLAUDE_CODE_PROMPT_CACHE_TTL: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL ?? null,
+    MCP_CONNECTION_NONBLOCKING: process.env.MCP_CONNECTION_NONBLOCKING ?? null,
   },
-}));
+  initialize: null,
+};
+writeFileSync(logPath, JSON.stringify(seen));
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const req = JSON.parse(line);
   if (req.type === "control_request" && req.request?.subtype === "initialize") {
+    seen.initialize = req.request;
+    writeFileSync(logPath, JSON.stringify(seen));
     send({
       type: "control_response",
       response: { request_id: req.request_id, response: { commands: [], models: [] }, subtype: "success" },
@@ -658,6 +634,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       "Claude Code subscription assertAccount rejects non-subscription auth"
     ).rejects.toThrow("requires a signed-in Claude subscription");
 
+    vi.stubEnv("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h");
+    vi.stubEnv("MCP_CONNECTION_NONBLOCKING", "0");
     const claudeKeyInstance = claudeCode.create({
       env: {
         HOME: root,
@@ -667,56 +645,243 @@ for await (const line of createInterface({ input: process.stdin })) {
       id: "claude-key",
       models: [{ id: "sonnet", kind: "text", modelId: "sonnet" }],
       scope: "workspace",
-      settings: { apiKey: "MY_CLAUDE_KEY", binPath: fakeClaudeBin },
+      settings: {
+        apiKey: "MY_CLAUDE_KEY",
+        binPath: fakeClaudeBin,
+        effort: "xhigh",
+        promptCacheTtl: "1h",
+      },
     });
+    expect(
+      claudeCode.settings.safeParse({
+        effort: "xhigh",
+        promptCacheTtl: "1h",
+      }).success,
+      "Claude Code plugin settings accept effort=xhigh and promptCacheTtl"
+    ).toBe(true);
     const claudeExecution = claudeKeyInstance.execution;
-    if (!claudeExecution?.localDriver) {
-      throw new Error("Expected Claude Code local driver");
+    if (!claudeExecution) {
+      throw new Error("Expected Claude Code execution");
     }
-    const claudeDriver = await claudeExecution.localDriver({
-      agentId: "agent-claude",
-      cwd: root,
-      env: claudeExecution.env,
-      instructions: "Help locally.",
-      modelId: "sonnet",
-      sessionId: "sess-claude",
-      signal: new AbortController().signal,
+    await withLocalDriver(
+      claudeExecution,
+      root,
+      {
+        agentId: "agent-claude",
+        instructions: "Help locally.",
+        modelId: "sonnet",
+        sessionId: "sess-claude",
+      },
+      async (claudeDriver) => {
+        expect(
+          (
+            await runDriverTurn(claudeDriver, {
+              input: "hello claude",
+              nativeSessionId: "11111111-1111-4111-8111-111111111111",
+              sessionId: "sess-claude",
+            })
+          ).text
+        ).toBe("claude-local-ok");
+        const claudeLaunch = JSON.parse(readFileSync(claudeLog, "utf8")) as {
+          readonly argv: readonly string[];
+          readonly env: Record<string, string | null>;
+          readonly initialize: Record<string, unknown> | null;
+        };
+        expect(claudeLaunch.env).toEqual({
+          AMBIENT_SECRET: null,
+          ANTHROPIC_API_KEY: "scoped-anthropic-key",
+          CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+          MCP_CONNECTION_NONBLOCKING: "0",
+        });
+        expect(
+          claudeLaunch.argv,
+          "local Claude driver passes effort=xhigh"
+        ).toContain("--effort=xhigh");
+        expect(
+          claudeLaunch.initialize,
+          "local Claude driver uses preset+append systemPrompt with snapshot: true instead of raw string replacement"
+        ).toMatchObject({
+          appendSystemPrompt: "Help locally.",
+          systemPromptSnapshot: true,
+        });
+        expect(claudeLaunch.initialize?.systemPrompt).toBeUndefined();
+      }
+    );
+
+    const guestSettings = (
+      harness: "claude-code" | "pi",
+      modelId: string,
+      sessionId: string,
+      container: Record<string, unknown>
+    ) =>
+      makeGuestDriverSettings({
+        agentId: `agent-${harness}-guest`,
+        container: {
+          commands: {
+            exec: vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" })),
+          },
+          env: {},
+          files: { copyIn: vi.fn(async () => undefined) },
+          ...container,
+        } as never,
+        harness,
+        hostCwd: root,
+        modelId,
+        sessionId,
+      });
+
+    const guestClaudeRequests: {
+      readonly argv: readonly string[];
+      readonly env?: Readonly<Record<string, string>>;
+      initialize?: Record<string, unknown>;
+    }[] = [];
+    if (!claudeExecution.driver) {
+      throw new Error("Expected Claude Code guest driver");
+    }
+    const guestClaudeDriver = await claudeExecution.driver({
+      auth: { apiKey: "guest-anthropic-key", kind: "apiKey" },
+      guest: {
+        environment: {
+          ANTHROPIC_API_KEY: "guest-anthropic-key",
+          CLAUDE_CONFIG_DIR: "/state/claude",
+        },
+        executable: "/opt/foundry/bin/claude",
+      },
+      settings: guestSettings("claude-code", "sonnet", "sess-claude-guest", {
+        processes: {
+          spawn: vi.fn(async (argv, opts) => {
+            const entry: {
+              readonly argv: readonly string[];
+              readonly env?: Readonly<Record<string, string>>;
+              initialize?: Record<string, unknown>;
+            } = { argv, env: opts?.environment };
+            guestClaudeRequests.push(entry);
+            return fakeSandboxProcess((msg, { finish, send }) => {
+              if (
+                msg.type === "control_request" &&
+                (msg.request as Record<string, unknown> | null)?.subtype ===
+                  "initialize"
+              ) {
+                entry.initialize = msg.request as Record<string, unknown>;
+                send({
+                  response: {
+                    request_id: msg.request_id,
+                    response: { commands: [], models: [] },
+                    subtype: "success",
+                  },
+                  type: "control_response",
+                });
+              } else if (msg.type === "user") {
+                send({
+                  is_error: false,
+                  result: "claude-guest-ok",
+                  session_id: "22222222-2222-4222-8222-222222222222",
+                  subtype: "success",
+                  type: "result",
+                });
+                finish();
+              }
+            });
+          }),
+        },
+      }),
     });
     try {
-      const stream = await claudeDriver.run({
-        input: "hello claude",
-        onActivity: async () => undefined,
-        onSessionId: async () => undefined,
-        onToolEvent: async () => undefined,
-        permission: async () => ({ behavior: "deny", message: "unused" }),
-        profile: {
-          allowedTools: [],
-          disallowedTools: [],
-          maxSteps: 5,
-          mode: "attended",
-          unresolved: "ask",
-        },
-        question: async () => ({ outcome: "declined", reason: "unused" }),
-        sessionId: "sess-claude",
-        signal: new AbortController().signal,
+      expect(
+        (
+          await runDriverTurn(guestClaudeDriver, {
+            input: "hello guest claude",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            sessionId: "sess-claude-guest",
+          })
+        ).text
+      ).toBe("claude-guest-ok");
+      expect(
+        guestClaudeRequests[0]?.env,
+        "guest Claude driver forwards promptCacheTtl and MCP_CONNECTION_NONBLOCKING=0"
+      ).toMatchObject({
+        ANTHROPIC_API_KEY: "guest-anthropic-key",
+        CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+        MCP_CONNECTION_NONBLOCKING: "0",
       });
-      let claudeText = "";
-      for await (const part of stream) {
-        if (part.type === "text-delta") {
-          claudeText += part.text;
-        }
-      }
-      expect(claudeText).toBe("claude-local-ok");
-      const claudeLaunch = JSON.parse(readFileSync(claudeLog, "utf8")) as {
-        readonly env: Record<string, string | null>;
-      };
-      expect(claudeLaunch.env).toEqual({
-        AMBIENT_SECRET: null,
-        ANTHROPIC_API_KEY: "scoped-anthropic-key",
-      });
+      expect(
+        guestClaudeRequests[0]?.initialize,
+        "guest Claude driver uses preset systemPrompt with snapshot: true when instructions are empty"
+      ).toMatchObject({ systemPromptSnapshot: true });
+      expect(
+        guestClaudeRequests[0]?.initialize?.appendSystemPrompt
+      ).toBeUndefined();
+      expect(guestClaudeRequests[0]?.initialize?.systemPrompt).toBeUndefined();
     } finally {
-      await claudeDriver.close?.();
+      await guestClaudeDriver?.close?.();
     }
+
+    const piGuestExecCalls: string[][] = [];
+    const piGuestCopied: string[] = [];
+    const piGuestDriver = await FIRST_PARTY_DRIVERS.pi({
+      auth: { apiKey: "guest-pi-key", kind: "apiKey" },
+      guest: {
+        environment: {
+          FOUNDRY_PI_API_KEY: "guest-pi-key",
+          PI_CODING_AGENT_DIR: "/state/pi",
+        },
+        executable: "/opt/foundry/pi/pi",
+      },
+      settings: guestSettings(
+        "pi",
+        "anthropic/claude-sonnet-4-5",
+        "sess-pi-guest",
+        {
+          commands: {
+            exec: vi.fn(async (argv: string[]) => {
+              piGuestExecCalls.push(argv);
+              return { exitCode: 0, stderr: "", stdout: "" };
+            }),
+          },
+          files: {
+            copyIn: vi.fn(async (files: Record<string, Uint8Array>) => {
+              piGuestCopied.push(...Object.keys(files));
+            }),
+          },
+          processes: {
+            spawn: vi.fn(async () =>
+              fakeSandboxProcess((msg, { finish, send }) => {
+                if (msg.type === "get_state") {
+                  send({
+                    data: { sessionId: "pi-guest-1" },
+                    id: msg.id,
+                    success: true,
+                    type: "response",
+                  });
+                } else if (msg.type === "prompt") {
+                  send({
+                    data: { disposition: "started" },
+                    id: msg.id,
+                    success: true,
+                    type: "response",
+                  });
+                  send({ aborted: false, type: "agent_settled" });
+                  finish();
+                }
+              })
+            ),
+          },
+        }
+      ),
+    });
+    const { parts: piGuestParts } = await runDriverTurn(piGuestDriver, {
+      input: "hello guest pi",
+      sessionId: "sess-pi-guest",
+    });
+    await piGuestDriver.close?.();
+    expect(piGuestParts.length).toBeGreaterThan(0);
+    expect(piGuestCopied, "guest Pi wrote extension file").toEqual([
+      "/state/pi/foundry-tools.mjs",
+    ]);
+    expect(
+      piGuestExecCalls,
+      "guest Pi cleans up extension file on turn completion/close"
+    ).toContainEqual(["rm", "-f", "/state/pi/foundry-tools.mjs"]);
 
     let liveKey = "initial-key";
     const guarded = guardExecution(
@@ -728,21 +893,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
     liveKey = "drifted-key";
     await expect(
-      guarded.localDriver?.({
-        agentId: "agent-claude",
-        cwd: root,
-        env: guarded.env,
-        instructions: "",
-        modelId: "sonnet",
-        sessionId: "sess-drift",
-        signal: new AbortController().signal,
-      }),
+      guarded.localDriver?.(
+        localDriverInput(root, guarded.env, {
+          agentId: "agent-claude",
+          modelId: "sonnet",
+          sessionId: "sess-drift",
+        })
+      ),
       "local driver refuses when ambient account environment drifted"
     ).rejects.toMatchObject({ code: "PROVIDER_ENVIRONMENT_CHANGED" });
   });
 
   it("wires TextGenerator on Claude Code, Codex, Vercel, and Gateway plugins and Models resolutions", async () => {
-    const root = tempDir("marbles-text-gen-");
+    const root = temps.tempDir("marbles-text-gen-");
     vi.stubEnv("AMBIENT_SECRET", "must-not-leak");
 
     const fakeClaudeBin = writeExecutable(
@@ -834,23 +997,23 @@ else process.stdout.write(payload);`
     expect(vercelInstance.textGenerator).toBeDefined();
     expect(gatewayInstance.textGenerator).toBeDefined();
 
-    const claudeDefault = await claudeInstance.textGenerator?.generate({
-      prompt: "ping",
+    const objSchema = z.object({
+      key: z.string(),
+      leak: z.string(),
+      model: z.string(),
     });
-    expect(claudeDefault?.text).toBe(
-      "claude:claude-haiku-4-5:claude-scoped-key:clean"
-    );
-
-    const claudeObj = await claudeInstance.textGenerator?.generateObject({
-      modelId: "sonnet",
-      prompt: "ping",
-      schema: z.object({
-        key: z.string(),
-        leak: z.string(),
-        model: z.string(),
-      }),
-    });
-    expect(claudeObj?.output).toEqual({
+    expect(
+      (await claudeInstance.textGenerator?.generate({ prompt: "ping" }))?.text
+    ).toBe("claude:claude-haiku-4-5:claude-scoped-key:clean");
+    expect(
+      (
+        await claudeInstance.textGenerator?.generateObject({
+          modelId: "sonnet",
+          prompt: "ping",
+          schema: objSchema,
+        })
+      )?.output
+    ).toEqual({
       key: "claude-scoped-key",
       leak: "clean",
       model: "claude-sonnet-4-5",
@@ -860,21 +1023,17 @@ else process.stdout.write(payload);`
       providers: [claudeInstance.provider, codexInstance.provider],
     });
     using codexRoute = models.resolve("text", "codex/sol");
-    const codexViaResolution = await codexRoute.textGenerator?.generate({
-      prompt: "ping",
-    });
-    expect(codexViaResolution?.text).toBe(
-      "codex:gpt-6.1-sol:codex-scoped-key:clean"
-    );
-    const codexObj = await codexRoute.textGenerator?.generateObject({
-      prompt: "ping",
-      schema: z.object({
-        key: z.string(),
-        leak: z.string(),
-        model: z.string(),
-      }),
-    });
-    expect(codexObj?.output).toEqual({
+    expect(
+      (await codexRoute.textGenerator?.generate({ prompt: "ping" }))?.text
+    ).toBe("codex:gpt-6.1-sol:codex-scoped-key:clean");
+    expect(
+      (
+        await codexRoute.textGenerator?.generateObject({
+          prompt: "ping",
+          schema: objSchema,
+        })
+      )?.output
+    ).toEqual({
       key: "codex-scoped-key",
       leak: "clean",
       model: "gpt-6.1-sol",
@@ -946,96 +1105,65 @@ else process.stdout.write(payload);`
     ).toHaveBeenCalledOnce();
     await concurrentModels.dispose();
 
+    const emptyCaps: HarnessTurnDriver["capabilities"] = {
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: false,
+      nativeCodingTools: true,
+      nativeQuestions: false,
+      resume: false,
+      steering: false,
+      supportedRuntimeModes: ["approval-required"],
+    };
+    const emptyStream = (): Promise<AsyncIterable<never>> =>
+      Promise.resolve({
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            Promise.resolve({ done: true as const, value: undefined }),
+        }),
+      });
+    const localLaunch = (sessionId: string) =>
+      localDriverInput(root, {}, { agentId: "a", modelId: "m1", sessionId });
+
     class PrototypeDriver implements HarnessTurnDriver {
       readonly id = "proto";
       closed = false;
       interrupted = false;
-
-      get capabilities(): HarnessTurnDriver["capabilities"] {
-        return {
-          deferredApprovals: true,
-          interruption: true,
-          nativeAutoReview: false,
-          nativeCodingTools: true,
-          nativeQuestions: false,
-          resume: false,
-          steering: false,
-          supportedRuntimeModes: ["approval-required"],
-        };
+      get capabilities() {
+        return emptyCaps;
       }
-
-      async close(): Promise<void> {
+      async close() {
         this.closed = true;
       }
-
-      async interrupt(): Promise<void> {
+      async interrupt() {
         this.interrupted = true;
       }
-
-      run(): Promise<AsyncIterable<never>> {
-        return Promise.resolve({
-          [Symbol.asyncIterator]: () => ({
-            next: () =>
-              Promise.resolve({ done: true as const, value: undefined }),
-          }),
-        });
-      }
+      run = emptyStream;
     }
 
     const protoInstance = new PrototypeDriver();
     const guardedProto = guardExecution(
       "proto-ambient",
-      {
-        env: {},
-        harness: "proto",
-        localDriver: () => protoInstance,
-      },
+      { env: {}, harness: "proto", localDriver: () => protoInstance },
       ["PROTO_KEY"],
       { PROTO_KEY: "a" },
       () => ({ PROTO_KEY: "a" })
     );
-    const wrappedProto = await guardedProto.localDriver?.({
-      agentId: "a",
-      cwd: root,
-      env: {},
-      instructions: "",
-      modelId: "m1",
-      sessionId: "s1",
-      signal: new AbortController().signal,
-    });
+    const wrappedProto = await guardedProto.localDriver?.(localLaunch("s1"));
     expect(wrappedProto?.capabilities.interruption).toBe(true);
     await wrappedProto?.interrupt?.();
     await wrappedProto?.close?.();
     expect(
-      protoInstance.interrupted,
-      "guardExecution preserves prototype interrupt with receiver this"
-    ).toBe(true);
-    expect(
-      protoInstance.closed,
-      "guardExecution preserves prototype close with receiver this"
-    ).toBe(true);
+      [protoInstance.interrupted, protoInstance.closed],
+      "guardExecution preserves prototype interrupt and close with receiver this"
+    ).toEqual([true, true]);
 
     const frozenPlainClose = vi.fn(async () => undefined);
     const frozenPlainDriver: HarnessTurnDriver = Object.freeze({
-      capabilities: {
-        deferredApprovals: true,
-        interruption: true,
-        nativeAutoReview: false,
-        nativeCodingTools: true,
-        nativeQuestions: false,
-        resume: false,
-        steering: false,
-        supportedRuntimeModes: ["approval-required"] as const,
-      },
+      capabilities: emptyCaps,
       close: frozenPlainClose,
       id: "frozen-plain",
-      run: () =>
-        Promise.resolve({
-          [Symbol.asyncIterator]: () => ({
-            next: () =>
-              Promise.resolve({ done: true as const, value: undefined }),
-          }),
-        }),
+      run: emptyStream,
     });
     const guardedFrozen = guardExecution(
       "frozen-ambient",
@@ -1048,37 +1176,21 @@ else process.stdout.write(payload);`
       { FROZEN_KEY: "a" },
       () => ({ FROZEN_KEY: "a" })
     );
-    const wrappedFrozen = await guardedFrozen.localDriver?.({
-      agentId: "a",
-      cwd: root,
-      env: {},
-      instructions: "",
-      modelId: "m1",
-      sessionId: "s-frozen",
-      signal: new AbortController().signal,
-    });
+    const openFrozen = guardedFrozen.localDriver;
+    if (!openFrozen) {
+      throw new Error("Expected guarded frozen driver");
+    }
+    const wrappedFrozen = await openFrozen(localLaunch("s-frozen"));
     expect(
-      wrappedFrozen?.capabilities.interruption,
+      wrappedFrozen.capabilities.interruption,
       "guardDriver wraps frozen plain driver without Proxy invariant TypeError"
     ).toBe(true);
-    await wrappedFrozen?.run({
+    await runDriverTurn(wrappedFrozen, {
       input: "hi",
-      onActivity: async () => undefined,
-      onSessionId: async () => undefined,
-      onToolEvent: async () => undefined,
-      permission: async () => ({ behavior: "deny", message: "unused" }),
-      profile: {
-        allowedTools: [],
-        disallowedTools: [],
-        maxSteps: 1,
-        mode: "attended",
-        unresolved: "ask",
-      },
-      question: async () => ({ outcome: "declined", reason: "unused" }),
+      profile: { ...DEFAULT_ATTENDED_PROFILE, maxSteps: 1 },
       sessionId: "s-frozen",
-      signal: new AbortController().signal,
     });
-    await wrappedFrozen?.close?.();
+    await wrappedFrozen.close?.();
     expect(frozenPlainClose).toHaveBeenCalledOnce();
 
     let liveAmbientKey = "ambient-initial";
@@ -1142,5 +1254,61 @@ else process.stdout.write(payload);`
     await configModels.dispose();
 
     await models.dispose();
+  });
+
+  it("exports hardened localSpawn and widened isolatedAccountDir for custom namespaces", async () => {
+    const root = temps.tempDir("marbles-local-seams-");
+    const env = { FOUNDRY_HOME: root, HOME: root };
+
+    const hermesA = isolatedAccountDir("hermes", "secret-1", env);
+    const hermesA2 = isolatedAccountDir("hermes", "secret-1", env);
+    const hermesB = isolatedAccountDir("hermes", "secret-2", env);
+    const antigravity = isolatedAccountDir("antigravity-1", "secret-1", env);
+
+    expect(hermesA).toBe(hermesA2);
+    expect(hermesA).not.toBe(hermesB);
+    expect(hermesA).not.toBe(antigravity);
+    expect(hermesA).toContain("/accounts/hermes/");
+    expect(antigravity).toContain("/accounts/antigravity-1/");
+    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask check for 0o700 private directory.
+    expect(lstatSync(hermesA).mode & 0o777).toBe(0o700);
+
+    for (const invalid of [
+      "",
+      "../evil",
+      "a/b",
+      "Hermes",
+      "foo_bar",
+      "foo bar",
+      ".hidden",
+    ]) {
+      expect(
+        () => isolatedAccountDir(invalid, "secret-1", env),
+        `rejects invalid namespace "${invalid}"`
+      ).toThrow("Invalid account namespace");
+    }
+
+    const spawner = localSpawn({
+      BASE_VAR: "base-wins",
+      PATH: process.env.PATH ?? "",
+    });
+    const proc = await spawner(
+      [
+        process.execPath,
+        "-e",
+        "process.stdout.write(JSON.stringify({ base: process.env.BASE_VAR, extra: process.env.EXTRA_VAR }))",
+      ],
+      {
+        cwd: root,
+        env: { BASE_VAR: "driver-loses", EXTRA_VAR: "kept" },
+        signal: new AbortController().signal,
+      }
+    );
+    const stdout = await new Response(proc.stdout).text();
+    expect((await proc.exited).exitCode).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({
+      base: "base-wins",
+      extra: "kept",
+    });
   });
 });

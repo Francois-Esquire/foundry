@@ -7,12 +7,13 @@ import {
   type HarnessPermissionRequest,
   type HarnessPermissionResult,
   isHarnessQuestionTool,
+  toolPermissionMeta,
 } from "@foundry/core/agents";
 import { isDeepEqualData } from "ai";
 import type { ClaimedToolPermit } from "../harness/mcp-tool-server";
 import { record } from "../harness/payload";
+import { createPermitScope } from "../harness/permit-scope";
 import { answerClaudeQuestion } from "../harness/questions";
-import { toolPermissionMeta } from "../harness/tool-meta";
 import {
   type DriverRun,
   type ToolReport,
@@ -31,10 +32,9 @@ const FOUNDRY_MCP_PREFIX = "mcp__foundry__";
 interface TrackedClaudePermit {
   readonly activityId?: string;
   claimed: boolean;
-  readonly cleanup: () => void;
   readonly hasUpdatedInput: boolean;
-  readonly hostName?: string;
-  readonly inputSnapshot?: unknown;
+  readonly hostName: string;
+  readonly inputSnapshot: unknown;
   readonly permit: Extract<HarnessPermissionResult, { behavior: "allow" }>;
   readonly toolCallId: string;
   readonly updatedInputSnapshot?: unknown;
@@ -136,6 +136,9 @@ export function createClaudeTools({
       result: await run.permission({
         ...request,
         ...toolPermissionMeta(hostTool, {
+          ...(run.agentGeneration === undefined
+            ? {}
+            : { agentGeneration: run.agentGeneration }),
           agentId,
           input: request.input,
           sessionId: request.sessionId,
@@ -146,63 +149,24 @@ export function createClaudeTools({
     };
   };
 
-  const activePermits = new Map<string, TrackedClaudePermit>();
-  let releasedAll = false;
+  const permits = createPermitScope<TrackedClaudePermit | undefined>({
+    disposeOnAbort: true,
+    signal,
+  });
 
   const releasePermit = (toolCallId: string) => {
-    const tracked = activePermits.get(toolCallId);
-    if (!tracked) {
-      return;
-    }
-    activePermits.delete(toolCallId);
-    tracked.cleanup();
-    tracked.permit.release?.();
+    permits.release(toolCallId);
   };
 
-  const releaseAll = () => {
-    releasedAll = true;
-    for (const toolCallId of [...activePermits.keys()]) {
-      releasePermit(toolCallId);
-    }
-  };
   const cleanup = () => {
-    signal.removeEventListener("abort", releaseAll);
-    releaseAll();
-  };
-
-  const storePermit = (
-    toolCallId: string,
-    permit: Extract<HarnessPermissionResult, { behavior: "allow" }>,
-    detach: () => void,
-    host?: {
-      readonly hasUpdatedInput: boolean;
-      readonly inputSnapshot: unknown;
-      readonly name: string;
-      readonly updatedInputSnapshot?: unknown;
-    }
-  ) => {
-    const activityId = toolActivities.get(toolCallId);
-    activePermits.set(toolCallId, {
-      ...(activityId === undefined ? {} : { activityId }),
-      claimed: false,
-      cleanup: detach,
-      hasUpdatedInput: host?.hasUpdatedInput ?? false,
-      ...(host === undefined
-        ? {}
-        : {
-            hostName: host.name,
-            inputSnapshot: host.inputSnapshot,
-            updatedInputSnapshot: host.updatedInputSnapshot,
-          }),
-      permit,
-      toolCallId,
-    });
+    permits.dispose();
   };
 
   const trackHostPermit = (
     toolCallId: string,
     permit: Extract<HarnessPermissionResult, { behavior: "allow" }>,
     hostName: string,
+    requestSignal?: AbortSignal,
     rawInput?: unknown
   ): boolean => {
     const inputClone = cloneSnapshot(rawInput ?? {});
@@ -218,13 +182,20 @@ export function createClaudeTools({
       updatedClone === undefined
         ? permit
         : { ...permit, updatedInput: updatedClone.value };
-    storePermit(toolCallId, isolatedPermit, () => undefined, {
-      hasUpdatedInput: updatedClone !== undefined,
-      inputSnapshot: inputClone.value,
-      name: hostName,
-      updatedInputSnapshot: updatedClone?.value,
+    const activityId = toolActivities.get(toolCallId);
+    return permits.hold(toolCallId, isolatedPermit, {
+      meta: {
+        ...(activityId === undefined ? {} : { activityId }),
+        claimed: false,
+        hasUpdatedInput: updatedClone !== undefined,
+        hostName,
+        inputSnapshot: inputClone.value,
+        permit: isolatedPermit,
+        toolCallId,
+        updatedInputSnapshot: updatedClone?.value,
+      },
+      ...(requestSignal === undefined ? {} : { signal: requestSignal }),
     });
-    return true;
   };
 
   const trackPermit = (
@@ -234,34 +205,29 @@ export function createClaudeTools({
     requestSignal?: AbortSignal,
     rawInput?: unknown
   ): boolean => {
-    if (releasedAll || signal.aborted || requestSignal?.aborted) {
+    if (permits.closed || signal.aborted || requestSignal?.aborted) {
       permit.release?.();
       return false;
     }
-    releasePermit(toolCallId);
+    permits.release(toolCallId);
     if (hostName !== undefined) {
-      return trackHostPermit(toolCallId, permit, hostName, rawInput);
-    }
-    if (permit.signal !== undefined) {
-      if (permit.signal.aborted) {
-        permit.release?.();
-        onBuiltinPermitAbort?.();
-        return false;
-      }
-      const onAbort = () => {
-        releasePermit(toolCallId);
-        onBuiltinPermitAbort?.();
-      };
-      permit.signal.addEventListener("abort", onAbort, { once: true });
-      storePermit(toolCallId, permit, () =>
-        permit.signal?.removeEventListener("abort", onAbort)
+      return trackHostPermit(
+        toolCallId,
+        permit,
+        hostName,
+        requestSignal,
+        rawInput
       );
-      return true;
     }
-    if (permit.release !== undefined) {
-      storePermit(toolCallId, permit, () => undefined);
-    }
-    return true;
+    return permits.hold(toolCallId, permit, {
+      ...(onBuiltinPermitAbort === undefined
+        ? {}
+        : {
+            onAbort: onBuiltinPermitAbort,
+            onAlreadyAborted: onBuiltinPermitAbort,
+          }),
+      ...(requestSignal === undefined ? {} : { signal: requestSignal }),
+    });
   };
 
   const claimPermit = (
@@ -272,7 +238,7 @@ export function createClaudeTools({
     if (requestedToolCallId === undefined) {
       return undefined;
     }
-    const matched = activePermits.get(requestedToolCallId);
+    const matched = permits.get(requestedToolCallId);
     if (!matched || matched.claimed) {
       return undefined;
     }
@@ -311,13 +277,53 @@ export function createClaudeTools({
     };
   };
 
-  signal.addEventListener("abort", releaseAll, { once: true });
-
   const markDeferredInterrupt = (toolCallId?: string) => {
     deferredInterrupt = true;
     if (toolCallId !== undefined) {
       deferredToolCallIds.add(toolCallId);
     }
+  };
+
+  type PermissionOutcome =
+    | { readonly decision: "allow"; readonly updatedInput?: unknown }
+    | {
+        readonly decision: "deny";
+        readonly deferred?: boolean;
+        readonly reason: string;
+      };
+
+  const evaluatePermission = async (
+    request: HarnessPermissionRequest,
+    normalizedCall: ToolCall,
+    mcpServer?: unknown
+  ): Promise<PermissionOutcome> => {
+    const { hostName, result } = await permission(request, mcpServer);
+    if (result.behavior === "deny") {
+      if (result.deferred === true && result.interrupt === true) {
+        markDeferredInterrupt(request.toolCallId);
+        return { decision: "deny", deferred: true, reason: result.message };
+      }
+      await report({
+        ...normalizedCall,
+        outcome: "denied",
+        reason: result.message,
+      });
+      return { decision: "deny", reason: result.message };
+    }
+    if (
+      !trackPermit(
+        request.toolCallId,
+        result,
+        hostName,
+        request.signal,
+        request.input
+      )
+    ) {
+      const reason = "Tool permit was revoked.";
+      await report({ ...normalizedCall, outcome: "denied", reason });
+      return { decision: "deny", reason };
+    }
+    return { decision: "allow", updatedInput: result.updatedInput };
   };
 
   const preToolUse = async (
@@ -326,48 +332,27 @@ export function createClaudeTools({
     hookOptions: unknown,
     mcpServer?: unknown
   ) => {
-    const requestSignal = hookSignal(hookOptions, signal);
-    const { hostName, result } = await permission(
+    const outcome = await evaluatePermission(
       {
         activityId: toolActivities.get(call.toolCallId),
         input: call.input,
         sessionId: run.sessionId,
-        signal: requestSignal,
+        signal: hookSignal(hookOptions, signal),
         toolCallId: call.toolCallId,
         toolName: rawToolName,
       },
+      call,
       mcpServer
     );
-    if (result.behavior === "deny") {
-      if (result.deferred === true && result.interrupt === true) {
-        markDeferredInterrupt(call.toolCallId);
-        return {
-          continue: false,
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse" as const,
-            permissionDecision: "deny" as const,
-            permissionDecisionReason: result.message,
-          },
-          stopReason: result.message,
-        };
-      }
-      await report({ ...call, outcome: "denied", reason: result.message });
+    if (outcome.decision === "deny") {
       return {
+        ...(outcome.deferred
+          ? { continue: false, stopReason: outcome.reason }
+          : {}),
         hookSpecificOutput: {
           hookEventName: "PreToolUse" as const,
           permissionDecision: "deny" as const,
-          permissionDecisionReason: result.message,
-        },
-      };
-    }
-    if (
-      !trackPermit(call.toolCallId, result, hostName, requestSignal, call.input)
-    ) {
-      return {
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse" as const,
-          permissionDecision: "deny" as const,
-          permissionDecisionReason: "Tool permit was revoked.",
+          permissionDecisionReason: outcome.reason,
         },
       };
     }
@@ -375,9 +360,9 @@ export function createClaudeTools({
       hookSpecificOutput: {
         hookEventName: "PreToolUse" as const,
         permissionDecision: "allow" as const,
-        ...(result.updatedInput === undefined
+        ...(outcome.updatedInput === undefined
           ? {}
-          : { updatedInput: record(result.updatedInput) }),
+          : { updatedInput: record(outcome.updatedInput) }),
       },
     };
   };
@@ -418,53 +403,34 @@ export function createClaudeTools({
       toolActivities.set(context.toolUseID, activities.id(context.agentID));
     }
     const { mcpServer } = context as { mcpServer?: unknown };
-    const normalizedName = normalizeToolName(toolName, mcpServer);
-    const requestSignal = AbortSignal.any([signal, context.signal]);
-    const { hostName, result } = await permission(
+    const outcome = await evaluatePermission(
       {
         activityId: toolActivities.get(context.toolUseID),
         input,
         sessionId: run.sessionId,
-        signal: requestSignal,
+        signal: AbortSignal.any([signal, context.signal]),
         suggestions: context.suggestions,
         title: context.title,
         toolCallId: context.toolUseID,
         toolName,
       },
+      {
+        input,
+        toolCallId: context.toolUseID,
+        toolName: normalizeToolName(toolName, mcpServer),
+      },
       mcpServer
     );
-    if (result.behavior === "deny") {
-      if (result.deferred === true && result.interrupt === true) {
-        markDeferredInterrupt(context.toolUseID);
-        return {
-          behavior: "deny",
-          interrupt: true,
-          message: result.message,
-        };
-      }
-      await report({
-        input,
-        outcome: "denied",
-        reason: result.message,
-        toolCallId: context.toolUseID,
-        toolName: normalizedName,
-      });
+    if (outcome.decision === "deny") {
       return {
         behavior: "deny",
-        message: result.message,
-      };
-    }
-    if (
-      !trackPermit(context.toolUseID, result, hostName, requestSignal, input)
-    ) {
-      return {
-        behavior: "deny",
-        message: "Tool permit was revoked.",
+        ...(outcome.deferred ? { interrupt: true } : {}),
+        message: outcome.reason,
       };
     }
     return {
       behavior: "allow",
-      updatedInput: record(result.updatedInput ?? input),
+      updatedInput: record(outcome.updatedInput ?? input),
     };
   };
 

@@ -1,5 +1,6 @@
 import {
   type HarnessPermissionProfile,
+  type HarnessPolicyPreflightContext,
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/core/agents";
@@ -47,7 +48,75 @@ export interface CodexRuntimePosture {
   readonly sandboxPolicy: CodexSandboxPolicy;
 }
 
+const CODEX_COMMAND_TOOLS = ["Bash", "shell"] as const;
 export const WRITE_TOOLS = ["Write", "Edit", "fileChange"];
+export const CODEX_NATIVE_TOOLS: readonly string[] = [
+  ...CODEX_COMMAND_TOOLS,
+  ...WRITE_TOOLS,
+];
+
+export async function assertCodexPolicyEnforceable(
+  context: HarnessPolicyPreflightContext
+): Promise<void> {
+  const routesApprovalsNatively =
+    context.profile.runtimeMode === "full-access" ||
+    context.profile.runtimeMode === "auto";
+  if (routesApprovalsNatively && context.hasCallerApprovalHook) {
+    throw new Error(
+      `Codex runtime mode "${context.profile.runtimeMode}" routes built-in approvals natively and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.`
+    );
+  }
+  const hasDisallowedWrite = context.profile.disallowedTools.some((tool) =>
+    WRITE_TOOLS.includes(tool)
+  );
+  if (routesApprovalsNatively && hasDisallowedWrite) {
+    throw new Error(
+      `Codex runtime mode "${context.profile.runtimeMode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
+    );
+  }
+  const scopeOf = (tool: string) => ({
+    action: "tool.call",
+    source: "harness" as const,
+    target: { kind: "exact" as const, value: tool.toLowerCase() },
+  });
+  const [commandRestriction] = await context.restrictionsAffecting(
+    CODEX_COMMAND_TOOLS.map(scopeOf)
+  );
+  if (commandRestriction !== undefined) {
+    throw new Error(
+      `Codex cannot enforce Authorization ${commandRestriction.kind} restriction (${commandRestriction.reason}) on built-in commands through app-server. Remove this restriction or use Claude Code.`
+    );
+  }
+  if (!routesApprovalsNatively && hasDisallowedWrite) {
+    return;
+  }
+  const promptsFileChangesAsEdit =
+    !routesApprovalsNatively &&
+    context.profile.runtimeMode === "approval-required";
+  const writeRestrictions = await context.restrictionsAffecting(
+    WRITE_TOOLS.map(scopeOf)
+  );
+  const editIds = promptsFileChangesAsEdit
+    ? new Set(
+        (await context.restrictionsAffecting([scopeOf("Edit")])).map(
+          (restriction) => restriction.id
+        )
+      )
+    : undefined;
+  const blocked = writeRestrictions.find(
+    (restriction) =>
+      !(
+        editIds !== undefined &&
+        restriction.id !== undefined &&
+        editIds.has(restriction.id)
+      )
+  );
+  if (blocked !== undefined) {
+    throw new Error(
+      `Codex cannot enforce Authorization ${blocked.kind} restriction (${blocked.reason}) on built-in write tools under the current posture. Include write tools in disallowedTools or use Claude Code.`
+    );
+  }
+}
 
 const FULL_ACCESS_APPROVAL_POLICY: CodexApprovalPolicy = {
   granular: {
@@ -141,6 +210,16 @@ function codexSandbox(
     : "read-only";
 }
 
+function resolveSandboxPair(
+  writeDisallowed: boolean,
+  writableSandbox: "workspace-write" | "danger-full-access",
+  writablePolicy: CodexSandboxPolicy
+): Pick<CodexRuntimePosture, "sandbox" | "sandboxPolicy"> {
+  return writeDisallowed
+    ? { sandbox: "read-only", sandboxPolicy: { type: "readOnly" } }
+    : { sandbox: writableSandbox, sandboxPolicy: writablePolicy };
+}
+
 export function resolveCodexPosture(
   profile: HarnessPermissionProfile,
   options: {
@@ -150,9 +229,11 @@ export function resolveCodexPosture(
   }
 ): CodexRuntimePosture {
   assertSupportedDenyRestrictions(profile);
+  const hasDisallowedWrite = profile.disallowedTools.some((tool) =>
+    WRITE_TOOLS.includes(tool)
+  );
   const writeDisallowed =
-    options.sandboxPolicy === "read-only" ||
-    profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool));
+    options.sandboxPolicy === "read-only" || hasDisallowedWrite;
   const workspaceWritePolicy: CodexSandboxPolicy = {
     excludeSlashTmp: true,
     excludeTmpdirEnvVar: true,
@@ -166,9 +247,11 @@ export function resolveCodexPosture(
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
-      sandbox,
-      sandboxPolicy:
-        sandbox === "read-only" ? { type: "readOnly" } : workspaceWritePolicy,
+      ...resolveSandboxPair(
+        sandbox === "read-only",
+        "workspace-write",
+        workspaceWritePolicy
+      ),
     };
   }
 
@@ -176,6 +259,12 @@ export function resolveCodexPosture(
     requested: profile.runtimeMode,
     supported: CODEX_SUPPORTED_RUNTIME_MODES,
   });
+
+  if ((mode === "auto" || mode === "full-access") && hasDisallowedWrite) {
+    throw new Error(
+      `Codex runtime mode "${mode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
+    );
+  }
 
   switch (mode) {
     case "approval-required":
@@ -189,27 +278,28 @@ export function resolveCodexPosture(
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
-        sandbox: writeDisallowed ? "read-only" : "workspace-write",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : workspaceWritePolicy,
+        ...resolveSandboxPair(
+          writeDisallowed,
+          "workspace-write",
+          workspaceWritePolicy
+        ),
       };
     case "auto":
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "auto_review",
-        sandbox: writeDisallowed ? "read-only" : "workspace-write",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : workspaceWritePolicy,
+        ...resolveSandboxPair(
+          writeDisallowed,
+          "workspace-write",
+          workspaceWritePolicy
+        ),
       };
     case "full-access":
       return {
         approvalPolicy: FULL_ACCESS_APPROVAL_POLICY,
-        sandbox: writeDisallowed ? "read-only" : "danger-full-access",
-        sandboxPolicy: writeDisallowed
-          ? { type: "readOnly" }
-          : { type: "dangerFullAccess" },
+        ...resolveSandboxPair(writeDisallowed, "danger-full-access", {
+          type: "dangerFullAccess",
+        }),
       };
     default:
       throw new RangeError(`Unknown Codex runtime mode "${String(mode)}".`);

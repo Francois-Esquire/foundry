@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
 import { refuseUnnamedWork } from "~/authoring/runtime";
-import type { MarblesDatabase } from "~/database/open";
+import type { MarblesDatabase, StoreDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
@@ -52,12 +52,13 @@ class WorkspaceLoadError extends Error {
 export interface StagedWorkspaces {
   abandon(): Promise<void>;
   readonly loads: readonly WorkspaceLoad[];
-  start(): Promise<readonly WorkspaceLoad[]>;
+  start(allowed?: ReadonlySet<string>): Promise<readonly WorkspaceLoad[]>;
 }
 
 export interface HostedWorkspacesOptions {
   readonly artifacts: string;
   readonly askable?: boolean;
+  readonly daemonOwned?: boolean;
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (root: string, line: string) => void;
   readonly read?: (root: string, file: string) => void;
@@ -80,7 +81,11 @@ export class HostedWorkspaces {
   readonly #database: MarblesDatabase;
   readonly #hosts = new Map<string, GenerationHost>();
   readonly #pending = new Map<string, Promise<GenerationHost>>();
-  readonly #unregistering = new Map<string, Promise<boolean>>();
+  readonly #registry: WorkspaceRegistry;
+  readonly #unregistering = new Map<
+    string,
+    { readonly done: Promise<boolean>; readonly unhost: boolean }
+  >();
   readonly #options: HostedWorkspacesOptions;
   readonly #inFlight = new Set<Promise<unknown>>();
   #phase: "open" | "closed" = "open";
@@ -92,17 +97,35 @@ export class HostedWorkspaces {
   ) {
     this.#options = options;
     this.#database = database;
+    this.#registry = new WorkspaceRegistry({
+      acceptWorkspace: (workspaceId) => insideState(options.state, workspaceId),
+      database: database.database,
+    });
   }
 
   static async open(
     options: HostedWorkspacesOptions
   ): Promise<HostedWorkspaces> {
-    const database = await openHostDatabase(options.state);
+    const database = await openHostDatabase(
+      options.state,
+      options.daemonOwned === true ? { daemonOwned: true } : undefined
+    );
     refuseUnnamedWork();
     return new HostedWorkspaces(options, database);
   }
 
-  register(registration: WorkspaceRegistration): Promise<GenerationHost> {
+  get database(): StoreDatabase {
+    return this.#database.database;
+  }
+
+  get registry(): WorkspaceRegistry {
+    return this.#registry;
+  }
+
+  register(
+    registration: WorkspaceRegistration,
+    options?: { readonly markHosted?: boolean }
+  ): Promise<GenerationHost> {
     let found: Found;
     try {
       found = this.#find(registration);
@@ -118,8 +141,9 @@ export class HostedWorkspaces {
     if (pending !== undefined) {
       return pending;
     }
+    const markHosted = options?.markHosted ?? true;
     const registering = this.#afterUnregister(id)
-      .then(() => this.#stage(registration, found))
+      .then(() => this.#stage(registration, found, markHosted))
       .then((staged) => this.#start(staged, found.root))
       .finally(() => {
         this.#pending.delete(id);
@@ -155,17 +179,17 @@ export class HostedWorkspaces {
 
   async #stage(
     registration: WorkspaceRegistration,
-    { args, found, root }: Found
+    { args, found, root }: Found,
+    markHosted = true
   ): Promise<StagedWorkspace> {
     let host: GenerationHost | undefined;
     try {
-      await new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) => insideState(args.state, workspaceId),
-        database: this.#database.database,
-      }).touch(found.workspace, found.config, {
-        ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
-        hosted: true,
-      });
+      if (markHosted) {
+        await this.#registry.touch(found.workspace, found.config, {
+          ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
+          hosted: true,
+        });
+      }
       const staged = await stageWorkspace({
         artifacts: args.artifacts,
         ...(this.#options.askable === undefined
@@ -239,7 +263,7 @@ export class HostedWorkspaces {
     for (const registration of await this.#registered()) {
       try {
         const found = this.#find(registration);
-        const workspace = await this.#stage(registration, found);
+        const workspace = await this.#stage(registration, found, false);
         staged.push({ root: found.root, staged: workspace });
         loads.push({
           files: workspace.files,
@@ -279,12 +303,16 @@ export class HostedWorkspaces {
           })()
         ),
       loads,
-      start: () =>
+      start: (allowed?: ReadonlySet<string>) =>
         this.#track(
           (async () => {
             once();
             const started: WorkspaceLoad[] = [];
             for (const each of staged) {
+              if (allowed !== undefined && !allowed.has(each.staged.id)) {
+                await each.staged.abandon().catch(() => undefined);
+                continue;
+              }
               try {
                 const host = await this.#start(each.staged, each.root);
                 started.push({
@@ -307,17 +335,10 @@ export class HostedWorkspaces {
   }
 
   async #registered(): Promise<readonly WorkspaceRegistration[]> {
-    const database = this.#database;
     if (this.#phase === "closed") {
       throw new Error("these hosted workspaces are closed");
     }
-    const records = await this.#track(
-      new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) =>
-          insideState(this.#options.state, workspaceId),
-        database: database.database,
-      }).list()
-    );
+    const records = await this.#track(this.#registry.list());
     return records.filter((record) => record.hosted);
   }
 
@@ -347,18 +368,27 @@ export class HostedWorkspaces {
     return await this.load(await this.#registered());
   }
 
-  unregister(id: string): Promise<boolean> {
+  unregister(
+    id: string,
+    options?: { readonly unhost?: boolean }
+  ): Promise<boolean> {
     if (this.#phase === "closed") {
       return Promise.reject(new Error("these hosted workspaces are closed"));
     }
+    const unhost = options?.unhost ?? true;
     const underway = this.#unregistering.get(id);
-    if (underway !== undefined && !this.#pending.has(id)) {
-      return underway;
+    if (
+      underway !== undefined &&
+      !this.#pending.has(id) &&
+      (underway.unhost || !unhost)
+    ) {
+      return underway.done;
     }
-    const unregistering = this.#track(this.#unregister(id));
-    this.#unregistering.set(id, unregistering);
+    const unregistering = this.#track(this.#unregister(id, unhost));
+    const entry = { done: unregistering, unhost };
+    this.#unregistering.set(id, entry);
     const forget = () => {
-      if (this.#unregistering.get(id) === unregistering) {
+      if (this.#unregistering.get(id) === entry) {
         this.#unregistering.delete(id);
       }
     };
@@ -367,10 +397,10 @@ export class HostedWorkspaces {
   }
 
   async #afterUnregister(id: string): Promise<void> {
-    await this.#unregistering.get(id)?.catch(() => undefined);
+    await this.#unregistering.get(id)?.done.catch(() => undefined);
   }
 
-  async #unregister(id: string): Promise<boolean> {
+  async #unregister(id: string, unhost = true): Promise<boolean> {
     const pending = this.#pending.get(id);
     if (pending !== undefined) {
       await pending.catch(() => undefined);
@@ -378,11 +408,10 @@ export class HostedWorkspaces {
     const host = this.#hosts.get(id);
     this.#hosts.delete(id);
     await host?.close();
-    return await new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) =>
-        insideState(this.#options.state, workspaceId),
-      database: this.#database.database,
-    }).unhost(id);
+    if (!unhost) {
+      return host !== undefined;
+    }
+    return await this.#registry.unhost(id);
   }
 
   #track<T>(work: Promise<T>): Promise<T> {
@@ -392,6 +421,10 @@ export class HostedWorkspaces {
     };
     work.then(settled, settled);
     return work;
+  }
+
+  find(id: string): GenerationHost | undefined {
+    return this.#hosts.get(id);
   }
 
   get(id: string): GenerationHost {

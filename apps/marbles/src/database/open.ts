@@ -8,17 +8,21 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { holdsLock } from "@foundry/lib/node/file-lock";
+import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
+import {
+  isGone,
+  sameProcess,
+  thisProcess,
+} from "@foundry/lib/node/process-identity";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { _createClient } from "@libsql/client/sqlite3";
-import { desc, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy } from "~/database/busy";
 import { registerDatabaseWakeKey } from "~/database/changes";
 import { fileIdentity, serialClient } from "~/database/client";
-import type { GenerationRecord } from "~/database/generations";
 import { guardedClient } from "~/database/guard";
 import {
   MIGRATIONS,
@@ -32,7 +36,7 @@ import {
 } from "~/database/migrate-core";
 import { DatabaseProviderStore } from "~/database/providers";
 import { ResourceView, type ViewScope } from "~/database/resources";
-import { marblesGenerations, marblesRecoveries } from "~/database/tables";
+import { marblesRecoveries } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
@@ -43,7 +47,7 @@ import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { RecoveryReport } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { recoveryReportSchema } from "~/lib/recovery/report";
-import { acquireLock, PROCESS_LOCK } from "~/state/locks";
+import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
 import { insideState, type WorkspaceRecord } from "~/state/workspace";
 
 export type { StoreDatabase } from "~/database/types";
@@ -306,31 +310,6 @@ export function readAutomations(state: string, scope: string): AutomationStore {
   };
 }
 
-export async function readLiveGenerations(
-  state: string
-): Promise<readonly GenerationRecord[]> {
-  const rows = await asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
-      database
-        .select()
-        .from(marblesGenerations)
-        .where(
-          inArray(marblesGenerations.state, ["loading", "current", "retiring"])
-        )
-        .orderBy(desc(marblesGenerations.number))
-    )
-  );
-  return (rows ?? []).map((row) => ({
-    error: row.error,
-    fingerprint: row.fingerprint,
-    number: row.number,
-    pid: row.pid,
-    started: row.started,
-    state: row.state,
-    workspaces: row.workspaces,
-  }));
-}
-
 export async function readLastRecovery(
   state: string,
   scope: string
@@ -390,6 +369,46 @@ export async function recordedWorkspaces(
   return records ?? [];
 }
 
+function otherLiveDaemon(root: string): number | undefined {
+  const owner = lockOwner(join(root, "locks", PROCESS_LOCK));
+  if (
+    owner === undefined ||
+    sameProcess(owner, thisProcess()) ||
+    isGone(owner)
+  ) {
+    return undefined;
+  }
+  return owner.pid;
+}
+
+async function openExistingForDaemon(
+  file: string,
+  daemonPid: number,
+  options: OpenDatabaseOptions,
+  deadline: number
+): Promise<MarblesDatabase | undefined> {
+  try {
+    const opened = await openDatabase(file, options);
+    if (opened !== undefined) {
+      return opened;
+    }
+  } catch (error) {
+    if (
+      !(error instanceof IncompatibleDatabaseError) ||
+      Date.now() >= deadline
+    ) {
+      throw error;
+    }
+    return undefined;
+  }
+  if (Date.now() >= deadline) {
+    throw new IncompatibleDatabaseError(
+      `there is no Marbles database at ${file} yet, and pid ${String(daemonPid)} holds the state root, so this host does not make one; start the Marbles process, or retry once it is up`
+    );
+  }
+  return undefined;
+}
+
 export async function openHostDatabase(
   state: string,
   options: HostDatabaseOptions = {}
@@ -397,35 +416,39 @@ export async function openHostDatabase(
   const root = resolve(state);
   const file = stateDatabase(root);
   const deadline = Date.now() + (options.wait ?? HOST_WAIT_MS);
+  const daemonOwned = options.daemonOwned === true;
   for (;;) {
-    const claim = acquireLock(root, PROCESS_LOCK);
+    const daemonPid = daemonOwned ? undefined : otherLiveDaemon(root);
+    if (daemonPid !== undefined) {
+      const opened = await openExistingForDaemon(
+        file,
+        daemonPid,
+        options,
+        deadline
+      );
+      if (opened !== undefined) {
+        return opened;
+      }
+      await new Promise((settle) => setTimeout(settle, HOST_RETRY_MS));
+      continue;
+    }
+    const claim = acquireLock(root, DB_INIT_LOCK);
     if ("release" in claim) {
       try {
+        if (!daemonOwned && otherLiveDaemon(root) !== undefined) {
+          continue;
+        }
         return await initializeDatabase(file, options);
       } finally {
         claim.release();
       }
     }
-    if (holdsLock(join(root, "locks", PROCESS_LOCK))) {
+    if (holdsLock(join(root, "locks", DB_INIT_LOCK))) {
       return await initializeDatabase(file, options);
-    }
-    let opened: MarblesDatabase | undefined;
-    try {
-      opened = await openDatabase(file, options);
-    } catch (error) {
-      if (!(error instanceof IncompatibleDatabaseError)) {
-        throw error;
-      }
-      if (Date.now() >= deadline) {
-        throw error;
-      }
-    }
-    if (opened !== undefined) {
-      return opened;
     }
     if (Date.now() >= deadline) {
       throw new IncompatibleDatabaseError(
-        `there is no Marbles database at ${file} yet, and ${claim.holder} holds the state root, so this host does not make one; start the Marbles process, or retry once it is up`
+        `could not initialize the Marbles database at ${file}: ${claim.holder} holds the database initialization lock; retry once it finishes`
       );
     }
     await new Promise((settle) => setTimeout(settle, HOST_RETRY_MS));
@@ -474,6 +497,7 @@ export function providerStoreForState(state: string): ProviderStore {
 }
 
 export interface HostDatabaseOptions extends OpenDatabaseOptions {
+  readonly daemonOwned?: boolean;
   readonly wait?: number;
 }
 

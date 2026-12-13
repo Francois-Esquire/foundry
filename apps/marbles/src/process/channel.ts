@@ -1,6 +1,6 @@
 import type { Socket } from "node:net";
 
-import type { Message } from "~/process/protocol";
+import type { Message, WireError } from "~/process/protocol";
 import {
   decode,
   encode,
@@ -20,6 +20,7 @@ export interface Transport {
 }
 
 export interface ChannelHandlers {
+  readonly formatError?: (error: unknown) => WireError;
   readonly notification?: (method: string, params: unknown) => void;
   readonly request?: (method: string, params: unknown) => Promise<unknown>;
 }
@@ -39,6 +40,7 @@ class ConnectionClosedError extends Error {
 
 export class Channel {
   readonly closed: Promise<Error | undefined>;
+  readonly #formatError: (error: unknown) => WireError;
   readonly #transport: Transport;
   readonly #pending = new Map<
     number,
@@ -48,6 +50,7 @@ export class Channel {
   readonly #state: { closed: boolean } = { closed: false };
 
   constructor(transport: Transport, handlers: ChannelHandlers = {}) {
+    this.#formatError = handlers.formatError ?? wireError;
     this.#transport = transport;
     this.closed = new Promise((resolve) => {
       transport.onClose((reason) => {
@@ -99,7 +102,7 @@ export class Channel {
             this.#reply(id, result === undefined ? { id } : { id, result });
           },
           (error: unknown) => {
-            this.#reply(id, { error: wireError(error), id });
+            this.#reply(id, { error: this.#formatError(error), id });
           }
         )
         .catch(() => undefined);
@@ -160,10 +163,8 @@ export class Channel {
   notify(method: string, params?: unknown): void {
     try {
       this.#send(params === undefined ? { method } : { method, params });
-    } catch {
-      // Notifications are fire-and-forget; drop oversized or unserializable
-      // messages rather than throwing out of socket/event callbacks.
-    }
+      // biome-ignore lint/suspicious/noEmptyBlockStatements: notifications are fire-and-forget.
+    } catch {}
   }
 
   close(): void {

@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
-import { recordChild } from "@foundry/lib/node/spawn-record";
+import { recordManagedProcess } from "@foundry/lib/node/spawn-record";
+import { createTimeoutAbort } from "./node-cli-process";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const KILL_GRACE_MS = 500;
-const TERMINATION_WAIT_MS = 2000;
-const ignore = (): void => undefined;
 
 export interface CliOneShotOptions {
   readonly args: readonly string[];
@@ -26,42 +25,6 @@ export interface CliOneShotResult {
   readonly stdout: string;
 }
 
-function appendBounded(
-  chunks: Buffer[],
-  total: { bytes: number },
-  chunk: Buffer,
-  limit: number,
-  onOverflow: () => void
-): void {
-  total.bytes += chunk.byteLength;
-  if (total.bytes > limit) {
-    onOverflow();
-    return;
-  }
-  chunks.push(chunk);
-}
-
-function signalProcessTree(
-  pid: number | undefined,
-  detached: boolean,
-  signal: NodeJS.Signals,
-  fallback: () => void
-): void {
-  if (detached && pid !== undefined && process.platform !== "win32") {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      ignore();
-    }
-  }
-  try {
-    fallback();
-  } catch {
-    ignore();
-  }
-}
-
 export async function runCliOneShot(
   options: CliOneShotOptions
 ): Promise<CliOneShotResult> {
@@ -75,154 +38,108 @@ export async function runCliOneShot(
   options.signal?.throwIfAborted();
 
   return await new Promise<CliOneShotResult>((resolve, reject) => {
-    const detached = process.platform !== "win32";
     const child = spawn(options.binPath, [...options.args], {
       cwd: options.cwd,
-      detached,
+      detached: process.platform !== "win32",
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    recordChild(child);
+    const stopProcess = recordManagedProcess(child, { graceMs: KILL_GRACE_MS });
+    const { cleanup, controller } = createTimeoutAbort(
+      options.signal,
+      timeoutMs,
+      `${options.label} request timed out.`
+    );
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
-    const stdoutBytes = { bytes: 0 };
-    const stderrBytes = { bytes: 0 };
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
     let failing = false;
     let closed = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-    let terminationTimer: ReturnType<typeof setTimeout> | undefined;
-    let pendingFailure: Error | undefined;
-
-    const clearTimers = () => {
-      if (timeoutTimer !== undefined) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = undefined;
-      }
-      if (killTimer !== undefined) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-      if (terminationTimer !== undefined) {
-        clearTimeout(terminationTimer);
-        terminationTimer = undefined;
-      }
-      options.signal?.removeEventListener("abort", onAbort);
-    };
 
     const finishReject = (error: Error) => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimers();
+      cleanup();
+      if (!closed) {
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
       reject(error);
     };
 
-    const terminateChild = () => {
-      if (closed) {
-        return;
-      }
-      signalProcessTree(child.pid, detached, "SIGTERM", () =>
-        child.kill("SIGTERM")
-      );
-      killTimer ??= setTimeout(() => {
-        if (!closed) {
-          signalProcessTree(child.pid, detached, "SIGKILL", () =>
-            child.kill("SIGKILL")
-          );
-        }
-      }, KILL_GRACE_MS);
-      killTimer.unref();
-    };
-
-    const fail = (error: Error, waitForExit = true) => {
+    const fail = (error: Error, waitForTermination = true) => {
       if (settled || failing) {
         return;
       }
       failing = true;
-      pendingFailure = error;
-      if (timeoutTimer !== undefined) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = undefined;
-      }
-      options.signal?.removeEventListener("abort", onAbort);
-      terminateChild();
-      if (!waitForExit || closed) {
+      cleanup();
+      if (!waitForTermination) {
         finishReject(error);
         return;
       }
-      terminationTimer = setTimeout(() => {
-        if (!closed) {
-          signalProcessTree(child.pid, detached, "SIGKILL", () =>
-            child.kill("SIGKILL")
-          );
-        }
-        finishReject(error);
-      }, TERMINATION_WAIT_MS);
-      terminationTimer.unref();
+      const done = () => finishReject(error);
+      stopProcess().then(done, done);
     };
 
     const onAbort = () => {
-      const reason = options.signal?.reason;
+      const { reason } = controller.signal;
       fail(
         reason instanceof Error
           ? reason
           : new Error(`${options.label} request canceled.`)
       );
     };
-
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options.signal?.aborted) {
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    if (controller.signal.aborted) {
       onAbort();
       return;
     }
 
-    timeoutTimer = setTimeout(() => {
-      fail(new Error(`${options.label} request timed out.`));
-    }, timeoutMs);
-    timeoutTimer.unref();
-
     child.stdout.on("data", (chunk: Buffer) => {
-      appendBounded(stdoutChunks, stdoutBytes, chunk, maxOutputBytes, () => {
+      stdoutBytes += chunk.byteLength;
+      if (stdoutBytes > maxOutputBytes) {
         fail(new Error(`${options.label} output exceeded size limit.`));
-      });
+        return;
+      }
+      stdoutChunks.push(chunk);
     });
-
     child.stderr.on("data", (chunk: Buffer) => {
-      appendBounded(stderrChunks, stderrBytes, chunk, maxOutputBytes, () => {
+      stderrBytes += chunk.byteLength;
+      if (stderrBytes > maxOutputBytes) {
         stderrChunks.length = 0;
-        stderrBytes.bytes = 0;
-      });
+        stderrBytes = 0;
+        return;
+      }
+      stderrChunks.push(chunk);
     });
-
-    child.stdin.on("error", ignore);
+    child.stdin.on("error", () => undefined);
     child.stdin.end(options.stdin, "utf8");
 
     child.once("error", () => {
       closed = true;
       fail(new Error(`Failed to spawn ${options.label} process.`), false);
     });
-
     child.once("close", (exitCode, signal) => {
       closed = true;
-      if (pendingFailure !== undefined) {
-        finishReject(pendingFailure);
-        return;
-      }
-      if (settled) {
+      if (failing || settled) {
         return;
       }
       settled = true;
-      clearTimers();
-      resolve({
+      cleanup();
+      const result: CliOneShotResult = {
         exitCode,
         signal,
         stderr: Buffer.concat(stderrChunks).toString("utf8"),
         stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-      });
+      };
+      const done = () => resolve(result);
+      stopProcess().then(done, done);
     });
   });
 }

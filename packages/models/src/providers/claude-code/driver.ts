@@ -8,6 +8,7 @@ import {
   type HarnessTurnDriver,
   type RuntimeMode,
   resolveRuntimeMode,
+  SessionExpiredError,
 } from "@foundry/core/agents";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createMcpToolServer } from "../harness/mcp-tool-server";
@@ -17,9 +18,15 @@ import {
   claudeActivityHooks,
   claudeMessages,
   consume,
+  isClaudeSessionExpiredError,
   safeClose,
 } from "./events";
+import { trackRecordedCliSpawner } from "./spawn";
 import { createClaudeTools } from "./tools";
+
+const MAX_STDERR_TAIL_CHARS = 4096;
+
+export type ClaudeCodePromptCacheTtl = "5m" | "1h";
 
 const CLAUDE_CODE_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
@@ -38,6 +45,7 @@ export interface ClaudeCodeDriverOptions {
   createQuery?: ClaudeCodeQueryFactory;
   cwd: string;
   modelId: string;
+  promptCacheTtl?: ClaudeCodePromptCacheTtl;
   settings?: Partial<Options>;
   spawnClaudeCodeProcess: NonNullable<Options["spawnClaudeCodeProcess"]>;
 }
@@ -136,6 +144,30 @@ function createPromptQueue(
   };
 }
 
+function resolveClaudeEnv(options: {
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  readonly blockMcpConnect: boolean;
+  readonly promptCacheTtl?: ClaudeCodePromptCacheTtl;
+}): Record<string, string | undefined> | undefined {
+  const effective = options.baseEnv ?? process.env;
+  const addNonblocking =
+    options.blockMcpConnect &&
+    effective.MCP_CONNECTION_NONBLOCKING === undefined;
+  const addPromptCacheTtl =
+    options.promptCacheTtl !== undefined &&
+    effective.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined;
+  if (!(addNonblocking || addPromptCacheTtl)) {
+    return options.baseEnv;
+  }
+  return {
+    ...effective,
+    ...(addNonblocking ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
+    ...(addPromptCacheTtl
+      ? { CLAUDE_CODE_PROMPT_CACHE_TTL: options.promptCacheTtl }
+      : {}),
+  };
+}
+
 function resumesNothing(settings: Partial<Options> | undefined): boolean {
   if (!settings) {
     return true;
@@ -192,9 +224,144 @@ function claudePermissionSettings(
   }
 }
 
+function decodeStderrChunk(chunk: unknown): string {
+  if (typeof chunk === "string") {
+    return chunk;
+  }
+  if (Buffer.isBuffer(chunk)) {
+    return chunk.toString("utf8");
+  }
+  return String(chunk);
+}
+
+function tapSpawnedStderr(
+  spawn: NonNullable<Options["spawnClaudeCodeProcess"]>,
+  onStderr: (data: string) => void
+): NonNullable<Options["spawnClaudeCodeProcess"]> {
+  return (request) => {
+    const child = spawn(request);
+    const { stderr } = child as {
+      readonly stderr?: NodeJS.ReadableStream | null;
+    };
+    if (stderr && typeof stderr.on === "function") {
+      stderr.on("data", (chunk: unknown) => {
+        onStderr(decodeStderrChunk(chunk));
+      });
+    }
+    return child;
+  };
+}
+
+function createResumedStderrCapture(options: {
+  readonly resumed: boolean;
+  readonly spawn: NonNullable<Options["spawnClaudeCodeProcess"]>;
+  readonly upstreamStderr?: (data: string) => void;
+}): {
+  readonly getTail: () => string;
+  readonly onStderr?: (data: string) => void;
+  readonly spawnClaudeCodeProcess: NonNullable<
+    Options["spawnClaudeCodeProcess"]
+  >;
+} {
+  let tail = "";
+  if (!options.resumed) {
+    return {
+      getTail: () => tail,
+      onStderr: options.upstreamStderr,
+      spawnClaudeCodeProcess: options.spawn,
+    };
+  }
+  const append = (data: string) => {
+    tail = (tail + data).slice(-MAX_STDERR_TAIL_CHARS);
+  };
+  return {
+    getTail: () => tail,
+    onStderr: (data: string) => {
+      append(data);
+      options.upstreamStderr?.(data);
+    },
+    spawnClaudeCodeProcess: tapSpawnedStderr(options.spawn, append),
+  };
+}
+
+function buildClaudeSdkOptions(params: {
+  readonly abort: AbortController;
+  readonly mcpServer?: ReturnType<typeof createMcpToolServer>;
+  readonly onStderr?: (data: string) => void;
+  readonly options: ClaudeCodeDriverOptions;
+  readonly permissionSettings: Pick<
+    Options,
+    "allowDangerouslySkipPermissions" | "permissionMode"
+  >;
+  readonly resolvedEnv?: Record<string, string | undefined>;
+  readonly run: Parameters<HarnessTurnDriver["run"]>[0];
+  readonly runActivities: ClaudeActivities;
+  readonly spawnClaudeCodeProcess: NonNullable<
+    Options["spawnClaudeCodeProcess"]
+  >;
+  readonly tools: ReturnType<typeof createClaudeTools>;
+}): Options {
+  const {
+    abort,
+    mcpServer,
+    onStderr,
+    options,
+    permissionSettings,
+    resolvedEnv,
+    run,
+    runActivities,
+    spawnClaudeCodeProcess,
+    tools,
+  } = params;
+  return {
+    ...options.settings,
+    abortController: abort,
+    allowedTools: [...run.profile.allowedTools],
+    canUseTool: tools.canUseTool,
+    continue: false,
+    cwd: options.cwd,
+    disallowedTools: [...run.profile.disallowedTools],
+    ...(resolvedEnv === undefined ? {} : { env: resolvedEnv }),
+    hooks: { ...tools.hooks, ...claudeActivityHooks(runActivities) },
+    includePartialMessages: true,
+    maxTurns: run.profile.maxSteps,
+    model: options.modelId,
+    ...permissionSettings,
+    ...(run.responseFormat?.schema
+      ? {
+          outputFormat: {
+            schema: run.responseFormat.schema as Record<string, unknown>,
+            type: "json_schema" as const,
+          },
+        }
+      : {}),
+    ...(run.nativeSessionId === undefined
+      ? {}
+      : { resume: run.nativeSessionId }),
+    sessionId: undefined,
+    settingSources: [],
+    spawnClaudeCodeProcess,
+    ...(onStderr === undefined ? {} : { stderr: onStderr }),
+    ...(mcpServer
+      ? {
+          mcpServers: {
+            foundry: {
+              instance: mcpServer as unknown as McpServer,
+              name: "foundry",
+              type: "sdk",
+            },
+          },
+        }
+      : {}),
+  };
+}
+
 export function createClaudeCodeDriver(
   options: ClaudeCodeDriverOptions
 ): HarnessTurnDriver {
+  const recordedSpawner = trackRecordedCliSpawner(
+    options.spawnClaudeCodeProcess
+  );
   let activeQuery: Query | undefined;
   let promptQueue: PromptQueue | undefined;
   let active: AbortController | undefined;
@@ -204,6 +371,7 @@ export function createClaudeCodeDriver(
   return {
     capabilities: {
       deferredApprovals: true,
+      enforcesApprovalHook: true,
       interruption: true,
       nativeAutoReview: true,
       nativeCodingTools: true,
@@ -219,7 +387,11 @@ export function createClaudeCodeDriver(
       if (activeQuery) {
         safeClose(activeQuery);
       }
-      await activities?.close();
+      try {
+        await activities?.close();
+      } finally {
+        await recordedSpawner.stopAll();
+      }
     },
     id: "claude-code",
     async interrupt() {
@@ -260,15 +432,27 @@ export function createClaudeCodeDriver(
         signal: abort.signal,
       });
       let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
+      const stderrCapture = createResumedStderrCapture({
+        resumed: run.nativeSessionId !== undefined,
+        spawn: recordedSpawner.spawn,
+        upstreamStderr: options.settings?.stderr,
+      });
       const finish = async () => {
         promptQueue?.close();
+        if (activeQuery) {
+          safeClose(activeQuery);
+        }
         tools.cleanup();
-        await mcpServer?.close().catch(() => undefined);
-        await runActivities.endTurn();
-        run.signal.removeEventListener("abort", forwardAbort);
-        active = undefined;
-        activeQuery = undefined;
-        promptQueue = undefined;
+        try {
+          await mcpServer?.close().catch(() => undefined);
+          await runActivities.endTurn();
+        } finally {
+          await recordedSpawner.stopAll();
+          run.signal.removeEventListener("abort", forwardAbort);
+          active = undefined;
+          activeQuery = undefined;
+          promptQueue = undefined;
+        }
       };
       try {
         abort.signal.throwIfAborted();
@@ -291,45 +475,29 @@ export function createClaudeCodeDriver(
           : undefined;
         const queue = createPromptQueue(text, run.nativeSessionId ?? "");
         promptQueue = queue;
-        const sdkOptions: Options = {
-          ...options.settings,
-          abortController: abort,
-          allowedTools: [...run.profile.allowedTools],
-          canUseTool: tools.canUseTool,
-          continue: false,
-          cwd: options.cwd,
-          disallowedTools: [...run.profile.disallowedTools],
-          hooks: { ...tools.hooks, ...claudeActivityHooks(runActivities) },
-          includePartialMessages: true,
-          maxTurns: run.profile.maxSteps,
-          model: options.modelId,
-          ...permissionSettings,
-          ...(run.responseFormat?.schema
-            ? {
-                outputFormat: {
-                  schema: run.responseFormat.schema as Record<string, unknown>,
-                  type: "json_schema" as const,
-                },
-              }
-            : {}),
-          ...(run.nativeSessionId === undefined
-            ? {}
-            : { resume: run.nativeSessionId }),
-          sessionId: undefined,
-          settingSources: [],
-          spawnClaudeCodeProcess: options.spawnClaudeCodeProcess,
-          ...(mcpServer
-            ? {
-                mcpServers: {
-                  foundry: {
-                    instance: mcpServer as unknown as McpServer,
-                    name: "foundry",
-                    type: "sdk",
-                  },
-                },
-              }
-            : {}),
-        };
+        const hasConfiguredMcpServers =
+          options.settings?.mcpServers !== undefined &&
+          Object.keys(options.settings.mcpServers).length > 0;
+        const resolvedEnv = resolveClaudeEnv({
+          baseEnv: options.settings?.env,
+          blockMcpConnect:
+            mcpServer !== undefined ||
+            hasConfiguredMcpServers ||
+            run.nativeSessionId !== undefined,
+          promptCacheTtl: options.promptCacheTtl,
+        });
+        const sdkOptions = buildClaudeSdkOptions({
+          abort,
+          mcpServer,
+          onStderr: stderrCapture.onStderr,
+          options,
+          permissionSettings,
+          resolvedEnv,
+          run,
+          runActivities,
+          spawnClaudeCodeProcess: stderrCapture.spawnClaudeCodeProcess,
+          tools,
+        });
         const runQuery =
           options.createQuery ??
           (await import("@anthropic-ai/claude-agent-sdk")).query;
@@ -351,6 +519,12 @@ export function createClaudeCodeDriver(
           closePrompt: () => queue.close(),
           finish,
           freshTurn,
+          ...(run.nativeSessionId === undefined
+            ? {}
+            : {
+                getStderrTail: stderrCapture.getTail,
+                resumedSessionId: run.nativeSessionId,
+              }),
           isDeferredInterrupt: tools.isDeferredInterrupt,
           onMessage,
           ...(run.responseFormat === undefined
@@ -360,6 +534,17 @@ export function createClaudeCodeDriver(
         });
       } catch (error) {
         await finish();
+        if (
+          run.nativeSessionId !== undefined &&
+          isClaudeSessionExpiredError(
+            error,
+            stderrCapture.getTail(),
+            run.nativeSessionId
+          )
+        ) {
+          // biome-ignore lint/style/useErrorCause: Raw SDK/CLI error diagnostics are withheld to avoid leaking secrets.
+          throw new SessionExpiredError(run.nativeSessionId);
+        }
         throw error;
       }
     },

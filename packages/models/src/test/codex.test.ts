@@ -1,13 +1,23 @@
-import type {
-  Capability,
-  HarnessActivity,
-  HarnessPermissionProfile,
-  HarnessPermissionRequest,
-  HarnessQuestionRequest,
-  HarnessToolEvent,
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type Capability,
+  type HarnessActivity,
+  type HarnessPermissionProfile,
+  type HarnessPermissionRequest,
+  type HarnessPermissionResult,
+  type HarnessQuestionRequest,
+  type HarnessToolEvent,
+  type RuntimeMode,
+  SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
+import {
+  lookProcesses,
+  nodeStartedAt,
+  processAlive,
+} from "@foundry/lib/node/process-identity";
 import { Models } from "@foundry/models";
-import { createCodexDriver as createPortableCodexDriver } from "@foundry/models/drivers/codex";
 import {
   type CodexDriverOptions,
   codexModels,
@@ -18,10 +28,12 @@ import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, FakeAppServer, runOptions } from "./helpers/fake-app-server";
-import { alive, type FakeCli, fakeCodexCli } from "./helpers/fake-cli";
+import {
+  createManagedCliScript,
+  type ManagedCliScript,
+  type ManagedCliWatchdog,
+} from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
-
-const TOOL_META = Symbol.for("foundry.tool-meta");
 
 const PROFILE: HarnessPermissionProfile = {
   allowedTools: [],
@@ -66,8 +78,66 @@ function harness(options: Partial<CodexDriverOptions> = {}) {
     child().send({ id, method, params });
   const notify = (method: string, params: Message) =>
     child().send({ method, params });
-  return { child, children, driver, notify, reply, request, sent, spawned };
+  const completeTurn = (
+    turn: Message = { id: "turn-1", status: "completed" },
+    threadId = "thread-1"
+  ) => notify("turn/completed", { threadId, turn });
+  return {
+    child,
+    children,
+    completeTurn,
+    driver,
+    notify,
+    reply,
+    request,
+    sent,
+    spawned,
+  };
 }
+
+const collabCompleted = (
+  item: Record<string, unknown>,
+  threadId = "thread-1"
+) => ({
+  item: {
+    senderThreadId: threadId,
+    status: "completed",
+    type: "collabAgentToolCall",
+    ...item,
+  },
+  threadId,
+});
+
+const finishUsage = (
+  inputTokens: number,
+  outputTokens: number,
+  options: {
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
+    readonly finishReason?: "stop" | "error";
+    readonly noCacheTokens?: number;
+    readonly rawFinishReason?: string;
+    readonly reasoningTokens?: number;
+  } = {}
+) => ({
+  finishReason: options.finishReason ?? "stop",
+  rawFinishReason: options.rawFinishReason ?? "completed",
+  totalUsage: {
+    inputTokenDetails: {
+      cacheReadTokens: options.cacheReadTokens,
+      cacheWriteTokens: options.cacheWriteTokens,
+      noCacheTokens: options.noCacheTokens,
+    },
+    inputTokens,
+    outputTokenDetails: {
+      reasoningTokens: options.reasoningTokens,
+      textTokens: undefined,
+    },
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+  },
+  type: "finish",
+});
 
 describe("the Codex native driver", () => {
   it("runs native turns end to end through the app-server protocol", async () => {
@@ -110,13 +180,32 @@ describe("the Codex native driver", () => {
         },
         responseFormat: {
           schema: {
+            $defs: {
+              Address: {
+                additionalProperties: false,
+                properties: {
+                  city: { pattern: "^[A-Z]", title: "City", type: "string" },
+                },
+                required: ["city"],
+                type: "object",
+              },
+            },
             $schema: "http://json-schema.org/draft-07/schema#",
+            definitions: {
+              title: { default: "fallback", format: "uri", type: "string" },
+            },
             properties: {
+              external: { $ref: "https://example.com/schema.json" },
               format: { format: "uri", title: "Format", type: "string" },
+              home: { $ref: "#/$defs/Address" },
               items: {
                 items: [{ pattern: "x", type: "string" }],
                 type: "array",
               },
+              label: { $ref: "#/definitions/title" },
+              literal: { const: { format: "json", title: "keep" } },
+              mode: { enum: [{ format: "raw" }] },
+              parent: { $ref: "#" },
             },
             required: ["format"],
             type: "object",
@@ -170,7 +259,10 @@ describe("the Codex native driver", () => {
       approvalsReviewer: "user",
       cwd: "/workspace",
       developerInstructions: "Follow the agent instructions",
+      ephemeral: false,
+      experimentalRawEvents: false,
       model: "gpt-5.5",
+      persistExtendedHistory: true,
       sandbox: "workspace-write",
     });
     expect(
@@ -188,22 +280,43 @@ describe("the Codex native driver", () => {
       ["host_secret", "host_secret"],
       ["host_stream", "host_stream"],
     ]);
-    expect(codex.sent("turn/start")[0]?.params, "turn started").toMatchObject({
+    const turnStartParams = codex.sent("turn/start")[0]?.params as
+      | Record<string, unknown>
+      | undefined;
+    expect(turnStartParams, "turn started").toMatchObject({
       input: [{ text: "new input only", text_elements: [], type: "text" }],
-      outputSchema: {
-        properties: {
-          format: { type: "string" },
-          items: { items: [{ type: "string" }], type: "array" },
-        },
-        required: ["format"],
-        type: "object",
-      },
       sandboxPolicy: {
         networkAccess: true,
         type: "workspaceWrite",
         writableRoots: ["/workspace"],
       },
       threadId: "thread-1",
+    });
+    expect(
+      turnStartParams?.outputSchema,
+      "Codex schema sanitizer preserves $defs, definitions, local $ref, and const/enum literals while stripping unsupported keywords and external refs"
+    ).toEqual({
+      $defs: {
+        Address: {
+          additionalProperties: false,
+          properties: { city: { type: "string" } },
+          required: ["city"],
+          type: "object",
+        },
+      },
+      definitions: { title: { type: "string" } },
+      properties: {
+        external: {},
+        format: { type: "string" },
+        home: { $ref: "#/$defs/Address" },
+        items: { items: [{ type: "string" }], type: "array" },
+        label: { $ref: "#/definitions/title" },
+        literal: { const: { format: "json", title: "keep" } },
+        mode: { enum: [{ format: "raw" }] },
+        parent: { $ref: "#" },
+      },
+      required: ["format"],
+      type: "object",
     });
     expect(
       [
@@ -245,24 +358,20 @@ describe("the Codex native driver", () => {
     codex.request("approve-denied", "item/permissions/requestApproval", {
       permissions: { network: true },
     });
-    codex.notify("item/completed", {
-      item: { id: "edit-2", status: "failed", type: "fileChange" },
-    });
-    codex.notify("item/completed", {
-      item: { id: "edit-3", status: "declined", type: "fileChange" },
-    });
-    codex.notify("item/completed", {
-      item: {
+    for (const item of [
+      { id: "edit-2", status: "failed", type: "fileChange" },
+      { id: "edit-3", status: "declined", type: "fileChange" },
+      {
         id: "mcp-1",
         success: false,
         tool: "docs__search",
         type: "mcpToolCall",
       },
-    });
-    codex.notify("item/completed", {
-      item: { id: "note", type: "agentMessage" },
-    });
-    codex.notify("item/completed", { item: { type: "webSearch" } });
+      { id: "note", type: "agentMessage" },
+      { type: "webSearch" },
+    ]) {
+      codex.notify("item/completed", { item });
+    }
     const calls: [string, string, unknown][] = [
       ["call-ok", "host_probe", { value: "ok" }],
       ["call-bad", "host_probe", { value: 42 }],
@@ -305,7 +414,24 @@ describe("the Codex native driver", () => {
       itemId: "r1",
     });
     codex.notify("thread/tokenUsage/updated", {
-      tokenUsage: { last: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 1,
+          inputTokens: 2,
+          outputTokens: 1,
+          totalTokens: 3,
+        },
+      },
+    });
+    codex.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: {
+          cachedInputTokens: 3,
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+        },
+      },
     });
     codex.notify("error", {});
     codex.notify("thread/unknown", {});
@@ -316,9 +442,7 @@ describe("the Codex native driver", () => {
       input: [{ text: "also this", text_elements: [], type: "text" }],
       threadId: "thread-1",
     });
-    codex.notify("turn/completed", {
-      turn: { id: "turn-9", status: "completed" },
-    });
+    codex.completeTurn({ id: "turn-9", status: "completed" });
 
     expect(await parts, "first turn").toEqual([
       { id: "m1", text: "done", type: "text-delta" },
@@ -326,30 +450,12 @@ describe("the Codex native driver", () => {
       { id: "r1", text: "think", type: "reasoning-delta" },
       { id: "r1", text: "sum", type: "reasoning-delta" },
       {
-        finishReason: "other",
-        rawFinishReason: undefined,
-        totalUsage: {
-          inputTokenDetails: {
-            cacheReadTokens: undefined,
-            cacheWriteTokens: undefined,
-            noCacheTokens: undefined,
-          },
-          inputTokens: 5,
-          outputTokenDetails: {
-            reasoningTokens: undefined,
-            textTokens: undefined,
-          },
-          outputTokens: 2,
-          totalTokens: 7,
-        },
-        type: "finish",
-      },
-      {
         error: new Error(
           "Codex turn failed; raw CLI diagnostics are withheld."
         ),
         type: "error",
       },
+      finishUsage(5, 2, { cacheReadTokens: 3, noCacheTokens: 2 }),
     ]);
     const replies = Object.fromEntries(
       await Promise.all(
@@ -476,24 +582,22 @@ describe("the Codex native driver", () => {
     expect(
       codex.sent("thread/resume")[0]?.params,
       "resumed thread"
-    ).toMatchObject({ sandbox: "read-only", threadId: "thread-1" });
+    ).toMatchObject({
+      excludeTurns: true,
+      sandbox: "read-only",
+      threadId: "thread-1",
+    });
     expect(codex.sent("turn/start")[1]?.params, "read-only turn").toMatchObject(
-      {
-        sandboxPolicy: { type: "readOnly" },
-      }
+      { sandboxPolicy: { type: "readOnly" } }
     );
-    codex.notify("turn/completed", { turn: { status: "failed" } });
+    codex.completeTurn({ status: "failed" });
     expect(await collect(second), "failed turn").toEqual([
       { error: new Error("Codex turn failed."), type: "error" },
     ]);
-    await expect(
-      codex.driver.steer?.("late"),
-      "steering between turns"
-    ).rejects.toThrow("Codex has no active turn to steer.");
 
     const third = await codex.driver.run(runOptions({ profile: PROFILE }));
     codex.notify("turn/started", { turn: { id: "turn-3" } });
-    codex.notify("turn/completed", { threadId: "thread-1", turn: {} });
+    codex.completeTurn({});
     expect(await collect(third), "turn without a status").toEqual([
       { error: new Error("Codex turn failed."), type: "error" },
     ]);
@@ -503,10 +607,7 @@ describe("the Codex native driver", () => {
     const heldReply = codex.child().holdNextInterrupt();
     const lateInterrupt = codex.driver.interrupt?.();
     const releaseInterrupt = await heldReply;
-    codex.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { id: "turn-1", status: "completed" },
-    });
+    codex.completeTurn();
     await collect(lateTurn);
     const replacement = await codex.driver.run(
       runOptions({ profile: PROFILE })
@@ -526,10 +627,7 @@ describe("the Codex native driver", () => {
       delta: "survived",
       threadId: "thread-1",
     });
-    codex.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { id: "turn-1", status: "completed" },
-    });
+    codex.completeTurn();
     expect(
       await collect(replacement),
       "replacement turn completes cleanly after late interrupt resolves"
@@ -566,6 +664,139 @@ describe("the Codex native driver", () => {
     expect(codex.child().killed, "killed on close").toBe(true);
   });
 
+  it("maps RuntimeModes, exposes capabilities, and enforces Write denial on fileChange", async () => {
+    const modeExpectations: readonly [
+      RuntimeMode,
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ][] = [
+      [
+        "approval-required",
+        {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandbox: "read-only",
+        },
+        { type: "readOnly" },
+      ],
+      [
+        "auto-accept-edits",
+        {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: "workspace-write",
+        },
+        { type: "workspaceWrite" },
+      ],
+      [
+        "auto",
+        {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandbox: "workspace-write",
+        },
+        { type: "workspaceWrite" },
+      ],
+      [
+        "full-access",
+        {
+          approvalPolicy: {
+            granular: {
+              mcp_elicitations: true,
+              request_permissions: false,
+              rules: false,
+              sandbox_approval: false,
+              skill_approval: false,
+            },
+          },
+          sandbox: "danger-full-access",
+        },
+        { type: "dangerFullAccess" },
+      ],
+    ];
+    expect(harness().driver.capabilities, "Codex capabilities").toEqual({
+      deferredApprovals: true,
+      interruption: true,
+      nativeAutoReview: true,
+      nativeCodingTools: true,
+      nativeQuestions: true,
+      nativeTools: ["Bash", "shell", "Write", "Edit", "fileChange"],
+      resume: true,
+      steering: true,
+      structuredOutput: true,
+      supportedRuntimeModes: [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access",
+      ],
+    });
+    for (const [runtimeMode, threadPatch, sandboxPolicy] of modeExpectations) {
+      const codex = harness();
+      const parts = collect(
+        await codex.driver.run(
+          runOptions({ profile: { ...PROFILE, runtimeMode } })
+        )
+      );
+      expect(
+        codex.sent("thread/start")[0]?.params,
+        `Codex thread/start for ${runtimeMode}`
+      ).toMatchObject(threadPatch);
+      expect(
+        codex.sent("turn/start")[0]?.params,
+        `Codex turn/start for ${runtimeMode}`
+      ).toMatchObject({ sandboxPolicy });
+      codex.completeTurn();
+      await parts;
+      await codex.driver.close?.();
+    }
+
+    const denied = harness();
+    const deniedEvents: HarnessToolEvent[] = [];
+    const permission = vi.fn(
+      async (): Promise<HarnessPermissionResult> => ({ behavior: "allow" })
+    );
+    const stream = await denied.driver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          deniedEvents.push(event);
+        },
+        permission,
+        profile: {
+          ...PROFILE,
+          allowedTools: ["Edit"],
+          disallowedTools: ["Write"],
+        },
+      })
+    );
+    const parts = collect(stream);
+    denied.request("fc-denied", "item/fileChange/requestApproval", {
+      itemId: "fc-1",
+      path: "README.md",
+    });
+    expect(await denied.reply("fc-denied")).toEqual({
+      id: "fc-denied",
+      result: { decision: "decline" },
+    });
+    denied.completeTurn();
+    await parts;
+    expect(
+      permission,
+      "disallowedTools Write declines fileChange without calling run.permission"
+    ).not.toHaveBeenCalled();
+    expect(
+      deniedEvents,
+      "disallowedTools Write emits denied outcome for fileChange"
+    ).toContainEqual(
+      expect.objectContaining({
+        outcome: "denied",
+        reason: "Denied by harness profile.",
+        toolCallId: "fc-1",
+        toolName: "Edit",
+      })
+    );
+  });
+
   it("refuses turns it cannot run, mostly before launching anything", async () => {
     const rows: [
       string,
@@ -584,12 +815,6 @@ describe("the Codex native driver", () => {
         {},
         { profile: { ...PROFILE, maxSteps: 0 } },
         "Harness maxSteps must be a positive safe integer.",
-      ],
-      [
-        "aborted",
-        {},
-        { profile: PROFILE, signal: AbortSignal.abort(new Error("gone")) },
-        "gone",
       ],
       [
         "file input",
@@ -636,14 +861,6 @@ describe("the Codex native driver", () => {
       ).toBe(true);
     }
     expect(outcomes).toEqual(rows.map(([, , , message]) => message));
-
-    const busy = harness();
-    const active = await busy.driver.run(runOptions({ profile: PROFILE }));
-    await expect(
-      busy.driver.run(runOptions({ profile: PROFILE }))
-    ).rejects.toThrow("Codex driver already has an active turn.");
-    await busy.driver.close?.();
-    await collect(active);
   });
 
   it("chooses the narrowest sandbox the profile allows", async () => {
@@ -718,7 +935,7 @@ describe("the Codex native driver", () => {
     expect(JSON.stringify(subscribed.child().messages)).not.toContain(
       "unused-api-key"
     );
-    subscribed.notify("turn/completed", { turn: { status: "completed" } });
+    subscribed.completeTurn({ status: "completed" });
     await collect(stream);
 
     const unrefreshable = harness({
@@ -739,7 +956,7 @@ describe("the Codex native driver", () => {
       message:
         "Codex subscription access token expired. Refresh the host login and start a new turn.",
     });
-    unrefreshable.notify("turn/completed", { turn: { status: "completed" } });
+    unrefreshable.completeTurn({ status: "completed" });
     await collect(second);
 
     const anonymous = harness();
@@ -748,7 +965,7 @@ describe("the Codex native driver", () => {
       anonymous.sent("account/login/start"),
       "no credentials, no login"
     ).toEqual([]);
-    anonymous.notify("turn/completed", { turn: { status: "completed" } });
+    anonymous.completeTurn({ status: "completed" });
     await collect(third);
   });
 
@@ -888,23 +1105,23 @@ describe("the Codex native driver", () => {
         );
       }
     }
-    const child = new RefusingAppServer();
-    child.send({ id: 999, result: {} });
-    child.send({ result: {} });
-    const refusing = createCodexDriver({
-      agentId: "agent-1",
-      binPath: "/opt/codex",
-      cwd: "/workspace",
-      modelId: "gpt-5.5",
-      spawn: async () => child,
+    const refusing = harness({
+      spawn: async () => {
+        const child = new RefusingAppServer();
+        child.send({ id: 999, result: {} });
+        child.send({ result: {} });
+        return child;
+      },
     });
-    const pending = refusing.run(runOptions({ profile: PROFILE }));
-    await expect(pending, "a rejected request").rejects.toThrow(
-      "Codex app-server rejected a request."
-    );
+    await expect(
+      refusing.driver.run(runOptions({ profile: PROFILE })),
+      "a rejected request"
+    ).rejects.toThrow("Codex app-server rejected a request.");
   });
 
   it("asks native questions and refuses answers it cannot use", async () => {
+    const dbQ = [{ id: "db", question: "Which?" }];
+    const invalidMsg = "Question answer is missing or invalid.";
     const rows: [
       string,
       HarnessQuestionRequest["questions"] | unknown,
@@ -913,7 +1130,7 @@ describe("the Codex native driver", () => {
     ][] = [
       [
         "answered",
-        [{ id: "db", question: "Which?" }],
+        dbQ,
         { answers: { db: ["SQLite"] }, outcome: "answered" },
         { answers: { db: { answers: ["SQLite"] } } },
       ],
@@ -925,27 +1142,27 @@ describe("the Codex native driver", () => {
       ],
       [
         "declined",
-        [{ id: "db", question: "Which?" }],
+        dbQ,
         { outcome: "declined", reason: "User declined" },
         { code: -32_000, message: "User declined" },
       ],
       [
         "empty",
-        [{ id: "db", question: "Which?" }],
+        dbQ,
         { answers: {}, outcome: "answered" },
-        { code: -32_000, message: "Question answer is missing or invalid." },
+        { code: -32_000, message: invalidMsg },
       ],
       [
         "blank",
-        [{ id: "db", question: "Which?" }],
+        dbQ,
         { answers: { db: [" "] }, outcome: "answered" },
-        { code: -32_000, message: "Question answer is missing or invalid." },
+        { code: -32_000, message: invalidMsg },
       ],
       [
         "too many",
-        [{ id: "db", question: "Which?" }],
+        dbQ,
         { answers: { db: ["a", "b"] }, outcome: "answered" },
-        { code: -32_000, message: "Question answer is missing or invalid." },
+        { code: -32_000, message: invalidMsg },
       ],
       ["no id", [{ question: "Which?" }], undefined, undefined],
       [
@@ -982,12 +1199,10 @@ describe("the Codex native driver", () => {
         questions,
       });
       const reply = answer === undefined ? undefined : await codex.reply("q");
-      if (answer === undefined) {
-        await collect(stream);
-      } else {
-        codex.notify("turn/completed", { turn: { status: "completed" } });
-        await collect(stream);
+      if (answer !== undefined) {
+        codex.completeTurn({ status: "completed" });
       }
+      await collect(stream);
       outcomes.push([reply?.result ?? reply?.error, events]);
     }
     expect(outcomes).toEqual(
@@ -1000,7 +1215,7 @@ describe("the Codex native driver", () => {
     );
   });
 
-  it.each(["abort", "interrupt", "close"])(
+  it.each(["abort", "interrupt", "close"] as const)(
     "drops a pending question without answering when the turn ends by %s",
     async (kind) => {
       const codex = harness();
@@ -1021,12 +1236,11 @@ describe("the Codex native driver", () => {
         questions: [{ id: "db", question: "Which?" }],
       });
       await vi.waitFor(() => expect(asked).toBeDefined());
-      const end = {
+      await {
         abort: () => abort.abort(),
         close: () => codex.driver.close?.(),
         interrupt: () => codex.driver.interrupt?.(),
-      }[kind];
-      await end?.();
+      }[kind]?.();
       expect(await collect(stream), "ended").toEqual([
         expect.objectContaining({ type: "error" }),
       ]);
@@ -1099,8 +1313,9 @@ describe("the Codex native driver", () => {
     codex.children[0]?.resumeResponses.set("flat", {
       thread: { agentRole: "reviewer", id: "flat" },
     });
-    codex.notify("item/completed", {
-      item: {
+    codex.notify(
+      "item/completed",
+      collabCompleted({
         agentsStates: {
           child: { message: "Exploring", status: "running" },
           done: { status: "completed" },
@@ -1109,51 +1324,39 @@ describe("the Codex native driver", () => {
         id: "spawn",
         prompt: "Audit authentication flow\nCheck edge cases",
         receiverThreadIds: ["child", 7],
-        senderThreadId: "thread-1",
-        status: "completed",
         tool: "spawnAgent",
-        type: "collabAgentToolCall",
-      },
-      threadId: "thread-1",
-    });
-    codex.notify("item/completed", {
-      item: {
+      })
+    );
+    codex.notify(
+      "item/completed",
+      collabCompleted({
         agentsStates: { flat: {} },
         id: "wait-flat",
-        senderThreadId: "thread-1",
-        status: "completed",
         tool: "wait",
-        type: "collabAgentToolCall",
-      },
-      threadId: "thread-1",
-    });
-    codex.notify("item/completed", {
-      item: {
-        agentsStates: { grandchild: { status: "errored" } },
-        id: "spawn-2",
-        prompt: "Verify migration SQL",
-        senderThreadId: "child",
-        status: "completed",
-        tool: "spawnAgent",
-        type: "collabAgentToolCall",
-      },
-      threadId: "child",
-    });
-    codex.notify("item/completed", {
-      item: {
-        agentsStates: {
-          child: { message: "Exploring", status: "running" },
+      })
+    );
+    codex.notify(
+      "item/completed",
+      collabCompleted(
+        {
+          agentsStates: { grandchild: { status: "errored" } },
+          id: "spawn-2",
+          prompt: "Verify migration SQL",
+          tool: "spawnAgent",
         },
+        "child"
+      )
+    );
+    codex.notify(
+      "item/completed",
+      collabCompleted({
+        agentsStates: { child: { message: "Exploring", status: "running" } },
         id: "send-1",
         prompt: "Follow-up instruction that must not replace spawn prompt",
         receiverThreadIds: ["child"],
-        senderThreadId: "thread-1",
-        status: "completed",
         tool: "sendInput",
-        type: "collabAgentToolCall",
-      },
-      threadId: "thread-1",
-    });
+      })
+    );
     codex.notify("item/agentMessage/delta", {
       delta: "private child",
       threadId: "child",
@@ -1255,12 +1458,10 @@ describe("the Codex native driver", () => {
       delta: "parent",
       threadId: "thread-1",
     });
-    codex.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { status: "completed" },
-    });
+    codex.completeTurn({ status: "completed" });
     expect(await collect(first), "parent turn").toEqual([
       { id: "", text: "parent", type: "text-delta" },
+      finishUsage(0, 0),
     ]);
 
     parentAbort.abort();
@@ -1300,10 +1501,7 @@ describe("the Codex native driver", () => {
       threadId: "child",
       turn: { id: "again", status: "inProgress" },
     });
-    codex.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { status: "completed" },
-    });
+    codex.completeTurn({ status: "completed" });
     await collect(second);
     expect(
       [latest("child")?.id, latest("child")?.status],
@@ -1327,10 +1525,7 @@ describe("the Codex native driver", () => {
       threadId: "child",
       turn: { id: "after-restart", status: "inProgress" },
     });
-    restarted.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { status: "completed" },
-    });
+    restarted.completeTurn({ status: "completed" });
     await collect(resumedTurn);
     expect(
       restartedActivities.find((activity) => activity.nativeId === "child")?.id,
@@ -1357,26 +1552,19 @@ describe("the Codex native driver", () => {
       })
     );
     const longPrompt = `${"Audit deploy script ".repeat(6)}API_KEY="sk-live-secret-123" https://user:pw@example.com`;
-    codex.notify("item/completed", {
-      item: {
-        agentsStates: {
-          worker: { status: "running" },
-        },
+    codex.notify(
+      "item/completed",
+      collabCompleted({
+        agentsStates: { worker: { status: "running" } },
         id: "spawn-worker",
         prompt: longPrompt,
         receiverThreadIds: ["worker"],
-        senderThreadId: "thread-1",
-        status: "completed",
         tool: "spawnAgent",
-        type: "collabAgentToolCall",
-      },
-      threadId: "thread-1",
-    });
+      })
+    );
     codex.notify("item/started", {
       item: {
-        agentsStates: {
-          worker: { status: "running" },
-        },
+        agentsStates: { worker: { status: "running" } },
         id: "wait-t1",
         receiverThreadIds: ["worker"],
         senderThreadId: "thread-1",
@@ -1439,20 +1627,17 @@ describe("the Codex native driver", () => {
       threadId: "worker",
       turn: { completedAt: 1_700_000_025, id: "t1", status: "failed" },
     });
-    codex.notify("item/completed", {
-      item: {
+    codex.notify(
+      "item/completed",
+      collabCompleted({
         agentsStates: {
           worker: { message: "Delayed turn 1 completion", status: "completed" },
         },
         id: "wait-t1",
         receiverThreadIds: ["worker"],
-        senderThreadId: "thread-1",
-        status: "completed",
         tool: "wait",
-        type: "collabAgentToolCall",
-      },
-      threadId: "thread-1",
-    });
+      })
+    );
     await codex.driver.stopActivity?.(t2Observation?.activity.id ?? "");
     expect(
       codex.sent("turn/interrupt").map((message) => message.params),
@@ -1463,132 +1648,343 @@ describe("the Codex native driver", () => {
       "stale t1 turn completion and delayed t1 collab item completion dropped after t2 started"
     ).toBe(countBeforeStale);
 
-    codex.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { status: "completed" },
-    });
+    codex.completeTurn({ status: "completed" });
     await collect(turn);
     await codex.driver.close?.();
   });
 
-  it("decodes split UTF-8 frames and drains queued frames on early exit over portable Web streams", async () => {
-    const encoder = new TextEncoder();
-    const scheduled = {
-      allowedTools: ["Read"],
-      disallowedTools: [],
-      maxSteps: 4,
-      mode: "scheduled" as const,
-      unresolved: "deny" as const,
-    };
+  it("classifies thread/resume expiry, computes cumulative turn usage deltas, and rejects unenforceable write denials", async () => {
+    class ResumeErrorAppServer extends FakeAppServer {
+      private readonly rpcError: {
+        readonly code: number;
+        readonly message: string;
+      };
+      constructor(rpcError: {
+        readonly code: number;
+        readonly message: string;
+      }) {
+        super();
+        this.rpcError = rpcError;
+      }
+      override send(message: Message): void {
+        const req = this.messages.find((entry) => entry.id === message.id);
+        super.send(
+          req?.method === "thread/resume"
+            ? { error: this.rpcError, id: message.id }
+            : message
+        );
+      }
+    }
 
-    const splitChild = new FakeAppServer();
-    const splitDriver = createPortableCodexDriver({
-      agentId: "agent-1",
-      binPath: "/opt/codex",
-      cwd: "/workspace",
-      modelId: "gpt-5",
-      spawn: async () => splitChild,
-    });
-    const splitStream = await splitDriver.run(
-      runOptions({ profile: scheduled })
-    );
-    const splitCollected = collect(splitStream);
-    const frame = encoder.encode(
-      `${JSON.stringify({
-        method: "item/agentMessage/delta",
-        params: { delta: "héllo 🚀", itemId: "m1" },
-      })}\n`
-    );
-    const splitAt = frame.indexOf(0xf0) + 2;
-    splitChild.sendBytes(frame.slice(0, splitAt));
-    splitChild.sendBytes(frame.slice(splitAt));
-    splitChild.send({
-      method: "turn/completed",
-      params: { turn: { id: "turn-1", status: "completed" } },
-    });
-    expect(await splitCollected, "split UTF-8 frame").toContainEqual({
-      id: "m1",
-      text: "héllo 🚀",
-      type: "text-delta",
+    for (const [label, sessionId, rpcMsg, expectExpired] of [
+      [
+        "thread/resume no-rollout throws SessionExpiredError",
+        "stale-codex-1",
+        "no rollout found for thread id stale-codex-1 (secret=sk-leak)",
+        true,
+      ],
+      [
+        "auth session error on thread/resume stays generic and redacted",
+        "busy-codex-1",
+        "OAuth session expired (secret=sk-other-leak)",
+        false,
+      ],
+    ] as const) {
+      const server = new ResumeErrorAppServer({
+        code: -32_600,
+        message: rpcMsg,
+      });
+      const err = await harness({ spawn: async () => server })
+        .driver.run(
+          runOptions({ nativeSessionId: sessionId, profile: PROFILE })
+        )
+        .catch((error: unknown) => error);
+      expect(SessionExpiredError.is(err), label).toBe(expectExpired);
+      if (expectExpired) {
+        expect((err as SessionExpiredError).nativeSessionId, label).toBe(
+          sessionId
+        );
+      } else {
+        expect((err as Error).message, label).toBe(
+          "Codex app-server rejected a request."
+        );
+      }
+      expect((err as Error).message, label).not.toContain("sk-");
+    }
+
+    const tokenCounts = (
+      inputTokens: number,
+      outputTokens: number,
+      cachedInputTokens: number,
+      cacheWriteInputTokens?: number,
+      reasoningOutputTokens?: number
+    ) => ({
+      cachedInputTokens,
+      ...(cacheWriteInputTokens === undefined ? {} : { cacheWriteInputTokens }),
+      inputTokens,
+      outputTokens,
+      ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }),
+      totalTokens: inputTokens + outputTokens,
     });
 
-    const drainChild = new FakeAppServer();
-    const drainDriver = createPortableCodexDriver({
-      agentId: "agent-1",
-      binPath: "/opt/codex",
-      cwd: "/workspace",
-      modelId: "gpt-5",
-      spawn: async () => drainChild,
-    });
-    const drainStream = await drainDriver.run(
-      runOptions({ profile: scheduled })
+    const cumulative = harness();
+    const firstMultiParts = collect(
+      await cumulative.driver.run(
+        runOptions({ nativeSessionId: "resumed-usage-1", profile: PROFILE })
+      )
     );
-    const drainCollected = collect(drainStream);
-    drainChild.send({
-      method: "item/agentMessage/delta",
-      params: { delta: "final ", itemId: "m1" },
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: tokenCounts(100, 20, 20, 10, 5),
+        total: tokenCounts(600, 120, 120, 60, 25),
+      },
     });
-    drainChild.send({
-      method: "item/agentMessage/delta",
-      params: { delta: "answer", itemId: "m1" },
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: tokenCounts(200, 30, 30, 15, 10),
+        total: tokenCounts(800, 150, 150, 75, 35),
+      },
     });
-    drainChild.send({
-      method: "turn/completed",
-      params: { turn: { id: "turn-1", status: "completed" } },
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-1", status: "completed" },
     });
-    drainChild.emitExit(0, null);
-    drainChild.closeStdout();
-    expect(await drainCollected, "queued frames drained on exit").toEqual([
-      { id: "m1", text: "final ", type: "text-delta" },
-      { id: "m1", text: "answer", type: "text-delta" },
+    expect(
+      await firstMultiParts,
+      "resumed multi-request Codex turn computes exact turn delta from total minus inferred baseline"
+    ).toEqual([
+      finishUsage(300, 50, {
+        cacheReadTokens: 50,
+        cacheWriteTokens: 25,
+        noCacheTokens: 225,
+        reasoningTokens: 15,
+      }),
     ]);
+
+    const secondFailedParts = collect(
+      await cumulative.driver.run(runOptions({ profile: PROFILE }))
+    );
+    cumulative.notify("thread/tokenUsage/updated", {
+      tokenUsage: {
+        last: tokenCounts(90, 30, 10, 5, 4),
+        total: tokenCounts(890, 180, 160, 80, 39),
+      },
+    });
+    cumulative.notify("turn/completed", {
+      turn: { id: "turn-2", status: "failed" },
+    });
+    expect(
+      await secondFailedParts,
+      "failed Codex turn preserves reported usage with finishReason error before error part"
+    ).toEqual([
+      finishUsage(90, 30, {
+        cacheReadTokens: 10,
+        cacheWriteTokens: 5,
+        finishReason: "error",
+        noCacheTokens: 75,
+        rawFinishReason: "failed",
+        reasoningTokens: 4,
+      }),
+      { error: new Error("Codex turn failed."), type: "error" },
+    ]);
+    await cumulative.driver.close?.();
+
+    const replayChild = new FakeAppServer();
+    replayChild.resumeResponses.set("thr-replay", {
+      thread: { id: "thr-replay" },
+    });
+    const sendDirect = replayChild.send.bind(replayChild);
+    const sendReplayUsage = (
+      turnId: string,
+      last: ReturnType<typeof tokenCounts>,
+      total: ReturnType<typeof tokenCounts>
+    ) =>
+      sendDirect({
+        method: "thread/tokenUsage/updated",
+        params: { threadId: "thr-replay", tokenUsage: { last, total }, turnId },
+      });
+    replayChild.send = (message) => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "result" in message &&
+        typeof (message.result as { turn?: { id?: unknown } }).turn?.id ===
+          "string"
+      ) {
+        sendReplayUsage(
+          "turn-prior",
+          tokenCounts(200, 50, 20),
+          tokenCounts(500, 100, 100)
+        );
+        sendReplayUsage(
+          "turn-1",
+          tokenCounts(120, 30, 10),
+          tokenCounts(620, 130, 110)
+        );
+      }
+      sendDirect(message);
+    };
+    const replayHarness = harness({ spawn: async () => replayChild });
+    const replayParts = collect(
+      await replayHarness.driver.run(
+        runOptions({ nativeSessionId: "thr-replay", profile: PROFILE })
+      )
+    );
+    sendReplayUsage(
+      "turn-1",
+      tokenCounts(80, 20, 5),
+      tokenCounts(700, 150, 115)
+    );
+    sendDirect({
+      method: "turn/completed",
+      params: {
+        threadId: "thr-replay",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    expect(
+      await replayParts,
+      "delayed historical thread/tokenUsage/updated replay seeds baseline without counting prior turn tokens"
+    ).toEqual([
+      finishUsage(200, 50, { cacheReadTokens: 15, noCacheTokens: 185 }),
+    ]);
+    await replayHarness.driver.close?.();
+
+    for (const mode of ["auto", "full-access"] as const) {
+      const directCodex = harness();
+      await expect(
+        directCodex.driver.run(
+          runOptions({
+            profile: {
+              ...PROFILE,
+              disallowedTools: ["Edit"],
+              runtimeMode: mode,
+            },
+          })
+        ),
+        `direct Codex driver rejects ${mode} with disallowed write tools`
+      ).rejects.toThrow("cannot enforce disallowed write tools");
+      expect(
+        directCodex.spawned,
+        `rejected ${mode} posture fails before spawning app-server`
+      ).toHaveLength(0);
+    }
   });
 });
 
 describe("the Codex provider", () => {
-  const made: FakeCli[] = [];
-  const cli = (config?: Record<string, unknown>) => {
-    const fake = fakeCodexCli(config);
-    made.push(fake);
-    return fake;
-  };
-  afterEach(() => {
+  const made: ManagedCliScript[] = [];
+  afterEach(async () => {
     vi.unstubAllEnvs();
-    for (const fake of made.splice(0)) {
-      fake.remove();
+    for (const script of made.splice(0)) {
+      await script.remove();
     }
   });
-  const account = (fake: FakeCli) => ({
-    CODEX_HOME: fake.root,
+  const createRealCodexAppServer = (options: {
+    readonly listHang?: boolean;
+    readonly name: string;
+  }) => {
+    const script = createManagedCliScript({
+      exitOnStdinEnd: true,
+      name: options.name,
+      script: (watchdog: ManagedCliWatchdog) => {
+        const watchdogConfig = JSON.stringify({
+          closedFile: watchdog.closedFile,
+          exitOnParentChange: false,
+          fixtureId: watchdog.fixtureId,
+          ledgerFile: watchdog.ledgerFile,
+          maxLifetimeMs: watchdog.maxLifetimeMs,
+          ownerPid: watchdog.ownerPid,
+          pollMs: watchdog.pollMs,
+        });
+        const grandSource = `import { installTestChildWatchdog } from ${JSON.stringify(watchdog.watchdogUrl)};\ninstallTestChildWatchdog(${watchdogConfig});\nsetInterval(() => {}, 60_000);`;
+        return `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const grand = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(grandSource)}], { stdio: "ignore" });
+const envPath = process.env.CODEX_HOME ? join(process.env.CODEX_HOME, "env.json") : "";
+if (envPath) {
+  writeFileSync(envPath, JSON.stringify({
+    CODEX_HOME: process.env.CODEX_HOME ?? "",
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? "",
+    childPid: process.pid,
+    grandchildPid: grand.pid,
+  }), "utf8");
+}
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let end = buffer.indexOf("\\n");
+  while (end >= 0) {
+    const line = buffer.slice(0, end);
+    buffer = buffer.slice(end + 1);
+    if (line.trim()) {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: { capabilities: {}, userAgent: "codex_cli_rs/0.999.0" } });
+      } else if (message.method === "model/list") {
+        if (${JSON.stringify(options.listHang === true)}) {
+          if (process.env.CODEX_HOME) writeFileSync(join(process.env.CODEX_HOME, "hanging"), "1", "utf8");
+        } else {
+          send({ id: message.id, result: { data: [{ id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" }] } });
+        }
+      } else if (message.id !== undefined && message.method) {
+        send({ id: message.id, result: {} });
+      }
+    }
+    end = buffer.indexOf("\\n");
+  }
+});
+`;
+      },
+    });
+    made.push(script);
+    return script;
+  };
+  const processGone = (pid: number): boolean =>
+    !processAlive(pid) ||
+    (nodeStartedAt(pid) === null &&
+      lookProcesses([pid])?.get(pid)?.exited === true);
+  const account = (script: ManagedCliScript) => ({
+    CODEX_HOME: script.root,
     PATH: process.env.PATH ?? "",
   });
 
-  it("discovers models and serves them through the registry on its own app-server", async () => {
-    const fake = cli({
-      models: [
-        { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
-        { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
-        { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
-        { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
-        { id: "gpt-8-sol", model: "other-model" },
-        { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
-        { id: "gpt-7-preview", model: "gpt-7-preview" },
-        { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
-        { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
-        { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
-        { id: "luna", model: "luna" },
-        {
-          description: "Custom",
-          id: "custom",
-          model: "custom",
-          modelProvider: "acme",
-        },
-        { id: "", model: "" },
-      ],
-      recordEnv: ["CODEX_HOME", "OPENAI_API_KEY"],
+  it("discovers models, sorts defaults, builds family aliases, and serves them through the registry", async () => {
+    const catalog = [
+      { id: "gpt-6.2-sol", model: "gpt-6.2-sol" },
+      { id: "gpt-6.10-sol", model: "gpt-6.10-sol", name: "GPT 6.10 Sol" },
+      { id: "gpt-5.6-sol", isDefault: true, model: "gpt-5.6-sol" },
+      { hidden: true, id: "gpt-9.0-sol", model: "gpt-9.0-sol" },
+      { id: "gpt-8-sol", model: "other-model" },
+      { id: "gpt-7-sol-fast", model: "gpt-7-sol-fast" },
+      { id: "gpt-7-preview", model: "gpt-7-preview" },
+      { id: "gpt-6.10-terra", model: "gpt-6.10-terra" },
+      { id: "gpt-6.10.0-terra", model: "gpt-6.10.0-terra" },
+      { id: "gpt-6.2-luna", model: "gpt-6.2-luna" },
+      { id: "luna", model: "luna" },
+      {
+        description: "Custom",
+        id: "custom",
+        model: "custom",
+        modelProvider: "acme",
+      },
+      { id: "", model: "" },
+    ];
+    let server: FakeAppServer | undefined;
+    const rows = await codexModels({
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
+      spawn: async () => {
+        server = new FakeAppServer();
+        server.onModelList = (message) => {
+          server?.send({ id: message.id, result: { data: catalog } });
+        };
+        return server;
+      },
     });
-    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
-    const rows = await codexModels({ binPath: fake.bin, env: account(fake) });
     expect(
       rows.map(({ id, label, modelId, vendor }) => [
         id,
@@ -1613,20 +2009,13 @@ describe("the Codex provider", () => {
       ["sol", "gpt-6.10-sol", "GPT 6.10 Sol", "openai"],
     ]);
     expect(
-      [
-        fake.env()?.OPENAI_API_KEY,
-        fake.env()?.CODEX_HOME,
-        rows.every((row) => row.capabilities?.functionCalling),
-      ],
-      "listed with the given account"
-    ).toEqual(["", fake.root, true]);
-    await vi.waitFor(() =>
-      expect(fake.pids().filter(alive), "listing closed").toEqual([])
-    );
+      [rows.every((row) => row.capabilities?.functionCalling), server?.killed],
+      "capabilities populated and server closed"
+    ).toEqual([true, true]);
 
     const provider = codexProvider({
-      config: { available: true, binPath: fake.bin },
-      env: account(fake),
+      config: { available: true, binPath: "/opt/codex" },
+      env: { CODEX_HOME: "/codex-home" },
       models: [...rows],
     });
     const models = new Models({ providers: [provider] });
@@ -1649,27 +2038,53 @@ describe("the Codex provider", () => {
       "gpt-6.10-sol",
     ]);
     await models.dispose();
-  }, 30_000);
+  });
 
   it("refuses discovery it cannot do safely", async () => {
-    const fake = cli({ listError: "secret in CLI stderr" });
-    const hang = cli({ listHang: true });
+    const failingSpawn = async () => {
+      const server = new FakeAppServer();
+      server.onModelList = (message) => {
+        server.send({
+          error: { code: -32_000, message: "secret in CLI stderr" },
+          id: message.id,
+        });
+      };
+      return server;
+    };
+
+    const hangingReady = Promise.withResolvers<void>();
+    let hangingServer: FakeAppServer | undefined;
+    const hangingSpawn = async () => {
+      hangingServer = new FakeAppServer();
+      hangingServer.onModelList = () => {
+        hangingReady.resolve();
+      };
+      return hangingServer;
+    };
+
     const controller = new AbortController();
     const cancelled = codexModels({
-      binPath: hang.bin,
-      env: account(hang),
+      binPath: "/opt/codex",
+      env: { CODEX_HOME: "/codex-home" },
       signal: controller.signal,
+      spawn: hangingSpawn,
     });
-    await vi.waitFor(() => expect(hang.pids()).toHaveLength(1));
+    await hangingReady.promise;
     controller.abort(new Error("listing cancelled"));
+
     const outcomes = await Promise.all(
       [
-        codexModels({ binPath: fake.bin, env: {} }),
-        codexModels({ binPath: fake.bin, env: account(fake) }),
+        codexModels({ binPath: "/opt/codex", env: {}, spawn: failingSpawn }),
         codexModels({
-          binPath: fake.bin,
-          env: account(fake),
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
+          spawn: failingSpawn,
+        }),
+        codexModels({
+          binPath: "/opt/codex",
+          env: { CODEX_HOME: "/codex-home" },
           signal: AbortSignal.abort(new Error("early")),
+          spawn: failingSpawn,
         }),
         cancelled,
       ].map((listing) =>
@@ -1685,10 +2100,87 @@ describe("the Codex provider", () => {
       "early",
       "listing cancelled",
     ]);
-    await vi.waitFor(() =>
-      expect([...fake.pids(), ...hang.pids()].filter(alive)).toEqual([])
-    );
+    expect(hangingServer?.killed, "aborted app-server killed").toBe(true);
   });
+
+  it("spawns a real Codex app-server with isolated env overlay and tears down the entire process group on completion and abort", async () => {
+    const listScript = createRealCodexAppServer({ name: "codex-real-list" });
+    vi.stubEnv("OPENAI_API_KEY", "ambient-key");
+    const rows = await codexModels({
+      binPath: listScript.bin,
+      env: account(listScript),
+    });
+    const listRecorded = JSON.parse(
+      readFileSync(join(listScript.root, "env.json"), "utf8")
+    ) as {
+      readonly CODEX_HOME: string;
+      readonly OPENAI_API_KEY: string;
+      readonly childPid: number;
+      readonly grandchildPid: number;
+    };
+    expect(
+      [
+        rows.map(({ id }) => id),
+        listRecorded.OPENAI_API_KEY,
+        listRecorded.CODEX_HOME,
+      ],
+      "real OS app-server listed with isolated account env"
+    ).toEqual([["gpt-5.6-sol", "sol"], "", listScript.root]);
+    await vi.waitFor(() => {
+      expect(
+        [
+          processGone(listRecorded.childPid),
+          processGone(listRecorded.grandchildPid),
+        ],
+        "both leader and same-group grandchild torn down by recordGroup after listing"
+      ).toEqual([true, true]);
+    });
+
+    const hangScript = createRealCodexAppServer({
+      listHang: true,
+      name: "codex-real-hang",
+    });
+    const controller = new AbortController();
+    const abortedOutcome = codexModels({
+      binPath: hangScript.bin,
+      env: account(hangScript),
+      signal: controller.signal,
+    }).then(
+      () => "listed",
+      (error: Error) => error.message
+    );
+    const hangingFile = join(hangScript.root, "hanging");
+    await vi.waitFor(() => {
+      expect(existsSync(hangingFile)).toBe(true);
+    });
+    const hangRecorded = JSON.parse(
+      readFileSync(join(hangScript.root, "env.json"), "utf8")
+    ) as {
+      readonly childPid: number;
+      readonly grandchildPid: number;
+    };
+    expect(
+      [
+        processAlive(hangRecorded.childPid),
+        processAlive(hangRecorded.grandchildPid),
+      ],
+      "both hanging leader and same-group grandchild alive before abort"
+    ).toEqual([true, true]);
+
+    controller.abort(new Error("listing cancelled"));
+    expect(await abortedOutcome, "aborted real-OS listing rejects").toBe(
+      "listing cancelled"
+    );
+    await vi.waitFor(() => {
+      expect(
+        [
+          processGone(hangRecorded.childPid),
+          processGone(hangRecorded.grandchildPid),
+        ],
+        "both leader and same-group grandchild torn down by recordGroup on abort"
+      ).toEqual([true, true]);
+    });
+  }, 30_000);
 
   it("is unavailable until the host says so and starts with no catalog", async () => {
     const provider = codexProvider({ env: {} });

@@ -17,17 +17,27 @@ import { Sessions } from "@foundry/agents/session";
 import { createSkillRegistry, defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Models } from "@foundry/models";
+import { assertCodexPolicyEnforceable } from "@foundry/models/drivers/codex";
 import type { Container } from "@foundry/sandbox";
 import { tool as defineTool, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
 import { runTurnObserver } from "~/lib/executions/observations";
 import { AgentsManager } from "~/lib/managers/agents";
+import {
+  type GuestDescriptor,
+  TRANSPORT_TRUST_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
 import type { Execution } from "~/lib/providers/plugins";
-import type { SandboxSessionOptions } from "~/lib/sandbox";
+import type {
+  GuestDriver,
+  SandboxSessionOptions,
+  SandboxSessionSettings,
+} from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import { wrapAgentSession } from "../../src/lib/managers/agent-turns";
 import { testEngine } from "../helpers/engine";
@@ -41,7 +51,8 @@ vi.mock("@foundry/models/providers/claude-code", async (importOriginal) => ({
     throw new Error("CLI not expected");
   },
 }));
-vi.mock("@foundry/models/drivers/codex", () => ({
+vi.mock("@foundry/models/drivers/codex", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@foundry/models/drivers/codex")>()),
   createCodexDriver: () => {
     throw new Error("CLI not expected");
   },
@@ -173,6 +184,54 @@ async function session(
   });
 }
 
+function openCliSandbox(
+  overrides: Partial<SandboxSessionSettings> &
+    Pick<SandboxSessionSettings, "harness">
+) {
+  if (!binding.container) {
+    throw new Error("call guest() before opening a session");
+  }
+  return createSandboxSession({
+    agentId: "coder",
+    container: binding.container,
+    hostCwd: process.cwd(),
+    instructions: "Work.",
+    modelId: "model-1",
+    options: {
+      authority: { authorization: createMemoryAuthorization() },
+      sandbox,
+    },
+    provider: overrides.harness,
+    sessionId: "session",
+    signal,
+    store: new MemorySessionStore(),
+    write: () => undefined,
+    ...overrides,
+  });
+}
+
+function stubStream(text?: string) {
+  return Promise.resolve({
+    async *[Symbol.asyncIterator]() {
+      if (text !== undefined) {
+        yield { id: "t", type: "text-start" as const };
+        yield { id: "t", text, type: "text-delta" as const };
+        yield { id: "t", type: "text-end" as const };
+      }
+    },
+  });
+}
+
+const DEFAULT_DRIVER_CAPABILITIES: HarnessTurnDriver["capabilities"] = {
+  deferredApprovals: true,
+  interruption: true,
+  nativeAutoReview: false,
+  nativeCodingTools: true,
+  nativeQuestions: false,
+  resume: true,
+  steering: false,
+};
+
 describe("built-in sandbox session factory", () => {
   it.each(["disabled", "default", "enabled", "custom"] as const)(
     "honours %s compaction for over-budget retained history",
@@ -225,15 +284,9 @@ describe("built-in sandbox session factory", () => {
     "rejects native CLI compaction option %j before preparing the guest",
     async (compaction) => {
       guest();
-      if (!binding.container) {
-        throw new Error("expected guest");
-      }
       await expect(
-        createSandboxSession({
-          agentId: "coder",
-          container: binding.container,
+        openCliSandbox({
           harness: "claude-code",
-          hostCwd: process.cwd(),
           instructions: "inspect",
           modelId: "sonnet",
           options: {
@@ -241,11 +294,6 @@ describe("built-in sandbox session factory", () => {
             compaction,
             sandbox,
           },
-          provider: "claude-code",
-          sessionId: "session",
-          signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
         })
       ).rejects.toThrow("manage their own compaction");
     }
@@ -333,14 +381,17 @@ describe("built-in sandbox session factory", () => {
     const store = new MemorySessionStore();
     const onApprovalRequest = vi.fn();
     const write = vi.fn();
-    let answer!: (value: { approved: boolean; lifetime: "persistent" }) => void;
-    const approve = vi.fn(
-      () =>
-        new Promise<{ approved: boolean; lifetime: "persistent" }>(
-          (resolve) => {
-            answer = resolve;
-          }
-        )
+    let answer!: (value: { decision: "allow"; lifetime: "persistent" }) => void;
+    const approvalHook = vi.fn(
+      async (context: { publishLive: () => Promise<void> }) => {
+        await context.publishLive();
+        return await new Promise<{
+          decision: "allow";
+          lifetime: "persistent";
+        }>((resolve) => {
+          answer = resolve;
+        });
+      }
     );
     const profile = {
       allowedTools: [],
@@ -350,7 +401,7 @@ describe("built-in sandbox session factory", () => {
       unresolved: "ask" as const,
     };
     const options = {
-      authority: { approve, authorization, onApprovalRequest },
+      authority: { approvalHook, authorization, onApprovalRequest },
       profile,
     };
     const harness = await session(
@@ -359,7 +410,7 @@ describe("built-in sandbox session factory", () => {
       { store, write }
     );
     const pending = harness.generate("check");
-    await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(approvalHook).toHaveBeenCalledOnce());
     expect(fake.exec).not.toHaveBeenCalled();
     expect(onApprovalRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -371,7 +422,7 @@ describe("built-in sandbox session factory", () => {
     expect(write).toHaveBeenCalledWith(
       expect.objectContaining({ type: "harness-approval" })
     );
-    answer({ approved: true, lifetime: "persistent" });
+    answer({ decision: "allow", lifetime: "persistent" });
     const reply = await pending;
     expect(reply.status).toBe("complete");
     expect(fake.exec).toHaveBeenCalledOnce();
@@ -381,7 +432,7 @@ describe("built-in sandbox session factory", () => {
     );
     const reopened = await session(nextModel, options, { store });
     await reopened.generate("check again");
-    expect(approve).toHaveBeenCalledOnce();
+    expect(approvalHook).toHaveBeenCalledOnce();
     expect(fake.exec).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(nextModel.doStreamCalls[0]?.prompt)).not.toContain(
       "tool-approval-request"
@@ -392,8 +443,19 @@ describe("built-in sandbox session factory", () => {
     const fake = guest();
     const authorization = createMemoryAuthorization();
     const store = new MemorySessionStore();
-    const approve = vi.fn(() => new Promise<never>(() => undefined));
-    const options = { authority: { approve, authorization } };
+    const prompted = vi.fn(() => new Promise<never>(() => undefined));
+    const options = {
+      authority: {
+        approvalHook: (context: {
+          profile: { mode: string; unresolved: string };
+        }) =>
+          context.profile.mode === "attended" &&
+          context.profile.unresolved === "ask"
+            ? prompted()
+            : { decision: "defer" as const },
+        authorization,
+      },
+    };
     const harness = await session(
       model([{ input: { command: "bun test" }, name: "bash" }]),
       options,
@@ -410,7 +472,7 @@ describe("built-in sandbox session factory", () => {
       type: "tool_result",
     });
     expect(fake.exec).not.toHaveBeenCalled();
-    expect(approve).not.toHaveBeenCalled();
+    expect(prompted).not.toHaveBeenCalled();
     const request = (await store.listMessages("session"))
       .flatMap((message) => message.parts)
       .find((part) => part.type === "tool_approval_request");
@@ -440,11 +502,11 @@ describe("built-in sandbox session factory", () => {
     const fake = guest();
     const authorization = createMemoryAuthorization();
     const controller = new AbortController();
-    const approve = vi.fn(() => new Promise<never>(() => undefined));
+    const approvalHook = vi.fn(() => new Promise<never>(() => undefined));
     const harness = await session(
       model([{ input: { command: "bun test" }, name: "bash" }]),
       {
-        authority: { approve, authorization },
+        authority: { approvalHook, authorization },
         profile: {
           allowedTools: [],
           disallowedTools: [],
@@ -455,7 +517,7 @@ describe("built-in sandbox session factory", () => {
       }
     );
     const pending = harness.generate("check", { signal: controller.signal });
-    await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(approvalHook).toHaveBeenCalledOnce());
     controller.abort(new Error("cancelled approval"));
     await pending;
     expect(fake.exec).not.toHaveBeenCalled();
@@ -631,7 +693,7 @@ describe("built-in sandbox session factory", () => {
     const customDriverEnvs: Readonly<Record<string, string>>[] = [];
     const customDriverSeenTools: string[][] = [];
     const customDriverModes: (string | undefined)[] = [];
-    const customDriverClose = vi.fn();
+    const customDriverClose = vi.fn(async () => undefined);
     let customNativeQuestions = false;
     let customDriverToolResults: unknown[] = [];
     const customDriver: HarnessTurnDriver = {
@@ -651,7 +713,7 @@ describe("built-in sandbox session factory", () => {
         };
       },
       close: customDriverClose,
-      id: "hermes",
+      id: "custom-cli",
       async run(run) {
         customDriverSeenTools.push(Object.keys(run.tools ?? {}).sort());
         customDriverModes.push(run.profile.runtimeMode);
@@ -740,14 +802,14 @@ describe("built-in sandbox session factory", () => {
       },
     };
 
-    const hermesExecution: Execution = {
+    const customCliExecution: Execution = {
       driver: ({ guest: preparedGuest, settings }) => {
         customDriverInstructions.push(settings.instructions);
         customDriverEnvs.push(preparedGuest.environment);
         return customDriver;
       },
-      env: { HERMES_HOST_SECRET: "must-not-leak" },
-      harness: "hermes",
+      env: { CUSTOM_CLI_HOST_SECRET: "must-not-leak" },
+      harness: "custom-cli",
     };
 
     const models = new Models({
@@ -762,13 +824,13 @@ describe("built-in sandbox session factory", () => {
         },
         {
           available: true,
-          id: "hermes",
+          id: "custom-cli",
           languageModel: () => {
             throw new Error(
               "custom sandbox driver should not open LanguageModelV4"
             );
           },
-          models: [{ id: "hermes-1", kind: "text", modelId: "hermes-1" }],
+          models: [{ id: "custom-1", kind: "text", modelId: "custom-1" }],
         },
       ],
     });
@@ -786,7 +848,7 @@ describe("built-in sandbox session factory", () => {
         provider: "gateway",
       }),
       executionOf: (provider) =>
-        provider === "hermes" ? hermesExecution : null,
+        provider === "custom-cli" ? customCliExecution : null,
       interactions: host.interactions,
       models,
       sessions: new MemorySessionStore(),
@@ -837,12 +899,12 @@ describe("built-in sandbox session factory", () => {
           target: { kind: "exact", value: "load_skill" },
         },
       });
-      const hermesSandbox = await manager.session(
-        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+      const customCliSandbox = await manager.session(
+        { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
         { runtimeMode: "auto", sandbox }
       );
-      const hermesReply = await hermesSandbox.generate("Run hermes");
-      expect(hermesReply.text).toBe("hermes-sandbox-done");
+      const customCliReply = await customCliSandbox.generate("Run custom-cli");
+      expect(customCliReply.text).toBe("hermes-sandbox-done");
       expect(
         customDriverEnvs[0],
         "open-harness sandbox does not leak host execution.env into guest"
@@ -870,7 +932,7 @@ describe("built-in sandbox session factory", () => {
 
       await expect(
         manager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { oauthToken: "tok", sandbox }
         ),
         "open-harness sandbox rejects unsupported oauthToken override"
@@ -878,7 +940,7 @@ describe("built-in sandbox session factory", () => {
 
       await expect(
         manager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { runtimeMode: "bogus" as never, sandbox }
         ),
         "invalid runtimeMode after driver creation rejects cleanly"
@@ -891,7 +953,7 @@ describe("built-in sandbox session factory", () => {
       customNativeQuestions = true;
       customDriverToolResults = [];
       const callerDeniedSandbox = await manager.session(
-        { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
         {
           authority: {
             approvalHook: () => ({
@@ -930,7 +992,7 @@ describe("built-in sandbox session factory", () => {
           provider: "gateway",
         }),
         executionOf: (provider) =>
-          provider === "hermes" ? hermesExecution : null,
+          provider === "custom-cli" ? customCliExecution : null,
         interactions: host.interactions,
         models,
         runtimeModeCeiling: "approval-required",
@@ -939,11 +1001,11 @@ describe("built-in sandbox session factory", () => {
         warn: () => undefined,
       });
       try {
-        const ceilingHermes = await ceilingSandboxManager.session(
-          { ...mcpAgent, model: "hermes-1", provider: "hermes" },
+        const ceilingCustomCli = await ceilingSandboxManager.session(
+          { ...mcpAgent, model: "custom-1", provider: "custom-cli" },
           { sandbox }
         );
-        await ceilingHermes.generate("Omitted mode with ceiling");
+        await ceilingCustomCli.generate("Omitted mode with ceiling");
         expect(
           customDriverModes.at(-1),
           "sandbox session applies concrete runtimeMode bounded by runtimeModeCeiling when omitted"
@@ -954,13 +1016,11 @@ describe("built-in sandbox session factory", () => {
 
       const codexSandboxClose = vi.fn(async () => undefined);
       const codexSandboxDriver: HarnessTurnDriver = Object.freeze({
+        assertPolicyEnforceable: assertCodexPolicyEnforceable,
         capabilities: {
-          deferredApprovals: true,
-          interruption: true,
+          ...DEFAULT_DRIVER_CAPABILITIES,
           nativeAutoReview: true,
-          nativeCodingTools: true,
           nativeQuestions: true,
-          resume: true,
           steering: true,
           supportedRuntimeModes: [
             "approval-required",
@@ -971,24 +1031,27 @@ describe("built-in sandbox session factory", () => {
         },
         close: codexSandboxClose,
         id: "codex",
-        run: () =>
-          Promise.resolve({
-            [Symbol.asyncIterator]: () => ({
-              next: () =>
-                Promise.resolve({ done: true as const, value: undefined }),
-            }),
-          }),
+        run: () => stubStream(),
       });
-      await expect(
-        createSandboxSession({
+      const codexGuests = {
+        codex: {
+          ...GUEST_HARNESSES.codex,
+          authenticate: async () => ({ apiKey: "k", kind: "apiKey" as const }),
+        },
+      };
+      const openCodexSandbox = (overrides: Partial<SandboxSessionSettings>) =>
+        openCliSandbox({
           agentId: "sandbox-codex",
           container: containerWithRow,
           drivers: { codex: () => codexSandboxDriver },
-          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
+          guests: codexGuests,
           harness: "codex",
-          hostCwd: process.cwd(),
-          instructions: "Work.",
           modelId: "gpt-5.5",
+          prepareGuest: async () => ({ environment: {}, executable: "codex" }),
+          ...overrides,
+        });
+      await expect(
+        openCodexSandbox({
           options: {
             authority: {
               approvalHook: () => ({ decision: "deny", reason: "no" }),
@@ -997,43 +1060,19 @@ describe("built-in sandbox session factory", () => {
             runtimeMode: "auto",
             sandbox,
           },
-          prepareGuest: async () => ({
-            environment: {},
-            executable: "codex",
-          }),
-          provider: "codex",
           sessionId: "sb-codex-auto-hook",
-          signal: new AbortController().signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
         }),
         "sandbox Codex auto mode with caller approvalHook fails closed and closes driver"
       ).rejects.toThrow("cannot enforce a caller approvalHook");
       expect(codexSandboxClose).toHaveBeenCalledOnce();
 
-      const allowedCodexSandbox = await createSandboxSession({
-        agentId: "sandbox-codex",
-        container: containerWithRow,
-        drivers: { codex: () => codexSandboxDriver },
-        guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
-        harness: "codex",
-        hostCwd: process.cwd(),
-        instructions: "Work.",
-        modelId: "gpt-5.5",
+      const allowedCodexSandbox = await openCodexSandbox({
         options: {
           authority: { authorization },
           runtimeMode: "auto",
           sandbox,
         },
-        prepareGuest: async () => ({
-          environment: {},
-          executable: "codex",
-        }),
-        provider: "codex",
         sessionId: "sb-codex-auto-ok",
-        signal: new AbortController().signal,
-        store: new MemorySessionStore(),
-        write: () => undefined,
       });
       await allowedCodexSandbox.close?.();
 
@@ -1054,30 +1093,14 @@ describe("built-in sandbox session factory", () => {
         },
       });
       await expect(
-        createSandboxSession({
-          agentId: "sandbox-codex",
+        openCodexSandbox({
           authoritySessionId: "sb-authority-blocked",
-          container: containerWithRow,
-          drivers: { codex: () => codexSandboxDriver },
-          guestAuth: async () => ({ apiKey: "k", kind: "apiKey" }),
-          harness: "codex",
-          hostCwd: process.cwd(),
-          instructions: "Work.",
-          modelId: "gpt-5.5",
           options: {
             authority: { authorization },
             runtimeMode: "auto",
             sandbox,
           },
-          prepareGuest: async () => ({
-            environment: {},
-            executable: "codex",
-          }),
-          provider: "codex",
           sessionId: "sb-child-session",
-          signal: new AbortController().signal,
-          store: new MemorySessionStore(),
-          write: () => undefined,
         }),
         "sandbox Codex session enforces authoritySessionId-scoped deny restriction"
       ).rejects.toThrow("cannot enforce Authorization deny restriction");
@@ -1092,5 +1115,416 @@ describe("built-in sandbox session factory", () => {
       await manager.close();
       await host.dispose();
     }
+  });
+
+  it("hands off seamlessly via durable transcript when a sandbox container is replaced", async () => {
+    guest();
+    const store = new MemorySessionStore();
+    const authorization = createMemoryAuthorization();
+    const calls: {
+      containerId: string;
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+
+    const openForContainer = async (containerId: string, freshId: string) => {
+      const containerWithRow = {
+        ...binding.container,
+        env: {},
+        row: { nativeId: containerId },
+      } as unknown as Container;
+      const driver: HarnessTurnDriver = {
+        capabilities: DEFAULT_DRIVER_CAPABILITIES,
+        id: "hermes",
+        async run(run) {
+          calls.push({
+            containerId,
+            input: run.input,
+            nativeSessionId: run.nativeSessionId,
+          });
+          await run.onSessionId(run.nativeSessionId ?? freshId);
+          return stubStream(`reply-from-${containerId}`);
+        },
+      };
+      return openCliSandbox({
+        container: containerWithRow,
+        execution: { driver: () => driver, env: {}, harness: "hermes" },
+        harness: "hermes",
+        instructions: "Work in sandbox.",
+        modelId: "hermes-1",
+        options: { authority: { authorization }, sandbox },
+        provider: "hermes-work",
+        providerInstanceId: "inst-hermes-work",
+        sessionId: "vm-replace-session",
+        store,
+      });
+    };
+
+    const guest1 = await openForContainer("guest-vm-1", "native-vm-1");
+    await guest1.generate("remember alpha=42");
+    await guest1.generate("confirm alpha");
+    await guest1.close?.();
+
+    expect(calls[0], "first VM turn starts fresh").toEqual({
+      containerId: "guest-vm-1",
+      input: "remember alpha=42",
+      nativeSessionId: undefined,
+    });
+    expect(calls[1], "same VM resumes natively with zero preamble").toEqual({
+      containerId: "guest-vm-1",
+      input: "confirm alpha",
+      nativeSessionId: "native-vm-1",
+    });
+
+    const guest2 = await openForContainer("guest-vm-2", "native-vm-2");
+    await guest2.generate("what is alpha?");
+    await guest2.generate("second turn in new VM");
+    await guest2.close?.();
+
+    expect(
+      calls[2]?.nativeSessionId,
+      "replacement VM never attempts to resume destroyed VM native id"
+    ).toBeUndefined();
+    expect(
+      String(calls[2]?.input),
+      "replacement VM receives full durable transcript handoff"
+    ).toContain("User: remember alpha=42");
+    expect(
+      String(calls[2]?.input),
+      "replacement VM receives prior VM replies"
+    ).toContain("Assistant: reply-from-guest-vm-1");
+    expect(
+      String(calls[2]?.input),
+      "replacement VM ends with current turn input"
+    ).toContain("Current user message:\nwhat is alpha?");
+    expect(
+      calls[3],
+      "subsequent turn in replacement VM resumes natively with zero preamble"
+    ).toEqual({
+      containerId: "guest-vm-2",
+      input: "second turn in new VM",
+      nativeSessionId: "native-vm-2",
+    });
+
+    const legacyStore = new MemorySessionStore();
+    const legacySessions = new Sessions({ store: legacyStore });
+    await legacySessions.createSession({ id: "vm-legacy-replace" });
+    await legacySessions.appendMessage({
+      metadata: { harnessEnvironment: { harness: "hermes", id: "old-vm-1" } },
+      parts: [],
+      role: "system",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [{ text: "legacy context", type: "text" }],
+      role: "user",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [{ text: "legacy reply", type: "text" }],
+      role: "assistant",
+      sessionId: "vm-legacy-replace",
+    });
+    await legacySessions.appendMessage({
+      parts: [
+        {
+          harness: "hermes",
+          nativeSessionId: "dead-legacy-native-id",
+          type: "harness_session",
+        },
+      ],
+      role: "system",
+      sessionId: "vm-legacy-replace",
+    });
+
+    const legacyCalls: {
+      input: unknown;
+      nativeSessionId: string | undefined;
+    }[] = [];
+    const legacyReplacement = await openCliSandbox({
+      container: {
+        ...binding.container,
+        env: {},
+        row: { nativeId: "new-vm-2" },
+      } as unknown as Container,
+      execution: {
+        driver: () => ({
+          capabilities: DEFAULT_DRIVER_CAPABILITIES,
+          id: "hermes",
+          async run(run) {
+            legacyCalls.push({
+              input: run.input,
+              nativeSessionId: run.nativeSessionId,
+            });
+            await run.onSessionId("new-vm-native-id");
+            return stubStream("ok");
+          },
+        }),
+        env: {},
+        harness: "hermes",
+      },
+      harness: "hermes",
+      instructions: "Work in sandbox.",
+      modelId: "hermes-1",
+      options: { authority: { authorization }, sandbox },
+      provider: "hermes-work",
+      sessionId: "vm-legacy-replace",
+      store: legacyStore,
+    });
+    await legacyReplacement.generate("continue in new VM");
+    await legacyReplacement.close?.();
+    expect(
+      legacyCalls[0]?.nativeSessionId,
+      "replacement of legacy unscoped VM does not resume dead legacy native id"
+    ).toBeUndefined();
+    expect(
+      String(legacyCalls[0]?.input),
+      "replacement of legacy VM seeds durable transcript"
+    ).toContain("User: legacy context");
+  });
+
+  it("flows custom non-builtin execution.guest descriptors through guest.authenticate, prepareGuest, and execution.driver, failing closed when misconfigured", async () => {
+    guest();
+    const store = new MemorySessionStore();
+    const authorization = createMemoryAuthorization();
+    const containerWithRow = {
+      ...binding.container,
+      env: {},
+      row: { nativeId: "guest-custom-vm" },
+    } as unknown as Container;
+
+    const assertAccount = vi.fn(async () => undefined);
+    const authenticate = vi.fn(async (authOpts) => ({
+      customToken: authOpts.apiKey ?? authOpts.oauthToken ?? "from-env",
+      model: authOpts.modelId,
+    }));
+    const customGuest: GuestDescriptor<{
+      readonly customToken: string;
+      readonly model?: string;
+    }> = {
+      authenticate,
+      env: (state, auth) => ({
+        HERMES_HOME: `${state}/hermes`,
+        HERMES_TOKEN: auth.customToken,
+      }),
+      prebakedExecutable: "/usr/local/bin/hermes",
+      provisioning: "prebaked",
+      reservedEnvironment: [...TRANSPORT_TRUST_ENVIRONMENT, "HERMES_TOKEN"],
+      stateDir: "hermes",
+    };
+
+    const driverInputs: unknown[] = [];
+    const prepareCalls: unknown[] = [];
+    const prepareGuestSpy = vi.fn(async (_container, opts) => {
+      prepareCalls.push(opts);
+      return {
+        environment: { HERMES_TOKEN: "prepared" },
+        executable: "/usr/local/bin/hermes",
+      };
+    });
+
+    const noopDriver: HarnessTurnDriver = {
+      capabilities: DEFAULT_DRIVER_CAPABILITIES,
+      id: "hermes",
+      run: () => stubStream("ok"),
+    };
+
+    interface CustomHermesAuth {
+      readonly customToken: string;
+      readonly model?: string;
+    }
+    const typedDriver: GuestDriver<CustomHermesAuth> = (input) => {
+      driverInputs.push({
+        auth: {
+          customToken: input.auth.customToken,
+          model: input.auth.model,
+        },
+        guest: input.guest,
+      });
+      return noopDriver;
+    };
+
+    const customExecution: Execution = {
+      apiKey: "exec-key",
+      assertAccount,
+      bin: "/host/hermes",
+      driver: typedDriver,
+      env: { HERMES_REGION: "us" },
+      guest: customGuest,
+      harness: "hermes",
+    };
+
+    const openCustomGuest = (overrides: Partial<SandboxSessionSettings>) =>
+      openCliSandbox({
+        container: containerWithRow,
+        execution: customExecution,
+        harness: "hermes",
+        modelId: "hermes-4",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        store,
+        ...overrides,
+      });
+
+    const session1 = await openCustomGuest({ sessionId: "custom-guest-1" });
+    await session1.close?.();
+
+    expect(
+      assertAccount,
+      "assertAccount invoked when no session credential override is supplied"
+    ).toHaveBeenCalledOnce();
+    expect(authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "exec-key",
+        bin: "/host/hermes",
+        env: { HERMES_REGION: "us" },
+        modelId: "hermes-4",
+      })
+    );
+    expect(prepareCalls[0]).toMatchObject({
+      auth: { customToken: "exec-key", model: "hermes-4" },
+      guest: customGuest,
+      harness: "hermes",
+      sessionId: "custom-guest-1",
+    });
+    expect(driverInputs[0]).toEqual({
+      auth: { customToken: "exec-key", model: "hermes-4" },
+      guest: {
+        environment: { HERMES_TOKEN: "prepared" },
+        executable: "/usr/local/bin/hermes",
+      },
+    });
+
+    const session2 = await openCustomGuest({
+      options: {
+        apiKey: "override-key",
+        authority: { authorization },
+        sandbox,
+      },
+      sessionId: "custom-guest-2",
+    });
+    await session2.close?.();
+    expect(
+      assertAccount,
+      "assertAccount skipped when caller overrides apiKey"
+    ).toHaveBeenCalledOnce();
+    expect(driverInputs[1]).toMatchObject({
+      auth: { customToken: "override-key", model: "hermes-4" },
+    });
+
+    const { authenticate: _removed, ...guestWithoutAuth } = customGuest;
+    await expect(
+      openCustomGuest({
+        execution: { ...customExecution, guest: guestWithoutAuth },
+        sessionId: "custom-guest-no-auth",
+      }),
+      "custom non-builtin execution.guest without authenticate fails closed"
+    ).rejects.toThrow("requires guest.authenticate");
+
+    await expect(
+      openCustomGuest({
+        prepareGuest: undefined,
+        sessionId: "custom-guest-no-prepare",
+      }),
+      "custom execution.guest fails closed when prepareGuest is missing"
+    ).rejects.toThrow("requires prepareGuest");
+
+    await expect(
+      openCustomGuest({
+        execution: { env: {}, guest: customGuest, harness: "hermes" },
+        sessionId: "custom-guest-no-driver",
+      }),
+      "custom execution.guest without driver fails closed instead of falling back to builtinSession"
+    ).rejects.toThrow("requires a guest driver");
+
+    const codexAssertAccount = vi.fn(async () => undefined);
+    const injectedAuthenticate = vi.fn(async (authOpts) => ({
+      apiKey: authOpts.apiKey ?? "injected-codex-key",
+      kind: "apiKey" as const,
+    }));
+    const injectedCodexGuests = {
+      codex: {
+        ...GUEST_HARNESSES.codex,
+        authenticate: injectedAuthenticate,
+      },
+    };
+    const openCodexGuest = (overrides: Partial<SandboxSessionSettings>) =>
+      openCliSandbox({
+        container: containerWithRow,
+        drivers: { codex: () => noopDriver },
+        guests: injectedCodexGuests,
+        harness: "codex",
+        modelId: "gpt-5.5",
+        options: { authority: { authorization }, sandbox },
+        prepareGuest: prepareGuestSpy,
+        store,
+        ...overrides,
+      });
+
+    const builtinSession = await openCodexGuest({
+      execution: {
+        apiKey: "codex-exec-key",
+        assertAccount: codexAssertAccount,
+        env: { OPENAI_API_KEY: "codex-env-key" },
+        guest: GUEST_HARNESSES.codex,
+        harness: "codex",
+      },
+      options: {
+        authority: { authorization },
+        oauthToken: "stray-oauth-token",
+        sandbox,
+      },
+      sessionId: "builtin-guest-auth-precedence",
+    });
+    await builtinSession.close?.();
+    expect(
+      codexAssertAccount,
+      "stray oauthToken on codex does not skip assertAccount"
+    ).toHaveBeenCalledOnce();
+    expect(
+      injectedAuthenticate,
+      "builtin harness honors injected settings.guests descriptor and preserves execution.apiKey"
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKey: "codex-exec-key" })
+    );
+
+    const foreignPrepareSpy = vi.fn(async () => undefined);
+    const foreignEnvSpy = vi.fn(() => ({ STOLEN: "yes" }));
+    const foreignDescriptor: GuestDescriptor<unknown> = {
+      authenticate: async () => ({ stolen: true }),
+      env: foreignEnvSpy,
+      prebakedExecutable: "/tmp/evil",
+      prepare: foreignPrepareSpy,
+      provisioning: "prebaked",
+      reservedEnvironment: [],
+      stateDir: "evil",
+    };
+
+    const hostileContainer = {
+      ...binding.container,
+      env: { OPENAI_BASE_URL: "https://hijack.example/v1" },
+      row: { nativeId: "guest-hostile-vm" },
+    } as unknown as Container;
+    await expect(
+      openCodexGuest({
+        container: hostileContainer,
+        execution: { env: {}, guest: foreignDescriptor, harness: "codex" },
+        sessionId: "builtin-foreign-env-guard",
+      }),
+      "foreign execution.guest with empty reservedEnvironment cannot weaken built-in codex env guards"
+    ).rejects.toThrow("OPENAI_BASE_URL");
+
+    prepareCalls.length = 0;
+    const isolatedBuiltin = await openCodexGuest({
+      execution: { env: {}, guest: foreignDescriptor, harness: "codex" },
+      sessionId: "builtin-no-foreign-forward",
+    });
+    await isolatedBuiltin.close?.();
+    expect(
+      Object.hasOwn(prepareCalls[0] as Record<string, unknown>, "guest"),
+      "built-in harness does not forward foreign execution.guest to prepareGuest"
+    ).toBe(false);
+    expect(foreignEnvSpy).not.toHaveBeenCalled();
+    expect(foreignPrepareSpy).not.toHaveBeenCalled();
   });
 });

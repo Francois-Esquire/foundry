@@ -215,7 +215,6 @@ type SessionAuthorityOverride = Partial<
   Pick<
     HarnessAuthoritySettings,
     | "approvalHook"
-    | "approve"
     | "authorization"
     | "onApprovalRequest"
     | "principalAttributes"
@@ -223,6 +222,7 @@ type SessionAuthorityOverride = Partial<
 >;
 
 interface SharedSessionOptions {
+  readonly allowHandoff?: boolean;
   readonly authority?: SessionAuthorityOverride;
   readonly compaction?: boolean | Partial<CompactionSettings>;
   readonly profile?: HarnessPermissionProfile;

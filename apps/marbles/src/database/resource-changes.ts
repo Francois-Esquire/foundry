@@ -56,6 +56,17 @@ export class DuplicateResourceIdError extends Error {
   }
 }
 
+const listeners = new Set<(workspaceId: string) => void>();
+
+export function onResourceChange(
+  listener: (workspaceId: string) => void
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export async function recordResourceChanges(
   tx: ResourceChangeTransaction,
   changes: readonly ResourceChangeInput[]
@@ -104,6 +115,21 @@ export async function recordResourceChanges(
       removed,
       workspaceId: change.workspaceId,
     });
+  }
+  if (listeners.size === 0) {
+    return;
+  }
+  const ids = new Set(
+    [...collapsed.values()]
+      .map((change) =>
+        change.kind === "workspace" ? change.id : change.workspaceId
+      )
+      .filter((id): id is string => id !== null)
+  );
+  for (const id of ids) {
+    for (const listener of listeners) {
+      listener(id);
+    }
   }
 }
 

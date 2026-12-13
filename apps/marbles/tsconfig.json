@@ -8,11 +8,16 @@
       "@foundry.sh/marbles": ["./src/authoring/index.ts"],
       "@foundry.sh/marbles/lib": ["./src/entries/lib.ts"],
       "@foundry.sh/marbles/providers": ["./src/authoring/providers.ts"],
+      "@foundry.sh/marbles/providers/antigravity": [
+        "./src/providers/antigravity.ts"
+      ],
       "@foundry.sh/marbles/providers/claude-code": [
         "./src/providers/claude-code.ts"
       ],
       "@foundry.sh/marbles/providers/codex": ["./src/providers/codex.ts"],
+      "@foundry.sh/marbles/providers/cursor": ["./src/providers/cursor.ts"],
       "@foundry.sh/marbles/providers/gateway": ["./src/providers/gateway.ts"],
+      "@foundry.sh/marbles/providers/hermes": ["./src/providers/hermes.ts"],
       "@foundry.sh/marbles/providers/pi": ["./src/providers/pi.ts"],
       "@foundry.sh/marbles/providers/vercel": ["./src/providers/vercel.ts"]
     },

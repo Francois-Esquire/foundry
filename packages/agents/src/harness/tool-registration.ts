@@ -1,21 +1,24 @@
-import type { ModelMessage, Tool, ToolSet } from "ai";
+import type { AccessRequest } from "@foundry/authorization";
+import {
+  type AgentIdentity,
+  type AgentInvocationContext,
+  type Capability,
+  metaOf,
+  type ToolEffectLocation,
+  type ToolSource,
+} from "@foundry/core/agents";
+import type { JsonValue } from "@foundry/lib/json";
+import type { Tool, ToolSet } from "ai";
+import { capabilityToAccessRequest } from "../authorization/authorization";
 
-import type { Capability, ToolSource } from "../authorization/capability";
-import type { ToolEffectLocation } from "../schema";
-
-export type { ToolEffectLocation } from "../schema";
-
-export interface AgentIdentity {
-  agentGeneration?: number;
-  agentId: string;
-  sessionId: string;
-}
-
-export interface AgentInvocationContext extends AgentIdentity {
-  experimentalContext?: unknown;
-  messages: ModelMessage[];
-  toolCallId: string;
-}
+export type {
+  AgentIdentity,
+  AgentInvocationContext,
+  ToolEffectLocation,
+  ToolMeta,
+} from "@foundry/core/agents";
+// biome-ignore lint/performance/noBarrelFile: Preserves @foundry/agents/harness tool registration exports.
+export { metaOf, TOOL_META, tagTool, tagTools } from "@foundry/core/agents";
 
 export interface HarnessToolRegistration {
   capability: (input: unknown, context: AgentInvocationContext) => Capability;
@@ -23,36 +26,6 @@ export interface HarnessToolRegistration {
   name: string;
   source: ToolSource;
   tool: Tool;
-}
-
-export interface ToolMeta {
-  capability?: (input: unknown, context: AgentInvocationContext) => Capability;
-  effectLocation?: ToolEffectLocation;
-  source?: ToolSource;
-}
-
-export const TOOL_META: unique symbol = Symbol.for("foundry.tool-meta");
-
-type TaggedTool = Tool & { [TOOL_META]?: ToolMeta };
-
-export function tagTool(tool: Tool, meta: ToolMeta): Tool {
-  const tagged: TaggedTool = {
-    ...tool,
-    [TOOL_META]: { ...metaOf(tool), ...meta },
-  };
-  return tagged;
-}
-
-export function tagTools(tools: ToolSet, source: ToolSource): ToolSet {
-  const out: ToolSet = {};
-  for (const [name, tool] of Object.entries(tools)) {
-    out[name] = metaOf(tool).source ? tool : tagTool(tool, { source });
-  }
-  return out;
-}
-
-export function metaOf(tool: Tool): ToolMeta {
-  return (tool as TaggedTool)[TOOL_META] ?? {};
 }
 
 export function registrationsOf(
@@ -85,4 +58,69 @@ export interface RegisteredToolCall<TInput = unknown> extends AgentIdentity {
   source: ToolSource;
   toolCallId: string;
   toolName: string;
+}
+
+export function deriveInvocationId(
+  { agentGeneration, agentId, sessionId }: AgentIdentity,
+  toolCallId: string
+): string {
+  return agentGeneration === undefined
+    ? `${agentId}:${sessionId}:${toolCallId}`
+    : `${agentId}@${agentGeneration}:${sessionId}:${toolCallId}`;
+}
+
+export function registerToolCall<TInput>(
+  args: Omit<RegisteredToolCall<TInput>, "invocationId">
+): RegisteredToolCall<TInput> {
+  return {
+    ...args,
+    invocationId: deriveInvocationId(args, args.toolCallId),
+  };
+}
+
+export interface ToolAccessRequestArgs extends AgentIdentity {
+  readonly authoritySessionId?: string;
+  readonly capability: Capability;
+  readonly input: unknown;
+  readonly principalAttributes?: Readonly<Record<string, JsonValue>>;
+  readonly tool: { readonly name: string; readonly source: ToolSource };
+  readonly toolCallId: string;
+}
+
+export function toolAccessRequest(args: ToolAccessRequestArgs): AccessRequest {
+  return authorityAccessRequest(args, args);
+}
+
+export function authorityAccessRequest(
+  authority: {
+    readonly agentGeneration?: number;
+    readonly agentId: string;
+    readonly authoritySessionId?: string;
+    readonly principalAttributes?: Readonly<Record<string, JsonValue>>;
+  },
+  call: {
+    readonly capability: Capability;
+    readonly input: unknown;
+    readonly sessionId: string;
+    readonly toolCallId: string;
+  }
+): AccessRequest {
+  return capabilityToAccessRequest({
+    agentGeneration: authority.agentGeneration,
+    agentId: authority.agentId,
+    capability: call.capability,
+    input: call.input,
+    invocationId: deriveInvocationId(
+      {
+        agentGeneration: authority.agentGeneration,
+        agentId: authority.agentId,
+        sessionId: call.sessionId,
+      },
+      call.toolCallId
+    ),
+    ...(authority.principalAttributes === undefined
+      ? {}
+      : { principalAttributes: authority.principalAttributes }),
+    sessionId: authority.authoritySessionId ?? call.sessionId,
+  });
 }

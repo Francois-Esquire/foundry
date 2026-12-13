@@ -9,7 +9,7 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { defineProvider } from "~/authoring/providers";
 import { environmentSnapshot } from "~/host/environment";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { prepareGuest } from "~/host/guest/prepare";
 import type {
   ProviderConfigurationOptions,
@@ -1641,6 +1641,11 @@ describe("an instance that reads the process environment", () => {
       get id() {
         return this.#id;
       }
+      get readPrivate() {
+        return function (this: ProviderWithPrivateState) {
+          return this.#id;
+        };
+      }
       async dispose() {
         if (this.#id !== "private") {
           throw new Error("wrong receiver");
@@ -1657,9 +1662,15 @@ describe("an instance that reads the process environment", () => {
         }) as never;
     }
     const original = Object.freeze(new ProviderWithPrivateState());
-    const view = refusingWhenChanged(original, [], {});
+    const view = refusingWhenChanged(original, [], {}) as Provider & {
+      readonly readPrivate: () => string;
+    };
     expect(view.available).toBe(true);
     expect(view.id).toBe("private");
+    expect(
+      view.readPrivate(),
+      "getter-returned method retains target receiver for private fields"
+    ).toBe("private");
     await expect(view.languageModel?.("model").doGenerate(CALL)).resolves.toBe(
       "ran"
     );
@@ -1828,7 +1839,7 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     providers,
     root,
     sandboxGuest: {
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest: async (box, options) => {
         const guest = await prepareGuest(box, {
           ...options,

@@ -30,7 +30,7 @@ const providerOptionsSchema = z.record(
 );
 
 const toolEffectLocationSchema = z.enum(["runtime", "host", "executor"]);
-export type ToolEffectLocation = z.infer<typeof toolEffectLocationSchema>;
+type ToolEffectLocation = z.infer<typeof toolEffectLocationSchema>;
 
 export const harnessActivityStopSchema = z.discriminatedUnion("available", [
   z.object({ available: z.literal(true) }),

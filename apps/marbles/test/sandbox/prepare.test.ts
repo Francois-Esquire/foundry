@@ -1,10 +1,48 @@
-import { createContainers } from "@foundry/sandbox/node";
-import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { createFakeDriver } from "@foundry/sandbox/testing";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES, guestAuth } from "~/host/guest/credentials";
 import { guestArtifact, prepareGuest } from "~/host/guest/prepare";
-import { CLI_HARNESSES } from "~/lib/managers/cli-harnesses";
+import {
+  CLI_HARNESSES,
+  type GuestDescriptor,
+  TRANSPORT_TRUST_ENVIRONMENT,
+} from "~/lib/managers/cli-harnesses";
+import {
+  createTempDirs,
+  withFakeContainer,
+} from "../helpers/provider-fixtures";
+
+const { signal } = new AbortController();
+
+interface TokenAuth {
+  readonly token: string;
+}
+type TokenDescriptorOverrides = Partial<
+  Omit<GuestDescriptor<TokenAuth>, "artifact" | "env" | "stateDir">
+> & {
+  readonly artifact?: GuestDescriptor<TokenAuth>["artifact"];
+  readonly prebakedExecutable?: string;
+  readonly provisioning?: GuestDescriptor<TokenAuth>["provisioning"];
+};
+
+function tokenDescriptor(
+  name: string,
+  overrides: TokenDescriptorOverrides
+): GuestDescriptor<TokenAuth> {
+  const upper = name.toUpperCase().replaceAll("-", "_");
+  return {
+    env: (state: string, auth: TokenAuth) => ({
+      [`${upper}_HOME`]: `${state}/${name}`,
+      [`${upper}_TOKEN`]: auth.token,
+    }),
+    reservedEnvironment: [`${upper}_TOKEN`],
+    stateDir: name,
+    ...overrides,
+  } as GuestDescriptor<TokenAuth>;
+}
 
 describe("guest CLI preparation", () => {
   it("pins the SDK paired native binaries for both Linux architectures", () => {
@@ -17,9 +55,10 @@ describe("guest CLI preparation", () => {
       executable: "/opt/foundry/pi/pi",
       version: "1.3.0",
     });
-    expect(guestArtifact("pi", "x86_64").archive?.sha256).toBe(
-      "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded"
-    );
+    expect(guestArtifact("pi", "x86_64").archive).toMatchObject({
+      sha256:
+        "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded",
+    });
     expect(guestArtifact("claude-code", "aarch64\n")).toMatchObject({
       executable: "/opt/foundry/bin/claude",
       files: [
@@ -36,7 +75,7 @@ describe("guest CLI preparation", () => {
     expect(codex).toMatchObject({
       executable: "/opt/foundry/bin/codex",
       packageName: "@openai/codex",
-      version: "0.144.6-linux-x64",
+      version: "0.166.0-linux-x64",
     });
     expect(codex.files).toContainEqual({
       executable: true,
@@ -48,6 +87,10 @@ describe("guest CLI preparation", () => {
       member: "package/vendor/x86_64-unknown-linux-musl/codex-package.json",
       path: "/opt/foundry/codex-package.json",
     });
+    expect(
+      codex.files.some((file) => file.member.includes("zsh")),
+      "0.166.0 omits removed zsh member"
+    ).toBe(false);
     expect(guestArtifact("codex", "aarch64").files[0]?.member).toBe(
       "package/vendor/aarch64-unknown-linux-musl/bin/codex"
     );
@@ -61,82 +104,754 @@ describe("guest CLI preparation", () => {
 
   it("installs before use, isolates writable state, and keeps keys out of persisted configuration", async () => {
     let installed = false;
-    const runtime = createFakeDriver({
-      exec: (command) => {
-        if (command[0] === "uname") {
-          return { exitCode: 0, stderr: "", stdout: "aarch64\n" };
-        }
-        if (command[0] === "chmod") {
-          installed = true;
-        }
-        if (command[1] === "--version") {
-          return {
-            exitCode: installed ? 0 : 127,
-            stderr: "",
-            stdout: installed ? "2.1.330" : "",
-          };
-        }
-        return { exitCode: 0, stderr: "", stdout: "" };
-      },
-    });
-    const containers = createContainers({
-      driver: runtime,
-      instanceLabel: "prepare-test",
-      store: new MemoryContainerStore(),
-    });
-    const container = await containers.start({
-      image: "fixture",
-    });
-    try {
-      const download = vi.fn(async () => ({
-        "/opt/foundry/bin/claude": new Uint8Array([1, 2, 3]),
-      }));
-      const first = await prepareGuest(container, {
-        auth: { apiKey: "key-first", kind: "apiKey" },
-        download,
-        harness: "claude-code",
-        sessionId: "first",
-        signal: new AbortController().signal,
-      });
-      const second = await prepareGuest(container, {
-        auth: await guestAuth("claude-code", {
-          apiKey: "key-second",
-          env: {
-            ANTHROPIC_API_KEY: "instance-key",
-            ANTHROPIC_BASE_URL: "https://selected.example/v1",
+    await withFakeContainer(
+      {
+        driver: {
+          exec: (command) => {
+            if (command[0] === "uname") {
+              return { exitCode: 0, stderr: "", stdout: "aarch64\n" };
+            }
+            if (command[0] === "chmod") {
+              installed = true;
+            }
+            if (command[1] === "--version") {
+              return {
+                exitCode: installed ? 0 : 127,
+                stderr: "",
+                stdout: installed ? "2.1.330" : "",
+              };
+            }
+            return { exitCode: 0, stderr: "", stdout: "" };
           },
-        }),
-        download,
-        harness: "claude-code",
-        sessionId: "second",
-        signal: new AbortController().signal,
-      });
-      expect(download).toHaveBeenCalledTimes(1);
-      const codex = await prepareGuest(container, {
-        auth: { apiKey: "codex-key", kind: "apiKey" },
-        harness: "codex",
-        preinstalledExecutable: "/opt/foundry/bin/codex",
-        sessionId: "codex",
-        signal: new AbortController().signal,
-      });
-      expect(codex.environment.PATH).toContain("/opt/foundry/codex-path");
-      expect(first.environment.PATH).toBe(second.environment.PATH);
-      expect(first.environment.PATH).not.toContain("/opt/foundry/codex-path");
-      expect(first.environment.CLAUDE_CONFIG_DIR).not.toBe(
-        second.environment.CLAUDE_CONFIG_DIR
+        },
+        label: "prepare-test",
+      },
+      async (container, runtime) => {
+        const download = vi.fn(async () => ({
+          "/opt/foundry/bin/claude": new Uint8Array([1, 2, 3]),
+        }));
+        const first = await prepareGuest(container, {
+          auth: { apiKey: "key-first", kind: "apiKey" },
+          download,
+          harness: "claude-code",
+          sessionId: "first",
+          signal,
+        });
+        const second = await prepareGuest(container, {
+          auth: await guestAuth("claude-code", {
+            apiKey: "key-second",
+            env: {
+              ANTHROPIC_API_KEY: "instance-key",
+              ANTHROPIC_BASE_URL: "https://selected.example/v1",
+            },
+          }),
+          download,
+          harness: "claude-code",
+          sessionId: "second",
+          signal,
+        });
+        expect(download).toHaveBeenCalledTimes(1);
+        const codex = await prepareGuest(container, {
+          auth: { apiKey: "codex-key", kind: "apiKey" },
+          harness: "codex",
+          preinstalledExecutable: "/opt/foundry/bin/codex",
+          sessionId: "codex",
+          signal,
+        });
+        expect(codex.environment.PATH).toContain("/opt/foundry/codex-path");
+        expect(first.environment.PATH).toBe(second.environment.PATH);
+        expect(first.environment.PATH).not.toContain("/opt/foundry/codex-path");
+        expect(first.environment.CLAUDE_CONFIG_DIR).not.toBe(
+          second.environment.CLAUDE_CONFIG_DIR
+        );
+        expect(first.environment.ANTHROPIC_API_KEY).toBe("key-first");
+        expect(second.environment.ANTHROPIC_API_KEY).toBe("key-second");
+        expect(second.environment.ANTHROPIC_BASE_URL).toBe(
+          "https://selected.example/v1"
+        );
+        expect(JSON.stringify(container.row)).not.toContain("key-first");
+        expect(
+          JSON.stringify([...(runtime.handles[0]?.files ?? [])])
+        ).not.toContain("key-first");
+        expect(first.environment.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      }
+    );
+
+    const installedBins = new Set<string>();
+    await withFakeContainer(
+      {
+        driver: {
+          exec: (command) => {
+            if (command[0] === "uname") {
+              return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+            }
+            if (command[0] === "chmod" && command[2] !== undefined) {
+              installedBins.add(command[2]);
+            }
+            if (command[1] === "--version") {
+              const present =
+                command[0] !== undefined && installedBins.has(command[0]);
+              return {
+                exitCode: present ? 0 : 127,
+                stderr: "",
+                stdout: present ? "agy 1.2.3" : "",
+              };
+            }
+            return { exitCode: 0, stderr: "", stdout: "" };
+          },
+        },
+        label: "prepare-open-descriptor",
+      },
+      async (agyContainer) => {
+        const makeAgy = (name: string) =>
+          tokenDescriptor(name, {
+            artifact: (arch) => ({
+              executable: `/opt/foundry/bin/${name}`,
+              files: [
+                {
+                  executable: true,
+                  member: `${name}-${arch}/agy`,
+                  path: `/opt/foundry/bin/${name}`,
+                },
+              ],
+              packageName: `@example/${name}`,
+              version: "1.2.3",
+            }),
+            expectedVersion: "1.2.3",
+            pathEntries: ["/opt/foundry/agy-bin"],
+            reservedEnvironment: ["AGY_TOKEN"],
+          });
+        const agyDescriptor = makeAgy("agy");
+        expect(guestArtifact(agyDescriptor, "x86_64")).toMatchObject({
+          executable: "/opt/foundry/bin/agy",
+          version: "1.2.3",
+        });
+        const agyDownload = vi.fn(async () => ({
+          "/opt/foundry/bin/agy": new Uint8Array([9, 8, 7]),
+        }));
+        const agyFirst = await prepareGuest(agyContainer, {
+          auth: { token: "agy-secret-1" },
+          download: agyDownload,
+          guest: agyDescriptor,
+          harness: "agy",
+          sessionId: "agy-sess-1",
+          signal,
+        });
+        const agySecond = await prepareGuest(agyContainer, {
+          auth: { token: "agy-secret-2" },
+          download: agyDownload,
+          guest: agyDescriptor,
+          harness: "agy",
+          sessionId: "agy-sess-2",
+          signal,
+        });
+        expect(
+          agyDownload,
+          "custom descriptor downloads once"
+        ).toHaveBeenCalledTimes(1);
+        expect(agyFirst.executable).toBe("/opt/foundry/bin/agy");
+        expect(agyFirst.environment.AGY_TOKEN).toBe("agy-secret-1");
+        expect(agySecond.environment.AGY_TOKEN).toBe("agy-secret-2");
+        expect(agyFirst.environment.PATH).toContain("/opt/foundry/agy-bin");
+        expect(agyFirst.environment.AGY_HOME).not.toBe(
+          agySecond.environment.AGY_HOME
+        );
+
+        const altAgyDownload = vi.fn(async () => ({
+          "/opt/foundry/bin/agy-alt": new Uint8Array([4, 5, 6]),
+        }));
+        const agyAlt = await prepareGuest(agyContainer, {
+          auth: { token: "agy-alt-secret" },
+          download: altAgyDownload,
+          guest: makeAgy("agy-alt"),
+          harness: "agy",
+          sessionId: "agy-alt-sess",
+          signal,
+        });
+        expect(
+          altAgyDownload,
+          "distinct descriptor with same harness name and version does not reuse cached executable"
+        ).toHaveBeenCalledTimes(1);
+        expect(agyAlt.executable).toBe("/opt/foundry/bin/agy-alt");
+        expect(agyAlt.environment.AGY_ALT_HOME).toContain("/agy-alt");
+
+        await expect(
+          prepareGuest(agyContainer, {
+            auth: { token: "x" },
+            guest: { ...agyDescriptor, stateDir: "../escape" },
+            harness: "agy",
+            sessionId: "bad-state",
+            signal,
+          }),
+          "rejects escaping guest stateDir"
+        ).rejects.toThrow("Invalid guest state directory");
+
+        const checkGuestAuthTyping = () =>
+          prepareGuest(agyContainer, {
+            // @ts-expect-error Codex guest descriptor does not accept Claude OAuth credentials.
+            auth: { kind: "oauth", token: "wrong-kind" },
+            guest: GUEST_HARNESSES.codex,
+            harness: "codex",
+            sessionId: "bad-type",
+            signal,
+          });
+        expect(typeof checkGuestAuthTyping).toBe("function");
+
+        await expect(
+          prepareGuest(agyContainer, {
+            auth: { token: "x" },
+            harness: "unknown-acp",
+            sessionId: "missing-desc",
+            signal,
+          }),
+          "rejects unknown harness without guest descriptor"
+        ).rejects.toThrow("requires a guest descriptor");
+      }
+    );
+  });
+
+  it("supports pre-baked descriptors without artifact, runs prepare hooks on cache hits, and verifies sha512 and sha256 archive checksums", async () => {
+    const execCalls: string[][] = [];
+    let binaryPresent = true;
+    let versionOutput = "hermes 2.4.0";
+    let sharedVersion = "2.0.0";
+    const regularFiles = new Set([
+      "/usr/local/bin/hermes",
+      "/usr/local/bin/hermes-link",
+      "/opt/foundry/bin/shared",
+    ]);
+    const executablePaths = new Set([
+      ...regularFiles,
+      "/usr/local/bin/dir-only",
+    ]);
+    const temps = createTempDirs();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      await withFakeContainer(
+        {
+          driver: {
+            exec: (command) => {
+              execCalls.push([...command]);
+              if (command[0] === "test" && command[1] === "-f") {
+                const target = command[2] ?? "";
+                const ok =
+                  target === "/usr/local/bin/hermes"
+                    ? binaryPresent
+                    : regularFiles.has(target);
+                return { exitCode: ok ? 0 : 1, stderr: "", stdout: "" };
+              }
+              if (command[0] === "test" && command[1] === "-x") {
+                const target = command[2] ?? "";
+                const ok =
+                  target === "/usr/local/bin/hermes"
+                    ? binaryPresent
+                    : executablePaths.has(target);
+                return { exitCode: ok ? 0 : 1, stderr: "", stdout: "" };
+              }
+              if (
+                command[0] === "/usr/local/bin/hermes" &&
+                command[1] === "--version"
+              ) {
+                return { exitCode: 0, stderr: "", stdout: versionOutput };
+              }
+              if (
+                command[0] === "/opt/foundry/bin/shared" &&
+                command[1] === "--version"
+              ) {
+                return {
+                  exitCode: 0,
+                  stderr: "",
+                  stdout: `shared ${sharedVersion}`,
+                };
+              }
+              if (command[0] === "sh" && command[3] === "check-cli") {
+                return { exitCode: 1, stderr: "", stdout: "" };
+              }
+              if (command[0] === "uname") {
+                return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+              }
+              if (command[1] === "--version") {
+                return { exitCode: 0, stderr: "", stdout: "archive-cli 1.0.0" };
+              }
+              return { exitCode: 0, stderr: "", stdout: "" };
+            },
+          },
+          label: "prebaked-and-sha512",
+        },
+        async (container) => {
+          const prepareCalls: {
+            readonly executable: string;
+            readonly sessionId: string;
+            readonly state: string;
+            readonly token: string;
+          }[] = [];
+          const prebakedDescriptor = tokenDescriptor("hermes", {
+            expectedVersion: "2.4.0",
+            prebakedExecutable: "/usr/local/bin/hermes",
+            prepare: async ({ auth, executable, sessionId, state }) => {
+              prepareCalls.push({
+                executable,
+                sessionId,
+                state,
+                token: auth.token,
+              });
+            },
+            provisioning: "prebaked",
+            reservedEnvironment: [
+              ...TRANSPORT_TRUST_ENVIRONMENT,
+              "HERMES_TOKEN",
+            ],
+          });
+
+          expect(TRANSPORT_TRUST_ENVIRONMENT).toContain("HTTPS_PROXY");
+          expect(() => guestArtifact(prebakedDescriptor, "x86_64")).toThrow(
+            "does not define an artifact"
+          );
+
+          const first = await prepareGuest(container, {
+            auth: { token: "tok-1" },
+            guest: prebakedDescriptor,
+            harness: "hermes",
+            sessionId: "s-1",
+            signal,
+          });
+          const second = await prepareGuest(container, {
+            auth: { token: "tok-2" },
+            guest: prebakedDescriptor,
+            harness: "hermes",
+            sessionId: "s-2",
+            signal,
+          });
+
+          expect(first.executable).toBe("/usr/local/bin/hermes");
+          expect(second.executable).toBe("/usr/local/bin/hermes");
+          expect(first.environment.HERMES_TOKEN).toBe("tok-1");
+          expect(second.environment.HERMES_TOKEN).toBe("tok-2");
+          expect(
+            execCalls.filter((argv) => argv[0] === "test"),
+            "verifies prebaked executable regular file directly without sh -c and caches verification"
+          ).toEqual([
+            ["test", "-f", "/usr/local/bin/hermes"],
+            ["test", "-x", "/usr/local/bin/hermes"],
+          ]);
+          expect(
+            execCalls.some((argv) => argv[0] === "uname"),
+            "prebaked descriptor with prebakedExecutable skips uname"
+          ).toBe(false);
+          expect(
+            prepareCalls.map((call) => call.sessionId),
+            "prepare hook runs on every session including cache hits"
+          ).toEqual(["s-1", "s-2"]);
+
+          binaryPresent = false;
+          await expect(
+            prepareGuest(container, {
+              auth: { token: "tok-3" },
+              guest: { ...prebakedDescriptor },
+              harness: "hermes",
+              sessionId: "s-3",
+              signal,
+            }),
+            "fails closed when prebaked binary is missing"
+          ).rejects.toThrow("missing or not executable");
+
+          binaryPresent = true;
+          versionOutput = "hermes v2.4.0";
+          const vPrefixed = await prepareGuest(container, {
+            auth: { token: "tok-v" },
+            guest: { ...prebakedDescriptor },
+            harness: "hermes",
+            sessionId: "s-v",
+            signal,
+          });
+          expect(vPrefixed.executable, "accepts v-prefixed exact version").toBe(
+            "/usr/local/bin/hermes"
+          );
+
+          for (const badVersion of [
+            "hermes 1.0.0",
+            "hermes 12.4.0",
+            "hermes 2.4.01",
+            "hermes 2.4.0-rc1",
+          ]) {
+            versionOutput = badVersion;
+            await expect(
+              prepareGuest(container, {
+                auth: { token: "tok-4" },
+                guest: { ...prebakedDescriptor },
+                harness: "hermes",
+                sessionId: `s-bad-${badVersion}`,
+                signal,
+              }),
+              `rejects non-exact version "${badVersion}"`
+            ).rejects.toThrow("does not match expected version 2.4.0");
+          }
+
+          await expect(
+            prepareGuest(container, {
+              auth: { token: "tok-5" },
+              guest: {
+                ...prebakedDescriptor,
+                prebakedExecutable: "relative/hermes",
+              },
+              harness: "hermes",
+              sessionId: "s-5",
+              signal,
+            }),
+            "rejects non-absolute prebakedExecutable"
+          ).rejects.toThrow("Invalid guest executable path");
+
+          await expect(
+            prepareGuest(container, {
+              auth: { token: "tok-6" },
+              guest: prebakedDescriptor,
+              harness: "hermes",
+              provisioning: "upload",
+              sessionId: "s-6",
+              signal,
+            }),
+            "upload provisioning without artifact fails closed"
+          ).rejects.toThrow("requires an artifact builder");
+
+          await expect(
+            prepareGuest(container, {
+              auth: { token: "tok-dir" },
+              guest: tokenDescriptor("dir-only", {
+                prebakedExecutable: "/usr/local/bin/dir-only",
+                provisioning: "prebaked",
+              }),
+              harness: "hermes-dir",
+              sessionId: "s-dir-1",
+              signal,
+            }),
+            "rejects directory path even when expectedVersion is omitted"
+          ).rejects.toThrow("regular file required");
+
+          const symlinkPrepared = await prepareGuest(container, {
+            auth: { token: "tok-link" },
+            guest: tokenDescriptor("link", {
+              prebakedExecutable: "/usr/local/bin/hermes-link",
+              provisioning: "prebaked",
+            }),
+            harness: "hermes-link",
+            sessionId: "s-link-1",
+            signal,
+          });
+          expect(
+            symlinkPrepared.executable,
+            "accepts symlink pointing to an executable regular file"
+          ).toBe("/usr/local/bin/hermes-link");
+
+          await expect(
+            prepareGuest(container, {
+              auth: { apiKey: "k", kind: "apiKey" },
+              guest: prebakedDescriptor as unknown as GuestDescriptor<unknown>,
+              harness: "codex",
+              sessionId: "s-foreign-builtin",
+              signal,
+            }),
+            "rejects pairing a built-in harness with a foreign guest descriptor"
+          ).rejects.toThrow("cannot be paired with a foreign guest descriptor");
+
+          const sharedPrebaked = tokenDescriptor("shared", {
+            expectedVersion: "2.0.0",
+            prebakedExecutable: "/opt/foundry/bin/shared",
+            provisioning: "prebaked",
+          });
+          expect(
+            (
+              await prepareGuest(container, {
+                auth: { token: "t1" },
+                guest: sharedPrebaked,
+                harness: "shared-a",
+                sessionId: "shared-1",
+                signal,
+              })
+            ).executable
+          ).toBe("/opt/foundry/bin/shared");
+
+          const makeOverwriter = (
+            name: string,
+            version: string,
+            extraFiles: readonly {
+              readonly executable: boolean;
+              readonly member: string;
+              readonly path: string;
+            }[] = []
+          ) =>
+            tokenDescriptor(name, {
+              artifact: () => ({
+                executable: "/opt/foundry/bin/shared",
+                files: [
+                  {
+                    executable: true,
+                    member: "shared",
+                    path: "/opt/foundry/bin/shared",
+                  },
+                  ...extraFiles,
+                ],
+                packageName: `@example/${name}`,
+                version,
+              }),
+              expectedVersion: version,
+            });
+
+          await prepareGuest(container, {
+            auth: { token: "t2" },
+            download: async () => {
+              sharedVersion = "9.9.9";
+              return { "/opt/foundry/bin/shared": new Uint8Array([9, 9, 9]) };
+            },
+            guest: makeOverwriter("shared-b", "9.9.9"),
+            harness: "shared-b",
+            sessionId: "shared-2",
+            signal,
+          });
+          await expect(
+            prepareGuest(container, {
+              auth: { token: "t3" },
+              guest: sharedPrebaked,
+              harness: "shared-a",
+              sessionId: "shared-3",
+              signal,
+            }),
+            "cache invalidates after another descriptor overwrites the same executable path"
+          ).rejects.toThrow("does not match expected version 2.0.0");
+
+          sharedVersion = "2.0.0";
+          let copyInInterceptor:
+            | ((
+                files: Readonly<Record<string, Uint8Array | string>>
+              ) => Promise<void>)
+            | undefined;
+          const partialContainer = {
+            ...container,
+            files: {
+              ...container.files,
+              copyIn: async (
+                files: Readonly<Record<string, Uint8Array | string>>
+              ) => {
+                if (copyInInterceptor !== undefined) {
+                  const hook = copyInInterceptor;
+                  copyInInterceptor = undefined;
+                  await hook(files);
+                  return;
+                }
+                await container.files.copyIn(files);
+              },
+            },
+          };
+          expect(
+            (
+              await prepareGuest(partialContainer, {
+                auth: { token: "p1" },
+                guest: sharedPrebaked,
+                harness: "shared-a",
+                sessionId: "shared-partial-1",
+                signal,
+              })
+            ).executable
+          ).toBe("/opt/foundry/bin/shared");
+
+          copyInInterceptor = async (files) => {
+            await container.files.copyIn({
+              "/opt/foundry/bin/shared":
+                files["/opt/foundry/bin/shared"] ?? new Uint8Array(),
+            });
+            sharedVersion = "8.8.8";
+            throw new Error("companion file copy failed mid-batch");
+          };
+          await expect(
+            prepareGuest(partialContainer, {
+              auth: { token: "p2" },
+              download: async () => ({
+                "/opt/foundry/bin/companion.dat": new Uint8Array([1]),
+                "/opt/foundry/bin/shared": new Uint8Array([8, 8, 8]),
+              }),
+              guest: makeOverwriter("shared-p", "8.8.8", [
+                {
+                  executable: false,
+                  member: "companion.dat",
+                  path: "/opt/foundry/bin/companion.dat",
+                },
+              ]),
+              harness: "shared-partial",
+              sessionId: "shared-partial-2",
+              signal,
+            }),
+            "mid-batch copyIn failure propagates original transfer error"
+          ).rejects.toThrow("companion file copy failed mid-batch");
+          await expect(
+            prepareGuest(partialContainer, {
+              auth: { token: "p3" },
+              guest: sharedPrebaked,
+              harness: "shared-a",
+              sessionId: "shared-partial-3",
+              signal,
+            }),
+            "mid-batch copyIn failure still invalidates cached executable generation"
+          ).rejects.toThrow("does not match expected version 2.0.0");
+
+          // Concurrent upload overlapping prebaked validation must not leave stale cache populated
+          sharedVersion = "2.0.0";
+          const uploadEntered = Promise.withResolvers<void>();
+          const releaseUpload = Promise.withResolvers<void>();
+          copyInInterceptor = async (files) => {
+            uploadEntered.resolve();
+            await releaseUpload.promise;
+            await container.files.copyIn(files);
+            sharedVersion = "7.7.7";
+          };
+          const uploadTask = prepareGuest(partialContainer, {
+            auth: { token: "c1" },
+            download: async () => ({
+              "/opt/foundry/bin/shared": new Uint8Array([7, 7, 7]),
+            }),
+            guest: makeOverwriter("shared-c", "7.7.7"),
+            harness: "shared-concurrent",
+            sessionId: "shared-concurrent-1",
+            signal,
+          });
+          await uploadEntered.promise;
+          await prepareGuest(partialContainer, {
+            auth: { token: "c2" },
+            guest: sharedPrebaked,
+            harness: "shared-a",
+            sessionId: "shared-concurrent-2",
+            signal,
+          });
+          releaseUpload.resolve();
+          await uploadTask;
+          await expect(
+            prepareGuest(partialContainer, {
+              auth: { token: "c3" },
+              guest: sharedPrebaked,
+              harness: "shared-a",
+              sessionId: "shared-concurrent-3",
+              signal,
+            }),
+            "post-upload check revalidates instead of serving cache populated during suspended copyIn"
+          ).rejects.toThrow("does not match expected version 2.0.0");
+        }
       );
-      expect(first.environment.ANTHROPIC_API_KEY).toBe("key-first");
-      expect(second.environment.ANTHROPIC_API_KEY).toBe("key-second");
-      expect(second.environment.ANTHROPIC_BASE_URL).toBe(
-        "https://selected.example/v1"
+
+      const archiveDir = temps.tempDir("marbles-archive-test-");
+      writeFileSync(join(archiveDir, "cli"), "#!/bin/sh\necho 1.0.0\n");
+      const tarballPath = join(archiveDir, "cli.tar.gz");
+      execFileSync("tar", ["-czf", tarballPath, "-C", archiveDir, "cli"]);
+      const tarballBytes = new Uint8Array(readFileSync(tarballPath));
+      const sha512Hex = createHash("sha512").update(tarballBytes).digest("hex");
+      const sha512Sri = `sha512-${createHash("sha512").update(tarballBytes).digest("base64")}`;
+      const sha256Hex = createHash("sha256").update(tarballBytes).digest("hex");
+      const releaseBase = "https://releases.example.com/cli/v1.0.0/";
+      const makeArchiveDescriptor = (
+        archive:
+          | { readonly sha256: string; readonly url: string }
+          | { readonly sha512: string; readonly url: string },
+        releaseBaseURL = releaseBase
+      ) =>
+        tokenDescriptor("archive", {
+          artifact: () => ({
+            archive,
+            executable: "/opt/foundry/bin/archive-cli",
+            files: [
+              {
+                executable: true,
+                member: "cli",
+                path: "/opt/foundry/bin/archive-cli",
+              },
+            ],
+            packageName: "@example/archive-cli",
+            version: "1.0.0",
+          }),
+          expectedVersion: "1.0.0",
+          releaseBaseURL,
+        });
+
+      await withFakeContainer(
+        {
+          driver: {
+            exec: (command) => {
+              if (command[0] === "uname") {
+                return { exitCode: 0, stderr: "", stdout: "x86_64\n" };
+              }
+              if (command[0] === "sh" && command[3] === "check-cli") {
+                return { exitCode: 1, stderr: "", stdout: "" };
+              }
+              if (command[1] === "--version") {
+                return { exitCode: 0, stderr: "", stdout: "1.0.0" };
+              }
+              return { exitCode: 0, stderr: "", stdout: "" };
+            },
+          },
+          label: "archive-checksum",
+        },
+        async (archiveContainer) => {
+          fetchSpy.mockImplementation(
+            async () => new Response(tarballBytes, { status: 200 })
+          );
+          const url = `${releaseBase}cli-x64.tar.gz`;
+          for (const [harness, archive] of [
+            ["archive-sha512-hex", { sha512: sha512Hex.toUpperCase(), url }],
+            ["archive-sha512-sri", { sha512: sha512Sri, url }],
+            ["archive-sha256", { sha256: sha256Hex.toUpperCase(), url }],
+          ] as const) {
+            const res = await prepareGuest(archiveContainer, {
+              auth: { token: harness },
+              guest: makeArchiveDescriptor(archive),
+              harness,
+              sessionId: harness,
+              signal,
+            });
+            expect(res.executable).toBe("/opt/foundry/bin/archive-cli");
+          }
+
+          await expect(
+            prepareGuest(archiveContainer, {
+              auth: { token: "k4" },
+              guest: makeArchiveDescriptor({ sha512: "0".repeat(128), url }),
+              harness: "archive-sha512-mismatch",
+              sessionId: "a-4",
+              signal,
+            }),
+            "fails closed on sha512 digest mismatch"
+          ).rejects.toThrow("integrity check failed");
+
+          await expect(
+            prepareGuest(archiveContainer, {
+              auth: { token: "k5" },
+              guest: makeArchiveDescriptor({
+                sha512: "not-a-valid-digest",
+                url,
+              }),
+              harness: "archive-sha512-malformed",
+              sessionId: "a-5",
+              signal,
+            }),
+            "fails closed on malformed sha512 checksum"
+          ).rejects.toThrow("sha512 checksum is invalid");
+
+          await expect(
+            prepareGuest(archiveContainer, {
+              auth: { token: "k6" },
+              guest: makeArchiveDescriptor(
+                {
+                  sha512: sha512Hex,
+                  url: "https://releases.example.com/cli-evil/cli-x64.tar.gz",
+                },
+                "https://releases.example.com/cli"
+              ),
+              harness: "archive-url-boundary",
+              sessionId: "a-6",
+              signal,
+            }),
+            "rejects sibling-prefix URL bypass against releaseBaseURL without trailing slash"
+          ).rejects.toThrow("pinned official release");
+        }
       );
-      expect(JSON.stringify(container.row)).not.toContain("key-first");
-      expect(
-        JSON.stringify([...(runtime.handles[0]?.files ?? [])])
-      ).not.toContain("key-first");
-      expect(first.environment.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     } finally {
-      await containers.shutdown();
+      fetchSpy.mockRestore();
+      temps.cleanup();
     }
   });
 });
@@ -211,10 +926,7 @@ describe("guest authentication", () => {
     };
     await expect(
       guestAuth("codex", { apiKey: "" }, authenticators)
-    ).resolves.toEqual({
-      kind: "chatgpt",
-      tokens,
-    });
+    ).resolves.toEqual({ kind: "chatgpt", tokens });
     await expect(
       guestAuth(
         "claude-code",
@@ -223,17 +935,11 @@ describe("guest authentication", () => {
       )
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
     await expect(guestAuth("claude-code", {}, authenticators)).resolves.toEqual(
-      {
-        kind: "oauth",
-        token: "keychain",
-      }
+      { kind: "oauth", token: "keychain" }
     );
     await expect(
       guestAuth("codex", { apiKey: "key" }, authenticators)
-    ).resolves.toEqual({
-      apiKey: "key",
-      kind: "apiKey",
-    });
+    ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });
     await expect(
       guestAuth(
         "codex",

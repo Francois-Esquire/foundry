@@ -1,16 +1,20 @@
 import {
   type HarnessPermissionResult,
   type HarnessTurnDriver,
+  SessionExpiredError,
   type StreamPart,
   validateHarnessProfile,
 } from "@foundry/core/agents";
 import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
+import { createPermitScope } from "../harness/permit-scope";
 import type { DriverRun } from "../harness/tool-report";
-import { AppServerConnection } from "./app-server";
+import { AppServerConnection, CodexThreadNotFoundError } from "./app-server";
 import {
+  assertCodexPolicyEnforceable,
   authenticate,
+  CODEX_NATIVE_TOOLS,
   CODEX_SUPPORTED_RUNTIME_MODES,
   refreshSubscription,
   resolveCodexPosture,
@@ -44,12 +48,6 @@ export interface CodexSubscriptionTokens {
   chatgptPlanType?: string;
 }
 
-interface HeldPermit {
-  readonly cleanup: () => void;
-  readonly release: () => void;
-  readonly threadId?: string;
-}
-
 export function createCodexDriver(
   options: CodexDriverOptions
 ): HarnessTurnDriver {
@@ -59,6 +57,7 @@ export function createCodexDriver(
   let currentRun: DriverRun | undefined;
   let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
   let parentThreadId: string | undefined;
+  let resumingThreadId: string | undefined;
   let turnId: string | undefined;
   let running = false;
   let acceptingEvents = false;
@@ -66,36 +65,26 @@ export function createCodexDriver(
   let turnToken = 0;
   let removeTurnAbort: (() => void) | undefined;
   const deferredToolCallIds = new Set<string>();
-  const heldPermits = new Map<string, HeldPermit>();
+  const permits = createPermitScope<string | undefined>({
+    isActive: () => running,
+  });
   const childTurns = new Map<
     string,
     { turnId: string; abort: AbortController }
   >();
   const subscribedChildren = new Set<string>();
   const finishedTurns = new Set<string>();
+  const settlingConnections = new Set<Promise<void>>();
 
-  const releasePermit = (toolCallId: string) => {
-    const held = heldPermits.get(toolCallId);
-    if (!held) {
+  const trackSettling = (target: AppServerConnection | undefined): void => {
+    if (target === undefined) {
       return;
     }
-    heldPermits.delete(toolCallId);
-    held.cleanup();
-    held.release();
-  };
-
-  const releaseThreadPermits = (threadId: string) => {
-    for (const [toolCallId, held] of heldPermits) {
-      if (held.threadId === threadId) {
-        releasePermit(toolCallId);
-      }
-    }
-  };
-
-  const releaseAllPermits = () => {
-    for (const toolCallId of [...heldPermits.keys()]) {
-      releasePermit(toolCallId);
-    }
+    const settled = target.settled.catch(() => undefined);
+    settlingConnections.add(settled);
+    settled.finally(() => {
+      settlingConnections.delete(settled);
+    });
   };
 
   const interruptTurn = (targetThreadId?: string) => {
@@ -139,27 +128,15 @@ export function createCodexDriver(
     requestSignal: AbortSignal,
     targetThreadId?: string
   ): boolean => {
-    if (
-      !running ||
-      turnToken !== expectedToken ||
-      requestSignal.aborted ||
-      permit.signal?.aborted
-    ) {
+    if (turnToken !== expectedToken) {
       permit.release?.();
       return false;
     }
-    releasePermit(toolCallId);
-    const onAbort = () => {
-      releasePermit(toolCallId);
-      interruptTurn(targetThreadId);
-    };
-    permit.signal?.addEventListener("abort", onAbort, { once: true });
-    heldPermits.set(toolCallId, {
-      cleanup: () => permit.signal?.removeEventListener("abort", onAbort),
-      release: () => permit.release?.(),
-      ...(targetThreadId === undefined ? {} : { threadId: targetThreadId }),
+    return permits.hold(toolCallId, permit, {
+      meta: targetThreadId,
+      onAbort: () => interruptTurn(targetThreadId),
+      signal: requestSignal,
     });
-    return true;
   };
 
   const finishTurn = (completedTurnId?: string) => {
@@ -173,7 +150,7 @@ export function createCodexDriver(
     turnToken += 1;
     deferredToolCallIds.clear();
     turnId = undefined;
-    releaseAllPermits();
+    permits.releaseAll();
     removeTurnAbort?.();
     removeTurnAbort = undefined;
     queue?.close();
@@ -184,6 +161,7 @@ export function createCodexDriver(
     if (running && typeof turn.id === "string") {
       turnId = turn.id;
       finishedTurns.delete(turn.id);
+      events?.setActiveTurnId(turn.id);
     }
   };
 
@@ -292,12 +270,14 @@ export function createCodexDriver(
       isDeferredInterrupt: () => deferredInterrupt,
       isDeferredToolCall: (toolCallId) => deferredToolCallIds.has(toolCallId),
       isParentThread: (threadId) =>
-        threadId === undefined || threadId === parentThreadId,
+        threadId === undefined ||
+        threadId === parentThreadId ||
+        (resumingThreadId !== undefined && threadId === resumingThreadId),
       onChildTurn: (threadId, turn) => {
         if (typeof turn.id === "string" && turn.status === "inProgress") {
           if (childTurns.get(threadId)?.turnId !== turn.id) {
             childTurns.get(threadId)?.abort.abort();
-            releaseThreadPermits(threadId);
+            permits.releaseWhere((held) => held === threadId);
             childTurns.set(threadId, {
               abort: new AbortController(),
               turnId: turn.id,
@@ -306,11 +286,13 @@ export function createCodexDriver(
         } else {
           childTurns.get(threadId)?.abort.abort();
           childTurns.delete(threadId);
-          releaseThreadPermits(threadId);
+          permits.releaseWhere((held) => held === threadId);
         }
       },
       onComplete: finishTurn,
-      onItemCompleted: releasePermit,
+      onItemCompleted: (toolCallId) => {
+        permits.release(toolCallId);
+      },
       onTurn: updateTurn,
       push: (part) => {
         if (acceptingEvents) {
@@ -344,15 +326,24 @@ export function createCodexDriver(
         }
       },
     });
-    connection = new AppServerConnection(
+    let liveConnection: AppServerConnection | undefined;
+    let closedDuringConstruction = false;
+    liveConnection = new AppServerConnection(
       child,
       processAbort.signal,
       receive,
-      async (error) => {
+      (error) => {
+        if (liveConnection === undefined) {
+          closedDuringConstruction = true;
+        } else {
+          trackSettling(liveConnection);
+        }
         const closedEvents = events;
         processAbort?.abort(error);
-        connection = undefined;
-        events = undefined;
+        if (liveConnection !== undefined && connection === liveConnection) {
+          connection = undefined;
+          events = undefined;
+        }
         subscribedChildren.clear();
         childTurns.clear();
         finishedTurns.clear();
@@ -361,35 +352,51 @@ export function createCodexDriver(
           queue?.push({ error, type: "error" });
         }
         finishTurn();
-        await closedEvents?.close();
+        closedEvents?.close().catch(() => undefined);
       }
     );
-    await connection.request("initialize", {
+    if (closedDuringConstruction) {
+      trackSettling(liveConnection);
+    } else {
+      connection = liveConnection;
+    }
+    await liveConnection.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "foundry", title: "Foundry", version: "0.1.0" },
     });
-    connection.notify("initialized");
-    await authenticate(connection, options);
+    liveConnection.notify("initialized");
+    await authenticate(liveConnection, options);
   };
 
   return {
+    assertPolicyEnforceable: assertCodexPolicyEnforceable,
     capabilities: {
       deferredApprovals: true,
       interruption: true,
       nativeAutoReview: true,
       nativeCodingTools: true,
       nativeQuestions: true,
+      nativeTools: CODEX_NATIVE_TOOLS,
       resume: true,
       steering: true,
       structuredOutput: true,
       supportedRuntimeModes: CODEX_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
+      const liveConnection = connection;
       const liveEvents = events;
-      releaseAllPermits();
-      connection?.close();
+      permits.releaseAll();
+      trackSettling(liveConnection);
+      liveConnection?.close();
       processAbort?.abort();
-      await liveEvents?.close();
+      try {
+        await liveEvents?.close();
+      } finally {
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
+      }
     },
     id: "codex",
     async interrupt() {
@@ -456,21 +463,22 @@ export function createCodexDriver(
           abort();
         }
         const resumeId = parentThreadId ?? run.nativeSessionId;
-        const threadIdentity = await threadParameters(run, resumeId);
-        const started = record(
-          await liveConnection.request(
-            resumeId ? "thread/resume" : "thread/start",
-            {
-              ...turnConfig,
-              developerInstructions: options.instructions ?? "",
-              sandbox: posture.sandbox,
-              ...threadIdentity,
-            }
-          )
-        );
-        const threadId = record(started.thread).id;
-        if (typeof threadId !== "string" || !threadId) {
-          throw new Error("Codex app-server did not return a thread id.");
+        resumingThreadId = resumeId;
+        let threadId: string;
+        try {
+          threadId = await openCodexThread({
+            connection: liveConnection,
+            instructions: options.instructions ?? "",
+            onExpired: () => {
+              parentThreadId = undefined;
+            },
+            resumeId,
+            run,
+            sandbox: posture.sandbox,
+            turnConfig,
+          });
+        } finally {
+          resumingThreadId = undefined;
         }
         parentThreadId = threadId;
         await run.onSessionId(threadId);
@@ -487,8 +495,14 @@ export function createCodexDriver(
         updateTurn(turn);
         return queue.stream;
       } catch (error) {
-        connection?.close();
+        const liveConnection = connection;
+        trackSettling(liveConnection);
+        liveConnection?.close();
         finishTurn();
+        await Promise.all([
+          liveConnection?.settled.catch(() => undefined),
+          ...settlingConnections,
+        ]);
         throw error;
       }
     },
@@ -517,14 +531,60 @@ export function createCodexDriver(
   };
 }
 
+async function openCodexThread(params: {
+  readonly connection: AppServerConnection;
+  readonly instructions: string;
+  readonly onExpired: () => void;
+  readonly resumeId?: string;
+  readonly run: DriverRun;
+  readonly sandbox: string;
+  readonly turnConfig: Record<string, unknown>;
+}): Promise<string> {
+  const threadIdentity = await threadParameters(params.run, params.resumeId);
+  let started: Record<string, unknown>;
+  try {
+    started = record(
+      await params.connection.request(
+        params.resumeId ? "thread/resume" : "thread/start",
+        {
+          ...params.turnConfig,
+          developerInstructions: params.instructions,
+          sandbox: params.sandbox,
+          ...threadIdentity,
+        }
+      )
+    );
+  } catch (error) {
+    if (
+      params.resumeId !== undefined &&
+      error instanceof CodexThreadNotFoundError
+    ) {
+      params.onExpired();
+      // biome-ignore lint/style/useErrorCause: Raw app-server diagnostics are intentionally withheld.
+      throw new SessionExpiredError(params.resumeId);
+    }
+    throw error;
+  }
+  const threadId = record(started.thread).id;
+  if (typeof threadId !== "string" || !threadId) {
+    throw new Error("Codex app-server did not return a thread id.");
+  }
+  return threadId;
+}
+
 async function threadParameters(run: DriverRun, resumeId?: string) {
   if (resumeId) {
-    return { threadId: resumeId };
+    return {
+      excludeTurns: true,
+      threadId: resumeId,
+    };
   }
-  if (run.tools) {
-    return { dynamicTools: await dynamicTools(run) };
-  }
-  return {};
+  return {
+    ephemeral: false,
+    experimentalRawEvents: false,
+    persistExtendedHistory: true,
+    ...(run.tools ? { dynamicTools: await dynamicTools(run) } : {}),
+  };
 }
 
 function structuredOutput(run: DriverRun) {
@@ -533,17 +593,20 @@ function structuredOutput(run: DriverRun) {
 }
 
 const UNSUPPORTED_SCHEMA_KEYS = new Set([
-  "$defs",
   "$id",
-  "$ref",
   "$schema",
   "default",
-  "definitions",
   "examples",
   "format",
   "pattern",
   "title",
 ]);
+
+const SCHEMA_MAP_KEYS = new Set(["$defs", "definitions", "properties"]);
+
+function isLocalJsonPointer(value: unknown): value is string {
+  return typeof value === "string" && (value === "#" || value.startsWith("#/"));
+}
 
 export function sanitizeCodexOutputSchema(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -556,10 +619,15 @@ export function sanitizeCodexOutputSchema(value: unknown): unknown {
   for (const [key, entry] of Object.entries(value)) {
     if (key === "const" || key === "enum") {
       result[key] = entry;
+    } else if (key === "$ref") {
+      if (isLocalJsonPointer(entry)) {
+        result[key] = entry;
+      }
     } else if (
-      key === "properties" &&
+      SCHEMA_MAP_KEYS.has(key) &&
       typeof entry === "object" &&
-      entry !== null
+      entry !== null &&
+      !Array.isArray(entry)
     ) {
       result[key] = Object.fromEntries(
         Object.entries(entry).map(([name, schema]) => [

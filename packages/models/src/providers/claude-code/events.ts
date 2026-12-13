@@ -8,7 +8,11 @@ import type {
   SDKPartialAssistantMessage,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { HarnessResponseFormat, StreamPart } from "@foundry/core/agents";
+import {
+  type HarnessResponseFormat,
+  SessionExpiredError,
+  type StreamPart,
+} from "@foundry/core/agents";
 import type { FinishReason, LanguageModelUsage } from "ai";
 import { CLAUDE_CODE_FRESH } from "../../claude-code-cost";
 import { record } from "../harness/payload";
@@ -18,6 +22,10 @@ import type { ReportClaudeTool } from "./tools";
 
 const POLICY_REFUSAL = "CLI permission policy refused the tool call";
 const INTERRUPT_ERROR_PATTERN = /abort|interrupt|cancel/i;
+const SESSION_EXPIRED_PATTERN =
+  /no conversation found with session id\b|invalid session id\b|resume_target_not_found/i;
+const SESSION_ID_MENTION_PATTERN =
+  /(?:no conversation found with session id\s*:?\s*["'`]?|invalid session id\s*(?::\s*["'`]?|["'`]))([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/i;
 const WITHHELD_ERROR =
   "Claude Code turn failed; raw CLI diagnostics are withheld.";
 
@@ -88,13 +96,17 @@ export interface ConsumeClaudeQueryOptions {
   readonly closePrompt: () => void;
   readonly finish: () => Promise<void>;
   readonly freshTurn: boolean;
+  readonly getStderrTail?: () => string;
   readonly isDeferredInterrupt?: () => boolean;
   readonly onMessage: (message: SDKMessage) => Promise<void>;
   readonly responseFormat?: HarnessResponseFormat;
+  readonly resumedSessionId?: string;
   readonly signal: AbortSignal;
 }
 
 interface StreamTracker {
+  readonly emittedBlocks: Set<string>;
+  emittedOutput: boolean;
   hasPendingStructuredOutput: boolean;
   readonly openReasoning: Map<number, string>;
   readonly openText: Map<number, string>;
@@ -125,6 +137,8 @@ export async function* consume(
 ): AsyncGenerator<StreamPart> {
   const iterator = query[Symbol.asyncIterator]();
   const tracker: StreamTracker = {
+    emittedBlocks: new Set(),
+    emittedOutput: false,
     hasPendingStructuredOutput: false,
     openReasoning: new Map(),
     openText: new Map(),
@@ -157,6 +171,16 @@ export async function* consume(
           isDeferredInterruptError(step.error)
         ) {
           tracker.suppressedDeferredError = true;
+        } else if (
+          options.resumedSessionId !== undefined &&
+          !hasStreamedOutput(tracker) &&
+          isClaudeSessionExpiredError(
+            step.error,
+            options.getStderrTail?.(),
+            options.resumedSessionId
+          )
+        ) {
+          throw new SessionExpiredError(options.resumedSessionId);
         } else {
           yield { error: new Error(WITHHELD_ERROR), type: "error" };
         }
@@ -245,6 +269,8 @@ function* handleBlockDelta(
     !structuredMode
   ) {
     const id = ensureBlockId(tracker.openText, index, "text", tracker);
+    tracker.emittedOutput = true;
+    tracker.emittedBlocks.add(id);
     tracker.streamedText = true;
     tracker.streamedThisAssistant = true;
     yield { id, text: delta.text, type: "text-delta" };
@@ -261,6 +287,8 @@ function* handleBlockDelta(
       "reasoning",
       tracker
     );
+    tracker.emittedOutput = true;
+    tracker.emittedBlocks.add(id);
     tracker.streamedThinkingThisAssistant = true;
     yield { id, text: delta.thinking, type: "reasoning-delta" };
   }
@@ -273,12 +301,16 @@ function* handleBlockStop(
   const textId = tracker.openText.get(index);
   if (textId !== undefined) {
     tracker.openText.delete(index);
-    yield { id: textId, type: "text-end" };
+    if (tracker.emittedBlocks.delete(textId)) {
+      yield { id: textId, type: "text-end" };
+    }
   }
   const reasoningId = tracker.openReasoning.get(index);
   if (reasoningId !== undefined) {
     tracker.openReasoning.delete(index);
-    yield { id: reasoningId, type: "reasoning-end" };
+    if (tracker.emittedBlocks.delete(reasoningId)) {
+      yield { id: reasoningId, type: "reasoning-end" };
+    }
   }
 }
 
@@ -318,6 +350,7 @@ function* handleAssistantMessage(
       ) {
         tracker.partSeq += 1;
         const id = `reasoning-${tracker.partSeq}`;
+        tracker.emittedOutput = true;
         yield { id, text: block.thinking, type: "reasoning-delta" };
         yield { id, type: "reasoning-end" };
       } else if (
@@ -329,6 +362,7 @@ function* handleAssistantMessage(
       ) {
         tracker.partSeq += 1;
         const id = `text-${tracker.partSeq}`;
+        tracker.emittedOutput = true;
         tracker.streamedText = true;
         yield { id, text: block.text, type: "text-delta" };
         yield { id, type: "text-end" };
@@ -341,13 +375,24 @@ function* handleAssistantMessage(
 
 function* closeOpenBlocks(tracker: StreamTracker): Generator<StreamPart> {
   for (const id of tracker.openReasoning.values()) {
-    yield { id, type: "reasoning-end" };
+    if (tracker.emittedBlocks.delete(id)) {
+      yield { id, type: "reasoning-end" };
+    }
   }
   tracker.openReasoning.clear();
   for (const id of tracker.openText.values()) {
-    yield { id, type: "text-end" };
+    if (tracker.emittedBlocks.delete(id)) {
+      yield { id, type: "text-end" };
+    }
   }
   tracker.openText.clear();
+  tracker.emittedBlocks.clear();
+}
+
+function discardOpenBlocks(tracker: StreamTracker): void {
+  tracker.openReasoning.clear();
+  tracker.openText.clear();
+  tracker.emittedBlocks.clear();
 }
 
 function resetTurnStreamState(tracker: StreamTracker): void {
@@ -367,6 +412,7 @@ function* emitStructuredText(
 ): Generator<StreamPart> {
   tracker.partSeq += 1;
   const id = `text-${tracker.partSeq}`;
+  tracker.emittedOutput = true;
   yield { id, text: JSON.stringify(structuredOutput), type: "text-delta" };
   yield { id, type: "text-end" };
 }
@@ -378,6 +424,7 @@ function* handleErrorResult(
   providerMetadata: Record<string, Record<string, unknown>> | undefined,
   rawFinishReason: string | undefined
 ): Generator<StreamPart> {
+  const hadOutput = hasStreamedOutput(tracker);
   resetTurnStreamState(tracker);
   clearPendingStructured(tracker);
   tracker.pendingFinish = undefined;
@@ -386,6 +433,7 @@ function* handleErrorResult(
     !tracker.suppressedDeferredError &&
     isDeferredInterruptResult(message)
   ) {
+    yield* closeOpenBlocks(tracker);
     tracker.suppressedDeferredError = true;
     if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
       yield {
@@ -398,6 +446,19 @@ function* handleErrorResult(
     }
     return;
   }
+  if (
+    options.resumedSessionId !== undefined &&
+    !hadOutput &&
+    isClaudeSessionExpiredResult(
+      message,
+      options.getStderrTail?.(),
+      options.resumedSessionId
+    )
+  ) {
+    discardOpenBlocks(tracker);
+    throw new SessionExpiredError(options.resumedSessionId);
+  }
+  yield* closeOpenBlocks(tracker);
   if (providerMetadata !== undefined || hasKnownUsage(tracker.usageAcc)) {
     yield {
       finishReason: "error",
@@ -447,6 +508,7 @@ function* emitResultText(
   ) {
     tracker.partSeq += 1;
     const id = `text-${tracker.partSeq}`;
+    tracker.emittedOutput = true;
     yield { id, text: resultText, type: "text-delta" };
     yield { id, type: "text-end" };
   }
@@ -458,7 +520,6 @@ function* handleResultMessage(
   options: ConsumeClaudeQueryOptions,
   structuredMode: boolean
 ): Generator<StreamPart> {
-  yield* closeOpenBlocks(tracker);
   const queuedTurns = message.queued_turn_count ?? 0;
   if (queuedTurns === 0) {
     options.closePrompt();
@@ -487,6 +548,7 @@ function* handleResultMessage(
     );
     return;
   }
+  yield* closeOpenBlocks(tracker);
   yield* emitResultText(message, tracker, structuredMode, queuedTurns);
   resetTurnStreamState(tracker);
   const hasStructured =
@@ -749,6 +811,73 @@ function isDeferredInterruptError(error: unknown): boolean {
   return (
     error.name === "AbortError" || INTERRUPT_ERROR_PATTERN.test(error.message)
   );
+}
+
+function hasStreamedOutput(tracker: StreamTracker): boolean {
+  return tracker.emittedOutput;
+}
+
+function matchesClaudeSessionExpiredText(
+  text: string,
+  resumedSessionId?: string
+): boolean {
+  if (text.length === 0 || !SESSION_EXPIRED_PATTERN.test(text)) {
+    return false;
+  }
+  if (resumedSessionId === undefined) {
+    return true;
+  }
+  const mentioned = SESSION_ID_MENTION_PATTERN.exec(text)?.[1];
+  return mentioned === undefined || mentioned === resumedSessionId;
+}
+
+export function isClaudeSessionExpiredError(
+  error: unknown,
+  stderrTail = "",
+  resumedSessionId?: string
+): boolean {
+  if (SessionExpiredError.is(error)) {
+    return true;
+  }
+  if (
+    error instanceof Error &&
+    matchesClaudeSessionExpiredText(error.message, resumedSessionId)
+  ) {
+    return true;
+  }
+  return matchesClaudeSessionExpiredText(stderrTail, resumedSessionId);
+}
+
+function isClaudeSessionExpiredResult(
+  message: SDKResultMessage,
+  stderrTail = "",
+  resumedSessionId?: string
+): boolean {
+  const raw = record(message);
+  if (raw.startup_failure_reason === "resume_target_not_found") {
+    return true;
+  }
+  const errors =
+    "errors" in message && Array.isArray(message.errors)
+      ? message.errors.filter(
+          (entry): entry is string => typeof entry === "string"
+        )
+      : [];
+  if (
+    errors.some((entry) =>
+      matchesClaudeSessionExpiredText(entry, resumedSessionId)
+    )
+  ) {
+    return true;
+  }
+  const resultText =
+    "result" in message && typeof message.result === "string"
+      ? message.result
+      : "";
+  if (matchesClaudeSessionExpiredText(resultText, resumedSessionId)) {
+    return true;
+  }
+  return matchesClaudeSessionExpiredText(stderrTail, resumedSessionId);
 }
 
 function isDeferredInterruptResult(message: SDKResultMessage): boolean {

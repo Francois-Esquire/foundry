@@ -5,9 +5,10 @@ import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { LogEntry } from "~/model/log";
+import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
-import type { MarblesClient } from "~/process/client";
-import { connect } from "~/process/client";
+import { reconnectProcess } from "~/process/access";
+import { connect, type MarblesClient } from "~/process/client";
 import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
@@ -21,8 +22,10 @@ import {
 } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
 
-const REFRESH_MS = 200;
+const ACTIVE_REFRESH_MS = 500;
+const IDLE_REFRESH_MS = 2000;
 const WORKSPACES_REFRESH_MS = 3000;
+const OFFLINE_STATUS = "daemon offline — reconnecting...";
 
 type Terminal = Awaited<ReturnType<typeof openDashboard>>;
 
@@ -116,26 +119,6 @@ function localState(args: GlobalFlags): LocalState {
       }
     },
   };
-}
-
-function every(
-  ms: number,
-  signal: AbortSignal,
-  work: () => Promise<void>
-): () => void {
-  let updating = false;
-  const timer = setInterval(() => {
-    if (updating || signal.aborted) {
-      return;
-    }
-    updating = true;
-    work()
-      .catch(() => undefined)
-      .finally(() => {
-        updating = false;
-      });
-  }, ms);
-  return () => clearInterval(timer);
 }
 
 async function rollSchedule(
@@ -237,9 +220,8 @@ async function runRemote(
   if (controller.signal.aborted) {
     return;
   }
-  const client = await connect({
-    layout: layout(),
-  });
+  let client = await connect({ layout: layout() });
+  let session: ReturnType<typeof remoteSession> | undefined;
   try {
     if (controller.signal.aborted) {
       return;
@@ -249,35 +231,42 @@ async function runRemote(
       return;
     }
     await local.refreshProviders();
-    const session = remoteSession(client, attached, terminal, local);
+    session = remoteSession(client, attached, terminal, local);
     await session.refresh();
     if (!(await terminal.entry)) {
       return;
     }
-    const stopRefresh = every(REFRESH_MS, controller.signal, session.refresh);
-    const stopListing = every(
-      WORKSPACES_REFRESH_MS,
-      controller.signal,
-      session.refreshList
+    const aborted = new Promise<"quit">((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve("quit"), {
+        once: true,
+      })
     );
-    try {
-      const aborted = new Promise<"quit">((resolve) =>
-        controller.signal.addEventListener("abort", () => resolve("quit"), {
-          once: true,
-        })
-      );
-      const gone = client.closed.then(() => "gone" as const);
-      if ((await Promise.race([aborted, gone])) === "gone") {
-        throw new Error(
-          "the Marbles process stopped; run marbles to start it again"
-        );
+    for (;;) {
+      session.startTimers();
+      const outcome = await Promise.race([
+        aborted,
+        client.closed.then(() => "gone" as const),
+      ]);
+      if (outcome === "quit" || controller.signal.aborted) {
+        return;
       }
-    } finally {
-      stopRefresh();
-      stopListing();
-      session.close();
+      session.setOffline();
+      client.close();
+      const reconnected = await reconnectProcess(
+        configPath,
+        root,
+        controller.signal
+      );
+      if (reconnected === undefined) {
+        return;
+      }
+      ({ client } = reconnected);
+      session.reconnect(client, reconnected.attached);
+      await session.refresh();
+      await session.refreshList().catch(() => undefined);
     }
   } finally {
+    session?.close();
     client.close();
   }
 }
@@ -305,17 +294,24 @@ function placeholderSnapshot(
 }
 
 function remoteSession(
-  client: MarblesClient,
+  initialClient: MarblesClient,
   attached: WorkspaceSummary,
   terminal: Terminal,
   local: LocalState
 ) {
+  let client = initialClient;
+  let offline = false;
   let workspaces: readonly WorkspaceSummary[] = [attached];
   let currentId = attached.id;
   let connection: WorkspaceConnection = client.workspace(attached);
   let lastSnapshot: DashboardSnapshot | undefined;
   const subscriptions = new Map<string, () => void>();
   let gone: WorkspaceSummary | undefined;
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let listTimer: ReturnType<typeof setInterval> | undefined;
+  let refreshing = false;
+  let refreshQueued = false;
+  let listing = false;
 
   const current = (): WorkspaceSummary =>
     workspaces.find((summary) => summary.id === currentId) ?? gone ?? attached;
@@ -329,8 +325,7 @@ function remoteSession(
     };
   };
 
-  const publish = (snapshot: DashboardSnapshot): void => {
-    lastSnapshot = snapshot;
+  const render = (snapshot: DashboardSnapshot): void => {
     terminal.update(
       local.decorate(snapshot),
       current().config !== null,
@@ -338,21 +333,57 @@ function remoteSession(
     );
   };
 
+  const publish = (snapshot: DashboardSnapshot): void => {
+    lastSnapshot = snapshot;
+    render(snapshot);
+  };
+
   const republish = (): void => {
     const summary = current();
+    if (offline) {
+      render({
+        ...(lastSnapshot ?? placeholderSnapshot(summary, [])),
+        status: OFFLINE_STATUS,
+      });
+      return;
+    }
+    if (summary.state === "reloading" && lastSnapshot !== undefined) {
+      render({ ...lastSnapshot, status: describeState(summary) });
+      return;
+    }
     publish(
-      summary.state === "ready" && lastSnapshot
+      summary.state === "ready" && lastSnapshot !== undefined
         ? lastSnapshot
         : placeholderSnapshot(summary, lastSnapshot?.feed ?? [])
     );
   };
 
-  const remember = (summary: WorkspaceSummary): void => {
+  const armFallback = (): void => {
+    clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
+    if (listTimer === undefined || offline) {
+      return;
+    }
+    const ms = lastSnapshot?.runs.some((run) => isActive(run.status))
+      ? ACTIVE_REFRESH_MS
+      : IDLE_REFRESH_MS;
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = undefined;
+      refresh().catch(() => undefined);
+    }, ms);
+  };
+
+  const upsert = (summary: WorkspaceSummary): void => {
     const index = workspaces.findIndex((item) => item.id === summary.id);
     workspaces =
       index === -1 ? [...workspaces, summary] : workspaces.with(index, summary);
+  };
+
+  const remember = (summary: WorkspaceSummary): void => {
+    upsert(summary);
     if (summary.id === currentId) {
       republish();
+      refresh().catch(() => undefined);
     }
   };
 
@@ -362,7 +393,20 @@ function remoteSession(
     }
     subscriptions.set(
       summary.id,
-      client.subscribe(summary.id, { workspace: remember })
+      client.subscribe(summary.id, {
+        changed: () => {
+          if (summary.id === currentId) {
+            refresh().catch(() => undefined);
+          }
+        },
+        generation: () => {
+          if (summary.id === currentId) {
+            refresh().catch(() => undefined);
+            refreshList().catch(() => undefined);
+          }
+        },
+        workspace: remember,
+      })
     );
   };
   follow(attached);
@@ -371,6 +415,7 @@ function remoteSession(
     await local.save(changes);
     republish();
   };
+
   const connectActions = (): void => {
     terminal.connect({
       ...connection.actions,
@@ -390,6 +435,9 @@ function remoteSession(
   };
 
   function switchWorkspace(id: string): void {
+    if (offline) {
+      return;
+    }
     const next = workspaces.find((item) => item.id === id);
     if (next && next.id !== currentId) {
       show(next);
@@ -398,33 +446,55 @@ function remoteSession(
   }
   connectActions();
 
+  const close = (): void => {
+    refreshQueued = false;
+    clearTimeout(fallbackTimer);
+    clearInterval(listTimer);
+    fallbackTimer = undefined;
+    listTimer = undefined;
+    for (const unsubscribe of subscriptions.values()) {
+      unsubscribe();
+    }
+    subscriptions.clear();
+  };
+
   async function refreshList(): Promise<void> {
-    const listed = await client.workspaces();
-    if (listed.length === 0) {
-      gone ??= { ...current(), error: NO_WORKSPACE, state: "stopped" };
-    } else {
-      gone = undefined;
-    }
-    workspaces = listed;
-    const listedIds = new Set(listed.map(({ id }) => id));
-    for (const [id, unsubscribe] of subscriptions) {
-      if (!listedIds.has(id)) {
-        unsubscribe();
-        subscriptions.delete(id);
-      }
-    }
-    for (const summary of listed) {
-      follow(summary);
-    }
-    const [first] = listed;
-    if (first && !listed.some((summary) => summary.id === currentId)) {
-      show(first);
+    if (offline || listing) {
       return;
     }
-    republish();
+    listing = true;
+    try {
+      const listed = await client.workspaces();
+      if (offline) {
+        return;
+      }
+      gone =
+        listed.length === 0
+          ? (gone ?? { ...current(), error: NO_WORKSPACE, state: "stopped" })
+          : undefined;
+      workspaces = listed;
+      const listedIds = new Set(listed.map(({ id }) => id));
+      for (const [id, unsubscribe] of subscriptions) {
+        if (!listedIds.has(id)) {
+          unsubscribe();
+          subscriptions.delete(id);
+        }
+      }
+      for (const summary of listed) {
+        follow(summary);
+      }
+      const [first] = listed;
+      if (first && !listed.some((summary) => summary.id === currentId)) {
+        show(first);
+        return;
+      }
+      republish();
+    } finally {
+      listing = false;
+    }
   }
 
-  async function refresh(): Promise<void> {
+  async function pollSnapshot(): Promise<void> {
     const summary = current();
     if (summary.state !== "ready") {
       republish();
@@ -433,11 +503,11 @@ function remoteSession(
     const polled = connection;
     try {
       const snapshot = await polled.snapshot();
-      if (polled === connection) {
+      if (polled === connection && !offline) {
         publish(snapshot);
       }
     } catch (error) {
-      if (polled !== connection) {
+      if (polled !== connection || offline) {
         return;
       }
       publish({
@@ -448,15 +518,54 @@ function remoteSession(
     }
   }
 
-  return {
-    close(): void {
-      for (const unsubscribe of subscriptions.values()) {
-        unsubscribe();
+  async function refresh(): Promise<void> {
+    if (offline) {
+      return;
+    }
+    if (refreshing) {
+      refreshQueued = true;
+      return;
+    }
+    refreshing = true;
+    try {
+      await pollSnapshot();
+    } finally {
+      refreshing = false;
+      if (refreshQueued && !offline) {
+        refreshQueued = false;
+        refresh().catch(() => undefined);
       }
-      subscriptions.clear();
+      armFallback();
+    }
+  }
+
+  return {
+    close,
+    reconnect(nextClient: MarblesClient, summary: WorkspaceSummary): void {
+      client = nextClient;
+      offline = false;
+      gone = undefined;
+      upsert(summary);
+      if (!workspaces.some((item) => item.id === currentId)) {
+        currentId = summary.id;
+      }
+      connection = client.workspace(current());
+      follow(current());
+      connectActions();
     },
     refresh,
     refreshList,
+    setOffline(): void {
+      offline = true;
+      close();
+      republish();
+    },
+    startTimers(): void {
+      listTimer ??= setInterval(() => {
+        refreshList().catch(() => undefined);
+      }, WORKSPACES_REFRESH_MS);
+      armFallback();
+    },
   };
 }
 

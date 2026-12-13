@@ -1,10 +1,15 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import {
+  asSchema,
   type FlexibleSchema,
   generateText,
   type LanguageModelUsage,
   Output,
 } from "ai";
+import { z } from "zod";
+
+const SINGLE_JSON_FENCE_PATTERN =
+  /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 
 export interface TextGenerationOptions {
   readonly maxOutputTokens?: number;
@@ -79,5 +84,78 @@ export function languageModelTextGenerator(
         usage: result.usage,
       };
     },
+  };
+}
+
+function unwrapJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = SINGLE_JSON_FENCE_PATTERN.exec(trimmed);
+  return match?.[1] === undefined ? trimmed : match[1].trim();
+}
+
+export async function validateFlexibleSchema<OUTPUT>(
+  schema: FlexibleSchema<OUTPUT>,
+  value: unknown,
+  errorMessage: string
+): Promise<OUTPUT> {
+  const resolved = asSchema(schema);
+  if (!resolved.validate) {
+    const json = (await resolved.jsonSchema) as Parameters<
+      typeof z.fromJSONSchema
+    >[0];
+    const parsed = z.fromJSONSchema(json).safeParse(value);
+    if (!parsed.success) {
+      throw new Error(errorMessage);
+    }
+    return parsed.data as OUTPUT;
+  }
+  const validated = await resolved.validate(value);
+  if (!validated.success) {
+    throw new Error(errorMessage);
+  }
+  return validated.value;
+}
+
+export async function structuredFromText<OUTPUT>(
+  label: string,
+  request: StructuredGenerationOptions<OUTPUT>,
+  invoke: (schema: unknown) => Promise<{
+    readonly candidate?: unknown;
+    readonly text?: string;
+    readonly usage?: LanguageModelUsage;
+  }>,
+  options?: { readonly includeCause?: boolean; readonly unwrapFence?: boolean }
+): Promise<StructuredGenerationResult<OUTPUT>> {
+  const rawSchema = await asSchema(request.schema).jsonSchema;
+  const { candidate, text, usage } = await invoke(rawSchema);
+  const errorMessage = `${label} returned invalid structured output.`;
+  let value: unknown = candidate;
+  if (value === undefined && typeof text === "string") {
+    let parseError: unknown;
+    let parsed = true;
+    try {
+      value = JSON.parse(
+        options?.unwrapFence ? unwrapJsonCodeFence(text) : text
+      );
+    } catch (error) {
+      parsed = false;
+      parseError = error;
+    }
+    if (!parsed) {
+      throw new Error(
+        errorMessage,
+        options?.includeCause === false ? undefined : { cause: parseError }
+      );
+    }
+  }
+  const output = await validateFlexibleSchema(
+    request.schema,
+    value,
+    errorMessage
+  );
+  return {
+    output,
+    text: typeof text === "string" ? text : JSON.stringify(output),
+    ...(usage === undefined ? {} : { usage }),
   };
 }

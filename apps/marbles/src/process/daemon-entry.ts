@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { busyError } from "~/database/busy";
 import { layout } from "~/layout";
 import { startDaemon } from "~/process/daemon";
 import { envFilesLoaded } from "~/process/runtime";
@@ -15,9 +14,7 @@ if (refusal === undefined) {
       },
     });
   } catch (error) {
-    const surfaced = busyError(error) ?? error;
-    const text =
-      surfaced instanceof Error ? surfaced.message : String(surfaced);
+    const text = error instanceof Error ? error.message : String(error);
     process.stderr.write(`marbles: ${text}\n`);
     process.exit(1);
   }

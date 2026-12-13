@@ -219,11 +219,11 @@ Source responsibilities and dependency boundaries:
   `defineProvider`, collected in its catalog; `createEngine` merges them.
 - `src/database/` is the Marbles database: one SQLite file at the state
   root, `<state>/marbles.db`, that every process on the machine opens at
-  once. `open.ts` has one way in per role: `initializeDatabase`, for
-  whoever holds the state root's process lock (the Marbles process for its
-  lifetime, any other writer of a workspace's state only while it makes
-  the database current, through `openHostDatabase` and `writeAsHost` in
-  `open.ts`), creates it (WAL, busy timeout, foreign keys) and
+  once. `open.ts` has one way in per role: `initializeDatabase`, serialized
+  across processes under `locks/db-init` through `openHostDatabase` and
+  `writeAsHost` in `open.ts` (while non-daemon callers refuse to migrate when
+  another live Marbles process holds `locks/process`, falling back to
+  `openDatabase` instead), creates it (WAL, busy timeout, foreign keys) and
   migrates it; `openDatabase` (a handle kept open, as a host keeps one) and
   `writeDatabase` (one piece of work) write only to a file that is there
   and current; `readDatabase` reads through a read-only connection and never
@@ -308,8 +308,8 @@ Source responsibilities and dependency boundaries:
   `marbles_execution_observations`, so recording one costs the same however
   many its run has; and what pruning removed, `marbles_execution_gaps`,
   counted once the queue has removed the pruned jobs, in the transaction
-  that deletes whatever annex rows remain. Its readers
-  (`readExecution`, `queuedRuns`) project a run from the queue's tables.
+  that deletes whatever annex rows remain. `readExecution` projects a run from
+  the queue's tables.
   The run store's `onCommit` hook deletes a removed job's rows in the
   commit that records `job.removed`. `automations.ts` is the triggers agents created, one
   row of `marbles_automations` each, an edit a transaction that reads
@@ -439,69 +439,49 @@ Source responsibilities and dependency boundaries:
   takes over. It imports `lib/`,
   `authoring/`, `database/`, `layout.ts` and `model/`; never `cli/` or
   `process/`.
-- `src/process/` is the Marbles process: one daemon per machine
-  (`daemon.ts`) that claims `locks/process` at the state root, listens on
-  the layout's Unix socket, and hosts every registered workspace in one
-  engine subprocess, a generation (`generation.ts`, which loads workspace engines), each numbered in `marbles_generations`
-  (`database/generations.ts`). A change of what the current generation
-  loaded (its fingerprint: the installation and every workspace's
-  source), a reload, or a generation that died starts a candidate: it
-  loads every registered workspace up to engines not yet started, else
-  nothing switches; then the current one retires (`Engine.retire`: no
-  occurrence or delivery starts there again, its queued runs are handed to
-  the candidate, and its run queue retires, so it starts nothing but the
-  children of its running runs) and finishes its running runs untouched
-  before it exits, and the candidate starts, adopting the queued work;
-  the candidate is current from the moment it has loaded, before the
-  previous one is told to go, and only a current generation that is not
-  retiring is replaced when it exits. A suspended run is nobody's to hand
-  over: any generation answers it, the resolved run is unowned in the
-  queue, and the live generation that is not retiring starts it
-  (`Engine.takeHanded` answers for queued runs handed over only). A
-  retiring generation does not wait for its
-  suspended runs. A generation that was current and died is
-  replaced after a bounded backoff, and only a candidate that does not
-  load has its fingerprint refused. A generation whose daemon is gone (a
-  crash) is out of any daemon's reach: it schedules and delivers no more, lets
-  in its queued runs and finishes them with its running ones on the code
-  it loaded, leaves its suspended runs in the store, and exits; a
-  schedule's occurrence whose run is suspended stays open, so the schedule
-  dispatches again only once that run ends, wherever it is answered. The
-  next daemon
-  records it retiring while its
-  process is alive, and leaves its running and queued runs to it, since
-  their owner is alive;
-  the sweep records it exited once its pid and start prove it gone, and a
-  record without a start, which proves nothing, shows in `marbles status`
-  as "cannot tell". A queued run whose owner is proved gone is adopted by
-  the current generation as it starts, or through the sweep
-  (`Engine.adoptQueued`), both the queue's `recover`. The fingerprint
-  (`process/fingerprint.ts`) is taken before a generation loads: every
-  file under each workspace's root, by relative path and content, and
-  every file the generation reports reading outside it (`read` in
-  `workspace/loader.ts`), recorded as it was when read. On load refusal,
-  `watching` keeps the outside paths the preceding generation read, with
-  their digests at the failed attempt. Restoring one of those files can
-  trigger a fresh load even when the candidate never read it.
-  A moved queued agent dispatch reopens its stored session in the engine
-  that starts the turn. `BackgroundRuns` reads and cancels workflow runs
-  through the engine's run and execution records when the host did not
-  start them.
-  Commands about a run go to the generation whose process owns its
-  Execution Run, answers and activity stops to each hosting generation in
-  turn until one takes it (any of them can answer a run's question), the
-  rest to the current one. Snapshots gather the live runs and step work of retiring generations
-  before the current host builds the view (the tables beside `RUN_METHODS`
-  in `daemon.ts`); every signal to a generation first proves its pid and start. The rest is the wire protocol (`protocol.ts`,
-  `channel.ts`); the validated daemon command contract (`contract.ts`,
-  `contract-schemas.ts`) and route handlers (`routes/`); workspace resolution
+- `src/process/` is the Marbles process: one stateless steward daemon per
+  machine (`daemon.ts`) that claims `locks/process` at the state root, listens
+  on the layout's Unix socket, and supervises one current engine subprocess at a
+  time plus any retiring generations (`generation.ts`, which opens SQLite and
+  loads workspace engines). The steward imports zero SQLite, Drizzle, domain
+  contracts, fingerprint watchers, or `@foundry/*` domain packages (enforced by
+  `test/process/steward-contract.test.ts`); it keeps generation state in memory,
+  serves `steward.status`, and atomically mirrors live generations into
+  `process.json` via `instance.ts` so `status.ts` works online or offline
+  without a database generations table. Client requests other than `hello`,
+  `steward.status`, `subscribe`, `unsubscribe`, `shutdown`, and `register` pass
+  through opaquely to the `current` generation (retrying up to three times on
+  wire error code `steward_retry_retiring`). The current generation owns
+  workspace lifecycle (`workspaces.{attach,detach,reload}`), source/installation
+  fingerprinting (`process/fingerprint.ts` + `generation/source-watcher.ts`,
+  tracking outside-root reads and refused fingerprints in memory and calling
+  `steward.reload`), and retiring-generation routing via `steward.peerCall` and
+  steward-pushed `peers` notifications (`RUN_METHODS`, `HELD_METHODS`,
+  `GATHERING_METHODS`, and `workspaces.detach`, with zero peer hops on the fast
+  path when no retiring peers exist). A candidate loads every registered
+  workspace up to engines not yet started, else the steward aborts it and keeps
+  the previous generation current (the generation's `SourceWatcher` remembers
+  the refused fingerprint locally); on promotion the current one retires (`Engine.retire`: no occurrence
+  or delivery starts there again, its queued runs are handed to the candidate,
+  and its run queue retires, so it starts nothing but the children of its
+  running runs) and finishes its running runs untouched before it exits, and the
+  candidate starts, adopting the queued work. A suspended run is nobody's to
+  hand over: any generation answers it, the resolved run is unowned in the
+  queue, and the live generation that is not retiring starts it (handed-over
+  queued runs are picked up directly through `@foundry/queue`'s store watcher).
+  A retiring generation does not wait for its suspended runs, clears all
+  watcher/poll timers immediately, and rejects normal client commands with
+  `steward_retry_retiring` while still serving targeted `peerRequest` calls from
+  the current generation. A current generation that dies unexpectedly is
+  replaced after a bounded backoff; every signal to a generation first proves
+  its pid and start. The rest is the pure wire protocol (`protocol.ts`,
+  `channel.ts`); the validated command contract (`contract.ts`,
+  `contract-schemas.ts`) and route handlers (`routes/host.ts`,
+  `routes/resources.ts`, `routes/workspaces.ts`, dispatched in
+  `generation/command-router.ts`); workspace resolution
   (`resolve.ts`) and portable client-side scope resolution (`scope.ts`); the
   client (`client.ts`), which joins the running daemon or starts one; and the
-  claim (`instance.ts`). Apart from the generation and
-  client-side `access.ts` (never imported by `daemon.ts`), `src/process/`
-  imports only `lib/`, `database/`, `layout.ts`, `model/` and the pure
-  discovery and digests in `workspace/source.ts`,
-  so the daemon never loads an authoring module and survives any of them.
+  claim (`instance.ts`).
 - `src/process/access.ts` is how CLI commands attach a workspace or reach the
   hosted process. `src/process/scope.ts` is the portable client-side workspace
   scope resolver shared by CLI and MCP. `src/process/status.ts` builds

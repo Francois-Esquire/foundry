@@ -54,15 +54,6 @@ export interface PiProviderConfig {
   available?: boolean;
   defaultSettings?: {
     agentDir?: string;
-    cwd?: string;
-    defaultProvider?: string;
-    instructions?: string;
-    maxToolResultSize?: number;
-    sessionId?: string;
-    sessionPersistence?: "memory" | "disk";
-    thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
-    tools?: "coding" | "readOnly" | "all";
-    verbose?: boolean;
   };
 }
 

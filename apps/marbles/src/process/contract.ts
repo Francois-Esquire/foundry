@@ -371,6 +371,7 @@ const DAEMON_COMMANDS = {
 } as const;
 
 export type CommandMethod = keyof typeof DAEMON_COMMANDS;
+
 export type CommandWireInput<K extends CommandMethod> = z.input<
   (typeof DAEMON_COMMANDS)[K]["input"]
 >;
@@ -427,7 +428,7 @@ export function parseCommandResult<K extends CommandMethod>(
 export async function dispatchCommand<K extends CommandMethod>(
   method: K,
   rawParams: unknown,
-  handlers: CommandHandlers,
+  handlers: Pick<CommandHandlers, K>,
   options?: { readonly acceptingWork?: boolean }
 ): Promise<CommandResult<K>> {
   if (commandStartsWork(method) && options?.acceptingWork === false) {

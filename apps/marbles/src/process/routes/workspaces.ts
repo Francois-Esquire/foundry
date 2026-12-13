@@ -12,31 +12,32 @@ import {
 } from "~/process/resolve";
 import type { WorkspaceRecord } from "~/state/workspace";
 
-interface HostedWorkspace {
-  readonly summary: WorkspaceSummary;
-}
-
-interface WorkspaceCommandDeps<T extends HostedWorkspace> {
+interface WorkspaceLifecycleCommandDeps {
   attach(
     source: string,
     setup?: SetupDraftParams,
     root?: string
   ): Promise<WorkspaceSummary>;
   detach(id: string): Promise<void>;
-  readonly hosted: ReadonlyMap<string, T>;
+  readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
+  readonly registry: Pick<WorkspaceRegistry, "read">;
+  reload(id: string): Promise<WorkspaceSummary>;
+}
+
+interface WorkspaceReadCommandDeps {
+  readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
-  reload(id: string): Promise<void>;
   readonly stateRoot: string;
 }
 
-type WorkspaceCommandHandlers = Pick<
+type WorkspaceLifecycleCommandHandlers = Pick<
   CommandHandlers,
-  | "workspaces.attach"
-  | "workspaces.detach"
-  | "workspaces.get"
-  | "workspaces.list"
-  | "workspaces.reload"
-  | "workspaces.resolve"
+  "workspaces.attach" | "workspaces.detach" | "workspaces.reload"
+>;
+
+type WorkspaceReadCommandHandlers = Pick<
+  CommandHandlers,
+  "workspaces.get" | "workspaces.list" | "workspaces.resolve"
 >;
 
 function compareStrings(a: string, b: string): number {
@@ -85,9 +86,9 @@ export async function requireHostedWorkspace<T>(
   });
 }
 
-export function workspaceCommands<T extends HostedWorkspace>(
-  deps: WorkspaceCommandDeps<T>
-): WorkspaceCommandHandlers {
+export function workspaceLifecycleCommands(
+  deps: WorkspaceLifecycleCommandDeps
+): WorkspaceLifecycleCommandHandlers {
   return {
     async "workspaces.attach"({ root, setup, source }) {
       return await deps.attach(source, setup, root);
@@ -99,10 +100,23 @@ export function workspaceCommands<T extends HostedWorkspace>(
       await deps.detach(id);
       return null;
     },
+    async "workspaces.reload"({ id }) {
+      if (!deps.hosted.has(id)) {
+        await requireHostedWorkspace(id, deps.hosted, deps.registry);
+      }
+      return await deps.reload(id);
+    },
+  };
+}
+
+export function workspaceReadCommands(
+  deps: WorkspaceReadCommandDeps
+): WorkspaceReadCommandHandlers {
+  return {
     async "workspaces.get"({ id }) {
       const live = deps.hosted.get(id);
       if (live !== undefined) {
-        return { item: live.summary };
+        return { item: live };
       }
       const recorded = await deps.registry.read(id);
       if (recorded !== undefined) {
@@ -120,7 +134,7 @@ export function workspaceCommands<T extends HostedWorkspace>(
           entries.set(record.id, recordedSummary(record));
         }
       }
-      for (const { summary } of deps.hosted.values()) {
+      for (const summary of deps.hosted.values()) {
         entries.set(summary.id, summary);
       }
       const all = [...entries.values()].sort(compareWorkspaceSummaries);
@@ -131,13 +145,6 @@ export function workspaceCommands<T extends HostedWorkspace>(
         ...(end < all.length ? { nextCursor: end } : {}),
         total: all.length,
       };
-    },
-    async "workspaces.reload"({ id }) {
-      const workspace =
-        deps.hosted.get(id) ??
-        (await requireHostedWorkspace(id, deps.hosted, deps.registry));
-      await deps.reload(id);
-      return workspace.summary;
     },
     async "workspaces.resolve"(input) {
       const entries = new Map<string, WorkspaceInventoryEntry>();
@@ -150,7 +157,7 @@ export function workspaceCommands<T extends HostedWorkspace>(
           state: "stopped",
         });
       }
-      for (const { summary } of deps.hosted.values()) {
+      for (const summary of deps.hosted.values()) {
         entries.set(summary.id, {
           config: summary.config,
           hosted: true,

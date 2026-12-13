@@ -1,25 +1,27 @@
-import {
-  type AccessRequest,
-  type Authorization,
-  capabilityToAccessRequest,
-  covers,
-  type Grant,
-  type GrantId,
-  matchesPrincipal,
-  type Principal,
-  type Restriction,
-} from "@foundry/agents/authorization";
+import type { Authorization } from "@foundry/agents/authorization";
 import {
   type ApprovalHook,
-  compileHarnessProfile,
+  assertDriverEnforceable,
   composeApprovalHooks,
+  composeTools,
+  createDriverSession,
+  createHarnessQuestionTool,
   DEFAULT_ALLOWED_SKILL_TOOLS,
+  type HarnessActivityEvent,
   type HarnessAuthoritySettings,
   type HarnessPermissionProfile,
+  type HarnessQuestionCallback,
+  type HarnessSession,
+  type HarnessToolEvent,
   type HarnessTurnDriver,
+  type ModelRoute,
   type RuntimeMode,
   resolveRuntimeMode,
 } from "@foundry/agents/harness";
+import type { SessionStore } from "@foundry/agents/store";
+import type { ToolSet } from "ai";
+import type { RecordObservation } from "~/lib/executions/observations";
+import { observedSession } from "~/lib/sandbox/wrapped-session";
 
 export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
@@ -28,12 +30,8 @@ export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
 ];
 
 const DEFER_AUTO_APPROVAL_HOOK: ApprovalHook = () => ({ decision: "defer" });
-const CODEX_PROFILE_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
-const CODEX_COMMAND_TOOLS = ["Bash", "shell"] as const;
-const CODEX_WRITE_TOOLS = ["Edit", "Write", "fileChange"] as const;
-const CODEX_EDIT_TOOLS = ["Edit"] as const;
 
-export function resolveSessionRuntimeMode(
+function resolveSessionRuntimeMode(
   requested: RuntimeMode | undefined,
   ceiling: RuntimeMode | undefined,
   supported?: readonly RuntimeMode[]
@@ -70,300 +68,192 @@ export function withDefaultSkillTools(
   };
 }
 
-export function composeSessionApprovalHook(options: {
+function composeSessionApprovalHook(options: {
   readonly autoApprovalHook?: ApprovalHook;
   readonly callerHook?: ApprovalHook;
+  readonly interactiveHook?: ApprovalHook;
   readonly nativeAutoReview: boolean;
   readonly requestedRuntimeMode?: RuntimeMode;
 }): ApprovalHook | undefined {
   const needsAutoGapFiller =
     options.requestedRuntimeMode === "auto" && !options.nativeAutoReview;
-  if (!needsAutoGapFiller) {
-    return options.callerHook;
+  const hooks = [
+    options.callerHook,
+    needsAutoGapFiller
+      ? (options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK)
+      : undefined,
+    options.interactiveHook,
+  ].filter((hook): hook is ApprovalHook => hook !== undefined);
+  if (hooks.length === 0) {
+    return undefined;
   }
-  const autoHook = options.autoApprovalHook ?? DEFER_AUTO_APPROVAL_HOOK;
-  return options.callerHook
-    ? composeApprovalHooks(options.callerHook, autoHook)
-    : autoHook;
+  return hooks.length === 1 ? hooks[0] : composeApprovalHooks(...hooks);
 }
 
-interface CodexPolicyCheckOptions {
-  readonly agentGeneration?: number;
-  readonly agentId: string;
-  readonly authorization: Authorization;
-  readonly hasCallerApprovalHook: boolean;
-  readonly principalAttributes?: HarnessAuthoritySettings["principalAttributes"];
+export function resolveSessionControls(options: {
+  readonly autoApprovalHook?: ApprovalHook;
+  readonly callerHook?: ApprovalHook;
+  readonly ceiling?: RuntimeMode;
+  readonly interactiveHook?: ApprovalHook;
+  readonly nativeAutoReview: boolean;
+  readonly profileForMode: (
+    resolvedRuntimeMode: RuntimeMode | undefined
+  ) => HarnessPermissionProfile;
+  readonly requestedRuntimeMode?: RuntimeMode;
+  readonly supportedRuntimeModes?: readonly RuntimeMode[];
+}): {
+  readonly approvalHook?: ApprovalHook;
   readonly profile: HarnessPermissionProfile;
-  readonly sessionId: string;
+} {
+  const resolvedRuntimeMode = resolveSessionRuntimeMode(
+    options.requestedRuntimeMode,
+    options.ceiling,
+    options.supportedRuntimeModes
+  );
+  const approvalHook = composeSessionApprovalHook({
+    autoApprovalHook: options.autoApprovalHook,
+    callerHook: options.callerHook,
+    interactiveHook: options.interactiveHook,
+    nativeAutoReview: options.nativeAutoReview,
+    requestedRuntimeMode: options.requestedRuntimeMode,
+  });
+  return {
+    ...(approvalHook === undefined ? {} : { approvalHook }),
+    profile: options.profileForMode(resolvedRuntimeMode),
+  };
 }
 
-type PolicyRestriction = Pick<
-  Restriction,
-  "appliesUnder" | "holder" | "kind" | "reason" | "scope"
->;
+export interface OpenDriverSessionOptions {
+  readonly agentId: string;
+  readonly authoritySessionId?: string;
+  readonly authorization: Authorization;
+  readonly autoApprovalHook?: ApprovalHook;
+  readonly baseTools?: ToolSet;
+  readonly callerApprovalHook?: ApprovalHook;
+  readonly compaction?: unknown;
+  readonly createDriver: () => Promise<HarnessTurnDriver>;
+  readonly interactiveApprovalHook?: ApprovalHook;
+  readonly model: ModelRoute;
+  readonly onActivity: (event: HarnessActivityEvent) => void | Promise<void>;
+  readonly onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
+  readonly onToolEvent?: (event: HarnessToolEvent) => void;
+  readonly parentActivityId?: string;
+  readonly principalAttributes?: HarnessAuthoritySettings["principalAttributes"];
+  readonly profileForMode: (
+    resolvedRuntimeMode: RuntimeMode | undefined
+  ) => HarnessPermissionProfile;
+  readonly providerInstanceId?: string;
+  readonly questionForProfile?: (
+    profile: HarnessPermissionProfile
+  ) => HarnessQuestionCallback | undefined;
+  readonly record?: RecordObservation;
+  readonly requestedRuntimeMode?: RuntimeMode;
+  readonly runtimeModeCeiling?: RuntimeMode;
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+  readonly skipProfileGrants?: boolean;
+  readonly store: SessionStore;
+}
 
-function codexNativeRequests(
-  options: CodexPolicyCheckOptions,
-  tools: readonly string[]
-): readonly AccessRequest[] {
-  return tools.map((tool) =>
-    capabilityToAccessRequest({
-      ...(options.agentGeneration === undefined
-        ? {}
-        : { agentGeneration: options.agentGeneration }),
+export async function openDriverSession(
+  options: OpenDriverSessionOptions
+): Promise<HarnessSession> {
+  if (options.compaction !== undefined) {
+    throw new Error(
+      "Native CLI sessions manage their own compaction; compaction settings require a network model."
+    );
+  }
+  if (options.runtimeModeCeiling !== undefined) {
+    resolveSessionRuntimeMode(
+      options.requestedRuntimeMode,
+      options.runtimeModeCeiling
+    );
+  }
+  options.signal.throwIfAborted();
+  const driver = await options.createDriver();
+  try {
+    options.signal.throwIfAborted();
+    const capabilities = driver.capabilities as
+      | HarnessTurnDriver["capabilities"]
+      | undefined;
+    const { approvalHook, profile } = resolveSessionControls({
+      autoApprovalHook: options.autoApprovalHook,
+      callerHook: options.callerApprovalHook,
+      ceiling: options.runtimeModeCeiling,
+      interactiveHook: options.interactiveApprovalHook,
+      nativeAutoReview: capabilities?.nativeAutoReview === true,
+      profileForMode: options.profileForMode,
+      requestedRuntimeMode: options.requestedRuntimeMode,
+      supportedRuntimeModes: capabilities?.supportedRuntimeModes,
+    });
+    const question = options.questionForProfile?.(profile);
+    const sessionTools = composeTools(
+      options.baseTools,
+      capabilities?.nativeQuestions
+        ? undefined
+        : {
+            ask_user: createHarnessQuestionTool({
+              ...(question === undefined ? {} : { question }),
+              sessionId: options.sessionId,
+            }),
+          }
+    );
+    const attachedHostTools = Object.keys(sessionTools);
+    const hasCallerApprovalHook = options.callerApprovalHook !== undefined;
+    await assertDriverEnforceable(driver, {
       agentId: options.agentId,
-      capability: { kind: "tool.call", source: "harness", tool },
+      attachedHostTools,
+      ...(options.authoritySessionId === undefined
+        ? {}
+        : { authoritySessionId: options.authoritySessionId }),
+      authorization: options.authorization,
+      hasCallerApprovalHook,
       ...(options.principalAttributes === undefined
         ? {}
         : { principalAttributes: options.principalAttributes }),
+      profile,
       sessionId: options.sessionId,
-    })
-  );
-}
-
-function isUsableGrantForSession(
-  grant: Grant,
-  sessionId: string,
-  now: number
-): boolean {
-  if (grant.state !== "active") {
-    return false;
-  }
-  if (grant.expiresAt !== undefined && grant.expiresAt <= now) {
-    return false;
-  }
-  if (grant.usesRemaining !== undefined && grant.usesRemaining <= 0) {
-    return false;
-  }
-  return grant.sessionId === undefined || grant.sessionId === sessionId;
-}
-
-function collectValidAncestorPath(
-  grant: Grant,
-  grantMap: ReadonlyMap<GrantId, Grant>,
-  sessionId: string,
-  now: number
-): readonly GrantId[] | null {
-  const ordered: GrantId[] = [grant.id];
-  const visited = new Set<GrantId>(ordered);
-  const visiting = new Set<GrantId>(ordered);
-
-  const walk = (ids: readonly GrantId[]): boolean => {
-    for (const id of ids) {
-      if (visiting.has(id)) {
-        return false;
-      }
-      if (visited.has(id)) {
-        continue;
-      }
-      const parent = grantMap.get(id);
-      if (
-        parent === undefined ||
-        !parent.canDelegate ||
-        !isUsableGrantForSession(parent, sessionId, now)
-      ) {
-        return false;
-      }
-      visiting.add(id);
-      visited.add(id);
-      ordered.push(id);
-      if (!walk(parent.parentIds)) {
-        return false;
-      }
-      visiting.delete(id);
-    }
-    return true;
-  };
-
-  return walk(grant.parentIds) ? ordered : null;
-}
-
-async function collectReachableGrantIds(
-  authorization: Authorization,
-  principal: Principal,
-  sessionId: string
-): Promise<ReadonlySet<GrantId>> {
-  const activeGrants = await authorization.listGrants({ state: "active" });
-  const now = Date.now();
-  const grantMap = new Map(activeGrants.map((grant) => [grant.id, grant]));
-  const reachable = new Set<GrantId>();
-  for (const grant of activeGrants) {
-    if (
-      !(
-        isUsableGrantForSession(grant, sessionId, now) &&
-        matchesPrincipal(grant.holder, principal, "allow")
-      )
-    ) {
-      continue;
-    }
-    const path = collectValidAncestorPath(grant, grantMap, sessionId, now);
-    if (path === null) {
-      continue;
-    }
-    for (const id of path) {
-      reachable.add(id);
-    }
-  }
-  return reachable;
-}
-
-function restrictionMatchesAny(
-  restriction: PolicyRestriction,
-  requests: readonly AccessRequest[]
-): boolean {
-  return requests.some((request) => {
-    if (
-      restriction.holder !== undefined &&
-      !matchesPrincipal(restriction.holder, request.principal, "restrictive")
-    ) {
-      return false;
-    }
-    return covers(restriction.scope, request, "restrictive");
-  });
-}
-
-async function loadEffectiveCodexRestrictions(
-  options: CodexPolicyCheckOptions
-): Promise<readonly PolicyRestriction[]> {
-  const denyPrefix = `harness-profile:${options.sessionId}:${options.agentId}:${options.agentGeneration ?? ""}:deny:`;
-  const persistedRestrictions = (
-    await options.authorization.listRestrictions()
-  ).filter((restriction) => !restriction.id.startsWith(denyPrefix));
-  const compiledProfileRestrictions = compileHarnessProfile(options.profile, {
-    ...(options.agentGeneration === undefined
-      ? {}
-      : { agentGeneration: options.agentGeneration }),
-    agentId: options.agentId,
-    sessionId: options.sessionId,
-  }).restrictions;
-  return [...persistedRestrictions, ...compiledProfileRestrictions];
-}
-
-function isEnforcedCodexRestriction(
-  restriction: PolicyRestriction,
-  reachableGrantIds: ReadonlySet<GrantId> | undefined
-): boolean {
-  if (
-    restriction.kind !== "deny" &&
-    restriction.kind !== "require-direct-grant"
-  ) {
-    return false;
-  }
-  return (
-    restriction.appliesUnder === undefined ||
-    reachableGrantIds?.has(restriction.appliesUnder) === true
-  );
-}
-
-async function assertCodexPolicyEnforceable(
-  options: CodexPolicyCheckOptions
-): Promise<void> {
-  const routesApprovalsNatively =
-    options.profile.runtimeMode === "full-access" ||
-    options.profile.runtimeMode === "auto";
-  if (routesApprovalsNatively && options.hasCallerApprovalHook) {
-    throw new Error(
-      `Codex runtime mode "${options.profile.runtimeMode}" routes built-in approvals natively and cannot enforce a caller approvalHook. Use "approval-required" or omit approvalHook.`
-    );
-  }
-  const hasDisallowedWrite = options.profile.disallowedTools.some((tool) =>
-    (CODEX_PROFILE_WRITE_TOOLS as readonly string[]).includes(tool)
-  );
-  if (routesApprovalsNatively && hasDisallowedWrite) {
-    throw new Error(
-      `Codex runtime mode "${options.profile.runtimeMode}" routes built-in approvals natively and cannot enforce disallowed write tools. Use "approval-required", "auto-accept-edits", or Claude Code.`
-    );
-  }
-  const effectiveRestrictions = await loadEffectiveCodexRestrictions(options);
-  const enforcesAllWriteBans = !routesApprovalsNatively && hasDisallowedWrite;
-  const promptsFileChangesAsEdit =
-    !routesApprovalsNatively &&
-    options.profile.runtimeMode === "approval-required";
-  const commandRequests = codexNativeRequests(options, CODEX_COMMAND_TOOLS);
-  const writeRequests = codexNativeRequests(options, CODEX_WRITE_TOOLS);
-  const editRequests = codexNativeRequests(options, CODEX_EDIT_TOOLS);
-  const needsGrantPaths = effectiveRestrictions.some(
-    (restriction) =>
-      (restriction.kind === "deny" ||
-        restriction.kind === "require-direct-grant") &&
-      restriction.appliesUnder !== undefined
-  );
-  const reachableGrantIds =
-    needsGrantPaths && commandRequests[0] !== undefined
-      ? await collectReachableGrantIds(
-          options.authorization,
-          commandRequests[0].principal,
-          options.sessionId
-        )
-      : undefined;
-  for (const restriction of effectiveRestrictions) {
-    if (!isEnforcedCodexRestriction(restriction, reachableGrantIds)) {
-      continue;
-    }
-    if (restrictionMatchesAny(restriction, commandRequests)) {
-      throw new Error(
-        `Codex cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in commands through app-server. Remove this restriction or use Claude Code.`
-      );
-    }
-    const writeBlocked =
-      !enforcesAllWriteBans &&
-      restrictionMatchesAny(restriction, writeRequests) &&
-      !(
-        promptsFileChangesAsEdit &&
-        restrictionMatchesAny(restriction, editRequests)
-      );
-    if (writeBlocked) {
-      throw new Error(
-        `Codex cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in write tools under the current posture. Include write tools in disallowedTools or use Claude Code.`
-      );
-    }
-  }
-}
-
-export async function guardCodexDriverPolicy(
-  harness: string,
-  driver: HarnessTurnDriver,
-  options: CodexPolicyCheckOptions
-): Promise<HarnessTurnDriver> {
-  if (harness !== "codex") {
-    return driver;
-  }
-  await assertCodexPolicyEnforceable(options);
-  const methods = new Map<PropertyKey, unknown>();
-  const guardedRun: HarnessTurnDriver["run"] = async (run) => {
-    await assertCodexPolicyEnforceable({
-      ...options,
-      profile: run.profile,
     });
-    return await driver.run(run);
-  };
-  return new Proxy(Object.create(null) as HarnessTurnDriver, {
-    get: (_, name) => {
-      if (name === "run") {
-        return guardedRun;
-      }
-      const value = Reflect.get(driver, name, driver);
-      if (typeof value !== "function") {
-        return value;
-      }
-      if (!methods.has(name)) {
-        methods.set(name, value.bind(driver));
-      }
-      return methods.get(name);
-    },
-    getOwnPropertyDescriptor: (_, name) => {
-      const descriptor = Reflect.getOwnPropertyDescriptor(driver, name);
-      if (!descriptor) {
-        return;
-      }
-      if (name === "run") {
-        return { ...descriptor, configurable: true, value: guardedRun };
-      }
-      return { ...descriptor, configurable: true };
-    },
-    getPrototypeOf: () => Reflect.getPrototypeOf(driver),
-    has: (_, name) => Reflect.has(driver, name),
-    ownKeys: () => Reflect.ownKeys(driver),
-    set: (_, name, value) => Reflect.set(driver, name, value, driver),
-  });
+    const session = createDriverSession(
+      {
+        agentId: options.agentId,
+        ...(approvalHook === undefined ? {} : { approvalHook }),
+        ...(options.authoritySessionId === undefined
+          ? {}
+          : { authoritySessionId: options.authoritySessionId }),
+        authorization: options.authorization,
+        hasCallerApprovalHook,
+        model: options.model,
+        onActivity: options.onActivity,
+        ...(options.onApprovalRequest === undefined
+          ? {}
+          : { onApprovalRequest: options.onApprovalRequest }),
+        ...(options.onToolEvent === undefined
+          ? {}
+          : { onToolEvent: options.onToolEvent }),
+        ...(options.parentActivityId === undefined
+          ? {}
+          : { parentActivityId: options.parentActivityId }),
+        ...(options.principalAttributes === undefined
+          ? {}
+          : { principalAttributes: options.principalAttributes }),
+        profile,
+        ...(options.providerInstanceId === undefined
+          ? {}
+          : { providerInstanceId: options.providerInstanceId }),
+        ...(question === undefined ? {} : { question }),
+        sessionId: options.sessionId,
+        ...(options.skipProfileGrants ? { skipProfileGrants: true } : {}),
+        store: options.store,
+        ...(attachedHostTools.length > 0 ? { tools: sessionTools } : {}),
+      },
+      driver
+    );
+    return options.record
+      ? observedSession(session, options.record, { tools: false, turns: true })
+      : session;
+  } catch (error) {
+    await driver.close?.().catch(() => undefined);
+    throw error;
+  }
 }

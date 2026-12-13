@@ -14,6 +14,7 @@ import {
   matchesPrincipal,
   narrows,
   principalMatcherNarrows,
+  scopesOverlap,
 } from "./scope";
 
 interface SelectedGrant {
@@ -25,6 +26,11 @@ export interface EvaluationResult {
   readonly blockedByDeny?: Restriction;
   readonly blockedByDirectGrant?: Restriction;
   readonly selected?: SelectedGrant;
+}
+
+export interface RestrictionsAffectingOptions {
+  readonly invocationId?: string;
+  readonly sessionId?: string;
 }
 
 interface AncestorWalkOptions {
@@ -187,6 +193,67 @@ export function evaluateRequestAgainstGrants(
   return { selected: candidates[0] };
 }
 
+export function findAffectingRestrictions(
+  principal: Principal,
+  scopes: readonly Scope[],
+  grants: readonly Grant[],
+  restrictions: readonly Restriction[],
+  now: number,
+  options: RestrictionsAffectingOptions = {}
+): readonly Restriction[] {
+  if (scopes.length === 0 || restrictions.length === 0) {
+    return [];
+  }
+  let reachable: ReadonlySet<GrantId> | undefined;
+  return restrictions.filter((restriction) => {
+    if (
+      (restriction.holder !== undefined &&
+        !matchesPrincipal(restriction.holder, principal, "restrictive")) ||
+      !scopes.some((scope) => scopesOverlap(restriction.scope, scope))
+    ) {
+      return false;
+    }
+    if (restriction.appliesUnder === undefined) {
+      return true;
+    }
+    reachable ??= collectReachableGrantIds(principal, grants, now, options);
+    return reachable.has(restriction.appliesUnder);
+  });
+}
+
+function collectReachableGrantIds(
+  principal: Principal,
+  grants: readonly Grant[],
+  now: number,
+  options: RestrictionsAffectingOptions
+): ReadonlySet<GrantId> {
+  const grantMap = new Map(grants.map((grant) => [grant.id, grant]));
+  const reachable = new Set<GrantId>();
+  for (const grant of grants) {
+    if (
+      !(
+        isGrantUsable(grant, now, options) &&
+        matchesPrincipal(grant.holder, principal, "allow")
+      )
+    ) {
+      continue;
+    }
+    const path = walkDelegationAncestors(
+      grant.parentIds,
+      grantMap,
+      now,
+      options,
+      grant.id
+    );
+    if (path !== null) {
+      for (const id of path) {
+        reachable.add(id);
+      }
+    }
+  }
+  return reachable;
+}
+
 export function validateGrantForReplay(
   grant: Grant,
   request: AccessRequest,
@@ -286,37 +353,38 @@ function validateCandidateGrant(
   return { grantPath };
 }
 
-function isValidDelegationAncestor(
+function isGrantUsable(
   grant: Grant | undefined,
   now: number,
   options: AncestorWalkOptions
 ): grant is Grant {
-  if (grant === undefined || !grant.canDelegate || isExpired(grant, now)) {
+  if (grant === undefined || isExpired(grant, now)) {
     return false;
   }
   const validState =
     grant.state === "active" ||
     (options.allowExhausted === true && grant.state === "exhausted");
-  if (!validState) {
-    return false;
-  }
   if (
-    options.allowExhausted !== true &&
-    grant.usesRemaining !== undefined &&
-    grant.usesRemaining <= 0
+    !validState ||
+    (options.allowExhausted !== true &&
+      grant.usesRemaining !== undefined &&
+      grant.usesRemaining <= 0)
   ) {
     return false;
   }
-  if (grant.sessionId !== undefined && grant.sessionId !== options.sessionId) {
-    return false;
-  }
-  if (
-    grant.invocationId !== undefined &&
-    grant.invocationId !== options.invocationId
-  ) {
-    return false;
-  }
-  return true;
+  return (
+    (grant.sessionId === undefined || grant.sessionId === options.sessionId) &&
+    (grant.invocationId === undefined ||
+      grant.invocationId === options.invocationId)
+  );
+}
+
+function isValidDelegationAncestor(
+  grant: Grant | undefined,
+  now: number,
+  options: AncestorWalkOptions
+): grant is Grant {
+  return isGrantUsable(grant, now, options) && grant.canDelegate;
 }
 
 function grantCoversRequest(
@@ -328,32 +396,11 @@ function grantCoversRequest(
     readonly invocationId?: string;
   }
 ): boolean {
-  const validState =
-    grant.state === "active" ||
-    (options.allowExhausted === true && grant.state === "exhausted");
-  if (!validState || isExpired(grant, now)) {
-    return false;
-  }
-  if (
-    options.allowExhausted !== true &&
-    grant.usesRemaining !== undefined &&
-    grant.usesRemaining <= 0
-  ) {
-    return false;
-  }
-  if (grant.sessionId !== undefined && grant.sessionId !== request.sessionId) {
-    return false;
-  }
-  if (
-    grant.invocationId !== undefined &&
-    grant.invocationId !== options.invocationId
-  ) {
-    return false;
-  }
-  if (!matchesPrincipal(grant.holder, request.principal, "allow")) {
-    return false;
-  }
-  return covers(grant.scope, request, "allow");
+  return (
+    isGrantUsable(grant, now, { ...options, sessionId: request.sessionId }) &&
+    matchesPrincipal(grant.holder, request.principal, "allow") &&
+    covers(grant.scope, request, "allow")
+  );
 }
 
 function findPathRestriction(

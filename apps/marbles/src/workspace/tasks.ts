@@ -1,21 +1,9 @@
-import type { Tasks } from "@foundry/tasks";
-import {
-  createTasksInputSchema,
-  depthOptionsSchema,
-  readyQuerySchema,
-  TaskError,
-  TaskNotFoundError,
-  taskQuerySchema,
-  taskUpdateBatchSchema,
-} from "@foundry/tasks";
-import { z } from "zod";
+import { TaskNotFoundError, type Tasks } from "@foundry/tasks";
 
 import type {
   TaskCommand,
   TaskCommandKind,
   TaskCommandResult,
-  TaskOutcome,
-  TaskRefusal,
 } from "~/model/tasks";
 
 const RUN: {
@@ -65,53 +53,3 @@ export function runTaskCommand<K extends TaskCommandKind>(
   ) => Promise<TaskCommandResult<K>> = RUN[command.kind];
   return run(tasks, command);
 }
-
-function taskRefusal(error: TaskError): TaskRefusal {
-  return { code: error.code, message: error.message };
-}
-
-export async function taskOutcome<K extends TaskCommandKind>(
-  work: Promise<TaskCommandResult<K>>
-): Promise<TaskOutcome<K>> {
-  try {
-    return { result: await work };
-  } catch (error) {
-    if (error instanceof TaskError) {
-      return { refusal: taskRefusal(error) };
-    }
-    throw error;
-  }
-}
-
-export const taskCommandSchema: z.ZodType<TaskCommand> = z.discriminatedUnion(
-  "kind",
-  [
-    z.strictObject({
-      kind: z.literal("create"),
-      tasks: createTasksInputSchema,
-    }),
-    z.strictObject({
-      id: z.string().min(1),
-      kind: z.literal("dependencies"),
-    }),
-    depthOptionsSchema.extend({
-      id: z.string().min(1),
-      kind: z.literal("get"),
-    }),
-    depthOptionsSchema.extend({
-      id: z.string().min(1),
-      kind: z.literal("inspect"),
-    }),
-    z.strictObject({ kind: z.literal("list"), query: taskQuerySchema }),
-    z.strictObject({ kind: z.literal("ready"), query: readyQuerySchema }),
-    z.strictObject({
-      expectedRevision: z.int().min(1).optional(),
-      id: z.string().min(1),
-      kind: z.literal("remove"),
-    }),
-    z.strictObject({
-      kind: z.literal("update"),
-      updates: taskUpdateBatchSchema,
-    }),
-  ]
-);

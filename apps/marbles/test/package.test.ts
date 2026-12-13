@@ -366,6 +366,7 @@ function undeclaredPackages(
 const OPTIONAL_PROVIDER_SDKS = [
   "@anthropic-ai/claude-agent-sdk",
   "@anthropic-ai/sdk",
+  "@cursor/sdk",
 ];
 
 test("the direct Claude Agent SDK installs cleanly at the tested version", async () => {
@@ -415,9 +416,12 @@ test("the direct Claude Agent SDK installs cleanly at the tested version", async
 }, 120_000);
 
 const PROVIDER_ENTRIES = [
+  "providers/antigravity",
   "providers/claude-code",
   "providers/codex",
+  "providers/cursor",
   "providers/gateway",
+  "providers/hermes",
   "providers/pi",
   "providers/vercel",
 ];
@@ -774,9 +778,12 @@ console.log("host sessions", (await sessions.listMessages("host")).length, typeo
       join(consumer, "providers.ts"),
       `
 import { defineProvider, type ProviderInstance, type ProviderPlugin, type ProviderSetup } from "@foundry.sh/marbles/providers";
+import { antigravity } from "@foundry.sh/marbles/providers/antigravity";
 import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { codex } from "@foundry.sh/marbles/providers/codex";
+import { cursor } from "@foundry.sh/marbles/providers/cursor";
 import { gateway } from "@foundry.sh/marbles/providers/gateway";
+import { hermes } from "@foundry.sh/marbles/providers/hermes";
 import { pi } from "@foundry.sh/marbles/providers/pi";
 import { vercel } from "@foundry.sh/marbles/providers/vercel";
 import { z } from "zod";
@@ -791,7 +798,7 @@ const acme: ProviderPlugin<z.infer<typeof settings>> = defineProvider({
   label: "Acme",
   settings,
 });
-const all: readonly ProviderPlugin[] = [acme, claudeCode, codex, gateway, pi, vercel];
+const all: readonly ProviderPlugin[] = [acme, antigravity, claudeCode, codex, cursor, gateway, hermes, pi, vercel];
 // @ts-expect-error A provider needs create().
 defineProvider({ catalog: () => [], id: "broken", label: "Broken", settings });
 console.log(all.length);

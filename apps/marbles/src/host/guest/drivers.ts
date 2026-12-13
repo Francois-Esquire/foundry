@@ -11,9 +11,10 @@ import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import { codexSubscriptionTokens } from "~/host/guest/credentials";
 import {
   assertSafeContainerEnvironment,
-  CLI_HARNESSES,
   type CliHarness,
-  isCliHarness,
+  type GuestAuth,
+  reservedEnvironmentFor,
+  TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
@@ -165,8 +166,11 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   });
   return {
     exited,
-    kill: (signal) => {
-      child.kill(signal);
+    kill: async (signal) => {
+      if (child.exitCode === null) {
+        child.kill(signal);
+        await exited.catch(() => undefined);
+      }
     },
     stderr: readableFromSandbox(child.stderr),
     stdin: writableFromSandbox(child.stdin),
@@ -186,23 +190,25 @@ function assertSafeSpawnEnvironment(
   baseEnvironment: Readonly<Record<string, string>>,
   driverEnvironment?: Readonly<Record<string, string>>
 ): void {
-  const descriptor =
-    settings.execution?.guest ??
-    (isCliHarness(settings.harness)
-      ? CLI_HARNESSES[settings.harness]
-      : undefined);
-  if (descriptor === undefined) {
+  const reserved = [
+    ...(settings.execution?.guest?.reservedEnvironment ?? []),
+    ...(settings.guests?.[settings.harness]?.reservedEnvironment ?? []),
+  ];
+  const guest =
+    reserved.length > 0 ? { reservedEnvironment: reserved } : undefined;
+  const reservedEnvironment = reservedEnvironmentFor(settings.harness, guest);
+  if (reservedEnvironment.length === 0) {
     return;
   }
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,
-    descriptor
+    guest
   );
   if (!driverEnvironment) {
     return;
   }
-  const conflicts = descriptor.reservedEnvironment.filter(
+  const conflicts = reservedEnvironment.filter(
     (key) =>
       Object.hasOwn(driverEnvironment, key) &&
       driverEnvironment[key] !== undefined &&
@@ -241,8 +247,27 @@ export function guestSpawn(
     sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
+const GUEST_CLAUDE_FORWARDED_ENV = [
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "MCP_CONNECTION_NONBLOCKING",
+] as const;
+
+function guestClaudeRuntimeEnv(
+  requested: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of GUEST_CLAUDE_FORWARDED_ENV) {
+    const value = requested[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 export function createClaudeCodeGuestDriver(options?: {
-  readonly effort?: "low" | "medium" | "high" | "max";
+  readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  readonly promptCacheTtl?: "5m" | "1h";
 }): GuestDriver {
   return async ({ guest, settings }) => {
     const spawn = createGuestSpawner(settings, guest.environment);
@@ -253,17 +278,32 @@ export function createClaudeCodeGuestDriver(options?: {
       agentId: settings.agentId,
       cwd: settings.hostCwd,
       modelId: settings.modelId,
+      ...(options?.promptCacheTtl === undefined
+        ? {}
+        : { promptCacheTtl: options.promptCacheTtl }),
       settings: {
         ...(options?.effort === undefined ? {} : { effort: options.effort }),
         env: { ...guest.environment },
         pathToClaudeCodeExecutable: guest.executable,
-        systemPrompt: settings.instructions,
+        systemPrompt: settings.instructions
+          ? {
+              append: settings.instructions,
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            }
+          : {
+              preset: "claude_code" as const,
+              snapshot: true,
+              type: "preset" as const,
+            },
       },
       spawnClaudeCodeProcess: (request) =>
         prepareSandboxProcess(() =>
           spawn({
             argv: [guest.executable, ...request.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
+            env: guestClaudeRuntimeEnv(request.env),
             signal: request.signal,
           })
         ),
@@ -271,7 +311,9 @@ export function createClaudeCodeGuestDriver(options?: {
   };
 }
 
-export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
+export const FIRST_PARTY_DRIVERS: {
+  readonly [H in CliHarness]: GuestDriver<GuestAuth<H>>;
+} = {
   "claude-code": createClaudeCodeGuestDriver(),
   codex: async ({ auth, guest, settings }) => {
     const { createCodexDriver } = await import("@foundry/models/drivers/codex");
@@ -308,7 +350,16 @@ export const FIRST_PARTY_DRIVERS: Readonly<Record<CliHarness, GuestDriver>> = {
         await settings.container.files.copyIn({
           [path]: new TextEncoder().encode(source),
         });
-        return path;
+        return {
+          cleanup: async () => {
+            await settings.container.commands
+              .exec(["rm", "-f", path], {
+                environment: TRUSTED_PREPARE_ENVIRONMENT,
+              })
+              .catch(() => undefined);
+          },
+          path,
+        };
       },
     });
   },

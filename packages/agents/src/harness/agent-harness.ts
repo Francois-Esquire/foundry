@@ -1,15 +1,16 @@
 import type { Authorization } from "@foundry/authorization";
 import type {
   AgentModel,
-  HarnessPermissionCallback,
   HarnessPermissionProfile,
   ModelRoute,
 } from "@foundry/core/agents";
-import { routeOf } from "@foundry/core/agents";
+import { routeOf, validateHarnessProfile } from "@foundry/core/agents";
 import type { JsonValue } from "@foundry/lib/json";
 import type { GenerateTextResult, Output, StreamTextResult, ToolSet } from "ai";
 import { createMemoryAuthorization } from "../authorization/authorization";
 import type { SessionStore } from "../store";
+import type { ApprovalHook, ResumedApproval } from "./approvals";
+import { createDenialLog, type DenialLog } from "./denials";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import type {
   LoopAgentCallParameters,
@@ -18,27 +19,20 @@ import type {
   TurnContext,
 } from "./loop-agent";
 import { LoopAgent } from "./loop-agent";
-import type { ApprovalHook } from "./permission";
-import { createHarnessPermission } from "./permission";
-import { createProfileReconciler } from "./permission-profile";
-import { bindDeniedReasonReader, type StreamPart } from "./stream-transform";
+import { applyHarnessProfile } from "./permission-profile";
+import type { StreamPart } from "./stream-transform";
 import {
   attachTurnPermitState,
   compileTools,
   createTurnPermitState,
-  readDeniedOutputReason,
+  normalizeGenerateApprovals,
+  normalizeStreamResult,
   withToolCallRegistration,
 } from "./tool-compiler";
 
 const DEFAULT_AGENT_ID = "agent";
 
-const DEFAULT_AGENT_PROFILE: HarnessPermissionProfile = {
-  allowedTools: [],
-  disallowedTools: [],
-  maxSteps: 20,
-  mode: "attended",
-  unresolved: "ask",
-};
+export const STREAM_TURN = Symbol("foundry.agents.stream-turn");
 
 export type AgentHarnessSettings = Omit<
   LoopAgentSettings,
@@ -50,7 +44,7 @@ export type AgentHarnessSettings = Omit<
   authoritySessionId?: string;
   authorization?: Authorization;
   onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
-  permission?: HarnessPermissionCallback;
+  parentActivityId?: string;
   principalAttributes?: Readonly<Record<string, JsonValue>>;
   profile?: HarnessPermissionProfile;
   sessionId?: string;
@@ -58,6 +52,13 @@ export type AgentHarnessSettings = Omit<
   store?: SessionStore;
   toolsContext?: Record<string, unknown>;
 };
+
+export interface InternalHarnessTurnOptions {
+  readonly approvedToolCalls?: ReadonlyMap<string, ResumedApproval>;
+  readonly denials?: DenialLog;
+  readonly refusedToolCalls?: ReadonlyMap<string, string>;
+  readonly skipReconcile?: boolean;
+}
 
 export interface AgentHarnessStream<OUTPUT extends Output.Output = never> {
   readonly parts: AsyncIterable<StreamPart>;
@@ -71,7 +72,14 @@ export class AgentHarness {
   readonly authorization: Authorization;
   readonly agentId: string;
   readonly agentGeneration?: number;
+  readonly authoritySessionId: string;
   readonly sessionId: string;
+  readonly #approvalSecret: string | Uint8Array | undefined;
+  readonly #principalAttributes:
+    | Readonly<Record<string, JsonValue>>
+    | undefined;
+  readonly #profile: HarnessPermissionProfile | undefined;
+  readonly #skipProfileGrants: boolean;
   readonly #registrationFor: ReturnType<typeof compileTools>["registrationFor"];
   readonly #releasePendingPermits: ReturnType<
     typeof compileTools
@@ -87,15 +95,19 @@ export class AgentHarness {
       agentGeneration,
       approvalHook,
       onApprovalRequest,
+      parentActivityId,
       principalAttributes,
       profile,
       sessionId,
       skipProfileGrants,
       store,
       toolsContext,
-      permission,
       ...rest
     } = settings;
+
+    if (profile !== undefined) {
+      validateHarnessProfile(profile);
+    }
 
     this.model = settings.model;
     this.route = routeOf(settings.model);
@@ -103,36 +115,27 @@ export class AgentHarness {
     this.agentId = agentId ?? DEFAULT_AGENT_ID;
     this.agentGeneration = agentGeneration;
     this.sessionId = sessionId || context?.sessionId || crypto.randomUUID();
+    this.authoritySessionId = authoritySessionId ?? this.sessionId;
+    this.#approvalSecret = rest.experimental_toolApprovalSecret;
+    this.#principalAttributes = principalAttributes;
+    this.#profile = profile;
+    this.#skipProfileGrants = skipProfileGrants === true;
 
-    const { ensureProfile, resolvedPermission } = resolveCheckpoint({
+    const compiled = compileTools(tools ?? {}, {
       agentGeneration,
       agentId: this.agentId,
       approvalHook,
       authoritySessionId,
       authorization: this.authorization,
       onApprovalRequest,
-      permission,
+      parentActivityId,
       principalAttributes,
       profile,
-      skipProfileGrants,
-      store,
-    });
-
-    const compiled = compileTools(tools ?? {}, {
-      agentGeneration,
-      agentId: this.agentId,
-      authoritySessionId,
-      authorization: this.authorization,
-      ...(ensureProfile === undefined ? {} : { ensureProfile }),
-      ...(resolvedPermission === undefined
-        ? {}
-        : { permission: resolvedPermission }),
-      ...(principalAttributes === undefined ? {} : { principalAttributes }),
       sessionId: this.sessionId,
+      store,
     });
     this.#registrationFor = compiled.registrationFor;
     this.#releasePendingPermits = compiled.releasePendingPermits;
-
     this.#toolsContext = toolsContext ?? {};
 
     const agentSettings: LoopAgentSettings = {
@@ -144,29 +147,69 @@ export class AgentHarness {
       Object.fromEntries(
         Object.keys(compiled.tools).map((name) => [name, this.#toolsContext])
       );
-
     this.agent = new LoopAgent(agentSettings, { sessionId: this.sessionId });
   }
 
-  async stream<OUTPUT extends Output.Output = never>(
+  get principalAttributes(): Readonly<Record<string, JsonValue>> | undefined {
+    return this.#principalAttributes;
+  }
+
+  async reconcileProfile(): Promise<void> {
+    if (this.#profile === undefined) {
+      return;
+    }
+    await applyHarnessProfile(this.authorization, this.#profile, {
+      agentGeneration: this.agentGeneration,
+      agentId: this.agentId,
+      includeGrants: !this.#skipProfileGrants,
+      sessionId: this.authoritySessionId,
+    });
+  }
+
+  stream<OUTPUT extends Output.Output = never>(
     opts: LoopAgentStreamParameters<OUTPUT>
   ): Promise<AgentHarnessStream<OUTPUT>> {
-    const turnController = new AbortController();
-    const turnSignal = opts.abortSignal
-      ? AbortSignal.any([turnController.signal, opts.abortSignal])
-      : turnController.signal;
-    const turnState = createTurnPermitState(turnSignal);
+    return this[STREAM_TURN](opts);
+  }
+
+  #beginTurn(
+    signal: AbortSignal | undefined,
+    turn?: InternalHarnessTurnOptions
+  ) {
+    const turnState = createTurnPermitState({
+      approvedToolCalls: turn?.approvedToolCalls,
+      denials: turn?.denials ?? createDenialLog(),
+      refusedToolCalls: turn?.refusedToolCalls,
+      signal,
+    });
     const releaseTurn = () => {
       this.#releasePendingPermits(turnState.toolCallIds);
       turnState.toolCallIds.clear();
     };
-    turnSignal.addEventListener("abort", releaseTurn, { once: true });
+    signal?.addEventListener("abort", releaseTurn, { once: true });
     const cleanup = () => {
       turnState.ended = true;
-      turnState.deniedCalls.clear();
-      turnSignal.removeEventListener("abort", releaseTurn);
+      signal?.removeEventListener("abort", releaseTurn);
       releaseTurn();
     };
+    return { cleanup, releaseTurn, turnState };
+  }
+
+  async [STREAM_TURN]<OUTPUT extends Output.Output = never>(
+    opts: LoopAgentStreamParameters<OUTPUT>,
+    turn?: InternalHarnessTurnOptions
+  ): Promise<AgentHarnessStream<OUTPUT>> {
+    if (turn?.skipReconcile !== true) {
+      await this.reconcileProfile();
+    }
+    const turnController = new AbortController();
+    const turnSignal = opts.abortSignal
+      ? AbortSignal.any([turnController.signal, opts.abortSignal])
+      : turnController.signal;
+    const { cleanup, releaseTurn, turnState } = this.#beginTurn(
+      turnSignal,
+      turn
+    );
 
     let result: StreamTextResult<ToolSet, Record<string, unknown>, OUTPUT>;
     try {
@@ -188,48 +231,41 @@ export class AgentHarness {
       throw error;
     }
 
-    const parts = bindDeniedReasonReader(
-      withStreamCleanup(
-        withToolCallRegistration(result.stream, this.#registrationFor, {
+    const parts = withStreamCleanup(
+      withToolCallRegistration(
+        result.stream,
+        this.#registrationFor,
+        {
           experimentalContext: this.#toolsContext,
           messages: opts.messages ?? [],
-        }),
-        () => {
-          turnController.abort(new Error("Agent stream cancelled."));
         },
-        cleanup
+        turnState.pendingApprovals,
+        this.#approvalSecret
       ),
-      (toolCallId, output) => {
-        const fromOutput = readDeniedOutputReason(output);
-        if (fromOutput !== undefined) {
-          turnState.deniedCalls.delete(toolCallId);
-          return fromOutput;
-        }
-        const reason = turnState.deniedCalls.get(toolCallId);
-        if (reason !== undefined) {
-          turnState.deniedCalls.delete(toolCallId);
-        }
-        return reason;
-      }
+      () => {
+        turnController.abort(new Error("Agent stream cancelled."));
+      },
+      cleanup
     );
-
     return {
       parts,
-      result,
+      result: normalizeStreamResult(
+        result,
+        turnState.pendingApprovals,
+        this.#approvalSecret
+      ),
     };
   }
 
   async generate<OUTPUT extends Output.Output = never>(
     opts: LoopAgentCallParameters<OUTPUT>
   ): Promise<GenerateTextResult<ToolSet, Record<string, unknown>, OUTPUT>> {
-    const turnState = createTurnPermitState(opts.abortSignal);
-    const releaseTurn = () => {
-      this.#releasePendingPermits(turnState.toolCallIds);
-      turnState.toolCallIds.clear();
-    };
-    opts.abortSignal?.addEventListener("abort", releaseTurn, { once: true });
+    await this.reconcileProfile();
+    const { cleanup, releaseTurn, turnState } = this.#beginTurn(
+      opts.abortSignal
+    );
     try {
-      return await this.agent.generate({
+      const result = await this.agent.generate({
         ...opts,
         onStepEnd: async (event) => {
           releaseTurn();
@@ -237,10 +273,14 @@ export class AgentHarness {
         },
         runtimeContext: attachTurnPermitState(opts.runtimeContext, turnState),
       });
+      await normalizeGenerateApprovals(
+        result,
+        turnState.pendingApprovals,
+        this.#approvalSecret
+      );
+      return result;
     } finally {
-      turnState.ended = true;
-      opts.abortSignal?.removeEventListener("abort", releaseTurn);
-      releaseTurn();
+      cleanup();
     }
   }
 }
@@ -262,71 +302,4 @@ async function* withStreamCleanup<T>(
     }
     cleanup();
   }
-}
-
-interface ResolveCheckpointInput {
-  readonly agentGeneration?: number;
-  readonly agentId: string;
-  readonly approvalHook?: ApprovalHook;
-  readonly authoritySessionId?: string;
-  readonly authorization: Authorization;
-  readonly onApprovalRequest?: HarnessAuthoritySettings["onApprovalRequest"];
-  readonly permission?: HarnessPermissionCallback;
-  readonly principalAttributes?: Readonly<Record<string, JsonValue>>;
-  readonly profile?: HarnessPermissionProfile;
-  readonly skipProfileGrants?: boolean;
-  readonly store?: SessionStore;
-}
-
-function resolveCheckpoint(input: ResolveCheckpointInput): {
-  readonly ensureProfile?: (authoritySessionId: string) => Promise<void>;
-  readonly resolvedPermission?: HarnessPermissionCallback;
-} {
-  if (input.permission !== undefined && input.approvalHook !== undefined) {
-    throw new Error("Cannot specify both permission and approvalHook.");
-  }
-  const needsCheckpoint =
-    input.permission === undefined &&
-    (input.profile !== undefined ||
-      input.approvalHook !== undefined ||
-      input.onApprovalRequest !== undefined ||
-      input.principalAttributes !== undefined ||
-      input.skipProfileGrants !== undefined);
-  const resolvedProfile =
-    input.profile ?? (needsCheckpoint ? DEFAULT_AGENT_PROFILE : undefined);
-  if (resolvedProfile === undefined) {
-    return { resolvedPermission: input.permission };
-  }
-  const ensureProfile = createProfileReconciler({
-    agentGeneration: input.agentGeneration,
-    agentId: input.agentId,
-    authorization: input.authorization,
-    profile: resolvedProfile,
-    skipProfileGrants: input.skipProfileGrants,
-  });
-  const resolvedPermission =
-    input.permission ??
-    createHarnessPermission({
-      agentGeneration: input.agentGeneration,
-      agentId: input.agentId,
-      ...(input.approvalHook === undefined
-        ? {}
-        : { approvalHook: input.approvalHook }),
-      ...(input.authoritySessionId === undefined
-        ? {}
-        : { authoritySessionId: input.authoritySessionId }),
-      authorization: input.authorization,
-      ...(input.onApprovalRequest === undefined
-        ? {}
-        : { onApprovalRequest: input.onApprovalRequest }),
-      ...(input.principalAttributes === undefined
-        ? {}
-        : { principalAttributes: input.principalAttributes }),
-      profile: resolvedProfile,
-      ...(input.skipProfileGrants === undefined
-        ? {}
-        : { skipProfileGrants: input.skipProfileGrants }),
-      ...(input.store === undefined ? {} : { store: input.store }),
-    });
-  return { ensureProfile, resolvedPermission };
 }

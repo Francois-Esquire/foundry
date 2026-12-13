@@ -108,7 +108,23 @@ export type {
 } from "./session-part";
 export type { Skill, SkillFile } from "./skill";
 export type {
+  AgentIdentity,
+  AgentInvocationContext,
+  ToolMeta,
+} from "./tool-meta";
+export {
+  metaOf,
+  TOOL_META,
+  tagTool,
+  tagTools,
+  toolPermissionMeta,
+} from "./tool-meta";
+export type {
   HarnessCapabilities,
+  HarnessPolicyPreflightContext,
+  HarnessPolicyRestriction,
+  HarnessPolicyScope,
+  HarnessPolicyTarget,
   HarnessResponseFormat,
   HarnessStreamPart,
   HarnessTurnDriver,

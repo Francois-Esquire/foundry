@@ -3,6 +3,7 @@ import type { Provider } from "../provider";
 import { openCodexAppServer } from "./codex/account";
 import { type CodexModelInfo, fromCodexListing } from "./codex/listing";
 import { createCodexTextGenerator } from "./codex/text-generator";
+import type { CliSpawn } from "./harness/cli-process";
 import { record } from "./harness/payload";
 
 export type {
@@ -41,11 +42,13 @@ export async function codexModels({
   binPath,
   env,
   signal,
+  spawn,
   subscription,
 }: {
   readonly binPath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  readonly spawn?: CliSpawn;
   readonly subscription?: boolean;
 }): Promise<readonly ProviderModelDefinition[]> {
   signal?.throwIfAborted();
@@ -61,6 +64,7 @@ export async function codexModels({
       binPath,
       env,
       ...(signal === undefined ? {} : { signal }),
+      ...(spawn === undefined ? {} : { spawn }),
       ...(subscription === undefined ? {} : { subscription }),
     });
     const models = await fetchAllModels(server.connection, signal);

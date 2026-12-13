@@ -17,7 +17,7 @@ import { Engine as DatabaseEngine } from "~/entries/engine";
 import { commandRunner } from "~/host/command";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
-import { guestAuth } from "~/host/guest/credentials";
+import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
@@ -137,7 +137,7 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     root,
     sandboxGuest: {
       drivers: FIRST_PARTY_DRIVERS,
-      guestAuth,
+      guests: GUEST_HARNESSES,
       prepareGuest,
     },
     skills: skillResolver({ home, workspace: root }),

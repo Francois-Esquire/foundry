@@ -218,7 +218,7 @@ function withProcess(alive: boolean): StatusReport {
         pid: 4242,
         state: alive ? "current" : "retiring",
       },
-      { alive: false, number: 2, pid: 4141, state: "exited" },
+      { alive: false, number: 2, pid: 4141, state: "retiring" },
       { alive: false, number: 1, pid: 4040, state: "cannot tell" },
     ],
     process: {

@@ -1,3 +1,4 @@
+import { withAbort } from "@foundry/lib/abort";
 import { spendCap } from "./limit";
 import type { Reading } from "./snapshot";
 import type { Account, AccountCallOptions, Provider } from "./usage";
@@ -43,28 +44,6 @@ export const billingSignal = (runtime: BillingReadRuntime): AbortSignal => {
     : timeoutSignal;
 };
 
-const raceAbort = async <T>(
-  work: () => T | Promise<T>,
-  signal: AbortSignal
-): Promise<T> => {
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () =>
-      reject(signal.reason ?? new Error("The operation was aborted."));
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const task = Promise.resolve().then(work);
-  task.catch(() => undefined);
-  try {
-    return await Promise.race([task, aborted]);
-  } finally {
-    if (onAbort) {
-      signal.removeEventListener("abort", onAbort);
-    }
-  }
-};
-
 export const markBillingAccount = (account: Account): Account => {
   Object.defineProperty(account, BILLING_ACCOUNT, {
     enumerable: false,
@@ -102,8 +81,8 @@ export const billingAccount = (
         signal: callOptions?.signal ?? defaults.signal,
       };
       const signal = billingSignal(runtime);
-      const spend = await raceAbort(
-        () => billing.readSpend({ signal }),
+      const spend = await withAbort(
+        Promise.resolve().then(() => billing.readSpend({ signal })),
         signal
       );
       signal.throwIfAborted();
