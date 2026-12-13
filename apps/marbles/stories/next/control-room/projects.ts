@@ -28,7 +28,6 @@ function report(project: Project) {
     tasks: tasks.filter((item) => item.project === project).length,
   };
 }
-const reports = order.map(report);
 export type Report = ReturnType<typeof report>;
 
 export const views = ["Task", "Workflow", "Agent", "Project"] as const;
@@ -45,9 +44,7 @@ export function drivers(rows: Entry[], index: number) {
 
 export type Scope = Project | "all";
 export function forScope(scope: Scope) {
-  const selected = reports.filter(
-    (item) => scope === "all" || item.project === scope
-  );
+  const selected = scope === "all" ? order.map(report) : [report(scope)];
   const rows = selected.flatMap((item) => item.rows);
   return {
     minutes: selected.reduce((sum, r) => sum + r.minutes, 0),
@@ -56,5 +53,4 @@ export function forScope(scope: Scope) {
     rows,
   };
 }
-const model = forScope("all");
-export type Portfolio = typeof model;
+export type Portfolio = ReturnType<typeof forScope>;

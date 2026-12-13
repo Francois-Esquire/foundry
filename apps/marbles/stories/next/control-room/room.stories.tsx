@@ -1,6 +1,6 @@
 import type { BoxRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { defineStories, story } from "textbook-sh";
 import { type Replay, ReplayKeys } from "../../views/replay-keys";
 import { ActivityFeed } from "../activity-feed/activity-feed";
@@ -163,7 +163,7 @@ function Studio({ start, palette }: { start: Page; palette?: string }) {
     scope
   );
   const docs = useDocsRefresh(feed);
-  const model = forScope(scope);
+  const model = useMemo(() => forScope(scope), [scope]);
   const { reports } = model;
   const band = bandData(reports);
   const projects = reports.map((row) => row.project);
