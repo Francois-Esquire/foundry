@@ -7,6 +7,7 @@ import {
 import { isDeepEqualData } from "ai";
 import type { JsonRpcId } from "../harness/json-rpc";
 import { nonEmpty, record } from "../harness/payload";
+import { createPermitScope } from "../harness/permit-scope";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 import type { AcpConnection } from "./rpc";
 import type {
@@ -29,11 +30,6 @@ const NATIVE_TOOL_KINDS = new Set([
   "search",
 ]);
 
-interface HeldPermit {
-  readonly cleanup: () => void;
-  readonly release: () => void;
-}
-
 export interface AcpPermitTracker {
   hold(
     toolCallId: string,
@@ -51,44 +47,17 @@ export function createAcpPermitTracker(
   isTurnActive: () => boolean,
   turnSignal: AbortSignal
 ): AcpPermitTracker {
-  const heldPermits = new Map<string, HeldPermit>();
-
-  const release = (toolCallId: string) => {
-    const held = heldPermits.get(toolCallId);
-    if (!held) {
-      return;
-    }
-    heldPermits.delete(toolCallId);
-    held.cleanup();
-    held.release();
-  };
-
-  const releaseAll = () => {
-    for (const toolCallId of [...heldPermits.keys()]) {
-      release(toolCallId);
-    }
-  };
-
+  const scope = createPermitScope({
+    isActive: isTurnActive,
+    signal: turnSignal,
+  });
   return {
-    hold(toolCallId, permit, onAbort) {
-      if (!isTurnActive() || turnSignal.aborted || permit.signal?.aborted) {
-        permit.release?.();
-        return false;
-      }
-      release(toolCallId);
-      const handleAbort = () => {
-        release(toolCallId);
-        onAbort();
-      };
-      permit.signal?.addEventListener("abort", handleAbort, { once: true });
-      heldPermits.set(toolCallId, {
-        cleanup: () => permit.signal?.removeEventListener("abort", handleAbort),
-        release: () => permit.release?.(),
-      });
-      return true;
+    hold: (toolCallId, permit, onAbort) =>
+      scope.hold(toolCallId, permit, { onAbort }),
+    release: (toolCallId) => {
+      scope.release(toolCallId);
     },
-    release,
-    releaseAll,
+    releaseAll: () => scope.releaseAll(),
   };
 }
 

@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { GroupStopResult } from "@foundry/lib/node/spawn-record";
-import { recordManagedProcess } from "../harness/record-process";
+import {
+  type GroupStopResult,
+  recordManagedProcess,
+} from "@foundry/lib/node/spawn-record";
 
 type SpawnHook = NonNullable<Options["spawnClaudeCodeProcess"]>;
 type StopRecordedGroup = () => Promise<GroupStopResult>;

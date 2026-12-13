@@ -1,10 +1,10 @@
 import {
   type HarnessPermissionResult,
   isHarnessQuestionTool,
+  toolPermissionMeta,
 } from "@foundry/core/agents";
-import { asSchema, type FlexibleSchema, type Tool } from "ai";
-import { z } from "zod";
-import { toolPermissionMeta } from "./tool-meta";
+import type { FlexibleSchema, Tool } from "ai";
+import { validateFlexibleSchema } from "../../text-generator";
 import type { DriverRun, ReportTool } from "./tool-report";
 
 export interface ExecuteAuthorizedToolOptions {
@@ -49,47 +49,13 @@ export type ExecuteAuthorizedToolResult =
       readonly text: string;
     };
 
-export async function validateFlexibleSchema<OUTPUT>(
-  schema: FlexibleSchema<OUTPUT>,
-  value: unknown,
-  errorMessage: string
-): Promise<OUTPUT> {
-  const resolved = asSchema(schema);
-  if (!resolved.validate) {
-    const json = (await resolved.jsonSchema) as Parameters<
-      typeof z.fromJSONSchema
-    >[0];
-    const parsed = z.fromJSONSchema(json).safeParse(value);
-    if (!parsed.success) {
-      throw new Error(errorMessage);
-    }
-    return parsed.data as OUTPUT;
-  }
-  const validated = await resolved.validate(value);
-  if (!validated.success) {
-    throw new Error(errorMessage);
-  }
-  return validated.value;
-}
-
-async function validateToolInput(tool: Tool, input: unknown): Promise<unknown> {
-  return await validateFlexibleSchema(
-    tool.inputSchema as FlexibleSchema<unknown>,
-    input,
-    "Invalid host tool arguments"
-  );
-}
-
 function composeSignals(
   ...signals: readonly (AbortSignal | undefined)[]
 ): AbortSignal {
   const active = signals.filter(
     (entry): entry is AbortSignal => entry !== undefined
   );
-  if (active.length === 1 && active[0] !== undefined) {
-    return active[0];
-  }
-  return AbortSignal.any(active);
+  return active.length === 1 && active[0] ? active[0] : AbortSignal.any(active);
 }
 
 async function resolveToolPermission(
@@ -110,6 +76,9 @@ async function resolveToolPermission(
     sessionId: options.run.sessionId,
     signal: composeSignals(options.run.signal, options.signal),
     ...toolPermissionMeta(tool, {
+      ...(options.run.agentGeneration === undefined
+        ? {}
+        : { agentGeneration: options.run.agentGeneration }),
       agentId: options.agentId,
       input: options.input,
       sessionId: options.run.sessionId,
@@ -120,21 +89,8 @@ async function resolveToolPermission(
   });
 }
 
-function formatToolOutput(output: unknown): string {
-  return typeof output === "string"
-    ? output
-    : (JSON.stringify(output) ?? "null");
-}
-
-async function reportSafely(
-  report: ReportTool | undefined,
-  event: Parameters<ReportTool>[0]
-): Promise<void> {
-  if (!report) {
-    return;
-  }
-  await report(event).catch(() => undefined);
-}
+const formatToolOutput = (output: unknown): string =>
+  typeof output === "string" ? output : (JSON.stringify(output) ?? "null");
 
 export async function executeAuthorizedTool(
   options: ExecuteAuthorizedToolOptions
@@ -219,9 +175,10 @@ export async function executeAuthorizedTool(
       signal,
       permission.signal
     );
-    const validated = await validateToolInput(
-      tool,
-      permission.updatedInput ?? input
+    const validated = await validateFlexibleSchema(
+      tool.inputSchema as FlexibleSchema<unknown>,
+      permission.updatedInput ?? input,
+      "Invalid host tool arguments"
     );
     executionSignal.throwIfAborted();
     const output = await tool.execute(validated, {
@@ -246,11 +203,11 @@ export async function executeAuthorizedTool(
       text: formatToolOutput(output),
     };
   } catch (error) {
-    await reportSafely(report, {
+    await report?.({
       ...call,
       outcome: "failed",
       reason: "Host tool failed",
-    });
+    }).catch(() => undefined);
     if (callerSignal.aborted) {
       throw error;
     }

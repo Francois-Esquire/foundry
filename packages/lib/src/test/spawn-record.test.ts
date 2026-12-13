@@ -16,6 +16,7 @@ import {
   notPrivate,
   recordChild,
   recordGroup,
+  recordManagedProcess,
   recordPath,
   recordSpawned,
   SPAWN_OWNER_ENV,
@@ -269,12 +270,37 @@ it("stops a recorded group when its call aborts or its leader exits, and forgets
     ).toEqual([]);
   }
   expect(
-    await recordGroup({
+    await recordManagedProcess({
       exitCode: null,
+      kill: () => true,
+      off: () => undefined,
       once: () => undefined,
       pid: undefined,
       signalCode: null,
     } as never)(),
-    "a group that never started"
+    "a managed process that never started"
   ).toEqual({ emptied: true, saved: true });
+
+  const managedRoot = scratch();
+  const managedAbort = new AbortController();
+  const managedChild = spawn(
+    "/bin/sh",
+    ["-c", `sleep 60 & echo $! > '${managedRoot}/pid'; wait`],
+    { detached: true, stdio: "ignore" }
+  );
+  const stopManaged = recordManagedProcess(managedChild, {
+    env: { FOUNDRY_ROOT: managedRoot },
+    signal: managedAbort.signal,
+  });
+  const managedSleep = await pidWritten(join(managedRoot, "pid"));
+  const managedStarted = nodeStartedAt(managedSleep);
+  if (typeof managedStarted === "string") {
+    leftovers.push({ pid: managedSleep, started: managedStarted });
+  }
+  managedAbort.abort();
+  expect(await stopManaged(), "managed process group emptied").toEqual({
+    emptied: true,
+    saved: true,
+  });
+  expect(await goneSoon(managedSleep), "managed grandchild gone").toBe(true);
 });

@@ -1,8 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
+  constants,
   fchmodSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -10,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -168,4 +171,111 @@ export async function readJsonFile(path: string): Promise<unknown> {
     throw error;
   }
   return JSON.parse(contents);
+}
+
+const INVALID_FILE_NAME_PATTERN = /[/\\\0]/;
+
+const checkUid = (stats: { readonly uid: number }, message: string): void => {
+  if (typeof process.getuid === "function" && stats.uid !== process.getuid()) {
+    throw new Error(message);
+  }
+};
+
+function assertOwnedDirectory(dir: string): void {
+  const stats = lstatSync(dir);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(
+      `Refusing to use unsafe directory "${dir}": expected a real directory.`
+    );
+  }
+  checkUid(stats, `Refusing to use directory "${dir}": owned by another user.`);
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for group- or world-writable directory.
+  if ((stats.mode & 0o022) !== 0) {
+    throw new Error(
+      `Refusing to use group- or world-writable directory "${dir}".`
+    );
+  }
+}
+
+export function ensureOwnedDirectory(
+  dir: string,
+  options: { readonly recursive?: boolean } = {}
+): void {
+  try {
+    assertOwnedDirectory(dir);
+  } catch (error) {
+    if (!hasErrorCode(error, "ENOENT")) {
+      throw error;
+    }
+    mkdirSync(dir, { mode: 0o700, recursive: options.recursive ?? false });
+    assertOwnedDirectory(dir);
+  }
+}
+
+export function ensurePrivateDirectory(dir: string): void {
+  ensureOwnedDirectory(dir);
+  chmodSync(dir, 0o700);
+}
+
+function assertSafeTargetFile(filePath: string): void {
+  try {
+    const stats = lstatSync(filePath);
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`Refusing to overwrite unsafe file "${filePath}".`);
+    }
+    checkUid(
+      stats,
+      `Refusing to overwrite file "${filePath}": owned by another user.`
+    );
+  } catch (error) {
+    if (!hasErrorCode(error, "ENOENT")) {
+      throw error;
+    }
+  }
+}
+
+const PRIVATE_CREATE_FLAGS =
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX openSync flags require bitwise OR.
+  constants.O_WRONLY |
+  constants.O_CREAT |
+  constants.O_EXCL |
+  (constants.O_NOFOLLOW ?? 0);
+
+export function writePrivateFileAtomic(
+  dir: string,
+  fileName: string,
+  content: string
+): void {
+  if (
+    !fileName ||
+    fileName === "." ||
+    fileName === ".." ||
+    INVALID_FILE_NAME_PATTERN.test(fileName)
+  ) {
+    throw new Error(`Invalid private file name: "${fileName}".`);
+  }
+  const targetPath = join(dir, fileName);
+  assertSafeTargetFile(targetPath);
+  const tmpPath = join(
+    dir,
+    `.${fileName}.${randomBytes(8).toString("hex")}.tmp`
+  );
+  let created = false;
+  try {
+    const fd = openSync(tmpPath, PRIVATE_CREATE_FLAGS, 0o600);
+    created = true;
+    try {
+      writeFileSync(fd, content);
+      fchmodSync(fd, 0o600);
+    } finally {
+      closeSync(fd);
+    }
+    assertSafeTargetFile(targetPath);
+    renameSync(tmpPath, targetPath);
+    created = false;
+  } finally {
+    if (created) {
+      rmSync(tmpPath, { force: true });
+    }
+  }
 }

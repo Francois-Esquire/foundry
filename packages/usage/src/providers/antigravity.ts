@@ -1,11 +1,6 @@
-import { spawn as nodeSpawn } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  recordChild,
-  spawnRecordEnvironment,
-} from "@foundry/lib/node/spawn-record";
 
 import { defineProvider } from "../provider";
 import type { Reading } from "../snapshot";
@@ -16,6 +11,7 @@ import {
   type SpawnAntigravity,
 } from "./antigravity/limits";
 import { type Env, exists, expandHome } from "./machine";
+import { spawnManagedProcess } from "./process";
 
 export type {
   AntigravityEnvBillingDetection,
@@ -74,15 +70,11 @@ const OAUTH_STRIPPED_ENV_KEYS = new Set([
   "AGY_ACP_CCPA_PROJECT",
 ]);
 
-const spawnAntigravity: SpawnAntigravity = (command, args, options) => {
-  const child = nodeSpawn(command, args, {
+const spawnAntigravity: SpawnAntigravity = (command, args, options) =>
+  spawnManagedProcess(command, args, {
     ...options,
-    env: { ...spawnRecordEnvironment(), ...options.env },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  recordChild(child);
-  return child;
-};
 
 const shouldStripUsageEnvKey = (key: string): boolean => {
   const upper = key.toUpperCase();

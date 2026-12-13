@@ -5,6 +5,7 @@ import {
   type HarnessPermissionRequest,
   type HarnessToolEvent,
   SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
 import { Models } from "@foundry/models";
 import { createPiDriver as createPortablePiDriver } from "@foundry/models/drivers/pi";
@@ -29,7 +30,6 @@ import { collect, runOptions } from "./helpers/fake-app-server";
 import { FakePi } from "./helpers/fake-pi";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
-const TOOL_META = Symbol.for("foundry.tool-meta");
 const SHA256 = /^[0-9a-f]{64}$/;
 
 const PROFILE = {

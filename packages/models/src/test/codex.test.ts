@@ -8,6 +8,7 @@ import {
   type HarnessQuestionRequest,
   type HarnessToolEvent,
   SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
 import {
   lookProcesses,
@@ -32,8 +33,6 @@ import {
   type ManagedCliWatchdog,
 } from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
-
-const TOOL_META = Symbol.for("foundry.tool-meta");
 
 const PROFILE: HarnessPermissionProfile = {
   allowedTools: [],

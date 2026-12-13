@@ -81,6 +81,7 @@ export interface HarnessTurnDriver {
   id: string;
   interrupt?: () => Promise<void>;
   run(options: {
+    agentGeneration?: number;
     input: SessionInput;
     sessionId: string;
     nativeSessionId?: string;

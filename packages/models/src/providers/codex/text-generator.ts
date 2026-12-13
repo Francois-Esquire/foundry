@@ -1,17 +1,20 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSchema } from "ai";
-import type {
-  StructuredGenerationOptions,
-  StructuredGenerationResult,
-  TextGenerationOptions,
-  TextGenerationResult,
-  TextGenerator,
+import {
+  ensurePrivateDirectory,
+  writePrivateFileAtomic,
+} from "@foundry/lib/node/atomic-file";
+import {
+  type StructuredGenerationOptions,
+  type StructuredGenerationResult,
+  structuredFromText,
+  type TextGenerationOptions,
+  type TextGenerationResult,
+  type TextGenerator,
 } from "../../text-generator";
 import { environmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
-import { validateFlexibleSchema } from "../harness/tool-exec";
 import { openCodexAppServer } from "./account";
 import { sanitizeCodexOutputSchema } from "./driver";
 
@@ -60,38 +63,21 @@ async function verifyCodexSubscription(
   await server.close();
 }
 
-function definedEnv(
-  env: Readonly<Record<string, string | undefined>>
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-async function readOutputMessage(
-  outputPath: string,
-  stdout: string
-): Promise<string> {
-  const fileText = await readFile(outputPath, "utf8").catch(() => "");
-  return fileText.length > 0 ? fileText : stdout.trim();
-}
+const definedEnv = (
+  env: Readonly<Record<string, string | undefined>>,
+  omit: readonly string[] = []
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(env).filter(
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined && !omit.includes(entry[0])
+    )
+  );
 
 function subscriptionEnv(
   baseEnv: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
-  const cleaned: Record<string, string> = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (
-      value !== undefined &&
-      key !== "CODEX_API_KEY" &&
-      key !== "OPENAI_API_KEY"
-    ) {
-      cleaned[key] = value;
-    }
-  }
+  const cleaned = definedEnv(baseEnv, ["CODEX_API_KEY", "OPENAI_API_KEY"]);
   return {
     ...environmentOverlay(cleaned, ""),
     ...cleaned,
@@ -100,14 +86,14 @@ function subscriptionEnv(
   };
 }
 
-async function prepareCodexExecEnv(
+function prepareCodexExecEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
   scratchDir: string,
   subscription?: boolean
-): Promise<{
+): {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly ephemeralAuthStore: boolean;
-}> {
+} {
   if (subscription === true) {
     return { env: subscriptionEnv(baseEnv), ephemeralAuthStore: false };
   }
@@ -116,11 +102,11 @@ async function prepareCodexExecEnv(
     return { env: baseEnv, ephemeralAuthStore: false };
   }
   const isolatedHome = join(scratchDir, "codex-home");
-  await mkdir(isolatedHome, { mode: 0o700 });
-  await writeFile(
-    join(isolatedHome, "config.toml"),
-    'cli_auth_credentials_store = "ephemeral"\n',
-    { encoding: "utf8", mode: 0o600 }
+  ensurePrivateDirectory(isolatedHome);
+  writePrivateFileAtomic(
+    isolatedHome,
+    "config.toml",
+    'cli_auth_credentials_store = "ephemeral"\n'
   );
   return {
     env: {
@@ -180,7 +166,7 @@ export function createCodexTextGenerator(
     const modelId = request.modelId ?? config.modelId;
 
     try {
-      const { env, ephemeralAuthStore } = await prepareCodexExecEnv(
+      const { env, ephemeralAuthStore } = prepareCodexExecEnv(
         baseEnv,
         scratchDir,
         config.subscription
@@ -217,7 +203,8 @@ export function createCodexTextGenerator(
           `Codex text generation failed with exit code ${String(result.exitCode ?? "unknown")}.`
         );
       }
-      return await readOutputMessage(outputPath, result.stdout);
+      const fileText = await readFile(outputPath, "utf8").catch(() => "");
+      return fileText.length > 0 ? fileText : result.stdout.trim();
     } finally {
       await rm(scratchDir, { force: true, recursive: true }).catch(
         () => undefined
@@ -232,29 +219,14 @@ export function createCodexTextGenerator(
       const text = await invoke(request);
       return { text };
     },
-    async generateObject<OUTPUT>(
+    generateObject<OUTPUT>(
       request: StructuredGenerationOptions<OUTPUT>
     ): Promise<StructuredGenerationResult<OUTPUT>> {
-      const rawSchema = await asSchema(request.schema).jsonSchema;
-      const text = await invoke(request, rawSchema);
-      let parsed: unknown;
-      let validJson = true;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        validJson = false;
-      }
-      if (!validJson) {
-        throw new Error(
-          "Codex text generation returned invalid structured output."
-        );
-      }
-      const output = await validateFlexibleSchema(
-        request.schema,
-        parsed,
-        "Codex text generation returned invalid structured output."
+      return structuredFromText(
+        "Codex text generation",
+        request,
+        async (schema) => ({ text: await invoke(request, schema) })
       );
-      return { output, text };
     },
   };
 }

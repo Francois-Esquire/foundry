@@ -1,16 +1,4 @@
-import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
@@ -18,9 +6,13 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
-import { recordGroup } from "@foundry/lib/node/spawn-record";
+import {
+  ensureOwnedDirectory,
+  ensurePrivateDirectory,
+  writePrivateFileAtomic,
+} from "@foundry/lib/node/atomic-file";
 import type { CliSpawn } from "@foundry/models";
-import { nodeCliProcess } from "@foundry/models/node";
+import { nodeCliSpawn } from "@foundry/models/node";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
 const LOCAL_PI_NATIVE_TOOLS = [
@@ -38,28 +30,7 @@ const ACCOUNT_NAMESPACE_PATTERN = /^[a-z0-9-]+$/;
 export function localSpawn(
   baseEnv: Readonly<Record<string, string>>
 ): CliSpawn {
-  return async (argv, { cwd, env, signal }) => {
-    signal.throwIfAborted();
-    const [command, ...args] = argv;
-    if (!command) {
-      throw new Error("CLI command argv must be non-empty.");
-    }
-    const child = spawn(command, args, {
-      cwd,
-      detached: true,
-      env: { ...env, ...baseEnv },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stop = recordGroup(child, { signal });
-    const handle = nodeCliProcess(child);
-    return {
-      ...handle,
-      kill: async () => {
-        await stop();
-      },
-    };
-  };
+  return nodeCliSpawn({ baseEnv });
 }
 
 function claudeEnvOverlay(
@@ -149,45 +120,6 @@ export function createLocalClaudeCodeDriver(options: {
   };
 }
 
-function assertOwnedDirectory(dir: string): void {
-  const stats = lstatSync(dir);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error(
-      `Refusing to use unsafe account directory "${dir}": expected a real directory.`
-    );
-  }
-  if (typeof process.getuid === "function" && stats.uid !== process.getuid()) {
-    throw new Error(
-      `Refusing to use account directory "${dir}": owned by another user.`
-    );
-  }
-  const unsafeWritable =
-    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for group- or world-writable directory.
-    (stats.mode & 0o022) !== 0;
-  if (unsafeWritable) {
-    throw new Error(
-      `Refusing to use group- or world-writable account directory "${dir}".`
-    );
-  }
-}
-
-function ensureParentDirectory(dir: string, recursive = false): void {
-  try {
-    assertOwnedDirectory(dir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-      throw error;
-    }
-    mkdirSync(dir, { mode: 0o700, recursive });
-    assertOwnedDirectory(dir);
-  }
-}
-
-function ensurePrivateDirectory(dir: string): void {
-  ensureParentDirectory(dir);
-  chmodSync(dir, 0o700);
-}
-
 export function isolatedAccountDir(
   namespace: string,
   secret: string,
@@ -201,9 +133,9 @@ export function isolatedAccountDir(
   const base = foundryRoot
     ? resolve(foundryRoot)
     : join(home, FOUNDRY_ROOT_DIR);
-  ensureParentDirectory(base, true);
+  ensureOwnedDirectory(base, { recursive: true });
   const { marbles: state } = resolveFoundryPaths(base, sep);
-  ensureParentDirectory(state);
+  ensureOwnedDirectory(state);
   const accountsRoot = join(state, "accounts");
   ensurePrivateDirectory(accountsRoot);
   const namespaceDir = join(accountsRoot, namespace);
@@ -215,74 +147,6 @@ export function isolatedAccountDir(
   const accountDir = join(namespaceDir, digest);
   ensurePrivateDirectory(accountDir);
   return accountDir;
-}
-
-function assertSafeTargetFile(filePath: string): void {
-  try {
-    const stats = lstatSync(filePath);
-    if (stats.isSymbolicLink() || !stats.isFile()) {
-      throw new Error(
-        `Refusing to overwrite unsafe account file "${filePath}".`
-      );
-    }
-    if (
-      typeof process.getuid === "function" &&
-      stats.uid !== process.getuid()
-    ) {
-      throw new Error(
-        `Refusing to overwrite account file "${filePath}": owned by another user.`
-      );
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-      throw error;
-    }
-  }
-}
-
-export function writePrivateFileAtomic(
-  dir: string,
-  fileName: string,
-  content: string
-): void {
-  if (
-    fileName.length === 0 ||
-    fileName === "." ||
-    fileName === ".." ||
-    fileName.includes("/") ||
-    fileName.includes("\\") ||
-    fileName.includes("\0")
-  ) {
-    throw new Error(`Invalid private file name: "${fileName}".`);
-  }
-  const targetPath = join(dir, fileName);
-  assertSafeTargetFile(targetPath);
-  const tmpPath = join(
-    dir,
-    `.${fileName}.${randomBytes(8).toString("hex")}.tmp`
-  );
-  const noFollow = constants.O_NOFOLLOW ?? 0;
-  const createFlags =
-    // biome-ignore lint/suspicious/noBitwiseOperators: POSIX openSync flags require bitwise OR.
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow;
-  let created = false;
-  try {
-    const fd = openSync(tmpPath, createFlags, 0o600);
-    created = true;
-    try {
-      writeFileSync(fd, content, { encoding: "utf8" });
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(tmpPath, 0o600);
-    assertSafeTargetFile(targetPath);
-    renameSync(tmpPath, targetPath);
-    created = false;
-  } finally {
-    if (created) {
-      rmSync(tmpPath, { force: true });
-    }
-  }
 }
 
 function isolatedCodexHome(

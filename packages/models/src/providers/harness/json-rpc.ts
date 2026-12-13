@@ -68,6 +68,21 @@ export interface JsonRpcWireCodec {
   nextId(): JsonRpcId;
 }
 
+export interface StrictJsonRpcCodec extends JsonRpcWireCodec {
+  peekNextId(): JsonRpcId;
+}
+
+export interface StrictJsonRpcCodecOptions {
+  readonly idPrefix?: string;
+  readonly onDecodedMessage?: () => void;
+  readonly onDecodedResponse?: (id: JsonRpcId) => void;
+}
+
+export interface JsonRpcCorrelatorOptions {
+  readonly label: string;
+  readonly timeoutError?: (method: string) => Error;
+}
+
 export interface JsonRpcPeerOptions {
   readonly codec?: JsonRpcWireCodec;
   readonly exitDrainTimeoutMs?: number;
@@ -95,6 +110,203 @@ function isRpcId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || typeof value === "number";
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodeStrictResponse(
+  id: JsonRpcId,
+  message: Record<string, unknown>
+): JsonRpcIncoming {
+  const hasResult = Object.hasOwn(message, "result");
+  const hasError = Object.hasOwn(message, "error");
+  if (hasResult === hasError) {
+    throw new Error(
+      "Expected JSON-RPC 2.0 response with exactly one of result or error."
+    );
+  }
+  if (hasResult) {
+    return { id, kind: "response", result: message.result };
+  }
+  if (!isPlainObject(message.error)) {
+    throw new Error("Expected JSON-RPC 2.0 error object.");
+  }
+  const { code, data, message: errorMessage } = message.error;
+  if (
+    typeof code !== "number" ||
+    !Number.isInteger(code) ||
+    typeof errorMessage !== "string"
+  ) {
+    throw new Error("Invalid JSON-RPC 2.0 error object.");
+  }
+  return {
+    error: {
+      code,
+      ...(data === undefined ? {} : { data }),
+      message: errorMessage,
+    },
+    id,
+    kind: "response",
+  };
+}
+
+function encodeCodecMethods(
+  strict: boolean,
+  idPrefix?: string
+): Pick<
+  StrictJsonRpcCodec,
+  | "encodeError"
+  | "encodeNotification"
+  | "encodeRequest"
+  | "encodeResponse"
+  | "nextId"
+  | "peekNextId"
+> {
+  const version = strict ? { jsonrpc: "2.0" as const } : {};
+  let nextNumericId = 1;
+  const formatId = (value: number): JsonRpcId =>
+    idPrefix === undefined ? value : `${idPrefix}${value}`;
+  return {
+    encodeError: (id, error) => ({
+      ...version,
+      error: {
+        code: error.code,
+        ...(error.data === undefined ? {} : { data: error.data }),
+        message: error.message,
+      },
+      id,
+    }),
+    encodeNotification: (method, params) => ({
+      ...version,
+      method,
+      ...(params === undefined ? {} : { params }),
+    }),
+    encodeRequest: (id, method, params) => ({
+      ...version,
+      id,
+      method,
+      ...(params === undefined ? {} : { params }),
+    }),
+    encodeResponse: (id, result) => ({ ...version, id, result }),
+    nextId: () => {
+      const id = formatId(nextNumericId);
+      nextNumericId += 1;
+      return id;
+    },
+    peekNextId: () => formatId(nextNumericId),
+  };
+}
+
+export function createStrictJsonRpcCodec(
+  options: StrictJsonRpcCodecOptions = {}
+): StrictJsonRpcCodec {
+  return {
+    ...encodeCodecMethods(true, options.idPrefix),
+    decode(message): JsonRpcIncoming {
+      if (message.jsonrpc !== "2.0") {
+        throw new Error("Expected JSON-RPC 2.0 frame.");
+      }
+      if (typeof message.method === "string") {
+        const id = isRpcId(message.id) ? message.id : undefined;
+        options.onDecodedMessage?.();
+        return {
+          ...(id === undefined ? {} : { id }),
+          kind: "message",
+          method: message.method,
+          params: record(message.params),
+        };
+      }
+      if (isRpcId(message.id)) {
+        const decoded = decodeStrictResponse(message.id, message);
+        options.onDecodedResponse?.(message.id);
+        return decoded;
+      }
+      throw new Error("Invalid JSON-RPC 2.0 frame.");
+    },
+  };
+}
+
+export class JsonRpcCorrelator {
+  private readonly pending = new Map<JsonRpcId, PendingRequest>();
+  private readonly timeoutError: (method: string) => Error;
+
+  constructor(options: JsonRpcCorrelatorOptions) {
+    this.timeoutError =
+      options.timeoutError ??
+      ((method) =>
+        new JsonRpcTimeoutError(
+          method,
+          `${options.label} request ${method} timed out.`
+        ));
+  }
+
+  register(
+    id: JsonRpcId,
+    method: string,
+    options?: JsonRpcRequestOptions
+  ): {
+    readonly promise: Promise<unknown>;
+    readonly reject: (error: Error) => void;
+  } {
+    const promise = new Promise<unknown>((resolve, reject) => {
+      const timer =
+        options?.timeoutMs === undefined
+          ? undefined
+          : setTimeout(
+              () => this.reject(id, this.timeoutError(method)),
+              options.timeoutMs
+            );
+      this.pending.set(id, { reject, resolve, timer });
+    });
+    return { promise, reject: (error) => this.reject(id, error) };
+  }
+
+  private take(id: JsonRpcId): PendingRequest | undefined {
+    const entry = this.pending.get(id);
+    if (!entry) {
+      return undefined;
+    }
+    this.pending.delete(id);
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer);
+    }
+    return entry;
+  }
+
+  settle(
+    response: Extract<JsonRpcIncoming, { readonly kind: "response" }>,
+    mapError?: (error: JsonRpcErrorObject) => Error
+  ): void {
+    const entry = this.take(response.id);
+    if (!entry) {
+      return;
+    }
+    if (response.error !== undefined) {
+      entry.reject(
+        mapError
+          ? mapError(response.error)
+          : new JsonRpcError(
+              response.error.code,
+              response.error.message,
+              response.error.data
+            )
+      );
+      return;
+    }
+    entry.resolve(response.result);
+  }
+
+  reject(id: JsonRpcId, error: Error): void {
+    this.take(id)?.reject(error);
+  }
+
+  rejectAll(error: Error): void {
+    for (const id of [...this.pending.keys()]) {
+      this.reject(id, error);
+    }
+  }
+}
+
 function decodeStandardResponse(
   id: JsonRpcId,
   message: Record<string, unknown>
@@ -116,8 +328,8 @@ function decodeStandardResponse(
 }
 
 function createStandardCodec(): JsonRpcWireCodec {
-  let nextNumericId = 1;
   return {
+    ...encodeCodecMethods(false),
     decode(message): JsonRpcIncoming {
       if (typeof message.method === "string") {
         const id = isRpcId(message.id) ? message.id : undefined;
@@ -132,35 +344,11 @@ function createStandardCodec(): JsonRpcWireCodec {
         ? decodeStandardResponse(message.id, message)
         : { kind: "ignore" };
     },
-    encodeError(id, error) {
-      return {
-        error: {
-          code: error.code,
-          ...(error.data === undefined ? {} : { data: error.data }),
-          message: error.message,
-        },
-        id,
-      };
-    },
-    encodeNotification(method, params) {
-      return { method, ...(params === undefined ? {} : { params }) };
-    },
-    encodeRequest(id, method, params) {
-      return { id, method, ...(params === undefined ? {} : { params }) };
-    },
-    encodeResponse(id, result) {
-      return { id, result };
-    },
-    nextId() {
-      const id = nextNumericId;
-      nextNumericId += 1;
-      return id;
-    },
   };
 }
 
 export class JsonRpcPeer {
-  private readonly pending = new Map<JsonRpcId, PendingRequest>();
+  private readonly correlator: JsonRpcCorrelator;
   private readonly channel: CliLineChannel;
   private readonly codec: JsonRpcWireCodec;
   private readonly options: JsonRpcPeerOptions;
@@ -171,6 +359,7 @@ export class JsonRpcPeer {
   constructor(child: CliProcess, options: JsonRpcPeerOptions) {
     this.options = options;
     this.codec = options.codec ?? createStandardCodec();
+    this.correlator = new JsonRpcCorrelator({ label: options.label });
     this.closeNotified = false;
     this.notifyClose = (error) => {
       if (this.closeNotified) {
@@ -189,7 +378,7 @@ export class JsonRpcPeer {
         ? {}
         : { maxStderrBytes: options.maxStderrBytes }),
       onClose: (error, reason) => {
-        this.rejectAllPending(error);
+        this.correlator.rejectAll(error);
         if (reason === "exited") {
           drainDeliveryOnExit(this.delivery, options.signal, () =>
             this.notifyClose(error)
@@ -241,24 +430,9 @@ export class JsonRpcPeer {
         new Error(`${this.options.label} connection is closed.`)
       );
     }
-    const promise = new Promise<unknown>((resolve, reject) => {
-      const timer =
-        options?.timeoutMs === undefined
-          ? undefined
-          : setTimeout(() => {
-              this.rejectPending(
-                id,
-                new JsonRpcTimeoutError(
-                  method,
-                  `${this.options.label} request ${method} timed out.`
-                )
-              );
-            }, options.timeoutMs);
-      this.pending.set(id, { reject, resolve, timer });
-    });
+    const { promise, reject } = this.correlator.register(id, method, options);
     this.channel.writeLine(serialized).catch(() => {
-      this.rejectPending(
-        id,
+      reject(
         new Error(
           this.channel.closed
             ? `${this.options.label} connection is closed.`
@@ -315,28 +489,6 @@ export class JsonRpcPeer {
     this.channel.close(error);
   }
 
-  private rejectPending(id: JsonRpcId, error: Error): void {
-    const entry = this.pending.get(id);
-    if (!entry) {
-      return;
-    }
-    this.pending.delete(id);
-    if (entry.timer !== undefined) {
-      clearTimeout(entry.timer);
-    }
-    entry.reject(error);
-  }
-
-  private rejectAllPending(error: Error): void {
-    for (const entry of this.pending.values()) {
-      if (entry.timer !== undefined) {
-        clearTimeout(entry.timer);
-      }
-      entry.reject(error);
-    }
-    this.pending.clear();
-  }
-
   private handleLine(line: string): void {
     let incoming: JsonRpcIncoming;
     try {
@@ -365,31 +517,7 @@ export class JsonRpcPeer {
       return;
     }
     if (incoming.kind === "response") {
-      this.settleResponse(incoming);
+      this.correlator.settle(incoming);
     }
-  }
-
-  private settleResponse(
-    response: Extract<JsonRpcIncoming, { readonly kind: "response" }>
-  ): void {
-    const entry = this.pending.get(response.id);
-    if (!entry) {
-      return;
-    }
-    this.pending.delete(response.id);
-    if (entry.timer !== undefined) {
-      clearTimeout(entry.timer);
-    }
-    if (response.error !== undefined) {
-      entry.reject(
-        new JsonRpcError(
-          response.error.code,
-          response.error.message,
-          response.error.data
-        )
-      );
-      return;
-    }
-    entry.resolve(response.result);
   }
 }

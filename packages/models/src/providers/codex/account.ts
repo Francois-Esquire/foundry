@@ -1,12 +1,10 @@
-import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentOverlay } from "../environment-overlay";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
-import { nodeCliProcess } from "../harness/node-cli-process";
+import { awaitWithDeadline, nodeCliSpawn } from "../harness/node-cli-process";
 import { record } from "../harness/payload";
-import { recordManagedProcess } from "../harness/record-process";
 import { AppServerConnection } from "./app-server";
 
 export interface OpenedCodexAppServer {
@@ -44,17 +42,26 @@ export async function openCodexAppServer({
   }
   signal?.addEventListener("abort", forwardAbort, { once: true });
 
+  const usingDefaultSpawn = spawnCli === undefined;
   let connection: AppServerConnection | undefined;
-  let stopGroup: (() => Promise<unknown>) | undefined;
+  let killChild: (() => Promise<void>) | undefined;
   const close = async () => {
     signal?.removeEventListener("abort", forwardAbort);
     abortController.abort();
     connection?.close();
     try {
-      await Promise.all([
-        connection?.settled.catch(() => undefined),
-        stopGroup?.(),
-      ]);
+      const pending: Promise<unknown>[] = [];
+      if (connection !== undefined) {
+        pending.push(connection.settled.catch(() => undefined));
+      }
+      if (killChild !== undefined) {
+        if (usingDefaultSpawn) {
+          pending.push(killChild());
+        } else if (connection === undefined) {
+          pending.push(awaitWithDeadline(killChild(), 2000));
+        }
+      }
+      await Promise.all(pending);
     } finally {
       cleanupHome();
     }
@@ -78,25 +85,21 @@ export async function openCodexAppServer({
         OPENAI_API_KEY: "",
       });
     }
-    let cliProcess: CliProcess;
-    if (spawnCli) {
-      cliProcess = await spawnCli([binPath, "app-server"], {
-        cwd: process.cwd(),
-        env: childEnv,
-        signal: abortController.signal,
-      });
-    } else {
-      const child = spawn(binPath, ["app-server"], {
-        detached: process.platform !== "win32",
-        env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      });
-      stopGroup = recordManagedProcess(child, {
-        signal: abortController.signal,
-      });
-      cliProcess = nodeCliProcess(child);
-    }
+    const spawnFn = spawnCli ?? nodeCliSpawn({ label: "Codex app-server" });
+    const rawChild = await spawnFn([binPath, "app-server"], {
+      cwd: process.cwd(),
+      env: childEnv,
+      signal: abortController.signal,
+    });
+    let killPromise: Promise<void> | undefined;
+    const killOnce = (): Promise<void> => {
+      killPromise ??= Promise.resolve()
+        .then(() => rawChild.kill())
+        .catch(() => undefined);
+      return killPromise;
+    };
+    killChild = killOnce;
+    const cliProcess: CliProcess = { ...rawChild, kill: killOnce };
     connection = new AppServerConnection(
       cliProcess,
       abortController.signal,

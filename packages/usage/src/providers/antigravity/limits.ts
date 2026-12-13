@@ -2,8 +2,9 @@ import type { Readable } from "node:stream";
 
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { type Env, within } from "../machine";
+import { type Env, isNonEmptyEnv, isTruthyEnv, within } from "../machine";
 import { dateFrom, finite, record, text } from "../payload";
+import { terminateProcess } from "../process";
 
 export interface AntigravityEnvBillingDetection {
   readonly billing: "allowance" | "metered";
@@ -41,31 +42,23 @@ export type SpawnAntigravity = (
 const FIVE_HOURS = 5;
 const MAX_STDOUT_BYTES = 256 * 1024;
 const MAX_STDERR_BYTES = 16 * 1024;
-const KILL_GRACE_MS = 250;
 const SIGN_IN_PATTERN = /please sign in/i;
 const UNEXPECTED_USAGE_PATTERN = /unexpected argument "usage"/i;
 
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const UPDATE_MESSAGE = "Update Antigravity to 1.5.22 or newer to see limits.";
 
-const isNonEmptyEnv = (value: string | undefined): boolean =>
-  Boolean(value?.trim());
-
-const isTruthyEnv = (value: string | undefined): boolean => {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "1" || normalized === "true";
-};
+const meteredAntigravity = (what: string): AntigravityEnvBillingDetection => ({
+  billing: "metered",
+  reason: `This Antigravity instance uses ${what}, which has no plan limits.`,
+});
 
 export const detectAntigravityEnvBilling = (
   env: Env,
   authMethod?: string
 ): AntigravityEnvBillingDetection | undefined => {
   if (authMethod === "gemini-api-key" || authMethod === "agent-platform") {
-    return {
-      billing: "metered",
-      reason:
-        "This Antigravity instance uses API-key or Agent Platform billing, which has no plan limits.",
-    };
+    return meteredAntigravity("API-key or Agent Platform billing");
   }
   if (authMethod === "oauth-personal" || authMethod === "oauth-business") {
     return undefined;
@@ -74,18 +67,10 @@ export const detectAntigravityEnvBilling = (
     isTruthyEnv(env.GOOGLE_GENAI_USE_VERTEXAI) ||
     isNonEmptyEnv(env.GOOGLE_APPLICATION_CREDENTIALS)
   ) {
-    return {
-      billing: "metered",
-      reason:
-        "This Antigravity instance uses Google Cloud or Vertex AI billing, which has no plan limits.",
-    };
+    return meteredAntigravity("Google Cloud or Vertex AI billing");
   }
   if (isNonEmptyEnv(env.GEMINI_API_KEY) || isNonEmptyEnv(env.GOOGLE_API_KEY)) {
-    return {
-      billing: "metered",
-      reason:
-        "This Antigravity instance uses an API key, which has no plan limits.",
-    };
+    return meteredAntigravity("an API key");
   }
   return undefined;
 };
@@ -199,52 +184,6 @@ const collectStream = (
     stream.on("close", finish);
   });
 
-const safeKill = (
-  child: AntigravityProcess,
-  signal: NodeJS.Signals
-): boolean => {
-  try {
-    return child.kill(signal);
-  } catch {
-    return false;
-  }
-};
-
-const terminateChild = async (
-  child: AntigravityProcess,
-  hasExited: () => boolean
-): Promise<void> => {
-  if (hasExited()) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      child.off?.("exit", finish);
-      child.off?.("error", finish);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      if (!hasExited()) {
-        safeKill(child, "SIGKILL");
-      }
-      finish();
-    }, KILL_GRACE_MS);
-    timer.unref?.();
-    child.on("exit", finish);
-    child.on("error", finish);
-    safeKill(child, "SIGTERM");
-    if (hasExited()) {
-      finish();
-    }
-  });
-};
-
 export const readAntigravityLimits = async (options: {
   readonly binPath?: string;
   readonly cwd: string;
@@ -306,6 +245,6 @@ export const readAntigravityLimits = async (options: {
   } finally {
     child.stdout?.destroy();
     child.stderr?.destroy();
-    await terminateChild(child, () => exited);
+    await terminateProcess(child, () => exited);
   }
 };

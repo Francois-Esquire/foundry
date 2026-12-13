@@ -1,13 +1,13 @@
 import type { CliProcess } from "../harness/cli-process";
 import {
+  createStrictJsonRpcCodec,
   JsonRpcError,
   type JsonRpcErrorObject,
   type JsonRpcId,
-  type JsonRpcIncoming,
   JsonRpcPeer,
   type JsonRpcRequestOptions,
   JsonRpcTimeoutError,
-  type JsonRpcWireCodec,
+  type StrictJsonRpcCodec,
 } from "../harness/json-rpc";
 import { record } from "../harness/payload";
 import type { AcpProtocolCapabilities } from "./types";
@@ -75,126 +75,7 @@ export function startQuietWindow(
   };
 }
 
-export interface AcpJsonRpcCodec extends JsonRpcWireCodec {
-  peekNextId(): JsonRpcId;
-}
-
-interface StrictCodecHooks {
-  readonly onDecodedMessage?: () => void;
-  readonly onDecodedResponse?: (id: JsonRpcId) => void;
-}
-
-function isRpcId(value: unknown): value is JsonRpcId {
-  return typeof value === "string" || typeof value === "number";
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function decodeStrictResponse(
-  id: JsonRpcId,
-  message: Record<string, unknown>
-): JsonRpcIncoming {
-  const hasResult = Object.hasOwn(message, "result");
-  const hasError = Object.hasOwn(message, "error");
-  if (hasResult === hasError) {
-    throw new Error(
-      "Expected JSON-RPC 2.0 response with exactly one of result or error."
-    );
-  }
-  if (hasResult) {
-    return { id, kind: "response", result: message.result };
-  }
-  if (!isPlainObject(message.error)) {
-    throw new Error("Expected JSON-RPC 2.0 error object.");
-  }
-  const { code, data, message: errorMessage } = message.error;
-  if (
-    typeof code !== "number" ||
-    !Number.isInteger(code) ||
-    typeof errorMessage !== "string"
-  ) {
-    throw new Error("Invalid JSON-RPC 2.0 error object.");
-  }
-  return {
-    error: {
-      code,
-      ...(data === undefined ? {} : { data }),
-      message: errorMessage,
-    },
-    id,
-    kind: "response",
-  };
-}
-
-function createAcpJsonRpcCodec(hooks: StrictCodecHooks = {}): AcpJsonRpcCodec {
-  let nextNumericId = 1;
-  return {
-    decode(message): JsonRpcIncoming {
-      if (message.jsonrpc !== "2.0") {
-        throw new Error("Expected JSON-RPC 2.0 frame.");
-      }
-      if (typeof message.method === "string") {
-        const id = isRpcId(message.id) ? message.id : undefined;
-        hooks.onDecodedMessage?.();
-        return {
-          ...(id === undefined ? {} : { id }),
-          kind: "message",
-          method: message.method,
-          params: record(message.params),
-        };
-      }
-      if (isRpcId(message.id)) {
-        const decoded = decodeStrictResponse(message.id, message);
-        hooks.onDecodedResponse?.(message.id);
-        return decoded;
-      }
-      throw new Error("Invalid JSON-RPC 2.0 frame.");
-    },
-    encodeError(id, error) {
-      return {
-        error: {
-          code: error.code,
-          ...(error.data === undefined ? {} : { data: error.data }),
-          message: error.message,
-        },
-        id,
-        jsonrpc: "2.0",
-      };
-    },
-    encodeNotification(method, params) {
-      return {
-        jsonrpc: "2.0",
-        method,
-        ...(params === undefined ? {} : { params }),
-      };
-    },
-    encodeRequest(id, method, params) {
-      return {
-        id,
-        jsonrpc: "2.0",
-        method,
-        ...(params === undefined ? {} : { params }),
-      };
-    },
-    encodeResponse(id, result) {
-      return {
-        id,
-        jsonrpc: "2.0",
-        result,
-      };
-    },
-    nextId() {
-      const id = nextNumericId;
-      nextNumericId += 1;
-      return id;
-    },
-    peekNextId() {
-      return nextNumericId;
-    },
-  };
-}
+export type AcpJsonRpcCodec = StrictJsonRpcCodec;
 
 export function isAcpSessionNotFoundError(error: unknown): boolean {
   if (!(error instanceof JsonRpcError)) {
@@ -311,7 +192,7 @@ export class AcpConnection {
     }
   ) {
     this.label = options.label;
-    this.codec = createAcpJsonRpcCodec({
+    this.codec = createStrictJsonRpcCodec({
       onDecodedMessage: () => {
         this.decodedMessages += 1;
       },

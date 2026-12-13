@@ -722,82 +722,53 @@ describe("the Antigravity ACP driver and provider", () => {
       GEMINI_API_KEY: "gem-key",
     });
 
-    const invalidThoughtAgy = createHarness(
-      {
-        modelId: "gemini-3-flash",
-        thoughtLevel: "ultra",
-      },
-      {
-        configOptions: [
-          {
-            category: "model",
-            currentValue: "gemini-3-flash",
-            id: "model",
-            options: [{ name: "Gemini 3 Flash", value: "gemini-3-flash" }],
-            type: "select",
-          },
-          {
-            category: "thought_level",
-            currentValue: "low",
-            id: "thinking_level",
-            options: [
-              { name: "Low", value: "low" },
-              { name: "Medium", value: "medium" },
-            ],
-            type: "select",
-          },
+    for (const [label, thoughtLevel, options, input] of [
+      [
+        "unsupported thought_level value is skipped instead of sending invalid set_config_option",
+        "ultra",
+        [
+          { name: "Low", value: "low" },
+          { name: "Medium", value: "medium" },
         ],
-      }
-    );
-    const invalidThoughtStream = await invalidThoughtAgy.driver.run(
-      runOptions({ input: "Skip unsupported thought level", profile: PROFILE })
-    );
-    const invalidThoughtParts = collect(invalidThoughtStream);
-    await invalidThoughtAgy.peer().waitForPrompt();
-    expect(
-      invalidThoughtAgy.sent("session/set_config_option"),
-      "unsupported thought_level value is skipped instead of sending invalid set_config_option"
-    ).toEqual([]);
-    invalidThoughtAgy.peer().finishPrompt("end_turn");
-    await invalidThoughtParts;
-    await invalidThoughtAgy.driver.close?.();
-
-    const emptyOptionsThoughtAgy = createHarness(
-      {
-        modelId: "gemini-3-flash",
-        thoughtLevel: "high",
-      },
-      {
-        configOptions: [
-          {
-            category: "model",
-            currentValue: "gemini-3-flash",
-            id: "model",
-            options: [{ name: "Gemini 3 Flash", value: "gemini-3-flash" }],
-            type: "select",
-          },
-          {
-            category: "thought_level",
-            currentValue: "low",
-            id: "thinking_level",
-            options: [],
-            type: "select",
-          },
-        ],
-      }
-    );
-    const emptyOptionsStream = await emptyOptionsThoughtAgy.driver.run(
-      runOptions({ input: "Skip empty select options", profile: PROFILE })
-    );
-    const emptyOptionsParts = collect(emptyOptionsStream);
-    await emptyOptionsThoughtAgy.peer().waitForPrompt();
-    expect(
-      emptyOptionsThoughtAgy.sent("session/set_config_option"),
-      "empty select options list skips set_config_option when validateOptions is enabled"
-    ).toEqual([]);
-    emptyOptionsThoughtAgy.peer().finishPrompt("end_turn");
-    await emptyOptionsParts;
-    await emptyOptionsThoughtAgy.driver.close?.();
+        "Skip unsupported thought level",
+      ],
+      [
+        "empty select options list skips set_config_option when validateOptions is enabled",
+        "high",
+        [],
+        "Skip empty select options",
+      ],
+    ] as const) {
+      const h = createHarness(
+        { modelId: "gemini-3-flash", thoughtLevel },
+        {
+          configOptions: [
+            {
+              category: "model",
+              currentValue: "gemini-3-flash",
+              id: "model",
+              options: [{ name: "Gemini 3 Flash", value: "gemini-3-flash" }],
+              type: "select",
+            },
+            {
+              category: "thought_level",
+              currentValue: "low",
+              id: "thinking_level",
+              options: [...options],
+              type: "select",
+            },
+          ],
+        }
+      );
+      const parts = collect(
+        await h.driver.run(runOptions({ input, profile: PROFILE }))
+      );
+      await h.peer().waitForPrompt();
+      expect(h.sent("session/set_config_option"), label).toEqual([]);
+      h.peer().finishPrompt("end_turn");
+      await parts;
+      await h.driver.close?.();
+    }
   });
 
   it("discovers models with cached thought_level probes and executes Antigravity text/object generation", async () => {
@@ -935,7 +906,6 @@ describe("the Antigravity ACP driver and provider", () => {
       "second discovery reuses cached thought_level options without re-probing"
     ).toEqual([]);
 
-    const keyAProbes: Record<string, unknown>[] = [];
     const makeKeyedPeer = (log: Record<string, unknown>[], level: string) =>
       new FakeAcpPeer({
         configOptions: [
@@ -965,88 +935,60 @@ describe("the Antigravity ACP driver and provider", () => {
           };
         },
       });
-    await antigravityModels({
-      authMethodId: "gemini-api-key",
-      binPath: "/opt/agy-keyed",
-      env: { GEMINI_API_KEY: "key-a", GEMINI_HOME: geminiHome },
-      spawn: async () => makeKeyedPeer(keyAProbes, "low"),
-    });
-    const keyBProbes: Record<string, unknown>[] = [];
-    await antigravityModels({
-      authMethodId: "gemini-api-key",
-      binPath: "/opt/agy-keyed",
-      env: { GEMINI_API_KEY: "key-b", GEMINI_HOME: geminiHome },
-      spawn: async () => makeKeyedPeer(keyBProbes, "high"),
-    });
-    expect(
-      keyBProbes.length,
-      "switching API keys uses a distinct cache fingerprint instead of returning stale entries"
-    ).toBe(1);
-    expect(
-      antigravityThoughtLevels({
-        authMethodId: "gemini-api-key",
-        binPath: "/opt/agy-keyed",
-        env: { GEMINI_API_KEY: "key-a" },
-        geminiHome,
-      }).get("gemini-3-flash")?.currentValue
-    ).toBe("low");
-    expect(
-      antigravityThoughtLevels({
-        authMethodId: "gemini-api-key",
-        binPath: "/opt/agy-keyed",
-        env: { GEMINI_API_KEY: "key-b" },
-        geminiHome,
-      }).get("gemini-3-flash")?.currentValue
-    ).toBe("high");
-
-    const projectAProbes: Record<string, unknown>[] = [];
-    await antigravityModels({
-      authMethodId: "agent-platform",
-      binPath: "/opt/agy-platform",
-      env: {
-        GEMINI_HOME: geminiHome,
-        GOOGLE_API_KEY: "shared-platform-key",
-        GOOGLE_CLOUD_PROJECT: "proj-alpha",
-      },
-      spawn: async () => makeKeyedPeer(projectAProbes, "low"),
-    });
-    const projectBProbes: Record<string, unknown>[] = [];
-    await antigravityModels({
-      authMethodId: "agent-platform",
-      binPath: "/opt/agy-platform",
-      env: {
-        GEMINI_HOME: geminiHome,
-        GOOGLE_API_KEY: "shared-platform-key",
-        GOOGLE_CLOUD_PROJECT: "proj-beta",
-      },
-      spawn: async () => makeKeyedPeer(projectBProbes, "high"),
-    });
-    expect(
-      projectBProbes.length,
-      "different GOOGLE_CLOUD_PROJECT contexts do not share Agent Platform thought_level cache"
-    ).toBe(1);
-    expect(
-      antigravityThoughtLevels({
-        authMethodId: "agent-platform",
-        binPath: "/opt/agy-platform",
-        env: {
+    for (const [label, authMethodId, binPath, envA, envB] of [
+      [
+        "switching API keys uses a distinct cache fingerprint instead of returning stale entries",
+        "gemini-api-key" as const,
+        "/opt/agy-keyed",
+        { GEMINI_API_KEY: "key-a" },
+        { GEMINI_API_KEY: "key-b" },
+      ],
+      [
+        "different GOOGLE_CLOUD_PROJECT contexts do not share Agent Platform thought_level cache",
+        "agent-platform" as const,
+        "/opt/agy-platform",
+        {
           GOOGLE_API_KEY: "shared-platform-key",
           GOOGLE_CLOUD_PROJECT: "proj-alpha",
         },
-        geminiHome,
-      }).get("gemini-3-flash")?.currentValue
-    ).toBe("low");
-    expect(
-      antigravityThoughtLevels({
-        authMethodId: "agent-platform",
-        binPath: "/opt/agy-platform",
-        env: {
+        {
           GOOGLE_API_KEY: "shared-platform-key",
           GOOGLE_CLOUD_PROJECT: "proj-beta",
         },
-        geminiHome,
-      }).get("gemini-3-flash")?.currentValue
-    ).toBe("high");
+      ],
+    ] as const) {
+      const probesA: Record<string, unknown>[] = [];
+      const probesB: Record<string, unknown>[] = [];
+      await antigravityModels({
+        authMethodId,
+        binPath,
+        env: { ...envA, GEMINI_HOME: geminiHome },
+        spawn: async () => makeKeyedPeer(probesA, "low"),
+      });
+      await antigravityModels({
+        authMethodId,
+        binPath,
+        env: { ...envB, GEMINI_HOME: geminiHome },
+        spawn: async () => makeKeyedPeer(probesB, "high"),
+      });
+      expect(probesB.length, label).toBe(1);
+      expect(
+        antigravityThoughtLevels({
+          authMethodId,
+          binPath,
+          env: envA,
+          geminiHome,
+        }).get("gemini-3-flash")?.currentValue
+      ).toBe("low");
+      expect(
+        antigravityThoughtLevels({
+          authMethodId,
+          binPath,
+          env: envB,
+          geminiHome,
+        }).get("gemini-3-flash")?.currentValue
+      ).toBe("high");
+    }
 
     const partialModels = await antigravityModels({
       authMethodId: "oauth-personal",

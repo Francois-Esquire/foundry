@@ -24,7 +24,12 @@ import {
   type CursorWorkerCustomTool,
   type CursorWorkerToolCallResult,
 } from "../../drivers/cursor/protocol";
-import type { JsonRpcId } from "../harness/json-rpc";
+import {
+  createStrictJsonRpcCodec,
+  JsonRpcCorrelator,
+  type JsonRpcId,
+  type JsonRpcIncoming,
+} from "../harness/json-rpc";
 import { nonEmpty, record } from "../harness/payload";
 
 const SERVER_ERROR_CODE = -32_000;
@@ -120,12 +125,6 @@ interface ActiveTextGenerate {
   agent?: SDKAgent;
   run?: Run;
   store?: SdkSqliteStoreHandle;
-}
-
-interface PendingHostRequest {
-  readonly reject: (error: Error) => void;
-  readonly resolve: (value: unknown) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
 }
 
 export interface CursorWorkerIo {
@@ -358,11 +357,15 @@ export function createCursorWorkerServer(
   const activeTextGenerates = new Set<ActiveTextGenerate>();
   const startingSendIds = new Set<string>();
   const pendingCancelledSendIds = new Set<string>();
-  const pendingHostRequests = new Map<JsonRpcId, PendingHostRequest>();
+  const codec = createStrictJsonRpcCodec({ idPrefix: "w-" });
+  const hostCalls = new JsonRpcCorrelator({
+    label: "Cursor worker host call",
+    timeoutError: (method) =>
+      new Error(`Cursor worker host call ${method} timed out.`),
+  });
   const doneDeferred = Promise.withResolvers<void>();
   let nextSessionCounter = 0;
   let nextSendCounter = 0;
-  let nextHostReqId = 1;
   let shuttingDown = false;
   let closed = false;
   let shutdownPromise: Promise<void> | undefined;
@@ -375,7 +378,7 @@ export function createCursorWorkerServer(
   };
 
   const respond = (id: JsonRpcId, result: unknown): void => {
-    sendFrame({ id, jsonrpc: "2.0", result });
+    sendFrame(codec.encodeResponse(id, result));
   };
 
   const respondError = (
@@ -384,19 +387,17 @@ export function createCursorWorkerServer(
     message: string,
     data?: unknown
   ): void => {
-    sendFrame({
-      error: {
+    sendFrame(
+      codec.encodeError(id, {
         code,
         ...(data === undefined ? {} : { data }),
         message,
-      },
-      id,
-      jsonrpc: "2.0",
-    });
+      })
+    );
   };
 
   const notify = (method: string, params: Record<string, unknown>): void => {
-    sendFrame({ jsonrpc: "2.0", method, params });
+    sendFrame(codec.encodeNotification(method, params));
   };
 
   const callHost = (
@@ -406,16 +407,12 @@ export function createCursorWorkerServer(
     if (closed || shuttingDown) {
       return Promise.reject(new Error("Cursor worker connection is closed."));
     }
-    const id = `w-${nextHostReqId}`;
-    nextHostReqId += 1;
-    return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingHostRequests.delete(id);
-        reject(new Error(`Cursor worker host call ${method} timed out.`));
-      }, TOOL_CALL_TIMEOUT_MS);
-      pendingHostRequests.set(id, { reject, resolve, timer });
-      sendFrame({ id, jsonrpc: "2.0", method, params });
+    const id = codec.nextId();
+    const { promise } = hostCalls.register(id, method, {
+      timeoutMs: TOOL_CALL_TIMEOUT_MS,
     });
+    sendFrame(codec.encodeRequest(id, method, params));
+    return promise;
   };
 
   const buildSdkCustomTools = (
@@ -508,11 +505,7 @@ export function createCursorWorkerServer(
     }
     shuttingDown = true;
     shutdownPromise = (async () => {
-      for (const entry of pendingHostRequests.values()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error("Cursor worker shut down."));
-      }
-      pendingHostRequests.clear();
+      hostCalls.rejectAll(new Error("Cursor worker shut down."));
       await Promise.allSettled([
         ...[...sessions.keys()].map((sessionId) => closeSession(sessionId)),
         ...[...activeTextGenerates].map((entry) =>
@@ -524,6 +517,9 @@ export function createCursorWorkerServer(
     })();
     return shutdownPromise;
   };
+
+  const respondShuttingDown = (id: JsonRpcId): void =>
+    respondError(id, SERVER_ERROR_CODE, "Cursor SDK worker is shutting down.");
 
   const openSdkAndStore = async (
     id: JsonRpcId,
@@ -540,21 +536,13 @@ export function createCursorWorkerServer(
       loadSqlite(),
     ]);
     if (shuttingDown) {
-      respondError(
-        id,
-        SERVER_ERROR_CODE,
-        "Cursor SDK worker is shutting down."
-      );
+      respondShuttingDown(id);
       return undefined;
     }
     const store = await SqliteLocalAgentStore.open(storeOptions);
     if (shuttingDown) {
       await store.dispose().catch(() => undefined);
-      respondError(
-        id,
-        SERVER_ERROR_CODE,
-        "Cursor SDK worker is shutting down."
-      );
+      respondShuttingDown(id);
       return undefined;
     }
     Object.assign(store, { persistRunEvents: false });
@@ -619,11 +607,7 @@ export function createCursorWorkerServer(
       if (shuttingDown) {
         await disposeSdkAgent(agent);
         await store.dispose().catch(() => undefined);
-        respondError(
-          id,
-          SERVER_ERROR_CODE,
-          "Cursor SDK worker is shutting down."
-        );
+        respondShuttingDown(id);
         return;
       }
       sessions.set(sessionId, {
@@ -651,41 +635,31 @@ export function createCursorWorkerServer(
     }
   };
 
+  const clearActiveSendId = (session: WorkerSession, sendId: string): void => {
+    if (session.activeSendId === sendId) {
+      session.activeSendId = undefined;
+    }
+  };
+
   const observeRunCompletion = (
     session: WorkerSession,
     sendId: string,
     run: Run
   ): void => {
-    run
-      .wait()
-      .then((result) => {
-        activeRuns.delete(sendId);
-        if (session.activeSendId === sendId) {
-          session.activeSendId = undefined;
-        }
-        notify("cursor/runDone", {
-          ok: true,
-          result: serializeRunResultPayload(result),
-          sendId,
-        });
-      })
-      .catch((error: unknown) => {
-        activeRuns.delete(sendId);
-        if (session.activeSendId === sendId) {
-          session.activeSendId = undefined;
-        }
-        notify("cursor/runDone", {
+    const finishRun = (payload: Record<string, unknown>) => {
+      activeRuns.delete(sendId);
+      clearActiveSendId(session, sendId);
+      notify("cursor/runDone", { ...payload, sendId });
+    };
+    run.wait().then(
+      (result) =>
+        finishRun({ ok: true, result: serializeRunResultPayload(result) }),
+      (error: unknown) =>
+        finishRun({
           error: sanitizeWorkerError(error, "Cursor run failed."),
           ok: false,
-          sendId,
-        });
-      });
-  };
-
-  const clearActiveSendId = (session: WorkerSession, sendId: string): void => {
-    if (session.activeSendId === sendId) {
-      session.activeSendId = undefined;
-    }
+        })
+    );
   };
 
   const buildSendOptions = (
@@ -914,11 +888,7 @@ export function createCursorWorkerServer(
     params: Record<string, unknown>
   ): Promise<void> => {
     if (shuttingDown && method !== "close") {
-      respondError(
-        id,
-        SERVER_ERROR_CODE,
-        "Cursor SDK worker is shutting down."
-      );
+      respondShuttingDown(id);
       return;
     }
     try {
@@ -966,51 +936,32 @@ export function createCursorWorkerServer(
     }
   };
 
-  const settleHostResponse = (
-    id: JsonRpcId,
-    parsed: Record<string, unknown>
-  ): void => {
-    const pending = pendingHostRequests.get(id);
-    if (pending === undefined) {
-      return;
-    }
-    pendingHostRequests.delete(id);
-    clearTimeout(pending.timer);
-    if (parsed.error !== undefined && parsed.error !== null) {
-      const err = record(parsed.error);
-      pending.reject(
-        new Error(nonEmpty(err.message) ?? "Cursor host tool call failed.")
-      );
-      return;
-    }
-    pending.resolve(parsed.result);
-  };
-
   io.onLine((line) => {
     const trimmed = line.trim();
     if (trimmed.length === 0) {
       return;
     }
-    let parsed: Record<string, unknown>;
+    let incoming: JsonRpcIncoming;
     try {
-      parsed = record(JSON.parse(trimmed));
+      incoming = codec.decode(record(JSON.parse(trimmed)));
     } catch {
       return;
     }
-    const id =
-      typeof parsed.id === "string" || typeof parsed.id === "number"
-        ? parsed.id
-        : undefined;
-    if (id === undefined) {
+    if (incoming.kind === "message") {
+      if (incoming.id !== undefined) {
+        handleRequest(incoming.id, incoming.method, incoming.params).catch(
+          () => undefined
+        );
+      }
       return;
     }
-    if (typeof parsed.method === "string") {
-      handleRequest(id, parsed.method, record(parsed.params)).catch(
-        () => undefined
+    if (incoming.kind === "response") {
+      hostCalls.settle(
+        incoming,
+        (error) =>
+          new Error(nonEmpty(error.message) ?? "Cursor host tool call failed.")
       );
-      return;
     }
-    settleHostResponse(id, parsed);
   });
 
   io.onClose(() => {

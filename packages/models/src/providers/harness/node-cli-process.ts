@@ -1,6 +1,84 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
-import type { CliProcess } from "./cli-process";
+import { recordManagedProcess } from "@foundry/lib/node/spawn-record";
+import type { CliProcess, CliSpawn } from "./cli-process";
+
+interface NodeCliSpawnOptions {
+  readonly baseEnv?: Readonly<Record<string, string>>;
+  readonly label?: string;
+}
+
+export function nodeCliSpawn(options?: NodeCliSpawnOptions): CliSpawn {
+  const label = options?.label ?? "CLI command";
+  const baseEnv = options?.baseEnv;
+  return async (argv, { cwd, env, signal }) => {
+    signal.throwIfAborted();
+    const [command, ...args] = argv;
+    if (!command) {
+      throw new Error(`${label} argv must be non-empty.`);
+    }
+    const child = spawn(command, args, {
+      cwd,
+      detached: process.platform !== "win32",
+      env: baseEnv ? { ...env, ...baseEnv } : { ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stop = recordManagedProcess(child, { signal });
+    const handle = nodeCliProcess(child);
+    return {
+      ...handle,
+      kill: async () => {
+        await stop();
+      },
+    };
+  };
+}
+
+export async function awaitWithDeadline(
+  task: Promise<unknown>,
+  timeoutMs: number
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      task.then(
+        () => undefined,
+        () => undefined
+      ),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createTimeoutAbort(
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+  timeoutMessage: string
+): { readonly cleanup: () => void; readonly controller: AbortController } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) {
+    onAbort();
+  } else {
+    signal?.addEventListener("abort", onAbort, { once: true });
+  }
+  const timer =
+    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => controller.abort(new Error(timeoutMessage)), timeoutMs)
+      : undefined;
+  return {
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+    controller,
+  };
+}
 
 export function nodeCliProcess(child: ChildProcess): CliProcess {
   if (!(child.stdin && child.stdout)) {

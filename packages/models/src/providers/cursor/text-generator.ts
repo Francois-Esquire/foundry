@@ -1,30 +1,31 @@
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSchema } from "ai";
 import {
   createCursorWorkerCodec,
   parseCursorTokenUsage,
   toCursorLanguageModelUsage,
 } from "../../drivers/cursor";
-import type {
-  StructuredGenerationOptions,
-  StructuredGenerationResult,
-  TextGenerationOptions,
-  TextGenerationResult,
-  TextGenerator,
+import {
+  type StructuredGenerationOptions,
+  type StructuredGenerationResult,
+  structuredFromText,
+  type TextGenerationOptions,
+  type TextGenerationResult,
+  type TextGenerator,
 } from "../../text-generator";
 import type { CliProcess, CliSpawn } from "../harness/cli-process";
 import { JsonRpcPeer } from "../harness/json-rpc";
+import {
+  awaitWithDeadline,
+  createTimeoutAbort,
+} from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
-import { validateFlexibleSchema } from "../harness/tool-exec";
 import { resolveBoundCursorBackendUrl, resolveCursorApiKey } from "./auth";
 import { defaultCursorWorkerCommand, defaultCursorWorkerSpawn } from "./driver";
 
 const DEFAULT_TEXT_GENERATION_TIMEOUT_MS = 180_000;
 const PROCESS_EXIT_WAIT_MS = 2000;
-const SINGLE_JSON_FENCE_PATTERN =
-  /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 
 export interface CursorTextGeneratorOptions {
   readonly apiKey?: string;
@@ -36,62 +37,6 @@ export interface CursorTextGeneratorOptions {
   readonly sandboxEnabled?: boolean;
   readonly spawn?: CliSpawn;
   readonly timeoutMs?: number;
-}
-
-function unwrapJsonOutput(raw: string): string {
-  const trimmed = raw.trim();
-  const match = SINGLE_JSON_FENCE_PATTERN.exec(trimmed);
-  return match?.[1] === undefined ? trimmed : match[1].trim();
-}
-
-async function awaitWithDeadline(
-  task: Promise<unknown>,
-  timeoutMs: number
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
-  });
-  try {
-    await Promise.race([
-      task.then(
-        () => undefined,
-        () => undefined
-      ),
-      deadline,
-    ]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
-
-function createRunTimeoutController(
-  signal: AbortSignal | undefined,
-  timeoutMs: number
-): { readonly cleanup: () => void; readonly controller: AbortController } {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onAbort, { once: true });
-  if (signal?.aborted) {
-    onAbort();
-  }
-  const timer =
-    timeoutMs > 0 && Number.isFinite(timeoutMs)
-      ? setTimeout(() => {
-          controller.abort(new Error("Cursor text generation timed out."));
-        }, timeoutMs)
-      : undefined;
-  return {
-    cleanup: () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      signal?.removeEventListener("abort", onAbort);
-    },
-    controller,
-  };
 }
 
 function parseTextGenerateResponse(
@@ -140,20 +85,14 @@ export function createCursorTextGenerator(
   const spawnFn = config.spawn ?? defaultCursorWorkerSpawn();
   const timeoutMs = config.timeoutMs ?? DEFAULT_TEXT_GENERATION_TIMEOUT_MS;
 
-  const resolveCommand = (): {
-    readonly argv: readonly string[];
-    readonly executable: string;
-  } => {
-    if (config.executable !== undefined) {
-      return {
-        argv: config.argv ?? [],
-        executable: config.executable,
-      };
-    }
-    const fallback = defaultCursorWorkerCommand();
+  const resolveCommand = () => {
+    const fallback =
+      config.executable === undefined
+        ? defaultCursorWorkerCommand()
+        : undefined;
     return {
-      argv: config.argv ?? fallback.argv,
-      executable: fallback.executable,
+      argv: config.argv ?? fallback?.argv ?? [],
+      executable: config.executable ?? fallback?.executable ?? process.execPath,
     };
   };
 
@@ -197,9 +136,10 @@ export function createCursorTextGenerator(
     const { apiKey, backendUrl, modelId } = await resolveRequestAuth(request);
     request.signal?.throwIfAborted();
     const { argv, executable } = resolveCommand();
-    const { cleanup, controller } = createRunTimeoutController(
+    const { cleanup, controller } = createTimeoutAbort(
       request.signal,
-      timeoutMs
+      timeoutMs,
+      "Cursor text generation timed out."
     );
     const spawnEnv =
       backendUrl === undefined
@@ -277,33 +217,15 @@ export function createCursorTextGenerator(
     generate(request: TextGenerationOptions): Promise<TextGenerationResult> {
       return invoke(request);
     },
-    async generateObject<OUTPUT>(
+    generateObject<OUTPUT>(
       request: StructuredGenerationOptions<OUTPUT>
     ): Promise<StructuredGenerationResult<OUTPUT>> {
-      const rawSchema = await asSchema(request.schema).jsonSchema;
-      const { text, usage } = await invoke(request, rawSchema);
-      let parsed: unknown;
-      let validJson = true;
-      try {
-        parsed = JSON.parse(unwrapJsonOutput(text));
-      } catch {
-        validJson = false;
-      }
-      if (!validJson) {
-        throw new Error(
-          "Cursor text generation returned invalid structured output."
-        );
-      }
-      const output = await validateFlexibleSchema(
-        request.schema,
-        parsed,
-        "Cursor text generation returned invalid structured output."
+      return structuredFromText(
+        "Cursor text generation",
+        request,
+        (schema) => invoke(request, schema),
+        { unwrapFence: true }
       );
-      return {
-        output,
-        text,
-        ...(usage === undefined ? {} : { usage }),
-      };
     },
   };
 }

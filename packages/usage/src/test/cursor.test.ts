@@ -177,23 +177,20 @@ describe("Cursor usage provider", () => {
     ).toMatch(AMBIENT_ENDPOINT_ERROR);
     expect(called, "ambient provider never calls fetch").toBe(false);
 
-    await expect(
-      readCursorLimits({
-        authToken: "ok-token",
-        fetch: async () =>
-          new Response("x".repeat(1024 * 1024 + 32), { status: 200 }),
-      }),
-      "rejects oversized > 1 MiB usage response"
-    ).rejects.toThrow(OVERSIZED_ERROR);
-
-    await expect(
-      exchangeCursorApiKey({
-        apiKey: "ok-key",
-        fetch: async () =>
-          new Response("x".repeat(1024 * 1024 + 32), { status: 200 }),
-      }),
-      "rejects oversized > 1 MiB key exchange response"
-    ).rejects.toThrow(OVERSIZED_ERROR);
+    const oversizedFetch = async () =>
+      new Response("x".repeat(1024 * 1024 + 32), { status: 200 });
+    for (const [label, pending] of [
+      [
+        "rejects oversized > 1 MiB usage response",
+        readCursorLimits({ authToken: "ok-token", fetch: oversizedFetch }),
+      ],
+      [
+        "rejects oversized > 1 MiB key exchange response",
+        exchangeCursorApiKey({ apiKey: "ok-key", fetch: oversizedFetch }),
+      ],
+    ] as const) {
+      await expect(pending, label).rejects.toThrow(OVERSIZED_ERROR);
+    }
 
     const directCalls: string[] = [];
     const directReading = await readCursorLimits({
@@ -207,9 +204,7 @@ describe("Cursor usage provider", () => {
           "Bearer direct-bearer-token"
         );
         return new Response(
-          JSON.stringify({
-            planUsage: { totalPercentUsed: 80 },
-          }),
+          JSON.stringify({ planUsage: { totalPercentUsed: 80 } }),
           { status: 200 }
         );
       },
@@ -225,14 +220,14 @@ describe("Cursor usage provider", () => {
       }),
     ]);
 
-    expect(
-      () => normalizeCursorApiEndpoint("https://api2.cursor.sh?foo=1"),
-      "rejects query string in API endpoint"
-    ).toThrow(QUERY_FRAGMENT_ERROR);
-    expect(
-      () => normalizeCursorApiEndpoint("https://api2.cursor.sh#frag"),
-      "rejects fragment in API endpoint"
-    ).toThrow(QUERY_FRAGMENT_ERROR);
+    for (const bad of [
+      "https://api2.cursor.sh?foo=1",
+      "https://api2.cursor.sh#frag",
+    ]) {
+      expect(() => normalizeCursorApiEndpoint(bad), bad).toThrow(
+        QUERY_FRAGMENT_ERROR
+      );
+    }
     expect(
       normalizeCursorApiEndpoint("https://proxy.example.com/cursor/"),
       "preserves pathname prefix in API endpoint"
@@ -245,14 +240,12 @@ describe("Cursor usage provider", () => {
         const url = String(input);
         const auth = new Headers(init?.headers).get("authorization");
         explicitKeyCalls.push(`${url}|${auth ?? ""}`);
-        if (url.endsWith("/auth/exchange_user_api_key")) {
-          return new Response(
-            JSON.stringify({ accessToken: "from-explicit-api-key" }),
-            { status: 200 }
-          );
-        }
         return new Response(
-          JSON.stringify({ planUsage: { totalPercentUsed: 15 } }),
+          JSON.stringify(
+            url.endsWith("/auth/exchange_user_api_key")
+              ? { accessToken: "from-explicit-api-key" }
+              : { planUsage: { totalPercentUsed: 15 } }
+          ),
           { status: 200 }
         );
       },
@@ -271,53 +264,36 @@ describe("Cursor usage provider", () => {
       `${DEFAULT_CURSOR_API_ENDPOINT}/aiserver.v1.DashboardService/GetCurrentPeriodUsage|Bearer from-explicit-api-key`,
     ]);
 
-    let bodyCancelled = false;
-    await expect(
-      readCursorLimits({
-        authToken: "tok-stall",
-        fetch: async () =>
-          new Response(
-            new ReadableStream<Uint8Array>({
-              cancel() {
-                bodyCancelled = true;
-              },
-              start: () => undefined,
-            }),
-            { status: 200 }
-          ),
-        timeoutMs: 30,
-      }),
-      "aborts stalled response body when timeoutMs expires"
-    ).rejects.toThrow();
-    expect(bodyCancelled, "stalled reader cancelled on timeout").toBe(true);
-
-    let partialBodyCancelled = false;
-    await expect(
-      readCursorLimits({
-        authToken: "tok-stall-after-json",
-        fetch: async () =>
-          new Response(
-            new ReadableStream<Uint8Array>({
-              cancel() {
-                partialBodyCancelled = true;
-              },
-              start(controller) {
-                controller.enqueue(
-                  new TextEncoder().encode(
-                    JSON.stringify({ planUsage: { totalPercentUsed: 42 } })
-                  )
-                );
-              },
-            }),
-            { status: 200 }
-          ),
-        timeoutMs: 30,
-      }),
-      "rejects when stream emits valid JSON then stalls past timeoutMs"
-    ).rejects.toThrow();
-    expect(
-      partialBodyCancelled,
-      "stalled post-JSON reader cancelled on timeout"
-    ).toBe(true);
+    for (const [label, chunk] of [
+      ["stalled empty stream", undefined],
+      [
+        "stream that emits valid JSON then stalls",
+        JSON.stringify({ planUsage: { totalPercentUsed: 42 } }),
+      ],
+    ] as const) {
+      let bodyCancelled = false;
+      await expect(
+        readCursorLimits({
+          authToken: "tok-stall",
+          fetch: async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  bodyCancelled = true;
+                },
+                start(controller) {
+                  if (chunk) {
+                    controller.enqueue(new TextEncoder().encode(chunk));
+                  }
+                },
+              }),
+              { status: 200 }
+            ),
+          timeoutMs: 30,
+        }),
+        label
+      ).rejects.toThrow();
+      expect(bodyCancelled, `${label}: reader cancelled`).toBe(true);
+    }
   });
 });

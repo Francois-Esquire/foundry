@@ -1,5 +1,6 @@
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
+import { fetchJson } from "../http";
 import { dateFrom, finite, record, text } from "../payload";
 import {
   type AnthropicDetails,
@@ -15,7 +16,6 @@ import {
 const OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_TIMEOUT_MS = 2_147_483_647;
 const TOKEN_PATTERN = /^[\x21-\x7e]+$/;
 const USER_AGENT_PATTERN = /^[\x20-\x7e]+$/;
 const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
@@ -339,53 +339,25 @@ const buildOAuthHeaders = (
   };
 };
 
-const cancelBody = (response: Response): void => {
-  response.body?.cancel().catch(() => undefined);
-};
-
 const assertOAuthResponse = (response: Response): void => {
   if (
     response.redirected ||
     (response.status >= 300 && response.status < 400)
   ) {
-    cancelBody(response);
     throw new Error(
       "Anthropic OAuth usage refused an HTTP redirect to protect credentials."
     );
   }
   if (response.status === 401 || response.status === 403) {
-    cancelBody(response);
     throw new Error(
       "Anthropic OAuth usage request was rejected as unauthorized."
     );
   }
   if (!response.ok) {
-    cancelBody(response);
     throw new Error(
       `Anthropic OAuth usage request failed with HTTP ${response.status}.`
     );
   }
-};
-
-const raceAbort = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {
-  if (signal.aborted) {
-    work.catch(() => undefined);
-    return Promise.reject(signal.reason);
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      }
-    );
-  });
 };
 
 export const readAnthropicOAuthUsage = async (
@@ -403,55 +375,20 @@ export const readAnthropicOAuthUsage = async (
   if (options.includeEarlyResets) {
     url.searchParams.set("cedar_ember", "1");
   }
-  const controller = new AbortController();
-  let timedOut = false;
-  const onAbort = () => controller.abort(options.signal?.reason);
-  const timer = setTimeout(
-    () => {
-      timedOut = true;
-      controller.abort(
-        new Error(
-          `Anthropic OAuth usage did not respond within ${timeoutMs} ms.`
-        )
-      );
-    },
-    Math.min(timeoutMs, MAX_TIMEOUT_MS)
+  const payload = await fetchJson({
+    fetch: options.fetch,
+    headers,
+    method: "GET",
+    onResponse: assertOAuthResponse,
+    oversizedMessage:
+      "Anthropic OAuth usage response exceeded maximum allowed size.",
+    signal: options.signal,
+    timeoutMessage: `Anthropic OAuth usage did not respond within ${timeoutMs} ms.`,
+    timeoutMs,
+    url: url.toString(),
+  });
+  return decodeAnthropicOAuthUsage(
+    payload,
+    (options.clock ?? (() => new Date()))()
   );
-  options.signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    const fetchImpl = options.fetch ?? globalThis.fetch;
-    const response = await raceAbort(
-      fetchImpl(url.toString(), {
-        headers,
-        method: "GET",
-        redirect: "error",
-        signal: controller.signal,
-      }),
-      controller.signal
-    );
-    assertOAuthResponse(response);
-    const payload: unknown = await raceAbort(
-      response.json(),
-      controller.signal
-    );
-    controller.signal.throwIfAborted();
-    return decodeAnthropicOAuthUsage(
-      payload,
-      (options.clock ?? (() => new Date()))()
-    );
-  } catch (error) {
-    if (timedOut) {
-      throw new Error(
-        `Anthropic OAuth usage did not respond within ${timeoutMs} ms.`,
-        { cause: error }
-      );
-    }
-    if (options.signal?.aborted) {
-      throw options.signal.reason ?? error;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onAbort);
-  }
 };
