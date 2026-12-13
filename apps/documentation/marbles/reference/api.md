@@ -397,8 +397,12 @@ models.available({ provider: "codex", model: "gpt-5.6-sol" });
 
 ```ts
 export const docs = workspace({ path: "../docs" });
-const notes = await workspace.readText("notes.md");
-const loaded = await workspace.load({ path: "../docs" });
+
+export const checkNotes = step("check-notes").do(async () => {
+  const notes = await workspace.readText("notes.md");
+  const loaded = await workspace.load({ path: "../docs" });
+  return { hasNotes: notes !== null, loadedRoot: loaded.root };
+});
 ```
 
 - Operations (available directly on `workspace`, `workspace.current`, declared

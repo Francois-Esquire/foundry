@@ -21,6 +21,7 @@ import { awaitWithSignal, isSignalAbort } from "./abort";
 import {
   errorCode,
   InvalidWorkspaceInputError,
+  isPermissionError,
   WorkspaceSourceUnavailableError,
   WorkspaceSourceUnsupportedError,
 } from "./errors";
@@ -430,7 +431,7 @@ async function statSegment(
     const stats = await awaitWithSignal(filesystem.lstat(direct), signal);
     return { absolute: direct, stats };
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
   }
@@ -438,7 +439,7 @@ async function statSegment(
   try {
     entries = await awaitWithSignal(filesystem.readDirectory(parent), signal);
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
     return null;
@@ -458,7 +459,7 @@ async function statSegment(
     const stats = await awaitWithSignal(filesystem.lstat(resolved), signal);
     return { absolute: resolved, stats };
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
     return null;
@@ -481,6 +482,20 @@ function validateIntermediateSegment(
     : failure("missing", missingReason);
 }
 
+function inspectFailure(
+  error: unknown,
+  relativePath: string,
+  missingReason: string
+): ResolveFailure {
+  if (isPermissionError(error)) {
+    return failure(
+      "read-error",
+      `Could not inspect ${relativePath || "."} (${errorCode(error)})`
+    );
+  }
+  return failure("missing", missingReason);
+}
+
 async function locateRootEntry(
   filesystem: Pick<StorageReader, "lstat">,
   root: string,
@@ -496,7 +511,7 @@ async function locateRootEntry(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, "", expect.missingReason);
   }
 }
 
@@ -514,12 +529,23 @@ async function locateWithoutRealpath(
   let current = root;
   for (let index = 0; index < segments.length; index += 1) {
     signal?.throwIfAborted();
-    const step = await statSegment(
-      filesystem,
-      current,
-      segments[index] as string,
-      signal
-    );
+    let step: { readonly absolute: string; readonly stats: EntryStats } | null;
+    try {
+      step = await statSegment(
+        filesystem,
+        current,
+        segments[index] as string,
+        signal
+      );
+    } catch (error) {
+      if (isSignalAbort(error, signal)) {
+        throw error;
+      }
+      return failure(
+        "read-error",
+        `Could not inspect ${relativePath} (${errorCode(error)})`
+      );
+    }
     if (step === null) {
       return failure("missing", expect.missingReason);
     }
@@ -559,7 +585,9 @@ async function locateFastConfined(
       throw error;
     }
     const rootFailure = await checkRootFailure(filesystem, root, signal);
-    return rootFailure ?? failure("missing", expect.missingReason);
+    return (
+      rootFailure ?? inspectFailure(error, relativePath, expect.missingReason)
+    );
   }
   const invalid = validateEntryStats(stats, relativePath, expect);
   return invalid ?? { kind: "ok", resolved: absolute };
@@ -604,10 +632,21 @@ async function locateConfined(
     );
   }
 
-  const absolute =
-    relativePath === ""
-      ? root
-      : await resolveStoredPath(filesystem, root, relativePath, signal);
+  let absolute: string | null;
+  try {
+    absolute =
+      relativePath === ""
+        ? root
+        : await resolveStoredPath(filesystem, root, relativePath, signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    return failure(
+      "read-error",
+      `Could not inspect ${relativePath} (${errorCode(error)})`
+    );
+  }
   if (absolute === null) {
     return failure("missing", expect.missingReason);
   }
@@ -619,7 +658,7 @@ async function locateConfined(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, relativePath, expect.missingReason);
   }
   const invalid = validateEntryStats(stats, relativePath, expect);
   if (invalid !== undefined) {
@@ -633,7 +672,7 @@ async function locateConfined(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, relativePath, expect.missingReason);
   }
   if (!isFilesystemPathWithin(root, resolved, filesystem.separator)) {
     return failure(
@@ -751,7 +790,7 @@ async function runWriteOp(
       throw error;
     }
     if (error instanceof StorageApplicationError) {
-      return;
+      throw error;
     }
     throw new WorkspaceSourceUnavailableError(
       `Could not write ${path} (${errorCode(error)})`,

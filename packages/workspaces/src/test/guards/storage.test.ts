@@ -834,6 +834,14 @@ describe("saves and creations against the source", () => {
       await deferred.createFile({ path: "b.txt", text: "new" }),
       "create"
     ).toMatchObject(pending);
+    await expect(
+      deferred.write("a.txt", "second"),
+      "write replace propagates StorageApplicationError"
+    ).rejects.toThrow(StorageApplicationError);
+    await expect(
+      deferred.write("b.txt", "new"),
+      "write create propagates StorageApplicationError"
+    ).rejects.toThrow(StorageApplicationError);
     expect(await store.listEntries(workspace.id)).toEqual(files);
   });
 
@@ -938,8 +946,24 @@ describe.skipIf(process.getuid?.() === 0)("source permissions", () => {
       reason: "Could not read a.md (EACCES)",
     });
     await chmod(join(root, "a.md"), 0o644);
-    await chmod(join(root, "locked"), 0o555);
     const b = fileAt(await workspace.files(), "locked/b.md");
+    await chmod(join(root, "locked"), 0o000);
+    await expect(
+      workspace.readBytes("locked/b.md"),
+      "readBytes inside a locked directory fails as unreadable"
+    ).rejects.toMatchObject({ issue: "unreadable" });
+    await expect(
+      workspace.readText("locked/b.md"),
+      "readText inside a locked directory fails as unreadable"
+    ).rejects.toMatchObject({ issue: "unreadable" });
+    expect(
+      await workspace.read(b.id),
+      "read inside a locked directory is unreadable"
+    ).toEqual({
+      kind: "unreadable",
+      reason: "Could not inspect locked/b.md (EACCES)",
+    });
+    await chmod(join(root, "locked"), 0o555);
     expect(
       await workspace.save({
         expectedDigest: b.digest,

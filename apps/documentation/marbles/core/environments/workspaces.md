@@ -25,10 +25,10 @@ export const listFiles = step("list-files").do(async () => {
 Available operations on `workspace` (and any workspace handle) include:
 
 - **Direct file access by repo-relative path:** `readText(path)` (returns
-  `string | null`), `readBytes(path)` (returns `Uint8Array | null`),
+  `string | null`), `readBytes(path)` (returns `Uint8Array | null`), and
   `write(path, data)` (`string | Uint8Array`, creating missing parent
-  directories), and `read(pathOrId)`.
-- **Catalog & inspection:** `root`, `files()`, `entries()`,
+  directories).
+- **Catalog & inspection:** `root`, `files()`, `entries()`, `read(pathOrId)`,
   `save({ fileId, text, expectedDigest })`, `createFile({ path, text })`,
   `refresh()`, `scan()`, `summary()`.
 - **Git & worktrees:** `git` (`status`, `diff`, `hasBranch`, `withWorktree`,
