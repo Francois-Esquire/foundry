@@ -53,10 +53,12 @@ function scanBindings(
   providerInstanceId?: string
 ): {
   readonly exact?: HarnessSessionPart;
+  readonly hasRealScoped: boolean;
   readonly hasScoped: boolean;
   readonly latestUnscoped?: HarnessSessionPart;
 } {
   let exact: HarnessSessionPart | undefined;
+  let hasRealScoped = false;
   let hasScoped = false;
   let latestUnscoped: HarnessSessionPart | undefined;
   for (const part of harnessParts(messages, harness)) {
@@ -74,11 +76,13 @@ function scanBindings(
     if (part.providerInstanceId === undefined) {
       latestUnscoped = part;
     } else {
+      hasRealScoped = true;
       hasScoped = true;
     }
   }
   return {
     ...(exact === undefined ? {} : { exact }),
+    hasRealScoped,
     hasScoped,
     ...(latestUnscoped === undefined ? {} : { latestUnscoped }),
   };
@@ -132,11 +136,11 @@ export const NativeSessionBindings = {
     if ((await store.getSession(options.sessionId)) === null) {
       return false;
     }
-    const { hasScoped, latestUnscoped } = scanBindings(
+    const { hasRealScoped, latestUnscoped } = scanBindings(
       await listActiveRoleMessages(store, options.sessionId, "system"),
       options.harness
     );
-    if (hasScoped || latestUnscoped === undefined) {
+    if (hasRealScoped || latestUnscoped === undefined) {
       return false;
     }
     await new Sessions({ store }).appendMessage({

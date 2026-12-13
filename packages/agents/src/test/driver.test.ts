@@ -2465,5 +2465,19 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
       }),
       "fresh unscoped binding written after quarantine is still adopted"
     ).toEqual({ nativeSessionId: "fresh-unscoped" });
+    expect(
+      await NativeSessionBindings.quarantineUnscoped(bindingStore, {
+        harness: "codex",
+        reasonId: "handoff-2",
+        sessionId: "s-quarantine",
+      }),
+      "replacement unscoped binding written after earlier tombstone can still be retired"
+    ).toBe(true);
+    expect(
+      await NativeSessionBindings.latest(bindingStore, {
+        harness: "codex",
+        sessionId: "s-quarantine",
+      })
+    ).toBeUndefined();
   });
 });
