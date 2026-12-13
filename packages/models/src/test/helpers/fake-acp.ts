@@ -1,30 +1,46 @@
-import type { CliProcess } from "../../providers/harness/cli-process";
+import type {
+  HarnessPermissionProfile,
+  HarnessTurnDriver,
+} from "@foundry/core/agents";
+import type { CliProcess, CliSpawn } from "../../providers/harness/cli-process";
+import type { TurnDriverContractFixture } from "./turn-driver-contract";
 
 const ignore = (): void => undefined;
 
+export const ACP_TEST_PROFILE: HarnessPermissionProfile = {
+  allowedTools: [],
+  disallowedTools: [],
+  maxSteps: 20,
+  mode: "attended",
+  unresolved: "ask",
+};
+
+const ACP_PERMISSION_OPTIONS = [
+  { kind: "allow_once", name: "Allow once", optionId: "allow-once" },
+  { kind: "allow_always", name: "Allow always", optionId: "allow-always" },
+  { kind: "reject_once", name: "Reject once", optionId: "reject-once" },
+  { kind: "reject_always", name: "Reject always", optionId: "reject-always" },
+] as const;
+
+interface RpcError {
+  readonly code: number;
+  readonly data?: unknown;
+  readonly message: string;
+}
+
 export interface FakeAcpPeerOptions {
-  readonly authError?: {
-    readonly code: number;
-    readonly message: string;
-  };
+  readonly authError?: RpcError;
   readonly autoCancelOnSessionCancel?: boolean;
   readonly configOptions?: readonly Record<string, unknown>[];
   readonly holdAuthenticate?: Promise<void>;
   readonly holdInitialize?: Promise<void>;
-  readonly initError?: {
-    readonly code: number;
-    readonly message: string;
-  };
+  readonly initError?: RpcError;
   readonly initExtra?: Record<string, unknown>;
   readonly loadAsyncReplayUpdates?: readonly {
     readonly delayMs: number;
     readonly update: Record<string, unknown>;
   }[];
-  readonly loadError?: {
-    readonly code: number;
-    readonly data?: unknown;
-    readonly message: string;
-  };
+  readonly loadError?: RpcError;
   readonly loadReplayUpdates?: readonly Record<string, unknown>[];
   readonly loadResultOverride?: unknown;
   readonly loadSession?: boolean;
@@ -38,11 +54,7 @@ export interface FakeAcpPeerOptions {
     params: Record<string, unknown>
   ) => Record<string, unknown>;
   readonly protocolVersion?: unknown;
-  readonly resumeError?: {
-    readonly code: number;
-    readonly data?: unknown;
-    readonly message: string;
-  };
+  readonly resumeError?: RpcError;
   readonly resumeSession?: boolean;
   readonly sessionId?: string;
 }
@@ -123,70 +135,54 @@ export class FakeAcpPeer implements CliProcess {
     };
   }
 
-  private handleInitialize(id: string | number): void {
-    const finishInit = () => {
-      if (this.killed) {
-        return;
+  private sendReply(
+    id: string | number,
+    error: RpcError | undefined,
+    result: unknown,
+    hold?: Promise<void>
+  ): void {
+    const finish = () => {
+      if (!this.killed) {
+        this.send(
+          error ? { error, id, jsonrpc: "2.0" } : { id, jsonrpc: "2.0", result }
+        );
       }
-      if (this.options.initError) {
-        this.send({ error: this.options.initError, id, jsonrpc: "2.0" });
-        return;
-      }
-      this.send({
-        id,
-        jsonrpc: "2.0",
-        result: {
-          agentCapabilities: {
-            loadSession: this.options.loadSession ?? true,
-            mcpCapabilities: {
-              ...(this.options.mcpAcp ? { acp: true } : {}),
-              ...(this.options.mcpHttp ? { http: true } : {}),
-              ...(this.options.mcpStdio ? { stdio: true } : {}),
-            },
-            sessionCapabilities: {
-              ...(this.options.resumeSession ? { resume: {} } : {}),
-            },
-          },
-          ...this.options.initExtra,
-          ...(this.options.omitProtocolVersion
-            ? {}
-            : { protocolVersion: this.options.protocolVersion ?? 1 }),
-        },
-      });
     };
-    if (this.options.holdInitialize) {
-      this.options.holdInitialize.then(finishInit, () => undefined);
-      return;
+    if (hold) {
+      hold.then(finish, ignore);
+    } else {
+      finish();
     }
-    finishInit();
   }
 
-  private handleAuthenticate(id: string | number): void {
-    const finishAuth = () => {
-      if (this.killed) {
-        return;
-      }
-      if (this.options.authError) {
-        this.send({ error: this.options.authError, id, jsonrpc: "2.0" });
-        return;
-      }
-      this.send({ id, jsonrpc: "2.0", result: {} });
-    };
-    if (this.options.holdAuthenticate) {
-      this.options.holdAuthenticate.then(finishAuth, () => undefined);
-      return;
-    }
-    finishAuth();
+  private handleInitialize(id: string | number): void {
+    const o = this.options;
+    this.sendReply(
+      id,
+      o.initError,
+      {
+        agentCapabilities: {
+          loadSession: o.loadSession ?? true,
+          mcpCapabilities: {
+            ...(o.mcpAcp ? { acp: true } : {}),
+            ...(o.mcpHttp ? { http: true } : {}),
+            ...(o.mcpStdio ? { stdio: true } : {}),
+          },
+          sessionCapabilities: { ...(o.resumeSession ? { resume: {} } : {}) },
+        },
+        ...o.initExtra,
+        ...(o.omitProtocolVersion
+          ? {}
+          : { protocolVersion: o.protocolVersion ?? 1 }),
+      },
+      o.holdInitialize
+    );
   }
 
   private handleSessionOpen(
     id: string | number,
     params: Record<string, unknown>,
-    error?: {
-      readonly code: number;
-      readonly data?: unknown;
-      readonly message: string;
-    },
+    error?: RpcError,
     includeSessionId = false
   ): void {
     this.lastMcpServers = Array.isArray(params.mcpServers)
@@ -211,15 +207,6 @@ export class FakeAcpPeer implements CliProcess {
         ...(includeSessionId ? { sessionId: this.currentSessionId } : {}),
       },
     });
-  }
-
-  private handlePrompt(id: string | number): void {
-    this.activePromptId = id;
-    const waiters = this.promptWaiters;
-    this.promptWaiters = [];
-    for (const resolve of waiters) {
-      resolve(id);
-    }
   }
 
   private handleSessionLoad(
@@ -255,26 +242,17 @@ export class FakeAcpPeer implements CliProcess {
     const gate = Promise.withResolvers<void>();
     this.setModeGate = gate.promise;
     const arrived = Promise.withResolvers<() => void>();
-    this.holdNextSetMode = () => {
-      arrived.resolve(() => gate.resolve());
-    };
+    this.holdNextSetMode = () => arrived.resolve(() => gate.resolve());
     return arrived.promise;
   }
 
   private replySetMode(id: string | number): void {
     const gate = this.setModeGate;
     const notifyArrived = this.holdNextSetMode;
-    if (gate !== undefined) {
-      this.setModeGate = undefined;
-      this.holdNextSetMode = undefined;
-      notifyArrived?.();
-      gate.then(
-        () => this.send({ id, jsonrpc: "2.0", result: {} }),
-        () => undefined
-      );
-      return;
-    }
-    this.send({ id, jsonrpc: "2.0", result: {} });
+    this.setModeGate = undefined;
+    this.holdNextSetMode = undefined;
+    notifyArrived?.();
+    this.sendReply(id, undefined, {}, gate);
   }
 
   private handleMessage(message: Record<string, unknown>): void {
@@ -310,7 +288,12 @@ export class FakeAcpPeer implements CliProcess {
         this.handleInitialize(id);
         return;
       case "authenticate":
-        this.handleAuthenticate(id);
+        this.sendReply(
+          id,
+          this.options.authError,
+          {},
+          this.options.holdAuthenticate
+        );
         return;
       case "session/new":
         this.handleSessionOpen(id, params, undefined, true);
@@ -328,17 +311,21 @@ export class FakeAcpPeer implements CliProcess {
         this.send({
           id,
           jsonrpc: "2.0",
-          result: this.options.onSetConfigOption
-            ? this.options.onSetConfigOption(params)
-            : {},
+          result: this.options.onSetConfigOption?.(params) ?? {},
         });
         return;
       case "session/set_model":
         this.send({ id, jsonrpc: "2.0", result: {} });
         return;
-      case "session/prompt":
-        this.handlePrompt(id);
+      case "session/prompt": {
+        this.activePromptId = id;
+        const waiters = this.promptWaiters;
+        this.promptWaiters = [];
+        for (const resolve of waiters) {
+          resolve(id);
+        }
         return;
+      }
       default:
         return;
     }
@@ -357,11 +344,7 @@ export class FakeAcpPeer implements CliProcess {
     update: Record<string, unknown>,
     sessionId = this.currentSessionId
   ): void {
-    this.send({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: { sessionId, update },
-    });
+    this.notifyClient("session/update", { sessionId, update });
   }
 
   finishPrompt(
@@ -373,11 +356,7 @@ export class FakeAcpPeer implements CliProcess {
       return;
     }
     this.activePromptId = undefined;
-    this.send({
-      id,
-      jsonrpc: "2.0",
-      result: { stopReason, ...extra },
-    });
+    this.send({ id, jsonrpc: "2.0", result: { stopReason, ...extra } });
   }
 
   failPrompt(code: number, message: string, data?: unknown): void {
@@ -387,11 +366,7 @@ export class FakeAcpPeer implements CliProcess {
     }
     this.activePromptId = undefined;
     this.send({
-      error: {
-        code,
-        ...(data === undefined ? {} : { data }),
-        message,
-      },
+      error: { code, ...(data === undefined ? {} : { data }), message },
       id,
       jsonrpc: "2.0",
     });
@@ -409,21 +384,12 @@ export class FakeAcpPeer implements CliProcess {
     const reply = new Promise<Record<string, unknown>>((resolve) => {
       this.replyWaiters.set(id, resolve);
     });
-    this.send({
-      id,
-      jsonrpc: "2.0",
-      method,
-      params,
-    });
+    this.send({ id, jsonrpc: "2.0", method, params });
     return reply;
   }
 
   notifyClient(method: string, params: Record<string, unknown>): void {
-    this.send({
-      jsonrpc: "2.0",
-      method,
-      params,
-    });
+    this.send({ jsonrpc: "2.0", method, params });
   }
 
   emitStderr(text: string): void {
@@ -447,8 +413,131 @@ export class FakeAcpPeer implements CliProcess {
     this.stdoutController.enqueue(this.encoder.encode(text));
   }
 
+  emitText(text: string, sessionId = this.currentSessionId): void {
+    this.emitUpdate(
+      { content: { text, type: "text" }, sessionUpdate: "agent_message_chunk" },
+      sessionId
+    );
+  }
+
+  requestPermission(
+    toolCall: Record<string, unknown>,
+    opts: {
+      readonly options?: readonly Record<string, unknown>[];
+      readonly sessionId?: string;
+      readonly title?: string;
+    } = {}
+  ): Promise<Record<string, unknown>> {
+    return this.requestClient("session/request_permission", {
+      options: opts.options ?? ACP_PERMISSION_OPTIONS,
+      sessionId: opts.sessionId ?? this.currentSessionId,
+      ...(opts.title === undefined ? {} : { title: opts.title }),
+      toolCall,
+    });
+  }
+
+  async openMcpTunnel(
+    serverId = "foundry",
+    clientInfo = { name: "fake-acp", version: "1.0.0" }
+  ): Promise<string> {
+    const { result } = await this.requestClient("mcp/connect", { serverId });
+    const { connectionId } = result as { connectionId: string };
+    await this.requestClient("mcp/message", {
+      connectionId,
+      method: "initialize",
+      params: { capabilities: {}, clientInfo, protocolVersion: "2025-03-26" },
+    });
+    this.notifyClient("mcp/message", {
+      connectionId,
+      method: "notifications/initialized",
+    });
+    return connectionId;
+  }
+
+  callMcpTool(
+    connectionId: string,
+    name: string,
+    args: Record<string, unknown> = {},
+    meta?: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    return this.requestClient("mcp/message", {
+      connectionId,
+      method: "tools/call",
+      params: {
+        ...(meta ? { _meta: meta } : {}),
+        arguments: args,
+        name,
+      },
+    });
+  }
+
   kill(): void {
     this.killed = true;
     this.exitDeferred.resolve({ exitCode: null, signal: "SIGTERM" });
   }
+}
+
+export function createAcpPeerSpawner(peerOptions: FakeAcpPeerOptions = {}) {
+  const peers: FakeAcpPeer[] = [];
+  const spawned: {
+    argv: readonly string[];
+    cwd: string;
+    env: Record<string, string>;
+  }[] = [];
+  const peer = () => peers.at(-1) as FakeAcpPeer;
+  const spawn: CliSpawn = async (argv, opts) => {
+    spawned.push({ argv, cwd: opts.cwd, env: { ...opts.env } });
+    const created = new FakeAcpPeer(peerOptions);
+    peers.push(created);
+    return created;
+  };
+  return {
+    peer,
+    peers,
+    sent: (method: string) =>
+      peer().messages.filter((m) => m.method === method),
+    spawn,
+    spawned,
+  };
+}
+
+export function acpContractFixture(
+  driver: HarnessTurnDriver,
+  spawner: ReturnType<typeof createAcpPeerSpawner>,
+  options: { readonly clientInfo?: { name: string; version: string } } = {}
+): TurnDriverContractFixture {
+  let mcpConnectionId: string | undefined;
+  let emitChain: Promise<void> = Promise.resolve();
+  return {
+    driver,
+    emitLatePartAfterFinish: (text) => {
+      emitChain = emitChain.then(() => spawner.peer().emitText(text));
+    },
+    emitStderr: (text) => spawner.peer().emitStderr(text),
+    emitTextAndFinish: (text) => {
+      emitChain = emitChain.then(async () => {
+        await spawner.peer().waitForPrompt();
+        spawner.peer().emitText(text);
+        spawner.peer().finishPrompt("end_turn");
+      });
+    },
+    failProcess: () => spawner.peer().emitExit(1),
+    finishDeferredTurn: () => spawner.peer().finishPrompt("cancelled"),
+    async invokeHostTool(call) {
+      await spawner.peer().waitForPrompt();
+      mcpConnectionId ??= await spawner
+        .peer()
+        .openMcpTunnel("foundry", options.clientInfo);
+      await spawner
+        .peer()
+        .callMcpTool(
+          mcpConnectionId,
+          call.toolName,
+          call.input as Record<string, unknown>,
+          { toolCallId: call.toolCallId }
+        );
+    },
+    isChildKilled: () => spawner.peers.some((entry) => entry.killed),
+    profile: ACP_TEST_PROFILE,
+  };
 }

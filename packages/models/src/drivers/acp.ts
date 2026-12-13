@@ -16,5 +16,6 @@ export type {
   AcpPermissionToolCall,
   AcpProtocolCapabilities,
   AcpSessionMetaContext,
+  AcpToolCallDialect,
 } from "../providers/acp/types";
 export type { CliProcess, CliSpawn } from "../providers/harness/cli-process";
