@@ -31,7 +31,10 @@ const { note, previous, next } = Astro.props;
 const { title, subtitle, description, illustration, panorama, stage } =
   note.data;
 const { Content, headings } = await render(note);
-const sections = headings.filter((h) => h.depth === 2);
+const sections = [
+  ...headings.filter((h) => h.depth === 2),
+  ...(next ? [] : [{ depth: 2, slug: "where-next", text: "Where next" }]),
+];
 ---
 <SiteLayout title={`${headline(note)} — Field Notes`} description={description} article={note} ogImage={`${noteUrl(note)}cover.png`} ogImageAlt={headline(note)}>
   <article style={tapeVars}>
