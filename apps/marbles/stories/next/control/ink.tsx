@@ -15,7 +15,7 @@ export const ink = {
   row: "#212c3a",
   rule: "#394758",
 };
-export const glyph: Record<Kind, string> = {
+const glyph: Record<Kind, string> = {
   answered: "◇",
   ask: "◆",
   failure: "×",
@@ -24,7 +24,7 @@ export const glyph: Record<Kind, string> = {
   result: "●",
 };
 
-export interface Command {
+interface Command {
   color?: string;
   key: string;
   label: string;
@@ -66,3 +66,6 @@ export function Button({
     </box>
   );
 }
+
+/** @public Shared with optional Textbook experiments. */
+export { type Command, glyph };

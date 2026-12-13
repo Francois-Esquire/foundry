@@ -3,7 +3,7 @@ import { type ReactNode, useCallback } from "react";
 import { Button, ink } from "./ink";
 import type { Group, Project, Task } from "./ledger";
 
-export type View =
+type View =
   | "Briefing"
   | "Activity"
   | "Attention"
@@ -22,7 +22,7 @@ export type View =
   | "Workflow"
   | "Agents"
   | "Audit";
-export interface Route {
+interface Route {
   cohort?: Task[];
   event?: string;
   group?: Group;
@@ -32,13 +32,13 @@ export interface Route {
   view: View;
   workflow?: string;
 }
-export interface Row {
+interface Row {
   detail: ReactNode;
   line: ReactNode;
   name: string;
   to?: Route;
 }
-export interface Sheet {
+interface Sheet {
   change?: (value: string) => void;
   filter?: string;
   filters?: readonly string[];
@@ -47,7 +47,7 @@ export interface Sheet {
   title: string;
   visual?: ReactNode;
 }
-export interface Context {
+interface Context {
   height: number;
   route: Route;
   width: number;
@@ -73,19 +73,13 @@ export function meter(
     </>
   );
 }
-export function trend(samples: number[]) {
+function trend(samples: number[]) {
   const max = Math.max(...samples, 1);
   return samples
     .map((value) => "▁▂▃▄▅▆▇█".charAt(Math.round((7 * value) / max)))
     .join("");
 }
-export function Note({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
+function Note({ title, children }: { title: string; children: ReactNode }) {
   return (
     <box flexDirection="column" flexShrink={0}>
       <text fg={ink.paper}>
@@ -149,7 +143,7 @@ interface SheetProps extends Context {
   open: () => void;
   sheet: Sheet;
 }
-export function SheetView({
+function SheetView({
   aside,
   sheet,
   route,
@@ -311,3 +305,15 @@ export function SheetView({
     </>
   );
 }
+
+/** @public Shared with optional Textbook experiments. */
+export {
+  type Context,
+  Note,
+  type Route,
+  type Row,
+  type Sheet,
+  SheetView,
+  trend,
+  type View,
+};

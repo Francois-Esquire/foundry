@@ -1,8 +1,8 @@
 export type WorkspaceScopeId = "all" | string;
 
-export type NextViewKey = "now" | "library" | "usage";
+type NextViewKey = "now" | "library" | "usage";
 
-export interface ProtoWorkspace {
+interface ProtoWorkspace {
   readonly activeCount: number;
   readonly attentionCount: number;
   readonly error?: string;
@@ -12,15 +12,15 @@ export interface ProtoWorkspace {
   readonly state: "ready" | "reloading" | "failed";
 }
 
-export type AttentionKind = "approval" | "question" | "failed";
+type AttentionKind = "approval" | "question" | "failed";
 
-export interface AttentionChoice {
+interface AttentionChoice {
   readonly id: string;
   readonly label: string;
   readonly tone?: "default" | "primary" | "danger";
 }
 
-export interface AttentionItem {
+interface AttentionItem {
   readonly choices?: readonly AttentionChoice[];
   readonly detail: string;
   readonly id: string;
@@ -32,14 +32,9 @@ export interface AttentionItem {
   readonly workspaceName: string;
 }
 
-export type RunStatusKind =
-  | "running"
-  | "waiting"
-  | "complete"
-  | "failed"
-  | "queued";
+type RunStatusKind = "running" | "waiting" | "complete" | "failed" | "queued";
 
-export interface ThreadEvent {
+interface ThreadEvent {
   readonly at: string;
   readonly detail?: string;
   readonly id: string;
@@ -48,14 +43,14 @@ export interface ThreadEvent {
   readonly summary: string;
 }
 
-export interface RunStepItem {
+interface RunStepItem {
   readonly elapsed: string;
   readonly id: string;
   readonly name: string;
   readonly status: RunStatusKind;
 }
 
-export interface ProtoRun {
+interface ProtoRun {
   readonly attention?: "approval" | "question";
   readonly cost?: string;
   readonly elapsed: string;
@@ -72,7 +67,7 @@ export interface ProtoRun {
   readonly workspaceName: string;
 }
 
-export interface ProtoFeedPost {
+interface ProtoFeedPost {
   readonly body: readonly string[];
   readonly id: string;
   readonly posted: string;
@@ -83,7 +78,7 @@ export interface ProtoFeedPost {
   readonly workspaceName: string;
 }
 
-export interface ProtoLiveWork {
+interface ProtoLiveWork {
   readonly activeStep: string;
   readonly attention?: "approval" | "question";
   readonly cost?: string;
@@ -100,7 +95,7 @@ export interface ProtoLiveWork {
   readonly workspaceName: string;
 }
 
-export interface ProtoUpcoming {
+interface ProtoUpcoming {
   readonly detail: string;
   readonly id: string;
   readonly kind: "schedule" | "monitor";
@@ -111,7 +106,7 @@ export interface ProtoUpcoming {
   readonly workspaceName: string;
 }
 
-export interface ProtoOutcome {
+interface ProtoOutcome {
   readonly body: readonly string[];
   readonly cost?: string;
   readonly elapsed?: string;
@@ -126,16 +121,16 @@ export interface ProtoOutcome {
   readonly workspaceName: string;
 }
 
-export interface DispatchTarget {
+interface DispatchTarget {
   readonly id: string;
   readonly kind: "agent" | "workflow";
   readonly label: string;
   readonly workspaceName: string;
 }
 
-export type LibraryKind = "agent" | "workflow" | "trigger" | "skill";
+type LibraryKind = "agent" | "workflow" | "trigger" | "skill";
 
-export interface LibraryRecentRun {
+interface LibraryRecentRun {
   readonly cost?: string;
   readonly elapsed: string;
   readonly id: string;
@@ -143,7 +138,7 @@ export interface LibraryRecentRun {
   readonly status: RunStatusKind;
 }
 
-export interface ProtoLibraryItem {
+interface ProtoLibraryItem {
   readonly description: string;
   readonly id: string;
   readonly kind: LibraryKind;
@@ -161,13 +156,13 @@ export interface ProtoLibraryItem {
   readonly workspaceName: string;
 }
 
-export interface ProviderQuotaWindow {
+interface ProviderQuotaWindow {
   readonly label: string;
   readonly resetsIn: string;
   readonly usedPercent: number;
 }
 
-export interface ProtoProviderAccount {
+interface ProtoProviderAccount {
   readonly id: string;
   readonly instance: string;
   readonly modelCount: number;
@@ -179,7 +174,7 @@ export interface ProtoProviderAccount {
   readonly windows: readonly ProviderQuotaWindow[];
 }
 
-export interface ProtoSpendRow {
+interface ProtoSpendRow {
   readonly amount: number;
   readonly cost: string;
   readonly id: string;
@@ -191,7 +186,7 @@ export interface ProtoSpendRow {
   readonly workspaceName: string;
 }
 
-export interface ProtoModelPrice {
+interface ProtoModelPrice {
   readonly cacheRead: string;
   readonly context: string;
   readonly id: string;
@@ -201,7 +196,7 @@ export interface ProtoModelPrice {
   readonly provider: string;
 }
 
-export interface ProtoUsageData {
+interface ProtoUsageData {
   readonly accounts: readonly ProtoProviderAccount[];
   readonly monthSpend: string;
   readonly prices: readonly ProtoModelPrice[];
@@ -223,3 +218,16 @@ export interface NextPrototypeData {
   readonly usage: ProtoUsageData;
   readonly workspaces: readonly ProtoWorkspace[];
 }
+
+/** @public Shared with optional Textbook experiments. */
+export type {
+  LibraryKind,
+  LibraryRecentRun,
+  NextViewKey,
+  ProtoLibraryItem,
+  ProtoModelPrice,
+  ProtoProviderAccount,
+  ProtoSpendRow,
+  ProviderQuotaWindow,
+  RunStatusKind,
+};

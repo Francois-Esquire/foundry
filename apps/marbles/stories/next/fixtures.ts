@@ -756,7 +756,7 @@ export const PROTO_DATA: NextPrototypeData = {
   ],
 };
 
-export function matchesScope(
+function matchesScope(
   workspaceId: string | undefined,
   scope: WorkspaceScopeId
 ): boolean {
@@ -766,12 +766,12 @@ export function matchesScope(
   return workspaceId === undefined || workspaceId === scope;
 }
 
-export function scopeLabel(
-  data: NextPrototypeData,
-  scope: WorkspaceScopeId
-): string {
+function scopeLabel(data: NextPrototypeData, scope: WorkspaceScopeId): string {
   if (scope === "all") {
     return "All workspaces";
   }
   return data.workspaces.find((ws) => ws.id === scope)?.name ?? scope;
 }
+
+/** @public Shared with optional Textbook experiments. */
+export { matchesScope, scopeLabel };

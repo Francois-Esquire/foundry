@@ -1,6 +1,6 @@
 export type Kind = "ask" | "live" | "result" | "failure" | "next" | "answered";
 
-export interface Moment {
+interface Moment {
   body: string;
   evidence?: { name: string; lines: string[] };
   id: string;
@@ -12,20 +12,20 @@ export interface Moment {
   title: string;
 }
 
-export interface Lane {
+interface Lane {
   events: Moment[];
   focus: string;
   name: string;
 }
 
 export const NOW = 30;
-export const END = 40;
+const END = 40;
 
 export function clock(minute: number) {
   return `14:${String(minute).padStart(2, "0")}`;
 }
 
-export interface Scenario {
+interface Scenario {
   audience?: "Developers" | "End users";
   publication?: "Approve" | "Decline";
   quiet?: boolean;
@@ -152,7 +152,7 @@ function handbook({ audience, quiet }: Scenario): Lane {
   return { events, focus: audience ? "notes" : "audience", name: "handbook" };
 }
 
-export function workspaces(scenario: Scenario): Lane[] {
+function workspaces(scenario: Scenario): Lane[] {
   const { quiet, steered } = scenario;
   const check: Moment = {
     body: "The previous check passed in 21 seconds.",
@@ -240,3 +240,6 @@ export function workspaces(scenario: Scenario): Lane[] {
     },
   ];
 }
+
+/** @public Shared with optional Textbook experiments. */
+export { END, type Lane, type Moment, type Scenario, workspaces };

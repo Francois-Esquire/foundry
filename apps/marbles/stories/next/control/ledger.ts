@@ -5,7 +5,7 @@ export const projects = {
   website: { budget: 3000, host: "Remote · US", team: "Product" },
 };
 export type Project = keyof typeof projects;
-export const names = Object.keys(projects) as Project[];
+const names = Object.keys(projects) as Project[];
 
 export const routes = {
   Builder: ["OpenAI", "GPT-5"],
@@ -240,7 +240,7 @@ export function stats(rows: Entry[]) {
   };
 }
 
-export const groups = [
+const groups = [
   "Workflow",
   "Agent",
   "Task",
@@ -249,7 +249,7 @@ export const groups = [
   "Team",
 ] as const;
 export type Group = (typeof groups)[number];
-export function label(row: Entry, group: Group) {
+function label(row: Entry, group: Group) {
   switch (group) {
     case "Workflow":
       return row.workflow;
@@ -285,3 +285,6 @@ export function rank(rows: Entry[], group: Group) {
       return { ...item, cumulative };
     });
 }
+
+/** @public Shared with optional Textbook experiments. */
+export { groups, label, names };

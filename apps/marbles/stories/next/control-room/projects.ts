@@ -28,7 +28,7 @@ function report(project: Project) {
     tasks: tasks.filter((item) => item.project === project).length,
   };
 }
-export const reports = order.map(report);
+const reports = order.map(report);
 export type Report = ReturnType<typeof report>;
 
 export const views = ["Task", "Workflow", "Agent", "Project"] as const;
@@ -56,5 +56,5 @@ export function forScope(scope: Scope) {
     rows,
   };
 }
-export const model = forScope("all");
+const model = forScope("all");
 export type Portfolio = typeof model;
