@@ -32,12 +32,29 @@ screen, such as a page title, a dialog prompt, or an error message. Each
 replayed key event carries `replay: true`, which tells Textbook's browser to
 pass the key straight to the story instead of reading it as a browser shortcut.
 
-`test/stories-render.test.ts` loads every story file through Textbook's
-registry and renders each story once, so a story that throws, draws nothing,
-or leaves a key listener behind fails the test suite.
-`test/stories-states.test.ts` renders every story that replays keys, waits
-for the replay to finish, and fails unless the frame shows the replay's
-`shows` text, so a story whose keys stop reaching its state fails too.
+`test/stories.test.ts` runs every story in-process through Vitest (and is also
+exposed as the dedicated `"stories"` Vitest project):
+
+```sh
+bun run test:stories
+bun run test:stories -t "Views/Control Room"
+STORY_FILTER="Views/Control Room" bun run test:stories
+STORY_SCREENSHOTS=1 bun run test:stories -t "Views/Control Room"
+```
+
+- Every story file is swept in one shared OpenTUI test renderer to verify it
+  renders a non-blank frame, settles any `ReplayKeys` sequences to their
+  `shows` state, logs no warnings or errors, and releases all `keypress`
+  listeners on unmount.
+- Stories authored with `defineStory` from `stories/story.ts` can declare
+  `viewport`, `tags`, `kittyKeyboard`, and an interactive `play(ctx)` scenario.
+  Each story with `play` registers as its own Vitest test under
+  `story play scenarios` (`"<Group Title> / <Story Name>"`), so `-t` filters
+  segments and subsegments directly.
+- `ctx.ansi()`, `ctx.svg()`, and `ctx.snapshot(label?)` render deterministic
+  zero-browser 24-bit ANSI and monospace SVG captures from OpenTUI's span
+  buffer. Setting `STORY_SCREENSHOTS=1` writes SVG snapshots to
+  `.cache/story-screenshots/`.
 
 ## Control Room navigation
 

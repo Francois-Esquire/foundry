@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { theme } from "~/components/ui/theme";
 import { renderReactStory } from "../render-react-story";
 
-export interface ResponsiveFrameOptions {
+interface ResponsiveFrameOptions {
   readonly padded?: boolean;
 }
 

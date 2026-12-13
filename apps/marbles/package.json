@@ -84,6 +84,7 @@
     "test": "bun --bun vitest run --project unit",
     "test:integration": "bun --bun vitest run --project integration --no-file-parallelism",
     "test:package": "bun --bun vitest run --project package",
+    "test:stories": "bun --bun vitest run --project stories",
     "test:watch": "bun --bun vitest --project unit",
     "typecheck": "tsc --noEmit"
   },

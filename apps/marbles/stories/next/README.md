@@ -1,57 +1,13 @@
-# Marbles TUI · Adoption audit
+# Next — Future Design Explorations
 
-**Implementation update** — The [interactive client](../../src/tui/app.tsx) now opens Control Room. [Run and Step](../../src/tui/views/workflow.tsx) share the dashboard connection, commands and Feed. The [dashboard guide](../../README.md#dashboard) describes the live controls. The audit below records the starting point and the accepted Textbook examples. Keep simulations in the stories. The live reports use measured run durations, usage and outcomes. Compare runs shows consecutive executions of a workflow without attributing the difference to an experiment.
+This folder holds **unbuilt** TUI design explorations for Marbles in Textbook. All data and actions in `stories/next/` are simulated.
 
-## Current client
+> **Graduation rule:** Once an exploration ships in `src/`, its `stories/next/` prototype is deleted so Textbook never drifts into duplicate views.
 
-Use [Views / Control Room](../views/control-room.stories.tsx) in Textbook for the production shell. These stories replay keyboard navigation against sample client data. [Blocks / Control Room](../blocks/control-room.stories.tsx) isolates the dashboard summary, Activity, In progress, cost ribbon and workflow map. The Next stories and earlier dashboard examples remain available for comparison.
+## Active Explorations
 
-The client applies the selected theme across views. Activity marks posts received between visits in the same session. Run and Step use measured intervals, a bounded stream and the selected workspace's live controls. The table below records the original migration audit.
-
-## Scope
-
-On 2026-12-13, npm reported `@foundry.sh/marbles` 0.0.5 as latest. The release baseline here is [marbles-v0.0.5](https://github.com/Francois-Esquire/foundry/tree/marbles-v0.0.5/apps/marbles) at `21c61894d`. I compared the tagged source with this worktree and the local `origin/main` snapshot at `7e42bf045`. This is a source and renderer audit. It does not establish the version or behavior of any particular deployed daemon.
-
-The released [dashboard](../../src/tui/views/dashboard.tsx) has four main tabs, Dashboard, Catalog, Feed and Usage. The new views use sample data. In the prototype, only Docs Refresh opens the interactive map. R-214 and R-207 are two runs of that workflow. Test examples and Review diff are two steps of R-214. Their shared track represents depth. The bars show whether work overlapped.
-
-## Textbook review path
-
-These links use the default local Textbook address. The accepted set contains 30 entries. Earlier explorations remain available separately.
-
-| Area | Stories |
-| --- | --- |
-| Dashboard | [Foundry](http://localhost:8008/?story=next-control-room--dashboard) · [Global](http://localhost:8008/?story=next-control-room--dashboard-global) · [Narrow](http://localhost:8008/?story=next-control-room--dashboard-narrow) · [Workspace picker](http://localhost:8008/?story=next-control-room--dashboard-workspace-picker) |
-| Activity | [Thread](http://localhost:8008/?story=next-activity-feed--thread) · [Approval](http://localhost:8008/?story=next-control-room--dashboard-approval) · [Result](http://localhost:8008/?story=next-control-room--dashboard-result) |
-| Find and configure | [Command menu](http://localhost:8008/?story=next-control-room--command-menu) · [Resource preview](http://localhost:8008/?story=next-control-room--resource-preview) · [Settings](http://localhost:8008/?story=next-control-room--settings) |
-| Work | [Queue](http://localhost:8008/?story=next-control-room--work) · [Horizon](http://localhost:8008/?story=next-control-room--work-horizon) · [Run](http://localhost:8008/?story=next-workflow--run) · [Completed run](http://localhost:8008/?story=next-workflow--completed-run) |
-| Inside a run | [Read flags](http://localhost:8008/?story=next-workflow--read-flags) · [Write diff](http://localhost:8008/?story=next-workflow--write-diff) · [Test examples](http://localhost:8008/?story=next-workflow--step-thread) · [Steering](http://localhost:8008/?story=next-workflow--steering) · [Review diff](http://localhost:8008/?story=next-workflow--review-diff) · [Push](http://localhost:8008/?story=next-workflow--push) |
-| Resources | [Library](http://localhost:8008/?story=next-control-room--library) · [Artifacts](http://localhost:8008/?story=next-control-room--artifacts) · [Infrastructure](http://localhost:8008/?story=next-control-room--infrastructure) · [Agent coverage](http://localhost:8008/?story=next-control-room--agent-coverage) |
-| Reports | [Usage](http://localhost:8008/?story=next-control-room--usage) · [Cost drivers](http://localhost:8008/?story=next-control-room--cost-drivers) · [Task spend](http://localhost:8008/?story=next-control-room--task-spend) · [Project mix](http://localhost:8008/?story=next-control-room--project-ribbon) · [Insights](http://localhost:8008/?story=next-control-room--insights) · [Experiments](http://localhost:8008/?story=next-control-room--workflow-experiments) |
-
-## What to carry forward
-
-| Destination | Working behavior to preserve | Gap before promotion |
+| Story Group | Folder | What It Explores |
 | --- | --- | --- |
-| Header and search | [Workspace attachment, refresh and recovery](../../src/tui/interactive.ts), [workspace scope](../../src/tui/state/workspace-scope.ts), search, help and contextual commands | Route results by workspace and resource identity. Restore query, highlighted result and scroll position on Back. Global can show other workspaces’ runs and triggers. Select the owning workspace before controlling those runs. |
-| Dashboard and Activity | [Operating metrics and schedules](../../src/tui/state/operating-model.ts), [Feed selection and answers](../../src/tui/state/use-feed.ts), questions, media, results, cancellation and errors | Replace sample posts and synthetic unread markers. Define what counts as seen across focus changes, restarts and workspace switches. Keep questions accessible on narrow screens. |
-| Work and Run | [Nested steps and activities](../../src/tui/state/dashboard-tree.ts), [selection and missing targets](../../src/tui/state/dashboard-model.ts), run details, inputs, results, failures, logs, pause, resume, cancel and stop activity | Replace fixed IDs and five positions with stable step paths. Distinguish queued jobs from scheduled starts. Retain separate rows for harness activity and linked runs. |
-| Step thread | [Stream and media](../../src/tui/views/inspector.tsx), [live targets](../../src/tui/state/inspector.ts), [send and resume](../../src/tui/state/use-dashboard.ts) | Preserve exact target selection, stop following when reading older output, and restore position. Streaming and tool retrieval are gated on the local run. A bounded stream is insufficient for a complete chat history. |
-| Library | [Catalog and trigger details](../../src/tui/views/dashboard-catalog.tsx), [argument form](../../src/tui/views/launch.tsx), run now, enable, disable, delete and filter to runs | Keep ownership and action availability. Route a successful launch to the exact returned run. Preserve argument validation and failed launches. |
-| Artifacts and Infrastructure | [Existing resource commands](../../src/cli/resource-runner.ts) can list and inspect artifacts, sandboxes, sessions and runs | The prototype derives files from posted items and capacity from examples. Use the process client for inventory. Separate registered capabilities from live availability and handle empty or unavailable sources. |
-| Usage and Insights | [Usage totals](../../src/model/usage.ts), [account limits and pricing](../../src/tui/views/dashboard-usage.tsx), workflow rankings and durations | Preserve currencies, estimates, missing attribution, account refresh and unpriced work. Do not sum inclusive and direct step costs together. Define task attribution, delivery, regression and intervention metrics before showing them as live. |
-| Settings and recovery | [Startup, onboarding and failure screens](../../src/tui/app.tsx), saved theme, workspace selection, diagnostics, keyboard help and hosted quit behavior | The new gear only toggles session preferences. The release saves theme and supports provider onboarding. The current branch also has [provider management and workspace configuration](../../src/components/blocks/settings-panel.tsx). Preserve both in the transition. |
-
-## Three contracts to settle first
-
-1. **Timing and hierarchy.** The [snapshot builder](../../src/workspace/snapshot.ts) reads step start and completion times, then gives [StepSnapshot](../../src/model/dashboard.ts) formatted elapsed text. Expose optional numeric bounds. Use parentage for indentation and measured intervals for overlap. The [executor](../../src/lib/runs/tree.ts) knows series and parallel modes. Carry that relationship through explicitly when available. Missing timing should leave a status row without a fabricated bar. Separate waiting from active time only when supported by actual events.
-2. **Input and approval identity.** Preserve the workspace, run, step and live work ID for steering. Revalidate on send. Keep the draft if work ends. Distinguish interrupting a turn, process stdin and resuming work. For decisions, use the step’s awaiting entry IDs and the actual [Feed snapshot](../../src/lib/feed/read.ts). The [stream](../../src/lib/runs/thread.ts) carries a harness approval ID while the [Feed publisher](../../src/lib/feed/index.ts) creates a separate entry ID. Never guess by title. Show the actual choices and [permission lifetime](../../src/lib/sandbox/interaction-prompts.ts). A deferred grant applies to future work. The prototype’s Hold is a local interaction.
-3. **History and selection.** [The reader](../../src/tui/hooks/use-run-stream.ts) restarts when the run or selected step changes. [The display buffer](../../src/tui/state/run-stream.ts) keeps 200 structured items and a 12-line plain text tail. Test re-entry, replay, duplicate events, disconnected sessions and sent guidance before treating this as a durable transcript. Preserve the selected branch across snapshot refreshes.
-
-## Recommended order
-
-1. **Open real runs in the new layout.** Keep [the app entry](../../src/tui/app.tsx) and [dashboard controller](../../src/tui/state/use-dashboard.ts). Move presentation into prop-driven components under `src/components/`. Build their models in `src/tui/state/` and compose them in `src/tui/views/`. Textbook owns the sample workflow and simulated actions. Start read-only with sequential, parallel, deep, failed, cancelled and timing-unavailable cases.
-2. **Complete the interaction loop.** Reuse [RunActions](../../src/tui/state/run-actions.ts) and Feed answer delivery. Test two simultaneous targets, a target ending mid-draft, a decision resolved elsewhere, hidden choices and a workspace switch. Require explicit selection when more than one target accepts input. Verify the workflow engine determines when Push starts.
-3. **Make the new shell the entry point.** Wire the workspace picker and command menu into the [existing command table](../../src/tui/state/dashboard-commands.ts) and [reducer](../../src/tui/state/dashboard-state.ts). Keep the inspector and existing screens reachable for unported actions. Exercise startup → launch → observe → intervene → inspect output → return, including a narrow terminal and a reconnect.
-4. **Remove duplication after parity.** Retire the old tab strip, duplicated input handlers and redundant layout code only after their replacement paths pass. Preserve standalone Feed, help, diagnostics, read-only modes and onboarding. Keep the older design experiments available for reuse.
-
-The first release decision should be whether the real run and step experience can replace the existing inspector without losing any action. The dashboard can follow independently of the experimental analytics.
+| `Next/Experiments` | [`experiments/`](./experiments/experiments.stories.tsx) | Workflow A/B replay lab comparing candidate policies against saved cases before shadow testing. |
+| `Next/Operations` | [`ops/`](./ops/ops.stories.tsx) | Horizontal multi-workspace time-ruler `Timeline`, "While you were away" `Briefing`, and future operational analytics (`Environments`, `Quality`, `Autonomy`, `Progress`, `Capacity`, `Health`). |
+| `Next/Skills Library` | [`skills-library/`](./skills-library/skills-library.stories.tsx) | Browsing Global (`~/.foundry`) vs. Workspace skills & definitions with scope badges and inline `RecentRunsList` history in detail view. |

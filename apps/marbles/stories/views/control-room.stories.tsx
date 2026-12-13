@@ -12,6 +12,7 @@ import { controlInventory, controlSnapshot } from "../fixtures/control-room";
 import { scenarioSnapshot } from "../fixtures/inspector";
 import { sampleReport } from "../fixtures/provider-usage";
 import { ignore, renderFrame } from "../frame";
+import { defineStory } from "../story";
 import { type Replay, ReplayKeys, type StoryKey } from "./replay-keys";
 
 export default defineStories({
@@ -210,7 +211,34 @@ function page(id: Page, shows: string = PAGES[id].label) {
   });
 }
 
-export const Dashboard = page("dashboard", "In progress");
+function assertCondition(condition: boolean, message: string): void {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+export const Dashboard = defineStory({
+  description: `Open ${PAGES.dashboard.label} in the production shell.`,
+  name: PAGES.dashboard.label,
+  async play(ctx) {
+    await ctx.see("Activity");
+    await ctx.see("In progress");
+    await ctx.press("space");
+    await ctx.see("Merge them into");
+    await ctx.press(menu);
+    await ctx.see("Search");
+    await ctx.type("work");
+    await ctx.press("enter");
+    await ctx.see("Work 5");
+    await ctx.keys("escape", "escape", "escape");
+    await ctx.see("In progress");
+    const svg = await ctx.snapshot("overview");
+    assertCondition(svg.includes("<svg"), "expected SVG snapshot output");
+  },
+  render: screen([], "In progress"),
+  tags: ["control-room", "overview"],
+  viewport: { height: 34, width: 112 },
+});
 export const Work = page("work");
 export const Activity = page("activity");
 export const Horizon = page("horizon");
@@ -251,6 +279,42 @@ export const Expanded = story({
 const run = ["tab", "enter"];
 const step = [...run, "down", "down", "enter"];
 export const Run = story({ name: "Run", render: screen(run, "Write changes") });
+export const Workflow = defineStory({
+  description:
+    "Interactive workflow run map: inspect a step, view run facts, and return.",
+  name: "Workflow",
+  async play(ctx) {
+    await ctx.see("Write changes");
+    await ctx.press("enter");
+    await ctx.see("Update documentation");
+    await ctx.press("o");
+    await ctx.see("Run            : run-104");
+    await ctx.keys("escape", "escape");
+    await ctx.see("Write changes");
+    const svg = await ctx.snapshot("workflow");
+    assertCondition(svg.includes("<svg"), "expected SVG snapshot output");
+  },
+  render: screen(run, "Write changes"),
+  tags: ["control-room", "workflow"],
+  viewport: { height: 34, width: 112 },
+});
+export const Narrow = defineStory({
+  description:
+    "Narrow Control Room layout switching between Activity and In progress with Tab.",
+  name: "Narrow",
+  async play(ctx) {
+    await ctx.see("Activity");
+    await ctx.press("tab");
+    await ctx.see("In progress");
+    await ctx.press("tab");
+    await ctx.see("Activity");
+    const svg = await ctx.snapshot("narrow");
+    assertCondition(svg.includes("<svg"), "expected SVG snapshot output");
+  },
+  render: screen([], "Activity", { height: 24, width: 76 }),
+  tags: ["control-room", "responsive"],
+  viewport: { height: 24, width: 76 },
+});
 export const Facts = story({
   name: "Run details",
   render: screen([...run, "o"], "Observed steps"),

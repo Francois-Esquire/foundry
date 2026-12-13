@@ -1,5 +1,5 @@
 import { RGBA } from "@opentui/core";
-import { act } from "react";
+import { act, useCallback, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import { clientInventory } from "~/tui/client-inventory";
@@ -10,6 +10,7 @@ import type {
   InventoryLoadOptions,
 } from "~/tui/state/control-room/inventory";
 import type { RunActions } from "~/tui/state/run-actions";
+import type { AnswerHandler } from "~/tui/state/use-feed";
 import { applyTheme, terminalTheme } from "~/tui/theme";
 import { DashboardView } from "~/tui/views/dashboard";
 import { sampleReport } from "../stories/fixtures/provider-usage";
@@ -509,4 +510,239 @@ test("projects real control-plane inventory without boolean text corruption and 
   await press(ui, "RETURN");
   const agents = await frameWith(ui, "claude-code / claude-sonnet-5-5");
   expect(agents, "shows registered agent route").toContain("writer");
+});
+
+test("command menu isolates input from an expanded approval, opens a run, and respects workspace changes", async () => {
+  const answer = vi.fn();
+  const [foundryRun] = dashboardSnapshot.runs;
+  if (!foundryRun) {
+    throw new Error("Missing foundry run");
+  }
+  const handbookSnapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    feed: [],
+    runs: [
+      {
+        ...foundryRun,
+        id: "run-handbook",
+        name: "handbook-sync",
+        workspace: { id: "ws-handbook", name: "handbook" },
+      },
+    ],
+    workspace: "handbook",
+    workspaceId: "ws-handbook",
+  };
+  let switchWorkspace: () => void = () => {
+    throw new Error("not mounted");
+  };
+  function Terminal() {
+    const [snapshot, setSnapshot] = useState(dashboardSnapshot);
+    switchWorkspace = () => setSnapshot(handbookSnapshot);
+    return (
+      <DashboardView
+        actions={actions()}
+        hosted={{
+          state: "ready",
+          workspaces: [
+            {
+              config: null,
+              id: "ws-foundry",
+              root: "/foundry",
+              state: "ready",
+            },
+            {
+              config: null,
+              id: "ws-handbook",
+              root: "/handbook",
+              state: "ready",
+            },
+          ],
+        }}
+        onAnswer={answer}
+        onClose={close}
+        snapshot={snapshot}
+      />
+    );
+  }
+
+  const ui = await mount(<Terminal />, { height: 28, width: 100 });
+  await press(ui, " ");
+  const expanded = ui.captureCharFrame();
+  expect(expanded, "expanded approval shows choices").toContain("merge");
+
+  await search(ui, "w1qz");
+  expect(ui.captureCharFrame(), "unmatched query shows No matches").toContain(
+    "No matches"
+  );
+  await press(ui, "ESCAPE");
+  expect(
+    answer,
+    "typing inside search did not trigger feed choice"
+  ).not.toHaveBeenCalled();
+  expect(
+    ui.captureCharFrame(),
+    "closing search restores the untouched approval"
+  ).toBe(expanded);
+
+  await search(ui, "run-104");
+  await press(ui, "RETURN");
+  expect(
+    ui.captureCharFrame(),
+    "opening a run from search enters the run map"
+  ).toContain("Write changes");
+
+  await act(async () => switchWorkspace());
+  await flush(ui);
+  await search(ui, "run-104");
+  expect(
+    ui.captureCharFrame(),
+    "previous workspace run is absent after switching workspaces"
+  ).toContain("No matches");
+});
+
+test("Work keeps the selected run when a sibling run settles and changes order", async () => {
+  const [firstRun] = dashboardSnapshot.runs;
+  if (!firstRun) {
+    throw new Error("Missing first run");
+  }
+  const secondRun = {
+    ...firstRun,
+    id: "run-105",
+    name: "cache-isolation",
+    started: "14:31:50",
+    steps: [
+      {
+        children: [],
+        elapsed: "9s",
+        id: "isolate",
+        name: "Isolate cache",
+        status: "running" as const,
+      },
+    ],
+  };
+  const initialSnapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    runs: [firstRun, secondRun, ...dashboardSnapshot.runs.slice(1)],
+  };
+  const settledSnapshot: DashboardSnapshot = {
+    ...initialSnapshot,
+    runs: [
+      secondRun,
+      { ...firstRun, status: "complete" },
+      ...dashboardSnapshot.runs.slice(1),
+    ],
+  };
+
+  let settleSibling: () => void = () => {
+    throw new Error("not mounted");
+  };
+  function Terminal() {
+    const [snapshot, setSnapshot] = useState(initialSnapshot);
+    settleSibling = () => setSnapshot(settledSnapshot);
+    return <DashboardView onClose={close} snapshot={snapshot} />;
+  }
+
+  const ui = await mount(<Terminal />, { height: 28, width: 100 });
+  await search(ui, "work");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "Work lists both running runs").toContain(
+    "cache-isolation"
+  );
+  await press(ui, "ARROW_DOWN");
+
+  await act(async () => settleSibling());
+  await flush(ui);
+
+  await press(ui, "RETURN");
+  expect(
+    ui.captureCharFrame(),
+    "selected run stayed on cache-isolation after sibling settled"
+  ).toContain("Isolate cache");
+});
+
+test("answered feed request stays closed when revisiting a run", async () => {
+  const answer = vi.fn();
+  const awaitingSnapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    feed: dashboardSnapshot.feed.map((post) =>
+      post.id === "feed-merge" ? { ...post, step: "write" } : post
+    ),
+    runs: dashboardSnapshot.runs.map((run) => ({
+      ...run,
+      steps: run.steps.map((parent) => ({
+        ...parent,
+        children: parent.children.map((child) =>
+          child.id === "write"
+            ? {
+                ...child,
+                attention: "question" as const,
+                awaiting: ["feed-merge"],
+              }
+            : child
+        ),
+      })),
+    })),
+  };
+
+  const host = actions();
+  function Terminal() {
+    const [snapshot, setSnapshot] = useState(awaitingSnapshot);
+    const handleAnswer = useCallback<AnswerHandler>(async (id, value) => {
+      answer(id, value);
+      const label = typeof value === "string" ? value : value.choice;
+      setSnapshot((current) => ({
+        ...current,
+        feed: current.feed.map((post) =>
+          post.id === id && post.input
+            ? {
+                ...post,
+                input: {
+                  ...post.input,
+                  answer: label,
+                  status: "answered" as const,
+                },
+              }
+            : post
+        ),
+      }));
+    }, []);
+    return (
+      <DashboardView
+        actions={host}
+        onAnswer={handleAnswer}
+        onClose={close}
+        snapshot={snapshot}
+      />
+    );
+  }
+
+  const ui = await mount(<Terminal />, { height: 28, width: 100 });
+  await search(ui, "write");
+  await press(ui, "RETURN");
+  expect(
+    ui.captureCharFrame(),
+    "open request is visible before answering"
+  ).toContain("Merge the docs update?");
+
+  await press(ui, "i");
+  await press(ui, "2");
+  expect(answer, "declined choice submitted once").toHaveBeenCalledWith(
+    "feed-merge",
+    "hold"
+  );
+
+  await press(ui, "h");
+  await search(ui, "write");
+  await press(ui, "RETURN");
+  expect(
+    ui.captureCharFrame(),
+    "answered request is no longer shown as open when revisiting the step"
+  ).not.toContain("Merge the docs update?");
+
+  await press(ui, "i");
+  await press(ui, "1");
+  expect(
+    answer,
+    "revisiting does not allow re-answering"
+  ).toHaveBeenCalledTimes(1);
 });
