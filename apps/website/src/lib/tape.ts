@@ -1,4 +1,4 @@
-export interface TapeParams {
+interface TapeParams {
   color: string;
   opacity?: number;
   roughness?: number;
@@ -18,12 +18,7 @@ function round(value: number) {
   return Math.round(value * 10) / 10;
 }
 
-export function tapeSvg({
-  color,
-  opacity = 0.36,
-  roughness = 1.5,
-  seed,
-}: TapeParams) {
+function tapeSvg({ color, opacity = 0.36, roughness = 1.5, seed }: TapeParams) {
   const next = rng(seed);
   const topLeft = round(2 + next() * 1.8);
   const topRight = round(2 + next() * 1.8);
@@ -74,7 +69,7 @@ export function tapeSvg({
   return `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="32" viewBox="0 0 120 32" preserveAspectRatio="none"><defs><filter id="${filterId}" x="-5%" y="-12%" width="110%" height="124%" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.14 0.34" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="${roughness}" xChannelSelector="R" yChannelSelector="G"/></filter></defs><g filter="url(#${filterId})"><path d="${shape}" fill="${color}" fill-opacity="${opacity}"/><path d="M11 ${sheenY}L109 ${sheenY}" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.2"/><path d="M11 ${baseY}L109 ${baseY}" stroke="#1c1a17" stroke-opacity="0.09" stroke-width="0.9"/></g></svg>`;
 }
 
-export function tapeDataUri(params: TapeParams) {
+function tapeDataUri(params: TapeParams) {
   return `url("data:image/svg+xml,${encodeURIComponent(tapeSvg(params))}")`;
 }
 
