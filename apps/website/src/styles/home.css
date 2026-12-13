@@ -438,7 +438,7 @@
   accent-color: var(--ink);
   cursor: pointer;
 }
-.triggers span {
+.triggers label > span {
   font: italic clamp(23px, 2vw, 32px) / 1.15 var(--book);
 }
 .triggers input:checked + span {

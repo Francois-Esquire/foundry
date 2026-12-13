@@ -13,7 +13,12 @@
     },
     {
       "source": "/blog/teaching-a-kite-to-fly",
-      "destination": "/field-notes/teaching-a-kite-to-fly/",
+      "destination": "/field-notes/how-many-kites-can-you-fly/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/teaching-a-kite-to-fly",
+      "destination": "/field-notes/how-many-kites-can-you-fly/",
       "permanent": true
     },
     {

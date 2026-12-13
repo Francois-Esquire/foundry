@@ -59,7 +59,7 @@ Imagine clipping four clothespins to the board. A ticket takes a pin when an age
 
 In Marbles, **[defineConfig](https://francois-esquire.github.io/foundry/marbles/core/configuration)** `pools` limits how many runs execute simultaneously. That limit alone gives the pin back the second the coding run finishes, even while the pull request still sits unreviewed.
 
-To enforce a real work-in-progress limit across review, track tickets in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)** and keep each task `active` until review finishes. Claim the next ready task atomically with `expectedRevision` and `requireReady` so two concurrent dispatchers cannot grab the last slot.
+To enforce a real work-in-progress limit across review, track tickets in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)** and keep each task `active` until review finishes. Run `claimNext` through a single serialized dispatcher (such as a concurrency-1 pool in `defineConfig`) so the global cap of four holds across different tickets, while `expectedRevision` and `requireReady` keep two writers from claiming the same ticket.
 
 Save this dispatcher step as `.foundry/marbles/dispatch.ts`.
 

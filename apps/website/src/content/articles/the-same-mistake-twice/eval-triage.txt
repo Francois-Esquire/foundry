@@ -3,6 +3,7 @@ import {
   artifact,
   feed,
   prompt,
+  run,
   skills,
   step,
 } from "@foundry.sh/marbles";
@@ -39,10 +40,23 @@ export const evalTriage = step("eval-triage").do(async () => {
   const rows: string[] = [];
 
   for (const [sentence, expected] of cards) {
-    const reply = await helper.generate(prompt`${releaseTriage}\n\n${sentence}`);
-    rows.push(
-      `### ${expected.toUpperCase()}\nInput: ${sentence}\nReply: ${reply.text.trim()}`
-    );
+    try {
+      const reply = await helper.generate(
+        prompt`${releaseTriage}\n\n${sentence}`
+      );
+      const text = reply.text.trim() || "(empty reply)";
+      rows.push(
+        `### ${expected.toUpperCase()}\nInput: ${sentence}\nReply: ${text}`
+      );
+    } catch (error) {
+      if (run.signal?.aborted) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      rows.push(
+        `### ${expected.toUpperCase()}\nInput: ${sentence}\nError: ${message}`
+      );
+    }
   }
 
   const body = rows.join("\n\n");

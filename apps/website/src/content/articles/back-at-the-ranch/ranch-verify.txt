@@ -12,7 +12,9 @@ import { z } from "zod";
 
 const changeInput = z.object({
   branch: z.string(),
-  commit: z.string(),
+  commit: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/i, "Pass a full 40-character commit SHA."),
   task: z.string(),
 });
 
@@ -29,7 +31,13 @@ const tests = step("ranch-tests")
   .input(changeInput)
   .do(({ commit }) =>
     workspace.current.git.withWorktree({ base: commit }, async () => {
-      const result = await run.exec(["bun", "run", "test"], { check: false });
+      const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
+        check: false,
+      });
+      const result =
+        install.exitCode === 0
+          ? await run.exec(["bun", "run", "test"], { check: false })
+          : install;
       return {
         exitCode: result.exitCode,
         output: `${result.stdout}${result.stderr}`.slice(-4000),
@@ -54,11 +62,6 @@ const review = step("ranch-review")
     })
   );
 
-const evidence = artifact({
-  name: "Verification report",
-  type: "text/markdown",
-});
-
 const verdict = step("ranch-verdict")
   .input(changeInput.extend({ review: findings, tests: testReport }))
   .do(async ({ commit, review: reviewResult, task, tests: testResult }) => {
@@ -68,6 +71,11 @@ const verdict = step("ranch-verdict")
       `Tests exited ${testResult.exitCode}.`,
       ...reviewResult.blockers.map((b) => `- ${b.file}: ${b.problem}`),
     ].join("\n");
+
+    const evidence = artifact({
+      name: `Verification ${task}`,
+      type: "text/markdown",
+    });
 
     const version = await feed.artifact(
       evidence,

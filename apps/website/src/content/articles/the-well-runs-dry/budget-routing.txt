@@ -4,7 +4,7 @@ import { agent, models, step, usage } from "@foundry.sh/marbles";
 const reviewer = agent({
   name: "reviewer",
   provider: "claude-code",
-  model: "claude-code/sonnet",
+  model: "sonnet",
   prompt: "Review the diff for regressions without editing files.",
 });
 
@@ -14,7 +14,7 @@ export const reviewInStep = step("review-in-step").do(async () => {
 
   const chosen =
     low && models.available({ provider: "codex" })
-      ? reviewer.extend({ provider: "codex" })
+      ? reviewer.extend({ provider: "codex", model: undefined })
       : reviewer;
 
   if (low && chosen === reviewer) {

@@ -2,7 +2,9 @@ import {
   type ChangeEvent,
   type SubmitEvent,
   useCallback,
+  useEffect,
   useId,
+  useRef,
   useState,
 } from "react";
 import { Evidence } from "./evidence";
@@ -34,13 +36,33 @@ const cases = [
 export function Run() {
   const [index, select] = useState(0);
   const [decision, decide] = useState("");
+  const [mounted, setMounted] = useState(false);
+  const focusTarget = useRef<"approve" | "reset" | null>(null);
+  const approveButton = useRef<HTMLButtonElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
   const name = useId();
   const history = cases[index];
   const passed = index === 0;
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (focusTarget.current === "reset" && decision) {
+      resetButton.current?.focus();
+      focusTarget.current = null;
+    } else if (focusTarget.current === "approve" && !decision && passed) {
+      approveButton.current?.focus();
+      focusTarget.current = null;
+    }
+  }, [decision, passed]);
+
   const sendBack = useCallback((event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const note = String(new FormData(event.currentTarget).get("note")).trim();
     if (note) {
+      focusTarget.current = "reset";
       decide(`Returned to the builder with your note: "${note}"`);
     }
   }, []);
@@ -49,11 +71,13 @@ export function Run() {
     decide("");
   }, []);
   const approve = useCallback(() => {
+    focusTarget.current = "reset";
     decide(
       "Approved. The delivery step pushes this pinned commit and opens the pull request."
     );
   }, []);
   const reset = useCallback(() => {
+    focusTarget.current = "approve";
     decide("");
   }, []);
   return (
@@ -121,6 +145,7 @@ export function Run() {
           <label>
             Review note
             <input
+              disabled={!mounted}
               maxLength={180}
               name="note"
               pattern={".*\\S.*"}
@@ -129,17 +154,28 @@ export function Run() {
             />
           </label>
           <div className="actions">
-            <button className="button" onClick={approve} type="button">
+            <button
+              className="button"
+              disabled={!mounted}
+              onClick={approve}
+              ref={approveButton}
+              type="button"
+            >
               Approve this patch
             </button>
-            <button className="text-link" type="submit">
+            <button className="text-link" disabled={!mounted} type="submit">
               Send back with note ↗
             </button>
           </div>
         </form>
       )}
       {decision && (
-        <button className="text-link" onClick={reset} type="button">
+        <button
+          className="text-link"
+          onClick={reset}
+          ref={resetButton}
+          type="button"
+        >
           Try another decision ↺
         </button>
       )}

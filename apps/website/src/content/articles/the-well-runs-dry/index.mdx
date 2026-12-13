@@ -48,7 +48,7 @@ You can put that budget check in one of two places, depending on whether the dec
 
 ### Switch inside a step
 
-Start by pinning a default `provider` and `model` on the agent itself. Inside the step, read `usage.share("claude-code", "weekly")`, check whether a fallback provider is configured with `models.available(...)`, and either switch with `.extend(...)` or pause the run when no fallback exists.
+Start by pinning a default `provider` and provider-local `model` on the agent itself. Inside the step, read `usage.share("claude-code", "weekly")`, check whether a fallback provider is configured with `models.available(...)`, and either switch with `.extend({ provider: "codex", model: undefined })` (clearing the Claude model so Codex uses its default) or pause the run when no fallback exists.
 
 <Snippet passage source={source} start="const reviewer" end="});" />
 
