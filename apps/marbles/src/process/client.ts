@@ -37,6 +37,7 @@ import {
 import { readProcess, STATE_MODE } from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
+  changedParamsSchema,
   DAEMON_METHODS,
   GENERATION_STOP_TIMEOUT_MS,
   type HelloResult,
@@ -64,6 +65,8 @@ export interface AttachOptions {
 }
 
 export interface SubscriptionHandlers {
+  readonly changed?: () => void;
+  readonly generation?: () => void;
   readonly line?: (line: string) => void;
   readonly workspace?: (summary: WorkspaceSummary) => void;
 }
@@ -296,28 +299,41 @@ function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
 interface Opened {
   readonly channel: Channel;
   readonly hello: HelloResult;
+  readonly sendSub: (method: string, id: string) => void;
   readonly subscriptions: Map<string, Set<SubscriptionHandlers>>;
 }
 
 function deliver(
+  sendSub: (method: string, id: string) => void,
   subscriptions: Map<string, Set<SubscriptionHandlers>>,
   method: string,
   params: unknown
 ): void {
+  const emit = (id: string, call: (handler: SubscriptionHandlers) => void) => {
+    for (const handler of subscriptions.get(id) ?? []) {
+      call(handler);
+    }
+  };
   if (method === CLIENT_NOTIFICATIONS.line) {
     const parsed = lineParamsSchema.safeParse(params);
     if (parsed.success && parsed.data.id !== undefined) {
-      for (const handler of subscriptions.get(parsed.data.id) ?? []) {
-        handler.line?.(parsed.data.line);
-      }
+      emit(parsed.data.id, (h) => h.line?.(parsed.data.line));
     }
-    return;
-  }
-  if (method === CLIENT_NOTIFICATIONS.workspace) {
+  } else if (method === CLIENT_NOTIFICATIONS.workspace) {
     const parsed = workspaceSummarySchema.safeParse(params);
     if (parsed.success) {
-      for (const handler of subscriptions.get(parsed.data.id) ?? []) {
-        handler.workspace?.(parsed.data);
+      emit(parsed.data.id, (h) => h.workspace?.(parsed.data));
+    }
+  } else if (method === CLIENT_NOTIFICATIONS.changed) {
+    const parsed = changedParamsSchema.safeParse(params);
+    if (parsed.success) {
+      emit(parsed.data.workspace, (h) => h.changed?.());
+    }
+  } else if (method === CLIENT_NOTIFICATIONS.generation) {
+    for (const [id, handlers] of [...subscriptions]) {
+      sendSub(DAEMON_METHODS.subscribe, id);
+      for (const handler of handlers) {
+        handler.generation?.();
       }
     }
   }
@@ -326,8 +342,14 @@ function deliver(
 async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
   const socket = await dial(layout.socket);
   const subscriptions = new Map<string, Set<SubscriptionHandlers>>();
-  const channel = new Channel(socketTransport(socket), {
-    notification: (method, params) => deliver(subscriptions, method, params),
+  let subTurn: Promise<unknown> = Promise.resolve();
+  const sendSub = (method: string, id: string): void => {
+    subTurn = subTurn
+      .then(() => channel.request(method, { id }))
+      .catch(() => undefined);
+  };
+  const channel: Channel = new Channel(socketTransport(socket), {
+    notification: (m, p) => deliver(sendSub, subscriptions, m, p),
   });
   try {
     const hello = helloResultSchema.parse(
@@ -337,7 +359,7 @@ async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
         "the Marbles process's hello"
       )
     );
-    return { channel, hello, subscriptions };
+    return { channel, hello, sendSub, subscriptions };
   } catch (error) {
     channel.close();
     throw error;
@@ -611,7 +633,7 @@ async function waitUntil(
 }
 
 function clientOver(
-  { channel, hello, subscriptions }: Opened,
+  { channel, hello, sendSub, subscriptions }: Opened,
   layout: Layout
 ): MarblesClient {
   async function command<K extends CommandMethod>(
@@ -649,9 +671,7 @@ function clientOver(
       if (!set) {
         set = new Set();
         subscriptions.set(id, set);
-        channel
-          .request(DAEMON_METHODS.subscribe, { id })
-          .catch(() => undefined);
+        sendSub(DAEMON_METHODS.subscribe, id);
       }
       set.add(handlers);
       return () => {
@@ -659,9 +679,7 @@ function clientOver(
         current?.delete(handlers);
         if (current?.size === 0) {
           subscriptions.delete(id);
-          channel
-            .request(DAEMON_METHODS.unsubscribe, { id })
-            .catch(() => undefined);
+          sendSub(DAEMON_METHODS.unsubscribe, id);
         }
       };
     },

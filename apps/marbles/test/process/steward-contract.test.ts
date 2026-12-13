@@ -167,6 +167,7 @@ const registered = new Promise<void>((resolve) => {
   resolveRegistered = resolve;
 });
 let peers: { id: string; pid: number; started: string | null }[] = [];
+const closedClients: string[] = [];
 let retiring = false;
 let nextReqId = 1;
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
@@ -225,7 +226,7 @@ function waitForRetireRelease(): Promise<void> {
   });
 }
 
-async function handleClientRequest(method: string, params: unknown): Promise<unknown> {
+async function handleClientRequest(method: string, params: unknown, clientId?: string): Promise<unknown> {
   if (method === "mock.triggerReload") {
     return await request("steward.reload", params);
   }
@@ -235,14 +236,20 @@ async function handleClientRequest(method: string, params: unknown): Promise<unk
   if (method === "mock.peers") {
     return { genId, peers, pid: process.pid };
   }
+  if (method === "mock.closedClients") {
+    return { closedClients };
+  }
   if (method === "mock.crash") {
     setTimeout(() => process.exit(1), 10);
     return { crashing: true, genId, pid: process.pid };
   }
   if (method === "mock.notify") {
-    const p = (params ?? {}) as { kind: string; payload: unknown };
-    send({ method: p.kind, params: p.payload });
+    send({ method: "steward.notify", params });
     return { sent: true };
+  }
+  if (method === "mock.log") {
+    send({ method: "steward.log", params });
+    return { logged: true };
   }
   if (method === "mock.retryOnce") {
     if (takeControl("bounce-once") !== undefined) {
@@ -263,6 +270,7 @@ async function handleClientRequest(method: string, params: unknown): Promise<unk
     throw err;
   }
   return {
+    clientId: clientId ?? null,
     echoed: { method, params: params ?? null },
     genId,
     pid: process.pid,
@@ -328,8 +336,8 @@ async function handleRequest(method: string, params: unknown): Promise<unknown> 
     };
   }
   if (method === "clientRequest") {
-    const req = (params ?? {}) as { method: string; params?: unknown };
-    return handleClientRequest(req.method, req.params);
+    const req = (params ?? {}) as { clientId?: string; method: string; params?: unknown };
+    return handleClientRequest(req.method, req.params, req.clientId);
   }
   const unknown = new Error("unknown generation method: " + method) as Error & { code: string };
   unknown.code = "unknown_command";
@@ -392,6 +400,11 @@ socket.on("data", (chunk: string) => {
       const p = (msg.params ?? {}) as { peers?: typeof peers };
       peers = p.peers ?? [];
       writeFileSync(join(controlDir, "peers-" + genId), JSON.stringify(peers));
+    } else if (msg.method === "clientClosed") {
+      const p = (msg.params ?? {}) as { clientId?: string };
+      if (p.clientId) {
+        closedClients.push(p.clientId);
+      }
     }
   }
 });
@@ -412,10 +425,11 @@ describe("stateless steward black-box contract", () => {
   it("enforces lock exclusivity, serves hello/status/opaque pass-through/notifications, and shuts down cleanly", async () => {
     const home = testHome({ providers: false });
     const mockEntry = writeMockGeneration(home.path);
+    const logs: string[] = [];
     const daemon = await startDaemon({
       generationEntry: mockEntry,
       layout: home.layout,
-      print: () => undefined,
+      print: (line) => logs.push(line),
     });
     daemons.push(daemon);
 
@@ -473,26 +487,62 @@ describe("stateless steward black-box contract", () => {
       status.generations
     );
 
-    await wire.request(DAEMON_METHODS.subscribe, { id: "ws-opaque" });
+    const received2: { readonly method: string; readonly params: unknown }[] =
+      [];
+    const wire2 = await openWire(home.layout.socket, (method, params) => {
+      received2.push({ method, params });
+    });
+    const sub1 = (await wire.request(DAEMON_METHODS.subscribe, {
+      id: "ws-opaque",
+    })) as { readonly clientId: string };
+    const sub2 = (await wire2.request(DAEMON_METHODS.subscribe, {
+      id: "ws-other",
+    })) as { readonly clientId: string };
+    expect(sub1.clientId).toBeTruthy();
+    expect(sub2.clientId).not.toBe(sub1.clientId);
+
     await wire.request("mock.notify", {
-      kind: "line",
-      payload: { id: "ws-opaque", line: "hello line" },
+      method: CLIENT_NOTIFICATIONS.line,
+      params: { id: "ws-opaque", line: "hello unicast" },
+      to: sub1.clientId,
     });
     await wire.request("mock.notify", {
-      kind: "workspace",
-      payload: { id: "ws-opaque", state: "ready" },
+      method: CLIENT_NOTIFICATIONS.changed,
+      params: { workspace: "ws-opaque" },
+      to: "999999",
     });
+    await wire.request("mock.notify", {
+      method: CLIENT_NOTIFICATIONS.generation,
+      params: {},
+      to: "*",
+    });
+    await wire.request("mock.log", { line: "[ws-opaque] opaque log line" });
     await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(received2).toHaveLength(1), {
+      timeout: 5000,
+    });
     expect(received).toEqual([
       {
         method: CLIENT_NOTIFICATIONS.line,
-        params: { id: "ws-opaque", line: "hello line" },
+        params: { id: "ws-opaque", line: "hello unicast" },
       },
-      {
-        method: CLIENT_NOTIFICATIONS.workspace,
-        params: { id: "ws-opaque", state: "ready" },
-      },
+      { method: CLIENT_NOTIFICATIONS.generation, params: {} },
     ]);
+    expect(received2).toEqual([
+      { method: CLIENT_NOTIFICATIONS.generation, params: {} },
+    ]);
+    expect(logs).toContain("[ws-opaque] opaque log line");
+
+    wire2.close();
+    await vi.waitFor(
+      async () => {
+        const closed = (await wire.request("mock.closedClients")) as {
+          readonly closedClients: readonly string[];
+        };
+        expect(closed.closedClients).toContain(sub2.clientId);
+      },
+      { interval: 25, timeout: 5000 }
+    );
 
     await wire.request(DAEMON_METHODS.shutdown);
     await daemon.closed;

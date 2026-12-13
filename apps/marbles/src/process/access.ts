@@ -1,7 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { layout } from "~/layout";
-import type { WorkspaceConnection } from "~/model/connection";
-import type { MarblesClient } from "~/process/client";
-import { connect } from "~/process/client";
+import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
+import {
+  connect,
+  type MarblesClient,
+  ProcessMismatchError,
+} from "~/process/client";
 import type { WorkspaceHost } from "~/workspace/host";
 import type { HostOptions } from "~/workspace/open";
 import { resolveSource } from "~/workspace/source";
@@ -33,5 +37,52 @@ export async function attachToProcess(
     });
   } finally {
     client.close();
+  }
+}
+
+const RECONNECT_MIN_MS = 250;
+const RECONNECT_MAX_MS = 2000;
+
+export async function reconnectProcess(
+  source: string,
+  root: string,
+  signal: AbortSignal
+): Promise<
+  | { readonly attached: WorkspaceSummary; readonly client: MarblesClient }
+  | undefined
+> {
+  for (let backoff = RECONNECT_MIN_MS; !signal.aborted; ) {
+    let next: MarblesClient | undefined;
+    try {
+      await delay(backoff, undefined, { signal });
+      next = await connect({
+        layout: layout(),
+        start: false,
+        timeoutMs: RECONNECT_MAX_MS,
+      });
+      if (signal.aborted) {
+        next.close();
+        return;
+      }
+      const abort = () => next?.close();
+      signal.addEventListener("abort", abort, { once: true });
+      const attached = await next.attach(source, { root }).finally(() => {
+        signal.removeEventListener("abort", abort);
+      });
+      if (signal.aborted) {
+        next.close();
+        return;
+      }
+      return { attached, client: next };
+    } catch (error) {
+      next?.close();
+      if (signal.aborted) {
+        return;
+      }
+      if (error instanceof ProcessMismatchError) {
+        throw error;
+      }
+      backoff = Math.min(backoff * 2, RECONNECT_MAX_MS);
+    }
   }
 }

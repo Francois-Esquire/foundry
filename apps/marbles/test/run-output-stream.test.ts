@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelMessage } from "@foundry/workflows/channels";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RunOutput, runOutputStream } from "~/state/output";
+import { exitedPid, seedExecution, withExecutions } from "./helpers/executions";
 
 const descriptors = vi.hoisted(() => new Set<number>());
 
@@ -95,3 +96,41 @@ it.each([
     output.finish("completed");
   }
 );
+
+it("continues streaming across owner exit while SQLite holds the run, and ends when settled", async () => {
+  await withExecutions(root, (seeds) =>
+    seedExecution(seeds, { id: "rn-handover", status: "suspended" })
+  );
+  const file = join(root, "output", "rn-handover.jsonl");
+  await mkdir(join(root, "output"), { recursive: true });
+  await appendFile(
+    file,
+    `${JSON.stringify({ name: "flow", pid: exitedPid(), runId: "rn-handover", type: "start" })}\n${JSON.stringify({ chunk: { ...ORIGIN, path: ["flow", "greet"] }, text: "first ", type: "text" })}\n`
+  );
+  const reader = runOutputStream(root, "rn-handover").getReader();
+  const first = await reader.read();
+  expect(first.value).toMatchObject({
+    _tag: "chunk",
+    chunk: { payload: { kind: "text", text: "first " } },
+  });
+
+  const nextRead = reader.read();
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await appendFile(
+    file,
+    `${JSON.stringify({ chunk: { ...ORIGIN, path: ["flow", "greet"] }, text: "second", type: "text" })}\n`
+  );
+  const second = await nextRead;
+  expect(second.value).toMatchObject({
+    _tag: "chunk",
+    chunk: { payload: { kind: "text", text: "second" } },
+  });
+
+  await withExecutions(root, (seeds) =>
+    seedExecution(seeds, { id: "rn-handover", revision: 2, status: "complete" })
+  );
+  await expect(reader.read()).resolves.toEqual({
+    done: true,
+    value: undefined,
+  });
+});

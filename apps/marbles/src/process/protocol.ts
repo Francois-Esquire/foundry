@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 export const STEWARD_RETRY_RETIRING_CODE = "steward_retry_retiring";
 export const PEER_GONE_CODE = "peer_gone";
@@ -174,6 +174,9 @@ export const STEWARD_METHODS = {
 } as const;
 
 export const STEWARD_NOTIFICATIONS = {
+  clientClosed: "clientClosed",
+  log: "steward.log",
+  notify: "steward.notify",
   peers: "peers",
   stopping: "stopping",
 } as const;
@@ -187,12 +190,9 @@ export const GENERATION_METHODS = {
   stop: "stop",
 } as const;
 
-export const GENERATION_NOTIFICATIONS = {
-  line: "line",
-  workspace: "workspace",
-} as const;
-
 export const CLIENT_NOTIFICATIONS = {
+  changed: "changed",
+  generation: "generation",
   line: "line",
   workspace: "workspace",
 } as const;
@@ -308,4 +308,28 @@ export const peersNotificationSchema = z.object({
 export const lineParamsSchema = z.object({
   id: z.string().optional(),
   line: z.string(),
+});
+
+export const clientRequestParamsSchema = z.object({
+  clientId: z.string().min(1),
+  method: z.string().min(1),
+  params: z.unknown().optional(),
+});
+
+export const clientClosedParamsSchema = z.object({
+  clientId: z.string().min(1),
+});
+
+export const stewardNotifyParamsSchema = z.object({
+  method: z.string().min(1),
+  params: z.unknown().optional(),
+  to: z.string().min(1),
+});
+
+export const stewardLogParamsSchema = z.object({
+  line: z.string(),
+});
+
+export const changedParamsSchema = z.object({
+  workspace: z.string().min(1),
 });
