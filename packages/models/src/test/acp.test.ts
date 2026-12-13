@@ -3913,90 +3913,55 @@ describe("the generic ACP turn driver", () => {
     );
 
     const objSchema = z.object({ answer: z.number() });
-    const objPromise = generator.generateObject({
-      prompt: "Compute 2+2",
-      schema: objSchema,
-    });
-    await vi.waitFor(() => expect(peers).toHaveLength(2));
-    const peer2 = peers[1] as FakeAcpPeer;
-    await peer2.waitForPrompt();
-    peer2.emitUpdate({
-      content: { text: '{"answer":4}', type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
-    peer2.finishPrompt("end_turn");
-    const objResult = await objPromise;
-    expect(objResult.output).toEqual({ answer: 4 });
-    expect(existsSync(seenCwds[1] ?? "")).toBe(false);
-
-    const badJsonPromise = generator.generateObject({
-      prompt: "Bad json",
-      schema: objSchema,
-    });
-    await vi.waitFor(() => expect(peers).toHaveLength(3));
-    const peer3 = peers[2] as FakeAcpPeer;
-    await peer3.waitForPrompt();
-    peer3.emitUpdate({
-      content: { text: "not-json", type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
-    peer3.finishPrompt("end_turn");
-    await expect(badJsonPromise).rejects.toThrow("invalid structured output");
-    expect(existsSync(seenCwds[2] ?? "")).toBe(false);
-
-    const badSchemaPromise = generator.generateObject({
-      prompt: "Wrong type",
-      schema: objSchema,
-    });
-    await vi.waitFor(() => expect(peers).toHaveLength(4));
-    const peer4 = peers[3] as FakeAcpPeer;
-    await peer4.waitForPrompt();
-    peer4.emitUpdate({
-      content: { text: '{"answer":"four"}', type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
-    peer4.finishPrompt("end_turn");
-    await expect(badSchemaPromise).rejects.toThrow("invalid structured output");
-    expect(existsSync(seenCwds[3] ?? "")).toBe(false);
-
-    const fencedPromise = generator.generateObject({
-      prompt: "Fenced JSON",
-      schema: objSchema,
-    });
-    await vi.waitFor(() => expect(peers).toHaveLength(5));
-    const peer5 = peers[4] as FakeAcpPeer;
-    await peer5.waitForPrompt();
-    peer5.emitUpdate({
-      content: { text: '```json\n{"answer":7}\n```', type: "text" },
-      sessionUpdate: "agent_message_chunk",
-    });
-    peer5.finishPrompt("end_turn");
-    await expect(
-      fencedPromise,
-      "generateObject strips a single markdown JSON fence"
-    ).resolves.toMatchObject({ output: { answer: 7 } });
-    expect(existsSync(seenCwds[4] ?? "")).toBe(false);
-
-    const proseFencedPromise = generator.generateObject({
-      prompt: "Prose + fence",
-      schema: objSchema,
-    });
-    await vi.waitFor(() => expect(peers).toHaveLength(6));
-    const peer6 = peers[5] as FakeAcpPeer;
-    await peer6.waitForPrompt();
-    peer6.emitUpdate({
-      content: {
-        text: 'Sure, here is the JSON:\n```json\n{"answer":7}\n```',
-        type: "text",
-      },
-      sessionUpdate: "agent_message_chunk",
-    });
-    peer6.finishPrompt("end_turn");
-    await expect(
-      proseFencedPromise,
-      "generateObject still rejects prose surrounding fenced JSON"
-    ).rejects.toThrow("invalid structured output");
-    expect(existsSync(seenCwds[5] ?? "")).toBe(false);
+    const runObj = async (prompt: string, replyText: string) => {
+      const idx = peers.length;
+      const promise = generator.generateObject({ prompt, schema: objSchema });
+      await vi.waitFor(() => expect(peers).toHaveLength(idx + 1));
+      const peer = peers[idx] as FakeAcpPeer;
+      await peer.waitForPrompt();
+      peer.emitUpdate({
+        content: { text: replyText, type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      peer.finishPrompt("end_turn");
+      return { cwdIdx: idx, promise };
+    };
+    const objCases: readonly [
+      string,
+      string,
+      string,
+      { output: { answer: number } } | string,
+    ][] = [
+      ["Compute 2+2", '{"answer":4}', "plain JSON", { output: { answer: 4 } }],
+      ["Bad json", "not-json", "invalid JSON", "invalid structured output"],
+      [
+        "Wrong type",
+        '{"answer":"four"}',
+        "schema mismatch",
+        "invalid structured output",
+      ],
+      [
+        "Fenced JSON",
+        '```json\n{"answer":7}\n```',
+        "generateObject strips a single markdown JSON fence",
+        { output: { answer: 7 } },
+      ],
+      [
+        "Prose + fence",
+        'Sure, here is the JSON:\n```json\n{"answer":7}\n```',
+        "generateObject still rejects prose surrounding fenced JSON",
+        "invalid structured output",
+      ],
+    ];
+    for (const [prompt, replyText, label, expected] of objCases) {
+      const { cwdIdx, promise } = await runObj(prompt, replyText);
+      if (typeof expected === "string") {
+        await expect(promise, label).rejects.toThrow(expected);
+      } else {
+        await expect(promise, label).resolves.toMatchObject(expected);
+      }
+      expect(existsSync(seenCwds[cwdIdx] ?? "")).toBe(false);
+    }
 
     const rpcErrPromise = generator.generate({ prompt: "Trigger RPC error" });
     await vi.waitFor(() => expect(peers).toHaveLength(7));
@@ -4122,85 +4087,74 @@ describe("the generic ACP turn driver", () => {
       "tempDir removed after bounded cleanup deadline on stalled stdin"
     ).toBe(false);
 
-    const fakeAcp = createManagedCliScript({
-      exitOnStdinEnd: true,
-      name: "fake-acp",
-      script: `import { createInterface } from "node:readline";
-const rl = createInterface({ input: process.stdin });
-rl.on("line", (line) => {
+    const acpResponderScript = (
+      sessionId: string,
+      payloadExpr: string,
+      preamble = ""
+    ) => `import { createInterface } from "node:readline";
+${preamble}
+createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
     process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { agentCapabilities: {}, protocolVersion: 1 } }) + "\\n");
   } else if (msg.method === "session/new") {
-    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "real-1" } }) + "\\n");
+    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "${sessionId}" } }) + "\\n");
   } else if (msg.method === "session/prompt") {
-    const payload = JSON.stringify({
-      explicit: process.env.EXPLICIT_VAR ?? null,
-      hostSecret: process.env.FOUNDRY_TEST_HOST_SECRET ?? null,
-    });
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "real-1", update: { content: { text: payload, type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
+    const payload = JSON.stringify(${payloadExpr});
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "${sessionId}", update: { content: { text: payload, type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
     process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } }) + "\\n");
   }
 });
-`,
+`;
+    const fakeAcp = createManagedCliScript({
+      exitOnStdinEnd: true,
+      name: "fake-acp",
+      script: acpResponderScript(
+        "real-1",
+        "{ explicit: process.env.EXPLICIT_VAR ?? null, hostSecret: process.env.FOUNDRY_TEST_HOST_SECRET ?? null }"
+      ),
     });
     const sigtermAcp = createManagedCliScript({
       maxLifetimeMs: 20_000,
       name: "ignore-sigterm-acp",
-      script: `import { createInterface } from "node:readline";
-process.on("SIGTERM", () => {});
-setInterval(() => {}, 60_000);
-const rl = createInterface({ input: process.stdin });
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.method === "initialize") {
-    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { agentCapabilities: {}, protocolVersion: 1 } }) + "\\n");
-  } else if (msg.method === "session/new") {
-    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { sessionId: "sigterm-1" } }) + "\\n");
-  } else if (msg.method === "session/prompt") {
-    const payload = JSON.stringify({ cwd: process.cwd(), pid: process.pid });
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sigterm-1", update: { content: { text: payload, type: "text" }, sessionUpdate: "agent_message_chunk" } } }) + "\\n");
-    process.stdout.write(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { stopReason: "end_turn" } }) + "\\n");
-  }
-});
-`,
+      script: acpResponderScript(
+        "sigterm-1",
+        "{ cwd: process.cwd(), pid: process.pid }",
+        'process.on("SIGTERM", () => {}); setInterval(() => {}, 60_000);'
+      ),
     });
     const previousHostSecret = process.env.FOUNDRY_TEST_HOST_SECRET;
     process.env.FOUNDRY_TEST_HOST_SECRET = "super-secret-host-token";
     try {
-      const restrictedGen = createAcpTextGenerator({
-        argv: [fakeAcp.scriptPath],
-        env: { EXPLICIT_VAR: "allowed" },
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await restrictedGen.generate({ prompt: "hi" })).text),
-        "restricted config.env passes explicit vars without leaking host process.env"
-      ).toEqual({ explicit: "allowed", hostSecret: null });
-
-      const emptyEnvGen = createAcpTextGenerator({
-        argv: [fakeAcp.scriptPath],
-        env: {},
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await emptyEnvGen.generate({ prompt: "hi" })).text),
-        "empty config.env does not inherit host process.env secrets"
-      ).toEqual({ explicit: null, hostSecret: null });
-
-      const omittedEnvGen = createAcpTextGenerator({
-        argv: [fakeAcp.scriptPath],
-        executable: process.execPath,
-        timeoutMs: 10_000,
-      });
-      expect(
-        JSON.parse((await omittedEnvGen.generate({ prompt: "hi" })).text),
-        "omitted config.env uses safe allow-list without leaking host secrets"
-      ).toEqual({ explicit: null, hostSecret: null });
+      for (const [label, env, expected] of [
+        [
+          "restricted config.env passes explicit vars without leaking host process.env",
+          { EXPLICIT_VAR: "allowed" },
+          { explicit: "allowed", hostSecret: null },
+        ],
+        [
+          "empty config.env does not inherit host process.env secrets",
+          {},
+          { explicit: null, hostSecret: null },
+        ],
+        [
+          "omitted config.env uses safe allow-list without leaking host secrets",
+          undefined,
+          { explicit: null, hostSecret: null },
+        ],
+      ] as const) {
+        const gen = createAcpTextGenerator({
+          argv: [fakeAcp.scriptPath],
+          ...(env === undefined ? {} : { env }),
+          executable: process.execPath,
+          timeoutMs: 10_000,
+        });
+        expect(
+          JSON.parse((await gen.generate({ prompt: "hi" })).text),
+          label
+        ).toEqual(expected);
+      }
 
       const sigtermGen = createAcpTextGenerator({
         argv: [sigtermAcp.scriptPath],

@@ -1,17 +1,17 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSchema, type LanguageModelUsage } from "ai";
-import type {
-  StructuredGenerationOptions,
-  StructuredGenerationResult,
-  TextGenerationOptions,
-  TextGenerationResult,
-  TextGenerator,
+import type { LanguageModelUsage } from "ai";
+import {
+  type StructuredGenerationOptions,
+  type StructuredGenerationResult,
+  structuredFromText,
+  type TextGenerationOptions,
+  type TextGenerationResult,
+  type TextGenerator,
 } from "../../text-generator";
 import { runCliOneShot } from "../harness/cli-one-shot";
 import { record } from "../harness/payload";
-import { validateFlexibleSchema } from "../harness/tool-exec";
 
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 const CLAUDE_SETTINGS_JSON = '{"disableAllHooks":true}';
@@ -28,22 +28,15 @@ export interface ClaudeCodeTextGeneratorOptions {
   readonly timeoutMs?: number;
 }
 
-function tryParseJson(
-  raw: string
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch {
-    return { ok: false };
-  }
-}
-
 function parseEnvelope(stdout: string): Record<string, unknown> {
-  const parsedResult = tryParseJson(stdout);
-  if (!parsedResult.ok) {
-    throw new Error("Claude Code text generation returned invalid JSON.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (cause) {
+    throw new Error("Claude Code text generation returned invalid JSON.", {
+      cause,
+    });
   }
-  const parsed = parsedResult.value;
   if (Array.isArray(parsed)) {
     const lastResult = [...parsed]
       .reverse()
@@ -64,23 +57,18 @@ function parseEnvelope(stdout: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+const optionalNumber = (value: unknown): number | undefined =>
+  typeof value === "number" ? value : undefined;
+
 function parseUsage(value: unknown): LanguageModelUsage | undefined {
   const raw = record(value);
-  const inputTokens =
-    typeof raw.input_tokens === "number" ? raw.input_tokens : undefined;
-  const outputTokens =
-    typeof raw.output_tokens === "number" ? raw.output_tokens : undefined;
-  const cacheReadTokens =
-    typeof raw.cache_read_input_tokens === "number"
-      ? raw.cache_read_input_tokens
-      : undefined;
-  const cacheWriteTokens =
-    typeof raw.cache_creation_input_tokens === "number"
-      ? raw.cache_creation_input_tokens
-      : undefined;
+  const inputTokens = optionalNumber(raw.input_tokens);
+  const outputTokens = optionalNumber(raw.output_tokens);
   if (inputTokens === undefined && outputTokens === undefined) {
     return undefined;
   }
+  const cacheReadTokens = optionalNumber(raw.cache_read_input_tokens);
+  const cacheWriteTokens = optionalNumber(raw.cache_creation_input_tokens);
   const totalInput =
     (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
   const totalOutput = outputTokens ?? 0;
@@ -208,36 +196,24 @@ export function createClaudeCodeTextGenerator(
         ...(usage === undefined ? {} : { usage }),
       };
     },
-    async generateObject<OUTPUT>(
+    generateObject<OUTPUT>(
       request: StructuredGenerationOptions<OUTPUT>
     ): Promise<StructuredGenerationResult<OUTPUT>> {
-      const rawSchema = await asSchema(request.schema).jsonSchema;
-      const schemaJson = JSON.stringify(rawSchema);
-      const envelope = await invoke(request, schemaJson);
-      let candidate = envelope.structured_output;
-      if (candidate === undefined && typeof envelope.result === "string") {
-        const parsedResult = tryParseJson(envelope.result);
-        if (!parsedResult.ok) {
-          throw new Error(
-            "Claude Code text generation returned invalid structured output."
-          );
+      return structuredFromText(
+        "Claude Code text generation",
+        request,
+        async (rawSchema) => {
+          const envelope = await invoke(request, JSON.stringify(rawSchema));
+          const usage = parseUsage(envelope.usage);
+          return {
+            candidate: envelope.structured_output,
+            ...(typeof envelope.result === "string"
+              ? { text: envelope.result }
+              : {}),
+            ...(usage === undefined ? {} : { usage }),
+          };
         }
-        candidate = parsedResult.value;
-      }
-      const output = await validateFlexibleSchema(
-        request.schema,
-        candidate,
-        "Claude Code text generation returned invalid structured output."
       );
-      const usage = parseUsage(envelope.usage);
-      return {
-        output,
-        text:
-          typeof envelope.result === "string"
-            ? envelope.result
-            : JSON.stringify(output),
-        ...(usage === undefined ? {} : { usage }),
-      };
     },
   };
 }

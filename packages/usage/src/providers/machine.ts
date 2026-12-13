@@ -2,8 +2,10 @@ import { constants, createReadStream } from "node:fs";
 import { access, readdir, stat } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { withAbort } from "@foundry/lib/abort";
 
 import { mapWithConcurrency } from "../usage";
+import { createDeadline } from "./http";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -142,30 +144,40 @@ export async function* jsonLines(
   }
 }
 
+export const isNonEmptyEnv = (value: string | undefined): boolean =>
+  Boolean(value?.trim());
+
+export const isTruthyEnv = (value: string | undefined): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+};
+
+export const isCustomOrigin = (
+  raw: string | undefined,
+  firstPartyOrigin: string
+): boolean => {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    return new URL(trimmed).origin !== firstPartyOrigin;
+  } catch {
+    return true;
+  }
+};
+
 export const within = async <T>(
   promise: Promise<T>,
   ms: number,
   message: string,
   signal?: AbortSignal
 ): Promise<T> => {
-  signal?.throwIfAborted();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
-    if (signal) {
-      onAbort = () =>
-        reject(signal.reason ?? new Error("The operation was aborted."));
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-  });
   promise.catch(() => undefined);
+  const deadline = createDeadline(ms, () => new Error(message), signal);
   try {
-    return await Promise.race([promise, late]);
+    return await withAbort(promise, deadline.signal);
   } finally {
-    clearTimeout(timer);
-    if (signal && onAbort) {
-      signal.removeEventListener("abort", onAbort);
-    }
+    deadline.cleanup();
   }
 };

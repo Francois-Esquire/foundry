@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { HarnessTurnDriver } from "@foundry/core/agents";
@@ -7,8 +6,7 @@ import {
   createCursorDriver,
 } from "../../drivers/cursor";
 import type { CliSpawn } from "../harness/cli-process";
-import { nodeCliProcess } from "../harness/node-cli-process";
-import { recordManagedProcess } from "../harness/record-process";
+import { nodeCliSpawn } from "../harness/node-cli-process";
 
 export interface NodeCursorDriverOptions
   extends Omit<CursorDriverOptions, "executable" | "spawn"> {
@@ -48,28 +46,7 @@ export function resolveCursorWorkerScriptPath(
 }
 
 export function defaultCursorWorkerSpawn(): CliSpawn {
-  return async (argv, { cwd, env, signal }) => {
-    signal.throwIfAborted();
-    const [command, ...args] = argv;
-    if (!command) {
-      throw new Error("Cursor worker argv must be non-empty.");
-    }
-    const child = spawn(command, args, {
-      cwd,
-      detached: process.platform !== "win32",
-      env: { ...env },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stop = recordManagedProcess(child, { signal });
-    const handle = nodeCliProcess(child);
-    return {
-      ...handle,
-      kill: async () => {
-        await stop();
-      },
-    };
-  };
+  return nodeCliSpawn({ label: "Cursor worker" });
 }
 
 export function defaultCursorWorkerCommand(

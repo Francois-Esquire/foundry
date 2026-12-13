@@ -1,5 +1,6 @@
 import type { StreamPart } from "@foundry/core/agents";
 import { record } from "../harness/payload";
+import { createPermitScope } from "../harness/permit-scope";
 import type { DriverRun, ReportTool } from "../harness/tool-report";
 import { executePiTool } from "./tools";
 
@@ -16,9 +17,7 @@ interface PiEventOptions {
 }
 
 interface HeldNativeCall {
-  readonly cleanup: () => void;
   readonly input: unknown;
-  readonly release: () => void;
   readonly toolCallId: string;
   readonly toolName: string;
 }
@@ -33,28 +32,13 @@ export function createPiEvents(options: PiEventOptions) {
   let cacheWrite = 0;
   let failed = false;
   let deferredInterrupt = false;
-  let closed = false;
   let stopReason = "stop";
-  const nativeCalls = new Map<string, HeldNativeCall>();
-
-  const releaseNativeCall = (
-    toolCallId: string
-  ): HeldNativeCall | undefined => {
-    const call = nativeCalls.get(toolCallId);
-    if (!call) {
-      return undefined;
-    }
-    nativeCalls.delete(toolCallId);
-    call.cleanup();
-    call.release();
-    return call;
-  };
+  const nativeCalls = createPermitScope<HeldNativeCall>({
+    signal: options.run.signal,
+  });
 
   const releaseAll = () => {
-    closed = true;
-    for (const toolCallId of [...nativeCalls.keys()]) {
-      releaseNativeCall(toolCallId);
-    }
+    nativeCalls.dispose();
   };
 
   const triggerDeferredInterrupt = () => {
@@ -137,7 +121,7 @@ export function createPiEvents(options: PiEventOptions) {
       });
       return { success: false, text: permission.message };
     }
-    if (closed || options.run.signal.aborted) {
+    if (nativeCalls.closed || options.run.signal.aborted) {
       permission.release?.();
       return { success: false, text: "Host permission canceled" };
     }
@@ -153,23 +137,15 @@ export function createPiEvents(options: PiEventOptions) {
         text: "Use a host tool when approval changes the input.",
       };
     }
-    if (permission.signal?.aborted) {
-      permission.release?.();
-      options.abortTurn();
+    if (
+      !nativeCalls.hold(call.toolCallId, permission, {
+        meta: call,
+        onAbort: options.abortTurn,
+        onAlreadyAborted: options.abortTurn,
+      })
+    ) {
       return { success: false, text: "Tool permit was revoked." };
     }
-    releaseNativeCall(call.toolCallId);
-    const onPermitAbort = () => {
-      releaseNativeCall(call.toolCallId);
-      options.abortTurn();
-    };
-    permission.signal?.addEventListener("abort", onPermitAbort, { once: true });
-    nativeCalls.set(call.toolCallId, {
-      ...call,
-      cleanup: () =>
-        permission.signal?.removeEventListener("abort", onPermitAbort),
-      release: () => permission.release?.(),
-    });
     return { success: true, text: "approved" };
   };
 
@@ -271,7 +247,7 @@ export function createPiEvents(options: PiEventOptions) {
           receiveText(event);
           break;
         case "tool_execution_end": {
-          const call = releaseNativeCall(String(event.toolCallId));
+          const call = nativeCalls.release(String(event.toolCallId));
           if (call) {
             await options.report({
               input: call.input,

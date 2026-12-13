@@ -13,6 +13,7 @@ import {
   type HarnessQuestionRequest,
   type HarnessToolEvent,
   SessionExpiredError,
+  TOOL_META,
 } from "@foundry/core/agents";
 import { claudeCodeCallCost, Models } from "@foundry/models";
 import {
@@ -34,7 +35,6 @@ import {
 } from "./helpers/fake-cli";
 import { createTestQuestionTool } from "./helpers/question-tool";
 
-const TOOL_META = Symbol.for("foundry.tool-meta");
 const unregistered = () => Promise.reject(new Error("hook not registered"));
 
 type Script = (
@@ -920,6 +920,57 @@ describe("Claude Code driver scenarios", () => {
       failing.run(runOptions()),
       "freed after a failure"
     ).rejects.toThrow("model refused");
+
+    let releasedFirst = false;
+    const dupEvents: HarnessToolEvent[] = [];
+    let secondReply: unknown;
+    const { driver: dupDriver } = scripted(async (settings) => {
+      const ctx = {
+        mcpServer: { name: "foundry", source: "sdk" },
+        toolUseID: "dup-1",
+      };
+      await ask(settings, "mcp__foundry__lookup", { q: "a" }, ctx);
+      secondReply = await ask(
+        settings,
+        "mcp__foundry__lookup",
+        { q: "b" },
+        ctx
+      );
+    });
+    await collect(
+      await dupDriver.run(
+        runOptions({
+          onToolEvent: async (e) => {
+            dupEvents.push(e);
+          },
+          permission: async ({ input }) =>
+            (input as { q?: string }).q === "a"
+              ? {
+                  behavior: "allow",
+                  release: () => {
+                    releasedFirst = true;
+                  },
+                }
+              : { behavior: "allow", updatedInput: { fn: () => undefined } },
+          tools: {
+            lookup: tool({
+              execute: async () => "ok",
+              inputSchema: z.object({ q: z.string() }),
+            }),
+          },
+        })
+      )
+    );
+    expect(
+      [
+        releasedFirst,
+        (secondReply as { behavior?: string } | undefined)?.behavior,
+        dupEvents.some(
+          (e) => e.toolCallId === "dup-1" && e.outcome === "denied"
+        ),
+      ],
+      "rejected replacement permit releases prior permit and reports denied"
+    ).toEqual([true, "deny", true]);
   });
 
   it("refuses question answers it cannot use and cancels questions with their hook", async () => {
@@ -1391,46 +1442,6 @@ process.stdout.write(
         },
         env,
       });
-      expect(
-        JSON.parse(
-          (await sysProvider.textGenerator?.generate({ prompt: "hi" }))?.text ??
-            "{}"
-        ),
-        "forwards defaultSettings.systemPrompt and defaultSettings.effort on generate"
-      ).toEqual({
-        effort: "xhigh",
-        hasEffortFlag: true,
-        system: "default system",
-      });
-      expect(
-        JSON.parse(
-          (
-            await sysProvider.textGenerator?.generate({
-              prompt: "hi",
-              system: "override system",
-            })
-          )?.text ?? "{}"
-        ),
-        "per-request system overrides defaultSettings.systemPrompt while keeping effort"
-      ).toEqual({
-        effort: "xhigh",
-        hasEffortFlag: true,
-        system: "override system",
-      });
-      expect(
-        (
-          await sysProvider.textGenerator?.generateObject({
-            prompt: "hi",
-            schema: payloadSchema,
-          })
-        )?.output,
-        "forwards defaultSettings.effort on generateObject"
-      ).toEqual({
-        effort: "xhigh",
-        hasEffortFlag: true,
-        system: "default system",
-      });
-
       const plainProvider = claudeCodeProvider({
         config: {
           available: true,
@@ -1438,30 +1449,63 @@ process.stdout.write(
         },
         env,
       });
-      expect(
-        JSON.parse(
-          (await plainProvider.textGenerator?.generate({ prompt: "hi" }))
-            ?.text ?? "{}"
-        ),
-        "omits --effort on generate when unset"
-      ).toEqual({
-        effort: null,
-        hasEffortFlag: false,
-        system: null,
-      });
-      expect(
-        (
-          await plainProvider.textGenerator?.generateObject({
-            prompt: "hi",
-            schema: payloadSchema,
-          })
-        )?.output,
-        "omits --effort on generateObject when unset"
-      ).toEqual({
-        effort: null,
-        hasEffortFlag: false,
-        system: null,
-      });
+      for (const [label, run, expected] of [
+        [
+          "forwards defaultSettings.systemPrompt and defaultSettings.effort on generate",
+          async () =>
+            JSON.parse(
+              (await sysProvider.textGenerator?.generate({ prompt: "hi" }))
+                ?.text ?? "{}"
+            ),
+          { effort: "xhigh", hasEffortFlag: true, system: "default system" },
+        ],
+        [
+          "per-request system overrides defaultSettings.systemPrompt while keeping effort",
+          async () =>
+            JSON.parse(
+              (
+                await sysProvider.textGenerator?.generate({
+                  prompt: "hi",
+                  system: "override system",
+                })
+              )?.text ?? "{}"
+            ),
+          { effort: "xhigh", hasEffortFlag: true, system: "override system" },
+        ],
+        [
+          "forwards defaultSettings.effort on generateObject",
+          async () =>
+            (
+              await sysProvider.textGenerator?.generateObject({
+                prompt: "hi",
+                schema: payloadSchema,
+              })
+            )?.output,
+          { effort: "xhigh", hasEffortFlag: true, system: "default system" },
+        ],
+        [
+          "omits --effort on generate when unset",
+          async () =>
+            JSON.parse(
+              (await plainProvider.textGenerator?.generate({ prompt: "hi" }))
+                ?.text ?? "{}"
+            ),
+          { effort: null, hasEffortFlag: false, system: null },
+        ],
+        [
+          "omits --effort on generateObject when unset",
+          async () =>
+            (
+              await plainProvider.textGenerator?.generateObject({
+                prompt: "hi",
+                schema: payloadSchema,
+              })
+            )?.output,
+          { effort: null, hasEffortFlag: false, system: null },
+        ],
+      ] as const) {
+        expect(await run(), label).toEqual(expected);
+      }
     } finally {
       await promptCli.remove();
     }

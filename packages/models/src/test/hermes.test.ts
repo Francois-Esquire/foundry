@@ -407,63 +407,46 @@ describe("Hermes ACP turn driver and model discovery", () => {
     ).toEqual(["fresh-live-turn"]);
     await loaded.driver.close?.();
 
-    const nullLoad = createHermesHarness(
-      { postLoadDrainMs: 0, postPromptSettleMs: 0 },
-      { loadResultOverride: null, loadSession: true, resumeSession: true }
-    );
-    await expect(
-      nullLoad.driver.run(
-        runOptions({ nativeSessionId: "missing-hermes-99", profile: PROFILE })
-      ),
-      "null session/load throws SessionExpiredError without calling session/resume"
-    ).rejects.toMatchObject({
-      code: "SESSION_EXPIRED",
-      name: "SessionExpiredError",
-      nativeSessionId: "missing-hermes-99",
-    });
-    expect(nullLoad.sent("session/load")).toHaveLength(1);
-    expect(nullLoad.sent("session/resume")).toHaveLength(0);
-    await nullLoad.driver.close?.();
-
-    const resumeOnly = createHermesHarness(
-      { postLoadDrainMs: 0, postPromptSettleMs: 0 },
-      { loadSession: false, resumeSession: true }
-    );
-    await expect(
-      resumeOnly.driver.run(
-        runOptions({ nativeSessionId: "resume-only-1", profile: PROFILE })
-      ),
-      "resume-only capabilities never call session/resume when allowResumeSession is false"
-    ).rejects.toMatchObject({
-      code: "SESSION_EXPIRED",
-      name: "SessionExpiredError",
-      nativeSessionId: "resume-only-1",
-    });
-    expect(resumeOnly.sent("session/load")).toHaveLength(0);
-    expect(resumeOnly.sent("session/resume")).toHaveLength(0);
-    await resumeOnly.driver.close?.();
-
-    const loadMethodNotFound = createHermesHarness(
-      { postLoadDrainMs: 0, postPromptSettleMs: 0 },
-      {
-        loadError: { code: -32_601, message: "Method not found" },
-        loadSession: true,
-        resumeSession: true,
-      }
-    );
-    await expect(
-      loadMethodNotFound.driver.run(
-        runOptions({ nativeSessionId: "load-32601-1", profile: PROFILE })
-      ),
-      "-32601 from session/load throws SessionExpiredError without falling back to session/resume"
-    ).rejects.toMatchObject({
-      code: "SESSION_EXPIRED",
-      name: "SessionExpiredError",
-      nativeSessionId: "load-32601-1",
-    });
-    expect(loadMethodNotFound.sent("session/load")).toHaveLength(1);
-    expect(loadMethodNotFound.sent("session/resume")).toHaveLength(0);
-    await loadMethodNotFound.driver.close?.();
+    for (const [label, peerOpts, nativeSessionId, expectedLoads] of [
+      [
+        "null session/load throws SessionExpiredError without calling session/resume",
+        { loadResultOverride: null, loadSession: true, resumeSession: true },
+        "missing-hermes-99",
+        1,
+      ],
+      [
+        "resume-only capabilities never call session/resume when allowResumeSession is false",
+        { loadSession: false, resumeSession: true },
+        "resume-only-1",
+        0,
+      ],
+      [
+        "-32601 from session/load throws SessionExpiredError without falling back to session/resume",
+        {
+          loadError: { code: -32_601, message: "Method not found" },
+          loadSession: true,
+          resumeSession: true,
+        },
+        "load-32601-1",
+        1,
+      ],
+    ] as const) {
+      const h = createHermesHarness(
+        { postLoadDrainMs: 0, postPromptSettleMs: 0 },
+        peerOpts
+      );
+      await expect(
+        h.driver.run(runOptions({ nativeSessionId, profile: PROFILE })),
+        label
+      ).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+        name: "SessionExpiredError",
+        nativeSessionId,
+      });
+      expect(h.sent("session/load")).toHaveLength(expectedLoads);
+      expect(h.sent("session/resume")).toHaveLength(0);
+      await h.driver.close?.();
+    }
 
     const permissionCalls: string[] = [];
     const executedInputs: unknown[] = [];
@@ -546,56 +529,41 @@ describe("Hermes ACP turn driver and model discovery", () => {
     };
     const authHeader =
       httpServer.headers.find((h) => h.name === "Authorization")?.value ?? "";
-    const initHttp = await fetch(httpServer.url, {
-      body: JSON.stringify({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "initialize",
-        params: {
-          capabilities: {},
-          clientInfo: { name: "hermes", version: "0.9.0" },
-          protocolVersion: "2025-03-26",
+    const postMcp = (body: unknown, sessionId?: string) =>
+      fetch(httpServer.url, {
+        body: JSON.stringify(body),
+        headers: {
+          accept: "application/json, text/event-stream",
+          authorization: authHeader,
+          "content-type": "application/json",
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
         },
-      }),
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: authHeader,
-        "content-type": "application/json",
+        method: "POST",
+      });
+    const initHttp = await postMcp({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "initialize",
+      params: {
+        capabilities: {},
+        clientInfo: { name: "hermes", version: "0.9.0" },
+        protocolVersion: "2025-03-26",
       },
-      method: "POST",
     });
     const mcpSessionId = initHttp.headers.get("mcp-session-id") ?? "";
-    await fetch(httpServer.url, {
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-      }),
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: authHeader,
-        "content-type": "application/json",
-        "mcp-session-id": mcpSessionId,
-      },
-      method: "POST",
-    });
-    const callHttp = await fetch(httpServer.url, {
-      body: JSON.stringify({
+    await postMcp(
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      mcpSessionId
+    );
+    const callHttp = await postMcp(
+      {
         id: 2,
         jsonrpc: "2.0",
         method: "tools/call",
-        params: {
-          arguments: { query: "raw" },
-          name: "lookup",
-        },
-      }),
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: authHeader,
-        "content-type": "application/json",
-        "mcp-session-id": mcpSessionId,
+        params: { arguments: { query: "raw" }, name: "lookup" },
       },
-      method: "POST",
-    });
+      mcpSessionId
+    );
     expect(await callHttp.text()).toContain("found:authorized-query");
     expect(executedInputs).toEqual([{ query: "authorized-query" }]);
     expect(permissionCalls).toEqual(["lookup"]);

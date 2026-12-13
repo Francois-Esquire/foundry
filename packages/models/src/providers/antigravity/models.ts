@@ -1,8 +1,4 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS,
   type AntigravityAuthMethod,
@@ -12,18 +8,14 @@ import {
   extractAntigravityThinkingConfig,
 } from "../../drivers/antigravity";
 import type { ProviderModelDefinition } from "../../model-definition";
-import { permissionOutcomeCancelled } from "../acp/permissions";
-import { AcpConnection, parseAcpCapabilities } from "../acp/rpc";
+import { runEphemeralAcp } from "../acp/ephemeral";
+import type { AcpConnection } from "../acp/rpc";
 import type { AcpProtocolCapabilities } from "../acp/types";
-import type { CliProcess, CliSpawn } from "../harness/cli-process";
-import { nodeCliProcess } from "../harness/node-cli-process";
+import type { CliSpawn } from "../harness/cli-process";
 import { nonEmpty, record } from "../harness/payload";
-import { recordManagedProcess } from "../harness/record-process";
 import { resolveAntigravityGeminiHome } from "./driver";
 
-const DEFAULT_PROTOCOL_VERSION = 1;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const PROCESS_EXIT_WAIT_MS = 2000;
 const MAX_THOUGHT_LEVEL_CACHE_ENTRIES = 64;
 
 export interface AntigravityModelsOptions {
@@ -116,31 +108,6 @@ export function antigravityThoughtLevels(
   return new Map(thoughtLevelCache.get(cacheKeyOf(scope)) ?? []);
 }
 
-function defaultSpawn(): CliSpawn {
-  return async (argv, { cwd, env, signal }) => {
-    signal.throwIfAborted();
-    const [command, ...args] = argv;
-    if (!command) {
-      throw new Error("Antigravity probe argv must be non-empty.");
-    }
-    const child = spawn(command, args, {
-      cwd,
-      detached: process.platform !== "win32",
-      env: { ...env },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stop = recordManagedProcess(child, { signal });
-    const handle = nodeCliProcess(child);
-    return {
-      ...handle,
-      kill: async () => {
-        await stop();
-      },
-    };
-  };
-}
-
 function flattenSelectOptions(
   rawOptions: unknown
 ): readonly ListedAntigravityModel[] {
@@ -209,58 +176,6 @@ function extractListedModels(
   return {
     ...(currentModelId === undefined ? {} : { currentModelId }),
     entries,
-  };
-}
-
-async function awaitWithDeadline(
-  task: Promise<unknown>,
-  timeoutMs: number
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
-  });
-  try {
-    await Promise.race([
-      task.then(
-        () => undefined,
-        () => undefined
-      ),
-      deadline,
-    ]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
-
-function createProbeAbort(
-  signal: AbortSignal | undefined,
-  timeoutMs: number
-): { readonly cleanup: () => void; readonly controller: AbortController } {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onAbort, { once: true });
-  if (signal?.aborted) {
-    onAbort();
-  }
-  const timer =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? setTimeout(() => {
-          controller.abort(
-            new Error("Antigravity ACP model discovery timed out.")
-          );
-        }, timeoutMs)
-      : undefined;
-  return {
-    cleanup: () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      signal?.removeEventListener("abort", onAbort);
-    },
-    controller,
   };
 }
 
@@ -368,33 +283,11 @@ function buildModelDefinitions(
   );
 }
 
-async function terminateProbeProcess(options: {
-  readonly child: CliProcess | undefined;
-  readonly connection: AcpConnection | undefined;
-  readonly killChild: (() => Promise<void>) | undefined;
-  readonly usingDefaultSpawn: boolean;
-}): Promise<void> {
-  const pending: Promise<unknown>[] = [];
-  if (options.usingDefaultSpawn) {
-    await options.killChild?.();
-  } else if (options.killChild !== undefined) {
-    pending.push(options.killChild());
-  }
-  if (options.connection !== undefined) {
-    pending.push(options.connection.settled.catch(() => undefined));
-  }
-  if (options.child !== undefined) {
-    pending.push(options.child.exited.catch(() => undefined));
-  }
-  if (pending.length > 0) {
-    await awaitWithDeadline(Promise.all(pending), PROCESS_EXIT_WAIT_MS);
-  }
-}
-
 async function querySessionModels(params: {
   readonly authMethodId: AntigravityAuthMethod;
   readonly binPath: string;
   readonly callerSignal?: AbortSignal;
+  readonly capabilities: AcpProtocolCapabilities;
   readonly connection: AcpConnection;
   readonly env: Readonly<Record<string, string>>;
   readonly geminiHome: string;
@@ -403,25 +296,6 @@ async function querySessionModels(params: {
   readonly tempDir: string;
   readonly timeoutMs: number;
 }): Promise<readonly ProviderModelDefinition[]> {
-  const initResponse = await params.connection.request(
-    "initialize",
-    {
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
-      clientInfo: { name: "foundry", title: "Foundry", version: "0.1.0" },
-      protocolVersion: DEFAULT_PROTOCOL_VERSION,
-    },
-    { timeoutMs: params.timeoutMs }
-  );
-  const capabilities = parseAcpCapabilities(
-    initResponse,
-    DEFAULT_PROTOCOL_VERSION,
-    ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS
-  );
-  params.probeSignal.throwIfAborted();
-
   await params.connection.request(
     "authenticate",
     { methodId: params.authMethodId },
@@ -470,7 +344,12 @@ async function querySessionModels(params: {
       timeoutMs: params.timeoutMs,
     });
   }
-  return buildModelDefinitions(entries, currentModelId, capabilities, cached);
+  return buildModelDefinitions(
+    entries,
+    currentModelId,
+    params.capabilities,
+    cached
+  );
 }
 
 export async function antigravityModels(
@@ -488,82 +367,44 @@ export async function antigravityModels(
     options.env
   );
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const usingDefaultSpawn = options.spawn === undefined;
-  const spawnFn = options.spawn ?? defaultSpawn();
   const childEnv = buildAntigravityEnvironment(options.env, {
     authMethodId,
     geminiHome,
   });
-  const argv = [options.binPath, ...antigravityAcpArgv(geminiHome)];
-
-  const tempDir = await mkdtemp(join(tmpdir(), "foundry-agy-models-"));
   try {
-    await chmod(tempDir, 0o700);
-    const { cleanup, controller } = createProbeAbort(options.signal, timeoutMs);
-    let child: CliProcess | undefined;
-    let killChild: (() => Promise<void>) | undefined;
-    let connection: AcpConnection | undefined;
-    try {
-      const rawChild = await spawnFn(argv, {
-        cwd: tempDir,
-        env: childEnv,
-        signal: controller.signal,
-      });
-      let killPromise: Promise<void> | undefined;
-      const killOnce = (): Promise<void> => {
-        killPromise ??= Promise.resolve()
-          .then(() => rawChild.kill())
-          .catch(() => undefined);
-        return killPromise;
-      };
-      killChild = killOnce;
-      child = { ...rawChild, kill: killOnce };
-      const liveConnection = new AcpConnection(child, {
-        label: "antigravity",
-        onMessage: (method, _params, id) => {
-          if (id === undefined) {
-            return;
-          }
-          if (method === "session/request_permission") {
-            liveConnection.respond(id, permissionOutcomeCancelled());
-            return;
-          }
-          liveConnection.rejectUnsupported(id, method);
-        },
-        signal: controller.signal,
-      });
-      connection = liveConnection;
-
-      return await querySessionModels({
-        authMethodId,
-        binPath: options.binPath,
-        ...(options.signal === undefined
-          ? {}
-          : { callerSignal: options.signal }),
-        connection: liveConnection,
-        env: childEnv,
-        geminiHome,
-        probeSignal: controller.signal,
-        probeThoughtLevels: options.probeThoughtLevels !== false,
-        tempDir,
-        timeoutMs,
-      });
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      throw new Error("Antigravity ACP server could not list models", {
-        cause: error,
-      });
-    } finally {
-      cleanup();
-      connection?.close(new Error("Antigravity model discovery completed."));
-      await terminateProbeProcess({
-        child,
-        connection,
-        killChild,
-        usingDefaultSpawn,
-      });
-    }
-  } finally {
-    await rm(tempDir, { force: true, recursive: true }).catch(() => undefined);
+    return await runEphemeralAcp({
+      acceptedProtocolVersions: ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS,
+      argv: [options.binPath, ...antigravityAcpArgv(geminiHome)],
+      env: childEnv,
+      initializeTimeoutMs: timeoutMs,
+      label: "antigravity",
+      run: ({ capabilities, connection, signal, tempDir }) =>
+        querySessionModels({
+          authMethodId,
+          binPath: options.binPath,
+          ...(options.signal === undefined
+            ? {}
+            : { callerSignal: options.signal }),
+          capabilities,
+          connection,
+          env: childEnv,
+          geminiHome,
+          probeSignal: signal,
+          probeThoughtLevels: options.probeThoughtLevels !== false,
+          tempDir,
+          timeoutMs,
+        }),
+      signal: options.signal,
+      spawn: options.spawn,
+      spawnLabel: "Antigravity probe",
+      tempPrefix: "foundry-agy-models-",
+      timeoutMessage: "Antigravity ACP model discovery timed out.",
+      timeoutMs,
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    throw new Error("Antigravity ACP server could not list models", {
+      cause: error,
+    });
   }
 }

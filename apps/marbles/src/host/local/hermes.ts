@@ -1,8 +1,5 @@
-import {
-  isolatedAccountDir,
-  localSpawn,
-  writePrivateFileAtomic,
-} from "~/host/local/drivers";
+import { writePrivateFileAtomic } from "@foundry/lib/node/atomic-file";
+import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
 export const HERMES_UPSTREAM_ENV_KEYS = {

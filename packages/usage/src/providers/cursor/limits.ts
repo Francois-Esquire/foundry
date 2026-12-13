@@ -1,14 +1,14 @@
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
+import { fetchJson } from "../http";
 import { dateFrom, finite, record, text } from "../payload";
 import {
+  CURSOR_OVERSIZED_MESSAGE,
   type CursorUsageFetch,
-  composeTimeoutSignal,
   DEFAULT_CURSOR_API_ENDPOINT,
   exchangeCursorApiKey,
   isDefaultCursorApiEndpoint,
   normalizeCursorApiEndpoint,
-  readBoundedJson,
 } from "./api-key";
 
 const DEFAULT_USAGE_TIMEOUT_MS = 10_000;
@@ -118,16 +118,10 @@ export async function readCursorLimits(
         "Grok Build usage requires CURSOR_AUTH_TOKEN or CURSOR_API_KEY.",
     };
   }
-  const signal = composeTimeoutSignal(
-    options.signal,
-    options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS
-  );
-  signal.throwIfAborted();
-  const transport = options.fetch ?? globalThis.fetch;
-  const response = await transport(
-    `${endpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
-    {
+  return decodeCursorUsageReading(
+    await fetchJson({
       body: "{}",
+      fetch: options.fetch,
       headers: {
         accept: "application/json",
         authorization: `Bearer ${token}`,
@@ -136,14 +130,17 @@ export async function readCursorLimits(
         "x-cursor-client-type": "cli",
       },
       method: "POST",
-      redirect: "error",
-      signal,
-    }
+      onResponse: (response) => {
+        if (!response.ok) {
+          throw new Error(
+            `Grok Build usage request failed with HTTP ${response.status}.`
+          );
+        }
+      },
+      oversizedMessage: CURSOR_OVERSIZED_MESSAGE,
+      signal: options.signal,
+      timeoutMs: options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS,
+      url: `${endpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
+    })
   );
-  if (!response.ok) {
-    throw new Error(
-      `Grok Build usage request failed with HTTP ${response.status}.`
-    );
-  }
-  return decodeCursorUsageReading(await readBoundedJson(response, signal));
 }

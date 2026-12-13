@@ -1,7 +1,6 @@
 import {
+  createStrictJsonRpcCodec,
   JsonRpcError,
-  type JsonRpcId,
-  type JsonRpcIncoming,
   type JsonRpcWireCodec,
 } from "../../providers/harness/json-rpc";
 import { nonEmpty, record } from "../../providers/harness/payload";
@@ -177,110 +176,8 @@ export interface CursorWorkerToolCallResult {
   readonly text: string;
 }
 
-function isRpcId(value: unknown): value is JsonRpcId {
-  return typeof value === "string" || typeof value === "number";
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function decodeStrictResponse(
-  id: JsonRpcId,
-  message: Record<string, unknown>
-): JsonRpcIncoming {
-  const hasResult = Object.hasOwn(message, "result");
-  const hasError = Object.hasOwn(message, "error");
-  if (hasResult === hasError) {
-    throw new Error(
-      "Expected JSON-RPC 2.0 response with exactly one of result or error."
-    );
-  }
-  if (hasResult) {
-    return { id, kind: "response", result: message.result };
-  }
-  if (!isPlainObject(message.error)) {
-    throw new Error("Expected JSON-RPC 2.0 error object.");
-  }
-  const { code, data, message: errorMessage } = message.error;
-  if (
-    typeof code !== "number" ||
-    !Number.isInteger(code) ||
-    typeof errorMessage !== "string"
-  ) {
-    throw new Error("Invalid JSON-RPC 2.0 error object.");
-  }
-  return {
-    error: {
-      code,
-      ...(data === undefined ? {} : { data }),
-      message: errorMessage,
-    },
-    id,
-    kind: "response",
-  };
-}
-
 export function createCursorWorkerCodec(): JsonRpcWireCodec {
-  let nextNumericId = 1;
-  return {
-    decode(message): JsonRpcIncoming {
-      if (message.jsonrpc !== "2.0") {
-        throw new Error("Expected JSON-RPC 2.0 frame.");
-      }
-      if (typeof message.method === "string") {
-        const id = isRpcId(message.id) ? message.id : undefined;
-        return {
-          ...(id === undefined ? {} : { id }),
-          kind: "message",
-          method: message.method,
-          params: record(message.params),
-        };
-      }
-      if (isRpcId(message.id)) {
-        return decodeStrictResponse(message.id, message);
-      }
-      throw new Error("Invalid JSON-RPC 2.0 frame.");
-    },
-    encodeError(id, error) {
-      return {
-        error: {
-          code: error.code,
-          ...(error.data === undefined ? {} : { data: error.data }),
-          message: error.message,
-        },
-        id,
-        jsonrpc: "2.0",
-      };
-    },
-    encodeNotification(method, params) {
-      return {
-        jsonrpc: "2.0",
-        method,
-        ...(params === undefined ? {} : { params }),
-      };
-    },
-    encodeRequest(id, method, params) {
-      return {
-        id,
-        jsonrpc: "2.0",
-        method,
-        ...(params === undefined ? {} : { params }),
-      };
-    },
-    encodeResponse(id, result) {
-      return {
-        id,
-        jsonrpc: "2.0",
-        result,
-      };
-    },
-    nextId() {
-      const id = nextNumericId;
-      nextNumericId += 1;
-      return id;
-    },
-  };
+  return createStrictJsonRpcCodec();
 }
 
 export function isCursorSessionExpiredError(error: unknown): boolean {

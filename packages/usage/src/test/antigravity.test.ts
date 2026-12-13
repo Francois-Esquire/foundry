@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { nodeStartedAt } from "@foundry/lib/node/process-identity";
 
 import { createUsage } from "@foundry/usage";
 import {
@@ -233,61 +234,69 @@ describe("Antigravity usage provider", () => {
       timeoutMs: 2000,
     });
 
-    expect(
-      await provider().limits(),
-      "sign-in required returns unsupported"
-    ).toEqual({
-      limits: [],
-      unsupported: "Sign in with Google to see Antigravity limits.",
-    });
+    const unsupportedCases: [
+      string,
+      Parameters<typeof fakeProcess>[0],
+      string,
+    ][] = [
+      [
+        "sign-in required returns unsupported",
+        { code: 1, stderr: "Please sign in with `agy login` first.\n" },
+        "Sign in with Google to see Antigravity limits.",
+      ],
+      [
+        "old CLI without usage subcommand returns update hint",
+        { code: 2, stderr: 'error: unexpected argument "usage" found\n' },
+        "Update Antigravity to 1.5.22 or newer to see limits.",
+      ],
+    ];
+    for (const [label, outcome, unsupported] of unsupportedCases) {
+      nextOutcome = outcome;
+      expect(await provider().limits(), label).toEqual({
+        limits: [],
+        unsupported,
+      });
+    }
 
-    nextOutcome = {
-      code: 2,
-      stderr: 'error: unexpected argument "usage" found\n',
-    };
-    expect(
-      await provider().limits(),
-      "old CLI without usage subcommand returns update hint"
-    ).toEqual({
-      limits: [],
-      unsupported: "Update Antigravity to 1.5.22 or newer to see limits.",
-    });
-
-    nextOutcome = {
-      error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }),
-    };
-    await expect(provider().limits()).rejects.toThrow(
-      "Antigravity is not installed"
-    );
-
-    nextOutcome = { code: 1, stderr: "unexpected crash" };
-    await expect(provider().limits()).rejects.toThrow(
-      "Antigravity usage command failed"
-    );
+    const errorCases: [string, Parameters<typeof fakeProcess>[0], string][] = [
+      [
+        "missing binary",
+        { error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) },
+        "Antigravity is not installed",
+      ],
+      [
+        "unexpected exit",
+        { code: 1, stderr: "unexpected crash" },
+        "Antigravity usage command failed",
+      ],
+    ];
+    for (const [label, outcome, message] of errorCases) {
+      nextOutcome = outcome;
+      await expect(provider().limits(), label).rejects.toThrow(message);
+    }
 
     const spawnsBeforeMetered = spawnCount;
-    const meteredApiKey = provider({
-      auth: "env",
-      authMethod: "gemini-api-key",
-      env: { GEMINI_API_KEY: "api-key", HOME: home },
-    });
-    expect(await meteredApiKey.limits()).toEqual({
-      billing: "metered",
-      limits: [],
-      unsupported:
+    const meteredCases: [Parameters<typeof provider>[0], string][] = [
+      [
+        {
+          auth: "env",
+          authMethod: "gemini-api-key",
+          env: { GEMINI_API_KEY: "api-key", HOME: home },
+        },
         "This Antigravity instance uses API-key or Agent Platform billing, which has no plan limits.",
-    });
-
-    const meteredEnv = provider({
-      auth: "env",
-      env: { GOOGLE_API_KEY: "google-key", HOME: home },
-    });
-    expect(await meteredEnv.limits()).toEqual({
-      billing: "metered",
-      limits: [],
-      unsupported:
+      ],
+      [
+        { auth: "env", env: { GOOGLE_API_KEY: "google-key", HOME: home } },
         "This Antigravity instance uses an API key, which has no plan limits.",
-    });
+      ],
+    ];
+    for (const [opts, unsupported] of meteredCases) {
+      expect(await provider(opts).limits()).toEqual({
+        billing: "metered",
+        limits: [],
+        unsupported,
+      });
+    }
 
     expect(spawnCount, "metered accounts never spawn agy usage --json").toBe(
       spawnsBeforeMetered
@@ -399,5 +408,39 @@ describe("Antigravity usage provider", () => {
       observedSyncedHome,
       "unscoped usageEnvOf syncs HOME to credential.home"
     ).toBe(envHome);
+  });
+
+  it("tears down orphaned process-group grandchildren on timeout", async () => {
+    const home = await tempHome();
+    const pidFile = join(home, "grandchild.pid");
+    const fakeBin = join(home, "fake-agy");
+    await writeFile(
+      fakeBin,
+      `#!/bin/sh\nsleep 60 &\necho $! > '${pidFile}'\nexec sleep 60\n`
+    );
+    await chmod(fakeBin, 0o755);
+
+    const realProvider = createAntigravity({
+      binPath: fakeBin,
+      env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      home,
+      timeoutMs: 250,
+    });
+    await expect(
+      realProvider().limits(),
+      "stalled CLI times out"
+    ).rejects.toThrow("Antigravity did not report usage within 250 ms.");
+
+    const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(grandchildPid) && grandchildPid > 0).toBe(true);
+    let gone = false;
+    for (let i = 0; i < 100; i += 1) {
+      if (nodeStartedAt(grandchildPid) === null) {
+        gone = true;
+        break;
+      }
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    expect(gone, "grandchild process torn down with process group").toBe(true);
   });
 });

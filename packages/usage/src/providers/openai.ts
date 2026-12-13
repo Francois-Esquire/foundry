@@ -1,10 +1,5 @@
-import { spawn as nodeSpawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  recordChild,
-  spawnRecordEnvironment,
-} from "@foundry/lib/node/spawn-record";
 
 import { consumptionOf, listPrices } from "../consumption";
 import type { ModelsDevCatalogSource } from "../pricing";
@@ -17,6 +12,7 @@ import {
   readCodexLimits,
   type SpawnCodex,
 } from "./openai/limits";
+import { spawnManagedProcess } from "./process";
 
 export type {
   OpenAIDetails,
@@ -57,15 +53,8 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const FOREIGN_AUTH = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"];
 const ENV_AUTH_STRIP = ["CODEX_HOME"];
 
-const spawnCodex: SpawnCodex = (command, args, options) => {
-  const child = nodeSpawn(command, args, {
-    ...options,
-    env: { ...spawnRecordEnvironment(), ...options.env },
-    stdio: "pipe",
-  });
-  recordChild(child);
-  return child;
-};
+const spawnCodex: SpawnCodex = (command, args, options) =>
+  spawnManagedProcess(command, args, { ...options, stdio: "pipe" });
 
 export const createOpenAI = (machine: OpenAIMachine = {}) => {
   const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;

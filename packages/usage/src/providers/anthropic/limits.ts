@@ -6,7 +6,7 @@ import type {
 
 import { type ReportedLimit, spendCap, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { within } from "../machine";
+import { isCustomOrigin, isNonEmptyEnv, isTruthyEnv, within } from "../machine";
 import { dateFrom, finite, record, text } from "../payload";
 
 export type AnthropicEarlyResetKind = "hourly" | "weekly" | "fable" | "full";
@@ -140,69 +140,31 @@ export interface EnvBillingDetection {
   readonly reason: string;
 }
 
-const isTruthyEnv = (value: string | undefined): boolean => {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "1" || normalized === "true";
-};
-
-const isNonEmptyEnv = (value: string | undefined): boolean =>
-  Boolean(value?.trim());
-
-const isCustomOrigin = (
-  raw: string | undefined,
-  firstPartyOrigin: string
-): boolean => {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return false;
-  }
-  try {
-    return new URL(trimmed).origin !== firstPartyOrigin;
-  } catch {
-    return true;
-  }
-};
+const meteredClaude = (what: string): EnvBillingDetection => ({
+  billing: "metered",
+  reason: `This Claude Code instance uses ${what}, which has no plan limits.`,
+});
 
 export const detectAnthropicEnvBilling = (
   env: Readonly<Record<string, string | undefined>>
 ): EnvBillingDetection | undefined => {
   if (isTruthyEnv(env.CLAUDE_CODE_USE_BEDROCK)) {
-    return {
-      billing: "metered",
-      reason:
-        "This Claude Code instance uses Amazon Bedrock, which has no plan limits.",
-    };
+    return meteredClaude("Amazon Bedrock");
   }
   if (isTruthyEnv(env.CLAUDE_CODE_USE_VERTEX)) {
-    return {
-      billing: "metered",
-      reason:
-        "This Claude Code instance uses Google Vertex AI, which has no plan limits.",
-    };
+    return meteredClaude("Google Vertex AI");
   }
   if (isTruthyEnv(env.CLAUDE_CODE_USE_FOUNDRY)) {
-    return {
-      billing: "metered",
-      reason:
-        "This Claude Code instance uses Azure Foundry, which has no plan limits.",
-    };
+    return meteredClaude("Azure Foundry");
   }
   if (isCustomOrigin(env.ANTHROPIC_BASE_URL, "https://api.anthropic.com")) {
-    return {
-      billing: "metered",
-      reason:
-        "This Claude Code instance uses a custom Anthropic base URL, which has no plan limits.",
-    };
+    return meteredClaude("a custom Anthropic base URL");
   }
   if (
     isNonEmptyEnv(env.ANTHROPIC_API_KEY) ||
     isNonEmptyEnv(env.ANTHROPIC_AUTH_TOKEN)
   ) {
-    return {
-      billing: "metered",
-      reason:
-        "This Claude Code instance uses an API key, which has no plan limits.",
-    };
+    return meteredClaude("an API key");
   }
   if (isNonEmptyEnv(env.CLAUDE_CODE_OAUTH_TOKEN)) {
     return {

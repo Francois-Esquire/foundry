@@ -183,6 +183,9 @@ export function createDriverSession(
       };
 
       return driver.run({
+        ...(settings.agentGeneration === undefined
+          ? {}
+          : { agentGeneration: settings.agentGeneration }),
         input: attemptInput,
         nativeSessionId,
         onActivity: async (activity, activityOptions) => {

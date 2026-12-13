@@ -8,6 +8,7 @@ import {
 import type { CliSpawn } from "../harness/cli-process";
 import { eventStream } from "../harness/event-stream";
 import { inputText, record } from "../harness/payload";
+import { createPermitScope } from "../harness/permit-scope";
 import type { DriverRun } from "../harness/tool-report";
 import { AppServerConnection, CodexThreadNotFoundError } from "./app-server";
 import {
@@ -45,12 +46,6 @@ export interface CodexSubscriptionTokens {
   chatgptPlanType?: string;
 }
 
-interface HeldPermit {
-  readonly cleanup: () => void;
-  readonly release: () => void;
-  readonly threadId?: string;
-}
-
 export function createCodexDriver(
   options: CodexDriverOptions
 ): HarnessTurnDriver {
@@ -68,7 +63,9 @@ export function createCodexDriver(
   let turnToken = 0;
   let removeTurnAbort: (() => void) | undefined;
   const deferredToolCallIds = new Set<string>();
-  const heldPermits = new Map<string, HeldPermit>();
+  const permits = createPermitScope<string | undefined>({
+    isActive: () => running,
+  });
   const childTurns = new Map<
     string,
     { turnId: string; abort: AbortController }
@@ -86,30 +83,6 @@ export function createCodexDriver(
     settled.finally(() => {
       settlingConnections.delete(settled);
     });
-  };
-
-  const releasePermit = (toolCallId: string) => {
-    const held = heldPermits.get(toolCallId);
-    if (!held) {
-      return;
-    }
-    heldPermits.delete(toolCallId);
-    held.cleanup();
-    held.release();
-  };
-
-  const releaseThreadPermits = (threadId: string) => {
-    for (const [toolCallId, held] of heldPermits) {
-      if (held.threadId === threadId) {
-        releasePermit(toolCallId);
-      }
-    }
-  };
-
-  const releaseAllPermits = () => {
-    for (const toolCallId of [...heldPermits.keys()]) {
-      releasePermit(toolCallId);
-    }
   };
 
   const interruptTurn = (targetThreadId?: string) => {
@@ -153,27 +126,15 @@ export function createCodexDriver(
     requestSignal: AbortSignal,
     targetThreadId?: string
   ): boolean => {
-    if (
-      !running ||
-      turnToken !== expectedToken ||
-      requestSignal.aborted ||
-      permit.signal?.aborted
-    ) {
+    if (turnToken !== expectedToken) {
       permit.release?.();
       return false;
     }
-    releasePermit(toolCallId);
-    const onAbort = () => {
-      releasePermit(toolCallId);
-      interruptTurn(targetThreadId);
-    };
-    permit.signal?.addEventListener("abort", onAbort, { once: true });
-    heldPermits.set(toolCallId, {
-      cleanup: () => permit.signal?.removeEventListener("abort", onAbort),
-      release: () => permit.release?.(),
-      ...(targetThreadId === undefined ? {} : { threadId: targetThreadId }),
+    return permits.hold(toolCallId, permit, {
+      meta: targetThreadId,
+      onAbort: () => interruptTurn(targetThreadId),
+      signal: requestSignal,
     });
-    return true;
   };
 
   const finishTurn = (completedTurnId?: string) => {
@@ -187,7 +148,7 @@ export function createCodexDriver(
     turnToken += 1;
     deferredToolCallIds.clear();
     turnId = undefined;
-    releaseAllPermits();
+    permits.releaseAll();
     removeTurnAbort?.();
     removeTurnAbort = undefined;
     queue?.close();
@@ -314,7 +275,7 @@ export function createCodexDriver(
         if (typeof turn.id === "string" && turn.status === "inProgress") {
           if (childTurns.get(threadId)?.turnId !== turn.id) {
             childTurns.get(threadId)?.abort.abort();
-            releaseThreadPermits(threadId);
+            permits.releaseWhere((held) => held === threadId);
             childTurns.set(threadId, {
               abort: new AbortController(),
               turnId: turn.id,
@@ -323,11 +284,13 @@ export function createCodexDriver(
         } else {
           childTurns.get(threadId)?.abort.abort();
           childTurns.delete(threadId);
-          releaseThreadPermits(threadId);
+          permits.releaseWhere((held) => held === threadId);
         }
       },
       onComplete: finishTurn,
-      onItemCompleted: releasePermit,
+      onItemCompleted: (toolCallId) => {
+        permits.release(toolCallId);
+      },
       onTurn: updateTurn,
       push: (part) => {
         if (acceptingEvents) {
@@ -418,7 +381,7 @@ export function createCodexDriver(
     async close() {
       const liveConnection = connection;
       const liveEvents = events;
-      releaseAllPermits();
+      permits.releaseAll();
       trackSettling(liveConnection);
       liveConnection?.close();
       processAbort?.abort();

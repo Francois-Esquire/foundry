@@ -663,6 +663,11 @@ describe("Anthropic OAuth usage", () => {
 
   it("requests /api/oauth/usage with beta header, redirect error policy, and decodes windows, caps, and early resets", async () => {
     const calls: { init: RequestInit | undefined; url: string }[] = [];
+    const grant = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      usable_now: true,
+      ...extra,
+    });
     const reading = await readAnthropicOAuthUsage({
       accessToken: "sk-ant-oat01-secret-token",
       clock: () => NOW,
@@ -673,62 +678,40 @@ describe("Anthropic OAuth usage", () => {
             cedar_ember: {
               eligible: true,
               grants: [
-                {
+                grant("grant_hourly_1", {
                   clears: ["five_hour"],
                   ends_at: "2026-11-01T00:00:00Z",
-                  id: "grant_hourly_1",
                   paused: false,
                   resets_left: 2,
                   type: "session",
-                  usable_now: true,
-                },
-                {
+                }),
+                grant("grant_fable_1", {
                   clears: ["seven_day"],
                   ends_at: "2026-11-02T00:00:00Z",
                   gives_back_weekly: true,
-                  id: "grant_fable_1",
                   resets_left: 1,
-                  usable_now: true,
-                },
-                {
+                }),
+                grant("grant_expired", {
                   ends_at: "2026-10-27T00:00:00Z",
-                  id: "grant_expired",
                   resets_left: 3,
                   type: "weekly",
-                  usable_now: true,
-                },
-                {
+                }),
+                grant("grant_bad_date", {
                   ends_at: "2026-02-31T00:00:00Z",
-                  id: "grant_bad_date",
                   resets_left: 1,
                   type: "weekly",
-                  usable_now: true,
-                },
-                {
-                  id: "grant_paused",
+                }),
+                grant("grant_paused", {
                   paused: true,
                   resets_left: 1,
                   type: "full",
-                  usable_now: true,
-                },
-                {
-                  id: "INVALID ID!",
-                  resets_left: 5,
-                  type: "full",
-                  usable_now: true,
-                },
-                {
-                  id: "grant_unknown_kind",
+                }),
+                grant("INVALID ID!", { resets_left: 5, type: "full" }),
+                grant("grant_unknown_kind", {
                   resets_left: 2,
                   type: "mystery",
-                  usable_now: true,
-                },
-                {
-                  id: "grant_zero_left",
-                  resets_left: 0,
-                  type: "weekly",
-                  usable_now: true,
-                },
+                }),
+                grant("grant_zero_left", { resets_left: 0, type: "weekly" }),
               ],
               next_grant_id: "grant_hourly_1",
             },
@@ -852,48 +835,50 @@ describe("Anthropic OAuth usage", () => {
     const fetchSpy = vi.fn<() => Promise<Response>>();
     const secret = "sk-ant-oat01-never-leak";
 
-    await expect(
-      readAnthropicOAuthUsage({ accessToken: "   ", fetch: fetchSpy }),
-      "blank token"
-    ).rejects.toThrow("missing or invalid");
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: `${secret}\r\nX-Injected: 1`,
-        fetch: fetchSpy,
-      }),
-      "CRLF token"
-    ).rejects.toThrow("missing or invalid");
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: `${secret} extra`,
-        fetch: fetchSpy,
-      }),
-      "space in token"
-    ).rejects.toThrow("missing or invalid");
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: `${secret}é`,
-        fetch: fetchSpy,
-      }),
-      "non-ASCII token"
-    ).rejects.toThrow("missing or invalid");
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: fetchSpy,
-        userAgent: "bad\nagent",
-      }),
-      "CRLF user-agent"
-    ).rejects.toThrow("user-agent");
-    for (const badTimeout of [0, -5, Number.NaN]) {
-      await expect(
-        readAnthropicOAuthUsage({
-          accessToken: secret,
-          fetch: fetchSpy,
-          timeoutMs: badTimeout,
-        }),
-        `invalid timeout ${String(badTimeout)}`
-      ).rejects.toThrow("positive finite number");
+    const invalidInputs: [
+      string,
+      Parameters<typeof readAnthropicOAuthUsage>[0],
+      string,
+    ][] = [
+      [
+        "blank token",
+        { accessToken: "   ", fetch: fetchSpy },
+        "missing or invalid",
+      ],
+      [
+        "CRLF token",
+        { accessToken: `${secret}\r\nX-Injected: 1`, fetch: fetchSpy },
+        "missing or invalid",
+      ],
+      [
+        "space in token",
+        { accessToken: `${secret} extra`, fetch: fetchSpy },
+        "missing or invalid",
+      ],
+      [
+        "non-ASCII token",
+        { accessToken: `${secret}é`, fetch: fetchSpy },
+        "missing or invalid",
+      ],
+      [
+        "CRLF user-agent",
+        { accessToken: secret, fetch: fetchSpy, userAgent: "bad\nagent" },
+        "user-agent",
+      ],
+      ...([0, -5, Number.NaN] as const).map(
+        (
+          timeoutMs
+        ): [string, Parameters<typeof readAnthropicOAuthUsage>[0], string] => [
+          `invalid timeout ${String(timeoutMs)}`,
+          { accessToken: secret, fetch: fetchSpy, timeoutMs },
+          "positive finite number",
+        ]
+      ),
+    ];
+    for (const [label, opts, message] of invalidInputs) {
+      await expect(readAnthropicOAuthUsage(opts), label).rejects.toThrow(
+        message
+      );
     }
     expect(
       fetchSpy,
@@ -902,21 +887,18 @@ describe("Anthropic OAuth usage", () => {
 
     const redirectedResponse = new Response(null, { status: 200 });
     Object.defineProperty(redirectedResponse, "redirected", { value: true });
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: async () => redirectedResponse,
-      }),
-      "redirected flag refused"
-    ).rejects.toThrow("redirect");
-
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: async () => new Response(null, { status: 302 }),
-      }),
-      "3xx response refused"
-    ).rejects.toThrow("redirect");
+    for (const [label, response] of [
+      ["redirected flag refused", redirectedResponse],
+      ["3xx response refused", new Response(null, { status: 302 })],
+    ] as const) {
+      await expect(
+        readAnthropicOAuthUsage({
+          accessToken: secret,
+          fetch: async () => response,
+        }),
+        label
+      ).rejects.toThrow("redirect");
+    }
 
     const unauthorizedError = await readAnthropicOAuthUsage({
       accessToken: secret,
@@ -927,25 +909,38 @@ describe("Anthropic OAuth usage", () => {
       secret
     );
 
-    let bodyCancelled = false;
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: async () => {
-          const response = new Response("err", { status: 503 });
-          const originalCancel = response.body?.cancel.bind(response.body);
-          if (response.body) {
-            response.body.cancel = async () => {
-              bodyCancelled = true;
-              await originalCancel?.();
-            };
-          }
-          return response;
-        },
-      }),
-      "5xx failure"
-    ).rejects.toThrow("HTTP 503");
-    expect(bodyCancelled, "failed response body cancelled").toBe(true);
+    const trackBody = (bytes: number, status: number) => {
+      let cancelled = false;
+      const response = new Response(
+        new ReadableStream<Uint8Array>({
+          cancel: () => {
+            cancelled = true;
+          },
+          start: (c) => c.enqueue(new Uint8Array(bytes)),
+        }),
+        { status }
+      );
+      return { isCancelled: () => cancelled, response };
+    };
+    for (const [label, bytes, status, expected] of [
+      ["5xx failure", 3, 503, "HTTP 503"],
+      [
+        "oversized OAuth response rejected",
+        1024 * 1024 + 64,
+        200,
+        "exceeded maximum allowed size",
+      ],
+    ] as const) {
+      const tracked = trackBody(bytes, status);
+      await expect(
+        readAnthropicOAuthUsage({
+          accessToken: secret,
+          fetch: async () => tracked.response,
+        }),
+        label
+      ).rejects.toThrow(expected);
+      expect(tracked.isCancelled(), `${label}: body cancelled`).toBe(true);
+    }
 
     expect(
       () => decodeAnthropicOAuthUsage({}, NOW),
@@ -1058,49 +1053,81 @@ describe("Anthropic OAuth usage", () => {
       ],
     });
 
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: () => new Promise<Response>(() => undefined),
-        timeoutMs: 25,
-      }),
-      "timeout rejects even when transport ignores signal"
-    ).rejects.toThrow("did not respond within 25 ms");
-
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: (_input, init) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => {
-              reject(init.signal?.reason);
-            });
-          }),
-        timeoutMs: 25,
-      }),
-      "timeout aborts fetch"
-    ).rejects.toThrow("did not respond within 25 ms");
-
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: fetchSpy,
-        signal: AbortSignal.abort(new Error("caller cancelled")),
-      }),
-      "pre-aborted signal"
-    ).rejects.toThrow("caller cancelled");
-
     const syncAbort = new AbortController();
-    await expect(
-      readAnthropicOAuthUsage({
-        accessToken: secret,
-        fetch: () => {
-          syncAbort.abort(new Error("aborted synchronously"));
-          return Promise.reject(new Error("late transport failure"));
+    for (const [label, opts, message] of [
+      [
+        "timeout rejects even when transport ignores signal",
+        {
+          accessToken: secret,
+          fetch: () => new Promise<Response>(() => undefined),
+          timeoutMs: 25,
         },
-        signal: syncAbort.signal,
-      }),
-      "synchronously aborted transport leaves no unhandled rejection"
-    ).rejects.toThrow("aborted synchronously");
+        "did not respond within 25 ms",
+      ],
+      [
+        "timeout aborts fetch",
+        {
+          accessToken: secret,
+          fetch: (_input: unknown, init?: RequestInit) =>
+            new Promise<Response>((_r, reject) =>
+              init?.signal?.addEventListener("abort", () =>
+                reject(init.signal?.reason)
+              )
+            ),
+          timeoutMs: 25,
+        },
+        "did not respond within 25 ms",
+      ],
+      [
+        "pre-aborted signal",
+        {
+          accessToken: secret,
+          fetch: fetchSpy,
+          signal: AbortSignal.abort(new Error("caller cancelled")),
+        },
+        "caller cancelled",
+      ],
+      [
+        "fractional positive timeout",
+        {
+          accessToken: secret,
+          fetch: () => new Promise<Response>(() => undefined),
+          timeoutMs: 0.5,
+        },
+        "did not respond within 0.5 ms",
+      ],
+      [
+        "timeout rejects even when body cancel never settles",
+        {
+          accessToken: secret,
+          fetch: async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: () => new Promise<void>(() => undefined),
+                pull: () => new Promise<void>(() => undefined),
+              }),
+              { status: 200 }
+            ),
+          timeoutMs: 25,
+        },
+        "did not respond within 25 ms",
+      ],
+      [
+        "synchronously aborted transport leaves no unhandled rejection",
+        {
+          accessToken: secret,
+          fetch: () => {
+            syncAbort.abort(new Error("aborted synchronously"));
+            return Promise.reject(new Error("late transport failure"));
+          },
+          signal: syncAbort.signal,
+        },
+        "aborted synchronously",
+      ],
+    ] as const) {
+      await expect(readAnthropicOAuthUsage(opts), label).rejects.toThrow(
+        message
+      );
+    }
   });
 });
