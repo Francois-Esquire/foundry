@@ -342,8 +342,13 @@ export function synthesizePipelineSchema(
   );
   const sourceKeySet = new Set(sources.flatMap((source) => source.keys));
 
+  const explicitJson =
+    explicitSchema === undefined ? undefined : jsonSchemaOf(explicitSchema);
+  const openAdditional =
+    allowAdditional && explicitJson?.additionalProperties !== false;
+
   const buildJsonSchema = (): Record<string, unknown> => ({
-    ...(allowAdditional ? { additionalProperties: true } : {}),
+    ...(openAdditional ? { additionalProperties: true } : {}),
     properties,
     ...(required.size > 0 ? { required: [...required] } : {}),
     type: "object",
