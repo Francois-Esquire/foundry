@@ -127,6 +127,7 @@ const SWITCH_DEBOUNCE_MS = 500;
 const LIVE_WORK_WAIT_MS = 2000;
 
 const PEER_METHODS = {
+  awaitDetach: "peer.awaitDetach",
   liveWork: "peer.liveWork",
   unhost: "peer.unhost",
 } as const;
@@ -360,6 +361,7 @@ async function main(): Promise<void> {
   let opening: Promise<HostedWorkspaces> | undefined;
   let staged: StagedWorkspaces | undefined;
   let stagedRecords = new Map<string, WorkspaceRecord>();
+  const pendingPrints = new Map<string, WorkspacePrint>();
 
   const hostedEntries = new Map<string, HostedEntry>();
   const ticking = new Map<string, Ticking>();
@@ -516,9 +518,19 @@ async function main(): Promise<void> {
     readAt: number
   ): void => {
     const id = idForRoot(root);
-    const part =
-      id === undefined ? undefined : currentFingerprint.sources.get(id);
-    if (id === undefined || part === undefined) {
+    if (id === undefined) {
+      return;
+    }
+    const pending = pendingPrints.get(id);
+    if (pending !== undefined) {
+      const next = withRead(pending, file, readAt, digests);
+      if (next !== pending) {
+        pendingPrints.set(id, next);
+      }
+      return;
+    }
+    const part = currentFingerprint.sources.get(id);
+    if (part === undefined) {
       return;
     }
     const next = withRead(part, file, readAt, digests);
@@ -537,9 +549,6 @@ async function main(): Promise<void> {
     const workspaceRegistry = await getRegistry();
     const registered = (await workspaceRegistry.list()).filter(
       (each) => each.hosted
-    );
-    stagedRecords = new Map(
-      registered.map((record) => [record.id, record] as const)
     );
     const sources = new Map<string, WorkspacePrint>();
     for (const record of registered) {
@@ -936,7 +945,7 @@ async function main(): Promise<void> {
         return;
       }
       await found.engine.stop();
-      await all.unregister(id);
+      await all.unregister(id, { unhost: false });
     })();
     unhosting.set(id, draining);
     const forget = () => {
@@ -956,11 +965,32 @@ async function main(): Promise<void> {
     }
   };
 
+  const awaitPeerDetaches = async (
+    id: string,
+    targets: readonly StewardPeer[],
+    waitedPeers: Set<string>
+  ): Promise<void> => {
+    await Promise.all(
+      targets.map(async (peer) => {
+        try {
+          await peerCall(peer.id, PEER_METHODS.awaitDetach, { id }, 0);
+        } catch (error) {
+          if (!isPeerGone(error)) {
+            throw error;
+          }
+        } finally {
+          waitedPeers.add(peer.id);
+        }
+      })
+    );
+  };
+
   const attachStep = async (
     workspace: Workspace,
     config: string | null,
     configPath: string,
-    setup: SetupDraftParams | undefined
+    setup: SetupDraftParams | undefined,
+    waitedPeers: Set<string>
   ): Promise<
     | { readonly summary: WorkspaceSummary }
     | { readonly detaching: Promise<void> }
@@ -993,6 +1023,12 @@ async function main(): Promise<void> {
         return { summary: again };
       }
     }
+    const uncheckedPeers = peers.filter((peer) => !waitedPeers.has(peer.id));
+    if (uncheckedPeers.length > 0) {
+      return {
+        detaching: awaitPeerDetaches(workspace.id, uncheckedPeers, waitedPeers),
+      };
+    }
     return { summary: await hostNew(workspace, config, configPath, setup) };
   };
 
@@ -1008,9 +1044,16 @@ async function main(): Promise<void> {
       stateRoot: machine.state,
     });
     const workspace = machine.workspace(placement.root);
+    const waitedPeers = new Set<string>();
     for (;;) {
       const result = await inWorkspaceTurn(() =>
-        attachStep(workspace, placement.config, placement.configPath, setup)
+        attachStep(
+          workspace,
+          placement.config,
+          placement.configPath,
+          setup,
+          waitedPeers
+        )
       );
       if ("summary" in result) {
         return result.summary;
@@ -1074,7 +1117,6 @@ async function main(): Promise<void> {
     const all = await open();
     const workspaceRegistry = await getRegistry();
     const before = await workspaceRegistry.read(workspace.id);
-    await workspaceRegistry.touch(workspace, config, { hosted: true });
     const entry: HostedEntry = {
       source: configPath,
       summary: {
@@ -1087,8 +1129,7 @@ async function main(): Promise<void> {
     };
     hostedEntries.set(workspace.id, entry);
     publishWorkspace(entry);
-    currentFingerprint = withSource(
-      currentFingerprint,
+    pendingPrints.set(
       workspace.id,
       printNow(
         { config, id: workspace.id, root: workspace.root },
@@ -1097,21 +1138,36 @@ async function main(): Promise<void> {
         ignored
       )
     );
-    const unregister = async (): Promise<void> => {
-      if (before?.hosted === true) {
-        return;
-      }
-      if (hostedEntries.get(workspace.id) === entry) {
-        hostedEntries.delete(workspace.id);
-      }
-      await workspaceRegistry.unhost(workspace.id);
-    };
     try {
-      const added = await all.register({ config, root: workspace.root });
+      const added = await all.register(
+        { config, root: workspace.root },
+        { markHosted: false }
+      );
       if (stopping !== undefined || retiring !== undefined) {
+        await all
+          .unregister(added.id, { unhost: false })
+          .catch(() => undefined);
         throw codedError(
           STEWARD_RETRY_RETIRING_CODE,
           "this generation began to retire or stop as it loaded"
+        );
+      }
+      await workspaceRegistry.touch(workspace, config, { hosted: true });
+      if (retiring !== undefined) {
+        await all
+          .unregister(added.id, { unhost: false })
+          .catch(() => undefined);
+        throw codedError(
+          STEWARD_RETRY_RETIRING_CODE,
+          "this generation retired while committing attachment"
+        );
+      }
+      const loadedPrint = pendingPrints.get(workspace.id);
+      if (loadedPrint !== undefined) {
+        currentFingerprint = withSource(
+          currentFingerprint,
+          workspace.id,
+          loadedPrint
         );
       }
       if (!ticking.has(added.id)) {
@@ -1123,14 +1179,16 @@ async function main(): Promise<void> {
       setWorkspaceState(entry, "ready", { pid: process.pid });
       return entry.summary;
     } catch (error) {
-      currentFingerprint = withSource(
-        currentFingerprint,
-        workspace.id,
-        undefined
-      );
       setWorkspaceState(entry, "failed", { error: messageOf(error) });
-      await unregister();
+      if (
+        before?.hosted !== true &&
+        hostedEntries.get(workspace.id) === entry
+      ) {
+        hostedEntries.delete(workspace.id);
+      }
       throw error;
+    } finally {
+      pendingPrints.delete(workspace.id);
     }
   };
 
@@ -1713,6 +1771,14 @@ async function main(): Promise<void> {
 
   const handlePeerRequest = async (raw: unknown): Promise<unknown> => {
     const { method, params } = peerRequestParamsSchema.parse(raw);
+    if (method === PEER_METHODS.awaitDetach) {
+      const { id } = workspaceIdSchema.parse(params);
+      await Promise.allSettled([
+        hostedEntries.get(id)?.detaching,
+        unhosting.get(id),
+      ]);
+      return null;
+    }
     if (method === PEER_METHODS.liveWork) {
       return await liveWorkLocal(params);
     }
@@ -1768,10 +1834,13 @@ async function main(): Promise<void> {
         printNow(record, [], digests, ignored)
       );
       try {
-        const added = await all.register({
-          config: record.config,
-          root: record.root,
-        });
+        const added = await all.register(
+          {
+            config: record.config,
+            root: record.root,
+          },
+          { markHosted: false }
+        );
         results.push({ id: added.id, root: added.root });
       } catch (error) {
         results.push({

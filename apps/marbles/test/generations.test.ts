@@ -2215,4 +2215,147 @@ export const where = step("where").do(() => process.pid);
       client.close();
     }
   }, 120_000);
+
+  it("waits for a retiring peer's detach drain on reattach and never undoes the reattach", async () => {
+    const fixture = await setUp();
+    const first = fixture.summary.pid ?? 0;
+    const otherRoot = join(fixture.gates, "..", "project-other");
+    mkdirSync(otherRoot);
+    const otherSource = join(otherRoot, "marbles.config.ts");
+    writeFileSync(
+      otherSource,
+      'import { step } from "@foundry.sh/marbles";\nexport const ping = step("ping").do(() => process.pid);\n'
+    );
+    const otherSummary = await fixture.client.attach(otherSource);
+    const workspace = fixture.client.workspace(fixture.summary);
+    await workspace.actions.launch("hold1", {});
+    await whenLogged(fixture, `hold1 ${String(first)}`);
+
+    const detaching = fixture.client.detach(fixture.summary.id);
+    await vi.waitFor(
+      async () => {
+        expect(await stored(fixture, fixture.summary.id)).toBe(false);
+      },
+      { interval: 25, timeout: 15_000 }
+    );
+
+    const promoted = await fixture.client.reload(otherSummary.id);
+    const second = promoted.pid ?? 0;
+    expect(second).not.toBe(first);
+    expect(processAlive(first)).toBe(true);
+
+    let reattached = false;
+    const attaching = fixture.client.attach(fixture.source).then((summary) => {
+      reattached = true;
+      return summary;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reattached).toBe(false);
+
+    open(1, fixture);
+    const [, attached] = await Promise.all([detaching, attaching]);
+    await gone(first);
+    expect(attached.state).toBe("ready");
+    expect(attached.pid).toBe(second);
+    expect(await stored(fixture, fixture.summary.id)).toBe(true);
+
+    const third = (await fixture.client.reload(otherSummary.id)).pid ?? 0;
+    expect(third).not.toBe(second);
+    expect(await stored(fixture, fixture.summary.id)).toBe(true);
+    const listed = await fixture.client.workspaces();
+    expect(
+      listed.find((entry) => entry.id === fixture.summary.id)
+    ).toMatchObject({
+      pid: third,
+      state: "ready",
+    });
+    expect((await workspace.roll("where")).value).toBe(third);
+    fixture.client.close();
+  }, 150_000);
+
+  it("never exposes a provisional hosted row to a candidate swap while a failing attach is loading", async () => {
+    const home = testHome({ providers: false });
+    const rootA = join(home.path, "project-a");
+    const rootB = join(home.path, "project-b");
+    mkdirSync(rootA);
+    mkdirSync(rootB);
+    const loadingB = join(home.path, "loading-b");
+    const releaseB = join(home.path, "release-b");
+    const sourceA = join(rootA, "marbles.config.ts");
+    const sourceB = join(rootB, "marbles.config.ts");
+    writeFileSync(
+      sourceA,
+      'import { step } from "@foundry.sh/marbles";\nexport const where = step("where").do(() => ({ pid: process.pid, rev: 1 }));\n'
+    );
+    writeFileSync(
+      sourceB,
+      `import { existsSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(loadingB)}, String(process.pid));
+while (!existsSync(${JSON.stringify(releaseB)})) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+throw new Error("boom during failing attach");
+`
+    );
+    daemons.push(
+      await startDaemon({ layout: home.layout, print: () => undefined })
+    );
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      const summaryA = await client.attach(sourceA);
+      const first = summaryA.pid ?? 0;
+
+      const failingAttach = client.attach(sourceB);
+      const rejected = failingAttach.then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ error, ok: false as const })
+      );
+      await vi.waitFor(() => expect(existsSync(loadingB)).toBe(true), {
+        interval: 25,
+        timeout: 60_000,
+      });
+
+      writeFileSync(
+        sourceA,
+        'import { step } from "@foundry.sh/marbles";\nexport const where = step("where").do(() => ({ pid: process.pid, rev: 2 }));\n'
+      );
+      const second = await vi.waitFor(
+        async () => {
+          const list = await client.workspaces();
+          const a = list.find((entry) => entry.id === summaryA.id);
+          expect(a?.state).toBe("ready");
+          expect(a?.pid).not.toBe(first);
+          return a?.pid ?? 0;
+        },
+        { interval: 100, timeout: 60_000 }
+      );
+
+      expect(await client.workspaces()).toEqual([
+        expect.objectContaining({
+          id: summaryA.id,
+          pid: second,
+          state: "ready",
+        }),
+      ]);
+
+      writeFileSync(releaseB, "");
+      const outcome = await rejected;
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(String(outcome.error)).toContain("boom during failing attach");
+      }
+
+      const idB = home.layout.workspace(rootB).id;
+      expect(await stored({ machine: home.layout }, idB)).toBeUndefined();
+      expect(await client.workspaces()).toEqual([
+        expect.objectContaining({
+          id: summaryA.id,
+          pid: second,
+          state: "ready",
+        }),
+      ]);
+    } finally {
+      client.close();
+    }
+  }, 120_000);
 });
