@@ -47,6 +47,7 @@ import {
   SESSIONS,
   WORKSPACES,
 } from "~/lib/events/source";
+import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
 
@@ -163,7 +164,7 @@ export const agent: AgentResource = Object.assign(
   }
 );
 
-export interface WorkspaceResource extends ScopedWorkspaces {
+export interface WorkspaceResource extends ScopedWorkspaces, WorkspaceHandle {
   (spec: { readonly path: string }): WorkspaceInstance;
 }
 
@@ -172,6 +173,25 @@ const currentWorkspaceFallback: WorkspaceHandle = workspaceInstance({
   kind: "workspace",
   path: ".",
 });
+
+function currentWorkspaceHandle(): WorkspaceHandle {
+  const running = runArgs();
+  if (running !== null) {
+    return running.bindings.workspaces(running.args).current;
+  }
+  const workflowWorkspace =
+    ambient.currentWorkflow.get()?.environment?.workspace;
+  if (workflowWorkspace !== undefined) {
+    return workflowWorkspace;
+  }
+  let host: ReturnType<typeof activeHost>;
+  try {
+    host = activeHost();
+  } catch {
+    host = undefined;
+  }
+  return host?.workspaces.current ?? currentWorkspaceFallback;
+}
 
 function createWorkspace(spec: { readonly path: string }): WorkspaceInstance {
   if (!spec.path.trim()) {
@@ -185,26 +205,31 @@ function createWorkspace(spec: { readonly path: string }): WorkspaceInstance {
   });
 }
 
+const workspaceMethodDescriptors = Object.fromEntries(
+  WORKSPACE_METHODS.map((name) => [
+    name,
+    {
+      enumerable: true,
+      value(...args: unknown[]) {
+        const active = currentWorkspaceHandle();
+        return (Reflect.get(active, name) as (...values: unknown[]) => unknown)(
+          ...args
+        );
+      },
+    },
+  ])
+);
+
 Object.defineProperties(createWorkspace, {
+  ...workspaceMethodDescriptors,
   current: {
     enumerable: true,
-    get(): WorkspaceHandle {
-      const running = runArgs();
-      if (running !== null) {
-        return running.bindings.workspaces(running.args).current;
-      }
-      const workflowWorkspace =
-        ambient.currentWorkflow.get()?.environment?.workspace;
-      if (workflowWorkspace !== undefined) {
-        return workflowWorkspace;
-      }
-      let host: ReturnType<typeof activeHost>;
-      try {
-        host = activeHost();
-      } catch {
-        host = undefined;
-      }
-      return host?.workspaces.current ?? currentWorkspaceFallback;
+    get: currentWorkspaceHandle,
+  },
+  git: {
+    enumerable: true,
+    get() {
+      return currentWorkspaceHandle().git;
     },
   },
   load: {
@@ -217,6 +242,21 @@ Object.defineProperties(createWorkspace, {
         return running.bindings.workspaces(running.args).load(ref);
       }
       return instanceRuntime().then((runtime) => runtime.workspaces.load(ref));
+    },
+  },
+  root: {
+    enumerable: true,
+    get(): string {
+      return currentWorkspaceHandle().root;
+    },
+  },
+  withWorktree: {
+    enumerable: true,
+    value(...args: unknown[]) {
+      const active = currentWorkspaceHandle();
+      return (active.withWorktree as (...values: unknown[]) => unknown)(
+        ...args
+      );
     },
   },
 });

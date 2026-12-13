@@ -154,11 +154,19 @@ export function activeRunSandbox(): Promise<SandboxHandle | null> {
 }
 
 export function activeRunWorkspace(): WorkspaceHandle | null {
-  return activeRunEnvironment()?.workspace ?? null;
+  return (
+    ambient.currentRun.get()?.workspace ??
+    activeRunEnvironment()?.workspace ??
+    null
+  );
 }
 
 export function activeRunWorktree(): WorkspaceWorktree | null {
-  return activeRunEnvironment()?.worktree ?? null;
+  return (
+    ambient.currentRun.get()?.worktree ??
+    activeRunEnvironment()?.worktree ??
+    null
+  );
 }
 
 export function activeRunCwd(): string | null {

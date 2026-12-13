@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   agent,
   artifact,
@@ -59,10 +57,7 @@ export const evaluateSkill = step("skill-eval")
   .do(async (input) => {
     const manifest =
       input.variant === "candidate"
-        ? await readFile(
-            join(workspace.current.root, "skills/review/SKILL.md"),
-            "utf8"
-          )
+        ? ((await workspace.readText("skills/review/SKILL.md")) ?? "")
         : "";
     if (input.variant === "candidate" && !manifest.trim()) {
       throw new Error("The candidate skill is empty.");

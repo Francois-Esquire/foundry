@@ -4,7 +4,7 @@ import { z } from "zod";
 export const count = step("count")
   .input(z.object({ extension: z.string() }))
   .do(async ({ extension }) => {
-    const files = await workspace.current.files();
+    const files = await workspace.files();
     return {
       extension,
       files: files.filter((file) => file.path.endsWith(extension)).length,

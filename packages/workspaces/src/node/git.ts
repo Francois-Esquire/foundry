@@ -198,6 +198,19 @@ export class Git implements WorkspaceGit {
     }
   }
 
+  async head(): Promise<string> {
+    const output = await this.run(this.root, ["rev-parse", "HEAD"]);
+    return output.trim();
+  }
+
+  async isDirty(): Promise<boolean> {
+    const snapshot = await this.status();
+    if (snapshot.kind === "unavailable") {
+      throw new Error(snapshot.reason);
+    }
+    return snapshot.kind === "repository" && snapshot.paths.length > 0;
+  }
+
   async worktrees(): Promise<readonly Worktree[]> {
     const listing = await this.run(this.root, [
       "worktree",
@@ -212,29 +225,28 @@ export class Git implements WorkspaceGit {
       );
   }
 
-  async worktree(options: WorktreeOptions): Promise<Worktree> {
-    if (
-      options.branch !== undefined &&
-      (await this.hasBranch(options.branch))
-    ) {
+  async worktree(options: WorktreeOptions = {}): Promise<Worktree> {
+    const base = options.base ?? "HEAD";
+    const branchExists =
+      options.branch !== undefined && (await this.hasBranch(options.branch));
+    if (branchExists && !options.reuse) {
       throw new Error(
-        `branch "${options.branch}" already exists; pass a new branch, or check it out with worktree({ base: "${options.branch}" })`
+        `branch "${options.branch}" already exists; pass a new branch, set reuse: true, or check it out detached with worktree({ base: "${options.branch}" })`
       );
     }
     const root = await realpath(
       await mkdtemp(join(options.home ?? tmpdir(), "worktree-"))
     );
+    let addArgs: string[];
+    if (options.branch === undefined) {
+      addArgs = ["worktree", "add", "--detach", "--", root, base];
+    } else if (branchExists) {
+      addArgs = ["worktree", "add", "--", root, options.branch];
+    } else {
+      addArgs = ["worktree", "add", "-b", options.branch, "--", root, base];
+    }
     try {
-      await this.run(this.root, [
-        "worktree",
-        "add",
-        ...(options.branch === undefined
-          ? ["--detach"]
-          : ["-b", options.branch]),
-        "--",
-        root,
-        options.base,
-      ]);
+      await this.run(this.root, addArgs);
     } catch (error) {
       await rm(root, { force: true, recursive: true }).catch(() => undefined);
       throw error;
@@ -246,10 +258,21 @@ export class Git implements WorkspaceGit {
     return worktree;
   }
 
-  async withWorktree<T>(
+  withWorktree<T>(body: (worktree: Worktree) => Promise<T>): Promise<T>;
+  withWorktree<T>(
     options: WorktreeOptions,
     body: (worktree: Worktree) => Promise<T>
+  ): Promise<T>;
+  async withWorktree<T>(
+    optionsOrBody: WorktreeOptions | ((worktree: Worktree) => Promise<T>),
+    maybeBody?: (worktree: Worktree) => Promise<T>
   ): Promise<T> {
+    const options = typeof optionsOrBody === "function" ? {} : optionsOrBody;
+    const body =
+      typeof optionsOrBody === "function" ? optionsOrBody : maybeBody;
+    if (body === undefined) {
+      throw new TypeError("withWorktree(): a callback function is required");
+    }
     const worktree = await this.worktree(options);
     try {
       return await body(worktree);

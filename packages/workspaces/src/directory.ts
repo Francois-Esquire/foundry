@@ -3,6 +3,7 @@ import type {
   EntryStats,
   StorageObserver,
   StorageReader,
+  StorageWriter,
 } from "@foundry/core/storage";
 import {
   isStoragePath,
@@ -22,6 +23,7 @@ import {
   errorCode,
   InvalidWorkspaceInputError,
   WorkspaceSourceUnavailableError,
+  WorkspaceSourceUnsupportedError,
 } from "./errors";
 import type { WorkspaceExtension } from "./extension";
 import type { ResolvedSource, WorkspaceFileSystem } from "./file-system";
@@ -124,13 +126,43 @@ export function directorySource<Ref extends object = DirectoryRef>(
       return { kind: "written" };
     },
 
+    async readBytes(
+      path: string,
+      opOptions?: SourceOperationOptions
+    ): Promise<Uint8Array | null> {
+      const signal = opOptions?.signal;
+      signal?.throwIfAborted();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      const read = await resolvePathBytes(filesystem, root, path, signal);
+      if (read.kind === "failure") {
+        if (read.issue === "missing") {
+          return null;
+        }
+        if (
+          read.issue === "root-unavailable" ||
+          read.issue === "root-unreadable"
+        ) {
+          throw new WorkspaceSourceUnavailableError(read.reason, {
+            issue:
+              read.issue === "root-unavailable" ? "unavailable" : "unreadable",
+          });
+        }
+        throw new InvalidWorkspaceInputError(read.reason);
+      }
+      return read.bytes;
+    },
+
     async readFile(
       file: WorkspaceFile,
       opOptions?: SourceOperationOptions
     ): Promise<FileContentResult> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      const read = await resolveFileBytes(filesystem, root, file, signal);
+      const read = await resolvePathBytes(filesystem, root, file.path, signal);
       if (read.kind === "failure") {
         return { kind: contentKindFor(read.issue), reason: read.reason };
       }
@@ -170,6 +202,28 @@ export function directorySource<Ref extends object = DirectoryRef>(
         }
       : {}),
 
+    async writeBytes(
+      path: string,
+      bytes: Uint8Array,
+      opOptions?: SourceOperationOptions
+    ): Promise<void> {
+      const signal = opOptions?.signal;
+      signal?.throwIfAborted();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      await writeConfinedBytes(
+        filesystem,
+        root,
+        path,
+        bytes,
+        options.source ?? DIRECTORY_SOURCE,
+        signal
+      );
+    },
+
     async writeFile(
       file: WorkspaceFile,
       bytes: Uint8Array,
@@ -178,7 +232,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
     ): Promise<WriteOutcome> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      const read = await resolveFileBytes(filesystem, root, file, signal);
+      const read = await resolvePathBytes(filesystem, root, file.path, signal);
       if (read.kind === "failure") {
         return { kind: saveKindFor(read.issue), reason: read.reason };
       }
@@ -600,10 +654,10 @@ async function locateConfined(
   return { kind: "ok", resolved };
 }
 
-async function resolveFileBytes(
+async function resolvePathBytes(
   filesystem: StorageReader & Pick<WorkspaceFileSystem, "capabilities">,
   root: string,
-  file: WorkspaceFile,
+  path: string,
   signal?: AbortSignal
 ): Promise<
   | {
@@ -616,11 +670,11 @@ async function resolveFileBytes(
   const located = await locateConfined(
     filesystem,
     root,
-    file.path,
+    path,
     {
       expectedType: "file",
-      missingReason: `${file.path} is no longer present in the Workspace source`,
-      nonMatchingReason: `${file.path} is no longer a regular file`,
+      missingReason: `${path} is no longer present in the Workspace source`,
+      nonMatchingReason: `${path} is no longer a regular file`,
     },
     signal
   );
@@ -642,7 +696,7 @@ async function resolveFileBytes(
     }
     return failure(
       "read-error",
-      `Could not read ${file.path} (${errorCode(error)})`
+      `Could not read ${path} (${errorCode(error)})`
     );
   }
 }
@@ -678,4 +732,183 @@ function saveKindFor(issue: ResolveFailure["issue"]): "stale" | "failed" {
     case "read-error":
       return "failed";
   }
+}
+
+async function resolveConfinedRealpath(
+  filesystem: Pick<StorageReader, "realpath" | "separator"> &
+    Pick<WorkspaceFileSystem, "capabilities">,
+  root: string,
+  absolute: string,
+  label: string,
+  relativePath: string,
+  signal: AbortSignal | undefined
+): Promise<string> {
+  if (isConfinedFileSystem(filesystem) || filesystem.realpath === undefined) {
+    return absolute;
+  }
+  const resolved = await awaitWithSignal(filesystem.realpath(absolute), signal);
+  if (!isFilesystemPathWithin(root, resolved, filesystem.separator)) {
+    throw new InvalidWorkspaceInputError(
+      `Refusing a ${label} that resolves outside its Workspace root: ${relativePath}`
+    );
+  }
+  return resolved;
+}
+
+async function runWriteOp(
+  path: string,
+  operation: () => Promise<void>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  try {
+    signal?.throwIfAborted();
+    await awaitWithSignal(operation(), signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    if (error instanceof StorageApplicationError) {
+      return;
+    }
+    throw new WorkspaceSourceUnavailableError(
+      `Could not write ${path} (${errorCode(error)})`,
+      { cause: error }
+    );
+  }
+}
+
+async function walkWriteParent<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>,
+  root: string,
+  parentSegments: readonly string[],
+  signal: AbortSignal | undefined
+): Promise<{ readonly current: string; readonly missingFrom: number }> {
+  let current = root;
+  for (let index = 0; index < parentSegments.length; index += 1) {
+    signal?.throwIfAborted();
+    const segment = parentSegments[index] as string;
+    const prefix = parentSegments.slice(0, index + 1).join("/");
+    const step = await statSegment(filesystem, current, segment, signal);
+    if (step === null) {
+      return { current, missingFrom: index };
+    }
+    if (step.stats.type === "symlink") {
+      throw new InvalidWorkspaceInputError(
+        `Refusing to follow a symlink at ${prefix}`
+      );
+    }
+    if (step.stats.type !== "directory") {
+      throw new InvalidWorkspaceInputError(
+        `Parent ${prefix} is not a directory`
+      );
+    }
+    current = await resolveConfinedRealpath(
+      filesystem,
+      root,
+      step.absolute,
+      "directory",
+      prefix,
+      signal
+    );
+  }
+  return { current, missingFrom: parentSegments.length };
+}
+
+function storageWriterOf<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>
+): StorageWriter["writeFile"] | undefined {
+  const candidate = (filesystem as Partial<StorageWriter>).writeFile;
+  return typeof candidate === "function"
+    ? candidate.bind(filesystem)
+    : undefined;
+}
+
+async function writeConfinedBytes<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>,
+  root: string,
+  path: string,
+  bytes: Uint8Array,
+  sourceKind: string,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const rootFailure = await checkRootFailure(filesystem, root, signal);
+  if (rootFailure !== undefined) {
+    throw new WorkspaceSourceUnavailableError(rootFailure.reason, {
+      issue:
+        rootFailure.issue === "root-unavailable" ? "unavailable" : "unreadable",
+    });
+  }
+
+  const segments = path.split("/");
+  const fileName = segments.at(-1) as string;
+  const parentSegments = segments.slice(0, -1);
+  const { current, missingFrom } = await walkWriteParent(
+    filesystem,
+    root,
+    parentSegments,
+    signal
+  );
+
+  const writeFile = storageWriterOf(filesystem);
+
+  if (missingFrom < parentSegments.length) {
+    if (!writeFile) {
+      throw new InvalidWorkspaceInputError(
+        `Parent directory does not exist for ${path}`
+      );
+    }
+    let destination = current;
+    for (let index = missingFrom; index < parentSegments.length; index += 1) {
+      destination = joinFilesystemPath(
+        destination,
+        parentSegments[index] as string,
+        filesystem.separator
+      );
+    }
+    destination = joinFilesystemPath(
+      destination,
+      fileName,
+      filesystem.separator
+    );
+    await runWriteOp(path, () => writeFile(destination, bytes), signal);
+    return;
+  }
+
+  const existing = await statSegment(filesystem, current, fileName, signal);
+  if (existing !== null) {
+    if (existing.stats.type === "symlink") {
+      throw new InvalidWorkspaceInputError(
+        `Refusing to follow a symlink at ${path}`
+      );
+    }
+    if (existing.stats.type !== "file") {
+      throw new InvalidWorkspaceInputError(`${path} is not a regular file`);
+    }
+    const target = await resolveConfinedRealpath(
+      filesystem,
+      root,
+      existing.absolute,
+      "File",
+      path,
+      signal
+    );
+    await runWriteOp(path, () => filesystem.replaceFile(target, bytes), signal);
+    return;
+  }
+
+  const destination = joinFilesystemPath(
+    current,
+    fileName,
+    filesystem.separator
+  );
+  if (filesystem.createFile) {
+    const { createFile } = filesystem;
+    await runWriteOp(path, () => createFile(destination, bytes), signal);
+    return;
+  }
+  if (writeFile) {
+    await runWriteOp(path, () => writeFile(destination, bytes), signal);
+    return;
+  }
+  throw new WorkspaceSourceUnsupportedError(sourceKind, "writing files");
 }

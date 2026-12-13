@@ -209,12 +209,12 @@ export class Workspace {
   }
 
   async read(
-    fileId: WorkspaceEntryId,
+    fileIdOrPath: WorkspaceEntryId | string,
     options?: WorkspaceOperationOptions
   ): Promise<FileContentResult> {
     options?.signal?.throwIfAborted();
     await this.#require();
-    const entry = await this.#catalogEntry(fileId);
+    const entry = await this.#catalogEntryOrPath(fileIdOrPath);
     if (entry.type !== "file") {
       return notRegular(entry);
     }
@@ -226,6 +226,166 @@ export class Workspace {
     }
     options?.signal?.throwIfAborted();
     return this.#adapter.readFile(entry, options);
+  }
+
+  async readBytes(
+    path: string,
+    options?: WorkspaceOperationOptions
+  ): Promise<Uint8Array | null> {
+    options?.signal?.throwIfAborted();
+    await this.#require();
+    if (!isStoragePath(path)) {
+      throw new InvalidWorkspaceInputError(
+        `Invalid relative workspace path: ${path}`
+      );
+    }
+    if (this.#adapter.readBytes) {
+      return this.#adapter.readBytes(path, options);
+    }
+    const entry = (await this.files()).find((file) => file.path === path);
+    if (!entry) {
+      return null;
+    }
+    const content = await this.read(entry.id, options);
+    if (content.kind === "text") {
+      return new TextEncoder().encode(content.text);
+    }
+    if (content.kind === "stale") {
+      return null;
+    }
+    if (content.kind === "binary") {
+      throw new WorkspaceSourceUnsupportedError(
+        this.source.kind,
+        "reading binary bytes"
+      );
+    }
+    throw new WorkspaceSourceUnavailableError(content.reason, {
+      issue: content.kind,
+    });
+  }
+
+  async readText(
+    path: string,
+    options?: WorkspaceOperationOptions
+  ): Promise<string | null> {
+    options?.signal?.throwIfAborted();
+    await this.#require();
+    if (!isStoragePath(path)) {
+      throw new InvalidWorkspaceInputError(
+        `Invalid relative workspace path: ${path}`
+      );
+    }
+    if (this.#adapter.readBytes) {
+      const bytes = await this.#adapter.readBytes(path, options);
+      if (bytes === null) {
+        return null;
+      }
+      const text = decodeText(bytes);
+      if (text === null) {
+        throw new InvalidWorkspaceInputError(`${path} is not valid UTF-8 text`);
+      }
+      return text;
+    }
+    const entry = (await this.files()).find((file) => file.path === path);
+    if (!entry) {
+      return null;
+    }
+    const content = await this.read(entry.id, options);
+    if (content.kind === "text") {
+      return content.text;
+    }
+    if (content.kind === "stale") {
+      return null;
+    }
+    if (content.kind === "binary") {
+      throw new InvalidWorkspaceInputError(`${path} is not valid UTF-8 text`);
+    }
+    throw new WorkspaceSourceUnavailableError(content.reason, {
+      issue: content.kind,
+    });
+  }
+
+  write(
+    path: string,
+    data: string | Uint8Array,
+    options?: WorkspaceOperationOptions
+  ): Promise<void> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
+      const workspace = await this.#require();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      const bytes =
+        typeof data === "string" ? new TextEncoder().encode(data) : data;
+      if (this.#adapter.writeBytes) {
+        await this.#adapter.writeBytes(path, bytes, options);
+      } else {
+        await this.#writeBytesFallback(path, bytes, options);
+      }
+      await this.#observeSource(workspace, options).catch((error: unknown) => {
+        if (isSignalAbort(error, options?.signal) || isAbortError(error)) {
+          throw error;
+        }
+      });
+    });
+  }
+
+  async #writeBytesFallback(
+    path: string,
+    bytes: Uint8Array,
+    options?: WorkspaceOperationOptions
+  ): Promise<void> {
+    if (!(this.#adapter.writeFile || this.#adapter.insertFile)) {
+      throw new WorkspaceSourceUnsupportedError(
+        this.source.kind,
+        "writing files"
+      );
+    }
+    const existing = (await this.files()).find((file) => file.path === path);
+    if (existing && this.#adapter.writeFile) {
+      let outcome = await this.#adapter.writeFile(
+        existing,
+        bytes,
+        existing.digest,
+        options
+      );
+      if (outcome.kind === "conflict") {
+        outcome = await this.#adapter.writeFile(
+          existing,
+          bytes,
+          outcome.current.digest,
+          options
+        );
+      }
+      if (outcome.kind !== "written") {
+        throw new InvalidWorkspaceInputError(
+          outcome.kind === "conflict"
+            ? `Conflict writing ${path}`
+            : outcome.reason
+        );
+      }
+      return;
+    }
+    if (!this.#adapter.insertFile) {
+      throw new WorkspaceSourceUnsupportedError(
+        this.source.kind,
+        "creating files"
+      );
+    }
+    const outcome = await this.#adapter.insertFile(path, bytes, options);
+    if (outcome.kind !== "written") {
+      throw new InvalidWorkspaceInputError(
+        outcome.kind === "conflict"
+          ? `Conflict writing ${path}`
+          : outcome.reason
+      );
+    }
   }
 
   save(
@@ -464,6 +624,27 @@ export class Workspace {
       throw new WorkspaceFileNotFoundError(this.id, entryId);
     }
     return entry;
+  }
+
+  async #catalogEntryOrPath(
+    entryIdOrPath: WorkspaceEntryId | string
+  ): Promise<WorkspaceEntry> {
+    const byId = await this.#context.catalog.getEntry(
+      this.id,
+      entryIdOrPath as WorkspaceEntryId
+    );
+    if (byId) {
+      return byId;
+    }
+    const entries = await this.#context.catalog.listEntries(this.id);
+    const byPath = entries.find((entry) => entry.path === entryIdOrPath);
+    if (byPath) {
+      return byPath;
+    }
+    throw new WorkspaceFileNotFoundError(
+      this.id,
+      entryIdOrPath as WorkspaceEntryId
+    );
   }
 
   async #require(): Promise<WorkspaceRegistration> {

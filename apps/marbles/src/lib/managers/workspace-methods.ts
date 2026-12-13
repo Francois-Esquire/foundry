@@ -3,9 +3,12 @@ export const WORKSPACE_METHODS = [
   "entries",
   "files",
   "read",
+  "readBytes",
+  "readText",
   "refresh",
   "registration",
   "save",
   "scan",
   "summary",
+  "write",
 ] as const;

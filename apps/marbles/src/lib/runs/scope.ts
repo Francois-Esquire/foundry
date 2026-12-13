@@ -4,7 +4,11 @@ import type { Step, StepContext } from "@foundry/workflows/step";
 import { ambient, type ContextVariable } from "~/lib/async-context";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
-import type { SessionRef } from "~/lib/definitions/types";
+import type {
+  SessionRef,
+  WorkspaceHandle,
+  WorkspaceWorktree,
+} from "~/lib/definitions/types";
 import type {
   EnvironmentOutcome,
   RunEnvironment,
@@ -49,6 +53,8 @@ export interface Current {
   readonly run: (definition: AnyDefinition, input: unknown) => Promise<unknown>;
   readonly scope: RunScope;
   readonly stepContext?: StepContext;
+  readonly workspace?: WorkspaceHandle;
+  readonly worktree?: WorkspaceWorktree;
   readonly write: (value: unknown) => void;
 }
 
