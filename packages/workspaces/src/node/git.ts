@@ -224,7 +224,7 @@ export class Git implements WorkspaceGit {
   }
 
   async head(): Promise<string> {
-    const output = await this.run(this.root, ["rev-parse", "HEAD"]);
+    const output = await this.run(this.root, ["rev-parse", "--verify", "HEAD"]);
     return output.trim();
   }
 

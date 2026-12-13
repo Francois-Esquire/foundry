@@ -133,19 +133,23 @@ describe("top-level git and worktree resources", () => {
       }
 
       const manual = await worktree.create({ base: initialHead });
-      escapedWorktree = manual;
-      const manualRoot = manual.root;
-      expect(existsSync(manualRoot), "manual worktree exists").toBe(true);
-      await manual.remove();
-      expect(existsSync(manualRoot), "manual worktree removed").toBe(false);
-      await expect(
-        manual.remove(),
-        "second manual remove is idempotent"
-      ).resolves.toBeUndefined();
-      await expect(
-        manual[Symbol.asyncDispose](),
-        "dispose after manual remove is idempotent"
-      ).resolves.toBeUndefined();
+      try {
+        escapedWorktree = manual;
+        const manualRoot = manual.root;
+        expect(existsSync(manualRoot), "manual worktree exists").toBe(true);
+        await manual.remove();
+        expect(existsSync(manualRoot), "manual worktree removed").toBe(false);
+        await expect(
+          manual.remove(),
+          "second manual remove is idempotent"
+        ).resolves.toBeUndefined();
+        await expect(
+          manual[Symbol.asyncDispose](),
+          "dispose after manual remove is idempotent"
+        ).resolves.toBeUndefined();
+      } finally {
+        await manual.remove();
+      }
 
       return { initialHead, reusedBranchHead };
     });
