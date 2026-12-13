@@ -19,14 +19,12 @@ import {
   STATE_MODE,
 } from "~/process/instance";
 import {
-  CLIENT_NOTIFICATIONS,
   DAEMON_METHODS,
   GENERATION_METHODS,
-  GENERATION_NOTIFICATIONS,
   GENERATION_STOP_TIMEOUT_MS,
   type HelloResult,
-  lineParamsSchema,
   loadResultSchema,
+  MAX_LINE_BYTES,
   PEER_GONE_CODE,
   PROTOCOL,
   RemoteError,
@@ -39,9 +37,10 @@ import {
   type StewardReloadResult,
   type StewardStatus,
   startResultSchema,
+  stewardLogParamsSchema,
+  stewardNotifyParamsSchema,
   stewardPeerCallParamsSchema,
   stewardReloadParamsSchema,
-  subscriptionParamsSchema,
 } from "~/process/protocol";
 import { version } from "../../package.json";
 
@@ -67,7 +66,8 @@ export interface Daemon {
 
 interface Client {
   readonly channel: Channel;
-  readonly subscriptions: Set<string>;
+  readonly id: string;
+  readonly socket: Socket;
 }
 
 interface SwapRequest {
@@ -85,6 +85,7 @@ const REPLACE_MIN_MS = 1000;
 const REPLACE_MAX_MS = 30_000;
 const STABLE_MS = 30_000;
 const CLAIM_CHECK_MS = 5000;
+const MAX_CLIENT_BUFFER_BYTES = 2 * MAX_LINE_BYTES;
 const STOPPING_MSG =
   "the Marbles process is stopping; retry once it has exited";
 
@@ -159,7 +160,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let current: GenerationProcess | undefined;
   let refusedFingerprint: string | undefined;
   let lastFailure: string | undefined;
-  const clients = new Set<Client>();
+  let nextClientId = 1;
+  const clients = new Map<string, Client>();
   const sockets = new Set<Socket>();
   let closing: Promise<void> | undefined;
   let stopping = false;
@@ -607,35 +609,41 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return await ensuring;
   }
 
-  async function forwardToCurrent(
+  const isRetiringRetry = (error: unknown): boolean =>
+    error instanceof RemoteError && error.code === STEWARD_RETRY_RETIRING_CODE;
+
+  async function sendToCurrent(
+    clientId: string,
     method: string,
     params: unknown
   ): Promise<unknown> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const target = await ensureCurrent();
-      try {
-        return await ask(target, GENERATION_METHODS.clientRequest, {
-          method,
-          ...(params === undefined ? {} : { params }),
-        });
-      } catch (error) {
-        if (
-          attempt === 0 &&
-          error instanceof RemoteError &&
-          error.code === STEWARD_RETRY_RETIRING_CODE
-        ) {
-          if (swapRunning) {
-            await turn;
-          }
-          continue;
-        }
+    const target = await ensureCurrent();
+    if (!clients.has(clientId)) {
+      throw codedError("closed", "client disconnected");
+    }
+    return await ask(target, GENERATION_METHODS.clientRequest, {
+      clientId,
+      method,
+      ...(params === undefined ? {} : { params }),
+    });
+  }
+
+  async function forwardToCurrent(
+    clientId: string,
+    method: string,
+    params: unknown
+  ): Promise<unknown> {
+    try {
+      return await sendToCurrent(clientId, method, params);
+    } catch (error) {
+      if (!isRetiringRetry(error)) {
         throw error;
       }
+      if (swapRunning) {
+        await turn;
+      }
+      return await sendToCurrent(clientId, method, params);
     }
-    throw codedError(
-      "not_ready",
-      "request could not be delivered to an engine generation"
-    );
   }
 
   async function handlePeerCall(params: unknown): Promise<unknown> {
@@ -671,49 +679,32 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   }
 
-  function notifySubscribers(
-    id: string,
-    method: string,
-    payload: unknown
-  ): void {
-    for (const each of clients) {
-      if (each.subscriptions.has(id)) {
-        each.channel.notify(method, payload);
-      }
-    }
-  }
-
-  function relayNotification(
-    gen: GenerationProcess,
-    method: string,
-    params: unknown
-  ): void {
-    if (method === GENERATION_NOTIFICATIONS.line) {
-      const parsed = lineParamsSchema.safeParse(params);
-      if (!parsed.success) {
-        return;
-      }
-      safePrint(
-        `[${parsed.data.id ?? `generation ${gen.id}`}] ${parsed.data.line}`
-      );
-      if (parsed.data.id !== undefined) {
-        notifySubscribers(
-          parsed.data.id,
-          CLIENT_NOTIFICATIONS.line,
-          parsed.data
-        );
+  function relayNotification(method: string, params: unknown): void {
+    if (method === STEWARD_NOTIFICATIONS.log) {
+      const parsed = stewardLogParamsSchema.safeParse(params);
+      if (parsed.success) {
+        safePrint(parsed.data.line);
       }
       return;
     }
-    if (method === GENERATION_NOTIFICATIONS.workspace) {
-      const parsed = subscriptionParamsSchema.safeParse(params);
-      if (parsed.success) {
-        notifySubscribers(
-          parsed.data.id,
-          CLIENT_NOTIFICATIONS.workspace,
-          params
-        );
+    if (method !== STEWARD_NOTIFICATIONS.notify) {
+      return;
+    }
+    const parsed = stewardNotifyParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      return;
+    }
+    const targets =
+      parsed.data.to === "*" ? clients.values() : [clients.get(parsed.data.to)];
+    for (const target of targets) {
+      if (target === undefined) {
+        continue;
       }
+      if (target.socket.writableLength > MAX_CLIENT_BUFFER_BYTES) {
+        target.channel.close();
+        continue;
+      }
+      target.channel.notify(parsed.data.method, parsed.data.params);
     }
   }
 
@@ -756,12 +747,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           pid: process.pid,
           startedAt: claim.startedAt,
         } satisfies StewardStatus);
-      case DAEMON_METHODS.subscribe:
-        client.subscriptions.add(subscriptionParamsSchema.parse(params).id);
-        return Promise.resolve(undefined);
-      case DAEMON_METHODS.unsubscribe:
-        client.subscriptions.delete(subscriptionParamsSchema.parse(params).id);
-        return Promise.resolve(undefined);
       case DAEMON_METHODS.shutdown:
         stopping = true;
         current?.channel?.notify(STEWARD_NOTIFICATIONS.stopping);
@@ -770,7 +755,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         });
         return Promise.resolve(undefined);
       default:
-        return forwardToCurrent(method, params);
+        return forwardToCurrent(client.id, method, params);
     }
   }
 
@@ -793,12 +778,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   function onConnection(socket: Socket): void {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
+    const id = String(nextClientId);
+    nextClientId += 1;
     let gen: GenerationProcess | undefined;
     const client: Client = {
       channel: new Channel(socketTransport(socket), {
         notification(method, params) {
           if (gen?.channel === client.channel) {
-            relayNotification(gen, method, params);
+            relayNotification(method, params);
           }
         },
         request(method, params) {
@@ -810,18 +797,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               registerParamsSchema.parse(params).token,
               client.channel
             );
-            clients.delete(client);
+            clients.delete(client.id);
             return Promise.resolve({ id: gen.id });
           }
           return answerClient(client, method, params);
         },
       }),
-      subscriptions: new Set(),
+      id,
+      socket,
     };
-    clients.add(client);
+    clients.set(client.id, client);
     client.channel.closed
       .then((reason) => {
-        clients.delete(client);
+        if (clients.delete(client.id)) {
+          for (const live of liveList()) {
+            live.channel?.notify(STEWARD_NOTIFICATIONS.clientClosed, {
+              clientId: client.id,
+            });
+          }
+        }
         if (reason !== undefined) {
           safePrint(
             gen === undefined
@@ -885,7 +879,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         everyOf([...generations], (gen) => stopGenerationProcess(gen, print))
       );
       await attempt(() =>
-        everyOf([...clients], (client) => client.channel.close())
+        everyOf([...clients.values()], (client) => client.channel.close())
       );
       await attempt(() => everyOf([...sockets], (socket) => socket.destroy()));
       if (claimLost) {

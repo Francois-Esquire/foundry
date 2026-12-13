@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -46,6 +46,7 @@ import {
   GENERATION_METHODS,
   RemoteError,
 } from "~/process/protocol";
+import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 import { readWorkspace, touchWorkspace } from "./helpers/registry";
 
@@ -1002,4 +1003,121 @@ ${greeter("greet")}`
     );
     client.close();
   }, 90_000);
+
+  it("delivers coalesced changed notifications to subscribers and auto-resubscribes across hot-reload", async () => {
+    const { machine, source } = fixture();
+    writeFileSync(source, greeter("greet"));
+    await daemonFor(machine);
+
+    const subscribed = await connect({ layout: machine, start: false });
+    const unsubscribed = await connect({ layout: machine, start: false });
+    try {
+      const summary = await subscribed.attach(source);
+      const workspace = subscribed.workspace(summary);
+      let changedCount = 0;
+      let generationCount = 0;
+      const states: WorkspaceState[] = [];
+      subscribed.subscribe(summary.id, {
+        changed: () => {
+          changedCount += 1;
+        },
+        generation: () => {
+          generationCount += 1;
+        },
+        workspace: (next) => {
+          states.push(next.state);
+        },
+      });
+      let otherChanged = 0;
+      unsubscribed.subscribe("other-workspace", {
+        changed: () => {
+          otherChanged += 1;
+        },
+      });
+
+      await workspace.tasks({
+        kind: "create",
+        tasks: [{ title: "first" }, { title: "second" }],
+      });
+      await vi.waitFor(() => {
+        expect(changedCount).toBeGreaterThanOrEqual(1);
+      });
+      expect(otherChanged).toBe(0);
+
+      writeFileSync(source, greeter("greet2"));
+      await vi.waitFor(
+        () => {
+          expect(generationCount).toBeGreaterThanOrEqual(1);
+          expect(states).toContain("reloading");
+          expect(states.at(-1)).toBe("ready");
+        },
+        { interval: 100, timeout: 30_000 }
+      );
+      const beforeSecondWrite = changedCount;
+      await workspace.tasks({
+        kind: "create",
+        tasks: [{ title: "after reload" }],
+      });
+      await vi.waitFor(
+        () => expect(changedCount).toBeGreaterThan(beforeSecondWrite),
+        { interval: 50, timeout: 5000 }
+      );
+      expect(otherChanged).toBe(0);
+    } finally {
+      subscribed.close();
+      unsubscribed.close();
+    }
+  }, 60_000);
+
+  it("passively reconnects the piped dashboard command after daemon restart and exits 0 on interrupt while offline", async () => {
+    const { home, machine, root, source } = fixture();
+    writeFileSync(source, greeter("greet"));
+    const first = await daemonFor(machine);
+    const child = spawn("bun", cliArgs("--source", source), {
+      cwd: root,
+      env: { ...process.env, FOUNDRY_ROOT: home },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+    try {
+      await vi.waitFor(() => expect(output).toContain("hosts "), {
+        interval: 50,
+        timeout: 15_000,
+      });
+      await first.close();
+      await vi.waitFor(
+        () => expect(output).toContain("waiting to reconnect..."),
+        { interval: 50, timeout: 15_000 }
+      );
+      const second = await daemonFor(machine);
+      await vi.waitFor(
+        () =>
+          expect(output).toContain(
+            `[process] reconnected to pid ${String(second.pid)}`
+          ),
+        { interval: 50, timeout: 15_000 }
+      );
+      await second.close();
+      await vi.waitFor(
+        () =>
+          expect(
+            output.split("waiting to reconnect...").length - 1
+          ).toBeGreaterThanOrEqual(2),
+        { interval: 50, timeout: 15_000 }
+      );
+      const exited = new Promise<number | null>((resolve) =>
+        child.once("exit", (code) => resolve(code))
+      );
+      child.kill("SIGINT");
+      expect(await exited).toBe(0);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }, 60_000);
 });

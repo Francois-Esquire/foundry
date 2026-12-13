@@ -11,6 +11,7 @@ import { TaskError } from "@foundry/tasks";
 import { z } from "zod";
 import { busyError } from "~/database/busy";
 import { readExecution } from "~/database/executions";
+import { onResourceChange } from "~/database/resource-changes";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { type Layout, layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
@@ -48,9 +49,11 @@ import {
   withRead,
 } from "~/process/fingerprint";
 import {
+  CLIENT_NOTIFICATIONS,
+  clientClosedParamsSchema,
+  clientRequestParamsSchema,
   DAEMON_METHODS,
   GENERATION_METHODS,
-  GENERATION_NOTIFICATIONS,
   type LoadResult,
   loadParamsSchema,
   MAX_LINE_BYTES,
@@ -66,6 +69,7 @@ import {
   type StewardPeer,
   startParamsSchema,
   stewardReloadResultSchema,
+  subscriptionParamsSchema,
   type WireError,
   wireError,
 } from "~/process/protocol";
@@ -124,6 +128,7 @@ const ORPHAN_RECOVERY_MS = 2000;
 const SOURCE_POLL_MS = 1000;
 const INSTALLATION_POLL_MS = 5000;
 const SWITCH_DEBOUNCE_MS = 500;
+const CHANGE_DEBOUNCE_MS = 50;
 const LIVE_WORK_WAIT_MS = 2000;
 
 const PEER_METHODS = {
@@ -368,6 +373,9 @@ async function main(): Promise<void> {
   const loops = new Set<Ticking>();
   const unhosting = new Map<string, Promise<void>>();
   const liveUnread = new Set<string>();
+  const subscriptions = new Map<string, Set<string>>();
+  const changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let stopResourceChanges: (() => void) | undefined;
 
   let peers: readonly StewardPeer[] = [];
   let acceptingWork = true;
@@ -469,15 +477,89 @@ async function main(): Promise<void> {
     return undefined;
   };
 
-  const forwardLine = (id: string | undefined, line: string): void => {
-    notify(GENERATION_NOTIFICATIONS.line, {
-      ...(id === undefined ? {} : { id }),
-      line,
+  const notifySteward = (to: string, method: string, params?: unknown) =>
+    notify(STEWARD_NOTIFICATIONS.notify, {
+      method,
+      ...(params === undefined ? {} : { params }),
+      to,
     });
+
+  const notifyWorkspaceSubscribers = (
+    workspaceId: string,
+    method: string,
+    params?: unknown
+  ): void => {
+    for (const [clientId, ids] of subscriptions) {
+      if (ids.has(workspaceId)) {
+        notifySteward(clientId, method, params);
+      }
+    }
+  };
+
+  const stopChanges = (): void => {
+    stopResourceChanges?.();
+    stopResourceChanges = undefined;
+    for (const timer of changeTimers.values()) {
+      clearTimeout(timer);
+    }
+    changeTimers.clear();
+  };
+
+  const scheduleChange = (workspaceId: string): void => {
+    if (
+      changeTimers.has(workspaceId) ||
+      ![...subscriptions.values()].some((ids) => ids.has(workspaceId))
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      changeTimers.delete(workspaceId);
+      notifyWorkspaceSubscribers(workspaceId, CLIENT_NOTIFICATIONS.changed, {
+        workspace: workspaceId,
+      });
+    }, CHANGE_DEBOUNCE_MS);
+    timer.unref();
+    changeTimers.set(workspaceId, timer);
+  };
+  stopResourceChanges = onResourceChange(scheduleChange);
+
+  const handleSubscription = (
+    clientId: string,
+    method: typeof DAEMON_METHODS.subscribe | typeof DAEMON_METHODS.unsubscribe,
+    params: unknown
+  ): void => {
+    if (retiring !== undefined) {
+      throw codedError(
+        STEWARD_RETRY_RETIRING_CODE,
+        "this generation is retiring"
+      );
+    }
+    const { id } = subscriptionParamsSchema.parse(params);
+    if (method === DAEMON_METHODS.subscribe) {
+      subscriptions.set(
+        clientId,
+        (subscriptions.get(clientId) ?? new Set()).add(id)
+      );
+      return;
+    }
+    const ids = subscriptions.get(clientId);
+    ids?.delete(id);
+    if (ids?.size === 0) {
+      subscriptions.delete(clientId);
+    }
+  };
+
+  const forwardLine = (id: string | undefined, line: string): void => {
+    notify(STEWARD_NOTIFICATIONS.log, {
+      line: `[${id ?? `generation ${myId}`}] ${line}`,
+    });
+    if (id !== undefined) {
+      notifyWorkspaceSubscribers(id, CLIENT_NOTIFICATIONS.line, { id, line });
+    }
   };
 
   const publishWorkspace = (entry: HostedEntry): void => {
-    notify(GENERATION_NOTIFICATIONS.workspace, entry.summary);
+    notifySteward("*", CLIENT_NOTIFICATIONS.workspace, entry.summary);
   };
 
   const setWorkspaceState = (
@@ -2012,6 +2094,7 @@ async function main(): Promise<void> {
       for (const entry of hostedEntries.values()) {
         setWorkspaceState(entry, "failed", { error: why });
       }
+      notifySteward("*", CLIENT_NOTIFICATIONS.generation, {});
       startWatcher();
       return { error: why, ok: true, retry: true };
     }
@@ -2033,6 +2116,7 @@ async function main(): Promise<void> {
       })
       .map(loadEntryOf);
     publishStartedLoads([...startedEntries, ...failedStaged], setups);
+    notifySteward("*", CLIENT_NOTIFICATIONS.generation, {});
     startWatcher();
     const notStarted = startedEntries.filter(
       (entry) => entry.error !== undefined
@@ -2044,6 +2128,8 @@ async function main(): Promise<void> {
 
   const leave = async (cancel: boolean): Promise<void> => {
     stopWatcher();
+    stopChanges();
+    subscriptions.clear();
     await Promise.all([...ticking.keys()].map((id) => untick(id, cancel)));
     await Promise.allSettled(
       (hosted?.list() ?? []).map((each) => each.engine.stop())
@@ -2059,6 +2145,7 @@ async function main(): Promise<void> {
       throw new Error("this generation is already retiring or stopping");
     }
     stopWatcher();
+    stopChanges();
     const hosts = (hosted?.list() ?? []).filter(
       (each) => !unhosting.has(each.id)
     );
@@ -2086,6 +2173,8 @@ async function main(): Promise<void> {
   const stop = (): Promise<void> => {
     acceptingWork = false;
     stopWatcher();
+    stopChanges();
+    subscriptions.clear();
     if (orphaning) {
       for (const loop of loops) {
         loop.cancel.abort();
@@ -2140,6 +2229,13 @@ async function main(): Promise<void> {
       if (method === STEWARD_NOTIFICATIONS.stopping) {
         acceptingWork = false;
         stopWatcher();
+        return;
+      }
+      if (method === STEWARD_NOTIFICATIONS.clientClosed) {
+        const parsed = clientClosedParamsSchema.safeParse(params);
+        if (parsed.success) {
+          subscriptions.delete(parsed.data.clientId);
+        }
       }
     },
     request(method, raw) {
@@ -2155,8 +2251,19 @@ async function main(): Promise<void> {
         case GENERATION_METHODS.peerRequest:
           return trackInFlight(() => handlePeerRequest(raw));
         case GENERATION_METHODS.clientRequest: {
-          const { method: clientMethod, params: clientParams } =
-            peerRequestParamsSchema.parse(raw);
+          const {
+            clientId,
+            method: clientMethod,
+            params: clientParams,
+          } = clientRequestParamsSchema.parse(raw);
+          if (
+            clientMethod === DAEMON_METHODS.subscribe ||
+            clientMethod === DAEMON_METHODS.unsubscribe
+          ) {
+            return Promise.resolve().then(() =>
+              handleSubscription(clientId, clientMethod, clientParams)
+            );
+          }
           return trackInFlight(() =>
             routeClientCommand(clientMethod, clientParams)
           );
