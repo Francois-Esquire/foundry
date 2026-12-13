@@ -84,9 +84,9 @@ review findings together.
 
 A prompt telling an agent not to edit files is only an instruction. To isolate
 an agent when reviewing a committed branch or commit SHA, add
-`.config({ worktree: true })` on the workflow or create one explicitly with
-`await using wt = await worktree.create(...)` (a fresh worktree checks out a
-commit, not uncommitted working-tree edits). See
+`.config({ worktree: true })` on the workflow (a fresh worktree checks out a
+commit, not uncommitted working-tree edits). For explicit command or file checks
+in a separate checkout, use `await using wt = await worktree.create(...)`. See
 [Workspaces](/marbles/core/environments/workspaces#git-worktrees-worktree).
 
 ## Edit and rerun
