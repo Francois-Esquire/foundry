@@ -32,14 +32,11 @@ to finish rather than capturing partial text while a drag is in progress.
 - Draw keeps a local freehand sketch. A sufficiently horizontal gesture near
   text offers a quote preview and an explicit Attach underline / Keep sketch
   choice. It never silently changes an ordinary drawing into text markup.
-- Add text creates a free-positioned handwritten note attached to its block.
+- Add text creates a free-positioned note attached to its block.
 
-Handwritten notes use self-hosted Comic Neue Regular, with Comic Sans and
-Chalkboard fallbacks. The note-entry form uses the same font. Tool chrome remains
-sans serif. Font source and license are in
-[google/fonts](https://github.com/google/fonts/tree/main/ofl/comicneue) and
-`public/fonts/ComicNeue-OFL.txt`. Dark mode lightens rendered ink and adjusts
-highlight opacity; saved color values remain unchanged.
+Notes and their text fields use Inter italic. The controls use upright Inter.
+Dark mode lightens rendered ink and adjusts highlight opacity. Saved color
+values remain unchanged.
 
 ## Editing and visibility
 

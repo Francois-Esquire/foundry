@@ -41,7 +41,7 @@ Create `.foundry/marbles/morning-report.ts` from this complete example:
 <details>
 <summary>Complete morning-report.ts</summary>
 
-<include>./_example/morning-report.ts</include>
+<include>/_shared/marbles/use-cases/productivity/morning-report.ts</include>
 
 </details>
 

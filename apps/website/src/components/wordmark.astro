@@ -1,0 +1,15 @@
+---
+const current = Astro.url.pathname === "/" ? "page" : undefined;
+---
+<a aria-current={current} href="/" aria-label="Foundry home" class="wordmark">
+  <img src="/foundry.svg" width="40" height="40" alt="" />
+</a>
+
+<style>
+  @media (max-width: 740px) {
+    .wordmark img {
+      width: 30px;
+      height: 30px;
+    }
+  }
+</style>

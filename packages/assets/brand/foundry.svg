@@ -1,0 +1,79 @@
+<svg
+  fill="none"
+  stroke="#1c1a17"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 0 100 100"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>Foundry</title>
+  <defs>
+    <pattern
+      height="1.6"
+      id="hatch"
+      patternTransform="rotate(46)"
+      patternUnits="userSpaceOnUse"
+      width="1.6"
+    >
+      <rect
+        fill="#1c1a17"
+        fill-opacity=".71"
+        height="1.6"
+        stroke="none"
+        width="1.6"
+      />
+      <path d="M.8 0v1.6" stroke-width="1.14" />
+    </pattern>
+  </defs>
+  <rect
+    height="97.2"
+    rx="10.7"
+    stroke-width="2.6"
+    width="97.2"
+    x="1.4"
+    y="1.4"
+  />
+  <path
+    d="M16 12H84Q89.5 12 89.5 17.5V82Q89.5 87.5 84 87.5H16Q10.5 87.5 10.5 82V17.5Q10.5 12 16 12ZM21 19.5Q19.5 19.5 19.5 21V79Q19.5 80.5 21 80.5H40.5Q42 80.5 42 79V60Q42 59 43 59H65Q66.5 59 66.5 57.5V45Q66.5 43.5 65 43.5H43Q42 43.5 42 42.5V37Q42 36 43 36H78.5Q80 36 80 34.5V21Q80 19.5 78.5 19.5Z"
+    fill="url(#hatch)"
+    fill-rule="evenodd"
+    stroke-width="1.7"
+  />
+  <path
+    d="M12.5 71V18Q12.5 14 17 14H83M22 82H40Q43.5 82 43.5 79V61H65Q68 61 68 58V46M44 37.6H79Q81.5 37.6 81.5 35V22"
+    stroke-width="2.4"
+  />
+  <path
+    d="M3 40V17Q3 7 11 4M9 86Q10 90 16 90H81Q89 90 91 84M96.8 86V49M22 78V22H60M44 41.5H65Q68 41.5 68 44M40 76V66"
+    opacity=".57"
+    stroke-width=".85"
+  />
+  <g opacity=".34" stroke-dasharray="4 .5 1 .4 2 .2" stroke-width=".4">
+    <path
+      d="M6 12Q13 9 21 3M11 10Q19 8 24 4M20 9Q25 8 35 3M34 9L45 4M46 8Q55 4 62 3M58 9L69 4M74 9Q80 8 88 3M84 9L92 6"
+    />
+    <path
+      d="M3 26L8 23M4 38L8 36M4 43L7 42M4 65L8 63M4 83L8 80M4 86L8 84M92 28L96 26M92 43L96 40M93 61L96 60M92 76L96 74"
+    />
+    <path
+      d="M9 95L15 92M20 97Q28 93 34 92M30 96L39 92M43 96L51 92M60 96L66 92M66 96Q73 93 80 92M82 96L94 90"
+    />
+    <path
+      d="M23 30Q31 27 38 22M29 32L49 22M48 28L60 22M56 30Q66 24 73 22M70 33L77 29M23 43Q31 40 39 35M24 49L36 44M32 55L53 46M49 53L62 47M24 66L36 60M23 75Q29 72 38 66M31 77L39 73"
+    />
+  </g>
+  <g fill="#1c1a17" opacity=".62" stroke="none">
+    <path
+      d="M4 16Q10 9 20 6Q11 10 4 16M6 19Q13 12 25 8T41 2Q33 6 26 8.5T6 19M31 10C41 5 45 8 58 2C47 8 42 5.8 31 10M55 11Q64 6 76 4Q65 6.9 55 11M71 10Q84 4 92 4Q84 4.7 71 10"
+    />
+    <path
+      d="M2 33L9 29L6 30.4ZM2 53Q6 49 9 48L6 50ZM3 71L9 67L6 69.6ZM2 81L9 76L8 77.3ZM91 18L96 15L93 17.4ZM91 35Q96 31 98 31L95 32.6ZM91 55Q94 52 98 50L95 52.2ZM92 70L98 66L96 68ZM91 87L98 82L96 84Z"
+    />
+    <path
+      d="M5 92Q10 89 13 89L9 90.6ZM13 97Q23 91 30 91Q24 92 13 97M31 98Q45 91 50 91C42 94 41 94 31 98M49 98Q60 92 69 91Q57 94 49 98M72 98Q82 92 93 89Q81 93 72 98"
+    />
+    <path
+      d="M21 36Q36 28 45 26T59 21Q54 24 45 26.6T21 36M34 35C48 30 48 32 70 21C50 32 51 30 34 35M53 35Q63 30 78 25Q71 28 53 35M21 51Q30 46 41 42Q31 46.6 21 51M21 62Q31 55 47 51T63 45Q53 50 46 51.7T21 62M42 56Q57 52 65 48Q57 52.7 42 56M21 72L40 63L34 66.5ZM26 79Q31 75 41 71Q33 75 26 79"
+    />
+  </g>
+</svg>

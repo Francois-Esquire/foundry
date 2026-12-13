@@ -1,0 +1,61 @@
+---
+title: You don't need a software factory.
+subtitle: You need a ranch.
+panorama: /art/range.webp
+description: What needs looking after once the work starts doing itself?
+chapter: 1
+stage: Independence
+exercise: Pick a chore
+topics: [Agent husbandry, Personal automation]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/barn.webp
+---
+
+import Snippet from "../../../components/marbles-snippet.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import source from "./notebook.txt?raw";
+
+Remember leaning over a fence to get a better look at an animal, only to realize it had walked over for a better look at you?
+
+You get a flash of that same feeling the first time an agent asks a genuinely good question. You spent ten minutes explaining what needs doing, and it comes back with something you forgot to check.
+
+## Out on the frontier
+
+A software factory brings to mind an assembly line you turn on and walk away from. I want that for the mechanical parts of my day, the pieces I can specify down to the semicolon.
+
+<MarginNote label="The Ranch" side="left">
+  They are called frontier models, after all.
+</MarginNote>
+
+Most real work is not that clean. Somewhere in my Tuesday scratch notes, between two finished tickets, I wrote "Might need to rotate the legacy webhook tokens before Friday." Hand that line to a model and ask what I committed to ship. One run gives you a neat bullet list. The next asks whether anything in production still reads those old tokens.
+
+I want to keep that second run.
+
+At Foundry we call the daily work of tending agents *agent husbandry*. You learn what each model is good at, give it room to surprise you, and take responsibility for where it can roam. The Ranch is wherever you practice that. A laptop on the kitchen table counts.
+
+## Pick a chore
+
+Think of the last time you opened three tabs to answer one simple question. Write that question down.
+
+Mine was *What did I actually commit to finishing today?*
+
+<MarginNote label="Two kinds of work">
+  Mark the parts plain code can do with its eyes closed. Circle the parts that require judgment.
+</MarginNote>
+
+Every line in my scratch log starts with a day of the week. Pulling out Tuesday's lines is plain string matching. Deciding whether "might need to rotate" counts as a real task or an open question takes judgment.
+
+Marbles gives you small TypeScript parts to wire those two halves together. A **[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)** names a piece of work so you can run it. An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** handles the lines where plain code runs out of road.
+
+Follow [Marbles setup](https://francois-esquire.github.io/foundry/marbles/get-started/installation) through **Create your workspace entry** in an empty folder. Save this file beside `index.ts` as `.foundry/marbles/notebook.ts`.
+
+<Snippet source={source} download="notebook.ts" />
+
+From the project root, run **`marbles trigger tuesday`**. It returns both Tuesday lines locally, with no model credentials required.
+
+Now configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter) and run **`marbles trigger commitments`**. That step sends Tuesday's lines to your configured model. You should see the webhook secret listed as a firm task and the token migration flagged as an open question.
+
+Change `Might need to migrate` to `Migrate` and run both steps again. `tuesday` still returns two lines. `commitments` moves the migration onto the task list.
+
+Here we hardcoded three lines inside the script. Next we will point a step at a real file on disk and turn a daily habit into a tiny tool built just for you.

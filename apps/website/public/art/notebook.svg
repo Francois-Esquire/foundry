@@ -1,0 +1,127 @@
+<svg
+  fill="none"
+  height="460"
+  stroke="#221f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 -35 620 460"
+  width="620"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A pocket notebook, a sprig of grass and a sharpened pencil</title>
+  <defs>
+    <pattern
+      height="9"
+      id="shade"
+      patternTransform="rotate(34)"
+      patternUnits="userSpaceOnUse"
+      width="5"
+    >
+      <path d="M1 0v9m2-4v5" stroke-width=".9" />
+    </pattern>
+    <pattern height="5" id="cloth" patternUnits="userSpaceOnUse" width="7">
+      <path d="M0 1h7M1 4h4M2 1v4" stroke-width=".5" />
+    </pattern>
+    <pattern height="4" id="pages" patternUnits="userSpaceOnUse" width="33">
+      <path d="M0 1h33M2 3h26" stroke-width=".9" />
+    </pattern>
+    <path
+      d="M0 0Q2-30 45-41 36-8 0 0M0 0l38-35M13-12l7-14m-1 9 13-6M9-9l10-5M26-24l4-10"
+      fill="url(#shade)"
+      id="leaf"
+      stroke-width="1.3"
+    />
+  </defs>
+  <path
+    d="M30 304l111-50L358 165l122 61-210 145-47 16-44-17-85-20-76-42Z"
+    fill="url(#shade)"
+    opacity=".52"
+    stroke="none"
+  />
+  <path
+    d="M27 303l102 34M54 324l104 32M96 346l104 29M181 372l38 9m-175-70 133 44m-143-61-9 5m136 51-43-7m28 17-29-5m60 17-18-1"
+  />
+  <g stroke-width="2">
+    <path
+      d="M51 274 276 85q9-7 23-4l175 86q10 11-3 24L252 374q-10 7-24 3L52 301q-11-5-1-27Z"
+      fill="#302d27"
+    />
+    <path
+      d="m56 274 213-175L468 155l-3 33-219 182q-7 6-20 1L58 297Z"
+      fill="#f4f1ea"
+    />
+    <path d="m54 269 177 68-2 34L55 297Z" fill="url(#shade)" />
+    <g transform="matrix(1 .41 0 1 0 -21)">
+      <path d="M58 272H227V300H58Z" fill="url(#pages)" />
+    </g>
+    <path
+      d="M233 349q8 1 15-5l217-182M241 354l225-186m-223 190 222-186m-202 178 198-169m-213 185 192-161M59 294l159 69M48 304l175 75"
+      stroke-width="1"
+    />
+    <path
+      d="M49 272 272 80q11-8 25-3l174 75q12 7-1 18L249 349q-12 9-27 2L49 281q-7-4 0-9Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M49 272 272 80q11-8 25-3l174 75q12 7-1 18L249 349q-12 9-27 2L49 281q-7-4 0-9Z"
+      fill="url(#cloth)"
+    />
+    <path
+      d="m62 275 220-189 182 74-228 185Z"
+      stroke-dasharray="3 3"
+      stroke-width="1.2"
+    />
+    <path
+      d="M50 270 272 79l21 7L64 282q-5 7-4 21l-9-3Q37 294 50 270Z"
+      fill="url(#shade)"
+    />
+    <path
+      d="M78 288 305 89M74 285 300 90M245 348q3 11-1 22M237 349l1 18"
+      stroke-width="1"
+    />
+    <path d="m424 132 16 6-227 209v27l-17-7 1-26Z" fill="#35312b" />
+    <path
+      d="m425 134-224 208-1 23m230-228L205 343m231-205L211 344v24"
+      stroke="#f4f1ea"
+      stroke-width=".85"
+    />
+    <path d="m292 251 12 5-6 37-6-9-11 6Z" fill="url(#shade)" />
+  </g>
+  <g stroke-width="2" transform="matrix(.87 .36 -.8 .68 249 144)">
+    <rect fill="#f4f1ea" height="83" rx="6" width="142" />
+    <rect height="73" rx="3" stroke-width=".7" width="132" x="5" y="5" />
+    <path d="M21 33h97M19 56h103" stroke-width=".9" />
+    <path
+      d="m25 29 10-16 2 14 9-15m-5 13q3-9 6-4t7 0q1-8 6-3t6 0l4-6-6 15q7-9 12-6t8-2q-3-4-4 4t12-4l-3 7q7-7 9-4t16-1M27 49l6-10q7 16 11 4t4 4l13-5-7 8 19-5q3-7 6-2t20 1"
+    />
+  </g>
+  <g transform="translate(372 331) rotate(-36)">
+    <path
+      d="M-23 6 11-4 242-4 247 13 15 16Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="m-37 0 41-11 230 1q9 10 0 19L4 11Z"
+      fill="#f4f1ea"
+      stroke-width="2"
+    />
+    <path
+      d="M-37 0l15-4v8Zm41 10 9-7-6-6 6-4-9-4m9 4 203 1M8-3l209 1M12 3l205-1M15 6l198-1M24 8l146-1"
+      stroke-width="1.3"
+    />
+    <path d="M9 4h222v6H4Z" fill="url(#shade)" />
+    <path d="m199-9 1 18h20l-1-18Z" fill="url(#shade)" />
+    <path
+      d="m203-9 1 18m4-18 1 18m6-18 1 18m5-18q6 7 1 18M-24-3l34 5-23 2m-7 0 21 4"
+    />
+  </g>
+  <g transform="translate(311 120) rotate(-43)">
+    <path d="M-8 10Q40-23 13-133M-3 8Q44-20 14-130" stroke-width="1.3" />
+    <use href="#leaf" transform="translate(22 -45) rotate(9)" />
+    <use href="#leaf" transform="translate(23 -64) scale(-.7 .85)" />
+    <use href="#leaf" transform="translate(21 -90) rotate(-10) scale(.85)" />
+    <use href="#leaf" transform="translate(14 -116) rotate(-38) scale(.8)" />
+    <use href="#leaf" transform="translate(17 -102) rotate(12) scale(-.6 .6)" />
+  </g>
+</svg>

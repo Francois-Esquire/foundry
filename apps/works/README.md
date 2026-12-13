@@ -170,10 +170,9 @@ Electron the bridge is absent and the controls are inert.
 The chosen mode is stored under `theme-mode` in `localStorage` and applied to
 the document before React mounts. `auto` follows the desktop appearance.
 
-Public Sans supplies interface text and headings, and IBM Plex Mono supplies
-source and monospace text. Font files are
-self-hosted; immutable upstream provenance and exact Open Font License notices
-live beside the assets in `src/app/fonts/` and are included in packaged apps.
+Works bundles [Inter and IBM Plex Mono](../../packages/assets/fonts/README.md)
+with their Open Font License notices. Inter supplies interface text and headings.
+IBM Plex Mono supplies code and other monospace text.
 
 ## Documentation
 

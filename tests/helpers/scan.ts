@@ -79,6 +79,16 @@ export function readManifest(packageDir: string): PackageManifest {
   ) as PackageManifest;
 }
 
+const ASSET_FILE =
+  /^\.\/(?:brand\/[\w-]+\.(?:svg|png)|fonts\/book\.css|fonts\/(?:inter|ibm-plex)\/[\w-]+\.(?:woff2|txt|md)|screenshots\/prompts\/[\w-]+\.png|examples\/marbles\/(?:[\w-]+\/)*[\w-]+\.ts)$/;
+
+export function isAssetFile(
+  name: string | undefined,
+  subpath: string
+): boolean {
+  return name === "@foundry/assets" && ASSET_FILE.test(subpath);
+}
+
 export const TESTING_SUBPATH = "./testing";
 export const TESTING_TARGET = "./src/test/helpers/index.ts";
 

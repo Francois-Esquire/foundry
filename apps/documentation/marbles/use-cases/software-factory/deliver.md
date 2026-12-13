@@ -9,7 +9,7 @@ commit and opens or updates its pull request.
 
 Save this as `.foundry/marbles/_factory/deliver.ts`:
 
-<include>./_example/_factory/deliver.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/deliver.ts</include>
 
 ## Answer the approval
 
@@ -31,9 +31,9 @@ runs twice. Keeping the push in a later step means it runs once, after the
 answer, and never on replay. [Approvals](/marbles/core/runtime/approvals)
 explains the rule.
 
-`factory-ship` also checks that the branch still points at the approved
-commit. If someone pushed to it in the meantime, the step fails rather
-than shipping code nobody approved.
+`factory-ship` stops if the local branch has moved since approval. It pushes
+the approved commit ID directly to the remote branch, so a later local edit
+can't change what ships. Git rejects a non-fast-forward update.
 
 ## On approval and decline
 

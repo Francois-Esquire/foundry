@@ -23,7 +23,7 @@ beyond it. `ui/chart-frame-layout.ts` calculates the paths.
 The border ignores pointer events and is hidden from assistive technology.
 The cast area shares the UI parchment color, with a brass edge and a clipped
 inset highlight for a shallow bevel.
-Grid references use full-height 12px SpyglassDisplay type, matching the wordmark;
+Grid references use the 12px system serif stack, matching the wordmark;
 a fine brass outline makes their transparent centers legible. Place names retain the chart tilt. Coordinate furniture sits above map labels
 and does not suppress letters or numbers when their positions overlap.
 

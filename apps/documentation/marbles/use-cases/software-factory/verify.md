@@ -10,7 +10,7 @@ enqueues delivery or sends the task back.
 
 Save this as `.foundry/marbles/_factory/verify.ts`:
 
-<include>./_example/_factory/verify.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/verify.ts</include>
 
 ## The tree
 

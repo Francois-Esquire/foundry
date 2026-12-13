@@ -81,7 +81,7 @@ inside `workflow().do()`; put all work inside steps.
 A workflow locks inside another tree the same way a step does. Save this module
 as `.foundry/marbles/changed-checks.ts`:
 
-<include>./_example/changed-checks.ts</include>
+<include>/_shared/marbles/core/workflows/changed-checks.ts</include>
 
 Run `marbles trigger check-changed` in a Git repository with at least two
 commits. The inner `checks-in` workflow still runs on its own with

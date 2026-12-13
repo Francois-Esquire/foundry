@@ -1,0 +1,11 @@
+---
+interface Props {
+  caption: string;
+  wide?: boolean;
+}
+const { caption, wide } = Astro.props;
+---
+<figure class:list={["illustration",{wide}]}>
+  <slot />
+  <figcaption>{caption}</figcaption>
+</figure>

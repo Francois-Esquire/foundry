@@ -1,0 +1,65 @@
+---
+import { site } from "../site";
+import Arrow from "./arrow.astro";
+
+// Project the hit areas and marble onto the same ground plane as court.webp.
+function project(x: number, y: number) {
+  const scale = 1 / (1 + 0.081 * y);
+  return {
+    left: ((88 + (121 * x + 86 * y) * scale) / 548) * 100,
+    scale,
+    top: ((352 + (32 * x - 74 * y) * scale) / 400) * 100,
+  };
+}
+
+const squares = Array.from({ length: 6 }, (_, row) => {
+  const columns = row % 2 ? [-1, 0] : [-0.5];
+  return columns.map((col) => {
+    const corners = [
+      project(col, row),
+      project(col + 1, row),
+      project(col + 1, row + 1),
+      project(col, row + 1),
+    ] as const;
+    const marker = project(col + 0.29, row + 0.19);
+    const { left } = corners[0];
+    const { top } = corners[3];
+    const width = corners[2].left - left;
+    const height = corners[1].top - top;
+    const polygon = corners.map(
+      (point) =>
+        `${((point.left - left) / width) * 100}% ${((point.top - top) / height) * 100}%`
+    );
+    return {
+      "--height": `${height}%`,
+      "--left": `${left}%`,
+      "--size": `${marker.scale * 8.9}%`,
+      "--tile": polygon.join(", "),
+      "--top": `${top}%`,
+      "--width": `${width}%`,
+      "--x": `${marker.left}%`,
+      "--y": `${marker.top}%`,
+    };
+  });
+}).flat();
+---
+<section class="wrap first-run" aria-labelledby="first-run-title">
+  <fieldset class="court">
+    <legend>Hopscotch. Pick a square for your marble.</legend>
+    <img src="/art/court.webp" width="1370" height="1000" loading="lazy" alt="" />
+    {squares.map((square,i) => (
+      <label style={square}>
+        <input type="radio" name="hop" aria-label={`Square ${i+1}`} checked={i===0} />
+        <img src="/art/shooter.webp" width="210" height="180" alt="" />
+      </label>
+    ))}
+  </fieldset>
+  <div>
+    <h2 id="first-run-title">Run your first step.</h2>
+    <p>Start with a file count in your own repo. You won’t need a model account until you add a reviewer.</p>
+    <div class="actions">
+      <a class="button" href={`${site.docs}marbles/get-started/quickstart`}>Open the quickstart <Arrow /></a>
+      <a class="text-link" href="/tools/#libraries">Inside Marbles <Arrow /></a>
+    </div>
+  </div>
+</section>

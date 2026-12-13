@@ -1,0 +1,97 @@
+---
+title: Eager to help.
+description: Give one agent a chore you already know by heart and watch how it guesses.
+chapter: 3
+stage: Judgment
+exercise: Compare three readings
+margin: Switching models and harnesses
+topics: [Agents, Models, Sessions, Agent husbandry]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/camera.svg
+---
+
+import InMargins from "../../../components/notes/in-margins.astro";
+import InkCode from "../../../components/ink-code.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./compare.txt?raw";
+import MarginNote from "../../../components/notes/margin-note.astro";
+
+A young working dog wants to please you so badly that it will sprint fifty yards and haul back the wrong stick before you finish pointing.
+
+Agents behave the same way. If you hand one a fuzzy problem you do not understand yourself, you will never know whether its answer is sharp or quietly invented. Start with a judgment call you already know how to make.
+
+## Start on familiar ground
+
+Here is a small **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** asked to read three lines from a release scratchpad.
+
+<Snippet passage source={source} start="const helper" end="});" />
+
+Here is the note it receives. Notice how one line is firm, one depends on a test, and one is just a hunch.
+
+<Snippet passage source={source} start="const note" end="I wonder" />
+
+Before you look at any model's reply, decide what you would put on today's action list.
+
+## Compare three readings
+
+Open each of these plausible outputs. Which one helps you make a good decision?
+
+<details>
+  <summary>Over-eager</summary>
+
+  *Cut v0.4, patch the Safari auth middleware, and remove the legacy cookie fallback.*
+
+  It turned a hunch into a deletion. Eager, tidy, and wrong.
+</details>
+<details>
+  <summary>Strict literal</summary>
+
+  *Cut v0.4.*
+
+  Accurate on the firm commitment, blind to the risk sitting one line below it.
+</details>
+<details>
+  <summary>With a question</summary>
+
+  *Cut v0.4 once staging checks out. Before shipping, have you verified refresh tokens on Safari?*
+
+  It caught the condition and left the call to you.
+</details>
+
+<MarginNote label="Run it yourself" side="left">
+  Save this as `.foundry/marbles/compare.ts` and run `marbles trigger compare` twice. Circle any assumption that changes between runs.
+</MarginNote>
+
+Save the full file as `.foundry/marbles/compare.ts` and run **`marbles trigger compare`** against your configured [provider](https://francois-esquire.github.io/foundry/marbles/core/agents/providers).
+
+<Snippet source={source} download="compare.ts" />
+
+## Change one variable at a time
+
+The model supplies the judgment. The harness runs the loop and mediates tools. If you rewrite the prompt and switch models in the same edit, you never learn which change fixed the mistake.
+
+<InMargins title="Keep the question still">
+  Use [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend) to clone an agent with a different harness or model while keeping its prompt, skills, and stable ID untouched.
+
+  <InkCode code={`const codex = helper.extend({ provider: "codex" });
+  const claude = helper.extend({ provider: "claude-code" });`} />
+
+  These two handles compare harnesses with their default models. To compare models on the same harness, keep `provider` fixed and change `model` instead.
+</InMargins>
+
+## Fresh turn or continuing thread
+
+Suppose you tested Safari, found a bug in the cookie header, and want a follow-up suggestion. Calling `helper.generate()` opens a fresh turn with no memory of the first note. Opening a **[session](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions)** carries the conversation forward.
+
+<InkCode code={`const session = await helper.session();
+  await session.generate("Safari drops the refresh token after logout.");
+
+  const question = "I fixed the SameSite flag. What should I check next?";
+  const reply = await session.generate(question);`} />
+
+In the same session, "the SameSite flag" connects straight to Safari refresh tokens. On a fresh `helper.generate(question)` call, the model has to guess which cookie or service you mean.
+
+When a conversation needs to span separate runs, save [`session.ref`](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions#continue-a-conversation-across-runs) and pass it back to `helper.session({ session: ref })`.
+
+A fresh turn is great when you want an unbiased second look. A session is great when the context you just built matters. Either way, the harder question is still open. What happens when an eager helper can actually touch your machine?

@@ -1,6 +1,6 @@
 # foundry.sh
 
-The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, its TypeScript libraries, and the Works and Spyglass research projects. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
+The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, Works and Spyglass, and includes the Field Notes guide. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
 
 From the repository root:
 
@@ -24,38 +24,74 @@ added, load and validate them through Varlock.
 
 ## Content
 
-- `src/pages/index.astro`: the home page (`KiteHero`, `#marbles`, `MarblesSnippet`,
-  `#libraries` with `ExplodedStack`, `#about`, and closing section); `marbles.astro`,
-  `tools.astro`, `research.astro` (Works and Spyglass), `spyglass/scan.astro`
-  (`noindex` browser GitHub scanner mounting `ScanPage` from `apps/spyglass`),
-  `404.astro`, `llms.txt.ts`, `robots.txt.ts`, and `sitemap.xml.ts` sit beside it.
-- `src/components/kite-hero.tsx` and `src/gpu/kite/`: interactive WebGPU sky-and-kite
-  canvas mounted behind the homepage hero folds, built with `vgpu` and `@vgpu/wgsl`.
-- `src/components/marbles-snippet.astro`: server-rendered ten-line Marbles automation
-  panel built with Astro's `<Code>` component.
-- `src/components/exploded-stack.astro`: isometric SVG drawing in `#libraries` showing
-  Marbles pulled apart into six core libraries imported from `src/site.ts`.
-- `src/components/pond-footer.tsx` and `src/gpu/pond/`: interactive WebGPU sailboat
-  pond canvas and footer navigation (`Marbles`, `Tools`, `Research`, `Documentation`,
-  `GitHub`).
-- `src/components/arrow.astro`: shared inline SVG arrow used in buttons and text links.
-- `src/components/ascii-sculpture.tsx`, `ascii-scene.tsx`, `ascii-fallback.ts`, and
-  `src/examples/marbles-*`: earlier reference files kept in source and not mounted on
-  any route.
-- `src/layouts/site-layout.astro`: metadata, Open Graph / X social cards,
-  schema.org JSON-LD, agent discovery links, navigation, and `PondFooter`.
-- `public/og.png`: 1200×630 Open Graph and X social share card matching the
-  warm-paper exploded-assembly design system.
-- `src/site.ts`: site metadata, navigation links, core library list, and documentation
-  and repository destinations.
-- `src/styles/global.css` and `src/styles/product-page.css`: shared layout, responsive
-  rules, and design tokens.
-
-Bricolage Grotesque is self-hosted through its Fontsource package. Inter is
-self-hosted in `public/fonts/`, with its license in `public/fonts/OFL.txt`.
+- The homepage projects the moving kite from `src/gpu/kite/flight.ts` into SVG. The kite and its string respond to pointer input even without WebGPU. The knot uses the displayed size of the separate fence drawing in `public/art/bank.webp`. Research keeps the original rotatable sketch.
+- WebGPU animates the sky and the toy sailboat in the pond. The responsive far bank frames the sides of the full-width pond. Pointer input and the boat share the same downward projection. Without it, `sky.jpg` and the two water stills supply the scenery. Without JavaScript, the responsive `kite*.jpg` stills include the kite. Capture these stills without the foreground, birds, copy or navigation. For the pond, capture only the canvas with the park illustration hidden. Reduced motion stops continuous movement and keeps manual input available.
+- `src/site.ts` supplies the product list, footer links, library descriptions, and external destinations. Each of the three footer columns contains three links. Research is the home for Works, Spyglass and the WebGPU sketches.
+- `src/components/automation.astro` pairs the wooden marble run with observer, monitor and schedule excerpts. The gate simulates a separate approval step. The trigger controls and examples work without JavaScript.
+- `src/components/dialects.astro` renders portable prompts with the workspace Prompts package at build time. Radio buttons switch between the three outputs.
+- `src/components/first-run.astro` puts a playable hopscotch court next to the quickstart using `public/art/court.webp`. The radio buttons and marble follow the perspective of the chalk squares. The squares and guide links work without JavaScript.
+- `src/components/marbles-snippet.astro` renders TypeScript excerpts at build time and links to the matching lines on GitHub. [Shared Marbles examples](src/examples/marbles.ts) pair raw imports from [@foundry/assets](../../packages/assets/) with their GitHub paths. Keep standalone Field Notes downloads beside the chapter.
+- `src/layouts/site-layout.astro` owns shared metadata, navigation, and the footer. The standalone scanner at `/spyglass/scan/` mounts the Spyglass app directly.
+- The site imports [Inter](../../packages/assets/fonts/inter/) through Vite. The public assets plugin emits the license and [brand files](../../packages/assets/brand/) at stable URLs.
 
 The Astro config isolates Vite caches by command so type generation cannot replace the
 live preview's development React runtime.
+
+## Adding a chapter to Field Notes
+
+Read [the editorial plan](./FIELD-NOTES.md) for the narrative and reading order.
+Create `src/content/articles/<slug>/index.mdx`. The folder name becomes
+`/field-notes/<slug>/`. Give the chapter a place in the guide and a small
+exercise readers can try. For example, a draft might begin like this.
+
+```mdx
+---
+title: Where did I leave off?
+description: Leave yourself a bookmark when a task stops halfway through.
+chapter: 15
+stage: Continuity
+exercise: Leave a bookmark
+topics: [Artifacts, Personal automation]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/notebook.svg
+draft: true
+---
+
+The train just pulled into your station. You have a minute to pack up.
+
+## Leave a bookmark
+
+Write down the last thing you checked and the first thing you’ll try next.
+```
+
+- Put the illustration in `public/art/`. For a landscape, add
+  `panorama: /art/range.webp` with a 5:1 drawing. Use `subtitle` for an
+  italic second headline line and `shortTitle` for a shorter name in the
+  contents and page links.
+- Choose a `stage` from the seven stages in the editorial plan. Keep chapters
+  of the same stage together. The Contents groups them in reading order.
+  Use `**[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**`
+  for a quiet link to a primitive where the story introduces it.
+- Match `exercise` to one level-two heading so Things to try opens there.
+  Reuse the topic names in the index when they apply. The section links come from level-two headings. Import `MarginNote` and
+  `Figure` from `../../../components/notes/` for asides and exercises.
+  A margin note can sit on either side and flows inline on smaller screens.
+  A figure takes a `caption` and an optional `wide` flag. Give
+  `marbles-snippet.astro` a repository `path` or a `download` filename.
+- For an optional **In the margins** example, set `margin` in the frontmatter
+  to the technical subject shown in the Index. Use one `InMargins` from
+  `../../../components/notes/in-margins.astro` and give it a story-specific
+  `title`. The Index links directly to its `#in-the-margins` anchor.
+  Use `ink-code.astro` for small fragments and `marbles-snippet.astro`
+  for complete downloads or excerpts from the repository.
+- Keep interactive components and their CSS beside the chapter. The kite
+  exercise shows how to embed a React sketch with `client:visible` and
+  leave a useful drawing when scripting is unavailable.
+- Remove `draft: true` to include the chapter in the next build. The contents
+  and page links follow `chapter` order. Social cards, the sitemap and
+  `llms.txt` use the same collection. Only the feed at `/field-notes/rss.xml`
+  uses publication dates for ordering. A future date does not delay publication.
 
 ## Deployment
 

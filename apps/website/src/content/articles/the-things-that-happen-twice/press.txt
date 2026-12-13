@@ -1,0 +1,27 @@
+import { durable, run, step } from "@foundry.sh/marbles";
+
+const tray = new Map<string, string>();
+
+export const press = step("press")
+  .config({ retry: { maxAttempts: 2 } })
+  .do(async () => {
+    const id = run.id;
+    if (!id) {
+      throw new Error("Start the press inside a run.");
+    }
+
+    const edition = "v0.4.0 · proof 3";
+    const stamp = await durable(
+      "set-type",
+      () => crypto.randomUUID(),
+      [edition]
+    );
+
+    const first = tray.get(id);
+    if (!first) {
+      tray.set(id, stamp);
+      throw new Error("Paper jam");
+    }
+    tray.delete(id);
+    return { first, second: stamp, reused: first === stamp };
+  });

@@ -1,0 +1,14 @@
+import { run, step } from "@foundry.sh/marbles";
+
+export const releaseApproval = step("release-approval").do(async () => {
+  const decision = await run.ask.approval({
+    title: "Publish v0.4.0 at commit 9f3c2a1?",
+    body: "CI passed, migration notes verified in artifact v3. Approving allows the delivery step to push and tag.",
+  });
+
+  return {
+    approved: decision.approved,
+    commit: "9f3c2a1",
+    note: decision.note ?? "",
+  };
+});

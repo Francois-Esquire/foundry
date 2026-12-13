@@ -17,6 +17,7 @@ import {
 } from "./simulation";
 
 export interface KiteOptions {
+  fixedView?: boolean;
   onCameraChange?: (yaw: number, pitch: number) => void;
   onError?: (error: unknown) => void;
   onReady?: () => void;
@@ -45,6 +46,7 @@ export function startKite(
   canvas: HTMLCanvasElement,
   options: KiteOptions = {}
 ): KiteController {
+  const { fixedView = false } = options;
   const settings: KiteSettings = {
     ...DEFAULT_KITE_SETTINGS,
     ...options.settings,
@@ -109,7 +111,9 @@ export function startKite(
       // Subtle downward fisheye tilt as you scroll from sky (Fold 1) to ground (Fold 3).
       targetScrollTilt = -progress * 0.16;
     };
-    updateScrollTilt();
+    if (!fixedView) {
+      updateScrollTilt();
+    }
 
     const buildParams = () => {
       const basis = cameraBasis({
@@ -124,6 +128,7 @@ export function startKite(
         camRight: [basis.right.x, basis.right.y, basis.right.z, 0],
         camUp: [basis.up.x, basis.up.y, basis.up.z, 0],
         cloudOpacity: settings.cloudOpacity,
+        fixedView: fixedView ? 1 : 0,
         fov: camera.fov,
         ink: settings.ink,
         kiteAxes: [kite.yaw, kite.pitch, kite.bank, 0],
@@ -180,6 +185,12 @@ export function startKite(
       }
       loop = frameLoop(device, (currentFrame) => {
         const dt = time.deltaTime;
+        if (fixedView) {
+          simulation.time += Math.min(dt, 0.1);
+          painting.set({ params: { time: simulation.time } });
+          currentFrame.pass(canvasSurface, painting);
+          return;
+        }
         advanceCamera(camera, dt);
         scrollTilt +=
           (targetScrollTilt - scrollTilt) *
@@ -350,20 +361,22 @@ export function startKite(
     );
     observer.observe(canvas);
 
-    canvas.tabIndex = 0;
-    canvas.setAttribute(
-      "aria-label",
-      "Interactive sky and kite scene. Drag to rotate the camera, click to tug the kite string, or press R to reset the view."
-    );
-    canvas.addEventListener("pointerdown", onPointerDown);
-    canvas.addEventListener("pointermove", onPointerMove);
-    canvas.addEventListener("pointerup", onPointerUp);
-    canvas.addEventListener("pointercancel", onPointerUp);
-    canvas.addEventListener("dblclick", onDoubleClick);
-    canvas.addEventListener("keydown", onKeyDown);
+    if (!fixedView) {
+      canvas.tabIndex = 0;
+      canvas.setAttribute(
+        "aria-label",
+        "Interactive sky and kite scene. Drag to rotate the camera, click to tug the kite string, or press R to reset the view."
+      );
+      canvas.addEventListener("pointerdown", onPointerDown);
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerup", onPointerUp);
+      canvas.addEventListener("pointercancel", onPointerUp);
+      canvas.addEventListener("dblclick", onDoubleClick);
+      canvas.addEventListener("keydown", onKeyDown);
+      window.addEventListener("scroll", onScroll, { passive: true });
+    }
     motionQuery.addEventListener("change", onMotionChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("scroll", onScroll, { passive: true });
 
     releaseListeners = () => {
       observer.disconnect();

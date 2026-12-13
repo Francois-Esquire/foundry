@@ -1,0 +1,54 @@
+<svg
+  fill="none"
+  height="410"
+  stroke="#221f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 0 600 410"
+  width="600"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A small stack of ruled index cards</title>
+  <defs>
+    <pattern
+      height="8"
+      id="h"
+      patternTransform="rotate(29)"
+      patternUnits="userSpaceOnUse"
+      width="5"
+    >
+      <path d="M1 0v8M3 1v4" stroke-width="1.2" />
+    </pattern>
+    <pattern
+      height="7"
+      id="s"
+      patternTransform="rotate(63)"
+      patternUnits="userSpaceOnUse"
+      width="9"
+    >
+      <path d="M1 0v7M3 1v5" />
+    </pattern>
+  </defs>
+  <path d="M98 336q195-14 416 10-156 36-416-10Z" fill="url(#s)" stroke="none" />
+  <g stroke-width="2.4">
+    <g transform="rotate(7 315 210)">
+      <path d="M126 98l364-4-3 224-362-2Z" fill="#f4f1ea" />
+      <path d="M126 98l364-4-2 22-362 3Z" fill="url(#h)" />
+    </g>
+    <g transform="rotate(-4 300 205)">
+      <path d="M114 92l368-2-4 228-366-3Z" fill="#f4f1ea" />
+      <path d="M114 92l368-2v18l-368 2Z" fill="url(#h)" />
+    </g>
+    <g transform="rotate(-11 285 205)">
+      <path d="M98 88l374-4-4 232-372-3Z" fill="#f4f1ea" />
+      <path d="M98 134l372-3" stroke-width="1.8" />
+      <path
+        d="M114 166l336-3M114 198l336-3M114 230l336-3M114 262l336-3M114 294l250-2"
+        stroke-width="1.1"
+      />
+      <path d="M122 114h156" stroke-width="2.2" />
+      <path d="M396 106l14 15 26-28" stroke-width="2.6" />
+      <path d="M122 156h184m-184 32h220m-220 32h142" stroke-width="1.7" />
+    </g>
+  </g>
+</svg>

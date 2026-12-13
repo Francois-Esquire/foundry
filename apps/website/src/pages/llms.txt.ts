@@ -1,9 +1,10 @@
 import type { APIRoute } from "astro";
+import { headline, noteUrl, publishedNotes } from "../notes";
 import { libraries, site } from "../site";
 
 const TRAILING_SLASH = /\/$/;
 
-export const GET: APIRoute = ({ site: siteOrigin }) => {
+export const GET: APIRoute = async ({ site: siteOrigin }) => {
   const origin = siteOrigin
     ? siteOrigin.toString().replace(TRAILING_SLASH, "")
     : "https://foundry.sh";
@@ -26,7 +27,10 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 
 ## Website Pages
 
-- [Home](${origin}/): Overview of Foundry, Marbles, and the libraries behind it.
+- [Home](${origin}/): Foundry's open-source tools.
+- [Field Notes](${origin}/field-notes/): A practical guide to personal automation and agent husbandry.
+${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
+- [Prompts](${origin}/prompts/): Write a portable prompt for Claude Code, Codex, and Pi.
 - [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.
 - [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
 - [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.
@@ -55,7 +59,7 @@ ${libraryLines}
 
 ## Source
 
-- [GitHub Repository](${site.repository}): Full MIT-licensed monorepo (apps, 15 shared packages, Rust crates, Works modules, skills, and Chronicles plugin).
+- [GitHub Repository](${site.repository}): Full MIT-licensed monorepo (apps, shared packages, Rust crates, Works modules, skills, and Chronicles plugin).
 `;
 
   return new Response(body, {

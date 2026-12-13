@@ -1,5 +1,6 @@
-# Ship only the Marketplace manifest, documentation, license, grammars, and the bundled client and server.
+# Ship only the Marketplace manifest, icon, documentation, license, grammars, and the bundled client and server.
 **
+!foundry.png
 !package.json
 !README.md
 !LICENSE

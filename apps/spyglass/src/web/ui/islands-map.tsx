@@ -303,10 +303,7 @@ export function IslandsMap(props: IslandsMapProps) {
       return;
     }
     const start = async () => {
-      await Promise.all([
-        document.fonts.load("16px SpyglassDisplay"),
-        document.fonts.load("12px SpyglassBody"),
-      ]);
+      await document.fonts.load("12px SpyglassBody");
       const { chart } = await loadIslandsChart({
         dataset: frame.dataset,
         places: filePlacesOf(geometry),

@@ -1,0 +1,116 @@
+<svg
+  fill="none"
+  height="480"
+  stroke="#201e1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  viewBox="0 0 720 480"
+  width="720"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A paper kite trailing three bows above a wooden spool</title>
+  <defs>
+    <pattern
+      height="9"
+      id="hatch"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="5"
+    >
+      <path d="M1 0v9m2-3v3" stroke-width=".65" />
+    </pattern>
+    <pattern height="5" id="thread" patternUnits="userSpaceOnUse" width="90">
+      <path d="M-3 1Q34 4 91 1M0 3q42 3 95-.3" stroke-width=".8" />
+    </pattern>
+    <g fill="#f4f1ea" id="bow" stroke-width="1.4">
+      <path d="M0 1Q-3-7-6-13q6 2 13-1L2 0 9 13q-7-3-14 1Z" />
+      <path
+        d="M-3-11 1 1 5-12M-2 11 1 0l5 10M-1-1q4-2 4 2l-4 1Z"
+        stroke-width=".9"
+      />
+    </g>
+    <g id="lip" stroke-width="2">
+      <path d="M-65 0v9c1 14 30 23 66 23S65 21 65 9V0" fill="url(#hatch)" />
+      <ellipse fill="#f4f1ea" rx="65" ry="23" />
+      <path
+        d="M-60-4C-77 20 42 34 61 4M-50 3Q-41 15 6 16M39-13q-35-14-83 0M-64 10q11 19 71 18M15 24q44-5 48-17"
+        stroke-width="1"
+      />
+    </g>
+  </defs>
+  <path
+    d="M50 426q35-14 113-20l-32 6 83-6-37 8 130-6-62 8 99 3-80 4 22 4-97-1-52 10 30-9-89 7 41-10Z"
+    fill="url(#hatch)"
+    stroke="none"
+  />
+  <path
+    d="m32 433 134-13m-97 4 78-5m-48 12 90-8m47 4 95-6m-127 13 59-5m19-13 55-2m-234 27 41-4m-84-27 45 1"
+    stroke-width="1.1"
+  />
+  <path d="M197 335C102 149 293 190 463.44 107.9" stroke-width="1.7" />
+  <path
+    d="M213 333C243 374 324 351 329 383S237 411 227 431q-3 17 63 8t102 0"
+    stroke-width="1.3"
+  />
+  <g transform="translate(176 340) rotate(26)">
+    <use href="#lip" y="66" />
+    <path
+      d="M-46-71q9 44-3 133 3 16 49 17 44-1 48-17-10-86-1-133Z"
+      fill="#f4f1ea"
+      stroke-width="2"
+    />
+    <path
+      d="M-46-57q5 33-7 108c0 21 104 26 106 0Q42-6 47-57Z"
+      fill="url(#thread)"
+      stroke-width="1.6"
+    />
+    <path
+      d="M-44-47q45 25 91 4m-92 2q45 20 90 6m-90 3q43 19 89 8m-90-2q45 16 90 10m-91-4q25 23 92 9M-46-6q63 35 92 2M-47 3Q9 28 45 3m-93 8q37 26 94 4m-94 0q28 27 95 4m-96 7q57 23 97-1m-99 12q59 25 100 0m-97 8q46 21 97-1m-99 3q43 25 100 3M-43-21l91 45M-49 35l94-58M-51 43 43-8M-43-4l92 56M-41-9l91 57M-43 17 43-24"
+    />
+    <path
+      d="M-44-53q31 15 54 11L-21 65l-21-4-9-6Q-39 1-44-53"
+      fill="url(#hatch)"
+    />
+    <path
+      d="M-48 61q38 20 93 4M-47 58q32 21 92 3m-86-1q43 17 88-1"
+      stroke-width="1.4"
+    />
+    <use href="#lip" y="-72" />
+    <ellipse cy="-72" fill="#28241e" rx="20" ry="7" />
+    <ellipse cy="-73" rx="25" ry="10" />
+    <path
+      d="M-31-68q-10-9 13-13m-29 10q-1 7 16 9M9-88q23-1 37 9M-16-72q10-5 24-1"
+      stroke-width="1"
+    />
+  </g>
+  <path
+    d="M413 138Q395 182 365 145C312 77 288 164 234 106Q206 74 177 93"
+    stroke-width="1.8"
+  />
+  <use href="#bow" transform="translate(376 157) rotate(32)" />
+  <use href="#bow" transform="translate(324 119) rotate(10) scale(.95)" />
+  <use href="#bow" transform="translate(263 123) rotate(20) scale(.88)" />
+  <use href="#bow" transform="translate(215 90) rotate(23) scale(.7)" />
+  <g transform="translate(515 95) rotate(64)">
+    <path
+      d="M0-83Q33-46 87-15L0 117-86-15Q-43-37 0-83Z"
+      fill="#f4f1ea"
+      stroke-width="2.4"
+    />
+    <path d="M0-82V115L-85-14Q-34-39 0-82" fill="url(#hatch)" opacity=".42" />
+    <path
+      d="M0-83 1 119M-86-15Q-3-48 87-15M-86-15Q-6-44 87-15M-3-83l2 202"
+      stroke-width="1.55"
+    />
+    <path
+      d="M-83-11-3 113M5 107l79-119M-83-18l28-18 52-46M0-79l38 35 48 30M-73-10-2 105M10 91l53-82M19-62l51 40M-34-47l-34 24"
+      stroke-width=".85"
+    />
+    <path
+      d="M-85-16l12-3-9 7ZM-1 117l-7-14 13 2ZM0-82l-6 10 11-2ZM85-15l-10-3 6 8Z"
+      fill="#201e1a"
+    />
+    <path d="M-1-30 -11 52 0 83M85-15-11 52-85-15" stroke-width="1.25" />
+    <circle cx="-11" cy="52" fill="#201e1a" r="2.6" />
+  </g>
+</svg>

@@ -41,10 +41,6 @@ const config = {
     "dist/preload/**/*",
     "dist/renderer/**/*",
     "package.json",
-    "src/app/fonts/public-sans/LICENSE.md",
-    "src/app/fonts/public-sans/README.md",
-    "src/app/fonts/ibm-plex/LICENSE.txt",
-    "src/app/fonts/ibm-plex/README.md",
   ],
   linux: {
     target: ["AppImage", "deb", "rpm"],

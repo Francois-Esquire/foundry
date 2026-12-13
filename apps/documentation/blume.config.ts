@@ -1,4 +1,16 @@
+import { assetPath, assetsIn } from "@foundry/assets/node";
 import { defineConfig } from "blume";
+
+const inter = {
+  name: "Inter",
+  variants: [
+    { src: assetPath("fonts/inter/inter-variable.woff2") },
+    {
+      src: assetPath("fonts/inter/inter-variable-italic.woff2"),
+      style: "italic" as const,
+    },
+  ],
+};
 
 const siteUrl = "https://francois-esquire.github.io/foundry";
 
@@ -61,6 +73,25 @@ export default defineConfig({
     owner: "Francois-Esquire",
     repo: "foundry",
   },
+  integrations: [
+    {
+      hooks: {
+        "astro:server:setup": async ({ server, logger }) => {
+          const { prepareAssets, sources } = await import(
+            "./scripts/prepare-brand"
+          );
+          server.watcher.add(sources);
+          server.watcher.on("change", (file) => {
+            if (sources.includes(file)) {
+              prepareAssets(file).catch((error) => logger.error(String(error)));
+            }
+          });
+        },
+      },
+      name: "foundry:shared-docs",
+    },
+  ],
+  logo: "/foundry.svg",
   navigation: {
     actions: [{ href: "https://foundry.sh", label: "foundry.sh" }],
     tabs: [
@@ -476,7 +507,9 @@ export default defineConfig({
     },
   ],
   seo: {
+    og: { logo: "/favicon.svg" },
     organization: {
+      logo: `${siteUrl}/foundry.png`,
       name: "Foundry",
       sameAs: ["https://github.com/Francois-Esquire/foundry"],
       url: "https://foundry.sh",
@@ -506,9 +539,14 @@ export default defineConfig({
       light: "#3f3f46",
     },
     fonts: {
-      body: "inter",
-      display: "inter",
-      mono: "ibm-plex-mono",
+      body: inter,
+      display: inter,
+      mono: {
+        name: "IBM Plex Mono",
+        variants: Object.values(assetsIn("fonts/ibm-plex"))
+          .filter((file) => file.endsWith(".woff2"))
+          .map((file) => ({ src: assetPath(file) })),
+      },
     },
     mode: "system",
     radius: "md",

@@ -1,9 +1,7 @@
 # Viewer typefaces
 
-Bundled locally; no font service is contacted by the viewer.
+Spyglass uses the website’s [system serif stack](../../../../packages/assets/fonts/book.css)
+for titles, map labels and grid references. It starts with Baskerville.
 
-- Abril Fatface Regular: TypeTogether, from [Google Fonts](https://github.com/google/fonts/tree/main/ofl/abrilfatface). The unmodified TrueType file is accompanied by `AbrilFatface-OFL.txt`.
-- Inter Regular: the same unmodified WOFF2 used by `apps/website`, from the [Inter project](https://github.com/rsms/inter), accompanied by `Inter-OFL.txt`.
-
-The viewer registers these as SpyglassDisplay and SpyglassBody. The old record's
-Calibre asset and design package were absent from this standalone app.
+Vite bundles [Inter Regular](../../../../packages/assets/fonts/inter/inter-regular.woff2)
+as SpyglassBody and emits its license as `fonts/Inter-OFL.txt`.

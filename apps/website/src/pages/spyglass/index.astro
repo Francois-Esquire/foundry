@@ -1,0 +1,38 @@
+---
+import readme from "../../../../spyglass/README.md?raw";
+import Arrow from "../../components/arrow.astro";
+import Snippet from "../../components/marbles-snippet.astro";
+import ProductHeader from "../../components/product-header.astro";
+import SiteLayout from "../../layouts/site-layout.astro";
+import { site } from "../../site";
+
+const docs = `${site.docs}research/spyglass`;
+---
+<SiteLayout title="Spyglass — Foundry" description="Explore an interactive map of the packages, files, and imports in a TypeScript workspace.">
+  <article class="wrap product-page">
+    <ProductHeader slug="spyglass" intro="See a TypeScript workspace as a chain of islands. Each island is a package. Zoom in to find a file and follow its imports across the map.">
+      <a class="button" href="/spyglass/scan/">Scan a public repository <Arrow /></a>
+      <a class="text-link" href={`${docs}/try-it-out`}>Explore Foundry’s map <Arrow /></a>
+    </ProductHeader>
+    <section>
+      <h2>Who imports <em>this file?</em></h2>
+      <div>
+        <p>Before you change a shared function, select its file on the map. Spyglass shows you which files import it. Scan a local checkout with Git history to see which files change most often.</p>
+        <a class="text-link" href={`${docs}/start-here`}>Scan a local checkout <Arrow /></a>
+      </div>
+    </section>
+    <section>
+      <div>
+        <h2>Pass the map along.</h2>
+        <p>Use Spyglass in a script to read a workspace report and export an interactive viewer. The static site includes a copy of the scan data. Review it before sharing.</p>
+      </div>
+      <div>
+        <Snippet source={readme} path="apps/spyglass/README.md" label="@foundry.sh/spyglass" start="import { exportViewer, scan }" end="await exportViewer" />
+        <div class="product-page-links">
+          <a class="text-link" href={`${docs}/guides/export-and-share`}>Export a viewer <Arrow /></a>
+          <a class="text-link" href={`${site.repository}/tree/main/apps/spyglass`}>Browse source <Arrow /></a>
+        </div>
+      </div>
+    </section>
+  </article>
+</SiteLayout>

@@ -1,75 +1,67 @@
 ---
 import Arrow from "../components/arrow.astro";
-import ExplodedStack from "../components/exploded-stack.astro";
+import Automation from "../components/automation.astro";
+import Dialects from "../components/dialects.astro";
+import FirstRun from "../components/first-run.astro";
 import { KiteHero } from "../components/kite-hero";
-import MarblesSnippet from "../components/marbles-snippet.astro";
+import PrePush from "../components/pre-push.astro";
 import SiteLayout from "../layouts/site-layout.astro";
-import { libraries, site } from "../site";
+import { site } from "../site";
+import "../styles/home.css";
 ---
-
-<SiteLayout title="Foundry — Tools that come apart. On purpose.">
-  <section class="hero-stage" aria-labelledby="hero-title">
-    <KiteHero client:load />
-    <div class="hero-folds wrap">
-      <div class="hero">
-        <div class="hero-copy">
-          <p class="section-label hero-label">Local · Open source · MIT</p>
-          <h1 id="hero-title">Tools that come apart.<br /> On&nbsp;purpose.</h1>
-          <p class="hero-description">Foundry builds Marbles and the local, open-source TypeScript libraries that power it.</p>
-          <a class="button" href="#marbles">See Marbles <Arrow /></a>
-        </div>
-      </div>
-
-      <article class="marbles-fold" id="marbles" aria-labelledby="marbles-name marbles-title">
-        <p class="product-name" id="marbles-name">Marbles</p>
-        <h2 id="marbles-title">Agentic infrastructure, unpacked.</h2>
-        <p class="marbles-fold-description">Run tests, ask an agent to review the diff, and pause for approval in a single TypeScript workflow.</p>
-        <div class="marbles-fold-links">
-          <a class="text-link" href="/marbles/">Explore Marbles <Arrow /></a>
-          <a class="text-link" href={`${site.docs}marbles`}>Marbles docs <Arrow /></a>
-        </div>
-      </article>
-
-      <div class="marbles-snippet-fold">
-        <p class="section-label marbles-snippet-label">Watch an incident log with Codex</p>
-        <MarblesSnippet />
-      </div>
+<SiteLayout title="Foundry — A few things to build with.">
+  <section class="sky" aria-labelledby="intro">
+    <div class="sky-art">
+      <KiteHero fixedView client:load />
+      <svg class="birds" aria-hidden="true" viewBox="0 0 160 90">
+        <path d="M16 48q7-3 14 3 1-9 15-13-10 6-13 16l-5-1q-5-5-11-5M68 22q5 1 9 6 4-6 10-5-7 2-10 8-4-7-9-9M100 61q6-7 13-6 2-7 13-8-10 3-12 11-6-2-14 3M143 12q5 1 6 3 3-4 8-4-6 2-8 6z"/>
+      </svg>
+      <img src="/art/bank.webp" width="3600" height="1125" alt="" fetchpriority="high" />
     </div>
-  </section>
-
-  <section class="tools-section" id="libraries" aria-labelledby="parts-title">
     <div class="wrap">
-      <div class="parts-section">
-        <div class="parts-layout">
-          <div class="parts-copy">
-            <p class="product-name">Libraries</p>
-            <h2 id="parts-title">And the parts that power it.</h2>
-            <p class="parts-intro">Marbles bundles 14 MIT-licensed TypeScript libraries. These six links take you to their source.</p>
-            <table class="parts-list" aria-label="Core Foundry libraries">
-              <thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
-              <tbody>
-                {libraries.map((library) => <tr><th scope="row"><a class="part-link" href={`${site.repository}/tree/main/packages/${library.path}`}>@foundry/{library.path}</a></th><td>{library.description}</td></tr>)}
-              </tbody>
-            </table>
-          </div>
-          <figure class="parts-figure">
-            <ExplodedStack />
-          </figure>
-        </div>
+      <h1 id="intro">A few things<br/><em>to build with.</em></h1>
+      <p>Foundry is a collection of open-source tools and primitives for building with AI. Piece together workflows with <a href="/marbles/">Marbles</a>, write portable <a href="/prompts/">Prompts</a>, or see what we’re tinkering with in <a href="/research/">Research</a>.</p>
+      <div class="actions">
+        <a class="button" href="/marbles/">Explore Marbles <Arrow /></a>
+        <a class="text-link down" href="#marbles">See an example <Arrow /></a>
+      </div>
+    </div>
+  </section>
+  <PrePush />
+
+  <Automation />
+
+  <section class="frontier" aria-labelledby="ranch-heading">
+    <div class="wrap">
+      <h2 id="ranch-heading">You don’t need a software factory.<br/><em>You need a ranch.</em></h2>
+      <p>They’re called frontier models, after all.</p>
+      <p>Field Notes is our guide to personal automation, agent husbandry, and the everyday work of tending to something with a mind of its own.</p>
+      <a class="text-link" href="/field-notes/">Open Field Notes <Arrow /></a>
+    </div>
+    <img src="/art/barn.webp" alt="" width="1800" height="1275" loading="lazy" />
+  </section>
+
+  <section class="wrap spread telephone" aria-labelledby="prompts-heading">
+    <img src="/art/telephone.svg" width="640" height="460" loading="lazy" alt="" />
+    <div>
+      <h2 id="prompts-heading">Say it once.<br/><em>In their language.</em></h2>
+      <p>Claude Code, Codex, and Pi each have their own way of referring to skills, files, and agents. Write a portable prompt in TypeScript and let Foundry handle the dialects.</p>
+      <Dialects />
+      <div class="actions">
+        <a class="text-link" href="/prompts/">Explore Prompts <Arrow /></a>
+        <a class="text-link" href={`${site.docs}prompts/editor#install`}>Get the VS Code extension <Arrow /></a>
       </div>
     </div>
   </section>
 
-  <section class="vision-section wrap" id="about" aria-labelledby="about-title">
-    <div class="vision-heading">
-      <p class="section-label">About Foundry</p>
-      <h2 id="about-title">Your workflows live in your project.</h2>
+  <section class="wrap spread parts" aria-labelledby="parts-heading">
+    <div>
+      <h2 id="parts-heading">Made to be<br/><em>taken apart.</em></h2>
+      <p>What’s inside a step? A workflow? A sandbox? Take a look at the TypeScript libraries behind our tools and see how the pieces fit together.</p>
+      <a class="text-link" href="/tools/">Explore tools &amp; libraries <Arrow /></a>
     </div>
-    <div class="vision-copy">
-      <p>Marbles reads TypeScript files in <code>.foundry/marbles/</code> and keeps run history on disk. When a step calls a hosted model, the provider receives the request.</p>
-      <p>You can follow a run from the workflow you wrote into the libraries that execute it. The Marbles CLI and those libraries share one MIT-licensed repository.</p>
-      <a class="text-link" href={site.repository}>Read the source <Arrow /></a>
-    </div>
+    <img src="/art/blocks.webp" width="1650" height="1100" loading="lazy" alt="" />
   </section>
-  <section class="closing-section" aria-labelledby="closing-title"><div class="wrap closing-content"><h2 id="closing-title">Pick a tool.<br />Take it apart.</h2><div><p>Install <code>@foundry.sh/marbles</code> from npm, or run Marbles and its libraries from a checkout of the repository.</p><a class="button" href={site.docs}>Read the docs <Arrow /></a></div></div></section>
+
+  <FirstRun />
 </SiteLayout>

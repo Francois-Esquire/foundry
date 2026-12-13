@@ -1,0 +1,82 @@
+---
+title: The well runs dry.
+description: Strip out wasteful model calls first, then route around limits in a step or a deferred agent.
+chapter: 9
+stage: Stewardship
+exercise: Measure out the water
+margin: Dollar caps and reset windows
+topics: [Budgets, Models, Routing, Steps]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/pail.svg
+---
+
+import InMargins from "../../../components/notes/in-margins.astro";
+import InkCode from "../../../components/ink-code.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import "./study.css";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import { Trough } from "./trough";
+import source from "./budget-routing.txt?raw";
+
+There is a pencil mark inside the trough by the barn so you know how much water is left before the evening round. Automation needs the same mark, and before you draw it, you patch the leaks.
+
+## Cut the calls you never needed
+
+Revisit an automation a week after you build it. Look at your last ten runs and ask three blunt questions. Which runs re-read an unchanged file? Which runs asked a model to count lines or parse checkboxes that ten lines of TypeScript could handle? Which runs ran a second review pass on a trivial diff?
+
+Most budget problems are workflow design problems in disguise. Run plain code first. Skip unchanged inputs. Wait until a branch is marked ready instead of reviewing every work-in-progress save. Save the model for the single step that actually requires judgment.
+
+## Measure out the water
+
+Even a lean workflow has limits. Suppose your weekly allowance holds six pails, and you want to reserve two for Friday's release checks. Today's run takes one pail, or two if you ask for a second review pass. Lower the water level below to see where you stop and wait.
+
+<Figure caption="Toggle a second pass and slide the remaining allowance down. The dashed line marks the two-pail reserve." wide>
+  <Trough client:visible />
+</Figure>
+
+<MarginNote label="Readings can lag" side="left">
+  Provider quota snapshots can arrive late or come back undefined. Decide upfront whether a missing reading means wait or fall back.
+</MarginNote>
+
+Before starting an expensive pass, **[usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** reads your remaining subscription headroom or a custom dollar budget you register. Pair it with **[models](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** (`models.available(...)`) to check what your configured providers can serve right now, without sending a model request.
+
+## Two ways to route around limits
+
+You can put that budget check in one of two places, depending on whether the decision belongs to a single step or to every call on an agent.
+
+### Switch inside a step
+
+Start by pinning a default `provider` and provider-local `model` on the agent itself. Inside the step, read `usage.share("claude-code", "weekly")`, check whether a fallback provider is configured with `models.available(...)`, and either switch with `.extend({ provider: "codex", model: undefined })` (clearing the Claude model so Codex uses its default) or pause the run when no fallback exists.
+
+<Snippet passage source={source} start="const reviewer" end="});" />
+
+<Snippet passage source={source} start="export const reviewInStep" end="});" />
+
+Put the check in the step when only one job needs special rules, like returning `"waiting"` instead of calling a model at all.
+
+### Route automatically with a deferred agent
+
+When five different steps share the same reviewer, copying the quota check into every step gets messy. Pass an async function to `agent("smart-reviewer", async ({ provider }) => ...)` instead. Marbles runs that factory every time a session opens, respects any explicit `provider` override from `.extend(...)`, and falls back to Codex automatically once Claude Code drops to 20 percent or less.
+
+<Snippet passage source={source} start="export const smartReviewer" end="});" />
+
+Any step calling `smartReviewer.generate(...)` inherits the routing policy without knowing how headroom is measured.
+
+Save both versions together as `.foundry/marbles/budget-routing.ts` and try **`marbles trigger review-in-step`** or **`marbles trigger review-deferred`**.
+
+<Snippet source={source} download="budget-routing.ts" />
+
+<InMargins title="Dollar caps and reset windows">
+  Subscription headroom covers signed-in CLIs. For API-billed accounts or a shared team spend cap, register a spend reader with `usage.add(...)` and check remaining dollars before launching heavy work.
+
+  <InkCode code={`const budget = await usage.budget("team-cap");
+  if (!budget || budget.remaining < 10) {
+    return { status: "waiting" };
+  }`} />
+
+  Need to see when a window resets? Call `await usage.query("claude-code")` for `hourly?.resetsIn`, `weekly?.resetsIn`, and `weekly?.exhausted`. See [Budgets and routing](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) for a full spend-reader setup.
+</InMargins>
+
+Saving tokens feels great until a cheaper prompt or a tweaked skill starts repeating an old mistake you thought you fixed last month.

@@ -1,0 +1,14 @@
+---
+interface Props {
+  src: string;
+}
+---
+<div class="panorama">
+  <img src={Astro.props.src} alt="" width="3600" height="720" fetchpriority="high" />
+</div>
+<style>
+  .panorama {overflow:hidden}
+  img {display:block;width:100%;height:auto}
+  @media(max-width:890px){ img {width:140%;margin-inline:-20%} }
+  @media(max-width:540px){ img {width:194%;margin-inline:-47%} }
+</style>

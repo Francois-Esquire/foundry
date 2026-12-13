@@ -1,0 +1,23 @@
+import { agent, step } from "@foundry.sh/marbles";
+
+const log = [
+  "Monday: Ship v0.4 release notes.",
+  "Tuesday: Rotate the staging webhook secret.",
+  "Tuesday: Might need to migrate old tokens before Friday.",
+];
+
+function tuesdayLines() {
+  return log.filter((line) => line.startsWith("Tuesday:")).join("\n");
+}
+
+export const tuesday = step("tuesday").do(tuesdayLines);
+
+const helper = agent({
+  prompt:
+    "Separate firm commitments from open questions. Quote the words that made you unsure.",
+});
+
+export const commitments = step("commitments").do(async () => {
+  const reply = await helper.generate(tuesdayLines());
+  return reply.text;
+});

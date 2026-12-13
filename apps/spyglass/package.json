@@ -48,6 +48,7 @@
     "ignore": "^7.0.17"
   },
   "devDependencies": {
+    "@foundry/assets": "workspace:*",
     "@foundry/core": "workspace:*",
     "@foundry/lib": "workspace:*",
     "@foundry/tsconfig": "workspace:*",

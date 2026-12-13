@@ -1,0 +1,38 @@
+---
+import { Code } from "astro:components";
+
+interface Props {
+  code: string;
+  lang?: "ts" | "tsx";
+}
+const { code, lang = "ts" } = Astro.props;
+
+const ink = {
+  bg: "#00000000",
+  fg: "#25211e",
+  name: "foundry-ink",
+  settings: [
+    {
+      scope: ["keyword", "storage", "constant.language", "constant.numeric"],
+      settings: { fontStyle: "bold", foreground: "#191714" },
+    },
+    {
+      scope: ["entity.name.function", "support.function"],
+      settings: { fontStyle: "bold", foreground: "#203e58" },
+    },
+    {
+      scope: ["string", "punctuation.definition.string"],
+      settings: { fontStyle: "italic", foreground: "#824233" },
+    },
+    {
+      scope: ["comment"],
+      settings: { fontStyle: "italic", foreground: "#645e54" },
+    },
+    {
+      scope: ["punctuation", "keyword.operator"],
+      settings: { fontStyle: "", foreground: "#655d52" },
+    },
+  ],
+};
+---
+<Code code={code} lang={lang} theme={ink} />

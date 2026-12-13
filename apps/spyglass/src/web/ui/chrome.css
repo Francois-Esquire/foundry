@@ -245,9 +245,7 @@
 }
 .spyglass-sidebar-header h1 {
   margin: 0;
-  font:
-    27px / 1.15 SpyglassDisplay,
-    serif;
+  font: 27px / 1.15 var(--book);
 }
 .spyglass-sidebar-header button {
   width: 44px;
@@ -281,9 +279,7 @@
 }
 .spyglass-sidebar-section-heading h2 {
   margin: 0;
-  font:
-    19px / 1.3 SpyglassDisplay,
-    serif;
+  font: 19px / 1.3 var(--book);
 }
 .spyglass-sidebar-section-heading p {
   margin: 5px 0 0;

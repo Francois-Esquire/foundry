@@ -201,8 +201,17 @@ function originsOf(requests: readonly string[], site: string): string[] {
   ].sort();
 }
 
+const pageFiles = new Set([
+  SCAN_PATH,
+  "/apple-touch-icon.png",
+  "/art/paper.png",
+  "/art/spyglass.webp",
+  "/favicon.svg",
+  "/foundry.svg",
+]);
+
 const isPageFile = (path: string) =>
-  path === SCAN_PATH || path.startsWith("/_astro/") || path === "/favicon.svg";
+  pageFiles.has(path) || path.startsWith("/_astro/");
 
 export function expectOnlyOfficialOrigins(
   requests: readonly string[],

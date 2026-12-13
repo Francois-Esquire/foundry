@@ -16,13 +16,13 @@ branch and commit. `branchOf` names the task's branch, `factory/<task id>`.
 from an earlier attempt. Save it as
 `.foundry/marbles/_factory/work.ts`:
 
-<include>./_example/_factory/work.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/_factory/work.ts</include>
 
 ## The intake step, the line, and the dispatcher
 
 Save this as `.foundry/marbles/factory.ts`:
 
-<include>./_example/factory.ts</include>
+<include>/_shared/marbles/use-cases/software-factory/factory.ts</include>
 
 `factory-import` reads an issue with `gh` and creates a task. Its
 description keeps the issue body and URL, and its metadata keeps the issue

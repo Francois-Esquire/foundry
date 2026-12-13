@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
-
-interface PondFooterProps {
-  docsHref: string;
-  repositoryHref: string;
-}
+import type { PondSettings } from "../gpu/pond/params";
 
 type PondStatus = "idle" | "ready" | "unsupported";
 
-export function PondFooter({ docsHref, repositoryHref }: PondFooterProps) {
+export function PondFooter({
+  waterMode = "Circular pond",
+}: {
+  waterMode?: PondSettings["waterMode"];
+}) {
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState<PondStatus>("idle");
 
@@ -40,6 +40,19 @@ export function PondFooter({ docsHref, repositoryHref }: PondFooterProps) {
               setStatus("ready");
             }
           },
+          settings:
+            waterMode === "Full canvas"
+              ? {
+                  ink: 1.3,
+                  reflectionOpacity: 0.22,
+                  reflectionSoftness: 0.8,
+                  ripples: 0.24,
+                  speed: 1.52,
+                  steering: 1.85,
+                  wakeStrength: 0.96,
+                  waterMode,
+                }
+              : { waterMode },
         });
       })
       .catch(() => {
@@ -52,30 +65,19 @@ export function PondFooter({ docsHref, repositoryHref }: PondFooterProps) {
       cancelled = true;
       stopPond?.();
     };
-  }, [canvas]);
+  }, [canvas, waterMode]);
+
+  if (status === "unsupported") {
+    if (waterMode === "Full canvas") {
+      return null;
+    }
+    return <p>This sketch needs WebGPU, which is unavailable here.</p>;
+  }
 
   return (
-    <footer className="site-footer" data-pond={status}>
-      {status !== "unsupported" && (
-        <canvas
-          aria-hidden={status === "ready" ? undefined : true}
-          className="pond-footer-canvas"
-          ref={setCanvas}
-        />
-      )}
-      <div className="site-footer-bar wrap">
-        <a aria-label="Foundry home" className="wordmark" href="/">
-          foundry<span>.sh</span>
-        </a>
-        <p>Local, open-source tools. MIT licensed.</p>
-        <nav aria-label="Footer navigation">
-          <a href="/marbles/">Marbles</a>
-          <a href="/tools/">Tools</a>
-          <a href="/research/">Research</a>
-          <a href={docsHref}>Documentation</a>
-          <a href={repositoryHref}>GitHub</a>
-        </nav>
-      </div>
-    </footer>
+    <canvas
+      aria-hidden={status === "ready" ? undefined : true}
+      ref={setCanvas}
+    />
   );
 }

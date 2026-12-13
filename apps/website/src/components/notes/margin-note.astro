@@ -1,0 +1,8 @@
+---
+interface Props {
+  label?: string;
+  side?: "left" | "right";
+}
+const { label, side = "right" } = Astro.props;
+---
+<aside class:list={["marginalia",side]}>{label && <em>{label}</em>}<slot /></aside>
