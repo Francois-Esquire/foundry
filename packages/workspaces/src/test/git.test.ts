@@ -219,6 +219,19 @@ describe("Git status", () => {
       expect(JSON.stringify(snapshot), `${label} names no path`).not.toContain(
         root
       );
+      await expect(
+        Git.at(root)
+          .isDirty()
+          .catch((error: unknown) => {
+            expect(error, `${label} isDirty error`).toBeInstanceOf(Error);
+            expect(
+              (error as Error).cause,
+              `${label} isDirty preserves cause`
+            ).toBeInstanceOf(Error);
+            throw error;
+          }),
+        `${label} isDirty`
+      ).rejects.toThrow(UNAVAILABLE_REASON);
     }
   });
 
@@ -356,7 +369,15 @@ describe("Git worktrees", () => {
     expect(await repo.hasBranch("review/1"), "branch created").toBe(true);
 
     await detached.remove();
-    await branched.remove();
+    await expect(
+      detached.remove(),
+      "second remove is idempotent"
+    ).resolves.toBeUndefined();
+    await expect(
+      detached[Symbol.asyncDispose](),
+      "dispose after remove is idempotent"
+    ).resolves.toBeUndefined();
+    await branched[Symbol.asyncDispose]();
     expect(await repo.worktrees(), "after remove").toEqual([]);
     expect(await readdir(home), "home after remove").toEqual([]);
 
@@ -428,6 +449,21 @@ describe("Git worktrees", () => {
       label: "a branch that already exists",
       options: { base: "main", branch: "taken" },
     },
+    {
+      expected: 'Invalid branch name "-D"',
+      label: "a branch name starting with a dash",
+      options: { base: "main", branch: "-D" },
+    },
+    {
+      expected: 'Invalid branch name "   "',
+      label: "a blank branch name",
+      options: { base: "main", branch: "   " },
+    },
+    {
+      expected: 'Invalid branch name "bad..name"',
+      label: "a branch name with double dots",
+      options: { base: "main", branch: "bad..name" },
+    },
   ])(
     "refuses $label and leaves no directory behind",
     async ({ expected, label, options }) => {
@@ -441,6 +477,10 @@ describe("Git worktrees", () => {
       );
       expect(await readdir(home), `${label} home`).toEqual([]);
       expect(await repo.worktrees(), `${label} worktrees`).toEqual([]);
+      expect(
+        await repo.hasBranch("taken"),
+        `${label} leaves existing branches untouched`
+      ).toBe(true);
     }
   );
 
@@ -530,5 +570,27 @@ describe("Git worktrees", () => {
     expect(runner.calls.at(-1), "existing checkout removal").toBe(
       `${repository}: git worktree remove --force ${existing}`
     );
+
+    let removeAttempts = 0;
+    const flaky = new Worktree(existing, repository, null, {
+      run: (_cwd, args) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+          removeAttempts += 1;
+          if (removeAttempts === 1) {
+            return Promise.reject(new Error("transient lock"));
+          }
+        }
+        return Promise.resolve("");
+      },
+    });
+    await expect(flaky.remove(), "transient remove failure").rejects.toThrow(
+      "transient lock"
+    );
+    await expect(flaky.remove(), "retry succeeds").resolves.toBeUndefined();
+    await expect(
+      flaky.remove(),
+      "cached after success"
+    ).resolves.toBeUndefined();
+    expect(removeAttempts, "only two remove attempts total").toBe(2);
   });
 });

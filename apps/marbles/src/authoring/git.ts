@@ -8,9 +8,10 @@ import { workspace } from "~/authoring/resources";
 import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 import { activeRunWorktree, execInRun } from "~/lib/definitions/context";
 import type { LoadedWorkspace, WorkspaceHandle } from "~/lib/definitions/types";
-import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
-
-type WorkspaceMethod = (...args: unknown[]) => Promise<unknown>;
+import {
+  bindWorkspaceMethods,
+  DISPOSE_EPHEMERAL_WORKSPACE,
+} from "~/lib/managers/workspace-methods";
 
 export interface GitResource {
   hasBranch(name: string): Promise<boolean>;
@@ -48,25 +49,75 @@ export interface WorktreeResource {
   list(): Promise<readonly WorkspaceWorktree[]>;
 }
 
+async function disposeLoadedWorkspace(
+  pending: Promise<LoadedWorkspace>
+): Promise<void> {
+  let ws: LoadedWorkspace;
+  try {
+    ws = await pending;
+  } catch {
+    return;
+  }
+  const dispose: unknown = Reflect.get(ws, DISPOSE_EPHEMERAL_WORKSPACE);
+  if (typeof dispose === "function") {
+    await (dispose as () => Promise<void>)().catch(() => undefined);
+  }
+}
+
 function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
   let loaded: Promise<LoadedWorkspace> | undefined;
   let removal: Promise<void> | undefined;
 
   const workspaceOf = (): Promise<LoadedWorkspace> => {
-    loaded ??= workspace.load({ path: created.root });
+    if (removal !== undefined) {
+      return Promise.reject(
+        new Error(`worktree at ${created.root} has been removed`)
+      );
+    }
+    if (loaded === undefined) {
+      const pending = workspace
+        .load({ path: created.root })
+        .catch((error: unknown) => {
+          if (loaded === pending) {
+            loaded = undefined;
+          }
+          throw error;
+        });
+      loaded = pending;
+    }
     return loaded;
   };
 
   const remove = (): Promise<void> => {
-    removal ??= created.remove();
-    return removal;
+    if (removal !== undefined) {
+      return removal;
+    }
+    const pending = (async () => {
+      const currentLoaded = loaded;
+      loaded = undefined;
+      if (currentLoaded !== undefined) {
+        await disposeLoadedWorkspace(currentLoaded);
+      }
+      await created.remove();
+    })().catch((error: unknown) => {
+      if (removal === pending) {
+        removal = undefined;
+      }
+      throw error;
+    });
+    removal = pending;
+    return pending;
   };
 
   const exec: Exec = (
     argv: readonly string[],
     options?: ExecOptions
   ): Promise<CommandResult> =>
-    execInRun(argv, { ...options, cwd: options?.cwd ?? created.root });
+    execInRun(
+      argv,
+      { ...options, cwd: options?.cwd ?? created.root },
+      "worktree.exec()"
+    );
 
   const target: Record<string | symbol, unknown> = {
     branch: created.branch,
@@ -78,12 +129,7 @@ function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
     [Symbol.asyncDispose]: remove,
   };
 
-  for (const name of WORKSPACE_METHODS) {
-    target[name] = async (...args: unknown[]) => {
-      const ws = await workspaceOf();
-      return (Reflect.get(ws, name) as WorkspaceMethod).apply(ws, args);
-    };
-  }
+  bindWorkspaceMethods(target, workspaceOf);
 
   return target as unknown as WorktreeHandle;
 }

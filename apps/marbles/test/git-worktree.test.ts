@@ -3,6 +3,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git, run, step, workflow, worktree } from "@foundry.sh/marbles";
 import { afterEach, describe, expect, it } from "vitest";
+import { localWorkspaces } from "~/host/workspaces";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "./helpers/engine";
 import { seedRepository } from "./helpers/repository";
@@ -24,6 +25,9 @@ describe("top-level git and worktree resources", () => {
 
     let disposedRoot = "";
     let reusedBranchHead = "";
+    let escapedWorktree:
+      | Awaited<ReturnType<typeof worktree.create>>
+      | undefined;
 
     const sweep = step("git-worktree-sweep").do(async () => {
       const initialHead = await git.head();
@@ -46,7 +50,6 @@ describe("top-level git and worktree resources", () => {
         []
       );
 
-      // 1. Default base: "HEAD" + await using auto-cleanup on normal exit
       {
         await using wt = await worktree.create();
         disposedRoot = wt.root;
@@ -94,7 +97,6 @@ describe("top-level git and worktree resources", () => {
         "worktree.list empty after dispose"
       ).toEqual([]);
 
-      // 2. Explicit branch creation + commit, then reuse: true on existing branch
       const featureBranch = "feat/marbles-worktree";
       {
         await using wt = await worktree.create({ branch: featureBranch });
@@ -130,8 +132,8 @@ describe("top-level git and worktree resources", () => {
         );
       }
 
-      // 3. Manual remove() + idempotent dispose
       const manual = await worktree.create({ base: initialHead });
+      escapedWorktree = manual;
       const manualRoot = manual.root;
       expect(existsSync(manualRoot), "manual worktree exists").toBe(true);
       await manual.remove();
@@ -148,11 +150,13 @@ describe("top-level git and worktree resources", () => {
       return { initialHead, reusedBranchHead };
     });
 
+    const catalogue = localWorkspaces({});
     const engine = await startEngine({
       collect: [sweep],
       git: {},
       print: () => undefined,
       root,
+      workspaces: catalogue,
     });
     engines.push(engine);
 
@@ -161,6 +165,16 @@ describe("top-level git and worktree resources", () => {
       readonly reusedBranchHead: string;
     };
     expect(result.reusedBranchHead).not.toBe(result.initialHead);
+    expect(
+      (await catalogue.listRegistrations()).items.map(
+        (item) => item.source.path
+      ),
+      "disposed worktree not leaked in workspace catalogue"
+    ).not.toContain(disposedRoot);
+    await expect(
+      escapedWorktree?.exec(["pwd"]),
+      "wt.exec outside a run names worktree.exec()"
+    ).rejects.toThrow("worktree.exec() requires an active run");
   });
 
   it("cleans up an await using worktree when the scope throws", async () => {

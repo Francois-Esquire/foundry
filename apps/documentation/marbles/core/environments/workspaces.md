@@ -117,8 +117,11 @@ export const verifyCommit = step("verify-commit").do(async () => {
 - Uncommitted files disappear when the worktree is cleaned up. Return a commit
   SHA or persist an [artifact](/marbles/core/artifacts) before cleanup so
   downstream steps have durable evidence.
-- `workspace.current.git.withWorktree(...)` remains supported for
-  callback-scoped worktrees.
+- `worktree.create(...)` returns an explicit handle (`wt.exec(...)`,
+  `cwd: wt.root`, `wt.git`, `wt.files()`) without changing ambient `run.cwd` or
+  `workspace.current`. Use `workspace.current.git.withWorktree(...)` for
+  callback-scoped worktrees that rebind ambient `run.cwd` / `run.exec` for the
+  duration of the callback.
 - `workspace` is also observable via `observe(workspace, ...)` for
   `workspace.created`, `workspace.updated`, `workspace.entries.changed`, and
   `workspace.removed`.
