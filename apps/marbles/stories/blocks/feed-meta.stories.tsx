@@ -2,14 +2,14 @@ import { defineStories, story } from "textbook-sh";
 import { FeedMetaLine } from "~/components/blocks/feed-meta";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { feedMeta } from "~/tui/state/feed-model";
-import { renderFrame } from "../frame";
 import {
   answeredEntry,
   cancelledEntry,
   milestoneEntry,
   pendingEntry,
   summaryEntry,
-} from "./fixtures-a";
+} from "../fixtures/feed";
+import { renderFrame } from "../frame";
 
 const size = { height: 3, width: 72 };
 

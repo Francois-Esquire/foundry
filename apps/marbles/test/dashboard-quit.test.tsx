@@ -56,6 +56,7 @@ test("Ctrl+C also confirms a dialog opened with q", async () => {
 
 test("quit isolates search input and Escape restores its query and focus", async () => {
   const ui = await render();
+  await press(ui, "2");
   await press(ui, "/");
   await press(ui, "q");
   expect(ui.captureCharFrame()).not.toContain("Quit Marbles?");
@@ -66,14 +67,14 @@ test("quit isolates search input and Escape restores its query and focus", async
   expect(closed).toBe(false);
   expect(ui.captureCharFrame()).toBe(before);
   await press(ui, "u");
-  expect(ui.captureCharFrame()).toContain("Search run: qu");
+  expect(ui.captureCharFrame()).toContain("Search definition: qu");
 });
 
 test("modal mouse actions work and background controls cannot change selection", async () => {
   const ui = await render();
   const before = ui.captureCharFrame();
   await press(ui, "q");
-  await click(ui, selectionKey({ id: "run-103", kind: "run" }));
+  await click(ui, `item:${selectionKey({ id: "run-103", kind: "run" })}`);
   await press(ui, "ARROW_DOWN");
   await press(ui, "a");
   await click(ui, "dialog:cancel");

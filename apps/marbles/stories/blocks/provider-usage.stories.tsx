@@ -4,6 +4,7 @@ import {
   ProviderAccountDetail,
   ProviderAccountsPanel,
 } from "~/components/blocks/provider-usage";
+import { PAGE_ORDER } from "~/tui/state/control-room/pages";
 import {
   modelPriceRows,
   providerAccountDetail,
@@ -13,6 +14,7 @@ import { DashboardView } from "~/tui/views/dashboard";
 import { sampleReport } from "../fixtures/provider-usage";
 import { dashboardSnapshot } from "../fixtures/snapshot";
 import { ignore, renderFrame } from "../frame";
+import { ReplayKeys } from "../views/replay-keys";
 
 const accountRows = sampleReport.accounts.map((account) =>
   providerAccountRow(account)
@@ -22,6 +24,12 @@ const claudeDetail = sampleReport.accounts[0]
   : undefined;
 const priceRows = modelPriceRows(sampleReport.prices);
 const loadSampleReport = () => Promise.resolve(sampleReport);
+const menu = { ctrl: true, name: "k", sequence: "\u000b" };
+const openAccountsKeys = [
+  menu,
+  ...PAGE_ORDER.slice(0, PAGE_ORDER.indexOf("accounts")).map(() => "down"),
+  "enter",
+];
 
 export default defineStories({
   component: "ProviderAccountsPanel, ProviderAccountDetail, ModelPricesPanel",
@@ -71,16 +79,22 @@ export const ModelPrices = story({
 
 export const InteractiveDashboard = story({
   description:
-    "Full DashboardView with the Usage tab wired to sample provider usage and prices (press Shift+U).",
-  name: "Dashboard (press Shift+U)",
+    "Full DashboardView navigated to Accounts & limits via Ctrl+K, wired to sample provider usage and prices.",
+  name: "Accounts & limits view",
   render: (renderer) =>
     renderFrame(
       renderer,
-      <DashboardView
-        onClose={ignore}
-        onProviderUsage={loadSampleReport}
-        snapshot={dashboardSnapshot}
-      />,
-      { height: 28, width: 120 }
+      <ReplayKeys
+        replay={{ keys: openAccountsKeys, shows: "Provider Accounts" }}
+      >
+        <DashboardView
+          onClose={ignore}
+          onProviderUsage={loadSampleReport}
+          snapshot={dashboardSnapshot}
+          viewportHeight={28}
+          viewportWidth={120}
+        />
+      </ReplayKeys>,
+      { height: 28, padded: false, width: 120 }
     ),
 });

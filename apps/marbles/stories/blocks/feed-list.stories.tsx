@@ -3,14 +3,14 @@ import { defineStories, story } from "textbook-sh";
 import { FeedList, type FeedRow } from "~/components/blocks/feed-list";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { feedKey, feedRows } from "~/tui/state/feed-model";
-import { ignore, renderFrame } from "../frame";
 import {
   feedEntries,
   feedListRows,
   longEntry,
   mediaEntry,
   summaryEntry,
-} from "./fixtures-a";
+} from "../fixtures/feed";
+import { ignore, renderFrame } from "../frame";
 
 const size = { height: 24, padded: false, width: 56 };
 

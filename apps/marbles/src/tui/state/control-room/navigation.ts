@@ -1,51 +1,26 @@
 import type { DashboardSelection } from "../dashboard-model";
 
-export const pageOrder = [
-  "dashboard",
-  "work",
-  "activity",
-  "horizon",
-  "library",
-  "artifacts",
-  "infrastructure",
-  "agents",
-  "usage",
-  "costs",
-  "tasks",
-  "mix",
-  "insights",
-  "compare",
-  "accounts",
-  "breakdown",
-  "catalog",
-  "feed",
-  "logs",
-  "settings",
-] as const;
-
-export type Page = (typeof pageOrder)[number];
-export const pages: Readonly<Record<Page, string>> = {
-  accounts: "Accounts & limits",
-  activity: "Activity",
-  agents: "Agent coverage",
-  artifacts: "Artifacts",
-  breakdown: "Usage breakdown",
-  catalog: "Catalog & triggers",
-  compare: "Compare runs",
-  costs: "Cost drivers",
-  dashboard: "Dashboard",
-  feed: "Feed reader",
-  horizon: "Horizon",
-  infrastructure: "Infrastructure",
-  insights: "Insights",
-  library: "Library",
-  logs: "Diagnostics",
-  mix: "Project mix",
-  settings: "Settings",
-  tasks: "Task spend",
-  usage: "Usage",
-  work: "Work",
-} as const;
+export type Page =
+  | "dashboard"
+  | "work"
+  | "activity"
+  | "horizon"
+  | "library"
+  | "artifacts"
+  | "infrastructure"
+  | "agents"
+  | "usage"
+  | "costs"
+  | "run-spend"
+  | "mix"
+  | "insights"
+  | "compare"
+  | "accounts"
+  | "breakdown"
+  | "catalog"
+  | "feed"
+  | "logs"
+  | "settings";
 
 export interface Search {
   readonly cursor?: string;
@@ -54,6 +29,7 @@ export interface Search {
   readonly scopes?: boolean;
   readonly selecting?: boolean;
 }
+
 export interface Navigation {
   readonly cursor?: string;
   readonly detail?: string;
@@ -68,9 +44,10 @@ export interface Navigation {
   readonly side?: boolean;
   readonly track?: string;
 }
+
 export type Destination =
-  | { kind: "page"; page: Page }
-  | { kind: "inspect"; selection: DashboardSelection }
-  | { kind: "post"; key: string }
-  | { kind: "detail"; key: string; page?: Page }
-  | { kind: "scope"; id: string };
+  | { readonly kind: "page"; readonly page: Page }
+  | { readonly kind: "inspect"; readonly selection: DashboardSelection }
+  | { readonly kind: "post"; readonly key: string }
+  | { readonly kind: "detail"; readonly key: string; readonly page?: Page }
+  | { readonly kind: "scope"; readonly id: string };

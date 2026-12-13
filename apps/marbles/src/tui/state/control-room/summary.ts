@@ -1,12 +1,9 @@
 import type { DashboardSnapshot } from "~/model/dashboard";
 import { flattenSteps } from "../dashboard-model";
-import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
-import { duration, nextSchedule, operatingStats } from "../operating-model";
-import { costCell, tokensLabel } from "../usage-format";
-import type { Page } from "./navigation";
-import type { RoomRow } from "./rows";
+import { duration, operatingStats } from "../operating-model";
+import { ownedElsewhere } from "../workspace-scope";
 
-export function liveResources(snapshot: DashboardSnapshot) {
+export function liveResources(snapshot: DashboardSnapshot): string {
   const work = snapshot.runs.flatMap((run) =>
     flattenSteps(run.steps).flatMap(({ step }) => step.work ?? [])
   );
@@ -17,8 +14,9 @@ export function liveResources(snapshot: DashboardSnapshot) {
     ...(commands ? [`${commands} process${commands === 1 ? "" : "es"}`] : []),
   ].join(" · ");
 }
-function insights(snapshot: DashboardSnapshot) {
-  const local = snapshot.runs.filter((run) => !run.workspace);
+
+export function insightsSummary(snapshot: DashboardSnapshot): string {
+  const local = snapshot.runs.filter((run) => !ownedElsewhere(run));
   const stats = operatingStats(local);
   const answered = new Set(
     snapshot.feed
@@ -43,56 +41,4 @@ function insights(snapshot: DashboardSnapshot) {
   ]
     .filter(Boolean)
     .join("   ");
-}
-function count(n: number, noun: string) {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
-}
-function workSummary(snapshot: DashboardSnapshot, filter?: CatalogSelection) {
-  const { counts } = operatingStats(scopedRuns(snapshot, filter));
-  return `${counts.running} running   ${counts.waiting} waiting   ${counts.queued} queued   ${counts.failed} failed`;
-}
-export function pageSummary(
-  page: Page,
-  snapshot: DashboardSnapshot,
-  rows: readonly RoomRow[],
-  filter?: CatalogSelection
-) {
-  const { usage, triggers, definitions } = snapshot;
-  const next = nextSchedule(triggers);
-  switch (page) {
-    case "work":
-      return workSummary(snapshot, filter);
-    case "horizon":
-      return [
-        `${triggers.filter((t) => t.kind === "monitor").length} monitors`,
-        `${triggers.filter((t) => t.kind === "schedule").length} schedules`,
-        next && `Next · ${next.name} ${next.next}`,
-      ]
-        .filter(Boolean)
-        .join("   ");
-    case "library":
-      return `${count(definitions.filter((d) => d.kind === "workflow").length, "workflow")}   ${count(definitions.filter((d) => d.kind === "step").length, "step")}   ${count(triggers.length, "trigger")}`;
-    case "usage":
-      return usage
-        ? `${costCell(usage.total) || "—"}   ·   ${tokensLabel(usage.total)}   ·   Bars show USD`
-        : "No recorded usage";
-    case "insights":
-      return insights(snapshot);
-    case "compare":
-      return "Consecutive runs of the same workflow · Enter opens the later run";
-    case "costs":
-      return "Share of ranked USD spend · highest cost first";
-    case "tasks":
-      return "Share of priced USD spend · one segment per run";
-    case "mix":
-      return "Run volume by workspace";
-    case "agents":
-      return liveResources(snapshot);
-    case "infrastructure":
-      return `${rows.filter((item) => item.meta.startsWith("Sandbox ·")).length} sandboxes   ${rows.filter((item) => item.meta.startsWith("Session ·")).length} sessions`;
-    case "artifacts":
-      return `${rows.filter((item) => item.meta === "Artifact · ready").length} ready   ·   ${snapshot.workspace}`;
-    default:
-      return "";
-  }
 }

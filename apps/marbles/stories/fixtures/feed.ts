@@ -1,7 +1,7 @@
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { definitionRows, triggerRows } from "~/tui/state/dashboard-rows";
 import { feedRows } from "~/tui/state/feed-model";
-import { dashboardSnapshot } from "../fixtures/snapshot";
+import { dashboardSnapshot } from "./snapshot";
 
 function feedEntry(id: string): FeedEntrySnapshot {
   const entry = dashboardSnapshot.feed.find((item) => item.id === id);

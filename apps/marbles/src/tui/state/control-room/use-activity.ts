@@ -2,30 +2,25 @@ import { useEffect, useRef, useState } from "react";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { DashboardState } from "../dashboard-state";
 import { feedKey } from "../feed-model";
+import { isBrowsingRoom } from "./model";
 
-function reading(state: DashboardState) {
+function reading(state: DashboardState): boolean {
   const { room } = state;
-  if (
-    !room ||
-    room.menu ||
-    state.drawer ||
-    state.help ||
-    state.inspecting ||
-    state.view !== "overview" ||
-    state.breakdown
-  ) {
+  if (room.menu || state.drawer || state.help || !isBrowsingRoom(state)) {
     return false;
   }
   return room.page === "activity" || (room.page === "dashboard" && !room.side);
 }
+
 export type ActivityHistory = Map<string, Set<string>>;
+
 export function useNewPosts(
   state: DashboardState,
   snapshot: DashboardSnapshot,
   global: boolean,
   history?: ActivityHistory,
   loading = false
-) {
+): ReadonlySet<string> {
   const scope = global
     ? "global"
     : `workspace:${snapshot.workspaceId ?? snapshot.workspace}`;
@@ -34,21 +29,13 @@ export function useNewPosts(
   const last = history ?? local;
   const previous = useRef<string | undefined>(undefined);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+
   useEffect(() => {
     if (!visible) {
       previous.current = undefined;
       return;
     }
-    const current = new Set(
-      snapshot.feed
-        .filter(
-          (post) =>
-            global ||
-            !snapshot.workspaceId ||
-            post.workspace.id === snapshot.workspaceId
-        )
-        .map(feedKey)
-    );
+    const current = new Set(snapshot.feed.map(feedKey));
     if (previous.current !== scope) {
       const seen = last.get(scope);
       setFresh(
@@ -57,6 +44,7 @@ export function useNewPosts(
     }
     last.set(scope, current);
     previous.current = scope;
-  }, [global, last, scope, snapshot.feed, snapshot.workspaceId, visible]);
+  }, [last, scope, snapshot.feed, visible]);
+
   return fresh;
 }

@@ -1,5 +1,5 @@
 import { SelectableRow } from "~/components/ui/selectable-row";
-import { type Palette, roomTheme } from "~/components/ui/theme";
+import { type Palette, theme } from "~/components/ui/theme";
 import { ActivityThread } from "./activity";
 
 export interface ListItem {
@@ -41,7 +41,7 @@ function Meter({ value, color }: { value: number; color: string }) {
   return (
     <text fg={color} width={14}>
       {"━".repeat(fill)}
-      <span fg={roomTheme().border.color}>{"─".repeat(14 - fill)}</span>
+      <span fg={theme.border.color}>{"─".repeat(14 - fill)}</span>
     </text>
   );
 }
@@ -78,7 +78,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
     0
   );
   if (!rows.length) {
-    return <text fg={roomTheme().colors.mutedForeground}>{empty}</text>;
+    return <text fg={theme.colors.mutedForeground}>{empty}</text>;
   }
   if (thread && compact && selected?.post && expanded === selected.key) {
     return (
@@ -90,7 +90,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
         scrollX={false}
         wrapperOptions={{ flexBasis: 0 }}
       >
-        <text fg={roomTheme().colors.foreground} flexShrink={0} wrapMode="word">
+        <text fg={theme.colors.foreground} flexShrink={0} wrapMode="word">
           {[selected.post.body, ...selected.post.lines].join("\n")}
         </text>
       </scrollbox>
@@ -104,13 +104,13 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
       {rows.slice(start, start + count).map((item) => (
         <box flexShrink={0} key={item.key}>
           <SelectableRow
-            highlight={roomTheme().colors.muted}
+            highlight={theme.colors.muted}
             id={`${prefix}:${item.key}`}
             onSelect={open}
             selected={selected === item}
             value={item}
           >
-            <text fg={roomTheme().colors[item.color]} flexShrink={0}>
+            <text fg={theme.colors[item.color]} flexShrink={0}>
               {item.mark}
             </text>
             <box flexBasis={0} flexGrow={1} minWidth={0}>
@@ -121,7 +121,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
                 justifyContent="space-between"
               >
                 <text
-                  fg={roomTheme().colors.foreground}
+                  fg={theme.colors.foreground}
                   flexGrow={1}
                   flexShrink={1}
                   minWidth={1}
@@ -129,19 +129,19 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
                   wrapMode="none"
                 >
                   {thread && newPosts?.has(item.key) && (
-                    <span fg={roomTheme().colors.accent}>New · </span>
+                    <span fg={theme.colors.accent}>New · </span>
                   )}
                   <strong>{item.title}</strong>
                 </text>
                 {item.amount !== undefined && maximum > 0 && width >= 64 && (
                   <Meter
-                    color={roomTheme().colors[item.color]}
+                    color={theme.colors[item.color]}
                     value={item.amount / maximum}
                   />
                 )}
                 {width >= 46 && (
                   <text
-                    fg={roomTheme().colors[item.color]}
+                    fg={theme.colors[item.color]}
                     maxWidth={Math.floor(width * 0.42)}
                     truncate
                     wrapMode="none"
@@ -152,7 +152,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
               </box>
               {spaced && (
                 <text
-                  fg={roomTheme().colors.mutedForeground}
+                  fg={theme.colors.mutedForeground}
                   height={1}
                   truncate
                   wrapMode="none"
@@ -162,7 +162,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
               )}
               {paths && item.progress && (
                 <text
-                  fg={roomTheme().colors[item.color]}
+                  fg={theme.colors[item.color]}
                   height={1}
                   truncate
                   wrapMode="none"
@@ -173,7 +173,7 @@ export function RoomList<T extends ListItem>(props: ListProps<T>) {
             </box>
           </SelectableRow>
           {spaced && (
-            <text fg={roomTheme().border.color} height={1}>
+            <text fg={theme.border.color} height={1}>
               {thread ? "  │" : ""}
             </text>
           )}

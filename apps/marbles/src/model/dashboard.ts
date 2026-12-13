@@ -120,6 +120,22 @@ export interface RunSnapshot {
   readonly workspace?: OwnerWorkspace;
 }
 
+export interface RunCounts {
+  readonly cancelled: number;
+  readonly complete: number;
+  readonly failed: number;
+  readonly queued: number;
+  readonly running: number;
+  readonly waiting: number;
+}
+
+export interface DashboardMetricsView {
+  readonly counts: RunCounts;
+  readonly notes: readonly string[];
+  readonly spend: { readonly detail: string; readonly value: string };
+  readonly successRate: string;
+}
+
 export interface DashboardSnapshot {
   readonly definitions: readonly DefinitionSnapshot[];
   readonly diagnostics?: readonly LogEntry[];

@@ -10,7 +10,7 @@ import { CatalogPanels } from "../src/components/blocks/catalog-panels";
 import { QuitDialog } from "../src/components/blocks/quit-dialog";
 import { Dialog } from "../src/components/ui/dialog";
 import { Text } from "../src/components/ui/text";
-import { definitionItems, triggerItems } from "../stories/blocks/fixtures-a";
+import { definitionItems, triggerItems } from "../stories/fixtures/feed";
 import { flush, mount, press, unmount } from "./helpers/render";
 
 afterEach(unmount);

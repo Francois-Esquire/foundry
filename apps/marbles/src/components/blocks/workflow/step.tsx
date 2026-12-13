@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Action } from "~/components/ui/action";
-import { type Palette, roomTheme } from "~/components/ui/theme";
+import { type Palette, theme } from "~/components/ui/theme";
 
 interface StepNode<S> {
   readonly color: keyof Palette["colors"];
@@ -42,13 +42,13 @@ export function StepThread<S>({
       <box flexShrink={0} gap={compact ? 0 : 1} marginBottom={compact ? 0 : 1}>
         <box flexDirection="row" gap={2} height={1}>
           <Action
-            color={roomTheme().colors.info}
+            color={theme.colors.info}
             label={`‹ ${title}`}
             onAction={open}
             truncate
             value={back}
           />
-          <text fg={roomTheme().colors[tone]} truncate wrapMode="none">
+          <text fg={theme.colors[tone]} truncate wrapMode="none">
             {status}
           </text>
         </box>
@@ -57,7 +57,7 @@ export function StepThread<S>({
             {nodes.map((node) => (
               <Action
                 active={node.key === activeKey}
-                color={roomTheme().colors[node.color]}
+                color={theme.colors[node.color]}
                 key={node.key}
                 label={`${node.mark} ${node.name}`}
                 onAction={open}
@@ -67,13 +67,13 @@ export function StepThread<S>({
             ))}
           </box>
         )}
-        <text fg={roomTheme().colors.foreground} truncate wrapMode="none">
+        <text fg={theme.colors.foreground} truncate wrapMode="none">
           <strong>{detail}</strong>
         </text>
         {request && (
           <text
-            bg={roomTheme().colors.muted}
-            fg={roomTheme().colors.warning}
+            bg={theme.colors.muted}
+            fg={theme.colors.warning}
             truncate
             wrapMode="none"
           >
@@ -90,8 +90,8 @@ export function StepThread<S>({
         verticalScrollbarOptions={{
           showArrows: false,
           trackOptions: {
-            backgroundColor: roomTheme().colors.background,
-            foregroundColor: roomTheme().border.color,
+            backgroundColor: theme.colors.background,
+            foregroundColor: theme.border.color,
           },
         }}
         viewportCulling={false}

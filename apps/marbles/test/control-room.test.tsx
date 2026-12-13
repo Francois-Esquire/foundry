@@ -1,14 +1,16 @@
 import type { ChannelMessage } from "@foundry/workflows/channels";
-import { RGBA } from "@opentui/core";
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DashboardSnapshot, StepSnapshot } from "~/model/dashboard";
 import { clientInventory } from "~/tui/client-inventory";
-import { pageRows } from "~/tui/state/control-room/rows";
+import type {
+  InventoryItem,
+  InventoryKind,
+  InventoryLoader,
+  InventoryLoadOptions,
+} from "~/tui/state/control-room/inventory";
 import type { RunActions } from "~/tui/state/run-actions";
-import { applyTheme, terminalTheme } from "~/tui/theme";
 import { DashboardView } from "~/tui/views/dashboard";
-import { sampleReport } from "../stories/fixtures/provider-usage";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 import {
   flush,
@@ -20,16 +22,20 @@ import {
 } from "./helpers/render";
 
 afterEach(unmount);
+
 const close = () => undefined;
+
 function actions(): RunActions {
   return { cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), send: vi.fn() };
 }
+
 async function search(ui: Rendered, query: string) {
   await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
   await flush(ui);
   await act(async () => ui.mockInput.typeText(query));
   await flush(ui);
 }
+
 function snapshotWith(step: Partial<StepSnapshot>): DashboardSnapshot {
   return {
     ...dashboardSnapshot,
@@ -44,6 +50,171 @@ function snapshotWith(step: Partial<StepSnapshot>): DashboardSnapshot {
     })),
   };
 }
+
+const artifact: InventoryItem = {
+  artifactType: "report",
+  description: "Release notes",
+  id: "a1",
+  kind: "Artifact",
+  status: "ready",
+  title: "report.md",
+  workspace: "ws-foundry",
+};
+
+test("sweeps Control Room pages, Activity expand/fold, Run → Step → Facts, Settings, Workspaces, Global, resize, and Help", async () => {
+  const [firstRun] = dashboardSnapshot.runs;
+  const snapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    runs: firstRun
+      ? [
+          ...dashboardSnapshot.runs,
+          {
+            ...firstRun,
+            id: "run-other",
+            name: "handbook-sync",
+            status: "complete",
+            workspace: { id: "ws-handbook", name: "Handbook" },
+          },
+        ]
+      : dashboardSnapshot.runs,
+  };
+  const ui = await mount(
+    <DashboardView
+      hosted={{
+        state: "ready",
+        workspaces: [
+          { config: null, id: "ws-foundry", root: "/foundry", state: "ready" },
+          {
+            config: null,
+            id: "ws-handbook",
+            root: "/handbook",
+            state: "ready",
+          },
+        ],
+      }}
+      onClose={close}
+      snapshot={snapshot}
+    />,
+    { height: 40, width: 120 }
+  );
+
+  expect(ui.captureCharFrame(), "initial dashboard").toContain("Activity");
+  expect(ui.captureCharFrame(), "initial dashboard split").toContain(
+    "In progress"
+  );
+
+  const routes = [
+    ["work", "Work"],
+    ["horizon", "Horizon"],
+    ["library", "Library"],
+    ["artifacts", "Inventory unavailable"],
+    ["infra", "Infrastructure"],
+    ["agents", "Agent coverage"],
+    ["usage", "Usage   /"],
+    ["cost", "Cost drivers"],
+    ["run spend", "Run spend"],
+    ["mix", "Project mix"],
+    ["insights", "Insights"],
+    ["compare", "Compare runs"],
+  ] as const;
+
+  for (const [query, label] of routes) {
+    await search(ui, query);
+    await press(ui, "RETURN");
+    const frame = ui.captureCharFrame();
+    expect(frame, `after routing to ${query}`).toContain(label);
+    expect(frame, `after routing to ${query}, no peek hint`).not.toContain(
+      "Space peek"
+    );
+  }
+
+  await search(ui, "settings");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "after routing to settings").toContain(
+    "Settings"
+  );
+  await press(ui, "ESCAPE");
+  await press(ui, "ESCAPE");
+
+  await press(ui, "h");
+  expect(ui.captureCharFrame(), "after returning home").toContain("Activity");
+
+  await press(ui, "ARROW_DOWN");
+  expect(ui.captureCharFrame(), "before expanding post").not.toContain(
+    "walkthrough.mp4"
+  );
+  await press(ui, " ");
+  expect(ui.captureCharFrame(), "after expanding post").toContain(
+    "walkthrough.mp4"
+  );
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame(), "after folding post").not.toContain(
+    "walkthrough.mp4"
+  );
+
+  await press(ui, "TAB");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "after opening run map").toContain(
+    "Write changes"
+  );
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "after opening step thread").toContain(
+    "Update documentation / Write changes"
+  );
+  await press(ui, "o");
+  expect(ui.captureCharFrame(), "after toggling step facts").toContain(
+    "Cost here"
+  );
+  await press(ui, "ESCAPE");
+  await press(ui, "ESCAPE");
+  await press(ui, "ESCAPE");
+  expect(
+    ui.captureCharFrame(),
+    "after returning from run to dashboard"
+  ).toContain("In progress");
+
+  await press(ui, "S");
+  expect(ui.captureCharFrame(), "after opening settings drawer").toContain(
+    "Theme: Dark"
+  );
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame(), "after closing settings drawer").not.toContain(
+    "Theme: Dark"
+  );
+
+  await press(ui, "w");
+  expect(
+    ui.captureCharFrame(),
+    "after opening workspaces scope menu"
+  ).toContain("handbook");
+  await press(ui, "ESCAPE");
+
+  await press(ui, "g");
+  expect(ui.captureCharFrame(), "after toggling Global scope").toContain(
+    "Global"
+  );
+  await press(ui, "g");
+  expect(ui.captureCharFrame(), "after toggling back to workspace").toContain(
+    "foundry"
+  );
+
+  await act(async () => ui.renderer.resize(60, 16));
+  await flush(ui);
+  expect(ui.captureCharFrame(), "after narrow resize").toContain("Activity");
+  await act(async () => ui.renderer.resize(120, 40));
+  await flush(ui);
+
+  await press(ui, "?");
+  expect(ui.captureCharFrame(), "after opening keyboard help").toContain(
+    "Keyboard help"
+  );
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame(), "after closing keyboard help").not.toContain(
+    "Keyboard help"
+  );
+});
 
 test("opens a live step from the run map and releases its scoped stream on Back", async () => {
   const host = actions();
@@ -72,7 +243,6 @@ test("opens a live step from the run map and releases its scoped stream on Back"
   const ui = await mount(
     <DashboardView
       actions={{ ...host, stream }}
-      controlRoom
       onClose={close}
       snapshot={dashboardSnapshot}
     />
@@ -109,7 +279,6 @@ test("previews a search match without starting a stream, then restores the query
   const ui = await mount(
     <DashboardView
       actions={{ ...actions(), stream }}
-      controlRoom
       onClose={close}
       snapshot={dashboardSnapshot}
     />,
@@ -153,14 +322,7 @@ test("requires a target selection and preserves the draft when that exact work d
     end = () => {
       update(snapshotWith({ work: work.slice(1) }));
     };
-    return (
-      <DashboardView
-        actions={host}
-        controlRoom
-        onClose={close}
-        snapshot={snapshot}
-      />
-    );
+    return <DashboardView actions={host} onClose={close} snapshot={snapshot} />;
   }
   const ui = await mount(<Terminal />);
   await search(ui, "write");
@@ -193,7 +355,6 @@ test("uses the actual waiting Feed entry and returns to the step after answering
   const ui = await mount(
     <DashboardView
       actions={actions()}
-      controlRoom
       onAnswer={answer}
       onClose={close}
       snapshot={snapshot}
@@ -229,9 +390,7 @@ test("uses measured intervals for sibling tracks and leaves untimed work blank",
       timing: { createdAt: 0, sampledAt: 10_000, startedAt: 0 },
     })),
   };
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={snapshot} />
-  );
+  const ui = await mount(<DashboardView onClose={close} snapshot={snapshot} />);
   await press(ui, "TAB");
   await press(ui, "RETURN");
   const lines = ui.captureCharFrame().split("\n");
@@ -260,7 +419,6 @@ test("global runs are visible but cannot open a local stream or target local act
   const ui = await mount(
     <DashboardView
       actions={{ ...host, stream }}
-      controlRoom
       hosted={{
         state: "ready",
         workspaces: [
@@ -286,24 +444,17 @@ test("global runs are visible but cannot open a local stream or target local act
   expect(ui.captureCharFrame()).not.toContain("Enter send");
 });
 
-const artifact = {
-  description: "Release notes",
-  id: "a1",
-  kind: "Artifact" as const,
-  status: "ready",
-  title: "report.md",
-  workspace: "ws-foundry",
-};
-
 test("loads inventory on demand, peeks at an artifact, and drops the request when leaving", async () => {
   const signals: AbortSignal[] = [];
-  const inventory = vi.fn((kind: string, signal: AbortSignal) => {
+  const inventory = vi.fn<InventoryLoader>((kind, signal) => {
     signals.push(signal);
-    return Promise.resolve(kind === "artifacts" ? [artifact] : []);
+    return Promise.resolve({
+      items: kind === "artifacts" ? [artifact] : [],
+      limited: false,
+    });
   });
   const ui = await mount(
     <DashboardView
-      controlRoom
       inventory={inventory}
       onClose={close}
       snapshot={dashboardSnapshot}
@@ -356,7 +507,6 @@ test("limits inventory search and reads the remaining pages in Artifacts", async
   const inventory = clientInventory({ command }, "ws-foundry");
   const ui = await mount(
     <DashboardView
-      controlRoom
       inventory={inventory}
       onClose={close}
       snapshot={dashboardSnapshot}
@@ -378,15 +528,14 @@ test("limits inventory search and reads the remaining pages in Artifacts", async
 test.each([5, 6, 7, 12])(
   "keeps search matches visible alongside failed sources at %i rows",
   async (height) => {
-    const inventory = async (kind: string) => {
+    const inventory: InventoryLoader = async (kind: InventoryKind) => {
       if (kind === "infrastructure") {
         throw new Error("offline");
       }
-      return kind === "artifacts" ? [artifact] : [];
+      return { items: kind === "artifacts" ? [artifact] : [], limited: false };
     };
     const ui = await mount(
       <DashboardView
-        controlRoom
         inventory={inventory}
         onClose={close}
         snapshot={dashboardSnapshot}
@@ -410,22 +559,21 @@ test.each([5, 6, 7, 12])(
 );
 
 test("shows a full inventory failure on both the cached detail and list", async () => {
-  const inventory = async (
-    kind: string,
+  const inventory: InventoryLoader = async (
+    kind: InventoryKind,
     _signal: AbortSignal,
-    searchOnly = false
+    options?: InventoryLoadOptions
   ) => {
     if (kind !== "artifacts") {
-      return [];
+      return { items: [], limited: false };
     }
-    if (searchOnly) {
-      return { items: [artifact], limited: true as const };
+    if (options?.searchOnly) {
+      return { items: [artifact], limited: true };
     }
     throw new Error("Full load offline");
   };
   const ui = await mount(
     <DashboardView
-      controlRoom
       inventory={inventory}
       onClose={close}
       snapshot={dashboardSnapshot}
@@ -441,159 +589,6 @@ test("shows a full inventory failure on both the cached detail and list", async 
   expect(ui.captureCharFrame()).toContain("Refresh failed · Full load offline");
 });
 
-test("stops session pagination when the sandbox refresh fails", async () => {
-  const pending = Promise.withResolvers<void>();
-  const cursors: number[] = [];
-  const command = vi.fn();
-  command.mockImplementation(async (method: string) =>
-    method === "workspaces.describe" ? { agents: [] } : { items: [] }
-  );
-  const ui = await mount(
-    <DashboardView
-      controlRoom
-      inventory={clientInventory({ command }, "ws-foundry")}
-      onClose={close}
-      snapshot={dashboardSnapshot}
-    />
-  );
-  await search(ui, "infrastructure");
-  await press(ui, "RETURN");
-  command.mockImplementation(
-    async (method: string, input: { cursor?: number }) => {
-      if (method === "sandboxes.list") {
-        throw new Error("Sandbox offline");
-      }
-      if (method === "sessions.list") {
-        cursors.push(input.cursor ?? 0);
-        if (!input.cursor) {
-          await pending.promise;
-          return { items: [], nextCursor: 1 };
-        }
-      }
-      return { items: [] };
-    }
-  );
-  await press(ui, "r");
-  expect(await frameWith(ui, "Sandbox offline")).toContain("Infrastructure");
-  expect(cursors).toEqual([0]);
-  await act(async () => pending.resolve());
-  await flush(ui);
-  expect(cursors).toEqual([0]);
-  expect(ui.captureCharFrame()).toContain("Sandbox offline");
-});
-
-test("retries a failed search on page entry without retrying a failed page in a loop", async () => {
-  const modes: boolean[] = [];
-  const inventory = async (
-    kind: string,
-    _signal: AbortSignal,
-    searchOnly = false
-  ) => {
-    if (kind !== "artifacts") {
-      return [];
-    }
-    modes.push(searchOnly);
-    if (searchOnly || modes.length > 2) {
-      throw new Error("offline");
-    }
-    return [artifact];
-  };
-  const ui = await mount(
-    <DashboardView
-      controlRoom
-      inventory={inventory}
-      onClose={close}
-      snapshot={dashboardSnapshot}
-    />
-  );
-  await search(ui, "artifacts");
-  await press(ui, "RETURN");
-  expect(modes).toEqual([true, false]);
-  expect(ui.captureCharFrame()).toContain("report.md");
-  await press(ui, "r");
-  await flush(ui);
-  expect(modes).toEqual([true, false, false]);
-  expect(ui.captureCharFrame()).toContain("Refresh failed");
-});
-
-test("short resource pages keep cached rows and surface a failed refresh until recovery", async () => {
-  const loadArtifacts = vi.fn(async () => [artifact]);
-  const inventory = async (kind: string) =>
-    kind === "artifacts" ? await loadArtifacts() : [];
-  const ui = await mount(
-    <DashboardView
-      controlRoom
-      inventory={inventory}
-      onClose={close}
-      snapshot={dashboardSnapshot}
-    />,
-    { height: 10, width: 58 }
-  );
-  await search(ui, "artifacts");
-  await press(ui, "RETURN");
-  expect(ui.captureCharFrame()).toContain("report.md");
-  loadArtifacts.mockRejectedValueOnce(new Error("disconnected"));
-  await press(ui, "r");
-  expect(ui.captureCharFrame()).toContain("report.md");
-  expect(ui.captureCharFrame()).toContain("Refresh failed · disconnected");
-  await press(ui, "r");
-  expect(ui.captureCharFrame()).not.toContain("Refresh failed");
-});
-
-test.each([
-  ["work", "Work"],
-  ["horizon", "Horizon"],
-  ["library", "Library"],
-  ["artifacts", "Inventory unavailable"],
-  ["infra", "Infrastructure"],
-  ["agents", "Agent coverage"],
-  ["usage", "Usage   /"],
-  ["cost", "Cost drivers"],
-  ["task", "Task spend"],
-  ["mix", "Project mix"],
-  ["insights", "Insights"],
-  ["compare", "Compare runs"],
-  ["settings", "Settings"],
-])("routes %s through the command menu at 60 columns", async (query, label) => {
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />,
-    { height: 16, width: 60 }
-  );
-  await search(ui, query);
-  await press(ui, "RETURN");
-  expect(ui.captureCharFrame()).toContain(label);
-  expect(ui.captureCharFrame()).not.toContain("Space peek");
-});
-
-test("respects the selected palette even when it shares the old dark background", async () => {
-  applyTheme("gruvbox");
-  try {
-    const ui = await mount(
-      <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
-    );
-    const { colors } = terminalTheme("gruvbox");
-    const logo = ui
-      .captureSpans()
-      .lines[0]?.spans.find((span) => span.text.includes("marbles"));
-    expect(logo?.bg.toInts()).toEqual(RGBA.fromHex(colors.background).toInts());
-    expect(logo?.fg.toInts()).toEqual(RGBA.fromHex(colors.accent).toInts());
-  } finally {
-    applyTheme("dark");
-  }
-});
-test("expands and folds a result in Activity without entering the reader", async () => {
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
-  );
-  await press(ui, "ARROW_DOWN");
-  expect(ui.captureCharFrame()).not.toContain("walkthrough.mp4");
-  await press(ui, " ");
-  expect(ui.captureCharFrame()).toContain("walkthrough.mp4");
-  await press(ui, "ESCAPE");
-  expect(ui.captureCharFrame()).not.toContain("walkthrough.mp4");
-  await press(ui, "RETURN");
-  expect(ui.captureCharFrame()).toContain("Entry ·");
-});
 test("marks posts received while away until the next visit to Activity", async () => {
   let update: () => void = () => {
     throw new Error("unmounted");
@@ -604,7 +599,7 @@ test("marks posts received while away until the next visit to Activity", async (
       feed: dashboardSnapshot.feed.slice(1),
     });
     update = () => setSnapshot(dashboardSnapshot);
-    return <DashboardView controlRoom onClose={close} snapshot={snapshot} />;
+    return <DashboardView onClose={close} snapshot={snapshot} />;
   }
   const ui = await mount(<Terminal />);
   expect(ui.captureCharFrame()).not.toContain("New ·");
@@ -616,9 +611,10 @@ test("marks posts received while away until the next visit to Activity", async (
   await press(ui, "TAB");
   expect(ui.captureCharFrame()).not.toContain("New ·");
 });
+
 test("keeps the run behind Settings and restores the search on close", async () => {
   const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />,
+    <DashboardView onClose={close} snapshot={dashboardSnapshot} />,
     { height: 38, width: 150 }
   );
   await press(ui, "TAB");
@@ -636,24 +632,6 @@ test("keeps the run behind Settings and restores the search on close", async () 
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame()).toContain("Read existing docs");
 });
-test("keeps account limits readable at 48 columns", async () => {
-  const report = () => Promise.resolve(sampleReport);
-  const ui = await mount(
-    <DashboardView
-      controlRoom
-      onClose={close}
-      onProviderUsage={report}
-      snapshot={dashboardSnapshot}
-    />,
-    { height: 24, width: 48 }
-  );
-  await search(ui, "accounts");
-  await press(ui, "RETURN");
-  const frame = await frameWith(ui, "Hourly");
-  expect(frame).toContain("Hourly");
-  expect(frame).toContain("Weekly");
-  expect(frame).not.toContain("Model List Prices");
-});
 
 test("keeps a remote step and its parent distinct from a local run with the same ID", async () => {
   const [local] = dashboardSnapshot.runs;
@@ -670,7 +648,6 @@ test("keeps a remote step and its parent distinct from a local run with the same
   const ui = await mount(
     <DashboardView
       actions={{ ...host, stream }}
-      controlRoom
       onClose={close}
       snapshot={{ ...dashboardSnapshot, runs: [local, other] }}
     />
@@ -686,9 +663,10 @@ test("keeps a remote step and its parent distinct from a local run with the same
   expect(ui.captureCharFrame()).not.toContain("Enter pause");
   expect(stream).not.toHaveBeenCalled();
 });
+
 test("finds an attachment by name and shows the whole post in preview", async () => {
   const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
+    <DashboardView onClose={close} snapshot={dashboardSnapshot} />
   );
   await search(ui, "walkthrough.mp4");
   await press(ui, "TAB");
@@ -717,9 +695,7 @@ test("keeps harness activities on the map and moves between actual step threads"
       ],
     })),
   };
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={snapshot} />
-  );
+  const ui = await mount(<DashboardView onClose={close} snapshot={snapshot} />);
   await press(ui, "TAB");
   await press(ui, "RETURN");
   expect(ui.captureCharFrame()).toContain("Review sidecar");
@@ -733,9 +709,9 @@ test("keeps harness activities on the map and moves between actual step threads"
   expect(ui.captureCharFrame()).toContain("Read cli.md");
 });
 
-test("keeps Catalog focus in its two lists and routes 3 to Work", async () => {
+test("keeps Catalog focus in its two lists, routes 3 to Work, and scopes Work counters to the selected trigger", async () => {
   const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
+    <DashboardView onClose={close} snapshot={dashboardSnapshot} />
   );
   await press(ui, "m");
   await press(ui, "C");
@@ -748,11 +724,6 @@ test("keeps Catalog focus in its two lists and routes 3 to Work", async () => {
   expect(ui.captureCharFrame()).toContain("Marbles");
   await press(ui, "3");
   expect(ui.captureCharFrame()).toContain("1 failed");
-});
-test("limits Work counters to the selected Catalog trigger", async () => {
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={dashboardSnapshot} />
-  );
   await press(ui, "C");
   await press(ui, "1");
   await press(ui, "f");
@@ -761,6 +732,7 @@ test("limits Work counters to the selected Catalog trigger", async () => {
   await press(ui, "x");
   expect(ui.captureCharFrame()).toContain("1 failed");
 });
+
 test("allows spaces while typing and Space previews a selected result", async () => {
   const snapshot = {
     ...dashboardSnapshot,
@@ -768,9 +740,7 @@ test("allows spaces while typing and Space previews a selected result", async ()
       item.id === "api" ? { ...item, name: "docs-index" } : item
     ),
   };
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={snapshot} />
-  );
+  const ui = await mount(<DashboardView onClose={close} snapshot={snapshot} />);
   await search(ui, "docs");
   expect(ui.captureCharFrame()).toContain("docs-index");
   for (const key of " update") {
@@ -783,6 +753,7 @@ test("allows spaces while typing and Space previews a selected result", async ()
   await press(ui, " ");
   expect(ui.captureCharFrame()).toContain("Space back");
 });
+
 test("marks new posts after reattachment and expands them in short terminals", async () => {
   const history = new Map<string, Set<string>>();
   let show: (snapshot: DashboardSnapshot, loading?: boolean) => void = () =>
@@ -802,7 +773,6 @@ test("marks new posts after reattachment and expands them in short terminals", a
     return (
       <DashboardView
         activityHistory={history}
-        controlRoom
         hosted={{ loading: view.loading, state: "ready" }}
         key={view.snapshot.workspaceId}
         onClose={close}
@@ -824,154 +794,4 @@ test("marks new posts after reattachment and expands them in short terminals", a
   expect(ui.captureCharFrame()).toContain("workflow rewrote");
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame()).not.toContain("workflow rewrote");
-});
-test.each([
-  [36, 15],
-  [82, 19],
-])(
-  "scrolls a wrapped approval at %i×%i until the pane fits it",
-  async (width, height) => {
-    const snapshot = {
-      ...dashboardSnapshot,
-      feed: dashboardSnapshot.feed.map((post) =>
-        post.id === "feed-merge"
-          ? {
-              ...post,
-              body: `Begin review. ${"Review each change carefully. ".repeat(7)}Reviewed.`,
-            }
-          : post
-      ),
-    };
-    const ui = await mount(
-      <DashboardView controlRoom onClose={close} snapshot={snapshot} />,
-      { height, width }
-    );
-    await press(ui, " ");
-    expect(ui.captureCharFrame()).toContain("Begin review");
-    expect(ui.captureCharFrame()).not.toContain("hold");
-    for (let i = 0; i < 10; i += 1) {
-      await press(ui, "ARROW_DOWN");
-    }
-    const bottom = ui.captureCharFrame();
-    expect(bottom).toContain("Reviewed.");
-    expect(bottom).toContain("hold");
-    expect(bottom).toContain("↑↓ scroll");
-    await act(async () => ui.renderer.resize(76, height));
-    await flush(ui);
-    const wide = ui.captureCharFrame();
-    expect(wide).toContain("Begin review");
-    expect(wide).toContain("hold");
-    expect(wide).toContain("↑↓ select");
-    await press(ui, "ARROW_DOWN");
-    expect(ui.captureCharFrame()).toContain("Space expand");
-  }
-);
-
-test("scrolls a compact Activity preview with arrows before folding it", async () => {
-  const snapshot = {
-    ...dashboardSnapshot,
-    feed: dashboardSnapshot.feed.map((post) => ({
-      ...post,
-      body: "Start here\nTwo\nThree\nFour\nFive\nSix\nSeven\nLast line",
-    })),
-  };
-  const ui = await mount(
-    <DashboardView controlRoom onClose={close} snapshot={snapshot} />,
-    { height: 10, width: 58 }
-  );
-  await press(ui, " ");
-  expect(ui.captureCharFrame()).toContain("↑↓ scroll");
-  expect(ui.captureCharFrame()).toContain("Start here");
-  expect(ui.captureCharFrame()).not.toContain("Last line");
-  await press(ui, "ARROW_DOWN");
-  const scrolled = ui.captureCharFrame();
-  expect(scrolled).not.toContain("Start here");
-  await search(ui, "runs");
-  expect(ui.captureCharFrame()).toContain("Esc close");
-  await press(ui, "ESCAPE");
-  expect(ui.captureCharFrame()).toBe(scrolled);
-  for (let i = 0; i < 6; i += 1) {
-    await press(ui, "ARROW_DOWN");
-  }
-  expect(ui.captureCharFrame()).toContain("Last line");
-  for (let i = 0; i < 6; i += 1) {
-    await press(ui, "ARROW_UP");
-  }
-  expect(ui.captureCharFrame()).toContain("Start here");
-  await press(ui, " ");
-  expect(ui.captureCharFrame()).toContain("Merge the docs update?");
-  await press(ui, "ARROW_DOWN");
-  await press(ui, " ");
-  await press(ui, "ESCAPE");
-  expect(ui.captureCharFrame()).toContain("Codebase summary");
-});
-
-test.each([11, 19])(
-  "keeps expanded Activity scrollable after a run error at %i rows",
-  async (height) => {
-    const pause = vi.fn(async () => {
-      throw new Error("Pause rejected");
-    });
-    const snapshot = {
-      ...dashboardSnapshot,
-      feed: dashboardSnapshot.feed.map((post) => ({
-        ...post,
-        body: "First line\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nLast line",
-      })),
-    };
-    const ui = await mount(
-      <DashboardView
-        actions={{ ...actions(), pause }}
-        controlRoom
-        onClose={close}
-        snapshot={snapshot}
-      />,
-      { height, width: 76 }
-    );
-    await press(ui, "TAB");
-    await press(ui, "RETURN");
-    await press(ui, "p");
-    await press(ui, "h");
-    await press(ui, " ");
-    const expanded = ui.captureCharFrame();
-    expect(expanded).toContain("Pause rejected");
-    expect(expanded).toContain("First line");
-    expect(expanded).toContain("↑↓ scroll");
-    for (let i = 0; i < 9; i += 1) {
-      await press(ui, "ARROW_DOWN");
-    }
-    expect(ui.captureCharFrame()).toContain("Last line");
-  }
-);
-
-test("links equal run IDs by post owner without an attached workspace ID", () => {
-  const [run] = dashboardSnapshot.runs;
-  const [post] = dashboardSnapshot.feed;
-  if (!(run && post)) {
-    throw new Error("Missing run or post");
-  }
-  const owners = [post.workspace, { id: "second", name: "Second" }];
-  const snapshot: DashboardSnapshot = {
-    ...dashboardSnapshot,
-    feed: owners.map((workspace) => ({ ...post, workspace })),
-    runs: owners.map((workspace) => ({
-      ...run,
-      status: "complete",
-      workspace,
-    })),
-    workspaceId: undefined,
-  };
-  const rows = pageRows("activity", snapshot, true, []);
-  expect(
-    rows.map((row) =>
-      row.linkedRun?.kind === "run" ? row.linkedRun.workspace : undefined
-    )
-  ).toEqual(owners.map((owner) => owner.id));
-  const legacy = { ...snapshot, runs: [run] };
-  expect(
-    pageRows("activity", legacy, true, []).some((row) => row.linkedRun)
-  ).toBe(false);
-  expect(
-    pageRows("activity", { ...legacy, feed: [post] }, true, [])[0]?.linkedRun
-  ).toEqual({ id: run.id, kind: "run" });
 });

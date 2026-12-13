@@ -1,16 +1,32 @@
 import type { MarblesClient } from "~/process/client";
-import type { InventoryLoader, Resource } from "./state/control-room/inventory";
+import type {
+  InventoryItem,
+  InventoryLoader,
+  InventoryPage,
+} from "./state/control-room/inventory";
 
 const SEARCH_PAGES = 3;
+
+function formatUtcTimestamp(epochMs: number): string {
+  const date = new Date(epochMs);
+  return Number.isNaN(date.getTime())
+    ? "unknown"
+    : `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function messageCountLabel(count: number): string {
+  return count === 1 ? "1 message" : `${count} messages`;
+}
+
 async function list<T>(
   searchOnly: boolean,
   signal: AbortSignal,
   read: (
     cursor?: number
   ) => Promise<{ items: readonly T[]; nextCursor?: number }>,
-  row: (item: T) => Resource
-) {
-  const items: Resource[] = [];
+  row: (item: T) => InventoryItem
+): Promise<InventoryPage> {
+  const items: InventoryItem[] = [];
   let cursor: number | undefined;
   let pages = 0;
   do {
@@ -33,40 +49,45 @@ export function clientInventory(
     workspace,
     ...(cursor === undefined ? {} : { cursor }),
   });
-  return async (kind, signal, searchOnly = false) => {
+  return async (kind, signal, options = {}): Promise<InventoryPage> => {
+    const searchOnly = options.searchOnly ?? false;
     if (kind === "agents") {
       signal.throwIfAborted();
       const { agents } = await client.command("workspaces.describe", {
         id: workspace,
       });
-      return agents.map((agent) => ({
-        description:
-          [agent.provider, agent.model].filter(Boolean).join(" / ") ||
-          "Default route",
-        id: agent.id,
-        kind: "Agent",
-        status: "registered",
-        title: agent.id,
-        workspace,
-      }));
+      return {
+        items: agents.map((agent) => ({
+          description:
+            [agent.provider, agent.model].filter(Boolean).join(" / ") ||
+            "Default route",
+          id: agent.id,
+          kind: "Agent",
+          ...(agent.model ? { model: agent.model } : {}),
+          ...(agent.provider ? { provider: agent.provider } : {}),
+          status: "registered",
+          title: agent.id,
+          workspace,
+        })),
+        limited: false,
+      };
     }
     if (kind === "artifacts") {
-      const page = await list(
+      return await list(
         searchOnly,
         signal,
         (cursor) => client.command("artifacts.list", scope(cursor)),
         ({ artifact, workspaceId }) => ({
-          description: `${artifact.type} · updated ${new Date(artifact.updatedAt).toLocaleString()}`,
+          artifactType: artifact.type,
+          description: `${artifact.type} · updated ${formatUtcTimestamp(artifact.updatedAt)}`,
           id: artifact.id,
           kind: "Artifact",
           status: artifact.status,
           title: artifact.name,
+          updatedAt: artifact.updatedAt,
           workspace: workspaceId,
         })
       );
-      return page.limited
-        ? { items: page.items, limited: true as const }
-        : page.items;
     }
     const [sandboxes, sessions] = await Promise.all([
       list(
@@ -74,7 +95,8 @@ export function clientInventory(
         signal,
         (cursor) => client.command("sandboxes.list", scope(cursor)),
         ({ sandbox, workspaceId }) => ({
-          description: `Created ${new Date(sandbox.createdAt).toLocaleString()}`,
+          createdAt: sandbox.createdAt,
+          description: `Created ${formatUtcTimestamp(sandbox.createdAt)}`,
           id: sandbox.id,
           kind: "Sandbox",
           status: sandbox.status,
@@ -87,18 +109,26 @@ export function clientInventory(
         signal,
         (cursor) => client.command("sessions.list", scope(cursor)),
         ({ session, workspaceId, messages, summarized }) => ({
-          description: `${summarized} summarized · updated ${new Date(session.updatedAt).toLocaleString()}`,
+          description: [
+            messageCountLabel(messages),
+            ...(summarized ? ["summarized"] : []),
+            `updated ${formatUtcTimestamp(session.updatedAt)}`,
+          ].join(" · "),
           id: session.id,
           kind: "Session",
-          status: `${messages} messages`,
-          title: session.id,
+          messageCount: messages,
+          sessionStatus: session.status,
+          status: session.status,
+          summarized,
+          title: session.title || session.id,
+          updatedAt: session.updatedAt,
           workspace: workspaceId,
         })
       ),
     ]);
-    const items = [...sandboxes.items, ...sessions.items];
-    return sandboxes.limited || sessions.limited
-      ? { items, limited: true as const }
-      : items;
+    return {
+      items: [...sandboxes.items, ...sessions.items],
+      limited: sandboxes.limited || sessions.limited,
+    };
   };
 }

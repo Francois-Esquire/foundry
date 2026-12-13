@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase, recordedWorkspaces } from "~/database/open";
-import { transaction } from "~/database/transaction";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { insideState, workspaceState } from "~/state/workspace";
@@ -129,14 +128,14 @@ describe("WorkspaceRegistry", () => {
   it("writes inside a transaction it is handed, and rolls back with it", async () => {
     const kept = workspaceState(state, scratch("marbles-ws-"));
     const dropped = workspaceState(state, scratch("marbles-ws-"));
-    await transaction(opened.database, (tx) =>
+    await opened.database.transaction((tx) =>
       new WorkspaceRegistry({
         acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
         database: tx,
       }).touch(kept, null)
     );
     await expect(
-      transaction(opened.database, async (tx) => {
+      opened.database.transaction(async (tx) => {
         await new WorkspaceRegistry({
           acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
           database: tx,

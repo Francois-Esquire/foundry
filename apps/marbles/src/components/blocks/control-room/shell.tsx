@@ -1,6 +1,6 @@
 import { Action } from "~/components/ui/action";
 import { TextInput } from "~/components/ui/text-input";
-import { roomTheme } from "~/components/ui/theme";
+import { theme } from "~/components/ui/theme";
 import { type ListItem, type ListProps, RoomList } from "./list";
 
 export function RoomHeader({
@@ -34,14 +34,14 @@ export function RoomHeader({
       >
         <Action
           active
-          color={roomTheme().colors.accent}
+          color={theme.colors.accent}
           label={width >= 38 ? "◒ marbles" : "◒"}
           onAction={home}
           value=""
         />
         {workspaces ? (
           <Action
-            color={roomTheme().colors.mutedForeground}
+            color={theme.colors.mutedForeground}
             id="nav:workspaces"
             label={`${scope} ▾`}
             onAction={workspaces}
@@ -49,21 +49,21 @@ export function RoomHeader({
             value=""
           />
         ) : (
-          <text fg={roomTheme().colors.foreground} truncate wrapMode="none">
+          <text fg={theme.colors.foreground} truncate wrapMode="none">
             {scope}
           </text>
         )}
       </box>
       <box flexDirection="row" flexShrink={0} gap={width >= 48 ? 3 : 1}>
         <Action
-          color={roomTheme().colors.mutedForeground}
+          color={theme.colors.mutedForeground}
           id="nav:search"
           label={width >= 38 ? "Search  ⌘K" : "⌘K"}
           onAction={search}
           value=""
         />
         <Action
-          color={roomTheme().colors.mutedForeground}
+          color={theme.colors.mutedForeground}
           id="nav:settings"
           label={width >= 48 ? "⚙ Settings" : "⚙"}
           onAction={settings}
@@ -89,18 +89,18 @@ export function Detail({
       wrapperOptions={{ flexBasis: 0 }}
     >
       <box flexShrink={0} gap={1}>
-        <text fg={roomTheme().colors[item.color]}>
+        <text fg={theme.colors[item.color]}>
           <strong>
             {item.mark} {item.title}
           </strong>
         </text>
-        <text fg={roomTheme().colors.mutedForeground}>{item.meta}</text>
-        <text fg={roomTheme().colors.foreground} wrapMode="word">
+        <text fg={theme.colors.mutedForeground}>{item.meta}</text>
+        <text fg={theme.colors.foreground} wrapMode="word">
           {item.post?.body ?? item.note}
         </text>
         {item.post?.lines.map((line, index) => (
           <text
-            fg={roomTheme().colors[item.color]}
+            fg={theme.colors[item.color]}
             key={`${index}-${line}`}
             wrapMode="word"
           >
@@ -158,20 +158,20 @@ export function CommandMenu<T extends ListItem>({
       zIndex={40}
     >
       <box
-        backgroundColor={roomTheme().colors.background}
+        backgroundColor={theme.colors.background}
         border
-        borderColor={roomTheme().border.focusColor}
-        borderStyle={roomTheme().border.style}
+        borderColor={theme.border.focusColor}
+        borderStyle={theme.border.style}
         height={height}
         paddingX={1}
         title={scopes ? " Workspace " : heading}
         width={size}
       >
         <TextInput
-          backgroundColor={roomTheme().colors.muted}
-          cursorColor={roomTheme().colors.primary}
+          backgroundColor={theme.colors.muted}
+          cursorColor={theme.colors.primary}
           focused={!peek && focused}
-          focusedBackgroundColor={roomTheme().colors.muted}
+          focusedBackgroundColor={theme.colors.muted}
           onInput={onQuery}
           placeholder={
             scopes ? "Filter workspaces" : "Pages, runs, steps and resources…"
@@ -180,7 +180,7 @@ export function CommandMenu<T extends ListItem>({
         />
         {warning && (
           <text
-            fg={roomTheme().colors.warning}
+            fg={theme.colors.warning}
             flexShrink={0}
             height={1}
             truncate
@@ -200,7 +200,7 @@ export function CommandMenu<T extends ListItem>({
         )}
         {showHints && (
           <text
-            fg={roomTheme().colors.mutedForeground}
+            fg={theme.colors.mutedForeground}
             height={1}
             truncate
             wrapMode="none"

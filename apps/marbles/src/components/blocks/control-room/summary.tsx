@@ -1,6 +1,6 @@
 import { Action } from "~/components/ui/action";
-import { roomTheme } from "~/components/ui/theme";
-import type { DashboardMetricsView } from "../dashboard-metrics";
+import { theme } from "~/components/ui/theme";
+import type { DashboardMetricsView } from "~/model/dashboard";
 
 const segments = [
   ["complete", "info"],
@@ -33,7 +33,7 @@ export function Delivery({
     <box flexShrink={0}>
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text
-          fg={roomTheme().colors.foreground}
+          fg={theme.colors.foreground}
           flexShrink={1}
           truncate
           wrapMode="none"
@@ -42,7 +42,7 @@ export function Delivery({
             {width >= 72 ? "Dashboard    " : ""}
             {total} Runs
           </strong>{" "}
-          <span fg={roomTheme().colors.accent}>{successRate} passed</span>
+          <span fg={theme.colors.accent}>{successRate} passed</span>
           {width >= 60
             ? `   ${counts.waiting} waiting   ${counts.queued} queued`
             : ""}
@@ -63,16 +63,12 @@ export function Delivery({
             />
           )}
           {width >= 110 && !spendScope && (
-            <text
-              fg={roomTheme().colors.mutedForeground}
-              truncate
-              wrapMode="none"
-            >
+            <text fg={theme.colors.mutedForeground} truncate wrapMode="none">
               {spend.detail}
             </text>
           )}
           <Action
-            color={roomTheme().colors.foreground}
+            color={theme.colors.foreground}
             id="summary:usage"
             label={spendScope + spend.value}
             onAction={openUsage}
@@ -81,7 +77,7 @@ export function Delivery({
           />
         </box>
       </box>
-      <text fg={roomTheme().border.color} height={1} wrapMode="none">
+      <text fg={theme.border.color} height={1} wrapMode="none">
         {total === 0 && "─".repeat(width)}
         {segments.map(([name, color]) => {
           if (!total) {
@@ -91,7 +87,7 @@ export function Delivery({
           sum += counts[name];
           const cells = Math.round((sum * width) / total) - left;
           return (
-            <span fg={roomTheme().colors[color]} key={name}>
+            <span fg={theme.colors[color]} key={name}>
               {"━".repeat(cells)}
             </span>
           );

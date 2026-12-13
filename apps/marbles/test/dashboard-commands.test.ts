@@ -3,11 +3,15 @@ import type { LiveWork } from "~/lib/runs/step-work";
 import {
   type CommandContext,
   capturesKeys,
+  type Dashboard,
+  type KeyPress,
+} from "~/tui/state/commands/types";
+import type { InventoryState } from "~/tui/state/control-room/inventory";
+import { roomModel } from "~/tui/state/control-room/model";
+import {
   footer as commandFooter,
   commandFor,
-  type Dashboard,
   helpSections,
-  type KeyPress,
 } from "~/tui/state/dashboard-commands";
 import {
   type DashboardSnapshot,
@@ -21,6 +25,16 @@ import {
 } from "~/tui/state/dashboard-state";
 import type { RunActions } from "~/tui/state/run-actions";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
+
+const emptyInventory: InventoryState = {
+  items: [],
+  message: "",
+  pageLimited: false,
+  refresh: () => undefined,
+  search: [],
+  searchLimited: false,
+  unavailable: "",
+};
 
 function footer(commandContext: CommandContext) {
   const { hints, lasting } = commandFooter(commandContext);
@@ -65,6 +79,11 @@ function withWork(
 ): DashboardSnapshot {
   return {
     ...dashboardSnapshot,
+    feed: awaiting
+      ? dashboardSnapshot.feed.map((entry) =>
+          awaiting.includes(entry.id) ? { ...entry, step: "write" } : entry
+        )
+      : dashboardSnapshot.feed,
     runs: dashboardSnapshot.runs.map((run) =>
       run.id === "run-104"
         ? {
@@ -93,8 +112,10 @@ function withWork(
 
 const onWrite: DashboardEvent = {
   selection: { id: "run-104", kind: "run", stepId: "write" },
-  type: "select",
+  type: "inspect",
 };
+
+const onRun: DashboardEvent = { type: "inspect" };
 
 interface Setup {
   readonly actions?: RunActions | null;
@@ -127,6 +148,18 @@ function context({
     (...args: unknown[]) => {
       calls.push([name, ...args]);
     };
+  const resolved = resolveSelection(snapshot, state.selected);
+  const room = roomModel({
+    bodyHeight: 40,
+    bodyWidth: 120,
+    global: workspaces.everywhere,
+    inventory: emptyInventory,
+    newPosts: new Set(),
+    resolved,
+    snapshot,
+    state,
+    workspaces: [],
+  });
   const built: CommandContext = {
     actions: controls === null ? undefined : (controls ?? actions),
     canLaunch,
@@ -150,7 +183,10 @@ function context({
       resetScope: record("reset-scope"),
       scopeCount: 2,
     },
-    resolved: resolveSelection(snapshot, state.selected),
+    resolved,
+    room,
+    runCount: snapshot.runs.length,
+    snapshotWorkspaceId: snapshot.workspaceId,
     state,
     workspaces: { ...workspaces, ids: [] },
   };
@@ -159,8 +195,10 @@ function context({
     act: record("act"),
     chooseWorkspace: record("choose-workspace"),
     launch: record("launch"),
+    openItem: record("open-item"),
     openWorkspaces: record("switch-workspace"),
     quit: record("quit"),
+    refreshInventory: record("refresh-inventory"),
     send: (event: DashboardEvent) => calls.push(["send", event]),
     toggleWorkspaces: record("toggle-workspaces"),
   };
@@ -203,7 +241,7 @@ describe("another workspace's runs and triggers", () => {
             kind: "run",
             workspace: elsewhere.id,
           },
-          type: "select",
+          type: "inspect",
         },
       ],
       snapshot: shown,
@@ -228,18 +266,32 @@ describe("another workspace's runs and triggers", () => {
   });
 
   it("are toggled into the lists with g, once there are any", () => {
-    expect(footer(context().context).hints).not.toContain("g all workspaces");
-    const some = context({ workspaces: { everywhere: false, others: true } });
+    const catalog = [{ pane: "definition", type: "focus" }] as const;
+    expect(footer(context({ events: catalog }).context).hints).not.toContain(
+      "g all workspaces"
+    );
+    const some = context({
+      events: catalog,
+      workspaces: { everywhere: false, others: true },
+    });
     expect(footer(some.context).hints).toContain("g all workspaces");
     expect(some.press(key("g"))).toEqual([["toggle-workspaces"]]);
-    const all = context({ workspaces: { everywhere: true, others: true } });
+    const all = context({
+      events: catalog,
+      workspaces: { everywhere: true, others: true },
+    });
     expect(footer(all.context).hints).toContain("g this workspace");
+    expect(
+      context({ workspaces: { everywhere: false, others: true } }).press(
+        key("g")
+      )
+    ).toEqual([["toggle-workspaces"]]);
   });
 });
 
 describe("run controls follow the target's status", () => {
   it("offers steer, pause, and cancel on a running run", () => {
-    const { context: built, press } = context();
+    const { context: built, press } = context({ events: [onRun] });
     expect(footer(built).hints).toContain("s steer · p pause · k cancel");
     expect(press(key("p"))).toEqual([["act", expect.any(Function)]]);
     expect(press(key("s"))).toEqual([
@@ -259,7 +311,10 @@ describe("run controls follow the target's status", () => {
   });
 
   it("offers resume and cancel, not steer, on a paused run", () => {
-    const { context: built, press } = context({ snapshot: paused });
+    const { context: built, press } = context({
+      events: [onRun],
+      snapshot: paused,
+    });
     expect(footer(built).hints).toContain("p resume · k cancel");
     expect(footer(built).hints).not.toContain("steer");
     expect(press(key("s"))).toBeUndefined();
@@ -276,7 +331,7 @@ describe("run controls follow the target's status", () => {
 
   it("offers nothing on a settled run", () => {
     const { context: built, press } = context({
-      events: [{ selection: { id: "run-103", kind: "run" }, type: "select" }],
+      events: [{ selection: { id: "run-103", kind: "run" }, type: "inspect" }],
     });
     for (const label of ["steer", "pause", "resume", "cancel"]) {
       expect(footer(built).hints).not.toContain(label);
@@ -288,7 +343,7 @@ describe("run controls follow the target's status", () => {
 
   it("targets the selected step by its own status", () => {
     const { context: built, press } = context({
-      events: [{ status: "running", type: "jump" }],
+      events: [{ status: "running", type: "jump" }, { type: "inspect" }],
     });
     expect(footer(built).hints).toContain("s steer · p pause");
     expect(press(key("k"))).toEqual([["act", expect.any(Function)]]);
@@ -296,7 +351,7 @@ describe("run controls follow the target's status", () => {
       events: [
         {
           selection: { id: "run-104", kind: "run", stepId: "find" },
-          type: "select",
+          type: "inspect",
         },
       ],
     });
@@ -305,7 +360,10 @@ describe("run controls follow the target's status", () => {
   });
 
   it("offers no controls without host actions", () => {
-    const { context: built, press } = context({ actions: null });
+    const { context: built, press } = context({
+      actions: null,
+      events: [onRun],
+    });
     expect(footer(built).hints).not.toContain("k cancel");
     expect(press(key("k"))).toBeUndefined();
   });
@@ -390,7 +448,7 @@ describe("live work in the selected step", () => {
     expect(footer(built).hints).toContain("s interact");
     const opened = press(key("s"));
     const prompt = {
-      chosen: 0,
+      chosen: undefined,
       kind: "send",
       runId: "run-104",
       targets: [WRITE_AGENT, COMMAND],
@@ -401,12 +459,12 @@ describe("live work in the selected step", () => {
       snapshot,
     });
     expect(footer(typing.context).hints).toBe(
-      "steer 1/2 · Tab next · Enter send · Esc cancel"
+      "select target · Tab next · Enter send · Esc cancel"
     );
     expect(typing.press(key("tab"))).toEqual([
       ["send", { by: 1, type: "prompt-target" }],
     ]);
-    const moved = context({
+    const first = context({
       events: [
         onWrite,
         { prompt, type: "prompt" },
@@ -414,14 +472,30 @@ describe("live work in the selected step", () => {
       ],
       snapshot,
     });
-    expect(moved.context.state.prompt).toMatchObject({ chosen: 1 });
-    expect(footer(moved.context).hints).toBe(
+    expect(first.context.state.prompt).toMatchObject({ chosen: 0 });
+    expect(footer(first.context).hints).toBe(
+      "steer 1/2 · Tab next · Enter send · Esc cancel"
+    );
+    const second = context({
+      events: [
+        onWrite,
+        { prompt, type: "prompt" },
+        { by: 1, type: "prompt-target" },
+        { by: 1, type: "prompt-target" },
+      ],
+      snapshot,
+    });
+    expect(second.context.state.prompt).toMatchObject({ chosen: 1 });
+    expect(footer(second.context).hints).toBe(
       "input 2/2 · Tab next · Enter send · Esc cancel"
     );
   });
 
   it("collects the live work of the steps under the selection", () => {
-    const { context: built } = context({ snapshot: withWork([COMMAND]) });
+    const { context: built } = context({
+      events: [onRun],
+      snapshot: withWork([COMMAND]),
+    });
     expect(footer(built).hints).toContain("s input");
   });
 
@@ -432,7 +506,7 @@ describe("live work in the selected step", () => {
     });
     expect(footer(built).hints).toContain("i answer");
     expect(press(key("i"))).toEqual([
-      ["send", { type: "view", view: "feed" }],
+      ["send", { type: "room-open-feed-origin" }],
       ["open", "feed-merge"],
     ]);
     const quiet = context({ events: [onWrite], snapshot: withWork([]) });
@@ -441,13 +515,22 @@ describe("live work in the selected step", () => {
 });
 
 describe("footer", () => {
+  it("lists Control Room browsing hints on the dashboard", () => {
+    const { context: built } = context({ canSwitchWorkspace: true });
+    expect(footer(built)).toEqual({
+      hints:
+        "run · w Workspaces · ↑↓ select · ↵ open · Tab In progress · ←→ filter · Space expand · r run",
+      lasting: "? help · q / Ctrl+C quit",
+    });
+  });
+
   it("names the pane, then its keys, with the lasting keys on their own line", () => {
     const { context: built } = context({
       events: [{ pane: "definition", type: "focus" }],
     });
     expect(footer(built)).toEqual({
       hints:
-        "definition · Tab focus · Enter details · ↑↓ select · l launch · f filter runs · / search · a active · e failed",
+        "definition · Tab focus · l launch · f filter runs · a active · e failed · Esc back · Enter details · ↑↓ select · / search",
       lasting: "? help · q / Ctrl+C quit",
     });
   });
@@ -460,7 +543,7 @@ describe("footer", () => {
       ],
     });
     expect(footer(logs.context).hints).toBe(
-      "details · Esc back · ←→ tabs · ↑↓ scroll · f follow · s steer · p pause · k cancel · b run · a active · e failed"
+      "details · [ ] details · s steer · p pause · k cancel · b run · a active · e failed · Esc back · ←→ tabs · ↑↓ scroll · f follow"
     );
     expect(footer(logs.context).lasting).toBe("? help · q / Ctrl+C quit");
     const input = context({ events: [{ tab: "input", type: "tab" }] });
@@ -511,12 +594,30 @@ describe("key dispatch", () => {
   it("switches workspaces only where the Marbles process hosts more than one", () => {
     expect(context().press(key("w"))).toBeUndefined();
     const hosted = context({ canSwitchWorkspace: true });
-    expect(hosted.press(key("w"))).toEqual([["switch-workspace"]]);
+    expect(hosted.press(key("w"))).toEqual([
+      [
+        "send",
+        {
+          cursor: dashboardSnapshot.workspaceId,
+          scopes: true,
+          type: "room-menu-open",
+        },
+      ],
+    ]);
     const feed = context({
       canSwitchWorkspace: true,
       events: [{ type: "view", view: "feed" }],
     });
-    expect(feed.press(key("w"))).toEqual([["switch-workspace"]]);
+    expect(feed.press(key("w"))).toEqual([
+      [
+        "send",
+        {
+          cursor: dashboardSnapshot.workspaceId,
+          scopes: true,
+          type: "room-menu-open",
+        },
+      ],
+    ]);
     expect(feed.press(key("W"))).toEqual([["cycle-scope"]]);
     expect(feed.press(key("w", { shift: true }))).toEqual([["cycle-scope"]]);
   });
@@ -548,12 +649,12 @@ describe("key dispatch", () => {
     expect(help.press(key("a"))).toBeUndefined();
   });
 
-  it("reads Shift+F as the Feed tab before f filters runs", () => {
+  it("reads Shift+F as Activity before f filters runs", () => {
     const catalog = context({
       events: [{ pane: "definition", type: "focus" }],
     });
     expect(catalog.press(key("f", { sequence: "F", shift: true }))).toEqual([
-      ["send", { type: "view", view: "feed" }],
+      ["send", { page: "activity", type: "room-go" }],
     ]);
     expect(catalog.press(key("f"))).toEqual([
       ["send", { filter: { id: "docs", kind: "definition" }, type: "filter" }],
@@ -573,10 +674,14 @@ describe("key dispatch", () => {
     ]);
   });
 
-  it("leaves plain-letter bindings alone while Ctrl or Meta is held", () => {
-    const run = context();
-    expect(run.press(key("k", { ctrl: true }))).toBeUndefined();
-    expect(run.press(key("k", { meta: true }))).toBeUndefined();
+  it("opens Control Room menu on Ctrl+K and leaves plain-letter bindings alone while Ctrl or Meta is held", () => {
+    const run = context({ events: [onRun] });
+    expect(run.press(key("k", { ctrl: true }))).toEqual([
+      ["send", { type: "room-menu-open" }],
+    ]);
+    expect(run.press(key("k", { meta: true }))).toEqual([
+      ["send", { type: "room-menu-open" }],
+    ]);
     expect(run.press(key("k"))).toEqual([["act", expect.any(Function)]]);
     const catalog = context({
       events: [{ pane: "definition", type: "focus" }],
@@ -586,7 +691,7 @@ describe("key dispatch", () => {
     ).toBeUndefined();
     expect(catalog.press(key("f", { meta: true }))).toBeUndefined();
     expect(catalog.press(key("f", { sequence: "F", shift: true }))).toEqual([
-      ["send", { type: "view", view: "feed" }],
+      ["send", { page: "activity", type: "room-go" }],
     ]);
   });
 
@@ -603,6 +708,7 @@ describe("keyboard help", () => {
   it("documents every section from the table", () => {
     const sections = helpSections();
     expect(sections.map((section) => section.title)).toEqual([
+      "Control Room",
       "Anywhere",
       "Dashboard",
       "Run controls",

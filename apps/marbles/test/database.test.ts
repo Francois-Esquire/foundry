@@ -28,7 +28,6 @@ import {
   writeDatabase,
 } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
-import { transaction } from "~/database/transaction";
 import { recordSpawned } from "~/process/spawned";
 
 const SRC = resolve("src");
@@ -423,12 +422,12 @@ Bun.gc(true);
     try {
       await new PackageStore({ database: opened.database }).commit(["a"]);
       await expect(
-        transaction(opened.database, async (tx) => {
+        opened.database.transaction(async (tx) => {
           await new PackageStore({ database: tx }).commit(["b", "c"]);
           throw new Error("the host's own write failed");
         })
       ).rejects.toThrow("the host's own write failed");
-      await transaction(opened.database, async (tx) => {
+      await opened.database.transaction(async (tx) => {
         await new PackageStore({ database: tx }).commit(["d"]);
         await tx.insert(marblesWorkspaces).values(workspaceRow("e"));
       });

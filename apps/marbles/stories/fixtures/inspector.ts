@@ -13,8 +13,8 @@ import {
 } from "~/tui/state/dashboard-model";
 import type { InspectorTab } from "~/tui/state/dashboard-state";
 import { inspectorSubject, runTab } from "~/tui/state/inspector";
-import { previewScenarios } from "../fixtures/scenarios";
-import { dashboardSnapshot } from "../fixtures/snapshot";
+import { previewScenarios } from "./scenarios";
+import { dashboardSnapshot } from "./snapshot";
 
 export function scenarioSnapshot(id: string): DashboardSnapshot {
   const frame = previewScenarios.find((scenario) => scenario.id === id)

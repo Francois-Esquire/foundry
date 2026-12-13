@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { type Palette, roomTheme } from "~/components/ui/theme";
+import { type Palette, theme } from "~/components/ui/theme";
 
 interface MapRow<S> {
   readonly agent?: string;
@@ -71,7 +71,7 @@ function Track<S>({
   join?: string;
 }) {
   const enter = useCallback(() => open(row.selection), [row.selection, open]);
-  const color = roomTheme().colors[row.color];
+  const color = theme.colors[row.color];
   const depth = Math.min(
     row.depth,
     Math.max(0, Math.floor((nameWidth - 10) / 3))
@@ -80,7 +80,7 @@ function Track<S>({
     <box flexShrink={0}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Enter opens the highlighted track. */}
       <box
-        backgroundColor={selected ? roomTheme().colors.muted : undefined}
+        backgroundColor={selected ? theme.colors.muted : undefined}
         flexDirection="row"
         height={1}
         id={`track:${row.key}`}
@@ -88,15 +88,15 @@ function Track<S>({
       >
         <text fg={color} truncate width={nameWidth} wrapMode="none">
           {selected ? "› " : "  "}
-          <span fg={roomTheme().border.color}>{"│  ".repeat(depth)}</span>
+          <span fg={theme.border.color}>{"│  ".repeat(depth)}</span>
           {row.mark}{" "}
-          <span fg={selected ? color : roomTheme().colors.foreground}>
+          <span fg={selected ? color : theme.colors.foreground}>
             {row.name}
           </span>
         </text>
         {agentWidth > 0 && (
           <text
-            fg={roomTheme().colors.mutedForeground}
+            fg={theme.colors.mutedForeground}
             truncate
             width={agentWidth}
             wrapMode="none"
@@ -114,7 +114,7 @@ function Track<S>({
         </text>
       </box>
       {join !== undefined && (
-        <text fg={roomTheme().border.color} height={1} wrapMode="none">
+        <text fg={theme.border.color} height={1} wrapMode="none">
           {"  "}
           {join}
         </text>
@@ -167,26 +167,26 @@ export function WorkflowMap<S>({
     <box flexGrow={1} overflow="hidden">
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text
-          fg={roomTheme().colors.foreground}
+          fg={theme.colors.foreground}
           flexShrink={1}
           truncate
           wrapMode="none"
         >
-          <strong>{name}</strong> <span fg={roomTheme().colors.info}>{id}</span>
+          <strong>{name}</strong> <span fg={theme.colors.info}>{id}</span>
         </text>
-        <text fg={roomTheme().colors[color]} flexShrink={0}>
+        <text fg={theme.colors[color]} flexShrink={0}>
           {" "}
           {mark} {label} · {elapsed}
         </text>
       </box>
       {error && (
-        <text fg={roomTheme().colors.error} truncate wrapMode="none">
+        <text fg={theme.colors.error} truncate wrapMode="none">
           {error}
         </text>
       )}
       <box flexDirection="row" height={1} marginTop={height >= 12 ? 1 : 0}>
         <text
-          fg={roomTheme().colors.mutedForeground}
+          fg={theme.colors.mutedForeground}
           width={nameWidth}
           wrapMode="none"
         >
@@ -194,21 +194,17 @@ export function WorkflowMap<S>({
           Step {rows.length > count ? ` ${index + 1}/${rows.length}` : ""}
         </text>
         {agentWidth > 0 && (
-          <text fg={roomTheme().colors.mutedForeground} width={agentWidth}>
+          <text fg={theme.colors.mutedForeground} width={agentWidth}>
             Live work
           </text>
         )}
         {span > 0 && (
-          <text
-            fg={roomTheme().colors.mutedForeground}
-            width={span}
-            wrapMode="none"
-          >
+          <text fg={theme.colors.mutedForeground} width={span} wrapMode="none">
             0s{" ".repeat(Math.max(1, span - scale.length - 2))}
             {scale}
           </text>
         )}
-        <text fg={roomTheme().colors.mutedForeground}> Time</text>
+        <text fg={theme.colors.mutedForeground}> Time</text>
       </box>
       {visible.map((row, i) => {
         const next = visible[i + 1];
@@ -229,31 +225,21 @@ export function WorkflowMap<S>({
       })}
       {selected ? (
         <box flexShrink={0} marginTop={height >= 12 ? 1 : 0}>
-          <text fg={roomTheme().border.color} wrapMode="none">
+          <text fg={theme.border.color} wrapMode="none">
             {"─".repeat(Math.max(0, width))}
           </text>
-          <text
-            fg={roomTheme().colors[selected.color]}
-            truncate
-            wrapMode="none"
-          >
+          <text fg={theme.colors[selected.color]} truncate wrapMode="none">
             <strong>
               {selected.mark} {selected.name}
             </strong>{" "}
             · {selected.label}
           </text>
-          <text
-            fg={roomTheme().colors.mutedForeground}
-            truncate
-            wrapMode="none"
-          >
+          <text fg={theme.colors.mutedForeground} truncate wrapMode="none">
             {selected.detail}
           </text>
         </box>
       ) : (
-        <text fg={roomTheme().colors.mutedForeground}>
-          No steps recorded yet.
-        </text>
+        <text fg={theme.colors.mutedForeground}>No steps recorded yet.</text>
       )}
     </box>
   );

@@ -20,32 +20,28 @@
         "@pierre/diffs",
         "@react-three/fiber",
         "@react-three/postprocessing",
-        "@types/three",
         "@vgpu/wgsl-std",
-        "postprocessing",
-        "three"
+        "postprocessing"
       ]
     },
     "apps/marbles": {
       "ignoreDependencies": [
         "@ai-sdk/mcp",
         "@ai-sdk/openai-compatible",
-        "@ai-sdk/provider-utils",
-        "@noble/hashes",
         "croner",
         "evlog",
-        "ignore",
-        "smol-toml"
+        "ignore"
       ],
       "entry": [
         "one-time/move-run-output.ts",
         "src/providers/*.ts",
+        "!src/providers/{cli,credential,defaults,installed}.ts",
         "stories/**/*.stories.tsx",
         "test/fixtures/*.ts"
       ]
     },
     "apps/works": {
-      "entry": ["electron-builder.config.mjs", "test/fixtures/*.smoke.ts"],
+      "entry": ["test/fixtures/*.smoke.ts"],
       "ignore": ["src/app/**/*.css"],
       "ignoreDependencies": ["tailwindcss", "tw-animate-css"]
     },
@@ -66,16 +62,9 @@
     },
     "examples/*": {
       "entry": ["stories/**/*.stories.tsx"],
-      "ignore": [
-        "src/components/ui/**",
-        "src/hooks/use-theme.ts",
-        "src/lib/terminal-themes/**"
-      ]
+      "ignore": ["src/components/ui/**", "src/hooks/use-theme.ts"]
     },
     "tooling/*": {},
-    "tooling/release": {
-      "entry": ["src/cli.ts", "src/extension-cli.ts", "src/prepare.ts"]
-    },
     "tooling/vscode-extension": {
       "entry": ["src/extension.ts", "src/server.ts"],
       "ignore": ["fixtures/**"]
@@ -95,7 +84,6 @@
       "entry": ["src/program.ts", "src/view.tsx"]
     },
     "modules/template": {
-      "entry": ["scripts/emit-template.ts"],
       "ignore": ["template/**"]
     }
   }

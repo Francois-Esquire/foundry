@@ -3,7 +3,11 @@ import type {
   RunSnapshot,
   StepSnapshot,
 } from "~/model/dashboard";
-import type { Resource } from "~/tui/state/control-room/inventory";
+import type {
+  InventoryItem,
+  InventoryLoader,
+  InventoryPage,
+} from "~/tui/state/control-room/inventory";
 import { dashboardSnapshot } from "./snapshot";
 
 const start = Date.parse("2026-09-22T14:31:44Z");
@@ -79,7 +83,7 @@ export const controlSnapshot: DashboardSnapshot = {
     },
   ],
 };
-export const resources: readonly Resource[] = [
+export const resources: readonly InventoryItem[] = [
   {
     description: "Maintains the CLI reference",
     id: "writer",
@@ -113,3 +117,19 @@ export const resources: readonly Resource[] = [
     workspace: "foundry",
   },
 ];
+
+export const controlInventory: InventoryLoader = (
+  kind
+): Promise<InventoryPage> =>
+  Promise.resolve({
+    items: resources.filter((item) => {
+      if (item.kind === "Agent") {
+        return kind === "agents";
+      }
+      if (item.kind === "Artifact") {
+        return kind === "artifacts";
+      }
+      return kind === "infrastructure";
+    }),
+    limited: false,
+  });

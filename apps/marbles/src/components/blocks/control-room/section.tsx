@@ -1,5 +1,5 @@
 import { Action } from "~/components/ui/action";
-import { roomTheme } from "~/components/ui/theme";
+import { theme } from "~/components/ui/theme";
 import { type ListItem, type ListProps, RoomList } from "./list";
 
 export function Section<T extends ListItem>({
@@ -8,6 +8,8 @@ export function Section<T extends ListItem>({
   filter = 0,
   onFilter,
   active,
+  spacious: spaciousProp,
+  innerHeight,
   ...list
 }: ListProps<T> & {
   readonly title: string;
@@ -15,27 +17,25 @@ export function Section<T extends ListItem>({
   readonly filter?: number;
   readonly onFilter?: (index: number) => void;
   readonly active: boolean;
+  readonly spacious?: boolean;
+  readonly innerHeight?: number;
 }) {
-  const spacious = list.height >= 10;
+  const spacious = spaciousProp ?? list.height >= 10;
+  const contentHeight =
+    innerHeight ?? Math.max(1, list.height - (spacious ? 3 : 2));
   return (
     <box flexGrow={1} minHeight={0}>
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text
-          fg={
-            active
-              ? roomTheme().colors.foreground
-              : roomTheme().colors.mutedForeground
-          }
+          fg={active ? theme.colors.foreground : theme.colors.mutedForeground}
           truncate
           wrapMode="none"
         >
           <strong>{title}</strong>{" "}
-          <span fg={roomTheme().colors.mutedForeground}>
-            {list.rows.length}
-          </span>
+          <span fg={theme.colors.mutedForeground}>{list.rows.length}</span>
         </text>
         {filters && filters.length > 0 && list.width < 62 && (
-          <text fg={roomTheme().colors.primary}>‹ {filters[filter]} ›</text>
+          <text fg={theme.colors.primary}>‹ {filters[filter]} ›</text>
         )}
       </box>
       {filters && filters.length > 0 && onFilter && list.width >= 62 && (
@@ -45,8 +45,8 @@ export function Section<T extends ListItem>({
               active={index === filter}
               color={
                 index === filter
-                  ? roomTheme().colors.info
-                  : roomTheme().colors.mutedForeground
+                  ? theme.colors.info
+                  : theme.colors.mutedForeground
               }
               key={label}
               label={label}
@@ -57,10 +57,7 @@ export function Section<T extends ListItem>({
         </box>
       )}
       <box flexGrow={1} marginTop={spacious ? 1 : 0} minHeight={0}>
-        <RoomList
-          {...list}
-          height={Math.max(1, list.height - (spacious ? 3 : 2))}
-        />
+        <RoomList {...list} height={contentHeight} />
       </box>
     </box>
   );

@@ -5,11 +5,13 @@ import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import {
   pendingRequests,
+  showsStepStream,
   signal,
-  type workflowModel,
+  type WorkflowModel,
 } from "../state/control-room/workflow";
 import { runSelection, selectionKey } from "../state/dashboard-model";
 import { type InspectorModel, inspectorSubject } from "../state/inspector";
+import { ownedElsewhere } from "../state/workspace-scope";
 import { Inspector, LiveRunStream } from "./inspector";
 
 export function WorkflowView({
@@ -19,7 +21,7 @@ export function WorkflowView({
   width,
 }: {
   readonly inspector: InspectorModel;
-  readonly model: ReturnType<typeof workflowModel>;
+  readonly model: WorkflowModel;
   readonly height: number;
   readonly width: number;
 }) {
@@ -45,13 +47,10 @@ export function WorkflowView({
   const { mark, label, color } = signal(step);
   const live = subject.work;
   const active = step.status === "running";
-  const showStream =
-    subject.stream.local &&
-    inspector.stream &&
-    (active ||
-      step.status === "paused" ||
-      step.status === "complete" ||
-      step.status === "failed");
+  const showStream = showsStepStream(
+    step,
+    Boolean(subject.stream.local && inspector.stream)
+  );
   return (
     <StepThread
       activeKey={key}
@@ -109,7 +108,7 @@ export function WorkflowView({
       {step.result !== undefined && (
         <StepValue title="Result" value={step.result} />
       )}
-      {run.workspace && (
+      {ownedElsewhere(run) && run.workspace && (
         <Text>
           Switch to {run.workspace.name} to stream or control this step.
         </Text>

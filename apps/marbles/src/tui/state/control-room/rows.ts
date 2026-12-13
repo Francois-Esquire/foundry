@@ -1,31 +1,26 @@
 import type { ListItem } from "~/components/blocks/control-room/list";
-import type { WorkspaceSummary } from "~/model/connection";
+import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { DashboardSnapshot, RunSnapshot } from "~/model/dashboard";
 import { isTerminal } from "~/model/run-status";
 import type { UsageGroup } from "~/model/usage";
 import {
   type DashboardSelection,
   flattenSteps,
+  resourceKey,
   runSelection,
   selectionKey,
   triggerSelection,
 } from "../dashboard-model";
-import { workspaceRows } from "../dashboard-rows";
 import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
 import { feedKey, feedMeta } from "../feed-model";
 import { duration, operatingStats, workflowRankings } from "../operating-model";
 import { costCell, costLabel, tokensLabel } from "../usage-format";
-import type { Resource } from "./inventory";
-import {
-  type Destination,
-  type Page,
-  pageOrder,
-  pages,
-  type Search,
-} from "./navigation";
+import { ownedElsewhere } from "../workspace-scope";
+import type { InventoryItem } from "./inventory";
+import type { Destination, Page } from "./navigation";
 import { signal } from "./workflow";
 
-type Color =
+export type RoomColor =
   | "primary"
   | "accent"
   | "info"
@@ -33,33 +28,69 @@ type Color =
   | "error"
   | "warning"
   | "mutedForeground";
+
 export interface RoomRow extends ListItem {
   readonly linkedRun?: DashboardSelection;
   readonly target: Destination;
 }
-function row(
-  key: string,
-  title: string,
-  meta: string,
-  note: string,
-  target: Destination = { key, kind: "detail" },
-  color: Color = "info",
-  mark = "●"
-): RoomRow {
-  return { color, key, mark, meta, note, target, title };
+
+export interface RowOptions {
+  readonly amount?: number;
+  readonly color?: RoomColor;
+  readonly key: string;
+  readonly linkedRun?: DashboardSelection;
+  readonly mark?: string;
+  readonly meta: string;
+  readonly note: string;
+  readonly post?: ListItem["post"];
+  readonly progress?: string;
+  readonly target?: Destination;
+  readonly title: string;
 }
-function inspect(
-  selection: DashboardSelection,
-  title: string,
-  meta: string,
-  note: string
-) {
-  return row(selectionKey(selection), title, meta, note, {
-    kind: "inspect",
-    selection,
+
+export function buildRow({
+  color = "info",
+  key,
+  mark = "●",
+  target = { key, kind: "detail" },
+  ...rest
+}: RowOptions): RoomRow {
+  return { color, key, mark, target, ...rest };
+}
+
+export function inspectRow({
+  meta,
+  note,
+  selection,
+  title,
+  color,
+  mark,
+  progress,
+  amount,
+}: {
+  readonly amount?: number;
+  readonly color?: RoomColor;
+  readonly mark?: string;
+  readonly meta: string;
+  readonly note: string;
+  readonly progress?: string;
+  readonly selection: DashboardSelection;
+  readonly title: string;
+}): RoomRow {
+  return buildRow({
+    amount,
+    color,
+    key: selectionKey(selection),
+    mark,
+    meta,
+    note,
+    progress,
+    target: { kind: "inspect", selection },
+    title,
   });
 }
-function runRow(run: RunSnapshot): RoomRow {
+
+export function runRow(run: RunSnapshot): RoomRow {
   const state = signal(run);
   const steps = flattenSteps(run.steps).map(({ step }) => step);
   const current =
@@ -76,30 +107,31 @@ function runRow(run: RunSnapshot): RoomRow {
           .join("─")
       : "";
   const progress = [path, current?.name, actor].filter(Boolean).join("  ");
-  return {
-    ...inspect(
-      runSelection(run),
-      run.name,
-      `${state.label} · ${run.elapsed}`,
-      [run.workspace?.name, run.id, run.error ?? run.started]
-        .filter(Boolean)
-        .join(" · ")
-    ),
-    ...state,
+  return inspectRow({
+    color: state.color,
+    mark: state.mark,
+    meta: `${state.label} · ${run.elapsed}`,
+    note: [run.workspace?.name, run.id, run.error ?? run.started]
+      .filter(Boolean)
+      .join(" · "),
     progress,
-  };
+    selection: runSelection(run),
+    title: run.name,
+  });
 }
-function library(snapshot: DashboardSnapshot) {
+
+export function definitionItemRows(snapshot: DashboardSnapshot): RoomRow[] {
   return snapshot.definitions.map((item) =>
-    inspect(
-      { id: item.id, kind: "definition" },
-      item.name,
-      item.kind,
-      item.description
-    )
+    inspectRow({
+      meta: item.kind,
+      note: item.description,
+      selection: { id: item.id, kind: "definition" },
+      title: item.name,
+    })
   );
 }
-function horizon(snapshot: DashboardSnapshot) {
+
+export function horizonRows(snapshot: DashboardSnapshot): RoomRow[] {
   return snapshot.triggers
     .toSorted(
       (a, b) =>
@@ -107,25 +139,74 @@ function horizon(snapshot: DashboardSnapshot) {
         (b.nextAt ?? Number.POSITIVE_INFINITY)
     )
     .map((item) =>
-      inspect(
-        triggerSelection(item),
-        item.name,
-        item.next ?? item.status,
-        [item.workspace?.name, item.kind, item.description]
+      inspectRow({
+        meta: item.next ?? item.status,
+        note: [item.workspace?.name, item.kind, item.description]
           .filter(Boolean)
-          .join(" · ")
-      )
+          .join(" · "),
+        selection: triggerSelection(item),
+        title: item.name,
+      })
     );
 }
-export const filters = [
-  "All",
-  "Approvals",
-  "Results",
-  "Activity",
-  "Feedback",
-  "Artifacts",
+
+export interface ActivityFilter {
+  readonly id:
+    | "all"
+    | "approvals"
+    | "results"
+    | "activity"
+    | "feedback"
+    | "artifacts";
+  readonly includeTerminalRuns: boolean;
+  readonly label: string;
+  readonly test: (item: FeedEntrySnapshot) => boolean;
+}
+
+export const ACTIVITY_FILTERS: readonly ActivityFilter[] = [
+  {
+    id: "all",
+    includeTerminalRuns: true,
+    label: "All",
+    test: () => true,
+  },
+  {
+    id: "approvals",
+    includeTerminalRuns: false,
+    label: "Approvals",
+    test: (item) => item.input?.mode === "approval",
+  },
+  {
+    id: "results",
+    includeTerminalRuns: false,
+    label: "Results",
+    test: (item) => item.kind === "result",
+  },
+  {
+    id: "activity",
+    includeTerminalRuns: true,
+    label: "Activity",
+    test: (item) => item.kind === "milestone",
+  },
+  {
+    id: "feedback",
+    includeTerminalRuns: false,
+    label: "Feedback",
+    test: (item) => item.kind === "input" && item.input?.mode !== "approval",
+  },
+  {
+    id: "artifacts",
+    includeTerminalRuns: false,
+    label: "Artifacts",
+    test: (item) => item.media.length > 0,
+  },
 ];
-function postStyle(item: DashboardSnapshot["feed"][number]): [Color, string] {
+
+export const ACTIVITY_FILTER_LABELS: readonly string[] = ACTIVITY_FILTERS.map(
+  (item) => item.label
+);
+
+function postStyle(item: FeedEntrySnapshot): readonly [RoomColor, string] {
   if (item.input?.status === "open") {
     return item.input.mode === "approval"
       ? ["warning", "◆"]
@@ -139,14 +220,15 @@ function postStyle(item: DashboardSnapshot["feed"][number]): [Color, string] {
   }
   return item.media.length ? ["info", "▤"] : ["accent", "◉"];
 }
-type Post = DashboardSnapshot["feed"][number];
-function priority(item: Post) {
+
+function postPriority(item: FeedEntrySnapshot): number {
   if (item.input?.status !== "open") {
     return 0;
   }
   return item.input.mode === "approval" ? 2 : 1;
 }
-function postLines(item: Post, run?: RunSnapshot) {
+
+function postLines(item: FeedEntrySnapshot, run?: RunSnapshot): string[] {
   const lines: string[] = [];
   if (item.kind === "result" && run) {
     for (const step of run.steps) {
@@ -167,8 +249,12 @@ function postLines(item: Post, run?: RunSnapshot) {
   }
   return lines;
 }
+
 const MARKUP = /\*\*|`/g;
-function indexPostedRuns(snapshot: DashboardSnapshot) {
+
+function indexPostedRuns(
+  snapshot: DashboardSnapshot
+): Map<string, RunSnapshot> {
   const runs = new Map<string, RunSnapshot>();
   const owners = new Map<string, string | null>();
   if (!snapshot.workspaceId) {
@@ -182,7 +268,7 @@ function indexPostedRuns(snapshot: DashboardSnapshot) {
       );
     }
     for (const run of snapshot.runs) {
-      if (run.workspace) {
+      if (ownedElsewhere(run)) {
         owners.set(run.id, null);
       }
     }
@@ -191,43 +277,25 @@ function indexPostedRuns(snapshot: DashboardSnapshot) {
     const owner =
       run.workspace?.id ?? snapshot.workspaceId ?? owners.get(run.id);
     if (owner) {
-      runs.set(JSON.stringify([owner, run.id]), run);
+      runs.set(resourceKey("posted-run", owner, run.id), run);
     }
   }
   return runs;
 }
-function posts(
+
+export function postRows(
   snapshot: DashboardSnapshot,
   global: boolean,
-  filter = 0
+  sectionIndex = 0
 ): RoomRow[] {
+  const filter = ACTIVITY_FILTERS[sectionIndex] ?? ACTIVITY_FILTERS[0];
   const runs = indexPostedRuns(snapshot);
   return snapshot.feed
-    .filter(
-      (item) =>
-        global ||
-        !snapshot.workspaceId ||
-        item.workspace.id === snapshot.workspaceId
-    )
-    .filter((item) => {
-      switch (filter) {
-        case 1:
-          return item.input?.mode === "approval";
-        case 2:
-          return item.kind === "result";
-        case 3:
-          return item.kind === "milestone";
-        case 4:
-          return item.kind === "input" && item.input?.mode !== "approval";
-        case 5:
-          return item.media.length > 0;
-        default:
-          return true;
-      }
-    })
+    .filter((item) => filter?.test(item) ?? true)
     .toSorted(
       (a, b) =>
-        priority(b) - priority(a) || b.postedAt.localeCompare(a.postedAt)
+        postPriority(b) - postPriority(a) ||
+        b.postedAt.localeCompare(a.postedAt)
     )
     .map((item) => {
       const key = feedKey(item);
@@ -243,22 +311,21 @@ function posts(
       const attached = item.media.length > 0;
       const [color, mark] = postStyle(item);
       const body = item.body.replace(MARKUP, "").trim();
-      const run = runs.get(JSON.stringify([item.workspace.id, item.run]));
+      const run = runs.get(
+        resourceKey("posted-run", item.workspace.id, item.run)
+      );
       const linkedRun = run && runSelection(run);
-      return {
-        ...row(
-          key,
-          item.title,
-          `${meta} · ${source}`,
+      return buildRow({
+        color,
+        key,
+        linkedRun,
+        mark,
+        meta: `${meta} · ${source}`,
+        note:
           body
             .split("\n")
             .find((line) => line.trim() && !line.startsWith("#")) ??
-            item.definition,
-          { key, kind: "post" },
-          color,
-          mark
-        ),
-        linkedRun,
+          item.definition,
         post: {
           at: item.posted,
           attached,
@@ -267,59 +334,118 @@ function posts(
           loop: result,
           pending: open,
         },
-      };
+        target: { key, kind: "post" },
+        title: item.title,
+      });
     });
 }
-const colors = ["info", "accent", "secondary", "warning"] as const;
-function segmentColor(i: number) {
-  return colors[i % colors.length] ?? "info";
+
+export function activityRows(
+  snapshot: DashboardSnapshot,
+  global: boolean,
+  sectionIndex = 0
+): RoomRow[] {
+  const filter = ACTIVITY_FILTERS[sectionIndex] ?? ACTIVITY_FILTERS[0];
+  const entries = postRows(snapshot, global, sectionIndex);
+  if (!filter?.includeTerminalRuns) {
+    return entries;
+  }
+  const reported = new Set(
+    entries.map((item) => item.linkedRun && selectionKey(item.linkedRun))
+  );
+  return [
+    ...entries,
+    ...snapshot.runs
+      .filter(
+        (run) =>
+          isTerminal(run.status) &&
+          !reported.has(selectionKey(runSelection(run)))
+      )
+      .map(runRow),
+  ];
 }
-function pricedUsd(total?: UsageGroup["total"]) {
+
+export function workRows(
+  snapshot: DashboardSnapshot,
+  filter?: CatalogSelection
+): RoomRow[] {
+  return scopedRuns(snapshot, filter)
+    .toSorted(
+      (a, b) => Number(isTerminal(a.status)) - Number(isTerminal(b.status))
+    )
+    .map(runRow);
+}
+
+const SEGMENT_COLORS = ["info", "accent", "secondary", "warning"] as const;
+
+function segmentColor(index: number): RoomColor {
+  return SEGMENT_COLORS[index % SEGMENT_COLORS.length] ?? "info";
+}
+
+function pricedUsd(total?: UsageGroup["total"]): number | undefined {
   if (!total) {
-    return;
+    return undefined;
   }
   const amounts = [...total.reported, ...total.estimated].filter(
     (line) => line.currency === "USD"
   );
   return amounts.length
-    ? amounts.reduce((sum, x) => sum + x.amount, 0)
+    ? amounts.reduce((sum, item) => sum + item.amount, 0)
     : undefined;
 }
-function usageRows(groups: readonly UsageGroup[], kind = "Agent") {
-  return groups.map(({ id, total }, i) => ({
-    ...row(
-      id,
-      id,
-      costCell(total) || "—",
-      `${kind} · ${costLabel(total)} · ${tokensLabel(total)}`
-    ),
-    amount: pricedUsd(total),
-    color: segmentColor(i),
-    key: JSON.stringify([kind, id]),
-    target: { key: JSON.stringify([kind, id]), kind: "detail" as const },
-  }));
+
+export function usageRows(
+  groups: readonly UsageGroup[],
+  kind = "Agent"
+): RoomRow[] {
+  return groups.map(({ id, total }, index) => {
+    const key = resourceKey("usage", kind, id);
+    return buildRow({
+      amount: pricedUsd(total),
+      color: segmentColor(index),
+      key,
+      meta: costCell(total) || "—",
+      note: `${kind} · ${costLabel(total)} · ${tokensLabel(total)}`,
+      target: { key, kind: "detail" },
+      title: id,
+    });
+  });
 }
-function costs(snapshot: DashboardSnapshot) {
+
+export function costRows(snapshot: DashboardSnapshot): RoomRow[] {
   const { spend } = workflowRankings(snapshot);
   const total = spend.reduce((amount, item) => amount + item.amount, 0);
   let sum = 0;
-  return spend.map((item, i) => {
+  return spend.map((item, index) => {
     sum += item.amount;
     const share =
       total > 0 ? ` · ${Math.round((100 * sum) / total)}% cumulative` : "";
-    return {
-      ...row(
-        item.id,
-        item.name,
-        costCell(item.cost),
-        `Ranked USD spend${share} · ${costLabel(item.cost)}`
-      ),
+    return buildRow({
       amount: item.amount,
-      color: segmentColor(i),
-    };
+      color: segmentColor(index),
+      key: item.id,
+      meta: costCell(item.cost),
+      note: `Ranked USD spend${share} · ${costLabel(item.cost)}`,
+      title: item.name,
+    });
   });
 }
-export function projects(snapshot: DashboardSnapshot) {
+
+export function runSpendRows(snapshot: DashboardSnapshot): RoomRow[] {
+  return snapshot.runs
+    .filter((run) => run.usage && !ownedElsewhere(run))
+    .map((run) => {
+      const base = runRow(run);
+      return {
+        ...base,
+        amount: pricedUsd(run.usage),
+        meta: costCell(run.usage),
+        note: `${run.id} · ${costLabel(run.usage)}`,
+      };
+    });
+}
+
+export function projects(snapshot: DashboardSnapshot): RoomRow[] {
   const groups = new Map<string, RunSnapshot[]>();
   for (const run of snapshot.runs) {
     const id = run.workspace?.id ?? snapshot.workspaceId ?? snapshot.workspace;
@@ -327,24 +453,35 @@ export function projects(snapshot: DashboardSnapshot) {
     group.push(run);
     groups.set(id, group);
   }
-  return [...groups].map(([id, runs], i) => {
+  return [...groups].map(([id, runs], index) => {
     const { counts } = operatingStats(runs);
-    return {
-      ...row(
-        id,
-        runs[0]?.workspace?.name ?? snapshot.workspace,
-        `${runs.length} runs`,
-        `${counts.complete} complete · ${counts.failed} failed · ${counts.running} running · ${counts.waiting} waiting`
-      ),
+    return buildRow({
       amount: runs.length,
-      color: segmentColor(i),
-    };
+      color: segmentColor(index),
+      key: id,
+      meta: `${runs.length} runs`,
+      note: `${counts.complete} complete · ${counts.failed} failed · ${counts.running} running · ${counts.waiting} waiting`,
+      title: runs[0]?.workspace?.name ?? snapshot.workspace,
+    });
   });
 }
-function comparisons(snapshot: DashboardSnapshot) {
+
+export function insightRows(snapshot: DashboardSnapshot): RoomRow[] {
+  return workflowRankings(snapshot).elapsed.map((item) =>
+    buildRow({
+      amount: item.ms,
+      key: item.id,
+      meta: duration(item.ms),
+      note: `${item.runs} timed runs · ${duration(item.ms / item.runs)} mean duration`,
+      title: item.name,
+    })
+  );
+}
+
+export function comparisonRows(snapshot: DashboardSnapshot): RoomRow[] {
   const previous = new Map<string, RunSnapshot>();
   return snapshot.runs
-    .filter((run) => !run.workspace && isTerminal(run.status))
+    .filter((run) => !ownedElsewhere(run) && isTerminal(run.status))
     .toSorted((a, b) => (a.timing?.createdAt ?? 0) - (b.timing?.createdAt ?? 0))
     .flatMap((run) => {
       const last = previous.get(run.definitionId);
@@ -361,13 +498,48 @@ function comparisons(snapshot: DashboardSnapshot) {
     })
     .reverse();
 }
-function resourcePage(item: Resource): Page {
-  if (item.kind === "Agent") {
+
+function inventoryPageFor(kind: InventoryItem["kind"]): Page {
+  if (kind === "Agent") {
     return "agents";
   }
-  return item.kind === "Artifact" ? "artifacts" : "infrastructure";
+  return kind === "Artifact" ? "artifacts" : "infrastructure";
 }
-function agentRows(snapshot: DashboardSnapshot, items: readonly Resource[]) {
+
+const RESOURCE_MARKS = {
+  Agent: ["secondary", "◉"],
+  Artifact: ["info", "▤"],
+  Sandbox: ["accent", "◇"],
+  Session: ["info", "◌"],
+} as const;
+
+export function inventoryRows(items: readonly InventoryItem[]): RoomRow[] {
+  return items.map((item) => {
+    const key = resourceKey("inventory", item.kind, item.workspace, item.id);
+    const [defaultColor, mark] = RESOURCE_MARKS[item.kind];
+    return buildRow({
+      color:
+        item.status === "failed" || item.status === "error"
+          ? "error"
+          : defaultColor,
+      key,
+      mark,
+      meta: `${item.kind} · ${item.status}`,
+      note: `${item.id} · ${item.description}`,
+      target: {
+        key,
+        kind: "detail",
+        page: inventoryPageFor(item.kind),
+      },
+      title: item.title,
+    });
+  });
+}
+
+export function agentRows(
+  snapshot: DashboardSnapshot,
+  items: readonly InventoryItem[]
+): RoomRow[] {
   const recorded = usageRows(snapshot.usage?.byAgent ?? []);
   const registered = inventoryRows(items);
   const names = new Set(registered.map((item) => item.title));
@@ -386,116 +558,16 @@ function agentRows(snapshot: DashboardSnapshot, items: readonly Resource[]) {
     ...recorded.filter((item) => !names.has(item.title)),
   ];
 }
-const resourceMarks = {
-  Agent: ["secondary", "◉"],
-  Artifact: ["info", "▤"],
-  Sandbox: ["accent", "◇"],
-  Session: ["info", "◌"],
-} as const;
-function inventoryRows(items: readonly Resource[]) {
-  return items.map((item) => {
-    const key = JSON.stringify([item.kind, item.workspace, item.id]);
-    return row(
-      key,
-      item.title,
-      `${item.kind} · ${item.status}`,
-      `${item.id} · ${item.description}`,
-      {
-        key,
-        kind: "detail",
-        page: resourcePage(item),
-      },
-      item.status === "failed" ? "error" : resourceMarks[item.kind][0],
-      resourceMarks[item.kind][1]
-    );
-  });
-}
 
-export function pageRows(
-  page: Page,
-  snapshot: DashboardSnapshot,
-  global: boolean,
-  resources: readonly Resource[],
-  filter?: CatalogSelection,
-  section = 0
-): RoomRow[] {
-  switch (page) {
-    case "dashboard":
-    case "activity": {
-      const entries = posts(snapshot, global, section);
-      if (section !== 0 && section !== 3) {
-        return entries;
-      }
-      const reported = new Set(
-        entries.map((item) => item.linkedRun && selectionKey(item.linkedRun))
-      );
-      return [
-        ...entries,
-        ...snapshot.runs
-          .filter(
-            (run) =>
-              isTerminal(run.status) &&
-              !reported.has(selectionKey(runSelection(run)))
-          )
-          .map(runRow),
-      ];
-    }
-    case "work":
-      return scopedRuns(snapshot, filter)
-        .toSorted(
-          (a, b) => Number(isTerminal(a.status)) - Number(isTerminal(b.status))
-        )
-        .map(runRow);
-    case "horizon":
-      return horizon(snapshot);
-    case "library":
-      return [...library(snapshot), ...horizon(snapshot)];
-    case "artifacts":
-    case "infrastructure":
-      return inventoryRows(resources);
-    case "agents":
-      return agentRows(snapshot, resources);
-    case "usage":
-      return [
-        ...usageRows(snapshot.usage?.byWorkflow ?? [], "Workflow"),
-        ...usageRows(snapshot.usage?.byAgent ?? []),
-      ];
-    case "costs":
-      return costs(snapshot);
-    case "tasks":
-      return snapshot.runs
-        .filter((run) => run.usage && !run.workspace)
-        .map((run) => ({
-          ...runRow(run),
-          amount: pricedUsd(run.usage),
-          meta: costCell(run.usage),
-          note: `${run.id} · ${costLabel(run.usage)}`,
-        }));
-    case "mix":
-      return projects(snapshot);
-    case "insights":
-      return workflowRankings(snapshot).elapsed.map((item) => ({
-        ...row(
-          item.id,
-          item.name,
-          duration(item.ms),
-          `${item.runs} timed runs · ${duration(item.ms / item.runs)} mean duration`
-        ),
-        amount: item.ms,
-      }));
-    case "compare":
-      return comparisons(snapshot);
-    default:
-      return [];
-  }
-}
-export function inProgress(snapshot: DashboardSnapshot) {
+export function inProgress(snapshot: DashboardSnapshot): RoomRow[] {
   const runs = snapshot.runs
     .filter((run) => !isTerminal(run.status))
     .map(runRow);
-  const schedules = horizon({
+  const schedules = horizonRows({
     ...snapshot,
-    triggers: snapshot.triggers.filter((t) => t.next && t.status === "waiting"),
+    triggers: snapshot.triggers.filter(
+      (trigger) => trigger.next && trigger.status === "waiting"
+    ),
   }).slice(0, 2);
   return [
     ...runs,
@@ -506,77 +578,4 @@ export function inProgress(snapshot: DashboardSnapshot) {
       meta: `Up next · ${item.meta}`,
     })),
   ];
-}
-
-const SPACE = /\s+/;
-export function searchRows(
-  search: Search,
-  snapshot: DashboardSnapshot,
-  global: boolean,
-  workspaces: readonly WorkspaceSummary[],
-  resources: readonly Resource[]
-) {
-  const terms = search.query.toLowerCase().trim().split(SPACE);
-  const matches = (item: RoomRow) => {
-    const text = [
-      item.title,
-      item.meta,
-      item.note,
-      item.key,
-      item.post?.body,
-      item.post?.lines.join(" "),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return terms.every((term) => text.includes(term));
-  };
-  if (search.scopes) {
-    return [
-      ...workspaceRows(workspaces)
-        .toSorted(
-          (a, b) =>
-            Number(b.id === snapshot.workspaceId) -
-            Number(a.id === snapshot.workspaceId)
-        )
-        .map((item) =>
-          row(item.id, item.label, item.state, item.root, {
-            id: item.id,
-            kind: "scope",
-          })
-        ),
-      row(
-        "global",
-        "Global",
-        "Runs & triggers",
-        "View work across workspaces",
-        { id: "", kind: "scope" }
-      ),
-    ].filter(matches);
-  }
-  const routes = pageOrder.map((page) =>
-    row(page, pages[page], "Page", "", { kind: "page", page }, "accent", "›")
-  );
-  if (!search.query) {
-    return routes;
-  }
-  return [
-    ...routes,
-    ...snapshot.runs.flatMap((run) => [
-      runRow(run),
-      ...flattenSteps(run.steps).map(({ step }) =>
-        inspect(
-          runSelection(run, { stepId: step.id }),
-          step.name,
-          `Step · ${step.status}`,
-          [run.workspace?.name, run.name, run.id, step.id]
-            .filter(Boolean)
-            .join(" · ")
-        )
-      ),
-    ]),
-    ...library(snapshot),
-    ...horizon(snapshot),
-    ...posts(snapshot, global),
-    ...inventoryRows(resources),
-  ].filter(matches);
 }

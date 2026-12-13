@@ -14,6 +14,7 @@ import {
   flush,
   frameWith,
   mount,
+  type Rendered,
   unmount,
 } from "./helpers/render";
 
@@ -22,9 +23,18 @@ function close() {
   closed = true;
 }
 
+async function openFeed(ui: Rendered) {
+  await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
+  await flush(ui);
+  await act(async () => ui.mockInput.typeText("feed reader"));
+  await flush(ui);
+  await act(async () => ui.mockInput.pressEnter());
+  await flush(ui);
+}
+
 afterEach(unmount);
 
-test("switches tabs with Shift+D / Shift+F and filters the feed by workspace", async () => {
+test("opens Feed reader from Control Room, filters by workspace, and returns with Shift+D", async () => {
   const snapshot: DashboardSnapshot = {
     ...dashboardSnapshot,
     feed: dashboardSnapshot.feed.map((entry) =>
@@ -35,10 +45,9 @@ test("switches tabs with Shift+D / Shift+F and filters the feed by workspace", a
   };
   const ui = await mount(<DashboardView onClose={close} snapshot={snapshot} />);
   let frame = ui.captureCharFrame();
-  expect(frame).toContain("Dashboard");
-  expect(frame).toContain("Feed");
+  expect(frame).toContain("Activity");
 
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   frame = await frameWith(ui, "The docs workflow rewrote");
   expect(frame).toContain("› ! Merge the docs update?");
   expect(frame).not.toContain("! Codebase summary");
@@ -52,7 +61,7 @@ test("switches tabs with Shift+D / Shift+F and filters the feed by workspace", a
     "1 merge",
     "2 hold",
     "Enter read",
-    "? help · q / Ctrl+C quit",
+    "Ctrl K ? help",
   ]) {
     expect(frame).toContain(label);
   }
@@ -68,10 +77,10 @@ test("switches tabs with Shift+D / Shift+F and filters the feed by workspace", a
   await act(async () => ui.mockInput.pressEnter());
   frame = await frameWith(ui, "Marbles is a local runner");
   expect(frame).toContain("Entry · ↑↓ scroll · Esc entries");
-  expect(frame).toContain("↑↓ scroll · Esc entries");
+  expect(frame).toContain("↑↓ scroll   Esc entries");
   expect(frame).toContain("media/walkthrough.mp4");
 
-  await act(async () => ui.mockInput.pressKey("D"));
+  await act(async () => ui.mockInput.pressKey("D", { shift: true }));
   await flush(ui);
   expect(ui.captureCharFrame()).toContain("3 Runs");
 });
@@ -89,8 +98,7 @@ test("answers an open question from the feed with a number key", async () => {
       snapshot={dashboardSnapshot}
     />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
-  await flush(ui);
+  await openFeed(ui);
   expect(ui.captureCharFrame()).toContain("1-2 answer");
   await act(async () => ui.mockInput.pressKey("2"));
   await flush(ui);
@@ -117,8 +125,7 @@ test("shows another workspace's question, and answers it only there", async () =
   const ui = await mount(
     <DashboardView onAnswer={answer} onClose={close} snapshot={snapshot} />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
-  await flush(ui);
+  await openFeed(ui);
   const frame = ui.captureCharFrame();
   expect(frame).toContain("Merge the docs update?");
   expect(frame).not.toContain("1-2 answer");
@@ -142,7 +149,7 @@ test("a failed answer stays with its entry and clears on the next try", async ()
       snapshot={dashboardSnapshot}
     />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("1"));
   await flush(ui);
   expect(ui.captureCharFrame()).toContain("Run is gone");
@@ -180,7 +187,7 @@ test("an approval takes an optional note after the choice", async () => {
       snapshot={{ ...dashboardSnapshot, feed: [approval] }}
     />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("1"));
   await flush(ui);
   expect(ui.captureCharFrame()).toContain("approve · note");
@@ -222,7 +229,7 @@ test("types a free-text answer without triggering dashboard keys", async () => {
       snapshot={{ ...dashboardSnapshot, feed: [question] }}
     />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("a"));
   await flush(ui);
   expect(ui.captureCharFrame()).toContain("Enter send · Esc cancel");
@@ -280,7 +287,7 @@ test("a draft stays with its question when a newer question arrives", async () =
   const { answers, onAnswer } = recordAnswers();
   const first = openQuestion("feed-first", "First question?");
   const ui = await mount(<FeedHost feed={[first]} onAnswer={onAnswer} />);
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("a"));
   await act(async () => ui.mockInput.typeText("for the first"));
   await flush(ui);
@@ -301,7 +308,7 @@ test("an approval choice stays with its question when a newer question arrives",
   };
   const first = openQuestion("feed-first", "Release v2?", approval);
   const ui = await mount(<FeedHost feed={[first]} onAnswer={onAnswer} />);
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("1"));
   await flush(ui);
   await act(async () =>
@@ -320,7 +327,7 @@ test("choosing another entry while typing drops the draft instead of sending it 
   const ui = await mount(
     <FeedHost feed={[first, second]} onAnswer={onAnswer} />
   );
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("a"));
   await act(async () => ui.mockInput.typeText("for the first"));
   await flush(ui);
@@ -339,7 +346,7 @@ test("the answer keeps its keys after Keep open on the quit dialog", async () =>
   const { answers, onAnswer } = recordAnswers();
   const question = openQuestion("feed-note", "Anything to add?");
   const ui = await mount(<FeedHost feed={[question]} onAnswer={onAnswer} />);
-  await act(async () => ui.mockInput.pressKey("F"));
+  await openFeed(ui);
   await act(async () => ui.mockInput.pressKey("a"));
   await act(async () => ui.mockInput.typeText("quite"));
   await flush(ui);
@@ -360,11 +367,8 @@ test("the Feed list shows the command table's hints, answer included", async () 
     height: 40,
     width: 160,
   });
-  await act(async () => ui.mockInput.pressKey("F"));
-  await flush(ui);
-  expect(ui.captureCharFrame()).toContain(
-    "entries · Enter read · ↑↓ select · a answer"
-  );
+  await openFeed(ui);
+  expect(ui.captureCharFrame()).toContain("Enter read   ↑↓ select   a answer");
 });
 
 describe("dashboard scenarios", () => {
@@ -383,7 +387,7 @@ describe("dashboard scenarios", () => {
           <DashboardView onClose={ignoreClose} snapshot={snapshot} />,
           { height: 30, width }
         );
-        expect(ui.captureCharFrame()).toContain("Ctrl+C quit");
+        expect(ui.captureCharFrame()).toContain("marbles");
       }
     }
   });

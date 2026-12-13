@@ -1,3 +1,4 @@
+import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunSnapshot, StepSnapshot } from "~/model/dashboard";
 import { statusDisplay } from "~/model/run-status";
 import {
@@ -7,25 +8,54 @@ import {
   selectionKey,
   underSelection,
 } from "../dashboard-model";
-import { runRows } from "../dashboard-tree";
+import { type RunRow, runRows } from "../dashboard-tree";
 import { duration } from "../operating-model";
 import { costCell } from "../usage-format";
+import { ownedElsewhere } from "../workspace-scope";
 
-export function signal(item: Parameters<typeof statusDisplay>[0]) {
+type SignalColor = "warning" | "accent" | "info" | "error" | "mutedForeground";
+
+export interface Signal {
+  readonly color: SignalColor;
+  readonly label: string;
+  readonly mark: "◆" | "◉" | "●" | "×" | "○";
+}
+
+interface WorkflowTrackRow extends RunRow, Signal {
+  readonly agent?: string;
+  readonly detail: string;
+  readonly interval?: { readonly end: number; readonly start: number };
+  readonly key: string;
+}
+
+export interface WorkflowModel extends Signal {
+  readonly elapsed: string;
+  readonly error?: string;
+  readonly id: string;
+  readonly name: string;
+  readonly rows: readonly WorkflowTrackRow[];
+  readonly scale: string;
+  readonly selected?: WorkflowTrackRow;
+  readonly start: number;
+  readonly steps: readonly WorkflowTrackRow[];
+  readonly total: number;
+}
+
+export function signal(item: Parameters<typeof statusDisplay>[0]): Signal {
   const { label, tone } = statusDisplay(item);
   if (tone === "warning") {
-    return { color: "warning", label, mark: "◆" } as const;
+    return { color: "warning", label, mark: "◆" };
   }
   if (item.status === "running") {
-    return { color: "accent", label, mark: "◉" } as const;
+    return { color: "accent", label, mark: "◉" };
   }
   if (item.status === "complete") {
-    return { color: "info", label, mark: "●" } as const;
+    return { color: "info", label, mark: "●" };
   }
   if (item.status === "failed") {
-    return { color: "error", label, mark: "×" } as const;
+    return { color: "error", label, mark: "×" };
   }
-  return { color: "mutedForeground", label, mark: "○" } as const;
+  return { color: "mutedForeground", label, mark: "○" };
 }
 
 function bounds(run: RunSnapshot, step: StepSnapshot) {
@@ -47,11 +77,14 @@ function bounds(run: RunSnapshot, step: StepSnapshot) {
   return { end, start };
 }
 
-export function workflowModel(run: RunSnapshot, cursor?: string) {
+export function workflowModel(
+  run: RunSnapshot,
+  cursor?: string
+): WorkflowModel {
   const steps = new Map(
     flattenSteps(run.steps).map(({ step }) => [step.id, step])
   );
-  const rows = runRows([run], new Set(), true)
+  const rows: WorkflowTrackRow[] = runRows([run], new Set(), true)
     .slice(1)
     .map((row) => {
       const step =
@@ -111,11 +144,24 @@ export function workflowModel(run: RunSnapshot, cursor?: string) {
   };
 }
 
+export function showsStepStream(
+  step: Pick<StepSnapshot, "status">,
+  hasLocalStream: boolean
+): boolean {
+  return (
+    hasLocalStream &&
+    (step.status === "running" ||
+      step.status === "paused" ||
+      step.status === "complete" ||
+      step.status === "failed")
+  );
+}
+
 export function pendingRequests(
   snapshot: DashboardSnapshot,
   resolved: Extract<ResolvedSelection, { kind: "run" }>
-) {
-  if (resolved.run.workspace) {
+): readonly FeedEntrySnapshot[] {
+  if (ownedElsewhere(resolved.run)) {
     return [];
   }
   const steps = underSelection(resolved).filter(

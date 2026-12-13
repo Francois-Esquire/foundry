@@ -344,10 +344,9 @@ Source responsibilities and dependency boundaries:
   directly for task or resource reads and writes.
   A store takes `{ database }` (`StoreDatabase`, the type a package store
   declares too), the database or one of its transactions; a package store
-  also takes `scope`, which is the workspace id. `transaction.ts` runs
-  several stores' writes in one transaction by handing each the same `tx`. Open one
-  handle per process and pass it down. It imports `lib/`, `layout.ts`, and
-  third-party packages; every tier above `lib/` may import it.
+  also takes `scope`, which is the workspace id. Open one handle per process
+  and pass it down. It imports `lib/`, `layout.ts`, and third-party packages;
+  every tier above `lib/` may import it.
 - `src/authoring/` owns definition instance methods and runtime routing as
   well as the module-authoring sugar; it collects into the `catalog` in
   `authoring/catalog.ts`, which is private to Marbles, and may import
@@ -568,27 +567,34 @@ The default authoring folder is `.foundry/marbles`; leading-underscore files
 and directories are excluded from discovery but can be imported, and the
 source watcher digests them too. The workspace root stays above `.foundry`.
 
-The dashboard's keys, footer, and keyboard help come from one command table
-(`tui/state/dashboard-commands.ts`), and its state changes in a pure reducer
-(`tui/state/dashboard-state.ts`). `src/components/` is presentational: props
-and callbacks in, rendering out. It imports React, `@opentui/*`, other
+Control Room is the sole dashboard shell (`tui/views/dashboard.tsx`,
+`tui/views/control-room.tsx`, `tui/views/workflow.tsx`). Keys, footer hints,
+and keyboard help come from modular command tables in `tui/state/commands/`
+(`drawer.ts`, `feed.ts`, `navigation.ts`, `room.ts`, `run.ts`, `types.ts`)
+composed by `tui/state/dashboard-commands.ts`, and state changes in a pure
+reducer (`tui/state/dashboard-state.ts`, delegating Control Room events to
+`tui/state/control-room/reducer.ts`). `src/components/` is presentational:
+props and callbacks in, rendering out. It imports React, `@opentui/*`, other
 components, and types from `model/` (from `lib/` only where `model/` has none),
-and nothing from `cli/` or `tui/`; `test/components-imports.test.ts` holds it there.
-Lookups, filtering, selection, statistics, eligibility, and usage formatting
-live in `tui/state/` and `tui/views/`, which hand components ready rows:
-`dashboard-rows.ts`, `dashboard-metrics.ts`, `dashboard-views.ts`,
-`feed-model.ts` and `feed-answer.ts` (each feed row's pending mark and
-metadata label and tone), `inspector.ts` (with `views/inspector.tsx`), and
-`tui/hooks/use-run-stream.ts`, building only what is mounted; `tui/theme.ts`
-resolves theme names to palettes. `src/components/ui/` holds primitives;
-`src/components/blocks/` holds the domain components; `src/components/layouts/`
-holds the chrome: each layout arranges a few `ReactNode` regions and owns its
-breakpoints, and a view that sizes content by the arrangement calls the pure
-function beside it (`dashboardMain`, which also says whether main is shown,
-so the view builds no model for a covered main; the metrics block's
-`showsWorkflowRankings` likewise). `ui/` imports neither blocks nor layouts,
-and blocks import no layouts; the import test holds that too. A view in
-`tui/views/` places the models `tui/state/` builds into those regions.
+and nothing from `cli/` or `tui/`; `test/components-imports.test.ts` holds it
+there. Lookups, filtering, selection, statistics, eligibility, inventory
+loading, and usage formatting live in `tui/` (`tui/client-inventory.ts`,
+`tui/state/control-room/{pages,model,reducer,rows,summary,inventory,navigation,workflow,use-activity}.ts`,
+`tui/state/dashboard-rows.ts`, `tui/state/dashboard-metrics.ts`,
+`tui/state/dashboard-views.ts`, `tui/state/feed-model.ts`,
+`tui/state/feed-answer.ts`, `tui/state/inspector.ts`,
+`tui/hooks/use-run-stream.ts`, and `tui/theme.ts`), handing components ready
+models and building only what is mounted. `src/components/ui/` holds primitives;
+`src/components/blocks/` holds domain components, including `control-room/`
+(`activity.tsx`, `list.tsx`, `ribbon.tsx`, `section.tsx`, `shell.tsx`,
+`summary.tsx`) and `workflow/` (`message.tsx`, `run-map.tsx`, `step.tsx`);
+`src/components/layouts/` holds chrome (`dashboard.tsx`, `control-room.tsx`,
+`catalog.tsx`, `feed.tsx`, `setup-flow.tsx`, `splash.tsx`): each layout
+arranges `ReactNode` regions and owns its breakpoints, and views call the pure
+layout helpers beside them (`dashboardMain` in `layouts/dashboard.tsx` and
+`roomLayout` in `layouts/control-room.tsx`). `ui/` imports neither blocks nor
+layouts, and blocks import no layouts; the import test holds that too. Views in
+`tui/views/` place the models `tui/state/` builds into those regions.
 
 Source files configure pools with `export default defineConfig({ pools: { review: 2 }, pool: "review" })`.
 Pool limits are positive integers or `Infinity`. Hosted and script engines use

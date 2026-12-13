@@ -732,8 +732,14 @@ describe("provider usage TUI formatting and dashboard view", () => {
     );
 
     await act(async () => {
-      ui.mockInput.pressKey("U", { shift: true });
+      ui.mockInput.pressKey("k", { ctrl: true });
     });
+    await flush(ui);
+    await act(async () => {
+      ui.mockInput.typeText("accounts");
+    });
+    await flush(ui);
+    await press(ui, "RETURN");
     const errorFrame = await frameWith(ui, "daemon unavailable");
     expect(errorFrame).toContain("Provider usage query failed");
     await flush(ui);
@@ -744,13 +750,19 @@ describe("provider usage TUI formatting and dashboard view", () => {
     });
     await flush(ui);
     await act(async () => {
-      ui.mockInput.pressKey("U", { shift: true });
+      ui.mockInput.pressKey("k", { ctrl: true });
     });
+    await flush(ui);
+    await act(async () => {
+      ui.mockInput.typeText("accounts");
+    });
+    await flush(ui);
+    await press(ui, "RETURN");
     await frameWith(ui, "daemon unavailable");
     expect(attempts, "rechecked once on tab reopen").toBe(2);
   });
 
-  it("opens the Usage tab, shows provider limits & details, switches to Model Prices, and refreshes on r", async () => {
+  it("opens Accounts & limits, shows provider limits & details, switches to Model Prices, and refreshes on r", async () => {
     const calls: boolean[] = [];
     const onClose = () => undefined;
     const onProviderUsage = async (options?: { readonly force?: boolean }) => {
@@ -775,8 +787,14 @@ describe("provider usage TUI formatting and dashboard view", () => {
     );
 
     await act(async () => {
-      ui.mockInput.pressKey("U", { shift: true });
+      ui.mockInput.pressKey("k", { ctrl: true });
     });
+    await flush(ui);
+    await act(async () => {
+      ui.mockInput.typeText("accounts");
+    });
+    await flush(ui);
+    await press(ui, "RETURN");
     const accountsFrame = await frameWith(ui, "Provider Accounts & Limits");
     expect(accountsFrame, "shows claude-code row").toContain("claude-code");
     expect(accountsFrame, "shows hourly %").toContain("42%");

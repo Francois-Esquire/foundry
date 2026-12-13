@@ -205,7 +205,7 @@ test("a no-argument catalog launch starts once, returns home and clears filters"
   await flush();
   await key("2");
   await key("f");
-  expect(ui.captureCharFrame()).toContain("Run filter:");
+  expect(ui.captureCharFrame()).toContain("Work   /   definition: summary");
   await key("2");
   await key("enter");
   await click("catalog:launch");
@@ -213,9 +213,10 @@ test("a no-argument catalog launch starts once, returns home and clears filters"
   expect(launched).toBe(1);
   await act(async () => accept("manual-1"));
   await flush();
-  expect(ui.captureCharFrame()).toContain("3 Runs");
-  expect(ui.captureCharFrame()).not.toContain("Details");
-  expect(ui.captureCharFrame()).not.toContain("Run filter:");
+  expect(ui.captureCharFrame()).toContain("This run is no longer available");
+  await key("escape");
+  expect(ui.captureCharFrame()).toContain("Work");
+  expect(ui.captureCharFrame()).not.toContain("definition: summary");
 });
 
 test("unknown arguments explain the missing contract and never dispatch", async () => {
@@ -357,7 +358,9 @@ test("launch errors preserve typed arguments and pending submissions cannot dupl
   expect(received).toEqual({ message: "quiet home" });
   await act(async () => accept("accepted"));
   await flush();
-  expect(ui.captureCharFrame()).toContain("3 Runs");
+  expect(ui.captureCharFrame()).toContain("Details");
+  await key("escape");
+  expect(ui.captureCharFrame()).toContain("Work");
 });
 
 test("short setup forms scroll keyboard focus to their submit action", async () => {

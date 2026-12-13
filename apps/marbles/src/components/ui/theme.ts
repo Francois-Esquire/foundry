@@ -107,7 +107,3 @@ export function applyPalette(palette: Palette): void {
   Object.assign(theme.border, palette.border);
   Object.assign(theme.colors, palette.colors);
 }
-
-export function roomTheme(): Palette {
-  return theme;
-}

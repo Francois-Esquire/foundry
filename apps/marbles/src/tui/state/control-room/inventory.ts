@@ -2,26 +2,67 @@ import { useEffect, useState } from "react";
 import { errorMessage } from "../../hooks/use-async-action";
 import type { Navigation } from "./navigation";
 
-export interface Resource {
+interface BaseInventoryItem {
   readonly description: string;
   readonly id: string;
-  readonly kind: "Agent" | "Artifact" | "Sandbox" | "Session";
   readonly status: string;
   readonly title: string;
   readonly workspace: string;
 }
+
+export type InventoryItem =
+  | (BaseInventoryItem & {
+      readonly kind: "Agent";
+      readonly model?: string;
+      readonly provider?: string;
+    })
+  | (BaseInventoryItem & {
+      readonly artifactType?: string;
+      readonly kind: "Artifact";
+      readonly updatedAt?: number;
+    })
+  | (BaseInventoryItem & {
+      readonly createdAt?: number;
+      readonly kind: "Sandbox";
+    })
+  | (BaseInventoryItem & {
+      readonly kind: "Session";
+      readonly messageCount?: number;
+      readonly sessionStatus?: string;
+      readonly summarized?: boolean;
+      readonly updatedAt?: number;
+    });
+
 export type InventoryKind = "agents" | "artifacts" | "infrastructure";
+
+export interface InventoryLoadOptions {
+  readonly searchOnly?: boolean;
+}
+
+export interface InventoryPage {
+  readonly items: readonly InventoryItem[];
+  readonly limited: boolean;
+}
+
 export type InventoryLoader = (
   kind: InventoryKind,
   signal: AbortSignal,
-  searchOnly?: boolean
-) => Promise<
-  | readonly Resource[]
-  | { readonly items: readonly Resource[]; readonly limited: true }
->;
+  options?: InventoryLoadOptions
+) => Promise<InventoryPage>;
 
-interface Inventory {
-  readonly items: readonly Resource[];
+export interface InventoryState {
+  readonly error?: string;
+  readonly items: readonly InventoryItem[];
+  readonly message: string;
+  readonly pageLimited: boolean;
+  readonly refresh: () => void;
+  readonly search: readonly InventoryItem[];
+  readonly searchLimited: boolean;
+  readonly unavailable: string;
+}
+
+interface CachedInventory {
+  readonly items: readonly InventoryItem[];
   readonly limited: boolean;
   readonly load: InventoryLoader;
   readonly refreshed: number;
@@ -30,22 +71,24 @@ interface Inventory {
 }
 
 const FRESH_MS = 30_000;
+
 function useResourceList(
   kind: InventoryKind,
-  page: string | undefined,
+  page: string,
   searching: boolean,
   load?: InventoryLoader
 ) {
-  const [result, setResult] = useState<Inventory>();
+  const [result, setResult] = useState<CachedInventory>();
   const [failure, setFailure] = useState<{
-    load: InventoryLoader;
-    message: string;
+    readonly load: InventoryLoader;
+    readonly message: string;
   }>();
   const error = failure?.load === load ? failure?.message : undefined;
   const [revision, setRevision] = useState(0);
   const current = load && result?.load === load ? result : undefined;
   const active = page === kind;
   const needed = active || searching;
+
   useEffect(() => {
     if (!(needed && load)) {
       return;
@@ -60,15 +103,15 @@ function useResourceList(
     }
 
     const controller = new AbortController();
-    load(kind, controller.signal, !active)
+    load(kind, controller.signal, { searchOnly: !active })
       .then((value) => {
         if (controller.signal.aborted) {
           return;
         }
         setFailure(undefined);
         setResult({
-          items: "items" in value ? value.items : value,
-          limited: "items" in value && value.limited,
+          items: value.items,
+          limited: value.limited,
           load,
           refreshed: Date.now(),
           revision,
@@ -83,10 +126,11 @@ function useResourceList(
       });
     return () => controller.abort();
   }, [active, current, kind, load, needed, revision]);
+
   return {
     error,
     items: current?.items ?? [],
-    limited: current?.limited,
+    limited: current?.limited ?? false,
     message: load
       ? (error ?? (current ? "No resources found." : "Loading resources…"))
       : "Inventory unavailable on this connection.",
@@ -95,11 +139,11 @@ function useResourceList(
 }
 
 export function useInventory(
-  nav: Navigation | undefined,
+  nav: Navigation,
   load?: InventoryLoader
-) {
-  const page = nav?.page;
-  const searching = !nav?.menu?.scopes && Boolean(nav?.menu?.query.trim());
+): InventoryState {
+  const { page } = nav;
+  const searching = !nav.menu?.scopes && Boolean(nav.menu?.query.trim());
   const artifacts = useResourceList("artifacts", page, searching, load);
   const infrastructure = useResourceList(
     "infrastructure",
@@ -108,8 +152,11 @@ export function useInventory(
     load
   );
   const agents = useResourceList("agents", page, searching, load);
-  const resources = page === "artifacts" ? artifacts : infrastructure;
-  const active = page === "agents" ? agents : resources;
+  const byKind = { agents, artifacts, infrastructure } as const;
+  const active =
+    page === "agents" || page === "artifacts" || page === "infrastructure"
+      ? byKind[page]
+      : infrastructure;
   const unavailable = [
     artifacts.error && "Artifacts",
     infrastructure.error && "Infrastructure",
@@ -118,11 +165,17 @@ export function useInventory(
     .filter(Boolean)
     .join(", ");
   return {
-    ...active,
-    limited: searching && (artifacts.limited || infrastructure.limited),
+    error: active.error,
+    items: active.items,
+    message: active.message,
+    pageLimited: active.limited,
+    refresh: active.refresh,
     search: searching
       ? [...artifacts.items, ...infrastructure.items, ...agents.items]
       : [],
+    searchLimited:
+      searching &&
+      (artifacts.limited || infrastructure.limited || agents.limited),
     unavailable: searching ? unavailable : "",
   };
 }

@@ -44,20 +44,25 @@ describe("initialState", () => {
     expect(state.remembered.run).toEqual(state.selected);
   });
 
-  it("falls back to the first trigger, then the first definition", () => {
-    expect(initialState({ ...dashboardSnapshot, runs: [] }).selected).toEqual({
-      id: "docs-monitor",
-      kind: "trigger",
-    });
-    expect(
-      initialState({ ...dashboardSnapshot, runs: [], triggers: [] }).selected
-    ).toEqual({ id: "docs", kind: "definition" });
-  });
+  it("starts on Control Room dashboard with run focus and catalog pane fallback", () => {
+    const noRuns = initialState({ ...dashboardSnapshot, runs: [] });
+    expect(noRuns.selected).toBeUndefined();
+    expect(noRuns.room).toEqual({ page: "dashboard" });
+    expect(noRuns.catalogPane).toBe("trigger");
+    expect(paneOf(noRuns)).toBe("run");
 
-  it("focuses Triggers when there is nothing to select", () => {
+    const onlyDefinitions = initialState({
+      ...dashboardSnapshot,
+      runs: [],
+      triggers: [],
+    });
+    expect(onlyDefinitions.selected).toBeUndefined();
+    expect(onlyDefinitions.catalogPane).toBe("definition");
+
     const state = initialState(empty);
     expect(state.selected).toBeUndefined();
-    expect(paneOf(state)).toBe("trigger");
+    expect(state.catalogPane).toBe("trigger");
+    expect(paneOf(state)).toBe("run");
   });
 });
 
@@ -96,7 +101,7 @@ describe("panes", () => {
     );
     expect(paneOf(state)).toBe("details");
     expect(paneOf(reduce(state, { type: "back" }, empty))).toBe("definition");
-    expect(paneOf(reduce(state, { type: "home" }, empty))).toBe("definition");
+    expect(paneOf(reduce(state, { type: "home" }, empty))).toBe("run");
     expect(
       paneOf(reduce(state, { backwards: false, type: "cycle" }, empty))
     ).toBe("definition");
@@ -281,15 +286,21 @@ describe("prompts, home, and launches", () => {
       { command: "b", id: "b", input: "stdin", kind: "command", stepId: "x" },
     ] as const;
     const prompt = {
-      chosen: 0,
+      chosen: undefined,
       kind: "send",
       runId: "run-104",
       targets,
     } as const;
-    const forward = play([
+    const first = play([
       { prompt, type: "prompt" },
       { by: 1, type: "prompt-target" },
     ]);
+    expect(first.prompt).toMatchObject({ chosen: 0 });
+    const forward = reduce(
+      first,
+      { by: 1, type: "prompt-target" },
+      dashboardSnapshot
+    );
     expect(forward.prompt).toMatchObject({ chosen: 1 });
     const wrapped = reduce(
       forward,
@@ -303,6 +314,11 @@ describe("prompts, home, and launches", () => {
       dashboardSnapshot
     );
     expect(back.prompt).toMatchObject({ chosen: 1 });
+    const fromUnsetBack = play([
+      { prompt, type: "prompt" },
+      { by: -1, type: "prompt-target" },
+    ]);
+    expect(fromUnsetBack.prompt).toMatchObject({ chosen: 1 });
     const resume = play([
       {
         prompt: { kind: "resume", runId: "run-104", stepId: "docs" },
@@ -343,8 +359,9 @@ describe("prompts, home, and launches", () => {
     ]);
     expect(state).toMatchObject({
       filter: undefined,
-      inspecting: false,
+      inspecting: true,
       launching: undefined,
+      room: { page: "work" },
       selected: { id: "run-new", kind: "run" },
       tab: "overview",
     });
@@ -384,5 +401,56 @@ describe("prompts, home, and launches", () => {
       before
     );
     expect(before).toEqual(copy);
+  });
+});
+
+describe("room events", () => {
+  it("handles atomic Control Room navigation, menus, and facts", () => {
+    const opened = play([
+      { type: "room-menu-open" },
+      { query: "work", type: "room-menu-query" },
+      { cursor: "work", type: "room-menu-cursor" },
+      { type: "room-menu-peek" },
+    ]);
+    expect(opened.room.menu).toEqual({
+      cursor: "work",
+      peek: true,
+      query: "work",
+      selecting: true,
+    });
+    const unpeeked = reduce(
+      opened,
+      { type: "room-menu-close" },
+      dashboardSnapshot
+    );
+    expect(unpeeked.room.menu?.peek).toBe(false);
+    const closed = reduce(
+      unpeeked,
+      { type: "room-menu-close" },
+      dashboardSnapshot
+    );
+    expect(closed.room.menu).toBeUndefined();
+
+    const navigated = play([
+      { page: "run-spend", type: "room-go" },
+      { cursor: "run:run-104", type: "room-cursor" },
+      { key: "post:1", type: "room-expand" },
+      { section: 2, type: "room-filter" },
+      { side: true, type: "room-side" },
+    ]);
+    expect(navigated.room).toMatchObject({
+      page: "run-spend",
+      section: 2,
+      side: true,
+    });
+
+    const facts = play([
+      { selection: { id: "run-104", kind: "run" }, type: "inspect" },
+      { type: "room-facts" },
+    ]);
+    expect(facts.room.facts).toBe(true);
+    expect(
+      reduce(facts, { by: 1, type: "cycle-tab" }, dashboardSnapshot).room.facts
+    ).toBeUndefined();
   });
 });

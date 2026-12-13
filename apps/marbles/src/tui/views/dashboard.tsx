@@ -1,12 +1,9 @@
 import { useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useState } from "react";
-import { DashboardFooter } from "~/components/blocks/dashboard-footer";
 import { KeyboardHelp } from "~/components/blocks/keyboard-help";
 import { PromptBar } from "~/components/blocks/prompt-bar";
 import { QuitDialog } from "~/components/blocks/quit-dialog";
-import { type ViewTabItem, ViewTabs } from "~/components/blocks/view-tabs";
 import { WorkStatus } from "~/components/blocks/work-status";
-import { WorkspaceHeader } from "~/components/blocks/workspace-header";
 import { WorkspacesPanel } from "~/components/blocks/workspaces-panel";
 import {
   DashboardLayout,
@@ -15,23 +12,14 @@ import {
 } from "~/components/layouts/dashboard";
 import { PanelShortcuts, PanelStyle } from "~/components/ui/panel";
 import { Text } from "~/components/ui/text";
-import { roomTheme } from "~/components/ui/theme";
+import { theme } from "~/components/ui/theme";
 import { helpSections } from "../state/dashboard-commands";
-import type { DashboardViewKey } from "../state/dashboard-state";
 import { promptLabels } from "../state/run-actions";
 import { type DashboardOptions, useDashboard } from "../state/use-dashboard";
 import { Header, Menu, RoomFooter, RoomMain } from "./control-room";
 import { DashboardDrawer } from "./dashboard-drawer";
-import { DashboardMain } from "./dashboard-main";
 import { BrowseSearch } from "./dashboard-search";
 import { LaunchView } from "./launch";
-
-const VIEW_TABS: readonly ViewTabItem<DashboardViewKey>[] = [
-  { label: "Dashboard", view: "overview" },
-  { label: "Catalog", view: "catalog" },
-  { label: "Feed", view: "feed" },
-  { label: "Usage", view: "providers" },
-];
 
 type DashboardProps = DashboardOptions & {
   readonly toolbar?: ReactNode;
@@ -43,7 +31,7 @@ function availableHeight(
   height: number,
   toolbar: ReactNode,
   snapshot: DashboardOptions["snapshot"]
-) {
+): number {
   return (
     height -
     2 -
@@ -73,13 +61,15 @@ export function DashboardView({
     toolbar,
     options.snapshot
   );
+  const contentWidth = Math.max(1, width - 2);
   const ui = useDashboard({
     ...options,
     bodyHeight,
+    bodyWidth: contentWidth,
     onWorkspaceRail: onRail,
     workspaceRail: rail,
   });
-  const { snapshot, state } = ui;
+  const { drawer, room, snapshot, state } = ui;
   if (ui.form && onLaunch) {
     return (
       <LaunchView
@@ -91,12 +81,11 @@ export function DashboardView({
       />
     );
   }
-  const { drawer, room } = ui;
-  const frame = room && {
+  const frame = {
     height: dimensions.height,
     room,
     ui,
-    width: Math.max(1, width - 2),
+    width: contentWidth,
   };
   const main = dashboardMain({
     drawer: drawer !== undefined,
@@ -104,7 +93,6 @@ export function DashboardView({
     rail: ui.rail !== undefined,
     width,
   });
-  const openWorkspaces = ui.workspaces.length ? ui.openWorkspaces : undefined;
   const panels = (): DashboardPanels => ({
     drawer: drawer && {
       content: (
@@ -116,28 +104,19 @@ export function DashboardView({
     },
     main: main.shown ? (
       <PanelShortcuts.Provider value={drawer ? undefined : ui.footer.hints}>
-        {frame ? (
-          <RoomMain
-            {...frame}
-            height={ui.bodyHeight}
-            wide={main.wide}
-            width={Math.max(1, main.width)}
-          />
-        ) : (
-          <DashboardMain
-            height={dimensions.height}
-            main={ui.main({ wide: main.wide })}
-            wide={main.wide}
-            width={main.width}
-          />
-        )}
+        <RoomMain
+          {...frame}
+          height={ui.bodyHeight}
+          wide={main.wide}
+          width={Math.max(1, main.width)}
+        />
       </PanelShortcuts.Provider>
     ) : undefined,
     rail: ui.rail && <WorkspacesPanel compact {...ui.rail} />,
   });
 
   return (
-    <PanelStyle.Provider value={frame ? "flat" : "framed"}>
+    <PanelStyle.Provider value="flat">
       <DashboardLayout
         above={
           <>
@@ -145,7 +124,7 @@ export function DashboardView({
             {state.help && (
               <KeyboardHelp
                 active={!ui.quit.quitting}
-                sections={helpSections(Boolean(frame))}
+                sections={helpSections()}
               />
             )}
             {(snapshot.notices ?? []).map((notice) => (
@@ -153,7 +132,7 @@ export function DashboardView({
             ))}
           </>
         }
-        background={frame ? roomTheme().colors.background : undefined}
+        background={theme.colors.background}
         below={
           <>
             {state.prompt && (
@@ -163,7 +142,7 @@ export function DashboardView({
                 labels={promptLabels(state.prompt)}
                 onInput={ui.setDraft}
                 onSubmit={ui.submitPrompt}
-                stacked={Boolean(room)}
+                stacked
               />
             )}
             <WorkStatus
@@ -176,17 +155,8 @@ export function DashboardView({
               error={ui.schedule.error}
               label="Waiting for schedule run…"
             />
-            {frame ? (
-              <RoomFooter {...frame} />
-            ) : (
-              <DashboardFooter
-                onDiagnostics={ui.openDiagnostics}
-                onSettings={ui.openSettings}
-                onWorkspaces={openWorkspaces}
-                shortcuts={ui.footer.lasting}
-              />
-            )}
-            {frame && <Menu {...frame} />}
+            <RoomFooter {...frame} />
+            <Menu {...frame} />
             <WorkStatus
               busy={ui.starting.busy}
               error={ui.starting.error}
@@ -202,25 +172,7 @@ export function DashboardView({
             )}
           </>
         }
-        header={
-          frame ? (
-            <Header {...frame} />
-          ) : (
-            <>
-              <WorkspaceHeader
-                onHome={ui.goHome}
-                onWorkspaces={openWorkspaces}
-                state={hosted?.state}
-                workspace={snapshot.workspace}
-              />
-              <ViewTabs
-                onChange={ui.setView}
-                tabs={VIEW_TABS}
-                view={state.view}
-              />
-            </>
-          )
-        }
+        header={<Header {...frame} />}
         panels={state.help ? undefined : panels()}
         width={width}
       />

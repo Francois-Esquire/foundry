@@ -85,7 +85,6 @@ function DashboardApp({
       <DashboardView
         actions={host?.runs}
         activityHistory={activityHistory}
-        controlRoom
         hosted={hosted}
         inventory={host?.inventory}
         key={snapshot.workspaceId ?? snapshot.workspace}

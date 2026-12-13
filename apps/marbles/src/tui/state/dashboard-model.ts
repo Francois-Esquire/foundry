@@ -103,6 +103,13 @@ export function flattenSteps(
   ]);
 }
 
+export function resourceKey(
+  kind: string,
+  ...parts: readonly (string | undefined)[]
+): string {
+  return JSON.stringify([kind, ...parts.map((part) => part ?? null)]);
+}
+
 export function selectionKey(selection: DashboardSelection): string {
   if (selection.kind === "definition") {
     return JSON.stringify([selection.kind, selection.id]);

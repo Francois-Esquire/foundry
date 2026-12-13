@@ -1,3 +1,4 @@
+import type { RunCounts } from "~/model/dashboard";
 import type { LogEntry } from "~/model/log";
 import { isPaused } from "~/model/run-status";
 import type { UsageTotal } from "~/model/usage";
@@ -7,6 +8,7 @@ import type {
   RunSnapshot,
 } from "./dashboard-model";
 import { runSelection } from "./dashboard-model";
+import { ownedElsewhere } from "./workspace-scope";
 
 export type LogLevel = LogEntry["level"];
 export const LOG_LEVELS: readonly LogLevel[] = [
@@ -60,7 +62,7 @@ export function operatingLogs(
         ...entry,
         runId,
         runName:
-          snapshot.runs.find((run) => run.id === runId && !run.workspace)
+          snapshot.runs.find((run) => run.id === runId && !ownedElsewhere(run))
             ?.name ?? workflow,
         setup: true,
         source: "run",
@@ -123,15 +125,6 @@ export function nextSchedule(triggers: DashboardSnapshot["triggers"]) {
     },
     undefined
   );
-}
-
-interface RunCounts {
-  readonly cancelled: number;
-  readonly complete: number;
-  readonly failed: number;
-  readonly queued: number;
-  readonly running: number;
-  readonly waiting: number;
 }
 
 export interface OperatingStats {
@@ -243,11 +236,12 @@ export function workflowRankings(snapshot: DashboardSnapshot) {
     string,
     { id: string; name: string; ms: number; runs: number }
   >();
-  for (const { definitionId, timing, workspace } of snapshot.runs) {
+  for (const run of snapshot.runs) {
+    const { definitionId, timing } = run;
     const name = workflows.get(definitionId);
     const { startedAt, endedAt } = timing ?? {};
     if (
-      workspace !== undefined ||
+      ownedElsewhere(run) ||
       name === undefined ||
       startedAt === undefined ||
       endedAt === undefined ||
@@ -269,57 +263,6 @@ export function workflowRankings(snapshot: DashboardSnapshot) {
     ),
     spend,
   };
-}
-
-export interface LatestItem {
-  readonly at: number;
-  readonly id: string;
-  readonly run?: Pick<RunSnapshot, "id">;
-  readonly text: string;
-}
-
-export function latestActivity(
-  snapshot: DashboardSnapshot,
-  limit: number
-): readonly LatestItem[] {
-  const runs = snapshot.runs.flatMap((run): LatestItem[] => {
-    const { timing } = run;
-    if (!timing) {
-      return [];
-    }
-    const items: LatestItem[] = [
-      {
-        at: timing.startedAt ?? timing.createdAt,
-        id: JSON.stringify(["run", run.id, "start"]),
-        run,
-        text: `${run.name} ${timing.startedAt === undefined ? "queued" : "started"}`,
-      },
-    ];
-    if (timing.endedAt !== undefined) {
-      items.push({
-        at: timing.endedAt,
-        id: JSON.stringify(["run", run.id, "end"]),
-        run,
-        text: `${run.name} ${run.status}`,
-      });
-    }
-    return items;
-  });
-  const feed = snapshot.feed
-    .filter(
-      (entry) =>
-        snapshot.workspaceId === undefined ||
-        entry.workspace.id === snapshot.workspaceId
-    )
-    .map(
-      (entry): LatestItem => ({
-        at: time(entry.postedAt),
-        id: JSON.stringify(["feed", entry.id]),
-        run: { id: entry.run },
-        text: `${entry.kind}: ${entry.title}`,
-      })
-    );
-  return [...runs, ...feed].sort((a, b) => b.at - a.at).slice(0, limit);
 }
 
 const SECOND = 1000;
