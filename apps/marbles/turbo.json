@@ -3,7 +3,7 @@
   "tasks": {
     "db:generate": {
       "dependsOn": ["^build"],
-      "outputs": ["src/database/migrations/**"]
+      "outputs": ["src/database/migrations/bundled.ts"]
     },
     "build": {
       "dependsOn": ["^build", "db:generate"],

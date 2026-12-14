@@ -14,13 +14,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { count, sql } from "drizzle-orm";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { describe, expect, it } from "vitest";
 import { fileIdentity, queuedFiles, serialClient } from "~/database/client";
-import { MIGRATIONS } from "~/database/migrate";
+import { MIGRATIONS, shippedMigrations } from "~/database/migrate";
 import type { StoreDatabase } from "~/database/open";
 import {
   initializeDatabase,
@@ -29,6 +30,11 @@ import {
 } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
 import { recordSpawned } from "~/process/spawned";
+import {
+  checkMigrations,
+  generateMigrations,
+  generateReleaseMigration,
+} from "../drizzle.generate";
 
 const SRC = resolve("src");
 const NEWER = /migrated by a newer Marbles/;
@@ -84,7 +90,7 @@ describe("the Marbles database", () => {
       expect(await pragma(opened.database, "journal_mode")).toBe("wal");
       expect(await pragma(opened.database, "foreign_keys")).toBe(1);
       expect(await pragma(opened.database, "busy_timeout")).toBe(5000);
-      expect(await applied(opened.database)).toBe(journalEntries());
+      expect(await applied(opened.database)).toBe(shippedMigrations().length);
       expect(await rows(opened.database)).toBe(0);
     } finally {
       opened.close();
@@ -126,7 +132,7 @@ describe("the Marbles database", () => {
     const again = await initializeDatabase(file);
     try {
       expect(await rows(again.database)).toBe(1);
-      expect(await applied(again.database)).toBe(journalEntries());
+      expect(await applied(again.database)).toBe(shippedMigrations().length);
       expect(await pragma(again.database, "foreign_keys")).toBe(1);
     } finally {
       again.close();
@@ -156,8 +162,13 @@ describe("the Marbles database", () => {
 
   it("applies a migration added since the database was made", async () => {
     const dir = scratch();
+    const base = join(dir, "base-migrations");
     const folder = join(dir, "migrations");
-    cpSync(MIGRATIONS, folder, { recursive: true });
+    cpSync(MIGRATIONS, base, {
+      filter: (src) => !src.endsWith("bundled.ts"),
+      recursive: true,
+    });
+    cpSync(base, folder, { recursive: true });
     const file = join(dir, "marbles.db");
     (await initializeDatabase(file, { migrations: folder })).close();
 
@@ -183,12 +194,14 @@ describe("the Marbles database", () => {
     );
     const migrated = await initializeDatabase(file, { migrations: folder });
     try {
-      expect(await applied(migrated.database)).toBe(journalEntries() + 1);
+      expect(await applied(migrated.database)).toBe(journalEntries(base) + 1);
       await migrated.database.run(sql`INSERT INTO marbles_probe VALUES ('x')`);
     } finally {
       migrated.close();
     }
-    await expect(initializeDatabase(file)).rejects.toThrow(NEWER);
+    await expect(
+      initializeDatabase(file, { migrations: base })
+    ).rejects.toThrow(NEWER);
   });
 
   it("refuses a database whose applied history is not the one shipped", async () => {
@@ -527,7 +540,7 @@ opened.close();
     const opened = await initializeDatabase(file);
     try {
       expect(await rows(opened.database)).toBe(writers * transactions * 2);
-      expect(await applied(opened.database)).toBe(journalEntries());
+      expect(await applied(opened.database)).toBe(shippedMigrations().length);
       expect(await pragma(opened.database, "journal_mode")).toBe("wal");
     } finally {
       opened.close();
@@ -536,7 +549,15 @@ opened.close();
 
   it("has a generated migration for everything in the schema", async () => {
     const out = join(scratch(), "migrations");
-    cpSync(MIGRATIONS, out, { recursive: true });
+    cpSync(MIGRATIONS, out, {
+      filter: (src) => !src.endsWith("bundled.ts"),
+      recursive: true,
+    });
+    generateReleaseMigration({
+      migrationsDir: out,
+      version: "0.0.0-check",
+      write: true,
+    });
     const before = readdirSync(out).sort();
     const generated = spawn(
       resolve("../../node_modules/.bin/drizzle-kit"),
@@ -567,5 +588,214 @@ opened.close();
     expect(code, output).toBe(0);
     expect(output).toContain("No schema changes");
     expect(readdirSync(out).sort(), output).toEqual(before);
+  }, 60_000);
+
+  it("pins released 0000_init, keeps dev bundling clean, and generates monotonic incremental release migrations", async () => {
+    const released = [
+      {
+        hash: "a0b8e5d0cf6fbfb72af02268d471939b2ae0e95f944b9b77a2077f2db1c3df15",
+        tag: "0000_init",
+        when: 0,
+      },
+    ] as const;
+    expect(
+      shippedMigrations()
+        .slice(0, released.length)
+        .map(({ hash, tag, when }) => ({ hash, tag, when })),
+      "released migrations are pinned and unchanged"
+    ).toEqual(released);
+
+    const dir = scratch();
+    const folder = join(dir, "migrations");
+    cpSync(MIGRATIONS, folder, {
+      filter: (src) => !src.endsWith("bundled.ts"),
+      recursive: true,
+    });
+    const file = join(dir, "marbles.db");
+
+    const beforeJournal = JSON.parse(
+      readFileSync(join(folder, "meta", "_journal.json"), "utf8")
+    ) as { entries: { idx: number; tag: string; when: number }[] };
+    const beforeSql = new Map(
+      readdirSync(folder)
+        .filter((name) => name.endsWith(".sql"))
+        .map((name) => [name, readFileSync(join(folder, name), "utf8")])
+    );
+
+    // Simulate clock skew on the prior committed entry.
+    const futureWhen = Date.now() + 86_400_000;
+    const lastBefore = beforeJournal.entries.at(-1);
+    if (lastBefore === undefined) {
+      throw new Error("no migrations are committed");
+    }
+    lastBefore.when = futureWhen;
+    writeFileSync(
+      join(folder, "meta", "_journal.json"),
+      JSON.stringify(beforeJournal, null, 2)
+    );
+    const beforeFiles = readdirSync(folder).sort();
+    const beforeJournalText = readFileSync(
+      join(folder, "meta", "_journal.json"),
+      "utf8"
+    );
+
+    // Initialize a 0.0.6-era DB with existing data.
+    const initial = await initializeDatabase(file, { migrations: folder });
+    try {
+      await initial.database
+        .insert(marblesWorkspaces)
+        .values(workspaceRow("kept"));
+    } finally {
+      initial.close();
+    }
+
+    const sqliteCore = fileURLToPath(
+      import.meta.resolve("drizzle-orm/sqlite-core")
+    );
+    const extendedSchema = join(dir, "schema.ts");
+    writeFileSync(
+      extendedSchema,
+      `export * from ${JSON.stringify(join(SRC, "database/schema.ts"))};
+import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
+export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", {
+  id: text("id").primaryKey(),
+  note: text("note").notNull(),
+});
+`
+    );
+
+    // Dev mode writes ONLY bundled.ts, is deterministic across repeated runs, and never mutates committed files.
+    generateMigrations({ migrationsDir: folder, schema: extendedSchema });
+    const firstDevBundled = readFileSync(join(folder, "bundled.ts"), "utf8");
+    expect(
+      readdirSync(folder)
+        .filter((name) => name !== "bundled.ts")
+        .sort(),
+      "dev mode adds no committed files"
+    ).toEqual(beforeFiles);
+    expect(
+      readFileSync(join(folder, "meta", "_journal.json"), "utf8"),
+      "dev mode preserves committed journal"
+    ).toBe(beforeJournalText);
+    expect(
+      firstDevBundled,
+      "dev bundled.ts includes unreleased delta"
+    ).toContain("unreleased");
+    expect(
+      firstDevBundled,
+      "dev bundled.ts uses deterministic previous.when + 1"
+    ).toContain(`when: ${String(futureWhen + 1)}`);
+    generateMigrations({ migrationsDir: folder, schema: extendedSchema });
+    expect(
+      readFileSync(join(folder, "bundled.ts"), "utf8"),
+      "repeated dev generation produces byte-identical bundled.ts"
+    ).toBe(firstDevBundled);
+
+    // checkMigrations fails when unreleased schema changes exist.
+    expect(() =>
+      checkMigrations({ migrationsDir: folder, schema: extendedSchema })
+    ).toThrow("unreleased changes");
+
+    // Release mode writes 000N_v0_0_7.sql + snapshot + journal, preserving 0000_init and monotonic when.
+    const nextIndex = beforeJournal.entries.length;
+    const nextTag = `${String(nextIndex).padStart(4, "0")}_v0_0_7`;
+    const releaseFiles = generateReleaseMigration({
+      migrationsDir: folder,
+      schema: extendedSchema,
+      version: "0.0.7",
+      write: true,
+    });
+    expect(Object.keys(releaseFiles).sort()).toEqual([
+      `${nextTag}.sql`,
+      `meta/${String(nextIndex).padStart(4, "0")}_snapshot.json`,
+      "meta/_journal.json",
+    ]);
+    for (const [name, content] of beforeSql) {
+      expect(
+        readFileSync(join(folder, name), "utf8"),
+        `${name} preserved`
+      ).toBe(content);
+    }
+    const afterJournal = JSON.parse(
+      readFileSync(join(folder, "meta", "_journal.json"), "utf8")
+    ) as { entries: { idx: number; tag: string; when: number }[] };
+    expect(afterJournal.entries, "journal appended one entry").toHaveLength(
+      nextIndex + 1
+    );
+    expect(
+      afterJournal.entries.slice(0, nextIndex),
+      "prior journal entries preserved"
+    ).toEqual(beforeJournal.entries);
+    expect(afterJournal.entries.at(-1)?.tag).toBe(nextTag);
+    expect(
+      afterJournal.entries.at(-1)?.when,
+      "monotonic timestamp under clock skew"
+    ).toBe(futureWhen + 1);
+    expect(releaseFiles[`${nextTag}.sql`]).toContain(
+      "marbles_incremental_probe"
+    );
+    expect(releaseFiles[`${nextTag}.sql`]).not.toContain("marbles_workspaces");
+
+    // checkMigrations passes once the release migration is committed.
+    expect(() =>
+      checkMigrations({ migrationsDir: folder, schema: extendedSchema })
+    ).not.toThrow();
+
+    // Release mode is a no-op when schema is unchanged.
+    expect(
+      generateReleaseMigration({
+        migrationsDir: folder,
+        schema: extendedSchema,
+        version: "0.0.8",
+      }),
+      "no-op release returns empty map"
+    ).toEqual({});
+
+    // Renaming a column without a TTY causes drizzle-kit to exit 0 without "No schema changes"; must throw loudly.
+    const renamedSchema = join(dir, "schema-renamed.ts");
+    writeFileSync(
+      renamedSchema,
+      `export * from ${JSON.stringify(join(SRC, "database/schema.ts"))};
+import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
+export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", {
+  id: text("id").primaryKey(),
+  summary: text("summary").notNull(),
+});
+`
+    );
+    expect(() =>
+      generateReleaseMigration({
+        migrationsDir: folder,
+        schema: renamedSchema,
+        version: "0.0.8",
+      })
+    ).toThrow("No schema changes");
+
+    // Reopening the existing DB applies only 000N_v0_0_7, preserves rows, and reopens cleanly.
+    const upgraded = await initializeDatabase(file, { migrations: folder });
+    try {
+      expect(await applied(upgraded.database)).toBe(
+        afterJournal.entries.length
+      );
+      expect(await rows(upgraded.database)).toBe(1);
+      await upgraded.database.run(
+        sql`INSERT INTO marbles_incremental_probe (id, note) VALUES ('p1', 'ok')`
+      );
+    } finally {
+      upgraded.close();
+    }
+
+    const reopened = await initializeDatabase(file, { migrations: folder });
+    try {
+      expect(await applied(reopened.database)).toBe(
+        afterJournal.entries.length
+      );
+      const [probe] = await reopened.database.values<[string, string]>(
+        sql`SELECT id, note FROM marbles_incremental_probe`
+      );
+      expect([probe?.[0], probe?.[1]]).toEqual(["p1", "ok"]);
+    } finally {
+      reopened.close();
+    }
   }, 60_000);
 });

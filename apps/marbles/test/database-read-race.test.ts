@@ -1,9 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdtempSync,
-  readFileSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -11,11 +9,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { MIGRATIONS } from "~/database/migrate";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase, readDatabase } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
 import { recordSpawned } from "~/process/spawned";
+import { withProbeMigrationFolder } from "./helpers/migrations";
 
 const race = vi.hoisted(() => ({
   before: undefined as (() => Promise<void>) | undefined,
@@ -132,21 +130,7 @@ it("survives the last writer closing between its open and its first read", async
 
   expect(await readDatabase(file, ids)).toEqual(["a"]);
 
-  const next = join(dir, "migrations-next");
-  cpSync(MIGRATIONS, next, { recursive: true });
-  const journal = JSON.parse(
-    readFileSync(join(next, "meta", "_journal.json"), "utf8")
-  ) as { entries: { tag: string; when: number }[] };
-  const last = journal.entries.at(-1);
-  if (last === undefined) {
-    throw new Error("no migrations are committed");
-  }
-  journal.entries.push({ ...last, tag: "9999_probe", when: last.when + 1 });
-  writeFileSync(join(next, "meta", "_journal.json"), JSON.stringify(journal));
-  writeFileSync(
-    join(next, "9999_probe.sql"),
-    "CREATE TABLE `marbles_probe` (`id` text PRIMARY KEY NOT NULL);"
-  );
+  const next = withProbeMigrationFolder(dir);
   const opened = await initializeDatabase(file, { migrations: next });
   try {
     await opened.database.insert(marblesWorkspaces).values({

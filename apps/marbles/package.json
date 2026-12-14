@@ -73,8 +73,10 @@
   ],
   "scripts": {
     "build": "rm -rf dist && bun run db:generate && tsdown",
-    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations",
+    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations/bundled.ts",
+    "db:check": "bun drizzle.generate.ts --check",
     "db:generate": "bun drizzle.generate.ts",
+    "db:release": "bun drizzle.generate.ts --write --release",
     "dev": "bun run --no-env-file --watch src/cli.ts",
     "mcp": "bun run --no-env-file src/cli.ts mcp",
     "prepack": "bun run build",

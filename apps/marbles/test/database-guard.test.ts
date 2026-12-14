@@ -1,16 +1,10 @@
-import {
-  cpSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Tasks } from "@foundry/tasks";
 import { tasks as taskRows } from "@foundry/tasks/store/tables";
 import { afterEach, describe, expect, it } from "vitest";
-import { IncompatibleDatabaseError, MIGRATIONS } from "~/database/migrate";
+import { IncompatibleDatabaseError } from "~/database/migrate";
 import {
   initializeDatabase,
   openHostDatabase,
@@ -21,6 +15,7 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { insideState, workspaceState } from "~/state/workspace";
+import { withProbeMigrationFolder } from "./helpers/migrations";
 
 const roots: string[] = [];
 
@@ -31,23 +26,9 @@ afterEach(() => {
 });
 
 function newerMigrations(dir: string): string {
-  const folder = join(dir, "migrations-next");
-  cpSync(MIGRATIONS, folder, { recursive: true });
-  const path = join(folder, "meta", "_journal.json");
-  const journal = JSON.parse(readFileSync(path, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  const last = journal.entries.at(-1);
-  if (last === undefined) {
-    throw new Error("no migrations are committed");
-  }
-  journal.entries.push({ ...last, tag: "9999_probe", when: last.when + 1 });
-  writeFileSync(path, JSON.stringify(journal));
-  writeFileSync(
-    join(folder, "9999_probe.sql"),
-    "CREATE TABLE `probe` (`id` text PRIMARY KEY NOT NULL);\n"
-  );
-  return folder;
+  return withProbeMigrationFolder(dir, {
+    sql: "CREATE TABLE `probe` (`id` text PRIMARY KEY NOT NULL);\n",
+  });
 }
 
 function incompatible(error: unknown): boolean {

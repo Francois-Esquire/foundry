@@ -1,18 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { Tasks } from "@foundry/tasks";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { MIGRATIONS } from "~/database/migrate";
 import { initializeDatabase } from "~/database/open";
 import { TaskStorageError } from "~/database/tasks";
 import { stateDatabase } from "~/layout";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
+import { withProbeMigrationFolder } from "./helpers/migrations";
 import { testMachine } from "./helpers/records";
 
 const SRC = resolve("src");
@@ -46,22 +46,9 @@ function marbles(home: TestHome, ...argv: readonly string[]) {
 }
 
 async function newerDatabase(state: string): Promise<void> {
-  const folder = join(state, "..", "migrations-next");
-  cpSync(MIGRATIONS, folder, { recursive: true });
-  const path = join(folder, "meta", "_journal.json");
-  const journal = JSON.parse(readFileSync(path, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  const last = journal.entries.at(-1);
-  if (last === undefined) {
-    throw new Error("no migrations are committed");
-  }
-  journal.entries.push({ ...last, tag: "9999_probe", when: last.when + 1 });
-  writeFileSync(path, JSON.stringify(journal));
-  writeFileSync(
-    join(folder, "9999_probe.sql"),
-    "CREATE TABLE `probe` (`id` text PRIMARY KEY NOT NULL);\n"
-  );
+  const folder = withProbeMigrationFolder(join(state, ".."), {
+    sql: "CREATE TABLE `probe` (`id` text PRIMARY KEY NOT NULL);\n",
+  });
   (
     await initializeDatabase(stateDatabase(state), { migrations: folder })
   ).close();

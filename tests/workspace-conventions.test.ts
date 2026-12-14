@@ -32,7 +32,7 @@ const CLEAN_FORBIDDEN_SEGMENT =
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const ALLOWED_CLEAN_SCRIPTS: Readonly<Record<string, string>> = {
-  "apps/marbles": "src/database/migrations",
+  "apps/marbles": "src/database/migrations/bundled.ts",
 };
 
 const ALL_WORKSPACES = workspaceDirs();
