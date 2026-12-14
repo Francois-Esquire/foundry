@@ -4,10 +4,18 @@ The build runs through `tsdown` (`tsdown.config.ts`), combining all public
 entries and declarations within the default Node heap budget.
 
 Marbles is published as a standalone package. Its build inlines the Foundry
-workspace packages, but leaves third-party imports external. Keep their
-third-party runtime dependencies in this package's `dependencies`, even when
-Marbles source does not import them directly or a build tree-shakes a path.
-Optional features may use an explicitly declared optional peer dependency.
+workspace packages along with heavy/internal pure-JS runtime dependencies
+(`effect`, `drizzle-orm`, `@modelcontextprotocol/sdk`, `@noble/hashes`,
+`@ai-sdk/openai-compatible`, `croner`, `ignore`) into tree-shaken vendor chunks
+(`dist/vendor.js` for portable deps, `dist/vendor-node.js` for Node-only deps).
+Keep those bundled dependencies in `devDependencies` (never `dependencies`) and
+maintain their full verbatim copyright notices and license texts in
+`LICENSE.vendors`. Keep all remaining external runtime dependencies (native
+bindings, React/OpenTUI, and public `.d.ts`/authoring contracts like `ai`,
+`zod`, `evlog`, `@ai-sdk/mcp`, `@ai-sdk/provider`, `@types/node`) in
+`dependencies`, even when Marbles source does not import them directly or a
+build tree-shakes a path. Optional features may use an explicitly declared
+optional peer dependency.
 
 The root `packageExtensions` repairs OpenTUI's omitted optional DevTools
 metadata and makes bun-ffi-structs' TypeScript peer optional. Keep these
@@ -37,9 +45,9 @@ extra npm packages. Discovery checks `@anthropic-ai/claude-agent-sdk` resolution
 and `claude` on `PATH` before offering Claude Code, and checks the CLI binary
 directly for Codex and Pi; execution loads `@anthropic-ai/claude-agent-sdk` on
 demand.
-`@modelcontextprotocol/sdk` is a runtime dependency: `marbles mcp` serves
-MCP over STDIO with it, and it also satisfies a required Claude Agent SDK
-peer.
+`@modelcontextprotocol/sdk` is bundled into `dist/vendor-node.js` for
+`marbles mcp` (STDIO MCP server) and declared in `devDependencies`; users
+installing `@anthropic-ai/claude-agent-sdk` satisfy its MCP peer separately.
 The `evlog` exception covers imports in the bundled models and workflows code.
 The `croner` exception covers the bundled scheduling package, which reads
 calendar cadences with it.

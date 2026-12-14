@@ -14,6 +14,7 @@ import {
   TaskError,
   type TaskErrorCode,
 } from "@foundry/tasks";
+import { distUrl } from "~/dist-layout";
 import type { Layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type {
@@ -182,12 +183,10 @@ const RETRY_MS = 100;
 const LOG_FILE = "daemon.log";
 
 function daemonEntry(): string {
-  return fileURLToPath(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./daemon-entry.ts" : "./daemon.js",
-      import.meta.url
-    )
-  );
+  if (import.meta.url.endsWith(".ts")) {
+    return fileURLToPath(new URL("./daemon-entry.ts", import.meta.url));
+  }
+  return fileURLToPath(distUrl(import.meta.url, "daemon.js"));
 }
 
 function sleep(ms: number): Promise<void> {

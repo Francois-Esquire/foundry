@@ -101,6 +101,7 @@ export type TaskHandler = (context: QueueHandlerContext) => Promise<RunOutcome>;
 
 export interface RunQueueOptions {
   readonly attempts?: Attempts;
+  /** @internal */
   readonly createClient?: (options: QueueClientOptions) => QueueClient;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;

@@ -35,7 +35,7 @@ import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 import { DURABLE_SOURCE } from "~/lib/runs/durable";
 import type { RunQueue } from "~/lib/runs/queue";
 import { runStoreEffect } from "~/lib/runs/records";
-import type { RunStore } from "~/lib/runs/store";
+import { openRunStore, type RunStore } from "~/lib/runs/store";
 
 export type {
   ExecutionObservation,
@@ -576,7 +576,7 @@ export async function readExecutionFromStores(
   executionStore: Pick<ExecutionStore, "get">,
   id: string
 ): Promise<ExecutionRun | null> {
-  const queue = await runStore.open(() => undefined);
+  const queue = await openRunStore(runStore, () => undefined);
   const [run, stored] = await Promise.all([
     runStoreEffect(queue.getRun(id as RunId)),
     executionStore.get(id),

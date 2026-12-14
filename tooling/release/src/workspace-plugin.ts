@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Commit, Strategy } from "release-please";
 import type {
   CandidateReleasePullRequest,
@@ -11,6 +13,61 @@ import { PackageJson } from "release-please/build/src/updaters/node/package-json
 import { bundledPaths, readReleaseCommits } from "./history";
 import { libraryGroup } from "./library-group";
 import { discoverWorkspaces } from "./release";
+
+const PACKAGE_JSON_SUFFIX = "/package.json";
+const REGEX_META = /[.*+?^${}()|[\]\\]/g;
+
+function escapeRegex(value: string): string {
+  return value.replace(REGEX_META, "\\$&");
+}
+
+function updateBunLockVersions(
+  content: string,
+  versions: ReadonlyMap<string, string>
+): string {
+  let updated = content;
+  for (const [workspace, version] of versions) {
+    const pattern = new RegExp(
+      `("${escapeRegex(workspace)}": \\{\\n(?:[ \\t]*"[^"]+": [^{}\\n]*\\n)*?[ \\t]*"version": ")([^"]+)(")`,
+      "m"
+    );
+    updated = updated.replace(pattern, `$1${version}$3`);
+  }
+  return updated;
+}
+
+function appendBunLockUpdate(
+  root: string,
+  path: string,
+  pullRequest: CandidateReleasePullRequest["pullRequest"]
+): void {
+  if (!(pullRequest.version && existsSync(join(root, "bun.lock")))) {
+    return;
+  }
+  const nextVersion = pullRequest.version.toString();
+  const versions = new Map<string, string>();
+  for (const update of pullRequest.updates) {
+    if (update.path.endsWith(PACKAGE_JSON_SUFFIX)) {
+      versions.set(
+        update.path.slice(0, -PACKAGE_JSON_SUFFIX.length),
+        nextVersion
+      );
+    }
+  }
+  if (versions.size === 0 && path !== ".") {
+    versions.set(path, nextVersion);
+  }
+  if (versions.size > 0) {
+    pullRequest.updates.push({
+      createIfMissing: false,
+      path: "bun.lock",
+      updater: {
+        updateContent: (content) =>
+          content === undefined ? "" : updateBunLockVersions(content, versions),
+      },
+    });
+  }
+}
 
 export class WorkspacePlugin extends ManifestPlugin {
   private readonly root: string;
@@ -82,7 +139,7 @@ export class WorkspacePlugin extends ManifestPlugin {
       }
     }
     const releases = await this.libraries.run(candidates);
-    for (const { pullRequest } of releases) {
+    for (const { path, pullRequest } of releases) {
       const manifest = pullRequest.updates.find(
         (update) => update.path === ".release-please-manifest.json"
       );
@@ -93,6 +150,7 @@ export class WorkspacePlugin extends ManifestPlugin {
             `${JSON.stringify(JSON.parse(updater.updateContent(content)), null, 2)}\n`,
         };
       }
+      appendBunLockUpdate(this.root, path, pullRequest);
     }
     return releases;
   }

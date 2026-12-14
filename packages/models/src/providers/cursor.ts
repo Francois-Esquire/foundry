@@ -56,6 +56,7 @@ export {
 
 export interface CursorProviderConfig {
   readonly apiKey?: string;
+  readonly argv?: readonly string[];
   readonly available?: boolean;
   readonly credentialsPath?: string;
   readonly executable?: string;
@@ -74,6 +75,7 @@ export function cursorProvider(options: CursorProviderOptions): Provider {
   const config = options.config ?? {};
   const textGenerator = createCursorTextGenerator({
     ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
+    ...(config.argv === undefined ? {} : { argv: config.argv }),
     ...(config.credentialsPath === undefined
       ? {}
       : { credentialsPath: config.credentialsPath }),

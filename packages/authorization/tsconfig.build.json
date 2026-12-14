@@ -5,5 +5,8 @@
     "dist",
     "src/test/**/*.test.ts",
     "src/test/setup*.ts"
-  ]
+  ],
+  "compilerOptions": {
+    "tsBuildInfoFile": "./.cache/tsbuildinfo.build.json"
+  }
 }

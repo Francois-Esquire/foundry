@@ -12,14 +12,13 @@ import {
 } from "~/database/migrate-core";
 import { BUNDLED_MIGRATIONS } from "~/database/migrations/bundled";
 import type { StoreDatabase } from "~/database/types";
+import { distUrl } from "~/dist-layout";
 
 export type { SchemaState, ShippedMigration } from "~/database/migrate-core";
 // biome-ignore lint/performance/noBarrelFile: Node migration entry point keeps the error its existing callers catch.
 export { IncompatibleDatabaseError } from "~/database/migrate-core";
 
-export const MIGRATIONS = fileURLToPath(
-  new URL("./migrations", import.meta.url)
-);
+export const MIGRATIONS = fileURLToPath(distUrl(import.meta.url, "migrations"));
 
 export function shippedMigrations(
   folder: string = MIGRATIONS

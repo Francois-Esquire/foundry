@@ -20,8 +20,11 @@
     "noEmit": true
   },
   "exclude": [
+    "${configDir}/.cache",
+    "${configDir}/.turbo",
     "${configDir}/node_modules",
     "${configDir}/build",
-    "${configDir}/dist"
+    "${configDir}/dist",
+    "${configDir}/coverage"
   ]
 }

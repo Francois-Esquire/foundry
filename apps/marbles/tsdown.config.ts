@@ -84,6 +84,7 @@ function writeDtsTsconfig(): string {
         compilerOptions: {
           incremental: false,
           paths,
+          stripInternal: true,
         },
         extends: "../tsconfig.json",
         include: [
@@ -99,13 +100,38 @@ function writeDtsTsconfig(): string {
 }
 
 const WORKSPACE_PACKAGE = /^@foundry(?:\.sh)?\//;
-const EXTERNAL_PACKAGE = /^(?!@foundry(?:\.sh)?\/)[^./~]/;
+
+const PACKAGE_MANIFEST = JSON.parse(
+  readFileSync(resolve(PACKAGE_ROOT, "package.json"), "utf8")
+) as {
+  dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+};
+
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const EXTERNAL_PACKAGES = [
+  /^node:/,
+  ...Object.keys({
+    ...PACKAGE_MANIFEST.dependencies,
+    ...PACKAGE_MANIFEST.peerDependencies,
+  }).map((name) => new RegExp(`^${escapeRegex(name)}(?:/|$)`)),
+];
+
+const PORTABLE_VENDOR_PATH =
+  /node_modules[/\\](?:effect|@ai-sdk[/\\]openai-compatible|@ai-sdk[/\\]provider-utils|croner|ignore|fast-check|pure-rand|eventsource-parser)[/\\]/;
+const NODE_VENDOR_PATH = /node_modules[/\\](?!@noble[/\\]hashes[/\\])/;
+const TUI_PATH = /apps[/\\]marbles[/\\]src[/\\](?:components|tui|state)[/\\]/;
+
+const NAMED_ROOT_CHUNKS = new Set(["vendor", "vendor-node"]);
+const NAMED_SUB_CHUNKS = new Set(["tui"]);
 
 const SHARED = {
   clean: false,
   deps: {
     alwaysBundle: [WORKSPACE_PACKAGE],
-    neverBundle: [EXTERNAL_PACKAGE],
+    neverBundle: EXTERNAL_PACKAGES,
     onlyBundle: false as const,
   },
   fixedExtension: false,
@@ -123,25 +149,20 @@ export default defineConfig(() => {
       alias: selfImports,
       dts: false,
       entry: {
+        cli: "./src/cli.ts",
+        daemon: "./src/process/daemon-entry.ts",
+        generation: "./src/process/generation.ts",
         index: "./src/authoring/index.ts",
         lib: "./src/entries/lib.ts",
         providers: "./src/authoring/providers.ts",
-      },
-      outputOptions: {
-        chunkFileNames: "portable-[hash].js",
-      },
-      platform: "neutral",
-    },
-    {
-      ...SHARED,
-      alias: selfImports,
-      dts: false,
-      entry: {
-        cli: "./src/cli.ts",
-        "cursor-worker": "./src/host/local/cursor-worker.ts",
-        daemon: "./src/process/daemon-entry.ts",
-        generation: "./src/process/generation.ts",
+        "workers/cursor": "./src/host/local/cursor-worker.ts",
         ...providerEntries,
+      },
+      inputOptions: {
+        preserveEntrySignatures: "allow-extension",
+        resolve: {
+          mainFields: ["module", "main"],
+        },
       },
       onSuccess: () => {
         cpSync(
@@ -154,9 +175,37 @@ export default defineConfig(() => {
         );
       },
       outputOptions: {
-        chunkFileNames: "node-[hash].js",
+        chunkFileNames: (chunk) => {
+          if (NAMED_ROOT_CHUNKS.has(chunk.name)) {
+            return "[name].js";
+          }
+          if (NAMED_SUB_CHUNKS.has(chunk.name)) {
+            return "chunks/[name].js";
+          }
+          return "chunks/[name]-[hash].js";
+        },
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor",
+              priority: 50,
+              test: PORTABLE_VENDOR_PATH,
+            },
+            {
+              name: "vendor-node",
+              priority: 40,
+              test: NODE_VENDOR_PATH,
+            },
+            {
+              includeDependenciesRecursively: false,
+              name: "tui",
+              priority: 30,
+              test: TUI_PATH,
+            },
+          ],
+        },
       },
-      platform: "node",
+      platform: "neutral",
     },
     {
       ...SHARED,
@@ -175,6 +224,9 @@ export default defineConfig(() => {
         lib: "./src/entries/lib.ts",
         providers: "./src/authoring/providers.ts",
         ...providerEntries,
+      },
+      outputOptions: {
+        chunkFileNames: "chunks/[name]-[hash].d.ts",
       },
       tsconfig: dtsTsconfig,
     },

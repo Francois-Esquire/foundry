@@ -56,5 +56,31 @@
   "editor.codeActionsOnSave": {
     "source.fixAll.biome": "explicit",
     "source.organizeImports.biome": "explicit"
+  },
+  "files.watcherExclude": {
+    "**/.blume/**": true,
+    "**/.cache/**": true,
+    "**/.evlog/**": true,
+    "**/.turbo/**": true,
+    "**/.vitest/**": true,
+    "**/.worktrees/**": true,
+    "**/build/**": true,
+    "**/coverage/**": true,
+    "**/dist/**": true,
+    "**/target/**": true
+  },
+  "search.exclude": {
+    "**/.blume/**": true,
+    "**/.cache/**": true,
+    "**/.evlog/**": true,
+    "**/.turbo/**": true,
+    "**/.vitest/**": true,
+    "**/.worktrees/**": true,
+    "**/build/**": true,
+    "**/bun.lock": true,
+    "**/Cargo.lock": true,
+    "**/coverage/**": true,
+    "**/dist/**": true,
+    "**/target/**": true
   }
 }
