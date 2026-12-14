@@ -22,12 +22,15 @@ export type PortableWorkspace = Pick<
   | "files"
   | "id"
   | "read"
+  | "readBytes"
+  | "readText"
   | "refresh"
   | "registration"
   | "save"
   | "scan"
   | "source"
   | "summary"
+  | "write"
 > & {
   readonly git?: WorkspaceGit;
   readonly root: string;

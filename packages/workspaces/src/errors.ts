@@ -90,9 +90,13 @@ export class WorkspaceSourceUnavailableError extends WorkspaceError {
   }
 }
 
-export function sourceIssueFor(cause: unknown): WorkspaceSourceIssue {
+export function isPermissionError(cause: unknown): boolean {
   const code = errorCode(cause);
-  return code === "EACCES" || code === "EPERM" ? "unreadable" : "scan-failed";
+  return code === "EACCES" || code === "EPERM";
+}
+
+export function sourceIssueFor(cause: unknown): WorkspaceSourceIssue {
+  return isPermissionError(cause) ? "unreadable" : "scan-failed";
 }
 
 export function rootIssueFor(cause: unknown): WorkspaceSourceIssue {

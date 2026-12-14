@@ -400,14 +400,22 @@ models.available({ provider: "codex", model: "gpt-5.6-sol" });
 
 ```ts
 export const docs = workspace({ path: "../docs" });
-const current = workspace.current;
-const loaded = await workspace.load({ path: "../docs" });
+
+export const checkNotes = step("check-notes").do(async () => {
+  const notes = await workspace.readText("notes.md");
+  const loaded = await workspace.load({ path: "../docs" });
+  return { hasNotes: notes !== null, loadedRoot: loaded.root };
+});
 ```
 
-- Operations: `root`, `files()`, `entries()`, `read(fileId)`,
-  `save({ fileId, text, expectedDigest? })`, `createFile({ path, text })`,
-  `refresh()`, `scan()`, `summary()`, `git` (`status`, `diff`, `hasBranch`,
-  `withWorktree`, `worktree`).
+- Operations (available directly on `workspace`, `workspace.current`, declared
+  `workspace({ path })`, and `await workspace.load(...)`): `root`, `files()`,
+  `entries()`, `read(pathOrId)`, `readText(path)`, `readBytes(path)`,
+  `write(path, data)`, `save({ fileId, text, expectedDigest })`,
+  `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`, and `git`
+  (`status`, `diff`, `hasBranch`, `withWorktree`, `worktree`).
+- `workspace.current` remains available as an alias for the current workspace
+  handle.
 - Observable via `observe(workspace, ...)`.
 
 ### `sandbox`

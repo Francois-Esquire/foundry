@@ -190,6 +190,95 @@ describe.each(stores)("workspaces on the %s store", (_, open) => {
         kind: "text",
         text: "hello\n",
       });
+      expect(await notes.read("README.md"), "read by path").toMatchObject({
+        kind: "text",
+        text: "hello\n",
+      });
+      expect(await notes.readText("README.md"), "readText existing").toBe(
+        "hello\n"
+      );
+      expect(await notes.readText("missing.md"), "readText missing").toBeNull();
+      expect(
+        (await notes.readBytes("logo.png"))?.byteLength,
+        "readBytes binary"
+      ).toBe(6);
+      expect(
+        await notes.readBytes("missing.bin"),
+        "readBytes missing"
+      ).toBeNull();
+      await expect(
+        notes.readText("logo.png"),
+        "readText rejects binary"
+      ).rejects.toThrow("not valid UTF-8 text");
+      await expect(
+        notes.readText("../escape.txt"),
+        "readText rejects escape"
+      ).rejects.toThrow("Invalid relative workspace path");
+      await notes.write("draft.md", "v1\n");
+      expect(await notes.readText("draft.md"), "write creates text file").toBe(
+        "v1\n"
+      );
+      await notes.write("draft.md", "v2\n");
+      expect(
+        await notes.readText("draft.md"),
+        "write overwrites text file"
+      ).toBe("v2\n");
+      await notes.write("nested/dir/note.md", "deep\n");
+      expect(
+        await notes.readText("nested/dir/note.md"),
+        "write creates missing parent directories"
+      ).toBe("deep\n");
+      const rawBytes = new Uint8Array([0x00, 0xff, 0x10, 0x80]);
+      await notes.write("nested/dir/blob.bin", rawBytes);
+      expect(
+        await notes.readBytes("nested/dir/blob.bin"),
+        "write creates binary file"
+      ).toEqual(rawBytes);
+      const updatedBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+      await notes.write("nested/dir/blob.bin", updatedBytes);
+      expect(
+        await notes.readBytes("nested/dir/blob.bin"),
+        "write overwrites binary file"
+      ).toEqual(updatedBytes);
+      await expect(
+        notes.write("../escape.txt", "nope"),
+        "write rejects escape"
+      ).rejects.toThrow("Invalid relative workspace path");
+      const outsideDir = await makeRoot({ "secret.txt": "outside\n" });
+      await symlink(outsideDir, join(notesRoot, "escape-dir"));
+      await symlink(
+        join(outsideDir, "secret.txt"),
+        join(notesRoot, "escape-leaf.txt")
+      );
+      await expect(
+        notes.write("escape-dir/pwn.txt", "nope"),
+        "write rejects symlinked parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("escape-dir/sub/pwn.txt", "nope"),
+        "write rejects nested path under symlinked parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("escape-leaf.txt", "nope"),
+        "write rejects symlinked leaf"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.readBytes("escape-leaf.txt"),
+        "readBytes rejects symlinked leaf"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      await expect(
+        notes.write("draft.md/child.txt", "nope"),
+        "write rejects non-directory parent"
+      ).rejects.toThrow(InvalidWorkspaceInputError);
+      expect(
+        await readFile(join(outsideDir, "secret.txt"), "utf8"),
+        "outside target untouched"
+      ).toBe("outside\n");
+      await rm(join(notesRoot, "escape-dir"));
+      await rm(join(notesRoot, "escape-leaf.txt"));
+      await rm(join(notesRoot, "draft.md"));
+      await rm(join(notesRoot, "nested"), { recursive: true });
+      await notes.refresh();
       expect(
         await notes.read(fileAt(notesFiles, "logo.png").id),
         "read binary"

@@ -79,7 +79,12 @@ async function writeSibling(
 
 export const nodeFileSystem: Storage &
   SymlinkStorageReader &
-  StorageFileCreator = {
+  StorageFileCreator & {
+    createDirectory(path: string): Promise<void>;
+  } = {
+  async createDirectory(path) {
+    await mkdir(path);
+  },
   async createFile(path, bytes) {
     const temp = await writeSibling(path, bytes);
     try {

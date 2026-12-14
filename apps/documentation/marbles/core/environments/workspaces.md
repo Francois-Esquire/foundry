@@ -1,29 +1,38 @@
 ---
 title: Workspaces
-description: Read project files with workspace.current, declare sibling repositories, and isolate workflow changes in declarative or scoped Git worktrees.
+description: Read and write project files directly with workspace, declare sibling repositories, and isolate workflow changes in declarative or scoped Git worktrees.
 ---
 
 A `workspace` represents a directory Marbles operates on, backed by
 [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md).
 
-## The current workspace (`workspace.current`)
+## The current workspace (`workspace`)
 
-With the default `.foundry/marbles/` folder, `workspace.current` points to the
-project root above `.foundry`:
+With the default `.foundry/marbles/` folder, `workspace` targets the project
+root above `.foundry` directly (and `workspace.current` remains available as an
+alias):
 
 ```ts
 import { step, workspace } from "@foundry.sh/marbles";
 
 export const listFiles = step("list-files").do(async () => {
-  const files = await workspace.current.files();
-  return files.map((file) => file.path);
+  const files = await workspace.files();
+  const notes = await workspace.readText("notes.md");
+  return { count: files.length, hasNotes: notes !== null };
 });
 ```
 
-Available operations on a workspace handle include `root`, `files()`,
-`entries()`, `read(fileId)`, `save({ fileId, text, expectedDigest? })`,
-`createFile({ path, text })`, `refresh()`, `scan()`, `summary()`, and `git`
-(`status`, `diff`, `hasBranch`, `withWorktree`, `worktree`).
+Available operations on `workspace` (and any workspace handle) include:
+
+- **Direct file access by repo-relative path:** `readText(path)` (returns
+  `string | null`), `readBytes(path)` (returns `Uint8Array | null`), and
+  `write(path, data)` (`string | Uint8Array`, creating missing parent
+  directories).
+- **Catalog & inspection:** `root`, `files()`, `entries()`, `read(pathOrId)`,
+  `save({ fileId, text, expectedDigest })`, `createFile({ path, text })`,
+  `refresh()`, `scan()`, `summary()`.
+- **Git & worktrees:** `git` (`status`, `diff`, `hasBranch`, `withWorktree`,
+  `worktree`).
 
 ## Additional workspaces (`workspace({ path })`)
 
@@ -67,7 +76,7 @@ workflow("fix-issue")
 ```
 
 Every step in the run inherits that worktree via `run.cwd`, `run.worktree`,
-and `workspace.current`.
+and `workspace`.
 
 ### 2. Scoped worktree inside a step (`withWorktree`)
 
@@ -75,7 +84,7 @@ and `workspace.current`.
 import { run, step, workspace } from "@foundry.sh/marbles";
 
 export const inspectCommit = step("inspect-commit").do(() =>
-  workspace.current.git.withWorktree({ base: "HEAD" }, async (checkout) => {
+  workspace.git.withWorktree({ base: "HEAD" }, async (checkout) => {
     const result = await run.exec(["git", "rev-parse", "HEAD"]);
     return { revision: result.stdout.trim(), checkout: checkout.root };
   })
