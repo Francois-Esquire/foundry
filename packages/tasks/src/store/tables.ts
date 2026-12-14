@@ -58,4 +58,24 @@ export const taskDependencies = sqliteTable(
   ]
 );
 
-export const taskTables = [tasks, taskDependencies] as const;
+export const taskMetadata = sqliteTable(
+  "task_metadata",
+  {
+    key: text("key").notNull(),
+    scope: text("scope").notNull(),
+    taskId: text("task_id").$type<TaskId>().notNull(),
+    value: text("value").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.taskId, table.key] }),
+    index("task_metadata_scope_key_value").on(
+      table.scope,
+      table.key,
+      table.value,
+      table.taskId
+    ),
+    index("task_metadata_key_value").on(table.key, table.value, table.taskId),
+  ]
+);
+
+export const taskTables = [tasks, taskDependencies, taskMetadata] as const;

@@ -42,6 +42,7 @@ import {
   childrenOf,
   expand,
   expandAll,
+  hasMetadata,
   hasTags,
   ordered,
   requireDepth,
@@ -98,11 +99,14 @@ export class Tasks {
 
   async ready(query: ReadyQuery = {}): Promise<Page<Task, number>> {
     const snapshot = await this.#transaction((store) =>
-      loadReadySnapshot(store, this.#parentGate)
+      loadReadySnapshot(store, this.#parentGate, query.metadata)
     );
     const readyIds = readyTaskIds(snapshot, { parentGate: this.#parentGate });
     const ready = ordered(snapshot.tasks).filter(
-      (task) => readyIds.has(task.id) && hasTags(task, query.tags)
+      (task) =>
+        readyIds.has(task.id) &&
+        hasTags(task, query.tags) &&
+        hasMetadata(task, query.metadata)
     );
     return sliceRanked(ready, pageLimit(query.limit), query.cursor ?? 0);
   }

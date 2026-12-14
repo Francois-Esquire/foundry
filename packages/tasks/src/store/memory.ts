@@ -2,6 +2,7 @@ import { ownedWrite } from "@foundry/lib/plain-json";
 import { checkExpectedRevisions } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
 import { TaskConflictError, TaskRevisionConflictError } from "../errors";
+import { hasMetadata } from "../queries";
 import type { Task, TaskDependency, TaskId, TaskStoreWrite } from "../schema";
 import { DEFAULT_TASK_SCOPE, edgeKey } from "../schema";
 import type { TaskStore, TaskStoreListQuery } from "./index";
@@ -111,7 +112,8 @@ export class MemoryTaskStore implements TaskStore {
           (query.status === undefined || task.status === query.status) &&
           (query.parentId === undefined || task.parentId === query.parentId) &&
           (query.pathPrefix === undefined ||
-            task.path.startsWith(query.pathPrefix))
+            task.path.startsWith(query.pathPrefix)) &&
+          hasMetadata(task, query.metadata)
       );
       return Promise.resolve(filtered.map((task) => structuredClone(task)));
     });

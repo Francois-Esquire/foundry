@@ -1,3 +1,4 @@
+import type { MetadataQuery } from "../queries";
 import type {
   Task,
   TaskDependency,
@@ -10,6 +11,7 @@ export type { TaskSnapshot, TaskStoreWrite } from "../schema";
 
 export interface TaskStoreListQuery {
   readonly ids?: readonly TaskId[];
+  readonly metadata?: MetadataQuery;
   readonly parentId?: TaskId | null;
   readonly pathPrefix?: string;
   readonly scope?: string;
