@@ -24,6 +24,7 @@ import {
   FEED_INPUT_KIND,
   FEED_POST_EVENT,
   feedPayload,
+  parseArtifactMediaRef,
 } from "~/lib/feed/entry";
 import {
   createRunArtifact,
@@ -401,6 +402,21 @@ function collectMediaPaths(entry: FeedPushInput): readonly string[] {
   return [...(entry.images ?? []), ...videoPaths, ...(entry.media ?? [])];
 }
 
+async function verifyExplicitLink(
+  link: RunArtifactLink,
+  active: ActiveStepExecution
+): Promise<RunArtifactLink> {
+  const content = await active.bindings
+    .artifacts(active.managerArgs)
+    .getContent(link.contentId);
+  if (content === null || content.artifactId !== link.artifactId) {
+    throw new Error(
+      `feed.push(): artifact content "${link.contentId}" does not belong to artifact "${link.artifactId}"`
+    );
+  }
+  return link;
+}
+
 async function resolveFeedArtifact(
   input: FeedArtifactInput,
   active: ActiveStepExecution
@@ -412,10 +428,16 @@ async function resolveFeedArtifact(
     return await input.resolve();
   }
   if (isRunArtifactLink(input)) {
-    return { artifactId: input.artifactId, contentId: input.contentId };
+    return await verifyExplicitLink(
+      { artifactId: input.artifactId, contentId: input.contentId },
+      active
+    );
   }
   if (isArtifactVersion(input)) {
-    return { artifactId: input.artifactId, contentId: input.id };
+    return await verifyExplicitLink(
+      { artifactId: input.artifactId, contentId: input.id },
+      active
+    );
   }
   const ref = input as ArtifactRef;
   const latest = await active.bindings
@@ -431,6 +453,25 @@ async function resolveFeedArtifact(
     artifactId: latest.version.artifactId,
     contentId: latest.version.id,
   };
+}
+
+interface RecordedFeedPush {
+  readonly artifact: RunArtifactLink | null;
+}
+
+function recordedFeedPush(
+  active: ActiveStepExecution,
+  claimKey: string
+): RecordedFeedPush | undefined {
+  const saved = active.scope.ledger.get<unknown>(claimKey);
+  if (typeof saved !== "object" || saved === null || !("artifact" in saved)) {
+    return undefined;
+  }
+  const artifact: unknown = Reflect.get(saved, "artifact");
+  if (artifact === null) {
+    return { artifact: null };
+  }
+  return isRunArtifactLink(artifact) ? { artifact } : undefined;
 }
 
 async function artifactFilePaths(
@@ -455,24 +496,33 @@ async function artifactFilePaths(
 export async function pushFeedEntry(entry: FeedPushInput): Promise<void> {
   const active = requireExecution("feed.push()");
   const kind = entry.milestone ? "milestone" : "result";
-  const { occurrence } = active.scope.claim(active.frame, "report");
-  const resolvedArtifact =
-    entry.artifact === undefined
-      ? undefined
-      : await resolveFeedArtifact(entry.artifact, active);
+  const { key: claimKey, occurrence } = active.scope.claim(
+    active.frame,
+    "report"
+  );
+  const replayed = recordedFeedPush(active, claimKey);
+  let resolvedArtifact: RunArtifactLink | undefined;
+  if (replayed !== undefined) {
+    resolvedArtifact = replayed.artifact ?? undefined;
+  } else if (entry.artifact !== undefined) {
+    resolvedArtifact = await resolveFeedArtifact(entry.artifact, active);
+  }
   const media = collectMediaPaths(entry);
   const { resolveFeedMedia } = active.bindings;
-  let resolveMedia = resolveFeedMedia;
-  if (media.length > 0 && resolvedArtifact !== undefined) {
-    const inArtifact = await artifactFilePaths(resolvedArtifact, active);
-    resolveMedia = (path: string) => {
-      if (inArtifact.has(path)) {
-        return artifactMediaRef(path);
-      }
-      return resolveFeedMedia === undefined ? path : resolveFeedMedia(path);
-    };
-  }
-  active.ctx.emit(FEED_POST_EVENT, {
+  const inArtifact =
+    media.length > 0 && resolvedArtifact !== undefined
+      ? await artifactFilePaths(resolvedArtifact, active)
+      : new Set<string>();
+  const resolveMedia = (path: string): string => {
+    if (parseArtifactMediaRef(path) !== undefined) {
+      return path;
+    }
+    if (inArtifact.has(path)) {
+      return artifactMediaRef(path);
+    }
+    return resolveFeedMedia === undefined ? path : resolveFeedMedia(path);
+  };
+  const payload = {
     ...feedPayload(
       {
         ...(entry.caption === undefined ? {} : { body: entry.caption }),
@@ -481,8 +531,14 @@ export async function pushFeedEntry(entry: FeedPushInput): Promise<void> {
         ...(media.length === 0 ? {} : { media }),
         title: entry.title,
       },
-      resolveMedia === undefined ? undefined : { resolveMedia }
+      { resolveMedia }
     ),
     ...(resolvedArtifact === undefined ? {} : { artifact: resolvedArtifact }),
-  });
+  };
+  if (replayed === undefined) {
+    active.scope.ledger.set(claimKey, {
+      artifact: resolvedArtifact ?? null,
+    } satisfies RecordedFeedPush);
+  }
+  active.ctx.emit(FEED_POST_EVENT, payload);
 }

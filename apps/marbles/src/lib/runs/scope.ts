@@ -4,8 +4,7 @@ import type { Step, StepContext } from "@foundry/workflows/step";
 import { ambient, type ContextVariable } from "~/lib/async-context";
 import type { AnyDefinition } from "~/lib/definitions";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
-import type { RunArtifactLink, SessionRef } from "~/lib/definitions/types";
-import { recordedRunArtifact } from "~/lib/runs/artifact";
+import type { SessionRef } from "~/lib/definitions/types";
 import type {
   EnvironmentOutcome,
   RunEnvironment,
@@ -372,10 +371,6 @@ export class RunScope {
 
   work(): readonly LiveWork[] {
     return [...this.frames.values()].flatMap((frame) => frame.work.list());
-  }
-
-  recordedArtifact(): RunArtifactLink | undefined {
-    return recordedRunArtifact(this.ledger);
   }
 
   serializeArtifactWrite<T>(work: () => Promise<T>): Promise<T> {

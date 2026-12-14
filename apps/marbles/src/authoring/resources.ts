@@ -437,7 +437,7 @@ Object.defineProperties(createArtifact, {
       second?: ArtifactFiles | ArtifactFileContent | ArtifactWriteOptions,
       third?: ArtifactWriteOptions
     ): Promise<ArtifactVersion> => {
-      if (isArtifactDefinition(first)) {
+      if (isArtifactDefinition(first) && second !== undefined) {
         return artifactsManager().then((manager) =>
           manager.write(first, second as ArtifactFiles, third)
         );

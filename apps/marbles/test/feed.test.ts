@@ -520,12 +520,19 @@ describe("engine", () => {
       await run.ask.approval({ title: "Continue branch A?" });
       const files = await artifact.files();
       const bText = await artifact.readText("b.txt");
+      const versionId = run.artifact?.versionId;
+      const resolved = await run.artifact?.resolve();
       await feed.push({
         artifact,
         caption: `files=${files.join(",")}`,
         title: "After Replay",
       });
-      return { bText, files };
+      return {
+        bText,
+        files,
+        resolvedContentId: resolved?.contentId,
+        versionId,
+      };
     });
 
     const branchB = step("branch-b").do(async () => {
@@ -543,7 +550,15 @@ describe("engine", () => {
     });
 
     const launched = await engine.launch<
-      readonly [{ bText: string | undefined; files: readonly string[] }, string]
+      readonly [
+        {
+          bText: string | undefined;
+          files: readonly string[];
+          resolvedContentId: string | undefined;
+          versionId: string | undefined;
+        },
+        string,
+      ]
     >("parallel-replay", {});
 
     await expect
@@ -566,6 +581,10 @@ describe("engine", () => {
       "b.txt",
     ]);
     expect(resultA.bText, "sibling file readable after replay").toBe("from-b");
+    expect(
+      resultA.versionId,
+      "persisted versionId matches live head instead of stale frozen revision"
+    ).toBe(resultA.resolvedContentId);
 
     const post = (await store.read()).find((e) => e.title === "After Replay");
     expect(post?.body).toContain("files=a.txt,b.txt");
@@ -669,6 +688,91 @@ describe("engine", () => {
       )
     ).rejects.toThrow('cannot read artifact media "missing.png"');
     expect(diskReadCalled, "disk readMedia was never called").toBe(false);
+  });
+
+  it("preserves explicit artifact: refs, rejects mismatched artifact links, supports ambiguous 1-arg batch writes, and keeps earlier post snapshots across multi-approval replays", async () => {
+    const store = openFeed(undefined, workspace());
+    const other = artifact({ name: "other-art", type: "text/plain" });
+
+    const multi = step("multi-checks").do(async () => {
+      // #9: 1-arg ambient batch containing keys named kind/id/name/type
+      await artifact.write({
+        id: "1",
+        kind: "artifact",
+        name: "a",
+        type: "b",
+      });
+      const v1 = await artifact.write("pic.png", PNG);
+
+      // #2: explicit artifact: ref preserved through Node resolver
+      await feed.push({
+        artifact,
+        caption: "first snapshot",
+        images: ["artifact:pic.png"],
+        title: "Snapshot 1",
+      });
+
+      // #8: mismatched { artifactId, contentId } rejected
+      const otherVersion = await other.write({ "x.txt": "other" });
+      await expect(
+        feed.push({
+          artifact: { artifactId: v1.artifactId, contentId: otherVersion.id },
+          title: "Mismatched",
+        })
+      ).rejects.toThrow("does not belong to artifact");
+
+      await run.ask.approval({ key: "a1", title: "First approval?" });
+      const v2 = await artifact.write("later.txt", "after-a1");
+      await run.ask.approval({ key: "a2", title: "Second approval?" });
+      return { v1Id: v1.id, v2Id: v2.id };
+    });
+
+    const engine = await engineOver(store, {
+      askable: true,
+      collect: [other, multi],
+      print: () => undefined,
+    });
+
+    const launched = await engine.launch<{ v1Id: string; v2Id: string }>(
+      "multi-checks",
+      {}
+    );
+
+    const answerNext = async (title: string) => {
+      await expect
+        .poll(
+          async () =>
+            (await store.read()).some(
+              (e) => e.title === title && e.input?.status === "open"
+            ),
+          { timeout: 5000 }
+        )
+        .toBe(true);
+      const entry = (await store.read()).find(
+        (e) => e.title === title && e.input?.status === "open"
+      );
+      if (!entry) {
+        throw new Error(`expected open approval ${title}`);
+      }
+      await engine.answer(entry.id, "approve");
+    };
+
+    await answerNext("First approval?");
+    await answerNext("Second approval?");
+    const { v1Id, v2Id } = await launched.result;
+    expect(v2Id).not.toBe(v1Id);
+
+    const entries = await store.read();
+    const snap1 = entries.find((e) => e.title === "Snapshot 1");
+    expect(
+      snap1?.artifact?.contentId,
+      "pre-approval post retains original v1 snapshot after second replay"
+    ).toBe(v1Id);
+    expect(snap1?.media.map((m) => m.path)).toEqual(["media/pic.png"]);
+    expect(Buffer.from(snap1?.media[0]?.bytes ?? [])).toEqual(PNG);
+
+    await engine.stop();
+    await engine.dispose();
   });
 });
 

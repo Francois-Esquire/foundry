@@ -32,16 +32,13 @@ function runArtifactDefinition(
   };
 }
 
-export function recordedRunArtifact(
-  ledger: Ledger
-): (RunArtifactLink & { readonly revision?: number }) | undefined {
+function recordedRunArtifact(ledger: Ledger): RunArtifactLink | undefined {
   const saved = ledger.get<unknown>(RUN_ARTIFACT_LEDGER_KEY);
   if (typeof saved !== "object" || saved === null) {
     return undefined;
   }
   const artifactId: unknown = Reflect.get(saved, "artifactId");
   const contentId: unknown = Reflect.get(saved, "contentId");
-  const revision: unknown = Reflect.get(saved, "revision");
   if (
     typeof artifactId !== "string" ||
     artifactId.length === 0 ||
@@ -50,9 +47,7 @@ export function recordedRunArtifact(
   ) {
     return undefined;
   }
-  return typeof revision === "number"
-    ? { artifactId, contentId, revision }
-    : { artifactId, contentId };
+  return { artifactId, contentId };
 }
 
 export function isRunArtifact(value: unknown): value is RunArtifact {
@@ -214,18 +209,11 @@ export function createRunArtifact(deps: CreateRunArtifactDeps): RunArtifact {
           metadata,
           replace: options?.replace ?? false,
         });
-        const existing = recordedRunArtifact(ledger);
-        if (
-          existing === undefined ||
-          existing.revision === undefined ||
-          version.revision >= existing.revision
-        ) {
-          ledger.set(RUN_ARTIFACT_LEDGER_KEY, {
-            artifactId: version.artifactId,
-            contentId: version.id,
-            revision: version.revision,
-          });
-        }
+        const live = await artifacts().get(definition);
+        const head: RunArtifactLink = live?.content
+          ? { artifactId: live.id, contentId: live.content.id }
+          : { artifactId: version.artifactId, contentId: version.id };
+        ledger.set(RUN_ARTIFACT_LEDGER_KEY, head);
         return version;
       });
     },

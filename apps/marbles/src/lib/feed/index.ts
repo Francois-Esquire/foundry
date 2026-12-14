@@ -132,29 +132,47 @@ export async function feedEntry(
   return artifact ? feedMetadataOf(artifact) : undefined;
 }
 
+async function readArtifactMediaBytes(
+  artifactPath: string,
+  post: EntryDraft,
+  artifacts: Partial<Pick<ArtifactSubstrate, "getContent" | "readFile">>
+): Promise<Uint8Array> {
+  const parsedContentId =
+    post.artifact === undefined
+      ? undefined
+      : contentIdSchema.safeParse(post.artifact.contentId);
+  if (
+    parsedContentId?.success &&
+    artifacts.getContent !== undefined &&
+    post.artifact !== undefined
+  ) {
+    const content = await artifacts.getContent(parsedContentId.data);
+    if (content === null || content.artifactId !== post.artifact.artifactId) {
+      throw new Error(
+        `feed.post: artifact content "${post.artifact.contentId}" does not belong to artifact "${post.artifact.artifactId}"`
+      );
+    }
+  }
+  const fromArtifact =
+    parsedContentId?.success && artifacts.readFile !== undefined
+      ? await artifacts.readFile(parsedContentId.data, artifactPath)
+      : null;
+  if (fromArtifact === null) {
+    throw new Error(`feed.post: cannot read artifact media "${artifactPath}"`);
+  }
+  return fromArtifact.blob;
+}
+
 async function readMediaBytes(
   path: string,
   post: EntryDraft,
   artifacts: Pick<ArtifactSubstrate, "create" | "get" | "list" | "write"> &
-    Partial<Pick<ArtifactSubstrate, "readFile">>,
+    Partial<Pick<ArtifactSubstrate, "getContent" | "readFile">>,
   readMedia: ((path: string) => Promise<Uint8Array>) | undefined
 ): Promise<Uint8Array> {
   const artifactPath = parseArtifactMediaRef(path);
   if (artifactPath !== undefined) {
-    const parsedContentId =
-      post.artifact === undefined
-        ? undefined
-        : contentIdSchema.safeParse(post.artifact.contentId);
-    const fromArtifact =
-      parsedContentId?.success && artifacts.readFile !== undefined
-        ? await artifacts.readFile(parsedContentId.data, artifactPath)
-        : null;
-    if (fromArtifact === null) {
-      throw new Error(
-        `feed.post: cannot read artifact media "${artifactPath}"`
-      );
-    }
-    return fromArtifact.blob;
+    return await readArtifactMediaBytes(artifactPath, post, artifacts);
   }
   if (readMedia === undefined) {
     throw new Error(
@@ -166,7 +184,7 @@ async function readMediaBytes(
 
 export function feedPublisher(
   artifacts: Pick<ArtifactSubstrate, "create" | "get" | "list" | "write"> &
-    Partial<Pick<ArtifactSubstrate, "readFile">>,
+    Partial<Pick<ArtifactSubstrate, "getContent" | "readFile">>,
   workspace: FeedWorkspace,
   options: {
     readonly liveness?: OwnerLiveness;
