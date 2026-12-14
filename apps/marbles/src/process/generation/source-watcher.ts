@@ -314,6 +314,9 @@ export class SourceWatcher {
           this.#dirtyRoots.add(root);
         });
         this.#fsWatchers.set(root, watcher);
+        // Verify once after attaching in case a file changed during load before fs.watch started.
+        this.#dirtyRoots.add(root);
+        this.#scheduleFsPoll();
       } catch {
         // Platform or filesystem does not support recursive fs.watch; fallback polling covers this root.
       }
