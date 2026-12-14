@@ -159,7 +159,13 @@ describe("Marbles budget primitive and provider auto-binding", () => {
     engines.push(engine);
     setHost(engine);
 
-    await engine.providers.initialize([
+    const { providers } = engine;
+    expect(providers, "engine exposes providers configuration").toBeDefined();
+    if (!providers) {
+      return;
+    }
+
+    await providers.initialize([
       { enabled: true, id: "claude-work", plugin: "claude-code" },
       { enabled: true, id: "codex", plugin: "codex" },
       { enabled: true, id: "gateway", plugin: "gateway" },
@@ -236,7 +242,7 @@ describe("Marbles budget primitive and provider auto-binding", () => {
     });
 
     // Disabling a bound provider removes it while keeping the dedicated budget account.
-    await engine.providers.disable("codex");
+    await providers.disable("codex");
     expect(usage.has("codex"), "disabled provider removed").toBe(false);
     expect(usage.has("litellm"), "dedicated budget preserved").toBe(true);
   });
