@@ -15,8 +15,6 @@ const BUDGET_ACCOUNT: unique symbol = Symbol.for(
 );
 const DEFAULT_TIMEOUT_MS = 10_000;
 const EPOCH_SECONDS_THRESHOLD = 1e12;
-const CREDENTIAL_HEADER_PATTERN =
-  /^(?:authorization|proxy-authorization|cookie|x-api-key|api-key|x-auth-token)$|auth|token|secret|key/i;
 
 const CAP_KEYS = [
   "max_budget",
@@ -188,30 +186,50 @@ const hasBudgetMetric = (source: Record<string, unknown>): boolean =>
   finiteNumberFrom(source, SPENT_KEYS) !== undefined ||
   finiteNumberFrom(source, REMAINING_KEYS) !== undefined;
 
+type EnvelopeKind = (typeof ENVELOPE_KEYS)[number] | "root";
+
 const primaryBudgetScope = (
   payload: Record<string, unknown>
-): Record<string, unknown> | undefined => {
+):
+  | { readonly kind: EnvelopeKind; readonly scope: Record<string, unknown> }
+  | undefined => {
   for (const key of ENVELOPE_KEYS) {
     const nested = payload[key];
     if (isRecord(nested) && hasBudgetMetric(nested)) {
-      return nested;
+      return { kind: key, scope: nested };
     }
   }
-  return hasBudgetMetric(payload) ? payload : undefined;
+  return hasBudgetMetric(payload)
+    ? { kind: "root", scope: payload }
+    : undefined;
+};
+
+const identityKeysFor = (kind: EnvelopeKind): readonly string[] => {
+  switch (kind) {
+    case "info":
+      return ["key_alias"];
+    case "team_info":
+      return ["team_alias", "team_id"];
+    case "user_info":
+      return ["user_id"];
+    default:
+      return [
+        "key_alias",
+        "team_alias",
+        "team_id",
+        "user_id",
+        "organization_id",
+        "account_id",
+        "id",
+      ];
+  }
 };
 
 const identityFromSources = (
+  kind: EnvelopeKind,
   sources: readonly Record<string, unknown>[]
 ): Identity | undefined => {
-  const id = firstNonEmptyString(sources, [
-    "key_alias",
-    "team_alias",
-    "team_id",
-    "user_id",
-    "organization_id",
-    "account_id",
-    "id",
-  ]);
+  const id = firstNonEmptyString(sources, identityKeysFor(kind));
   if (id === undefined) {
     return undefined;
   }
@@ -230,17 +248,18 @@ export const parseGatewayBudget = (
   if (!isRecord(payload)) {
     return undefined;
   }
-  const scope = primaryBudgetScope(payload);
-  if (scope === undefined) {
+  const found = primaryBudgetScope(payload);
+  if (found === undefined) {
     return undefined;
   }
+  const { kind, scope } = found;
   const cap = finiteNumberFrom(scope, CAP_KEYS);
   const spent = finiteNumberFrom(scope, SPENT_KEYS);
   const remaining = finiteNumberFrom(scope, REMAINING_KEYS);
   const identitySources = scope === payload ? [scope] : [scope, payload];
   return compact<BudgetReading>({
     cap,
-    identity: identityFromSources(identitySources),
+    identity: identityFromSources(kind, identitySources),
     remaining,
     reportedThrough: dateFrom(scope, [
       "reported_through",
@@ -275,33 +294,16 @@ const isLoopbackHost = (hostname: string): boolean => {
   );
 };
 
-const hasCredentialHeader = (headers: Headers): boolean => {
-  for (const [key] of headers.entries()) {
-    if (CREDENTIAL_HEADER_PATTERN.test(key)) {
-      return true;
-    }
-  }
-  return false;
-};
-
-const assertSafeEndpointUrl = (
-  name: string,
-  url: string | URL,
-  headers: Headers
-): URL => {
+const assertSafeEndpointUrl = (name: string, url: string | URL): URL => {
   const parsed = url instanceof URL ? url : new URL(url);
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(
       `Budget "${name}" endpoint must use https:// or http:// (got "${parsed.protocol}").`
     );
   }
-  if (
-    parsed.protocol === "http:" &&
-    hasCredentialHeader(headers) &&
-    !isLoopbackHost(parsed.hostname)
-  ) {
+  if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
     throw new Error(
-      `Budget "${name}" refuses to send credentials over plaintext HTTP to "${parsed.hostname}"; use https:// or a loopback address.`
+      `Budget "${name}" refuses plaintext HTTP to "${parsed.hostname}"; use https:// or a loopback address.`
     );
   }
   return parsed;
@@ -375,7 +377,7 @@ const resolveRequest = async (
       ? await endpointHeaders()
       : endpointHeaders;
   const headers = toHeaders(rawHeaders);
-  const url = assertSafeEndpointUrl(name, endpoint.url, headers);
+  const url = assertSafeEndpointUrl(name, endpoint.url);
   if (!headers.has("accept")) {
     headers.set("accept", "application/json");
   }
@@ -562,7 +564,7 @@ const mergeBoundReading = (
 
 interface InFlightRead {
   readonly controller: AbortController;
-  promise: Promise<Reading>;
+  promise: Promise<BudgetReading | undefined>;
   waiters: number;
 }
 
@@ -604,18 +606,20 @@ export const budgetAccount = (
       const controller = new AbortController();
       const current: InFlightRead = {
         controller,
-        promise: Promise.resolve({ limits: [] }),
+        promise: Promise.resolve(undefined),
         waiters: 0,
       };
       const promise = (async () => {
         try {
           const result = await withAbort(
-            Promise.resolve().then(() => readFn({ signal: controller.signal })),
+            Promise.resolve().then(() => {
+              controller.signal.throwIfAborted();
+              return readFn({ signal: controller.signal });
+            }),
             controller.signal
           );
           controller.signal.throwIfAborted();
-          const at = runtime.clock ? runtime.clock() : new Date();
-          return toReading(result, at, options);
+          return result;
         } finally {
           if (inFlight === current) {
             inFlight = undefined;
@@ -645,9 +649,10 @@ export const budgetAccount = (
     };
     callerSignal.addEventListener("abort", onCallerAbort, { once: true });
     try {
-      const reading = await withAbort(active.promise, callerSignal);
+      const raw = await withAbort(active.promise, callerSignal);
       callerSignal.throwIfAborted();
-      return reading;
+      const at = runtime.clock ? runtime.clock() : new Date();
+      return toReading(raw, at, options);
     } finally {
       if (waiting) {
         waiting = false;

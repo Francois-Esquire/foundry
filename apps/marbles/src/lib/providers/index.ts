@@ -580,10 +580,10 @@ export class ProviderConfiguration {
     if (built.entry.state === "unloadable") {
       throw invalid(built.entry.problem ?? `"${entry.id}" cannot be built`);
     }
-    this.#assertBudgetCompatible(entry, built.instance?.usage);
     if (built.instance && built.instance !== this.#owned.get(built.key)) {
       drafts.set(built.key, built.instance);
     }
+    this.#assertBudgetCompatible(entry, built.instance?.usage);
   }
 
   #move(read: StoreRead, event: ReadEvent): void {
@@ -626,6 +626,14 @@ export class ProviderConfiguration {
         `Budget "${entry.id}" has the same name as provider "${entry.id}"; choose distinct names.`
       );
     }
+    if (
+      usageAccount !== undefined &&
+      this.#budgetNames.has(usageAccount.name)
+    ) {
+      throw invalid(
+        `Budget "${usageAccount.name}" has the same name as usage account "${usageAccount.name}" of provider "${entry.id}"; choose distinct names.`
+      );
+    }
     return matchBudgetForProvider(this.#budgets, entry, usageAccount);
   }
 
@@ -633,17 +641,28 @@ export class ProviderConfiguration {
     used: readonly (Built & { readonly instance: ProviderInstance })[]
   ): readonly Account[] {
     const providerAccounts: Account[] = [];
+    const plannedNames = new Set<string>(this.#budgetNames);
     for (const each of used) {
       const matched = this.#assertBudgetCompatible(
         each.entry,
         each.instance.usage
       );
+      let planned: Account | undefined;
       if (matched !== undefined) {
         const target =
           each.instance.usage ?? meteredAccount({ name: each.entry.id });
-        providerAccounts.push(matched.account.bind(target));
+        planned = matched.account.bind(target);
       } else if (each.instance.usage !== undefined) {
-        providerAccounts.push(each.instance.usage);
+        planned = each.instance.usage;
+      }
+      if (planned !== undefined) {
+        if (plannedNames.has(planned.name)) {
+          throw invalid(
+            `Duplicate usage account name "${planned.name}" for provider "${each.entry.id}".`
+          );
+        }
+        plannedNames.add(planned.name);
+        providerAccounts.push(planned);
       }
     }
     return [...providerAccounts, ...this.#budgets.map((item) => item.account)];

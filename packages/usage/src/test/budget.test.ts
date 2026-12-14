@@ -353,21 +353,27 @@ describe("BudgetAccount primitive", () => {
   it("enforces HTTPS for credentials, bounds response size, isolates per-caller timeouts, clears aborted flights, and keeps parser scopes consistent", async () => {
     const usage = createUsage({ clock: () => NOW });
 
-    // Refuses plaintext HTTP with credential headers on non-loopback hosts.
+    // Refuses plaintext HTTP on non-loopback hosts even without credential headers, and never invokes fetch.
+    let insecureFetchCalls = 0;
     usage.add(
       budgetAccount({
         endpoint: {
-          fetch: async () => jsonResponse({ max_budget: 100, spend: 10 }),
-          headers: { "x-api-key": "secret" },
-          url: "http://litellm.corp.internal/key/info",
+          fetch: async () => {
+            insecureFetchCalls += 1;
+            return jsonResponse({ max_budget: 100, spend: 10 });
+          },
+          url: "http://litellm.corp.internal/key/info?token=secret",
         },
         name: "insecure-http",
       })
     );
     await expect(
       usage.budget("insecure-http"),
-      "blocks plaintext HTTP with credentials"
+      "blocks plaintext HTTP to non-loopback host"
     ).rejects.toThrow("plaintext HTTP");
+    expect(insecureFetchCalls, "fetch never invoked for plaintext HTTP").toBe(
+      0
+    );
 
     // Allows loopback HTTP with credentials.
     usage.add(
@@ -437,20 +443,12 @@ describe("BudgetAccount primitive", () => {
       "long caller completes despite short caller timeout"
     ).toMatchObject({ cap: 100, remaining: 75, spent: 25 });
 
-    // Aborting the sole waiter synchronously clears inFlight so an immediate next caller succeeds.
+    // Aborting the sole waiter synchronously prevents the deferred reader from starting and clears inFlight.
     let readCount = 0;
     const restartable = budgetAccount({
       name: "sync-clear",
-      read: async ({ signal }) => {
+      read: async () => {
         readCount += 1;
-        const attempt = readCount;
-        if (attempt === 1) {
-          await new Promise<void>((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(signal.reason), {
-              once: true,
-            });
-          });
-        }
         return { cap: 50, spent: 5 };
       },
     });
@@ -464,14 +462,36 @@ describe("BudgetAccount primitive", () => {
       await immediateNext,
       "immediate next caller starts fresh flight"
     ).toMatchObject({ cap: 50, remaining: 45, spent: 5 });
+    expect(readCount, "aborted reader never started before fresh flight").toBe(
+      1
+    );
 
-    // parseGatewayBudget never mixes cap and spend from different scopes.
+    // Concurrent callers with different clocks evaluate period boundaries against their own clock.
+    let clockReadCalls = 0;
+    const sharedClockBudget = budgetAccount({
+      name: "per-caller-clock",
+      read: async () => {
+        clockReadCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return { cap: 100, resetsAt: NEXT_MONTH, spent: 20 };
+      },
+    });
+    usage.add(sharedClockBudget);
+    const [beforeReset, afterReset] = await Promise.all([
+      sharedClockBudget.limits({ clock: () => NOW }),
+      sharedClockBudget.limits({ clock: () => NEXT_MONTH }),
+    ]);
+    expect(clockReadCalls, "coalesces raw read across distinct clocks").toBe(1);
+    expect(beforeReset.limits.length, "active before reset").toBe(1);
+    expect(afterReset.limits.length, "expired at reset").toBe(0);
+
+    // parseGatewayBudget never mixes cap and spend from different scopes, and unaliased keys never inherit team_id.
     expect(
       parseGatewayBudget({
-        info: { max_budget: null, spend: 40 },
+        info: { max_budget: null, spend: 40, team_id: "platform" },
         team_info: { max_budget: 1000, spend: 500 },
       }),
-      "single primary scope prevents mixing key spend with team cap"
+      "single primary scope and no parent team_id fallback for unaliased key"
     ).toEqual({ spent: 40 });
   });
 });
