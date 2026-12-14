@@ -10,7 +10,7 @@ turbo-cache = "mkdir -p .turbo && ln -sfn '{{ repo_path }}/.turbo/cache' .turbo/
 install = "bun install --frozen-lockfile"
 
 [step.copy-ignored]
-exclude = ["/.cache/", ".turbo/", "/target/", "dist/", ".claude/worktrees/", ".impeccable/", ".cc-writes/", ".blume/"]
+exclude = [".cache/", ".turbo/", "/target/", "dist/", ".claude/worktrees/", ".impeccable/", ".cc-writes/", ".blume/"]
 
 [commit.generation]
 template-append = """
