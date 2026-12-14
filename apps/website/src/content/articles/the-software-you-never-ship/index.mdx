@@ -53,7 +53,7 @@ Try it out on your own file. Mark one box `[x]`, add a line of your own, and run
 
 Running `marbles trigger tomorrow` by hand gets old the second day. That is what your first trigger, **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)**, is for.
 
-Look at `watchNotes` at the bottom of `tomorrow.ts`. Every ten seconds it hashes `notes.md` and does nothing unless the content changed. When you save an edit, it returns `tomorrow()` to launch the step automatically. Keep the parentheses on `tomorrow()`, because returning a bare step definition without locking it will not start a run.
+Look at `watchNotes` at the bottom of `tomorrow.ts`. Every ten seconds it hashes `notes.md` and does nothing unless the content changed. When you save an edit, it returns `tomorrow()` to launch the step automatically. Keep the parentheses on `tomorrow()`, because returning a bare step definition without calling it will not start a run.
 
 <MarginNote label="Edit and save" side="left">
   You do not have to wire an OS file watcher or debounce saves. Marbles compares file digests and ignores unchanged polls.

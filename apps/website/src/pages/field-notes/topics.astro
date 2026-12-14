@@ -10,7 +10,7 @@ const topics = Array.from(
 <Guide>
   <section id="in-the-margins" class="margin-index">
     <h2>In the margins</h2>
-    <p>Under-the-hood Marbles notes, tucked into the chapters where you'll use them.</p>
+    <p>Under-the-hood Marbles notes, tucked into the chapters where you’ll use them.</p>
     <ol>
       {notes.filter(note=>note.data.margin).map(note=>(
         <li><a href={`${noteUrl(note)}#in-the-margins`}>

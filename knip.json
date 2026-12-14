@@ -12,10 +12,7 @@
       "ignoreDependencies": ["@vgpu/wgsl-std"]
     },
     "apps/website": {
-      "ignore": [
-        "src/components/ascii-*.{ts,tsx}",
-        "src/examples/marbles-walkthrough.ts"
-      ],
+      "ignore": ["src/components/ascii-*.{ts,tsx}"],
       "ignoreDependencies": [
         "@pierre/diffs",
         "@react-three/fiber",

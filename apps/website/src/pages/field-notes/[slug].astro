@@ -12,6 +12,7 @@ import {
   numberOf,
   publishedNotes,
 } from "../../notes";
+import { libraries } from "../../site";
 import "../../styles/notes.css";
 
 export async function getStaticPaths() {
@@ -30,7 +31,10 @@ const { note, previous, next } = Astro.props;
 const { title, subtitle, description, illustration, panorama, stage } =
   note.data;
 const { Content, headings } = await render(note);
-const sections = headings.filter((h) => h.depth === 2);
+const sections = [
+  ...headings.filter((h) => h.depth === 2),
+  ...(next ? [] : [{ depth: 2, slug: "where-next", text: "Where next" }]),
+];
 ---
 <SiteLayout title={`${headline(note)} — Field Notes`} description={description} article={note} ogImage={`${noteUrl(note)}cover.png`} ogImageAlt={headline(note)}>
   <article style={tapeVars}>
@@ -48,7 +52,27 @@ const sections = headings.filter((h) => h.depth === 2);
     {sections.length>1 && <nav class="sections wrap" aria-label="In this chapter">
       {sections.map(h=><a href={`#${h.slug}`}>{h.text}</a>)}
     </nav>}
-    <div class="prose"><Content /></div>
+    <div class="prose">
+      <Content />
+      {!next && (
+        <>
+          <h2 id="where-next">Where next</h2>
+          <ul>
+            <li>
+              <strong><a href="/marbles/">Marbles</a></strong>: install the CLI, wire up your first workspace, and browse the workflow reference.
+            </li>
+            <li>
+              <strong><a href="/prompts/">Prompts</a></strong>: compose portable prompts and skills that render cleanly across Claude Code, Codex, and Pi.
+            </li>
+            <li>
+              <strong><a href="/tools/">Tools &amp; Libraries</a></strong>: inspect the underlying TypeScript packages ({libraries.map((library, index) => (
+                <>{index > 0 ? (index === libraries.length - 1 ? ", and " : ", ") : null}<code>{library.path}</code></>
+              ))}) that power it all.
+            </li>
+          </ul>
+        </>
+      )}
+    </div>
   </article>
   <nav class="turn-page wrap" aria-label="Field Notes">
     <a class="back" href={previous?noteUrl(previous):"/field-notes/"} rel={previous?"prev":undefined}>
