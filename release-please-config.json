@@ -4,6 +4,8 @@
   "separate-pull-requests": true,
   "always-update": true,
   "bootstrap-sha": "60e6f8364533ae1bd4297cb38821a534f1481a2a",
+  "pull-request-header": "New cut off main, ready to check over and ship from the Front Range.",
+  "pull-request-footer": "### Refresh this release PR\n\n- [ ] Refresh this release PR from `main`\n\nCheck the box above, comment `/refresh` on this PR, or run [Prepare Releases](https://github.com/Francois-Esquire/foundry/actions/workflows/release.yml) on `main`.\n\n```sh\ngh workflow run release.yml --ref main\n```\n\n### Shipping checklist\n\n1. Refresh this PR if new commits landed on `main`.\n2. Merge this PR to cut the GitHub release, build verified archives, and queue the publisher.\n3. Open [Actions](https://github.com/Francois-Esquire/foundry/actions) and approve the pending npm or Marketplace deployment gate.",
   "packages": {
     "apps/spyglass": {
       "release-type": "node",

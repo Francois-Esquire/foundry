@@ -14,6 +14,7 @@ import { createRetryFetch } from "../retry-fetch";
 import { WorkspacePlugin } from "../workspace-plugin";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
+const ROBOT_PHRASE = /beep|boop/i;
 
 test("existing release PRs receive file fixes even when release notes are unchanged", async () => {
   const github = await GitHub.create({
@@ -329,4 +330,33 @@ test("retry fetch recovers from transient GitHub 5xx and network errors on read 
     (await exhausted("https://api.github.com/repos/o/r/commits/abc")).status
   ).toBe(504);
   expect(exhaustedCalls).toBe(3);
+});
+
+test("release PR config replaces default beep-boop copy with Front Range header and refresh instructions", () => {
+  const config = JSON.parse(
+    readFileSync(join(ROOT, "release-please-config.json"), "utf8")
+  ) as {
+    readonly "pull-request-footer"?: string;
+    readonly "pull-request-header"?: string;
+  };
+  const body = new PullRequestBody(
+    [
+      {
+        component: "marbles",
+        notes: "## 0.0.6 (2026-12-14)\n\n### Bug Fixes\n\n* Respect .gitignore",
+        version: Version.parse("0.0.6"),
+      },
+    ],
+    {
+      footer: config["pull-request-footer"],
+      header: config["pull-request-header"],
+    }
+  ).toString();
+
+  expect(body).not.toMatch(ROBOT_PHRASE);
+  expect(body).toContain("Front Range");
+  expect(body).toContain("- [ ] Refresh this release PR from `main`");
+  expect(body).toContain("/refresh");
+  expect(body).toContain("gh workflow run release.yml --ref main");
+  expect(body).toContain("### Shipping checklist");
 });
