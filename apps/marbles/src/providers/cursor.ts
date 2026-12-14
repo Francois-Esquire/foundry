@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import {
+  cursorProvider as baseCursorProvider,
+  type CursorProviderOptions,
   createCursorTextGenerator,
   cursorApiKey,
   cursorModels,
-  cursorProvider,
   defaultCursorCredentialsPath,
   resolveCursorApiKey,
 } from "@foundry/models/providers/cursor";
@@ -209,5 +210,13 @@ export const cursor = configurableProvider<CursorSettings>(
   { [DEFAULT_PROVIDER]: { value: true } }
 );
 
-// biome-ignore lint/performance/noBarrelFile: Public provider subpath re-exports its model provider factory.
-export { cursorProvider } from "@foundry/models/providers/cursor";
+export function cursorProvider(options: CursorProviderOptions) {
+  const config = options.config ?? {};
+  return baseCursorProvider({
+    ...options,
+    config:
+      config.executable === undefined
+        ? { ...cursorWorkerCommand(), ...config }
+        : config,
+  });
+}
