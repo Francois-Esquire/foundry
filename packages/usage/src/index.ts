@@ -8,6 +8,20 @@ export type {
 // biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/usage public API.
 export { billingAccount, meteredAccount } from "./billing-account";
 export type {
+  BudgetAccount,
+  BudgetAccountOptions,
+  BudgetEndpoint,
+  BudgetFetch,
+  BudgetHeaders,
+  BudgetReadFn,
+  BudgetReading,
+} from "./budget";
+export {
+  budgetAccount,
+  isBudgetAccount,
+  parseGatewayBudget,
+} from "./budget";
+export type {
   Charge,
   Consumption,
   Quantities,

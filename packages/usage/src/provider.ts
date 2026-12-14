@@ -70,6 +70,20 @@ export {
   validateBillingCap,
 } from "./billing-account";
 export type {
+  BudgetAccount,
+  BudgetAccountOptions,
+  BudgetEndpoint,
+  BudgetFetch,
+  BudgetHeaders,
+  BudgetReadFn,
+  BudgetReading,
+} from "./budget";
+export {
+  budgetAccount,
+  isBudgetAccount,
+  parseGatewayBudget,
+} from "./budget";
+export type {
   Charge,
   Consumption,
   Price,

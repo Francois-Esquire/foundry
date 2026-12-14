@@ -27,6 +27,13 @@ export type {
   Balance,
   BillingModel,
   Budget,
+  BudgetAccount,
+  BudgetAccountOptions,
+  BudgetEndpoint,
+  BudgetFetch,
+  BudgetHeaders,
+  BudgetReadFn,
+  BudgetReading,
   Charge,
   Consumption,
   CreditBalance,
@@ -49,7 +56,12 @@ export type {
   UsageErrorCode,
   Window,
 } from "@foundry/usage";
-export { UsageError } from "@foundry/usage";
+export {
+  budgetAccount,
+  isBudgetAccount,
+  parseGatewayBudget,
+  UsageError,
+} from "@foundry/usage";
 export { bail } from "@foundry/workflows/types";
 export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 export { CommandError } from "~/lib/commands";
@@ -147,6 +159,12 @@ export type {
   Weekday,
 } from "~/lib/schedule/triggers";
 export type { Log, LogLevel } from "~/lib/shared/log";
+export type {
+  BudgetDeclaration,
+  BudgetEndpointConfig,
+  BudgetOptions,
+} from "./budget";
+export { budget, isBudgetDeclaration } from "./budget";
 export type {
   ResultTarget,
   WorkflowExport,

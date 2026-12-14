@@ -3,7 +3,7 @@ import type {
   Provider,
   ProviderModelDefinition,
 } from "@foundry/models";
-import type { Usage } from "@foundry/usage";
+import type { BudgetAccount, Usage } from "@foundry/usage";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -32,7 +32,13 @@ import {
 import type { StoreRead } from "~/lib/providers/store-reads";
 import type { OrderedProviders } from "./order";
 
+export interface ProviderBudgetBinding {
+  readonly account: BudgetAccount;
+  readonly providers: readonly string[] | "*";
+}
+
 export interface ProviderConfigurationOptions {
+  readonly budgets?: readonly ProviderBudgetBinding[];
   readonly declared?: readonly ProviderEntryRecord[];
   readonly environment: Readonly<Record<string, string>>;
   readonly fixed?: readonly Provider[];
