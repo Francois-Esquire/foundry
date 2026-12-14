@@ -56,7 +56,9 @@ export function LogsBlock<T>({
         {filters.source}
         {filters.query ? ` · search "${filters.query}"` : ""}
         {hidden > 0 ? " · x shows all" : ""} ·{" "}
-        {filters.follow ? "Following" : "Paused"}
+        <span fg={filters.follow ? theme.colors.accent : theme.colors.warning}>
+          {filters.follow ? "Following" : "Paused"}
+        </span>
       </text>
       <Panel
         active={active}
@@ -92,6 +94,8 @@ export function LogsBlock<T>({
             <text
               fg={theme.colors.mutedForeground}
               flexShrink={0}
+              maxWidth="30%"
+              truncate
               wrapMode="none"
             >
               {line.location}

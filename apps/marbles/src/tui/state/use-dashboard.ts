@@ -1,5 +1,6 @@
 import { useKeyboard } from "@opentui/react";
 import { useMemo, useState } from "react";
+import type { WorkspaceRow } from "~/components/blocks/workspaces-panel";
 import type { WorkspaceState, WorkspaceSummary } from "~/model/connection";
 import type {
   ProviderSettingAction,
@@ -18,14 +19,20 @@ import {
   activeSettingsScope,
   type CommandContext,
   capturesKeys,
-  commandFor,
-  footer,
   goesHome,
+  type HintItem,
   openDiagnostics,
-} from "./dashboard-commands";
+} from "./commands/types";
+import { type InventoryLoader, useInventory } from "./control-room/inventory";
+import { type RoomModel, roomModel } from "./control-room/model";
+import type { Page } from "./control-room/navigation";
+import type { RoomRow } from "./control-room/rows";
+import { type ActivityHistory, useNewPosts } from "./control-room/use-activity";
+import { commandFor, footer } from "./dashboard-commands";
 import {
   type DashboardSelection,
   type DashboardSnapshot,
+  type DefinitionSnapshot,
   resolveSelection,
 } from "./dashboard-model";
 import { workspaceDetails, workspaceRows } from "./dashboard-rows";
@@ -45,6 +52,7 @@ import {
 } from "./dashboard-state";
 import type { CatalogSelection } from "./dashboard-tree";
 import {
+  type BrowseSearchModel,
   browseSearch,
   browsing,
   catalogModel,
@@ -54,9 +62,8 @@ import {
   logsDrawer,
   type MainModel,
   mainContent,
-  overviewModel,
 } from "./dashboard-views";
-import { feedModel } from "./feed-model";
+import { feedKey, feedModel } from "./feed-model";
 import type { InspectorModel } from "./inspector";
 import {
   filterLogs,
@@ -64,20 +71,29 @@ import {
   type OperatingLogEntry,
   operatingLogs,
 } from "./operating-model";
-import { type Launcher, promptTarget, type RunActions } from "./run-actions";
+import {
+  isLiveTarget,
+  type Launcher,
+  promptTarget,
+  type RunActions,
+} from "./run-actions";
 import { usageBreakdown } from "./usage-format";
 import { type AnswerHandler, useFeed } from "./use-feed";
 import { showsOthers, workspaceScoped } from "./workspace-scope";
 
 export interface HostedWorkspace {
   readonly error?: string;
+  readonly loading?: boolean;
   readonly state: WorkspaceState;
   readonly workspaces?: readonly WorkspaceSummary[];
 }
 
 export interface DashboardOptions {
   readonly actions?: RunActions;
+  readonly activityHistory?: ActivityHistory;
   readonly hosted?: HostedWorkspace;
+  readonly inventory?: InventoryLoader;
+  readonly media?: InspectorModel["media"];
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
   readonly onLaunch?: Launcher;
@@ -88,6 +104,58 @@ export interface DashboardOptions {
   readonly onWorkspaceRail?: (show: boolean) => void;
   readonly snapshot: DashboardSnapshot;
   readonly workspaceRail?: boolean;
+}
+
+interface DashboardFooterModel {
+  readonly hints: {
+    readonly actions: readonly HintItem[];
+    readonly focus: string;
+  };
+  readonly lasting: string;
+}
+
+export interface DashboardHandle {
+  readonly answering: boolean;
+  readonly bodyHeight: number;
+  readonly changeQuery: (query: string) => void;
+  readonly control: { readonly busy: boolean; readonly error?: string };
+  readonly drawer?: DrawerModel;
+  readonly footer: DashboardFooterModel;
+  readonly form?: DefinitionSnapshot;
+  readonly go: (page: Page) => void;
+  readonly goHome: () => void;
+  readonly leaveForm: () => void;
+  readonly main: (layout: { readonly wide: boolean }) => MainModel | undefined;
+  readonly openDiagnostics: () => void;
+  readonly openItem: (item: RoomRow) => void;
+  readonly openMenu: () => void;
+  readonly openScopes: () => void;
+  readonly openSettings: () => void;
+  readonly openWorkspaces: () => void;
+  readonly quit: {
+    readonly ask: () => void;
+    readonly cancel: () => void;
+    readonly quitting: boolean;
+  };
+  readonly rail?: {
+    readonly current?: string;
+    readonly onSelect: (id: string) => void;
+    readonly selected: string;
+    readonly workspaces: readonly WorkspaceRow[];
+  };
+  readonly room: RoomModel;
+  readonly schedule: { readonly busy: boolean; readonly error?: string };
+  readonly search?: BrowseSearchModel;
+  readonly setDraft: (value: string) => void;
+  readonly setFilter: (section: number) => void;
+  readonly setOverflowingPost: (key: string | undefined) => void;
+  readonly setView: (view: DashboardViewKey) => void;
+  readonly showRun: (id: string) => void;
+  readonly snapshot: DashboardSnapshot;
+  readonly starting: { readonly busy: boolean; readonly error?: string };
+  readonly state: DashboardState;
+  readonly submitPrompt: () => void;
+  readonly workspaces: readonly WorkspaceSummary[];
 }
 
 function selectLog(
@@ -105,7 +173,23 @@ function selectLog(
   return reduce(previous, { by: target - from, type: "log-move" }, snapshot);
 }
 
+function contentHeight(
+  height: number,
+  prompt: DashboardState["prompt"],
+  ...actions: readonly { readonly busy: boolean; readonly error?: string }[]
+): number {
+  const statusRows = actions.filter(
+    (action) => action.busy || action.error
+  ).length;
+  return Math.max(1, height - statusRows - (prompt ? 2 : 0));
+}
+
 export function useDashboard({
+  bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
+  bodyWidth = Number.POSITIVE_INFINITY,
+  activityHistory,
+  inventory: loadInventory,
+  media,
   actions,
   hosted,
   onAnswer,
@@ -118,19 +202,19 @@ export function useDashboard({
   onWorkspaceRail,
   workspaceRail,
   snapshot: whole,
-}: DashboardOptions) {
+}: DashboardOptions & {
+  readonly bodyHeight?: number;
+  readonly bodyWidth?: number;
+}): DashboardHandle {
   const [everywhere, setEverywhere] = useState(false);
+  const [overflowingPost, setOverflowingPost] = useState<string>();
   const workspaces = hosted?.workspaces ?? [];
   const snapshot = workspaceScoped(whole, everywhere);
-  const [stored, setState] = useState(() => {
-    const initial = initialState(snapshot);
-    return hosted
-      ? reduce(initial, { type: "view", view: "overview" }, snapshot)
-      : initial;
-  });
+  const [stored, setState] = useState(() => initialState(snapshot));
   const state = settle(stored, snapshot);
   const send = (event: DashboardEvent) =>
     setState((previous) => reduce(settle(previous, snapshot), event, snapshot));
+
   const openWorkspaces = () => {
     const id = whole.workspaceId ?? workspaces[0]?.id;
     if (id !== undefined) {
@@ -143,8 +227,9 @@ export function useDashboard({
       onSwitchWorkspace?.(id);
     }
   }
+
   const feed = useFeed(
-    snapshot.feed,
+    whole.feed,
     snapshot.workspaceId,
     onAnswer,
     hosted ? snapshot.workspaceId : undefined
@@ -159,6 +244,13 @@ export function useDashboard({
   const control = useAsyncAction();
   const starting = useAsyncAction();
   const schedule = useAsyncAction();
+  const bodyHeight = contentHeight(
+    availableHeight,
+    state.prompt,
+    control,
+    schedule,
+    starting
+  );
   const resolved = resolveSelection(snapshot, state.selected);
   const form = onLaunch
     ? snapshot.definitions.find((item) => item.id === state.launching)
@@ -203,6 +295,11 @@ export function useDashboard({
       return;
     }
     control.run(async () => {
+      if (!isLiveTarget(snapshot, prompt, target)) {
+        throw new Error(
+          "This target is no longer live. Your draft is still here."
+        );
+      }
       await actions.send(prompt.runId, target.stepId, {
         target: target.id,
         text: target.input === "stdin" ? draft : text,
@@ -211,18 +308,64 @@ export function useDashboard({
     });
   }
 
+  function openItem(item: RoomRow) {
+    const { target } = item;
+    if (target.kind === "scope") {
+      send({ key: item.key, target, type: "room-open" });
+      setEverywhere(!target.id);
+      if (target.id) {
+        chooseWorkspace(target.id);
+      }
+      return;
+    }
+    if (target.kind === "post") {
+      const entry = whole.feed.find((post) => feedKey(post) === target.key);
+      if (!entry) {
+        return;
+      }
+      send({ key: item.key, target, type: "room-open" });
+      feed.open(entry.id, target.key);
+      return;
+    }
+    send({ key: item.key, target, type: "room-open" });
+  }
+
   const allLogs = useMemo(() => operatingLogs(snapshot), [snapshot]);
   const logs = filterLogs(allLogs, state.logs);
   const log = selectedLog(state, logs);
+  const inventory = useInventory(state.room, loadInventory);
+  const newPosts = useNewPosts(
+    state,
+    snapshot,
+    everywhere,
+    activityHistory,
+    hosted?.loading
+  );
+  const room = roomModel({
+    bodyHeight,
+    bodyWidth,
+    global: everywhere,
+    inventory,
+    newPosts,
+    overflowingPost,
+    resolved,
+    snapshot,
+    state,
+    workspaces,
+  });
+
   const context: CommandContext = {
     actions,
     canLaunch: onLaunch !== undefined,
     canRollSchedule: onRollSchedule !== undefined,
     canSwitchWorkspace: workspaces.length > 0,
+    canToggleRail: workspaces.length > 0 && onWorkspaceRail !== undefined,
     feed,
     ...(log ? { log } : {}),
     providerUsage,
     resolved,
+    room,
+    runCount: snapshot.runs.length,
     ...(snapshot.settings
       ? {
           settings: {
@@ -231,7 +374,7 @@ export function useDashboard({
           },
         }
       : {}),
-    canToggleRail: workspaces.length > 0 && onWorkspaceRail !== undefined,
+    snapshotWorkspaceId: snapshot.workspaceId,
     state,
     workspaces: {
       everywhere,
@@ -253,14 +396,19 @@ export function useDashboard({
       return;
     }
     const command = commandFor(key, context);
+    if (command?.preventDefault) {
+      key.preventDefault();
+    }
     command?.run(
       {
         ...context,
         act: control.run,
         chooseWorkspace,
         launch,
+        openItem,
         openWorkspaces,
         quit: quit.ask,
+        refreshInventory: inventory.refresh,
         rollSchedule,
         send,
         toggleRail: () => onWorkspaceRail?.(!workspaceRail),
@@ -279,6 +427,7 @@ export function useDashboard({
   const setQuery = (value: string) => send({ type: "query", value });
   const finishSearch = () => send({ open: false, type: "search" });
   const inputActive =
+    state.room.menu !== undefined ||
     state.picker !== undefined ||
     state.searching ||
     state.help ||
@@ -354,8 +503,9 @@ export function useDashboard({
     return {
       active,
       configurationShown: state.configuration,
+      media,
       onFilter: (filter: CatalogSelection) => send({ filter, type: "filter" }),
-      onInspect: inspect,
+      onInspect: unlessModal(inspect),
       onLaunch: onLaunch ? unlessModal(launch) : undefined,
       onRollSchedule: onRollSchedule ? unlessModal(rollSchedule) : undefined,
       onTab: (tab: InspectorTab) => send({ tab, type: "tab" }),
@@ -369,7 +519,7 @@ export function useDashboard({
     };
   }
 
-  function main({ wide }: { readonly wide: boolean }): MainModel {
+  function main({ wide }: { readonly wide: boolean }): MainModel | undefined {
     const covered = inputActive || utility;
     const activePane = covered ? undefined : pane;
     const handlers = { onInspect: inspect, onReset: clearFilters };
@@ -403,14 +553,7 @@ export function useDashboard({
           kind: "catalog",
         };
       default:
-        return {
-          kind: "overview",
-          overview: overviewModel(snapshot, state, lists.rows, activePane, {
-            ...handlers,
-            onToggle: (selection: DashboardSelection) =>
-              send({ selection, type: "toggle" }),
-          }),
-        };
+        return undefined;
     }
   }
 
@@ -419,10 +562,14 @@ export function useDashboard({
     : undefined;
 
   return {
+    answering: state.view === "feed" && feed.answer.typing,
+    bodyHeight,
+    changeQuery: (query: string) => send({ query, type: "room-menu-query" }),
     control,
     drawer,
     footer: footer(context),
     form,
+    go: (page: Page) => send({ page, type: "room-go" }),
     goHome: () => {
       if (!quit.quitting && goesHome(context)) {
         send({ type: "home" });
@@ -431,7 +578,17 @@ export function useDashboard({
     leaveForm: () => send({ type: "launch-form" }),
     main,
     openDiagnostics: unlessModal(() => openDiagnostics({ ...context, send })),
-    openSettings: unlessModal(() => send({ type: "view", view: "settings" })),
+    openItem,
+    openMenu: () => send({ type: "room-menu-open" }),
+    openScopes: () =>
+      send({
+        cursor: everywhere ? "global" : snapshot.workspaceId,
+        scopes: true,
+        type: "room-menu-open",
+      }),
+    openSettings: unlessModal(() =>
+      send({ page: "settings", type: "room-go" })
+    ),
     openWorkspaces: unlessModal(openWorkspaces),
     quit,
     rail:
@@ -443,11 +600,15 @@ export function useDashboard({
             workspaces: workspaceRows(workspaces),
           }
         : undefined,
+    room,
     schedule,
-    search: browsing(state)
-      ? browseSearch(snapshot, state, searchBar)
-      : undefined,
+    search:
+      !room.browsing && browsing(state)
+        ? browseSearch(snapshot, state, searchBar)
+        : undefined,
     setDraft,
+    setFilter: (section: number) => send({ section, type: "room-filter" }),
+    setOverflowingPost,
     setView: unlessModal((view: DashboardViewKey) =>
       send({ type: "view", view })
     ),

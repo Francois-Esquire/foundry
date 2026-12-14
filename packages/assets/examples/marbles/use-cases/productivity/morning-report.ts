@@ -9,7 +9,6 @@ import {
   workflow,
   workspace,
 } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 
 const timestamp = z.iso.datetime({ offset: true });
@@ -192,12 +191,9 @@ const collect = step("collect-morning-updates")
             source: selected,
             until: window.until,
           }),
-          { output: Output.object({ schema: collection }) }
+          { output: collection }
         );
-        const result = validateCollection(
-          collection.parse(reply.output),
-          window
-        );
+        const result = validateCollection(reply.output, window);
         sources.push({ ...result, sessionId, source: selected });
       } catch (error) {
         run.signal?.throwIfAborted();

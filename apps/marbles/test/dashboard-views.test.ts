@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  dashboardMetrics,
-  workflowRankingsView,
-} from "~/tui/state/dashboard-metrics";
-import {
-  type DashboardSnapshot,
-  selectionKey,
-} from "~/tui/state/dashboard-model";
+import { dashboardMetrics } from "~/tui/state/dashboard-metrics";
+import type { DashboardSnapshot } from "~/tui/state/dashboard-model";
 import {
   type DashboardEvent,
   type DashboardState,
@@ -21,7 +15,6 @@ import {
   drawerDock,
   logsDrawer,
   mainContent,
-  overviewModel,
 } from "~/tui/state/dashboard-views";
 import { operatingLogs } from "~/tui/state/operating-model";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
@@ -35,7 +28,6 @@ function stateAfter(...events: DashboardEvent[]): DashboardState {
 
 const onInspect = () => undefined;
 const onReset = () => undefined;
-const onToggle = () => undefined;
 const search = {
   editing: false,
   focused: true,
@@ -67,11 +59,11 @@ describe("drawerDock and browsing", () => {
 });
 
 describe("mainContent", () => {
-  it("shows the feed, the overview, or the catalog for their views", () => {
+  it("shows the feed or the catalog for their views, and undefined on overview browsing", () => {
     expect(mainContent(stateAfter({ type: "view", view: "feed" }), true)).toBe(
       "feed"
     );
-    expect(mainContent(stateAfter(), false)).toBe("overview");
+    expect(mainContent(stateAfter(), false)).toBeUndefined();
     expect(
       mainContent(stateAfter({ type: "view", view: "catalog" }), false)
     ).toBe("catalog");
@@ -117,43 +109,6 @@ describe("browseSearch", () => {
       bar: { ...search, query: "", scope: "details" },
       filterLabel: undefined,
     });
-  });
-});
-
-describe("overviewModel", () => {
-  it("prepares metrics, the next schedule, latest activity, and runs", () => {
-    const state = stateAfter();
-    const { rows } = visibleLists(state, dashboardSnapshot);
-    const model = overviewModel(dashboardSnapshot, state, rows, "run", {
-      onInspect,
-      onReset,
-      onToggle,
-    });
-    expect(model.next).toEqual({
-      label: "Up next · daily-summary · Today at 17:00",
-      selection: { id: "daily", kind: "trigger" },
-    });
-    expect(model.metrics.counts).toMatchObject({ failed: 1, running: 1 });
-    expect(model.rankWorkflows().spend.map(({ id }) => id)).toEqual([
-      "review",
-      "docs",
-    ]);
-    expect(model.latest.length).toBeGreaterThan(0);
-    expect(model.latest.length).toBeLessThanOrEqual(12);
-    expect(model.runs).toMatchObject({
-      active: true,
-      filtered: false,
-      selectedId: state.selected && selectionKey(state.selected),
-      triggerCount: dashboardSnapshot.triggers.length,
-    });
-    expect(model.runs.rows.length).toBe(rows.length);
-    expect(
-      overviewModel(dashboardSnapshot, state, rows, undefined, {
-        onInspect,
-        onReset,
-        onToggle,
-      }).runs.active
-    ).toBe(false);
   });
 });
 
@@ -247,20 +202,11 @@ describe("logsDrawer", () => {
 const PERCENT = /^\d+%$/;
 
 describe("dashboard metrics", () => {
-  it("counts runs, rates success, and ranks workflows by spend and time", () => {
+  it("counts runs, rates success, and formats spend", () => {
     const metrics = dashboardMetrics(dashboardSnapshot);
     expect(metrics.counts).toMatchObject({ failed: 1, running: 1 });
     expect(metrics.successRate).toMatch(PERCENT);
     expect(metrics.spend).toEqual({ detail: "7 turns", value: "~$0.1601+?" });
-    const rankings = workflowRankingsView(dashboardSnapshot);
-    expect(rankings.spend.map(({ id, cost }) => [id, cost])).toEqual([
-      ["review", { priced: true, value: "~$0.1180" }],
-      ["docs", { priced: true, value: "~$0.0421+?" }],
-    ]);
-    expect(rankings.elapsed[0]).toMatchObject({
-      id: "review",
-      timing: "41.0s · 1 run",
-    });
   });
 
   it("reports missing usage and partial totals in its notes", () => {
@@ -269,9 +215,6 @@ describe("dashboard metrics", () => {
     if (!usage) {
       throw new Error("fixture has no usage");
     }
-    expect(workflowRankingsView({ ...empty, usage: undefined })).toMatchObject({
-      elapsed: [],
-    });
     expect(dashboardMetrics({ ...empty, usage: undefined })).toMatchObject({
       notes: [],
       spend: { detail: "No usage recorded", value: "—" },

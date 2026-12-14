@@ -17,6 +17,16 @@ export interface FeedRow extends FeedItem {
   readonly selected: boolean;
 }
 
+function feedMark(entry: FeedEntrySnapshot) {
+  if (entry.media.length) {
+    return "▤";
+  }
+  if (entry.kind === "result") {
+    return "●";
+  }
+  return entry.input ? "◇" : "│";
+}
+
 function FeedListRow({
   row,
   showWorkspace,
@@ -42,8 +52,12 @@ function FeedListRow({
         paddingBottom={1}
       >
         <box flexDirection="row">
-          <text fg={theme.colors.warning} flexShrink={0} width={2}>
-            <strong>{row.pending ? "!" : " "}</strong>
+          <text
+            fg={row.pending ? theme.colors.warning : theme.colors.info}
+            flexShrink={0}
+            width={2}
+          >
+            <strong>{row.pending ? "!" : feedMark(entry)}</strong>
           </text>
           <Text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="word">
             <strong>{entry.title}</strong>

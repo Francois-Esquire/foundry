@@ -335,7 +335,8 @@ export const specialist = agent(
     a multi-turn `Session` (`{ cwd?, session?, sandbox?, maxTurns?, compaction?, authorization? }`).
   - `reviewer.extend({ provider?, model?, settings?, input? })`: returns a new
     agent keeping the same ID (`settings` deep-merge; `output` and arrays
-    replace whole).
+    replace whole; changing `provider` without an explicit `model` clears any
+    inherited `model`).
 - **Observable.** `observe(agent, ...)` emits `SessionChangeEvent`s.
 - See [Agent sessions](/marbles/reference/operations/agent-sessions) for compaction,
   permission profiles, and child agents.
@@ -366,6 +367,8 @@ const empty = skills.none().add(inline);
 - `skills.define({ manifest, files? })` defines an inline skill.
 - `.add(glob | skill | source)` and `.pick(...names)` return new immutable
   `SkillSet`s.
+- `agent({ skills: [...] })` also accepts an array of globs, `Skill`s, or
+  `{ manifest, files? }` sources directly (normalized to `skills.none().add(...)`).
 
 ### `models`
 

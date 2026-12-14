@@ -104,6 +104,27 @@ function liveWorkOn(
       });
 }
 
+function stepTime(
+  step: { startedAt?: string; completedAt?: string } | undefined,
+  now: number
+) {
+  if (!step?.startedAt) {
+    return {};
+  }
+  const startedAt = Date.parse(step.startedAt);
+  const endedAt = step.completedAt ? Date.parse(step.completedAt) : undefined;
+  if (
+    !Number.isFinite(startedAt) ||
+    (endedAt !== undefined && !Number.isFinite(endedAt))
+  ) {
+    return {};
+  }
+  return {
+    elapsed: elapsed(startedAt, endedAt ?? now),
+    timing: { startedAt, ...(endedAt === undefined ? {} : { endedAt }) },
+  };
+}
+
 function runSnapshot(
   record: RunRecord,
   now: number,
@@ -183,12 +204,7 @@ function runSnapshot(
       ...(stepAttention ? { attention: stepAttention } : {}),
       ...interactionOn(node.key),
       children,
-      elapsed: step?.startedAt
-        ? elapsed(
-            Date.parse(step.startedAt),
-            step.completedAt ? Date.parse(step.completedAt) : now
-          )
-        : undefined,
+      ...stepTime(step, now),
       error: step?.error?.message,
       id: node.key,
       name: node.name,
@@ -245,6 +261,7 @@ function runSnapshot(
     ),
     timing: {
       createdAt: timestamps.createdAt,
+      ...(record.status === "running" ? { sampledAt: now } : {}),
       ...(ended === undefined ? {} : { endedAt: ended }),
       ...(started === undefined ? {} : { startedAt: started }),
     },

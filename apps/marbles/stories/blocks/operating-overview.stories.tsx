@@ -1,22 +1,11 @@
-import { useState } from "react";
 import { defineStories, story } from "textbook-sh";
 import {
-  LatestBlock,
-  type LatestRow,
-  OverviewPanels,
   UsageBreakdown,
   type UsageBreakdownView,
 } from "~/components/blocks/operating-overview";
-import { Panel } from "~/components/ui/panel";
-import { Text } from "~/components/ui/text";
-import type { DashboardSelection } from "~/tui/state/dashboard-model";
-import { latestRows } from "~/tui/state/dashboard-rows";
-import { latestActivity } from "~/tui/state/operating-model";
 import { usageBreakdown } from "~/tui/state/usage-format";
 import { dashboardSnapshot } from "../fixtures/snapshot";
-import { ignore, renderFrame } from "../frame";
-
-const latest = latestRows(latestActivity(dashboardSnapshot, 8));
+import { renderFrame } from "../frame";
 
 const usage = dashboardSnapshot.usage
   ? usageBreakdown(dashboardSnapshot.usage)
@@ -39,92 +28,11 @@ const singleUsage: UsageBreakdownView | undefined = usage && {
   unsaved: 1,
 };
 
-const hostLines: readonly LatestRow<DashboardSelection>[] = [
-  {
-    at: latest[0]?.at ?? 0,
-    id: "host:reload",
-    text: "Reloaded .foundry/marbles",
-  },
-  ...latest.slice(0, 3),
-  { at: 0, id: "host:start", text: "Marbles started in foundry" },
-];
-
-function RunsPlaceholder() {
-  return (
-    <Panel title="3 Runs">
-      <Text>run-104 update-documentation · running</Text>
-      <Text>run-103 check-api · failed</Text>
-      <Text>run-102 review-changes · complete</Text>
-    </Panel>
-  );
-}
-
-function ClickableLatest() {
-  const [opened, setOpened] = useState<DashboardSelection>();
-  return (
-    <>
-      <LatestBlock items={latest} onSelect={setOpened} />
-      <Text>
-        Opened: {opened ? `${opened.kind} ${opened.id}` : "nothing yet"}
-      </Text>
-    </>
-  );
-}
-
 export default defineStories({
-  component: "LatestBlock, UsageBreakdown, OverviewPanels",
+  component: "UsageBreakdown",
   description:
-    "The overview's Latest activity panel, the usage breakdown, and the arrangement of runs beside Latest.",
-  title: "Blocks/OperatingOverview",
-});
-
-export const Latest = story({
-  description:
-    "Recent run starts, endings, and feed posts, newest first, each with its local time.",
-  name: "Latest",
-  render: (renderer) =>
-    renderFrame(renderer, <LatestBlock items={latest} onSelect={ignore} />, {
-      height: 12,
-      width: 60,
-    }),
-});
-
-export const LatestWithoutLinks = story({
-  description:
-    "Lines with no run to open are plain text, without a time or a row highlight.",
-  name: "Latest without links",
-  render: (renderer) =>
-    renderFrame(renderer, <LatestBlock items={hostLines} onSelect={ignore} />, {
-      height: 9,
-      width: 60,
-    }),
-});
-
-export const LatestEmpty = story({
-  description: "Nothing has happened in the workspace yet.",
-  name: "Latest empty",
-  render: (renderer) =>
-    renderFrame(renderer, <LatestBlock items={[]} onSelect={ignore} />, {
-      height: 5,
-      width: 60,
-    }),
-});
-
-export const LatestNarrow = story({
-  description: "A narrow panel truncates long lines to one row each.",
-  name: "Latest narrow",
-  render: (renderer) =>
-    renderFrame(renderer, <LatestBlock items={latest} onSelect={ignore} />, {
-      height: 12,
-      width: 30,
-    }),
-});
-
-export const ClickLatest = story({
-  description: "Click a line to see the run it opens.",
-  name: "Click latest",
-  render: (renderer) =>
-    renderFrame(renderer, <ClickableLatest />, { height: 14, width: 60 }),
+    "Workspace usage totals broken down by workflow and by agent, including partial-accounting warnings.",
+  title: "Blocks/Usage Breakdown",
 });
 
 export const Usage = story({
@@ -211,35 +119,4 @@ export const UsageInactive = story({
       height: 20,
       width: 64,
     }),
-});
-
-export const PanelsWide = story({
-  description:
-    "A wide main area puts runs and Latest side by side, three to two.",
-  name: "Panels wide",
-  render: (renderer) =>
-    renderFrame(
-      renderer,
-      <OverviewPanels
-        latest={<LatestBlock items={latest} onSelect={ignore} />}
-        runs={<RunsPlaceholder />}
-        wide
-      />,
-      { height: 14, padded: false, width: 110 }
-    ),
-});
-
-export const PanelsNarrow = story({
-  description: "A narrow main area stacks runs above Latest, three to one.",
-  name: "Panels narrow",
-  render: (renderer) =>
-    renderFrame(
-      renderer,
-      <OverviewPanels
-        latest={<LatestBlock items={latest} onSelect={ignore} />}
-        runs={<RunsPlaceholder />}
-        wide={false}
-      />,
-      { height: 24, padded: false, width: 60 }
-    ),
 });

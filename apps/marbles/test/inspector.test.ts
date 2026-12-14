@@ -212,7 +212,7 @@ describe("inspectorSubject across workspaces and activities", () => {
 
   it("does not stream a run another workspace owns", () => {
     const run = { ...firstRun(), workspace: OTHER };
-    const selection = { id: run.id, kind: "run" } as const;
+    const selection = { id: run.id, kind: "run", workspace: OTHER.id } as const;
     expect(runSelection(run)).toEqual(selection);
     const snapshot = { ...dashboardSnapshot, runs: [run] };
     const subject = inspectorSubject(

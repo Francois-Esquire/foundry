@@ -12,6 +12,7 @@ published: 2026-12-12
 illustration: /art/barn.webp
 ---
 
+import Arrow from "../../../components/arrow.astro";
 import InMargins from "../../../components/notes/in-margins.astro";
 import "./study.css";
 import MarginNote from "../../../components/notes/margin-note.astro";
@@ -46,7 +47,7 @@ Walk through three outcomes of the same bug fix below. Inspect the brief, the pa
 
   This download stops after publishing its verification report. The full end-to-end reference below wires the passing branch into an approval and delivery step that refuses to push if the branch moved, sends verification objections back up to three attempts, and tags failed or cancelled runs for an owner right away.
 
-  <a className="text-link" href={site.docs + "marbles/use-cases/software-factory"}>Read the full end-to-end reference workflow -&gt;</a>
+  <a className="text-link" href={site.docs + "marbles/use-cases/software-factory"}>Read the full end-to-end reference workflow <Arrow /></a>
 </InMargins>
 
 ## Step away without losing the thread

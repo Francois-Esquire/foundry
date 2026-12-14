@@ -130,9 +130,10 @@ export function ProviderUsageToolbar({
   }
   return (
     <box
+      columnGap={2}
       flexDirection="row"
       flexShrink={0}
-      gap={2}
+      flexWrap="wrap"
       justifyContent="space-between"
       paddingLeft={1}
       paddingRight={1}
@@ -174,14 +175,18 @@ export function ProviderAccountsPanel({
   rows,
   selectedId,
   wide,
+  compact,
 }: {
+  readonly compact?: boolean;
   readonly active: boolean;
   readonly onSelect: (id: string) => void;
   readonly rows: readonly ProviderAccountRowView[];
   readonly selectedId?: string;
   readonly wide: boolean;
 }) {
-  const windowCol = 12;
+  const windowCol = 11;
+  const nameCol = 11;
+  const statusCol = 9;
   return (
     <Panel
       active={active}
@@ -190,12 +195,37 @@ export function ProviderAccountsPanel({
       selectedId={selectedId ? `provider-account:${selectedId}` : undefined}
       title="Provider Accounts & Limits"
     >
-      {rows.length === 0 ? (
-        <Text>No provider accounts configured.</Text>
-      ) : (
+      {rows.length === 0 && <Text>No provider accounts configured.</Text>}
+      {compact &&
+        rows.map((row) => (
+          <SelectableRow
+            id={`provider-account:${row.id}`}
+            key={row.id}
+            onSelect={onSelect}
+            selected={row.id === selectedId}
+            value={row.id}
+          >
+            <box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text truncate wrapMode="none">
+                <strong>{row.name}</strong>{" "}
+                <span fg={toneColor(row.statusTone)}>{row.status}</span>{" "}
+                {row.spend}
+              </Text>
+              <Text fg={theme.colors.mutedForeground} wrapMode="word">
+                Hourly {row.hourly?.label ?? "—"} Weekly{" "}
+                {row.weekly?.label ?? "—"} {row.plan ?? row.billing}
+              </Text>
+            </box>
+          </SelectableRow>
+        ))}
+      {!compact && rows.length > 0 && (
         <box flexDirection="column" gap={0}>
           <box flexDirection="row" flexShrink={0} gap={1} paddingLeft={2}>
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={13}>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexShrink={0}
+              width={nameCol}
+            >
               Account
             </text>
             <text fg={theme.colors.mutedForeground} flexShrink={0} width={7}>
@@ -215,7 +245,11 @@ export function ProviderAccountsPanel({
             >
               Weekly
             </text>
-            <text fg={theme.colors.mutedForeground} flexShrink={0} width={9}>
+            <text
+              fg={theme.colors.mutedForeground}
+              flexShrink={0}
+              width={statusCol}
+            >
               Status
             </text>
             {wide && (
@@ -224,6 +258,7 @@ export function ProviderAccountsPanel({
                 flexGrow={1}
                 minWidth={0}
                 truncate
+                wrapMode="none"
               >
                 Spend
               </text>
@@ -237,34 +272,43 @@ export function ProviderAccountsPanel({
               selected={row.id === selectedId}
               value={row.id}
             >
-              <Text flexShrink={0} truncate width={13} wrapMode="none">
-                {row.name}
-              </Text>
-              <text
-                fg={theme.colors.mutedForeground}
-                flexShrink={0}
-                truncate
-                width={7}
-                wrapMode="none"
-              >
-                {row.plan ?? row.billing ?? "—"}
-              </text>
-              <WindowCell cell={row.hourly} width={windowCol} />
-              <WindowCell cell={row.weekly} width={windowCol} />
-              <text
-                fg={toneColor(row.statusTone)}
-                flexShrink={0}
-                truncate
-                width={9}
-                wrapMode="none"
-              >
-                {row.status}
-              </text>
-              {wide && (
-                <Text flexGrow={1} minWidth={0} truncate wrapMode="none">
-                  {row.spend}
-                </Text>
-              )}
+              <box flexGrow={1} minWidth={0}>
+                <box flexDirection="row" gap={1} height={1}>
+                  <Text flexShrink={0} truncate width={nameCol} wrapMode="none">
+                    {row.name}
+                  </Text>
+                  <text
+                    fg={theme.colors.mutedForeground}
+                    flexShrink={0}
+                    truncate
+                    width={7}
+                    wrapMode="none"
+                  >
+                    {row.plan ?? row.billing ?? "—"}
+                  </text>
+                  <WindowCell cell={row.hourly} width={windowCol} />
+                  <WindowCell cell={row.weekly} width={windowCol} />
+                  <text
+                    fg={toneColor(row.statusTone)}
+                    flexShrink={0}
+                    truncate
+                    width={statusCol}
+                    wrapMode="none"
+                  >
+                    {row.status}
+                  </text>
+                  {wide && (
+                    <Text flexGrow={1} minWidth={0} truncate wrapMode="none">
+                      {row.spend}
+                    </Text>
+                  )}
+                </box>
+                {!wide && row.spend && row.spend !== "—" && (
+                  <Text fg={theme.colors.mutedForeground} wrapMode="word">
+                    Spend {row.spend}
+                  </Text>
+                )}
+              </box>
             </SelectableRow>
           ))}
         </box>
@@ -354,7 +398,9 @@ export function ModelPricesPanel({
   active,
   rows,
   wide,
+  compact,
 }: {
+  readonly compact?: boolean;
   readonly active: boolean;
   readonly rows: readonly ModelPriceRowView[];
   readonly wide: boolean;
@@ -369,9 +415,25 @@ export function ModelPricesPanel({
       scrollable={active}
       title="Model List Prices · USD per 1M tokens"
     >
-      {rows.length === 0 ? (
+      {rows.length === 0 && (
         <Text>No models available from configured providers.</Text>
-      ) : (
+      )}
+      {compact &&
+        rows.map((row) => (
+          <box flexShrink={0} key={row.id} marginBottom={1}>
+            <Text>
+              <span fg={theme.colors.mutedForeground}>{row.provider} / </span>
+              <strong>{row.modelId}</strong>
+            </Text>
+            <Text fg={theme.colors.info}>
+              Input {row.input} Output {row.output}
+            </Text>
+            <Text fg={theme.colors.mutedForeground}>
+              Cache {row.cacheRead} / {row.cacheWrite} · {row.context} context
+            </Text>
+          </box>
+        ))}
+      {!compact && rows.length > 0 && (
         <box flexDirection="column" gap={0}>
           <box flexDirection="row" flexShrink={0} gap={gap}>
             <text

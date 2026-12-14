@@ -1,5 +1,9 @@
 import { canonicalizeJson } from "@foundry/lib/json";
-import { type MetadataPatch, mergeMetadata } from "@foundry/lib/patch";
+import {
+  type MetadataInput,
+  type MetadataPatch,
+  mergeMetadata,
+} from "@foundry/lib/patch";
 import {
   assertExpectedRevision,
   INITIAL_REVISION,
@@ -937,7 +941,7 @@ function invalidMetadataError(error: unknown): TaskError {
   );
 }
 
-function checkedMetadata(metadata: JsonObject): JsonObject {
+function checkedMetadata(metadata: MetadataInput): JsonObject {
   try {
     return mergeMetadata<JsonObject>(metadata, undefined, {
       label: "metadata",

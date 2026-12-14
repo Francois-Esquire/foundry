@@ -1,7 +1,7 @@
 import type {
   HarnessSession,
+  TurnOptions as HarnessTurnOptions,
   SessionHarness,
-  TurnOptions,
 } from "@foundry/agents/harness";
 import type {
   SessionEvent,
@@ -12,14 +12,18 @@ import type {
 } from "@foundry/agents/session";
 import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
+import { normalizeOutput } from "~/lib/definitions/output";
 import type {
   AgentSettings,
+  OutputSpec,
+  ResolvedOutput,
   Session,
   SessionActivity,
   SessionRef,
   SessionReply,
   SessionStats,
   TurnInput,
+  TurnOptions,
 } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
 import { toolObserver } from "~/lib/executions/observations";
@@ -175,11 +179,17 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     site.write(`\n[resume] ${prompt}\n`);
     return `${prompt}\n\n${compiled}`;
   };
-  const stream = <OUTPUT extends Output.Output = DEFAULT>(
+  const stream = <OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
     turnOptions?: TurnOptions<OUTPUT>
-  ): SessionStream<OUTPUT> => {
-    const options = { ...settings, ...turnOptions } as TurnOptions<OUTPUT>;
+  ): SessionStream<ResolvedOutput<OUTPUT>> => {
+    const merged = { ...settings, ...turnOptions };
+    const options = {
+      ...merged,
+      ...(merged.output === undefined
+        ? {}
+        : { output: normalizeOutput(merged.output) }),
+    } as HarnessTurnOptions<ResolvedOutput<OUTPUT>>;
     check();
     if (live.turn !== undefined) {
       throw new Error("A session can run only one turn at a time.");
@@ -204,9 +214,11 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       },
     });
     let partialController!: ReadableStreamDefaultController<
-      InferStreamOutput<OUTPUT>
+      InferStreamOutput<ResolvedOutput<OUTPUT>>
     >;
-    const partials = new ReadableStream<InferStreamOutput<OUTPUT>>({
+    const partials = new ReadableStream<
+      InferStreamOutput<ResolvedOutput<OUTPUT>>
+    >({
       start(value) {
         partialController = value;
       },
@@ -228,7 +240,9 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       });
     };
     const tools = site.observe ? toolObserver(site.observe, ref.id) : undefined;
-    const publishEvents = async (current: SessionStream<OUTPUT>) => {
+    const publishEvents = async (
+      current: SessionStream<ResolvedOutput<OUTPUT>>
+    ) => {
       const publishPartials = (async () => {
         for await (const partial of current.partialOutputStream) {
           partialController.enqueue(partial);
@@ -264,7 +278,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       site.onTurnComplete?.(delta);
     };
     const finishTurn = async (
-      current: SessionStream<OUTPUT>,
+      current: SessionStream<ResolvedOutput<OUTPUT>>,
       turnMessage: SessionMessage
     ) => {
       ended?.();

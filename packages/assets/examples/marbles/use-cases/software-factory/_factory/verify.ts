@@ -9,7 +9,6 @@ import {
   workflow,
   worktree,
 } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 import { deliver } from "./deliver";
 import { sendBack } from "./revise";
@@ -56,12 +55,12 @@ const review = step("factory-review")
     });
     const reply = await session.generate(
       `${await brief(task)}\n\nReview ${commit}.`,
-      { output: Output.object({ schema: findings }) }
+      { output: findings }
     );
     await tasks.update(task, {
-      metadata: { reviewer: JSON.parse(JSON.stringify(session.ref)) },
+      metadata: { reviewer: session.ref },
     });
-    return findings.parse(reply.output);
+    return reply.output;
   });
 
 const evidence = artifact({

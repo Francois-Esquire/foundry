@@ -166,7 +166,15 @@ export function ArgumentForm({
   return (
     <box flexDirection="column" gap={1}>
       {fields.map((field, index) => (
-        <box flexDirection="column" key={field.name}>
+        <box
+          border={["left"]}
+          borderColor={
+            focus === index ? theme.colors.accent : theme.border.color
+          }
+          flexDirection="column"
+          key={field.name}
+          paddingLeft={1}
+        >
           <Action
             active={active && focus === index}
             label={`${field.label}${field.required ? " *" : " (optional)"}`}

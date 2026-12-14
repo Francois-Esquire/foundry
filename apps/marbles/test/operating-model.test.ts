@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import {
-  type CommandContext,
-  commandFor,
-  type Dashboard,
-  footer,
-  type KeyPress,
-} from "~/tui/state/dashboard-commands";
+import type {
+  CommandContext,
+  Dashboard,
+  KeyPress,
+} from "~/tui/state/commands/types";
+import type { InventoryState } from "~/tui/state/control-room/inventory";
+import { roomModel } from "~/tui/state/control-room/model";
+import { commandFor, footer } from "~/tui/state/dashboard-commands";
 import {
   type DashboardSnapshot,
   resolveSelection,
@@ -21,12 +22,21 @@ import {
 } from "~/tui/state/dashboard-state";
 import {
   duration,
-  latestActivity,
   operatingLogs,
   operatingStats,
 } from "~/tui/state/operating-model";
 import { Diagnostics, lineLevel } from "~/workspace/diagnostics";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
+
+const emptyInventory: InventoryState = {
+  items: [],
+  message: "",
+  pageLimited: false,
+  refresh: () => undefined,
+  search: [],
+  searchLimited: false,
+  unavailable: "",
+};
 
 function hintText(context: CommandContext): string {
   const { hints } = footer(context);
@@ -55,6 +65,18 @@ function commands(
   const lines = visibleLogs(state, dashboardSnapshot);
   const log = selectedLog(state, lines);
   const calls: unknown[][] = [];
+  const resolved = resolveSelection(dashboardSnapshot, state.selected);
+  const room = roomModel({
+    bodyHeight: 40,
+    bodyWidth: 120,
+    global: false,
+    inventory: emptyInventory,
+    newPosts: new Set(),
+    resolved,
+    snapshot: dashboardSnapshot,
+    state,
+    workspaces: [],
+  });
   const context: CommandContext = {
     canLaunch: false,
     canSwitchWorkspace: false,
@@ -78,7 +100,10 @@ function commands(
       scopeCount: 1,
     },
     ...(log ? { log } : {}),
-    resolved: resolveSelection(dashboardSnapshot, state.selected),
+    resolved,
+    room,
+    runCount: dashboardSnapshot.runs.length,
+    snapshotWorkspaceId: dashboardSnapshot.workspaceId,
     state,
     workspaces: { everywhere: false, ids: [], others: false },
     ...extra,
@@ -91,8 +116,10 @@ function commands(
     },
     chooseWorkspace: () => undefined,
     launch: () => undefined,
+    openItem: () => undefined,
     openWorkspaces: () => calls.push(["switch-workspace"]),
     quit: () => undefined,
+    refreshInventory: () => undefined,
     send: (event) => calls.push(["send", event]),
     toggleWorkspaces: () => calls.push(["toggle-workspaces"]),
   };
@@ -117,7 +144,10 @@ describe("tabs", () => {
       { by: 2, type: "move" },
       { type: "view", view: "overview" },
     ]);
-    expect(marbles).toMatchObject({ focus: "run", view: "overview" });
+    expect(marbles).toMatchObject({
+      room: { page: "dashboard" },
+      view: "overview",
+    });
     expect(
       reduce(marbles, { type: "view", view: "catalog" }, dashboardSnapshot)
     ).toMatchObject({
@@ -127,19 +157,27 @@ describe("tabs", () => {
     });
   });
 
-  it("filtering from the catalog shows the runs on Overview", () => {
+  it("filtering from the catalog shows the runs on Work", () => {
     const state = play([
       { pane: "definition", type: "focus" },
       { filter: { id: "docs", kind: "definition" }, type: "filter" },
     ]);
-    expect(state).toMatchObject({ focus: "run", view: "overview" });
+    expect(state).toMatchObject({
+      focus: "run",
+      room: { page: "work" },
+      view: "overview",
+    });
     const empty = play([
       { filter: { id: "summary", kind: "definition" }, type: "filter" },
     ]);
-    expect(empty).toMatchObject({ selected: undefined, view: "overview" });
+    expect(empty).toMatchObject({
+      room: { page: "work" },
+      selected: undefined,
+      view: "overview",
+    });
   });
 
-  it("Logs, Feed and Settings leave the lists as they were, and home returns to them", () => {
+  it("Logs drawer leaves the underlying view intact, and home returns to dashboard", () => {
     const state = play([
       { pane: "definition", type: "focus" },
       { type: "view", view: "logs" },
@@ -149,14 +187,16 @@ describe("tabs", () => {
       focus: "definition",
       view: "catalog",
     });
-    expect(reduce(state, { type: "home" }, dashboardSnapshot).view).toBe(
-      "catalog"
-    );
+    expect(reduce(state, { type: "home" }, dashboardSnapshot)).toMatchObject({
+      drawer: undefined,
+      room: { page: "dashboard" },
+      view: "overview",
+    });
   });
 
-  it("Shift and a letter opens each tab; plain letters keep their meanings", () => {
+  it("Shift and a letter opens each Control Room page; plain letters keep their meanings", () => {
     const noop = () => Promise.resolve();
-    const { press } = commands([], {
+    const { press } = commands([{ type: "inspect" }], {
       actions: {
         cancel: noop,
         pause: noop,
@@ -164,16 +204,17 @@ describe("tabs", () => {
         send: noop,
       },
     });
-    for (const [letter, view] of [
-      ["D", "overview"],
+    for (const [letter, page] of [
+      ["D", "dashboard"],
       ["C", "catalog"],
       ["L", "logs"],
-      ["F", "feed"],
+      ["F", "activity"],
+      ["U", "usage"],
       ["S", "settings"],
     ] as const) {
       expect(
         press(key(letter.toLowerCase(), { sequence: letter, shift: true }))
-      ).toEqual([["send", { type: "view", view }]]);
+      ).toEqual([["send", { page, type: "room-go" }]]);
     }
     expect(press(key("s"))).toEqual([
       [
@@ -285,7 +326,7 @@ describe("logs", () => {
   it("Enter opens the run a line came from, at its step; host lines open nothing", () => {
     const onRunLine = commands([{ type: "view", view: "logs" }]);
     expect(hintText(onRunLine.context)).toBe(
-      "logs · Esc close · ↑↓ select · Enter open run · f stop following · v level debug+ · o source all · / search · x clear"
+      "logs · ↑↓ select · Enter open run · f stop following · v level debug+ · o source all · / search · x clear · Esc close"
     );
     expect(onRunLine.press(key("return"))).toEqual([
       [
@@ -327,7 +368,7 @@ describe("settings keys", () => {
         current: { path: "/tmp/settings.json", theme: "dark" },
       },
     });
-    expect(hintText(editable.context)).toBe("settings · Esc close · ↑↓ theme");
+    expect(hintText(editable.context)).toBe("settings · ↑↓ theme · Esc close");
     expect(editable.press(key("right"))).toEqual([["act"]]);
     await Promise.resolve();
     expect(saved).toEqual([{ theme: "light" }]);
@@ -372,19 +413,6 @@ describe("statistics", () => {
     expect(waiting.counts).toMatchObject({ queued: 1, running: 0, waiting: 2 });
     expect(waiting.medianRunMs).toBeUndefined();
     expect(operatingStats([]).successRate).toBeUndefined();
-  });
-
-  it("lists the latest run changes and this workspace's feed entries, newest first", () => {
-    const latest = latestActivity(dashboardSnapshot, 4);
-    expect(latest.map((item) => item.text)).toEqual([
-      "input: Merge the docs update?",
-      "update-documentation started",
-      "result: Codebase summary",
-      "check-api failed",
-    ]);
-    expect(latest.every((item) => !item.text.includes("Docs updated"))).toBe(
-      true
-    );
   });
 
   it("formats durations", () => {

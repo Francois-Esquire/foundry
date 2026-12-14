@@ -9,6 +9,7 @@ export function SelectableRow<T>({
   value,
   children,
   depth = 0,
+  highlight = theme.colors.muted,
 }: {
   readonly id: string;
   readonly selected: boolean;
@@ -16,12 +17,13 @@ export function SelectableRow<T>({
   readonly value: T;
   readonly children: ReactNode;
   readonly depth?: number;
+  readonly highlight?: string;
 }) {
   const handleSelect = useCallback(() => onSelect(value), [onSelect, value]);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: OpenTUI boxes are terminal controls; DashboardView provides keyboard navigation.
     <box
-      backgroundColor={selected ? theme.colors.muted : undefined}
+      backgroundColor={selected ? highlight : undefined}
       flexDirection="row"
       flexShrink={0}
       gap={1}

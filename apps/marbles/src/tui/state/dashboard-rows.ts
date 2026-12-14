@@ -1,8 +1,6 @@
 import { basename, dirname, join, sep } from "node:path";
 import type { DefinitionRow, TriggerRow } from "~/components/blocks/catalog";
 import type { LogLine } from "~/components/blocks/logs-panel";
-import type { LatestRow } from "~/components/blocks/operating-overview";
-import type { RunListRow } from "~/components/blocks/runs";
 import type {
   WorkspaceDetails,
   WorkspaceRow,
@@ -15,16 +13,12 @@ import {
   type DashboardSnapshot,
   type DefinitionSnapshot,
   isSelected,
-  runSelection,
   selectionKey,
   type TriggerSnapshot,
   triggerSelection,
 } from "./dashboard-model";
-import type { CatalogSelection, RunRow } from "./dashboard-tree";
-import type { LatestItem, OperatingLogEntry } from "./operating-model";
-import { costView } from "./usage-format";
-
-const SHORT_ATTENTION = { approval: "approval", question: "input" } as const;
+import type { CatalogSelection } from "./dashboard-tree";
+import type { OperatingLogEntry } from "./operating-model";
 
 export function describeFilter(
   snapshot: DashboardSnapshot,
@@ -97,52 +91,6 @@ export function definitionRows(
       selection: { id: definition.id, kind: "definition" },
     };
   });
-}
-
-function isStepRow(row: RunRow): boolean {
-  return (
-    row.depth > 0 &&
-    row.selection.kind === "run" &&
-    row.selection.activityId === undefined
-  );
-}
-
-export function runListRows(
-  rows: readonly RunRow[],
-  selected?: DashboardSelection
-): RunListRow<DashboardSelection>[] {
-  const selectedKey = selected && selectionKey(selected);
-  return rows.map((row) => {
-    const key = selectionKey(row.selection);
-    return {
-      branch: row.branch,
-      ...(row.cost ? { cost: costView(row.cost) } : {}),
-      depth: row.depth,
-      elapsed: row.elapsed,
-      expanded: row.expanded,
-      key,
-      name: row.name,
-      ...(row.depth === 0 ? { runId: row.selection.id } : {}),
-      selected: key === selectedKey,
-      selection: row.selection,
-      status: {
-        ...statusDisplay(row),
-        ...(row.attention ? { short: SHORT_ATTENTION[row.attention] } : {}),
-      },
-      step: isStepRow(row),
-    };
-  });
-}
-
-export function latestRows(
-  items: readonly LatestItem[]
-): LatestRow<DashboardSelection>[] {
-  return items.map(({ at, id, run, text }) => ({
-    at,
-    id,
-    ...(run === undefined ? {} : { selection: runSelection(run) }),
-    text,
-  }));
 }
 
 export function logLocation(entry: OperatingLogEntry): string {

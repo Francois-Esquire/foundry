@@ -98,7 +98,7 @@ it("lists all bundled themes and prints and saves settings from the CLI", () => 
   const listed = cli("themes");
   expect(listed.exitCode).toBe(0);
   expect(listed.stdout.toString().trim().split("\n")).toEqual(THEME_NAMES);
-  expect(THEME_NAMES).toHaveLength(42);
+  expect(THEME_NAMES).toHaveLength(44);
   expect(cli("get", "theme").stdout.toString().trim()).toBe("dark");
   expect(cli().stdout.toString().trim()).toBe("theme: dark");
   expect(cli("set", "theme", "opencode").exitCode).toBe(0);
@@ -210,13 +210,18 @@ it("ignores an unreadable file, and refuses to overwrite it", async () => {
   }
 });
 
-it("applies a theme in place, and the default palette is unchanged", () => {
+it("applies Control Room across the terminal and preserves the classic palettes", () => {
+  expect(theme.colors.background).toBe("#10141b");
+  expect(theme.colors.warning).toBe("#ffca68");
+  applyTheme("light");
+  expect(theme.colors.background).toBe("#f6f9fc");
+  applyTheme("classic-light");
+  expect(theme.colors.background).toBe("#fbf1c7");
+  applyTheme("classic-dark");
   expect(theme.colors.background).toBe("#282828");
   expect(theme.colors.warning).toBe("#fabd2f");
-  applyTheme("light");
-  expect(theme.colors.background).toBe("#fbf1c7");
   applyTheme("dark");
-  expect(theme.colors.background).toBe("#282828");
+  expect(theme.colors.background).toBe("#10141b");
 });
 
 it("lists every theme with its label and swatches for the settings panel", () => {

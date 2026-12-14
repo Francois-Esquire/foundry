@@ -66,6 +66,10 @@ const reviewing = skills
 const isolated = skills.none().add(inline);
 ```
 
+You can also pass an array of skill globs, inline skills, or `{ manifest, files? }`
+sources directly to `agent({ skills: [inline, "./skills/review/*"] })` as
+shorthand for `skills.none().add(...)`.
+
 ### Discovery and precedence
 
 - `skills.load()` scans six directories: three in your home folder

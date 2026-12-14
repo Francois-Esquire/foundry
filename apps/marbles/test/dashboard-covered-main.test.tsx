@@ -1,6 +1,6 @@
 import { act } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { mainContent, overviewModel } from "~/tui/state/dashboard-views";
+import { mainContent } from "~/tui/state/dashboard-views";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { DashboardView } from "~/tui/views/dashboard";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
@@ -11,7 +11,6 @@ vi.mock("~/tui/state/dashboard-views", async (original) => {
   return {
     ...actual,
     mainContent: vi.fn(actual.mainContent),
-    overviewModel: vi.fn(actual.overviewModel),
   };
 });
 
@@ -38,7 +37,7 @@ const saveSettings = () => Promise.resolve();
 
 afterEach(unmount);
 
-async function builtAfter(key: string, width: number) {
+async function builtAfter(key: string, width: number, enterCatalog = true) {
   const ui = await mount(
     <DashboardView
       hosted={hosted}
@@ -48,15 +47,19 @@ async function builtAfter(key: string, width: number) {
     />,
     { height: 34, width }
   );
-  expect(vi.mocked(overviewModel)).toHaveBeenCalled();
+  if (enterCatalog) {
+    await act(async () => ui.mockInput.pressKey("C", { shift: true }));
+    await flush(ui);
+    expect(vi.mocked(mainContent)).toHaveBeenCalled();
+  }
   vi.mocked(mainContent).mockClear();
-  vi.mocked(overviewModel).mockClear();
-  await act(async () => ui.mockInput.pressKey(key));
+  await act(async () =>
+    ui.mockInput.pressKey(key, { shift: key !== key.toLowerCase() })
+  );
   await flush(ui);
   return {
     built: vi.mocked(mainContent).mock.calls.length > 0,
     frame: ui.captureCharFrame(),
-    overview: vi.mocked(overviewModel).mock.calls.length > 0,
   };
 }
 
@@ -64,32 +67,25 @@ test.each([
   { drawer: "diagnostics", key: "L", title: "Logs", width: 120 },
   { drawer: "diagnostics", key: "L", title: "Logs", width: 70 },
   { drawer: "settings", key: "S", title: "Settings", width: 70 },
-  { drawer: "workspaces", key: "w", title: "Workspaces", width: 70 },
 ])(
   "the $drawer drawer covering main at $width columns builds no main model",
   async ({ key, title, width }) => {
     const result = await builtAfter(key, width);
     expect(result.frame).toContain(title);
-    expect(result.frame).not.toContain("Active runs");
-    expect(result).toMatchObject({ built: false, overview: false });
+    expect(result.frame).not.toContain("1 Triggers");
+    expect(result.built).toBe(false);
   }
 );
 
-test.each([
-  { drawer: "settings", key: "S", title: "Settings" },
-  { drawer: "workspaces", key: "w", title: "Workspaces" },
-])(
-  "the $drawer drawer docked beside main builds the main model",
-  async ({ key, title }) => {
-    const result = await builtAfter(key, 120);
-    expect(result.frame).toContain(title);
-    expect(result.frame).toContain("Active runs");
-    expect(result).toMatchObject({ built: true, overview: true });
-  }
-);
+test("the settings drawer docked beside main builds the main model", async () => {
+  const result = await builtAfter("S", 120);
+  expect(result.frame).toContain("Settings");
+  expect(result.frame).toContain("1 Triggers");
+  expect(result.built).toBe(true);
+});
 
 test("main with no drawer is built", async () => {
-  const result = await builtAfter("u", 120);
+  const result = await builtAfter("u", 120, false);
   expect(result.frame).toContain("Usage");
   expect(result.built).toBe(true);
 });

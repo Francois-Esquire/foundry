@@ -56,16 +56,22 @@ export function createStatusView(
   }
   for (const workspace of report.workspaces) {
     const panel = new BoxRenderable(context, {
-      border: true,
+      border: ["left"],
       borderColor: workspace.alive ? theme.colors.accent : theme.border.color,
-      borderStyle: "rounded",
+      borderStyle: theme.border.style,
       flexDirection: "column",
       flexShrink: 0,
       id: workspace.id,
       paddingX: 1,
-      title: `${workspace.root}${workspace.id === here ? " (here)" : ""}`,
-      titleColor: theme.colors.foreground,
     });
+    panel.add(
+      new TextRenderable(context, {
+        attributes: TextAttributes.BOLD,
+        content: `${workspace.root}${workspace.id === here ? " (here)" : ""}`,
+        fg: theme.colors.foreground,
+        wrapMode: "word",
+      })
+    );
     panel.add(
       new TextRenderable(context, {
         content: workspaceLines(workspace).join("\n"),

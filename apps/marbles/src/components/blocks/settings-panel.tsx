@@ -161,10 +161,12 @@ function ConfiguredProviderRow({
   };
   return (
     <box
+      backgroundColor={selected ? theme.colors.muted : undefined}
       columnGap={2}
       flexDirection="row"
       flexWrap="wrap"
       id={`provider:row:${entry.id}`}
+      justifyContent="space-between"
     >
       <Text>
         <span
@@ -177,6 +179,9 @@ function ConfiguredProviderRow({
       {onProviderAction ? (
         <Action
           active={entry.enabled}
+          color={
+            entry.enabled ? theme.colors.success : theme.colors.mutedForeground
+          }
           id={`provider:toggle:${entry.id}`}
           label={entry.enabled ? "Enabled" : "Disabled"}
           onAction={onProviderAction}
@@ -420,7 +425,9 @@ function GlobalSettingsHeader({
               problem={settings.problem}
             />
           )}
-          <Text>Applies to all workspaces</Text>
+          <Text fg={theme.colors.mutedForeground}>
+            Applies to all workspaces
+          </Text>
           <Text>
             Preview <span fg={theme.colors.primary}>dreaming</span>{" "}
             <span fg={theme.colors.success}>complete</span>
@@ -480,14 +487,9 @@ export function SettingsBlock({
     settings?.providers === undefined
       ? undefined
       : selectableProviderEntries(settings.providers);
-  const activeProviderIndex =
-    providerEntries === undefined
-      ? undefined
-      : normalizedIndex(selectedProvider, providerEntries.length);
-  const activeProviderEntry =
-    activeProviderIndex === undefined
-      ? undefined
-      : providerEntries?.[activeProviderIndex];
+  const activeProviderEntry = providerEntries?.at(
+    normalizedIndex(selectedProvider, providerEntries.length) ?? 0
+  );
   const scrollTarget = useRef<"provider" | "theme">("theme");
   const lastProvider = useRef(selectedProvider);
   const lastTheme = useRef(settings?.theme);

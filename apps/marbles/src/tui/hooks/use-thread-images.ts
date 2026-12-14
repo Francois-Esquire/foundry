@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ThreadContent } from "~/components/blocks/thread";
-import { readImage } from "~/host/media";
+export interface ThreadMedia {
+  readonly open: (source: string) => Promise<boolean>;
+  readonly readImage: (source: string) => Promise<Uint8Array | undefined>;
+}
 
 const MAX_IMAGES = 6;
 const NO_IMAGES: ReadonlyMap<string, Uint8Array> = new Map();
@@ -20,12 +23,16 @@ function imageSources(content: ThreadContent): readonly string[] {
 }
 
 export function useThreadImages(
-  content: ThreadContent
+  content: ThreadContent,
+  readImage?: ThreadMedia["readImage"]
 ): ReadonlyMap<string, Uint8Array> {
   const [images, setImages] = useState(NO_IMAGES);
   const read = useRef(new Map<string, Uint8Array | undefined>());
   const wanted = JSON.stringify(imageSources(content));
   useEffect(() => {
+    if (!readImage) {
+      return;
+    }
     const sources: readonly string[] = JSON.parse(wanted);
     const known = read.current;
     let current = true;
@@ -61,6 +68,6 @@ export function useThreadImages(
     return () => {
       current = false;
     };
-  }, [wanted]);
+  }, [wanted, readImage]);
   return images;
 }

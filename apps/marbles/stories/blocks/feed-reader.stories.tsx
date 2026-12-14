@@ -9,7 +9,6 @@ import {
 import { Action } from "~/components/ui/action";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { feedItem } from "~/tui/state/feed-model";
-import { ignore, renderFrame } from "../frame";
 import {
   answeredEntry,
   cancelledEntry,
@@ -19,7 +18,8 @@ import {
   milestoneEntry,
   pendingEntry,
   summaryEntry,
-} from "./fixtures-a";
+} from "../fixtures/feed";
+import { ignore, renderFrame } from "../frame";
 
 const size = { height: 22, padded: false, width: 72 };
 

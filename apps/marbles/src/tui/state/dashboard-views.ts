@@ -1,14 +1,6 @@
 import type { DefinitionRow, TriggerRow } from "~/components/blocks/catalog";
-import type {
-  DashboardMetricsView,
-  WorkflowRankingsView,
-} from "~/components/blocks/dashboard-metrics";
 import type { LogLine } from "~/components/blocks/logs-panel";
-import type {
-  LatestRow,
-  UsageBreakdownView,
-} from "~/components/blocks/operating-overview";
-import type { RunListRow } from "~/components/blocks/runs";
+import type { UsageBreakdownView } from "~/components/blocks/operating-overview";
 import type { SettingsView } from "~/components/blocks/settings-panel";
 import type {
   WorkspaceDetails,
@@ -21,34 +13,22 @@ import type {
   ThemeName,
 } from "~/model/settings";
 import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
-import { dashboardMetrics, workflowRankingsView } from "./dashboard-metrics";
-import {
-  type DashboardSelection,
-  type DashboardSnapshot,
-  type DefinitionSnapshot,
-  selectionKey,
-  type TriggerSnapshot,
-  triggerSelection,
+import type {
+  DashboardSelection,
+  DashboardSnapshot,
+  DefinitionSnapshot,
+  TriggerSnapshot,
 } from "./dashboard-model";
 import {
   definitionRows,
   describeFilter,
-  latestRows,
   logLines,
-  runListRows,
   triggerRows,
 } from "./dashboard-rows";
 import { type DashboardState, type Pane, paneOf } from "./dashboard-state";
-import type { RunRow } from "./dashboard-tree";
 import type { FeedModel } from "./feed-model";
 import type { InspectorModel } from "./inspector";
-import {
-  latestActivity,
-  nextSchedule,
-  type OperatingLogEntry,
-} from "./operating-model";
-
-const LATEST_ITEMS = 12;
+import type { OperatingLogEntry } from "./operating-model";
 
 export interface SearchModel {
   readonly editing: boolean;
@@ -67,27 +47,6 @@ export interface BrowseSearchModel {
 interface SelectionHandlers {
   readonly onInspect: (selection: DashboardSelection) => void;
   readonly onReset: () => void;
-}
-
-interface RunsModel {
-  readonly active: boolean;
-  readonly filtered: boolean;
-  readonly filterLabel?: string;
-  readonly rows: readonly RunListRow<DashboardSelection>[];
-  readonly selectedId?: string;
-  readonly triggerCount: number;
-}
-
-export interface OverviewModel extends SelectionHandlers {
-  readonly latest: readonly LatestRow<DashboardSelection>[];
-  readonly metrics: DashboardMetricsView;
-  readonly next?: {
-    readonly label: string;
-    readonly selection: DashboardSelection;
-  };
-  readonly onToggle: (selection: DashboardSelection) => void;
-  readonly rankWorkflows: () => WorkflowRankingsView;
-  readonly runs: RunsModel;
 }
 
 interface CatalogList<R> {
@@ -120,8 +79,7 @@ export type MainModel =
       readonly catalog: CatalogModel;
       readonly details?: InspectorModel;
       readonly kind: "catalog";
-    }
-  | { readonly kind: "overview"; readonly overview: OverviewModel };
+    };
 
 interface WorkspacesModel {
   readonly current?: string;
@@ -186,7 +144,10 @@ export function browsing(state: DashboardState): boolean {
   );
 }
 
-export function mainContent(state: DashboardState, wide: boolean): MainContent {
+export function mainContent(
+  state: DashboardState,
+  wide: boolean
+): MainContent | undefined {
   if (state.view === "feed") {
     return "feed";
   }
@@ -199,7 +160,7 @@ export function mainContent(state: DashboardState, wide: boolean): MainContent {
   if (state.breakdown) {
     return "usage";
   }
-  return state.view === "catalog" ? "catalog" : "overview";
+  return state.view === "catalog" ? "catalog" : undefined;
 }
 
 export function browseSearch(
@@ -215,34 +176,6 @@ export function browseSearch(
       scope: pane,
     },
     filterLabel: describeFilter(snapshot, state.filter),
-  };
-}
-
-export function overviewModel(
-  snapshot: DashboardSnapshot,
-  state: DashboardState,
-  rows: readonly RunRow[],
-  activePane: Pane | undefined,
-  handlers: SelectionHandlers & Pick<OverviewModel, "onToggle">
-): OverviewModel {
-  const next = nextSchedule(snapshot.triggers);
-  return {
-    ...handlers,
-    latest: latestRows(latestActivity(snapshot, LATEST_ITEMS)),
-    metrics: dashboardMetrics(snapshot),
-    next: next && {
-      label: `Up next · ${next.name} · ${next.next}`,
-      selection: triggerSelection(next),
-    },
-    rankWorkflows: () => workflowRankingsView(snapshot),
-    runs: {
-      active: activePane === "run",
-      filtered: Boolean(state.filter || state.queries.run),
-      filterLabel: describeFilter(snapshot, state.filter),
-      rows: runListRows(rows, state.selected),
-      selectedId: state.selected && selectionKey(state.selected),
-      triggerCount: snapshot.triggers.length,
-    },
   };
 }
 

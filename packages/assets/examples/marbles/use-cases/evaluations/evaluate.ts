@@ -8,11 +8,9 @@ import {
   run,
   type SessionRef,
   type SessionReply,
-  skills,
   step,
   workspace,
 } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 
 const cases = [
@@ -67,9 +65,7 @@ export const evaluateSkill = step("skill-eval")
     if (input.variant === "candidate" && !manifest.trim()) {
       throw new Error("The candidate skill is empty.");
     }
-    const selected = manifest
-      ? skills.none().add(skills.define({ manifest }))
-      : skills.none();
+    const selected = manifest ? [{ manifest }] : [];
     const reviewer = agent({
       model: input.model,
       name: `eval-reviewer-${digest(JSON.stringify([input, manifest]))}`,
@@ -84,9 +80,9 @@ export const evaluateSkill = step("skill-eval")
       try {
         const session = await reviewer.session();
         const reply = await session.generate(fixture.code, {
-          output: Output.object({ schema: findings }),
+          output: findings,
         });
-        const output = findings.parse(reply.output);
+        const { output } = reply;
         const actual = output.findings.map((finding) => finding.rule).sort();
         const passed =
           JSON.stringify(actual) ===

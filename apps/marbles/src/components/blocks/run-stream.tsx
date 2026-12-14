@@ -37,10 +37,10 @@ export function RunStream({
           </Text>
         ))
       )}
-      <text fg={theme.colors.mutedForeground}>
+      <text fg={theme.colors.mutedForeground} marginTop={view.history ? 1 : 0}>
         {live ? "Live" : "Ended"} ·{" "}
-        {thread ? "thread" : `last ${String(tail)} lines`} · leaving this tab
-        does not stop the work
+        {thread ? "thread" : `last ${String(tail)} lines`}
+        {view.history ? "" : " · leaving this tab does not stop the work"}
       </text>
     </box>
   );

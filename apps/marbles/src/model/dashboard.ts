@@ -79,6 +79,10 @@ export interface StepSnapshot {
   readonly name: string;
   readonly result?: JsonValue;
   readonly status: RunStatus;
+  readonly timing?: {
+    readonly startedAt: number;
+    readonly endedAt?: number;
+  };
   readonly usage?: StepUsage;
   readonly work?: readonly LiveWorkSnapshot[];
 }
@@ -107,12 +111,29 @@ export interface RunSnapshot {
   readonly steps: readonly StepSnapshot[];
   readonly timing?: {
     readonly createdAt: number;
+    readonly sampledAt?: number;
     readonly endedAt?: number;
     readonly startedAt?: number;
   };
   readonly triggerId?: string;
   readonly usage?: UsageTotal;
   readonly workspace?: OwnerWorkspace;
+}
+
+export interface RunCounts {
+  readonly cancelled: number;
+  readonly complete: number;
+  readonly failed: number;
+  readonly queued: number;
+  readonly running: number;
+  readonly waiting: number;
+}
+
+export interface DashboardMetricsView {
+  readonly counts: RunCounts;
+  readonly notes: readonly string[];
+  readonly spend: { readonly detail: string; readonly value: string };
+  readonly successRate: string;
 }
 
 export interface DashboardSnapshot {

@@ -4,8 +4,8 @@ import { defineStories, story } from "textbook-sh";
 import { WorkspacesPanel } from "~/components/blocks/workspaces-panel";
 import type { WorkspaceSummary } from "~/model/connection";
 import { workspaceDetails, workspaceRows } from "~/tui/state/dashboard-rows";
+import { workspaceSummaries } from "../fixtures/inspector";
 import { ignore, renderFrame } from "../frame";
-import { workspaceSummaries } from "./fixtures-b";
 
 const drawer = { height: 18, width: 46 };
 const rail = { height: 18, padded: false, width: 26 };
