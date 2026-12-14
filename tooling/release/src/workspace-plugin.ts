@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Commit, Strategy } from "release-please";
 import type {
   CandidateReleasePullRequest,
@@ -35,10 +37,11 @@ function updateBunLockVersions(
 }
 
 function appendBunLockUpdate(
+  root: string,
   path: string,
   pullRequest: CandidateReleasePullRequest["pullRequest"]
 ): void {
-  if (!pullRequest.version) {
+  if (!(pullRequest.version && existsSync(join(root, "bun.lock")))) {
     return;
   }
   const nextVersion = pullRequest.version.toString();
@@ -147,7 +150,7 @@ export class WorkspacePlugin extends ManifestPlugin {
             `${JSON.stringify(JSON.parse(updater.updateContent(content)), null, 2)}\n`,
         };
       }
-      appendBunLockUpdate(path, pullRequest);
+      appendBunLockUpdate(this.root, path, pullRequest);
     }
     return releases;
   }

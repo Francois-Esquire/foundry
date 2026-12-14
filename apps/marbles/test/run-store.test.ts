@@ -9,7 +9,7 @@ import { stateDatabase } from "~/layout";
 import { linksOf } from "~/lib/executions/record";
 import { readRun, runStoreEffect } from "~/lib/runs/records";
 import type { RecordedScope } from "~/lib/runs/scope";
-import { MemoryRunStore, type RunStore } from "~/lib/runs/store";
+import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import { NotStorableError } from "~/state/json";
 import { putRun } from "./helpers/queue-runs";
 import { testMachine } from "./helpers/records";
@@ -50,7 +50,7 @@ function describeRunStore(
 
     it("files what a Run's scope recorded in the commit that puts it, and only for Runs it records", async () => {
       const runs = await store();
-      const workflows = await runs.open((runId) =>
+      const workflows = await openRunStore(runs, (runId) =>
         runId === "rn-held" ? SCOPE : undefined
       );
       await putRun(workflows, "rn-held");
@@ -67,7 +67,7 @@ function describeRunStore(
 
     it("gives back a recording its caller can change without changing what is kept", async () => {
       const runs = await store();
-      const workflows = await runs.open(() => SCOPE);
+      const workflows = await openRunStore(runs, () => SCOPE);
       await putRun(workflows, "rn-1");
 
       const first = await runs.recorded("rn-1");
@@ -83,7 +83,7 @@ function describeRunStore(
 
     it("keeps nothing of a commit that fails as it is filed", async () => {
       const runs = await store();
-      const workflows = await runs.open((runId) =>
+      const workflows = await openRunStore(runs, (runId) =>
         runId === "rn-2" ? { ...SCOPE, ledger: { cost: Number.NaN } } : SCOPE
       );
       await putRun(workflows, "rn-1");
@@ -101,7 +101,7 @@ function describeRunStore(
         [{}, { flow: { n: Number.POSITIVE_INFINITY } }],
       ] as const) {
         const runs = await store();
-        const workflows = await runs.open(() => ({
+        const workflows = await openRunStore(runs, () => ({
           ledger: ledger as Record<string, unknown>,
           literals: literals as Record<string, Record<string, unknown>>,
           session: { id: "run-session" },
@@ -116,7 +116,7 @@ function describeRunStore(
 
     it("keeps a recording in the form JSON gives back: -0 as 0, a property holding undefined left out", async () => {
       const runs = await store();
-      const workflows = await runs.open(() => ({
+      const workflows = await openRunStore(runs, () => ({
         ledger: { entry: { n: -0 } },
         literals: { flow: { n: -0, optional: undefined } },
         session: { id: "run-session" },
@@ -136,7 +136,7 @@ function describeRunStore(
 
     it("removes a Run and what was recorded beside it in one write", async () => {
       const runs = await store();
-      const workflows = await runs.open(() => SCOPE);
+      const workflows = await openRunStore(runs, () => SCOPE);
       await putRun(workflows, "rn-1", "complete");
       await putRun(workflows, "rn-2", "complete");
 
@@ -152,7 +152,7 @@ function describeRunStore(
 
     it("refuses every call once closed, the workflow records' too", async () => {
       const runs = await store();
-      const workflows = await runs.open(() => undefined);
+      const workflows = await openRunStore(runs, () => undefined);
       await runs.close();
       await expect(runs.recorded("rn-1")).rejects.toThrow();
       if (runs.durable) {
@@ -162,7 +162,7 @@ function describeRunStore(
 
     it("waits, closing, for a call already under way", async () => {
       const runs = await store();
-      const workflows = await runs.open(() => SCOPE);
+      const workflows = await openRunStore(runs, () => SCOPE);
       let landed = false;
       const putting = putRun(workflows, "rn-1").then(() => {
         landed = true;

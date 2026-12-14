@@ -88,8 +88,11 @@ import type { RunRecord } from "~/lib/runs/records";
 import type { ReadonlyRunScopes } from "~/lib/runs/scope";
 import { RunScopes } from "~/lib/runs/scope";
 import type { StepInput } from "~/lib/runs/step-work";
-import type { RunStore } from "~/lib/runs/store";
-import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
+import {
+  openRunStore,
+  type RunStore,
+  TERMINAL_RUN_STATUSES,
+} from "~/lib/runs/store";
 import type { TaskDefinition } from "~/lib/runs/tasks";
 import type { SandboxGuestSetup } from "~/lib/sandbox";
 import type { ActivityStore } from "~/lib/sandbox/activities";
@@ -612,7 +615,7 @@ export class Engine {
     await this.#listModels();
     let running: QueuedWorkflows | undefined;
     try {
-      const store = await this.#runs.open((runId) =>
+      const store = await openRunStore(this.#runs, (runId) =>
         this.#scopes.get(runId)?.recorded()
       );
       running = await QueuedWorkflows.open({

@@ -1,11 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  type AsyncScope,
+  installAsyncScopeFactory,
+} from "@foundry/lib/async-scope";
+import {
   type ContextKey,
   type ContextRuntime,
   type ContextSnapshot,
   type ContextVariable,
   installContextRuntime,
 } from "~/lib/async-context/runtime";
+
+function createNodeAsyncScope<T>(): AsyncScope<T> {
+  const storage = new AsyncLocalStorage<T>();
+  return {
+    active: true,
+    get: () => storage.getStore(),
+    run: (value, work) => storage.run(value, work),
+  };
+}
 
 function createAsyncVariable<T>(): ContextVariable<T> {
   const storage = new AsyncLocalStorage<T | undefined>();
@@ -35,5 +48,6 @@ export function createNodeContextRuntime(): ContextRuntime {
 }
 
 export function installNodeContextRuntime(): void {
+  installAsyncScopeFactory(createNodeAsyncScope);
   installContextRuntime(createNodeContextRuntime());
 }

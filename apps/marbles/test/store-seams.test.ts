@@ -15,7 +15,7 @@ import { readExecutionFromStores } from "~/lib/executions";
 import { MemoryExecutionStore } from "~/lib/executions/store";
 import { MemoryProviderStore } from "~/lib/providers/store";
 import { runStoreEffect } from "~/lib/runs/records";
-import { MemoryRunStore } from "~/lib/runs/store";
+import { MemoryRunStore, openRunStore } from "~/lib/runs/store";
 import type { ActivityRecord, ActivityStore } from "~/lib/sandbox/activities";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { MemoryUsageStore } from "~/lib/usage/store";
@@ -35,7 +35,7 @@ describe("store seams", () => {
   test("readExecutionFromStores projects an ExecutionRun from RunStore and ExecutionStore without SQLite", async () => {
     const runStore = new MemoryRunStore();
     const executionStore = new MemoryExecutionStore();
-    const queue = await runStore.open(() => undefined);
+    const queue = await openRunStore(runStore, () => undefined);
     const jobId = "jb-1" as JobId;
     const runId = "rn-1" as RunId;
     const createdAt = Date.parse("2026-06-01T10:00:00.000Z");

@@ -3,15 +3,16 @@ import nodeModule from "node:module";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBunEvaluatingLoad } from "~/authoring/runtime";
+import { distUrl, isInDistSubdir } from "~/dist-layout";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { realPathOf } from "~/state/workspace";
-
-const IN_CHUNKS = import.meta.url.includes("/chunks/");
 
 const MARBLES_ROOT = realpathSync(
   fileURLToPath(
     new URL(
-      import.meta.url.endsWith(".ts") || IN_CHUNKS ? "../.." : "..",
+      import.meta.url.endsWith(".ts") || isInDistSubdir(import.meta.url)
+        ? "../.."
+        : "..",
       import.meta.url
     )
   )
@@ -22,8 +23,7 @@ const entryUrl = (srcPath: string, distFile: string): string => {
   if (import.meta.url.endsWith(".ts")) {
     return new URL(srcPath, import.meta.url).href;
   }
-  const target = IN_CHUNKS ? `../${distFile}` : `./${distFile}`;
-  return new URL(target, import.meta.url).href;
+  return distUrl(import.meta.url, distFile).href;
 };
 
 const SELF_URLS: ReadonlyMap<string, string> = new Map([

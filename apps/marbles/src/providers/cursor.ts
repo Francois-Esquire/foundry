@@ -14,7 +14,10 @@ import {
   createCursorGuestDescriptor,
   createCursorGuestDriver,
 } from "~/host/guest/cursor";
-import { createLocalCursorDriver } from "~/host/local/cursor";
+import {
+  createLocalCursorDriver,
+  cursorWorkerCommand,
+} from "~/host/local/cursor";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -88,6 +91,7 @@ export const cursor = configurableProvider<CursorSettings>(
         ? credential(host, settings.authToken)
         : undefined;
       const sdkInstalled = providerInstalled("@cursor/sdk");
+      const workerCommand = cursorWorkerCommand(settings.workerPath);
       const textGenerator = createCatalogTextGenerator(
         createCursorTextGenerator({
           ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
@@ -95,9 +99,7 @@ export const cursor = configurableProvider<CursorSettings>(
             ? {}
             : { credentialsPath: settings.credentialsPath }),
           env,
-          ...(settings.workerPath === undefined
-            ? {}
-            : { executable: settings.workerPath }),
+          ...workerCommand,
         }),
         models,
         defaults?.text
@@ -110,9 +112,7 @@ export const cursor = configurableProvider<CursorSettings>(
             ...(settings.credentialsPath === undefined
               ? {}
               : { credentialsPath: settings.credentialsPath }),
-            ...(settings.workerPath === undefined
-              ? {}
-              : { executable: settings.workerPath }),
+            ...workerCommand,
           },
           env,
           id,

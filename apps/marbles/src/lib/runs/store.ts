@@ -11,11 +11,17 @@ import { storableJson } from "~/lib/shared/json-data";
 export interface RunStore {
   close(): Promise<void>;
   readonly durable: boolean;
-  /** @internal */
   open(
     recorded: (runId: string) => RecordedScope | undefined
-  ): Promise<QueueStoreService>;
+  ): Promise<unknown>;
   recorded(runId: string): Promise<StoredScope>;
+}
+
+export async function openRunStore(
+  store: Pick<RunStore, "open">,
+  recorded: (runId: string) => RecordedScope | undefined
+): Promise<QueueStoreService> {
+  return (await store.open(recorded)) as QueueStoreService;
 }
 
 export interface StoredScope {
@@ -134,10 +140,9 @@ export class MemoryRunStore implements RunStore {
     return this.#gate.close();
   }
 
-  /** @internal */
   open(
     recorded: (runId: string) => RecordedScope | undefined
-  ): Promise<QueueStoreService> {
+  ): Promise<unknown> {
     return this.#gate.run(() => {
       const gated = gatedQueueStore(this.#queue, (call) =>
         this.#gate.run(call)

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { distUrl } from "~/dist-layout";
 import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
 import type { LocalDriver } from "~/lib/providers/plugins";
 
@@ -6,12 +7,17 @@ function cursorWorkerEntry(): string {
   if (import.meta.url.endsWith(".ts")) {
     return fileURLToPath(new URL("./cursor-worker.ts", import.meta.url));
   }
-  const target =
-    import.meta.url.includes("/chunks/") ||
-    import.meta.url.includes("/providers/")
-      ? "../workers/cursor.js"
-      : "./workers/cursor.js";
-  return fileURLToPath(new URL(target, import.meta.url));
+  return fileURLToPath(distUrl(import.meta.url, "workers/cursor.js"));
+}
+
+export function cursorWorkerCommand(
+  workerPath?: string
+):
+  | { readonly executable: string }
+  | { readonly argv: readonly string[]; readonly executable: string } {
+  return workerPath === undefined
+    ? { argv: [cursorWorkerEntry()], executable: process.execPath }
+    : { executable: workerPath };
 }
 
 const SCRUBBED_WORKER_ENV = new Set([
@@ -78,9 +84,7 @@ export function createLocalCursorDriver(
       apiKey,
       cwd: input.cwd,
       env: workerEnv,
-      ...(options.workerPath === undefined
-        ? { argv: [cursorWorkerEntry()], executable: process.execPath }
-        : { executable: options.workerPath }),
+      ...cursorWorkerCommand(options.workerPath),
       instructions: input.instructions,
       modelId: input.modelId,
       spawn: localSpawn(workerEnv),
