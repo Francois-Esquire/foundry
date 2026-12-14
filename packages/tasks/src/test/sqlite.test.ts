@@ -15,8 +15,12 @@ import {
   taskId,
 } from "@foundry/tasks";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks/store";
-import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
-import { tasks as taskRows } from "@foundry/tasks/store/tables";
+import {
+  listTaskPage,
+  rebuildTaskMetadataIndex,
+  SqliteTaskStore,
+} from "@foundry/tasks/store/sqlite";
+import { taskMetadata, tasks as taskRows } from "@foundry/tasks/store/tables";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";
@@ -661,5 +665,221 @@ describe("large plans", () => {
       (await tasks.list({ parentId: taskId("\uD800") })).items,
       "lone surrogate parent"
     ).toEqual([]);
+  });
+
+  test("indexes task metadata in SQLite with covering indexes, cross-scope queries, cleanup, and parameter batching", async () => {
+    const database = await memory.open();
+    const storeA = new SqliteTaskStore({
+      database,
+      maxParameters: 32,
+      scope: "ws-a",
+    });
+    const storeB = new SqliteTaskStore({
+      database,
+      maxParameters: 32,
+      scope: "ws-b",
+    });
+    const tasksA = new Tasks({ clock: steppingClock(), store: storeA });
+    const tasksB = new Tasks({ clock: steppingClock(), store: storeB });
+
+    const createdA = await tasksA.create(
+      Array.from({ length: 40 }, (_unused, i) => ({
+        id: `a-${i}`,
+        metadata: {
+          linearId: `ENG-${i}`,
+          provider: "linear",
+        },
+        title: `Task A ${i}`,
+      }))
+    );
+    await tasksB.create({
+      id: "b-7",
+      metadata: {
+        linearId: "ENG-7",
+        provider: "linear",
+      },
+      title: "Task B 7",
+    });
+
+    const scopedPlan = await database.all<{ detail: string }>(
+      sql`EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE scope = 'ws-a' AND id IN (SELECT task_id FROM task_metadata WHERE scope = 'ws-a' AND key = '"linearId"' AND value = '"ENG-7"')`
+    );
+    expect(
+      scopedPlan.map((row) => row.detail).join("\n"),
+      "scoped metadata query uses covering index"
+    ).toContain("task_metadata_scope_key_value");
+
+    const unscopedPlan = await database.all<{ detail: string }>(
+      sql`EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE id IN (SELECT task_id FROM task_metadata WHERE key = '"linearId"' AND value = '"ENG-7"')`
+    );
+    expect(
+      unscopedPlan.map((row) => row.detail).join("\n"),
+      "unscoped metadata query uses covering index"
+    ).toContain("task_metadata_key_value");
+
+    const acrossScopes = await listTaskPage(database, {
+      metadata: { linearId: "ENG-7" },
+    });
+    expect(
+      ids(acrossScopes.items),
+      "unscoped listTaskPage finds matches across scopes"
+    ).toEqual(["a-7", "b-7"]);
+
+    const scopedPage = await listTaskPage(
+      database,
+      { metadata: { linearId: "ENG-7" } },
+      "ws-a"
+    );
+    expect(ids(scopedPage.items), "scoped listTaskPage isolates scope").toEqual(
+      ["a-7"]
+    );
+
+    const batchedByIds = await storeA.list({
+      ids: createdA.map((task) => task.id),
+      metadata: { linearId: "ENG-35", provider: "linear" },
+      scope: "ws-a",
+    });
+    expect(
+      ids(batchedByIds),
+      "list by many ids + metadata respects maxParameters"
+    ).toEqual(["a-35"]);
+
+    await tasksA.update("a-7", { metadata: { linearId: null } });
+    const remainingA7 = await database
+      .select()
+      .from(taskMetadata)
+      .where(eq(taskMetadata.taskId, taskId("a-7")));
+    expect(
+      remainingA7.map((row) => row.key),
+      "clearing metadata key removes its index row"
+    ).toEqual(['"provider"']);
+
+    await tasksA.delete("a-7");
+    const afterDeleteA7 = await database
+      .select()
+      .from(taskMetadata)
+      .where(eq(taskMetadata.taskId, taskId("a-7")));
+    expect(
+      afterDeleteA7,
+      "deleting task removes all its metadata index rows"
+    ).toEqual([]);
+  });
+
+  test("handles large metadata filters beyond maxParameters and SQLite expression depth", async () => {
+    const database = await memory.open();
+    const store = new SqliteTaskStore({
+      database,
+      maxParameters: 32,
+      scope: "wide",
+    });
+    const tasks = new Tasks({ clock: steppingClock(), store });
+
+    const wideMetadata: Record<string, string> = {};
+    for (let i = 0; i < 40; i += 1) {
+      wideMetadata[`k${i}`] = `v${i}`;
+    }
+    const created = await tasks.create([
+      { id: "match", metadata: wideMetadata, title: "Match" },
+      {
+        id: "almost",
+        metadata: { ...wideMetadata, k39: "different" },
+        title: "Almost",
+      },
+    ]);
+
+    expect(
+      ids(await store.list({ metadata: wideMetadata })),
+      "40-key metadata query under maxParameters=32"
+    ).toEqual(["match"]);
+    expect(
+      ids(
+        await store.list({
+          ids: created.map((t) => t.id),
+          metadata: wideMetadata,
+          scope: "wide",
+        })
+      ),
+      "40-key metadata query with ids under maxParameters=32"
+    ).toEqual(["match"]);
+
+    const deepFilter: Record<string, string> = {};
+    for (let i = 0; i < 1050; i += 1) {
+      deepFilter[`f${i}`] = `val${i}`;
+    }
+    expect(
+      ids(
+        (await listTaskPage(database, { metadata: deepFilter }, "wide")).items
+      ),
+      "1050-key metadata filter does not exceed SQLite expression depth"
+    ).toEqual([]);
+  });
+
+  test("rebuilds canonical metadata index for pre-existing rows and prunes stale entries", async () => {
+    const database = await memory.open();
+    const store = new SqliteTaskStore({ database, scope: "legacy" });
+    const tasks = new Tasks({ clock: steppingClock(), store });
+
+    const created = await tasks.create({
+      id: "removed-externally",
+      metadata: { linearId: "ENG-500" },
+      title: "Removed externally",
+    });
+    await database.delete(taskRows).where(eq(taskRows.id, created.id));
+    expect(
+      ids((await tasks.list({ metadata: { linearId: "ENG-500" } })).items),
+      "externally deleted task is never returned by metadata query"
+    ).toEqual([]);
+
+    await database.insert(taskRows).values({
+      createdAt: BASE_TIME,
+      description: null,
+      id: taskId("preexisting"),
+      metadata: {
+        external: { owner: "acme", repo: "web" },
+        linearId: "ENG-999",
+      },
+      parentId: null,
+      path: "000001",
+      position: 1,
+      revision: INITIAL_REVISION,
+      scope: "legacy",
+      settledAt: null,
+      status: "open",
+      tags: [],
+      title: "Pre-existing row",
+      updatedAt: BASE_TIME,
+    });
+
+    expect(
+      ids((await tasks.list({ metadata: { linearId: "ENG-999" } })).items),
+      "unindexed pre-existing row not matched before backfill"
+    ).toEqual([]);
+
+    const rebuilt = await rebuildTaskMetadataIndex(database, {
+      maxParameters: 32,
+      scope: "legacy",
+    });
+    expect(rebuilt, "rebuilt task count").toBe(1);
+    expect(
+      await database
+        .select()
+        .from(taskMetadata)
+        .where(eq(taskMetadata.taskId, created.id)),
+      "rebuild prunes orphaned metadata index rows"
+    ).toEqual([]);
+
+    expect(
+      ids(
+        (
+          await tasks.list({
+            metadata: {
+              external: { owner: "acme", repo: "web" },
+              linearId: "ENG-999",
+            },
+          })
+        ).items
+      ),
+      "pre-existing row matched canonically after backfill"
+    ).toEqual(["preexisting"]);
   });
 });

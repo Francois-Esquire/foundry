@@ -427,6 +427,51 @@ export function describeTaskStore(
       expect(await stores("scope-b").get(b.id)).toEqual(b);
     });
 
+    test("lists tasks filtered by metadata within scope and with ids", async () => {
+      const stores = await open();
+      const [first, second] = [stores("scope-a"), stores("scope-b")];
+      const a1 = task("a1", {
+        metadata: { issueNumber: 42, provider: "github" },
+        scope: "scope-a",
+      });
+      const a2 = task("a2", {
+        metadata: { issueNumber: 43, provider: "github" },
+        scope: "scope-a",
+      });
+      const b1 = task("b1", {
+        metadata: { issueNumber: 42, provider: "github" },
+        scope: "scope-b",
+      });
+      await first.commit({ putTasks: [a1, a2] });
+      await second.commit({ putTasks: [b1] });
+
+      expect(
+        await first.list({ metadata: { issueNumber: 42, provider: "github" } })
+      ).toEqual([a1]);
+      expect(
+        await second.list({ metadata: { issueNumber: 42, provider: "github" } })
+      ).toEqual([b1]);
+      expect(
+        await first.list({
+          ids: [a1.id, a2.id, b1.id],
+          metadata: { issueNumber: 42 },
+          scope: "scope-a",
+        })
+      ).toEqual([a1]);
+
+      const a1Updated = { ...a1, metadata: { provider: "linear" } };
+      await first.commit({ putTasks: [a1Updated] });
+      expect(await first.list({ metadata: { issueNumber: 42 } })).toEqual([]);
+      expect(await first.list({ metadata: { provider: "linear" } })).toEqual([
+        a1Updated,
+      ]);
+
+      await first.commit({ deleteTasks: [a1.id] });
+      expect(await first.list({ metadata: { provider: "linear" } })).toEqual(
+        []
+      );
+    });
+
     test.runIf(transactions)(
       "a transaction reads its own commits and returns what its work returns",
       async () => {

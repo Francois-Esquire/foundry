@@ -1,9 +1,11 @@
 import type { PageInput } from "@foundry/core/pagination";
+import { canonicalizeJson } from "@foundry/lib/json";
 import { z } from "zod";
-import type { Task, TaskId, TaskStatus } from "./schema";
+import type { JsonObject, Task, TaskId, TaskStatus } from "./schema";
 import {
   depthOfPath,
   taskId,
+  taskMetadataSchema,
   taskObjectSchema,
   taskSchema,
   taskStatusSchema,
@@ -22,13 +24,17 @@ export interface TagQuery {
   readonly any?: readonly string[];
 }
 
+export type MetadataQuery = JsonObject;
+
 export interface TaskQuery extends PageInput<number>, DepthOptions {
+  readonly metadata?: MetadataQuery;
   readonly parentId?: TaskId | null;
   readonly status?: TaskStatus;
   readonly tags?: TagQuery;
 }
 
 export interface ReadyQuery extends PageInput<number> {
+  readonly metadata?: MetadataQuery;
   readonly tags?: TagQuery;
 }
 
@@ -57,6 +63,7 @@ export const depthOptionsSchema = z.strictObject(depth);
 export const taskQuerySchema = z.strictObject({
   ...pageInput,
   ...depth,
+  metadata: taskMetadataSchema.optional(),
   parentId: taskIdInput.nullable().optional(),
   status: taskStatusSchema.optional(),
   tags: tagQuerySchema.optional(),
@@ -64,6 +71,7 @@ export const taskQuerySchema = z.strictObject({
 
 export const readyQuerySchema = z.strictObject({
   ...pageInput,
+  metadata: taskMetadataSchema.optional(),
   tags: tagQuerySchema.optional(),
 });
 
@@ -108,6 +116,46 @@ export function hasTags(task: Task, query: TagQuery | undefined): boolean {
     all.every((tag) => task.tags.includes(tag)) &&
     (any.length === 0 || any.some((tag) => task.tags.includes(tag)))
   );
+}
+
+export function metadataQueryEntries(
+  query: MetadataQuery | undefined
+): readonly (readonly [string, string])[] | null {
+  if (query === undefined) {
+    return [];
+  }
+  const entries: [string, string][] = [];
+  for (const [key, value] of Object.entries(query)) {
+    try {
+      entries.push([key, canonicalizeJson(value)]);
+    } catch {
+      return null;
+    }
+  }
+  return entries;
+}
+
+export function hasMetadata(
+  task: Task,
+  query: MetadataQuery | undefined
+): boolean {
+  const entries = metadataQueryEntries(query);
+  if (entries === null) {
+    return false;
+  }
+  for (const [key, expected] of entries) {
+    if (!Object.hasOwn(task.metadata, key)) {
+      return false;
+    }
+    try {
+      if (canonicalizeJson(task.metadata[key]) !== expected) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function requireDepth(value: number | undefined): number {
