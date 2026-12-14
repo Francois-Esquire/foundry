@@ -10,7 +10,10 @@ import type {
   WorktreeOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
-import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
+import {
+  bindWorkspaceMethods,
+  DISPOSE_EPHEMERAL_WORKSPACE,
+} from "~/lib/managers/workspace-methods";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
 import { current } from "~/lib/runs/scope";
@@ -32,7 +35,9 @@ export type PortableWorkspace = Pick<
   | "summary"
   | "write"
 > & {
+  close?(): Promise<void>;
   readonly git?: WorkspaceGit;
+  remove?(): Promise<void>;
   readonly root: string;
 };
 
@@ -93,7 +98,7 @@ function wrapGit<G extends WorkspaceGit>(
   context: ExecutionContext | undefined,
   ensureDir: ((path: string) => void) | undefined
 ): G {
-  const withHome = (options: WorktreeOptions): WorktreeOptions => {
+  const withHome = (options: WorktreeOptions = {}): WorktreeOptions => {
     const home = options.home ?? worktreeHome;
     if (home === undefined) {
       return options;
@@ -114,7 +119,7 @@ function wrapGit<G extends WorkspaceGit>(
               "workspace",
               target.root,
               "worktree",
-              options.branch ?? options.base,
+              options.branch ?? options.base ?? "HEAD",
             ],
             () => body(wrapped)
           );
@@ -123,7 +128,8 @@ function wrapGit<G extends WorkspaceGit>(
           ? current.run({ ...store, cwd: worktree.root }, run)
           : withinContext(context, run);
       }),
-    worktree: async (options) => wrap(await target.worktree(withHome(options))),
+    worktree: async (options?: WorktreeOptions) =>
+      wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
   };
   return new Proxy(target, {
@@ -137,8 +143,6 @@ function wrapGit<G extends WorkspaceGit>(
   });
 }
 
-type Method = (...args: unknown[]) => Promise<unknown>;
-
 function handle(
   root: string,
   loaded: () => Promise<PortableWorkspace>,
@@ -147,13 +151,8 @@ function handle(
   context: ExecutionContext | undefined,
   ensureDir: ((path: string) => void) | undefined
 ): WorkspaceHandle {
-  const target: Record<string, unknown> = { root };
-  for (const name of WORKSPACE_METHODS) {
-    target[name] = async (...args: unknown[]) => {
-      const workspace = await loaded();
-      return (Reflect.get(workspace, name) as Method).apply(workspace, args);
-    };
-  }
+  const target: Record<string | symbol, unknown> = { root };
+  bindWorkspaceMethods(target, loaded);
   Object.defineProperty(target, "git", {
     enumerable: true,
     get() {
@@ -241,7 +240,7 @@ export class WorkspacesManager implements ScopedWorkspaces {
     ref: WorkspaceDefinition | { readonly path: string }
   ): Promise<LoadedWorkspace> {
     const workspace = await this.#load(ref.path);
-    return Object.assign(
+    const loaded = Object.assign(
       handle(
         workspace.root,
         () => Promise.resolve(workspace),
@@ -252,6 +251,17 @@ export class WorkspacesManager implements ScopedWorkspaces {
       ),
       { id: workspace.id, source: workspace.source }
     );
+    Object.defineProperty(loaded, DISPOSE_EPHEMERAL_WORKSPACE, {
+      enumerable: false,
+      value: async () => {
+        if (typeof workspace.remove === "function") {
+          await workspace.remove().catch(() => workspace.close?.());
+        } else if (typeof workspace.close === "function") {
+          await workspace.close();
+        }
+      },
+    });
+    return loaded;
   }
 
   scoped(_args?: ManagerArgs): ScopedWorkspaces {

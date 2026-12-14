@@ -161,6 +161,10 @@ export function activeRunWorktree(): WorkspaceWorktree | null {
   return activeRunEnvironment()?.worktree ?? null;
 }
 
+export function activeRunSandboxConfigured(): boolean {
+  return activeRunEnvironment()?.sandboxConfigured ?? false;
+}
+
 export function activeRunCwd(): string | null {
   return activeExecution()?.cwd ?? activeRunEnvironment()?.cwd ?? null;
 }
@@ -205,12 +209,13 @@ export function writeRunLog(
 async function runCapturedExec(
   active: ActiveStepExecution,
   argv: readonly string[],
-  options?: ExecOptions
+  options?: ExecOptions,
+  caller = "run.exec()"
 ): Promise<CommandResult> {
   const exec = active.bindings.exec?.(active.managerArgs);
   if (exec === undefined) {
     throw new Error(
-      "run.exec() is not available: no commandRunner was configured on the engine"
+      `${caller} is not available: no commandRunner was configured on the engine`
     );
   }
   if (options?.sandbox === undefined) {
@@ -235,10 +240,11 @@ export function captureRunExec(): Exec {
 
 export async function execInRun(
   argv: readonly string[],
-  options?: ExecOptions
+  options?: ExecOptions,
+  caller = "run.exec()"
 ): Promise<CommandResult> {
-  const active = requireExecution("run.exec()");
-  return await runCapturedExec(active, argv, options);
+  const active = requireExecution(caller);
+  return await runCapturedExec(active, argv, options, caller);
 }
 
 interface Answered {

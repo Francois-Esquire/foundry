@@ -18,7 +18,40 @@ export type { GitPathStatus, GitSnapshot } from "../source-adapter";
 const WORKTREE_PREFIX_PATTERN = /^worktree /;
 const BRANCH_PREFIX_PATTERN = /^branch refs\/heads\//;
 const BRANCH_HEAD_PREFIX = "# branch.head ";
+const INVALID_BRANCH_CHARS = /[ ~^:?*[\\]/;
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertValidBranchName(branch: string): void {
+  if (
+    branch === "" ||
+    branch.startsWith("-") ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("//") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    INVALID_BRANCH_CHARS.test(branch) ||
+    hasControlChar(branch)
+  ) {
+    throw new Error(`Invalid branch name "${branch}"`);
+  }
+  for (const segment of branch.split("/")) {
+    if (segment.startsWith(".") || segment.endsWith(".lock")) {
+      throw new Error(`Invalid branch name "${branch}"`);
+    }
+  }
+}
 
 export type GitRun = (cwd: string, args: readonly string[]) => Promise<string>;
 
@@ -138,7 +171,10 @@ export class Git implements WorkspaceGit {
     }
   }
 
-  async status(): Promise<GitSnapshot> {
+  async #readStatus(): Promise<{
+    readonly cause?: unknown;
+    readonly snapshot: GitSnapshot;
+  }> {
     let toplevel: string;
     try {
       const output = await this.run(this.root, [
@@ -148,13 +184,13 @@ export class Git implements WorkspaceGit {
       ]);
       const [inside, rootLine] = output.trim().split("\n");
       if (inside !== "true" || !rootLine) {
-        return { kind: "none" };
+        return { snapshot: { kind: "none" } };
       }
       toplevel = rootLine;
     } catch (error) {
       return (await isOutsideRepository(this.root, error))
-        ? { kind: "none" }
-        : unavailable(error);
+        ? { snapshot: { kind: "none" } }
+        : { cause: error, snapshot: unavailable(error) };
     }
 
     try {
@@ -171,14 +207,39 @@ export class Git implements WorkspaceGit {
       ]);
       const parsed = parsePorcelainV2Status(porcelain);
       return {
-        branch: parsed.detached ? null : parsed.branch,
-        detached: parsed.detached,
-        kind: "repository",
-        paths: confine(repositoryRoot, workspaceRoot, parsed.files),
+        snapshot: {
+          branch: parsed.detached ? null : parsed.branch,
+          detached: parsed.detached,
+          kind: "repository",
+          paths: confine(repositoryRoot, workspaceRoot, parsed.files),
+        },
       };
     } catch (error) {
-      return unavailable(error);
+      return { cause: error, snapshot: unavailable(error) };
     }
+  }
+
+  async status(): Promise<GitSnapshot> {
+    return (await this.#readStatus()).snapshot;
+  }
+
+  async head(): Promise<string> {
+    const output = await this.run(this.root, ["rev-parse", "--verify", "HEAD"]);
+    return output.trim();
+  }
+
+  async isDirty(): Promise<boolean> {
+    const { cause, snapshot } = await this.#readStatus();
+    if (snapshot.kind === "repository") {
+      return snapshot.paths.length > 0;
+    }
+    if (snapshot.kind === "unavailable") {
+      throw new Error(
+        snapshot.reason,
+        cause === undefined ? undefined : { cause }
+      );
+    }
+    throw new Error(`${this.root} is not a git repository`);
   }
 
   async hasBranch(name: string): Promise<boolean> {
@@ -212,29 +273,31 @@ export class Git implements WorkspaceGit {
       );
   }
 
-  async worktree(options: WorktreeOptions): Promise<Worktree> {
-    if (
-      options.branch !== undefined &&
-      (await this.hasBranch(options.branch))
-    ) {
+  async worktree(options: WorktreeOptions = {}): Promise<Worktree> {
+    if (options.branch !== undefined) {
+      assertValidBranchName(options.branch);
+    }
+    const base = options.base ?? "HEAD";
+    const exists =
+      options.branch !== undefined && (await this.hasBranch(options.branch));
+    if (exists && !options.reuse) {
       throw new Error(
-        `branch "${options.branch}" already exists; pass a new branch, or check it out with worktree({ base: "${options.branch}" })`
+        `branch "${options.branch}" already exists; pass a new branch, set reuse: true, or check it out with worktree({ base: "${options.branch}" })`
       );
     }
     const root = await realpath(
       await mkdtemp(join(options.home ?? tmpdir(), "worktree-"))
     );
+    let args: string[];
+    if (options.branch === undefined) {
+      args = ["worktree", "add", "--detach", "--", root, base];
+    } else if (exists) {
+      args = ["worktree", "add", "--", root, options.branch];
+    } else {
+      args = ["worktree", "add", "-b", options.branch, "--", root, base];
+    }
     try {
-      await this.run(this.root, [
-        "worktree",
-        "add",
-        ...(options.branch === undefined
-          ? ["--detach"]
-          : ["-b", options.branch]),
-        "--",
-        root,
-        options.base,
-      ]);
+      await this.run(this.root, args);
     } catch (error) {
       await rm(root, { force: true, recursive: true }).catch(() => undefined);
       throw error;
@@ -262,6 +325,7 @@ export class Git implements WorkspaceGit {
 export class Worktree extends Git implements WorkspaceWorktree {
   readonly repository: string;
   readonly branch: string | null;
+  #removal: Promise<void> | undefined;
 
   constructor(
     root: string,
@@ -274,7 +338,25 @@ export class Worktree extends Git implements WorkspaceWorktree {
     this.branch = branch;
   }
 
-  async remove(): Promise<void> {
+  remove(): Promise<void> {
+    if (this.#removal !== undefined) {
+      return this.#removal;
+    }
+    const pending = this.#removeOnce().catch((error: unknown) => {
+      if (this.#removal === pending) {
+        this.#removal = undefined;
+      }
+      throw error;
+    });
+    this.#removal = pending;
+    return pending;
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.remove();
+  }
+
+  async #removeOnce(): Promise<void> {
     await this.run(this.repository, [
       "worktree",
       "remove",

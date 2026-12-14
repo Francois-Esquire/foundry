@@ -63,6 +63,10 @@ describe("Git status", () => {
     const repo = Git.at(root);
 
     expect(await repo.status(), "clean").toEqual(onMain());
+    expect(await repo.isDirty(), "clean isDirty").toBe(false);
+    expect(await repo.head(), "head matches rev-parse").toBe(
+      (await runGit(root, "rev-parse", "HEAD")).trim()
+    );
 
     await writeTree(root, {
       "both.md": "both staged",
@@ -73,6 +77,8 @@ describe("Git status", () => {
     await runGit(root, "add", "staged.md", "both.md");
     await writeTree(root, { "both.md": "both staged and then edited again" });
     await runGit(root, "mv", "old-name.md", "new-name.md");
+
+    expect(await repo.isDirty(), "dirty isDirty").toBe(true);
 
     expect(await repo.status(), "after changes and a rename").toEqual(
       onMain(
@@ -163,6 +169,10 @@ describe("Git status", () => {
     expect(await Git.at(plain).status(), "plain directory").toEqual({
       kind: "none",
     });
+    await expect(
+      Git.at(plain).isDirty(),
+      "plain directory isDirty"
+    ).rejects.toThrow("is not a git repository");
     expect(await Git.at(gone).status(), "directory that is gone").toEqual({
       kind: "none",
     });
@@ -209,6 +219,19 @@ describe("Git status", () => {
       expect(JSON.stringify(snapshot), `${label} names no path`).not.toContain(
         root
       );
+      await expect(
+        Git.at(root)
+          .isDirty()
+          .catch((error: unknown) => {
+            expect(error, `${label} isDirty error`).toBeInstanceOf(Error);
+            expect(
+              (error as Error).cause,
+              `${label} isDirty preserves cause`
+            ).toBeInstanceOf(Error);
+            throw error;
+          }),
+        `${label} isDirty`
+      ).rejects.toThrow(UNAVAILABLE_REASON);
     }
   });
 
@@ -346,11 +369,23 @@ describe("Git worktrees", () => {
     expect(await repo.hasBranch("review/1"), "branch created").toBe(true);
 
     await detached.remove();
-    await branched.remove();
+    await expect(
+      detached.remove(),
+      "second remove is idempotent"
+    ).resolves.toBeUndefined();
+    await expect(
+      detached[Symbol.asyncDispose](),
+      "dispose after remove is idempotent"
+    ).resolves.toBeUndefined();
+    await branched[Symbol.asyncDispose]();
     expect(await repo.worktrees(), "after remove").toEqual([]);
     expect(await readdir(home), "home after remove").toEqual([]);
 
-    const defaulted = await repo.worktree({ base: "main" });
+    const defaulted = await repo.worktree();
+    expect(defaulted.branch, "default worktree is detached").toBeNull();
+    expect(await defaulted.head(), "default worktree base is HEAD").toBe(
+      await repo.head()
+    );
     expect(
       defaulted.root.startsWith(repository),
       "default home outside the repository"
@@ -360,6 +395,34 @@ describe("Git worktrees", () => {
       "default home in the temp directory"
     ).toBe(true);
     await defaulted.remove();
+
+    await runGit(repository, "branch", "existing/feature");
+    const reused = await repo.worktree({
+      branch: "existing/feature",
+      home,
+      reuse: true,
+    });
+    expect(reused.branch, "reused branch").toBe("existing/feature");
+    expect(await reused.status(), "reused branch status (attached)").toEqual({
+      branch: "existing/feature",
+      detached: false,
+      kind: "repository",
+      paths: [],
+    });
+    await reused.remove();
+
+    const createdWithReuse = await repo.worktree({
+      branch: "fresh/feature",
+      home,
+      reuse: true,
+    });
+    expect(createdWithReuse.branch, "created branch with reuse: true").toBe(
+      "fresh/feature"
+    );
+    expect(await repo.hasBranch("fresh/feature"), "fresh branch exists").toBe(
+      true
+    );
+    await createdWithReuse.remove();
 
     const seen = await repo.withWorktree({ base: "main", home }, (tree) =>
       Promise.resolve(tree.root)
@@ -386,6 +449,21 @@ describe("Git worktrees", () => {
       label: "a branch that already exists",
       options: { base: "main", branch: "taken" },
     },
+    {
+      expected: 'Invalid branch name "-D"',
+      label: "a branch name starting with a dash",
+      options: { base: "main", branch: "-D" },
+    },
+    {
+      expected: 'Invalid branch name "   "',
+      label: "a blank branch name",
+      options: { base: "main", branch: "   " },
+    },
+    {
+      expected: 'Invalid branch name "bad..name"',
+      label: "a branch name with double dots",
+      options: { base: "main", branch: "bad..name" },
+    },
   ])(
     "refuses $label and leaves no directory behind",
     async ({ expected, label, options }) => {
@@ -399,6 +477,10 @@ describe("Git worktrees", () => {
       );
       expect(await readdir(home), `${label} home`).toEqual([]);
       expect(await repo.worktrees(), `${label} worktrees`).toEqual([]);
+      expect(
+        await repo.hasBranch("taken"),
+        `${label} leaves existing branches untouched`
+      ).toBe(true);
     }
   );
 
@@ -488,5 +570,27 @@ describe("Git worktrees", () => {
     expect(runner.calls.at(-1), "existing checkout removal").toBe(
       `${repository}: git worktree remove --force ${existing}`
     );
+
+    let removeAttempts = 0;
+    const flaky = new Worktree(existing, repository, null, {
+      run: (_cwd, args) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+          removeAttempts += 1;
+          if (removeAttempts === 1) {
+            return Promise.reject(new Error("transient lock"));
+          }
+        }
+        return Promise.resolve("");
+      },
+    });
+    await expect(flaky.remove(), "transient remove failure").rejects.toThrow(
+      "transient lock"
+    );
+    await expect(flaky.remove(), "retry succeeds").resolves.toBeUndefined();
+    await expect(
+      flaky.remove(),
+      "cached after success"
+    ).resolves.toBeUndefined();
+    expect(removeAttempts, "only two remove attempts total").toBe(2);
   });
 });

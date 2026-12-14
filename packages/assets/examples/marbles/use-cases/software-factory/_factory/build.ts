@@ -1,4 +1,4 @@
-import { agent, run, step, workspace } from "@foundry.sh/marbles";
+import { agent, step, worktree } from "@foundry.sh/marbles";
 import { branchOf, brief, workInput } from "./work";
 
 const builder = agent({
@@ -11,30 +11,16 @@ export const build = step("factory-build")
   .input(workInput)
   .config({ timeout: "30m" })
   .do(async ({ task }) => {
-    const branch = branchOf(task);
-    const { git } = workspace.current;
-    const revising = await git.hasBranch(branch);
-    return await git.withWorktree(
-      revising ? { base: branch } : { base: "HEAD", branch },
-      async () => {
-        if (revising) {
-          await run.exec(["git", "switch", branch]);
-        }
-        const start = (
-          await run.exec(["git", "rev-parse", "HEAD"])
-        ).stdout.trim();
-        const session = await builder.session();
-        await session.generate(await brief(task));
-        const head = (
-          await run.exec(["git", "rev-parse", "HEAD"])
-        ).stdout.trim();
-        const dirty = (
-          await run.exec(["git", "status", "--porcelain"])
-        ).stdout.trim();
-        if (head === start || dirty) {
-          throw new Error("Expected a new commit and a clean checkout.");
-        }
-        return head;
-      }
-    );
+    await using wt = await worktree.create({
+      branch: branchOf(task),
+      reuse: true,
+    });
+    const start = await wt.git.head();
+    const session = await builder.session({ cwd: wt.root });
+    await session.generate(await brief(task));
+    const head = await wt.git.head();
+    if (head === start || (await wt.git.isDirty())) {
+      throw new Error("Expected a new commit and a clean checkout.");
+    }
+    return head;
   });
