@@ -42,6 +42,7 @@ function assertCurrentCheckout(): void {
   }
 }
 
+const pullRequestsOnly = process.argv.includes("--pull-requests-only");
 assertCurrentCheckout();
 if (process.argv.includes("--dry-run")) {
   const proposals = await manifest.buildPullRequests();
@@ -58,7 +59,7 @@ if (process.argv.includes("--dry-run")) {
     )}\n`
   );
 } else {
-  const releases = await manifest.createReleases();
+  const releases = pullRequestsOnly ? [] : await manifest.createReleases();
   if (process.env.GITHUB_OUTPUT) {
     const groups = new Map<string, string>();
     const extensions: { version: string }[] = [];
@@ -82,9 +83,9 @@ if (process.argv.includes("--dry-run")) {
   assertCurrentCheckout();
   const proposals = await manifest.createPullRequests();
   if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(
-      process.env.GITHUB_STEP_SUMMARY,
-      `Prepared ${proposals.filter(Boolean).length} release PR(s); created ${releases.filter(Boolean).length} GitHub release(s).\n\nVerified release assets automatically start Publish Package, and an attached extension VSIX starts Publish VS Code Extension. Approve the npm or marketplace environment deployment to publish.\n`
-    );
+    const summary = pullRequestsOnly
+      ? `Refreshed ${proposals.filter(Boolean).length} release PR(s) from main without cutting GitHub releases.\n`
+      : `Prepared ${proposals.filter(Boolean).length} release PR(s); created ${releases.filter(Boolean).length} GitHub release(s).\n\nVerified release assets automatically start Publish Package, and an attached extension VSIX starts Publish VS Code Extension. Approve the npm or marketplace environment deployment to publish.\n`;
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   }
 }

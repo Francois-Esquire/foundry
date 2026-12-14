@@ -15,16 +15,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-please
-  cancel-in-progress: false
-
 env:
   HUSKY: "0"
 
 jobs:
   release:
     name: Prepare release PRs and GitHub Releases
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
     if: >-
       (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))) ||
@@ -33,10 +32,13 @@ jobs:
         github.event.issue.state == 'open' &&
         contains(github.event.issue.labels.*.name, 'autorelease: pending') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '/refresh')) ||
+        (github.event.comment.body == '/refresh' ||
+         github.event.comment.body == format('/refresh{0}', fromJSON('"\n"')) ||
+         github.event.comment.body == format('/refresh{0}', fromJSON('"\r\n"')))) ||
       (github.event_name == 'pull_request_target' &&
         github.event.pull_request.state == 'open' &&
         contains(github.event.pull_request.labels.*.name, 'autorelease: pending') &&
+        contains(github.event.changes.body.from, '- [ ] Refresh this release PR from `main`') &&
         (contains(github.event.pull_request.body, '- [x] Refresh this release PR from `main`') ||
          contains(github.event.pull_request.body, '- [X] Refresh this release PR from `main`')))
     runs-on: ubuntu-latest
@@ -75,7 +77,7 @@ jobs:
       - name: Defer to the CI build of the newest main commit
         id: current
         env:
-          BUILT_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          BUILT_SHA: ${{ github.event.workflow_run.head_sha || (github.event_name == 'workflow_dispatch' && github.sha) || '' }}
         run: |
           if [ -z "$BUILT_SHA" ] || [ "$(git rev-parse HEAD)" = "$BUILT_SHA" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
@@ -90,9 +92,16 @@ jobs:
         if: steps.current.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun run release:prepare
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "issue_comment" ] || [ "$EVENT_NAME" = "pull_request_target" ]; then
+            bun run release:prepare -- --pull-requests-only
+          else
+            bun run release:prepare
+          fi
       - name: Acknowledge /refresh comment
         if: github.event_name == 'issue_comment' && steps.current.outputs.current == 'true'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
