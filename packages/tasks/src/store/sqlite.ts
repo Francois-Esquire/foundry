@@ -170,11 +170,7 @@ export function listTaskPage(
   scope?: string
 ): Promise<Page<TaskNode, number>> {
   return loadTaskPage(query, (filter) =>
-    filter.metadata === undefined
-      ? listScopedRows(database, scope, filter, SQLITE_MAX_PARAMETERS)
-      : database.transaction((transaction) =>
-          listScopedRows(transaction, scope, filter, SQLITE_MAX_PARAMETERS)
-        )
+    listScopedRows(database, scope, filter, SQLITE_MAX_PARAMETERS)
   );
 }
 

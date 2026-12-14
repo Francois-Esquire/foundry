@@ -147,11 +147,7 @@ export function hasMetadata(
     if (!Object.hasOwn(task.metadata, key)) {
       return false;
     }
-    try {
-      if (canonicalizeJson(task.metadata[key]) !== expected) {
-        return false;
-      }
-    } catch {
+    if (canonicalizeJson(task.metadata[key]) !== expected) {
       return false;
     }
   }

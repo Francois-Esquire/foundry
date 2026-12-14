@@ -882,4 +882,51 @@ describe("large plans", () => {
       "pre-existing row matched canonically after backfill"
     ).toEqual(["preexisting"]);
   });
+
+  test("listTaskPage with metadata works on a read-only file connection without opening a write transaction", async () => {
+    const writable = await files.open();
+    const store = new SqliteTaskStore({ database: writable, scope: "ro" });
+    const tasks = new Tasks({ clock: steppingClock(), store });
+
+    const wide: Record<string, string> = {};
+    for (let i = 0; i < 20; i += 1) {
+      wide[`k${i}`] = `v${i}`;
+    }
+    await tasks.create({
+      id: "ro-match",
+      metadata: { ...wide, linearId: "ENG-77" },
+      title: "Read-only match",
+    });
+
+    const readonlyDb = files.connect(writable);
+    await readonlyDb.run(sql`PRAGMA query_only = ON`);
+    const guarded = Object.assign(
+      Object.create(Object.getPrototypeOf(readonlyDb)) as typeof readonlyDb,
+      readonlyDb,
+      {
+        transaction: () => {
+          throw new Error(
+            "read-only connection cannot open a write transaction"
+          );
+        },
+      }
+    );
+
+    expect(
+      ids(
+        (
+          await listTaskPage(
+            guarded,
+            { metadata: { linearId: "ENG-77" } },
+            "ro"
+          )
+        ).items
+      ),
+      "single-key metadata query on read-only connection"
+    ).toEqual(["ro-match"]);
+    expect(
+      ids((await listTaskPage(guarded, { metadata: wide }, "ro")).items),
+      "wide metadata query on read-only connection"
+    ).toEqual(["ro-match"]);
+  });
 });
