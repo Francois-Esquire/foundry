@@ -94,6 +94,13 @@ jobs:
         if: needs.resolve.outputs.component == 'marbles'
         working-directory: release-source/apps/marbles
         run: bun run db:generate
+      - name: Verify Marbles migrations are committed for release
+        if: needs.resolve.outputs.component == 'marbles'
+        working-directory: release-source/apps/marbles
+        run: |
+          if grep -q '"db:check"' package.json; then
+            bun run db:check
+          fi
       - name: Download release assets and run existing consumer checks
         id: pack
         env:

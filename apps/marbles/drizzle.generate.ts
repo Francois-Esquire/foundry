@@ -67,6 +67,35 @@ export function generateMigrations(
   }
 }
 
+export function checkMigrations(options: GenerateMigrationsOptions = {}): void {
+  const migrationsDir = options.migrationsDir ?? MIGRATIONS;
+  const schema = options.schema ?? SCHEMA;
+  const staged = stageMigration(migrationsDir, schema, UNRELEASED);
+  try {
+    if (staged.journal.entries.length !== staged.previousCount) {
+      throw new Error(
+        "Marbles schema has unreleased changes not covered by committed src/database/migrations; run `bun run db:release -- <version>` before releasing."
+      );
+    }
+  } finally {
+    rmSync(staged.dir, { force: true, recursive: true });
+  }
+}
+
+export function materializeShippedMigrations(
+  destDir: string,
+  options: GenerateMigrationsOptions = {}
+): void {
+  const migrationsDir = options.migrationsDir ?? MIGRATIONS;
+  const schema = options.schema ?? SCHEMA;
+  const staged = stageMigration(migrationsDir, schema, UNRELEASED);
+  try {
+    cpSync(staged.dir, destDir, { recursive: true });
+  } finally {
+    rmSync(staged.dir, { force: true, recursive: true });
+  }
+}
+
 export function generateReleaseMigration(
   options: GenerateReleaseMigrationOptions
 ): Record<string, string> {
@@ -191,20 +220,28 @@ function stageMigration(
       );
     }
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Journal;
+    if (
+      journal.entries.length === previousCount &&
+      !generated.stdout.includes("No schema changes")
+    ) {
+      throw new Error(
+        `drizzle-kit exited without creating a migration or reporting "No schema changes": ${generated.stdout}${generated.stderr}`
+      );
+    }
     let adjusted = false;
     for (
-      let index = Math.max(previousCount, 1);
+      let index = previousCount;
       index < journal.entries.length;
       index += 1
     ) {
-      const previous = journal.entries[index - 1];
       const current = journal.entries[index];
-      if (
-        previous !== undefined &&
-        current !== undefined &&
-        current.when <= previous.when
-      ) {
-        current.when = previous.when + 1;
+      if (current === undefined) {
+        continue;
+      }
+      const expectedWhen =
+        index === 0 ? 0 : (journal.entries[index - 1]?.when ?? 0) + 1;
+      if (current.when !== expectedWhen) {
+        current.when = expectedWhen;
         adjusted = true;
       }
     }
@@ -238,12 +275,14 @@ function bundled(staged: string, journal: Journal): string {
 }
 
 function parseCliArgs(argv: readonly string[]): {
+  readonly check: boolean;
   readonly json: boolean;
   readonly migrationsDir?: string;
   readonly release?: string;
   readonly schema?: string;
   readonly write: boolean;
 } {
+  let check = false;
   let json = false;
   let migrationsDir: string | undefined;
   let release: string | undefined;
@@ -251,7 +290,9 @@ function parseCliArgs(argv: readonly string[]): {
   let write = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--json") {
+    if (arg === "--check") {
+      check = true;
+    } else if (arg === "--json") {
       json = true;
     } else if (arg === "--write") {
       write = true;
@@ -272,12 +313,17 @@ function parseCliArgs(argv: readonly string[]): {
       schema = arg.slice("--schema=".length);
     }
   }
-  return { json, migrationsDir, release, schema, write };
+  return { check, json, migrationsDir, release, schema, write };
 }
 
 if (import.meta.main) {
   const cli = parseCliArgs(process.argv.slice(2));
-  if (cli.release === undefined) {
+  if (cli.check) {
+    checkMigrations({
+      migrationsDir: cli.migrationsDir,
+      schema: cli.schema,
+    });
+  } else if (cli.release === undefined) {
     generateMigrations({
       migrationsDir: cli.migrationsDir,
       schema: cli.schema,

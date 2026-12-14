@@ -31,6 +31,7 @@ import {
 import { marblesWorkspaces } from "~/database/tables";
 import { recordSpawned } from "~/process/spawned";
 import {
+  checkMigrations,
   generateMigrations,
   generateReleaseMigration,
 } from "../drizzle.generate";
@@ -663,8 +664,9 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
 `
     );
 
-    // Dev mode writes ONLY bundled.ts and never mutates committed .sql or meta/ files.
+    // Dev mode writes ONLY bundled.ts, is deterministic across repeated runs, and never mutates committed files.
     generateMigrations({ migrationsDir: folder, schema: extendedSchema });
+    const firstDevBundled = readFileSync(join(folder, "bundled.ts"), "utf8");
     expect(
       readdirSync(folder)
         .filter((name) => name !== "bundled.ts")
@@ -676,9 +678,23 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       "dev mode preserves committed journal"
     ).toBe(beforeJournalText);
     expect(
-      readFileSync(join(folder, "bundled.ts"), "utf8"),
+      firstDevBundled,
       "dev bundled.ts includes unreleased delta"
     ).toContain("unreleased");
+    expect(
+      firstDevBundled,
+      "dev bundled.ts uses deterministic previous.when + 1"
+    ).toContain(`when: ${String(futureWhen + 1)}`);
+    generateMigrations({ migrationsDir: folder, schema: extendedSchema });
+    expect(
+      readFileSync(join(folder, "bundled.ts"), "utf8"),
+      "repeated dev generation produces byte-identical bundled.ts"
+    ).toBe(firstDevBundled);
+
+    // checkMigrations fails when unreleased schema changes exist.
+    expect(() =>
+      checkMigrations({ migrationsDir: folder, schema: extendedSchema })
+    ).toThrow("unreleased changes");
 
     // Release mode writes 000N_v0_0_7.sql + snapshot + journal, preserving 0000_init and monotonic when.
     const nextIndex = beforeJournal.entries.length;
@@ -720,6 +736,11 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
     );
     expect(releaseFiles[`${nextTag}.sql`]).not.toContain("marbles_workspaces");
 
+    // checkMigrations passes once the release migration is committed.
+    expect(() =>
+      checkMigrations({ migrationsDir: folder, schema: extendedSchema })
+    ).not.toThrow();
+
     // Release mode is a no-op when schema is unchanged.
     expect(
       generateReleaseMigration({
@@ -729,6 +750,26 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       }),
       "no-op release returns empty map"
     ).toEqual({});
+
+    // Renaming a column without a TTY causes drizzle-kit to exit 0 without "No schema changes"; must throw loudly.
+    const renamedSchema = join(dir, "schema-renamed.ts");
+    writeFileSync(
+      renamedSchema,
+      `export * from ${JSON.stringify(join(SRC, "database/schema.ts"))};
+import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
+export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", {
+  id: text("id").primaryKey(),
+  summary: text("summary").notNull(),
+});
+`
+    );
+    expect(() =>
+      generateReleaseMigration({
+        migrationsDir: folder,
+        schema: renamedSchema,
+        version: "0.0.8",
+      })
+    ).toThrow("No schema changes");
 
     // Reopening the existing DB applies only 000N_v0_0_7, preserves rows, and reopens cleanly.
     const upgraded = await initializeDatabase(file, { migrations: folder });

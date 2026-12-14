@@ -489,29 +489,33 @@ export const marblesReleaseProbe = sqliteTable("marbles_release_probe", {
 `
     );
 
+    const beforeJournal = JSON.parse(
+      readFileSync(
+        join(tempMarbles, "src/database/migrations/meta/_journal.json"),
+        "utf8"
+      )
+    ) as { entries: unknown[] };
+    const nextPrefix = String(beforeJournal.entries.length).padStart(4, "0");
+    const expectedSqlPath = `apps/marbles/src/database/migrations/${nextPrefix}_v0_0_7.sql`;
+    const expectedSnapshotPath = `apps/marbles/src/database/migrations/meta/${nextPrefix}_snapshot.json`;
+
     const changedPlugin = new WorkspacePlugin(github, "main", {}, tempRoot);
     const [changed] = await changedPlugin.run([candidateFor()]);
     const updates = changed?.pullRequest.updates ?? [];
     const byPath = new Map(updates.map((u) => [u.path, u]));
     expect([...byPath.keys()].sort()).toEqual([
-      "apps/marbles/src/database/migrations/0001_v0_0_7.sql",
-      "apps/marbles/src/database/migrations/meta/0001_snapshot.json",
+      expectedSqlPath,
+      expectedSnapshotPath,
       "apps/marbles/src/database/migrations/meta/_journal.json",
     ]);
-    expect(
-      byPath.get("apps/marbles/src/database/migrations/0001_v0_0_7.sql")
-        ?.createIfMissing
-    ).toBe(true);
-    expect(
-      byPath.get("apps/marbles/src/database/migrations/meta/0001_snapshot.json")
-        ?.createIfMissing
-    ).toBe(true);
+    expect(byPath.get(expectedSqlPath)?.createIfMissing).toBe(true);
+    expect(byPath.get(expectedSnapshotPath)?.createIfMissing).toBe(true);
     expect(
       byPath.get("apps/marbles/src/database/migrations/meta/_journal.json")
         ?.createIfMissing
     ).toBe(false);
     const sqlContent = byPath
-      .get("apps/marbles/src/database/migrations/0001_v0_0_7.sql")
+      .get(expectedSqlPath)
       ?.updater.updateContent(undefined);
     expect(sqlContent).toContain("marbles_release_probe");
     expect(sqlContent).not.toContain("marbles_workspaces");

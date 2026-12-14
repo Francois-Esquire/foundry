@@ -1,17 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { lockHolder } from "@foundry/lib/node/file-lock";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IncompatibleDatabaseError, MIGRATIONS } from "~/database/migrate";
+import {
+  IncompatibleDatabaseError,
+  MIGRATIONS,
+  shippedMigrations,
+} from "~/database/migrate";
 import {
   initializeDatabase,
   openHostDatabase,
@@ -24,6 +22,7 @@ import { recordSpawned } from "~/process/spawned";
 import { DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
 import { insideState, workspaceState } from "~/state/workspace";
 import { testHome } from "./helpers/home";
+import { withProbeMigrationFolder } from "./helpers/migrations";
 import { readWorkspace, recordWorkspace } from "./helpers/registry";
 
 const SRC = resolve("src");
@@ -42,26 +41,13 @@ const dbInitLock = (state: string) => join(state, "locks", DB_INIT_LOCK);
 const processLock = (state: string) => join(state, "locks", PROCESS_LOCK);
 
 function newerBuild(dir: string): string {
-  const folder = join(dir, "migrations-next");
-  cpSync(MIGRATIONS, folder, { recursive: true });
-  const path = join(folder, "meta", "_journal.json");
-  const journal = JSON.parse(readFileSync(path, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  const last = journal.entries.at(-1);
-  if (last === undefined) {
-    throw new Error("no migrations are committed");
-  }
-  journal.entries.push({ ...last, tag: "9999_probe", when: last.when + 1 });
-  writeFileSync(path, JSON.stringify(journal));
-  writeFileSync(
-    join(folder, "9999_probe.sql"),
-    "CREATE TABLE `marbles_probe` (`id` text PRIMARY KEY NOT NULL);"
-  );
-  return folder;
+  return withProbeMigrationFolder(dir);
 }
 
 function journalLength(folder: string): number {
+  if (folder === MIGRATIONS) {
+    return shippedMigrations().length;
+  }
   return (
     JSON.parse(readFileSync(join(folder, "meta", "_journal.json"), "utf8")) as {
       entries: unknown[];
