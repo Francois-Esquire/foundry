@@ -26,3 +26,60 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+effect
+------
+Source: https://github.com/Effect-TS/effect
+
+MIT License
+
+Copyright (c) 2023 Effectful Technologies Inc
+
+drizzle-orm
+-----------
+Source: https://github.com/drizzle-team/drizzle-orm
+
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+Copyright (c) Drizzle Team
+
+@modelcontextprotocol/sdk
+-------------------------
+Source: https://github.com/modelcontextprotocol/typescript-sdk
+
+MIT License
+
+Copyright (c) 2024 Anthropic, PBC
+
+@noble/hashes
+-------------
+Source: https://github.com/paulmillr/noble-hashes
+
+MIT License
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+
+@ai-sdk/openai-compatible
+-------------------------
+Source: https://github.com/vercel/ai
+
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+Copyright 2023 Vercel, Inc.
+
+croner
+------
+Source: https://github.com/Hexagon/croner
+
+MIT License
+
+Copyright (c) 2015-2026 Hexagon <github.com/Hexagon>
+
+ignore
+------
+Source: https://github.com/kaelzhang/node-ignore
+
+MIT License
+
+Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors

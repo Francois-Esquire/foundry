@@ -60,7 +60,5 @@ temp
 
 .cc-writes/
 
-.worktrees/
-
 apps/marbles/src/database/migrations/
 /target

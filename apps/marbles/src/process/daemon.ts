@@ -90,13 +90,15 @@ const MAX_CLIENT_BUFFER_BYTES = 2 * MAX_LINE_BYTES;
 const STOPPING_MSG =
   "the Marbles process is stopping; retry once it has exited";
 
-const defaultEntry = (): string =>
-  fileURLToPath(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./generation.ts" : "./generation.js",
-      import.meta.url
-    )
-  );
+const defaultEntry = (): string => {
+  if (import.meta.url.endsWith(".ts")) {
+    return fileURLToPath(new URL("./generation.ts", import.meta.url));
+  }
+  const target = import.meta.url.includes("/chunks/")
+    ? "../generation.js"
+    : "./generation.js";
+  return fileURLToPath(new URL(target, import.meta.url));
+};
 
 async function everyOf<T>(
   items: readonly T[],

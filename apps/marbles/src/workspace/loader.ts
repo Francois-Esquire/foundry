@@ -6,18 +6,25 @@ import { withBunEvaluatingLoad } from "~/authoring/runtime";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { realPathOf } from "~/state/workspace";
 
+const IN_CHUNKS = import.meta.url.includes("/chunks/");
+
 const MARBLES_ROOT = realpathSync(
   fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../.." : "..", import.meta.url)
+    new URL(
+      import.meta.url.endsWith(".ts") || IN_CHUNKS ? "../.." : "..",
+      import.meta.url
+    )
   )
 );
 const MARBLES_CODE = [join(MARBLES_ROOT, "src"), join(MARBLES_ROOT, "dist")];
 
-const entryUrl = (srcPath: string, distFile: string): string =>
-  new URL(
-    import.meta.url.endsWith(".ts") ? srcPath : `./${distFile}`,
-    import.meta.url
-  ).href;
+const entryUrl = (srcPath: string, distFile: string): string => {
+  if (import.meta.url.endsWith(".ts")) {
+    return new URL(srcPath, import.meta.url).href;
+  }
+  const target = IN_CHUNKS ? `../${distFile}` : `./${distFile}`;
+  return new URL(target, import.meta.url).href;
+};
 
 const SELF_URLS: ReadonlyMap<string, string> = new Map([
   ["@foundry.sh/marbles", entryUrl("../authoring/index.ts", "index.js")],

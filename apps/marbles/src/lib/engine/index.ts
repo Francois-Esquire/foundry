@@ -125,6 +125,7 @@ export interface EngineOptions {
   readonly containerRows?: Pick<ContainerStore, "list">;
   readonly containers: Containers | (() => Promise<Containers>);
   readonly createMcpClient?: AgentsDeps["createMcpClient"];
+  /** @internal */
   readonly createQueueClient?: RunQueueOptions["createClient"];
   readonly cwd?: string;
   readonly defaults?: ExecutionDefaults;

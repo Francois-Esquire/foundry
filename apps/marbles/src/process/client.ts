@@ -182,12 +182,13 @@ const RETRY_MS = 100;
 const LOG_FILE = "daemon.log";
 
 function daemonEntry(): string {
-  return fileURLToPath(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./daemon-entry.ts" : "./daemon.js",
-      import.meta.url
-    )
-  );
+  if (import.meta.url.endsWith(".ts")) {
+    return fileURLToPath(new URL("./daemon-entry.ts", import.meta.url));
+  }
+  const target = import.meta.url.includes("/chunks/")
+    ? "../daemon.js"
+    : "./daemon.js";
+  return fileURLToPath(new URL(target, import.meta.url));
 }
 
 function sleep(ms: number): Promise<void> {

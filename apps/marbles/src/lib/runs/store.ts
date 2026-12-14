@@ -11,6 +11,7 @@ import { storableJson } from "~/lib/shared/json-data";
 export interface RunStore {
   close(): Promise<void>;
   readonly durable: boolean;
+  /** @internal */
   open(
     recorded: (runId: string) => RecordedScope | undefined
   ): Promise<QueueStoreService>;
@@ -133,6 +134,7 @@ export class MemoryRunStore implements RunStore {
     return this.#gate.close();
   }
 
+  /** @internal */
   open(
     recorded: (runId: string) => RecordedScope | undefined
   ): Promise<QueueStoreService> {

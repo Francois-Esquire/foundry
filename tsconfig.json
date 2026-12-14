@@ -1,6 +1,19 @@
 {
   "extends": "@foundry/tsconfig/base.json",
-  "compilerOptions": {
-    "strictNullChecks": true
-  }
+  "include": [
+    "${configDir}/vitest.config.ts",
+    "${configDir}/scripts/**/*",
+    "${configDir}/tests/**/*",
+    "${configDir}/.foundry/**/*"
+  ],
+  "exclude": [
+    "${configDir}/.cache",
+    "${configDir}/.turbo",
+    "${configDir}/.worktrees",
+    "${configDir}/node_modules",
+    "${configDir}/build",
+    "${configDir}/dist",
+    "${configDir}/coverage",
+    "${configDir}/target"
+  ]
 }

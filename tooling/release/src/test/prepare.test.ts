@@ -360,3 +360,68 @@ test("release PR config replaces default beep-boop copy with Front Range header 
   expect(body).toContain("gh workflow run release.yml --ref main");
   expect(body).toContain("### Shipping checklist");
 });
+
+test("WorkspacePlugin updates released workspace versions in bun.lock while preserving JSONC", async () => {
+  const github = await GitHub.create({
+    defaultBranch: "main",
+    owner: "test",
+    repo: "test",
+  });
+  const config = JSON.parse(
+    readFileSync(join(ROOT, "release-please-config.json"), "utf8")
+  ).packages;
+  const plugin = new WorkspacePlugin(github, "main", config, ROOT);
+  const version = Version.parse("0.0.99");
+  const candidate = {
+    config: config["apps/marbles"],
+    path: "apps/marbles",
+    pullRequest: {
+      body: new PullRequestBody([]),
+      draft: false,
+      headRefName: "release-please--branches--main--components--marbles",
+      labels: [],
+      title: PullRequestTitle.ofComponentTargetBranchVersion(
+        "marbles",
+        "main",
+        version
+      ),
+      updates: [
+        {
+          createIfMissing: false,
+          path: "apps/marbles/package.json",
+          updater: { updateContent: (content: string) => content },
+        },
+      ],
+      version,
+    },
+  };
+
+  const [release] = await plugin.run([candidate]);
+  const lockUpdate = release?.pullRequest.updates.find(
+    (update) => update.path === "bun.lock"
+  );
+  expect(lockUpdate).toBeDefined();
+  expect(lockUpdate?.createIfMissing).toBe(false);
+
+  const sampleLock = [
+    "{",
+    '  "lockfileVersion": 3,',
+    '  "workspaces": {',
+    '    "apps/marbles": {',
+    '      "name": "@foundry.sh/marbles",',
+    '      "version": "0.0.6",',
+    "    },",
+    '    "apps/spyglass": {',
+    '      "name": "@foundry.sh/spyglass",',
+    '      "version": "0.0.4",',
+    "    },",
+    "  },",
+    "}",
+    "",
+  ].join("\n");
+
+  const updated = lockUpdate?.updater.updateContent(sampleLock);
+  expect(updated).toContain('"version": "0.0.99",');
+  expect(updated).toContain('"version": "0.0.4",');
+  expect(updated).toBe(sampleLock.replace('"0.0.6"', '"0.0.99"'));
+});

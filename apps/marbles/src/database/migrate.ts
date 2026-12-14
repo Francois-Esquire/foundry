@@ -18,7 +18,10 @@ export type { SchemaState, ShippedMigration } from "~/database/migrate-core";
 export { IncompatibleDatabaseError } from "~/database/migrate-core";
 
 export const MIGRATIONS = fileURLToPath(
-  new URL("./migrations", import.meta.url)
+  new URL(
+    import.meta.url.includes("/chunks/") ? "../migrations" : "./migrations",
+    import.meta.url
+  )
 );
 
 export function shippedMigrations(
