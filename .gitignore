@@ -60,5 +60,5 @@ temp
 
 .cc-writes/
 
-apps/marbles/src/database/migrations/
+apps/marbles/src/database/migrations/bundled.ts
 /target

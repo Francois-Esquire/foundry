@@ -2,37 +2,170 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
 const ROOT = import.meta.dirname;
 const MIGRATIONS = join(ROOT, "src/database/migrations");
-const NAME = "init";
-const SQL = `0000_${NAME}.sql`;
+const SCHEMA = "./src/database/schema.ts";
 const JOURNAL = join("meta", "_journal.json");
 const BUNDLED = "bundled.ts";
-const UNRELEASED = 0;
+const UNRELEASED = "unreleased";
+const LEADING_V = /^v/i;
+const NON_ALNUM = /[^A-Za-z0-9]+/g;
+const EDGE_UNDERSCORES = /^_+|_+$/g;
 
-interface Journal {
-  entries: {
-    breakpoints: boolean;
-    idx: number;
-    tag: string;
-    version: string;
-    when: number;
-  }[];
+interface JournalEntry {
+  breakpoints: boolean;
+  idx: number;
+  tag: string;
+  version: string;
+  when: number;
 }
 
-export function generateMigrations(): void {
+interface Journal {
+  entries: JournalEntry[];
+}
+
+export interface GenerateMigrationsOptions {
+  readonly migrationsDir?: string;
+  readonly schema?: string;
+}
+
+export interface GenerateReleaseMigrationOptions {
+  readonly migrationsDir?: string;
+  readonly schema?: string;
+  readonly version: string;
+  readonly write?: boolean;
+}
+
+export function generateMigrations(
+  options: GenerateMigrationsOptions = {}
+): void {
+  const migrationsDir = options.migrationsDir ?? MIGRATIONS;
+  const schema = options.schema ?? SCHEMA;
+  const staged = stageMigration(migrationsDir, schema, UNRELEASED);
+  try {
+    const next = bundled(staged.dir, staged.journal);
+    const target = join(migrationsDir, BUNDLED);
+    if (existsSync(target) && readFileSync(target, "utf8") === next) {
+      return;
+    }
+    mkdirSync(migrationsDir, { recursive: true });
+    writeFileSync(target, next);
+  } finally {
+    rmSync(staged.dir, { force: true, recursive: true });
+  }
+}
+
+export function generateReleaseMigration(
+  options: GenerateReleaseMigrationOptions
+): Record<string, string> {
+  const migrationsDir = options.migrationsDir ?? MIGRATIONS;
+  const schema = options.schema ?? SCHEMA;
+  const name = releaseMigrationName(options.version);
+  const staged = stageMigration(migrationsDir, schema, name);
+  try {
+    if (staged.journal.entries.length === staged.previousCount) {
+      return {};
+    }
+    const files: Record<string, string> = {
+      ...collectChangedFiles(staged.dir, migrationsDir, "", ".sql"),
+      ...collectChangedFiles(
+        staged.dir,
+        migrationsDir,
+        "meta",
+        "_snapshot.json"
+      ),
+      [JOURNAL]: readFileSync(join(staged.dir, JOURNAL), "utf8"),
+    };
+
+    if (options.write) {
+      for (const [rel, content] of Object.entries(files)) {
+        const dest = join(migrationsDir, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, content);
+      }
+      const nextBundled = bundled(migrationsDir, staged.journal);
+      writeFileSync(join(migrationsDir, BUNDLED), nextBundled);
+    }
+
+    return files;
+  } finally {
+    rmSync(staged.dir, { force: true, recursive: true });
+  }
+}
+
+function collectChangedFiles(
+  stagedDir: string,
+  migrationsDir: string,
+  subdir: string,
+  suffix: string
+): Record<string, string> {
+  const sourceDir = subdir ? join(stagedDir, subdir) : stagedDir;
+  if (!existsSync(sourceDir)) {
+    return {};
+  }
+  const files: Record<string, string> = {};
+  for (const entry of readdirSync(sourceDir)) {
+    if (!entry.endsWith(suffix)) {
+      continue;
+    }
+    const rel = subdir ? join(subdir, entry) : entry;
+    const nextContent = readFileSync(join(stagedDir, rel), "utf8");
+    const currentPath = join(migrationsDir, rel);
+    if (
+      !existsSync(currentPath) ||
+      readFileSync(currentPath, "utf8") !== nextContent
+    ) {
+      files[rel] = nextContent;
+    }
+  }
+  return files;
+}
+
+function releaseMigrationName(version: string): string {
+  const normalized = version
+    .replace(LEADING_V, "")
+    .replaceAll(NON_ALNUM, "_")
+    .replace(EDGE_UNDERSCORES, "");
+  if (normalized.length === 0) {
+    throw new Error(`Invalid release version for migration name: "${version}"`);
+  }
+  return `v${normalized}`;
+}
+
+function stageMigration(
+  migrationsDir: string,
+  schema: string,
+  name: string
+): {
+  readonly dir: string;
+  readonly journal: Journal;
+  readonly previousCount: number;
+} {
   const staged = mkdtempSync(join(tmpdir(), "marbles-migrations-"));
   try {
+    if (existsSync(migrationsDir)) {
+      cpSync(migrationsDir, staged, {
+        filter: (src) => !src.endsWith(BUNDLED),
+        recursive: true,
+      });
+    }
+    const journalPath = join(staged, JOURNAL);
+    const previousCount = existsSync(journalPath)
+      ? (JSON.parse(readFileSync(journalPath, "utf8")) as Journal).entries
+          .length
+      : 0;
     const generated = spawnSync(
       resolve(ROOT, "../../node_modules/.bin/drizzle-kit"),
       [
@@ -40,11 +173,11 @@ export function generateMigrations(): void {
         "--dialect",
         "sqlite",
         "--schema",
-        "./src/database/schema.ts",
+        schema,
         "--out",
         relative(ROOT, staged),
         "--name",
-        NAME,
+        name,
       ],
       {
         cwd: ROOT,
@@ -57,21 +190,31 @@ export function generateMigrations(): void {
         `drizzle-kit could not generate the Marbles migrations: ${generated.stdout}${generated.stderr}`
       );
     }
-    const journal = JSON.parse(
-      readFileSync(join(staged, JOURNAL), "utf8")
-    ) as Journal;
-    for (const entry of journal.entries) {
-      entry.when = UNRELEASED;
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Journal;
+    let adjusted = false;
+    for (
+      let index = Math.max(previousCount, 1);
+      index < journal.entries.length;
+      index += 1
+    ) {
+      const previous = journal.entries[index - 1];
+      const current = journal.entries[index];
+      if (
+        previous !== undefined &&
+        current !== undefined &&
+        current.when <= previous.when
+      ) {
+        current.when = previous.when + 1;
+        adjusted = true;
+      }
     }
-    writeFileSync(join(staged, JOURNAL), JSON.stringify(journal, null, 2));
-    writeFileSync(join(staged, BUNDLED), bundled(staged, journal));
-    if (sameMigrations(staged)) {
-      return;
+    if (adjusted) {
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
     }
-    rmSync(MIGRATIONS, { force: true, recursive: true });
-    cpSync(staged, MIGRATIONS, { recursive: true });
-  } finally {
+    return { dir: staged, journal, previousCount };
+  } catch (error) {
     rmSync(staged, { force: true, recursive: true });
+    throw error;
   }
 }
 
@@ -94,15 +237,60 @@ function bundled(staged: string, journal: Journal): string {
   return `export const BUNDLED_MIGRATIONS = [\n${migrations.join("\n")}\n] as const;\n`;
 }
 
-function sameMigrations(staged: string): boolean {
-  return [SQL, JOURNAL, BUNDLED].every(
-    (file) =>
-      existsSync(join(MIGRATIONS, file)) &&
-      readFileSync(join(MIGRATIONS, file), "utf8") ===
-        readFileSync(join(staged, file), "utf8")
-  );
+function parseCliArgs(argv: readonly string[]): {
+  readonly json: boolean;
+  readonly migrationsDir?: string;
+  readonly release?: string;
+  readonly schema?: string;
+  readonly write: boolean;
+} {
+  let json = false;
+  let migrationsDir: string | undefined;
+  let release: string | undefined;
+  let schema: string | undefined;
+  let write = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--json") {
+      json = true;
+    } else if (arg === "--write") {
+      write = true;
+    } else if (arg === "--release") {
+      release = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--release=")) {
+      release = arg.slice("--release=".length);
+    } else if (arg === "--migrations-dir") {
+      migrationsDir = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--migrations-dir=")) {
+      migrationsDir = arg.slice("--migrations-dir=".length);
+    } else if (arg === "--schema") {
+      schema = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--schema=")) {
+      schema = arg.slice("--schema=".length);
+    }
+  }
+  return { json, migrationsDir, release, schema, write };
 }
 
 if (import.meta.main) {
-  generateMigrations();
+  const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.release === undefined) {
+    generateMigrations({
+      migrationsDir: cli.migrationsDir,
+      schema: cli.schema,
+    });
+  } else {
+    const files = generateReleaseMigration({
+      migrationsDir: cli.migrationsDir,
+      schema: cli.schema,
+      version: cli.release,
+      write: cli.write,
+    });
+    if (cli.json) {
+      process.stdout.write(`${JSON.stringify(files)}\n`);
+    }
+  }
 }

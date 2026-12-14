@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Commit, Strategy } from "release-please";
@@ -9,6 +10,7 @@ import { ManifestPlugin } from "release-please/build/src/plugin";
 import { LinkedVersions } from "release-please/build/src/plugins/linked-versions";
 import type { Release } from "release-please/build/src/release";
 import type { Scm } from "release-please/build/src/scm";
+import type { Update } from "release-please/build/src/update";
 import { PackageJson } from "release-please/build/src/updaters/node/package-json";
 import { bundledPaths, readReleaseCommits } from "./history";
 import { libraryGroup } from "./library-group";
@@ -139,6 +141,17 @@ export class WorkspacePlugin extends ManifestPlugin {
       }
     }
     const releases = await this.libraries.run(candidates);
+    const marblesCandidate = releases.find(
+      ({ path, pullRequest }) =>
+        path === "apps/marbles" && pullRequest.version !== undefined
+    );
+    if (marblesCandidate?.pullRequest.version) {
+      const updates = generateMarblesReleaseMigrationUpdates(
+        this.root,
+        marblesCandidate.pullRequest.version.toString()
+      );
+      marblesCandidate.pullRequest.updates.push(...updates);
+    }
     for (const { path, pullRequest } of releases) {
       const manifest = pullRequest.updates.find(
         (update) => update.path === ".release-please-manifest.json"
@@ -154,4 +167,37 @@ export class WorkspacePlugin extends ManifestPlugin {
     }
     return releases;
   }
+}
+
+const MARBLES_MIGRATIONS_PREFIX = "apps/marbles/src/database/migrations";
+const JOURNAL_REL_PATH = "meta/_journal.json";
+
+function generateMarblesReleaseMigrationUpdates(
+  root: string,
+  version: string
+): Update[] {
+  const marblesDir = join(root, "apps/marbles");
+  const script = join(marblesDir, "drizzle.generate.ts");
+  const journal = join(root, MARBLES_MIGRATIONS_PREFIX, JOURNAL_REL_PATH);
+  if (!(existsSync(script) && existsSync(journal))) {
+    return [];
+  }
+  const result = spawnSync("bun", [script, "--release", version, "--json"], {
+    cwd: marblesDir,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `Failed to generate Marbles release migration for ${version}: ${result.stdout}${result.stderr}`
+    );
+  }
+  const output = result.stdout.trim();
+  const files = (output ? JSON.parse(output) : {}) as Record<string, string>;
+  return Object.entries(files).map(([relPath, content]) => ({
+    createIfMissing: relPath !== JOURNAL_REL_PATH,
+    path: `${MARBLES_MIGRATIONS_PREFIX}/${relPath}`,
+    updater: {
+      updateContent: () => content,
+    },
+  }));
 }
