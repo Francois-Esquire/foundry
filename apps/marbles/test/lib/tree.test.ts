@@ -170,7 +170,7 @@ describe("trees", () => {
       .do((input) => input.task.toUpperCase());
     const ship = workflow("ship")
       .input(z.object({ task: z.string() }))
-      .do((input) => {
+      .build((input) => {
         setups += 1;
         return echo({}, { task: input.task });
       });
@@ -388,7 +388,7 @@ describe("trees", () => {
     await expect(
       factoryFor(named(typed), () => bindings, scopes)({ n: "x" }, undefined)
     ).rejects.toThrow(TYPED_INPUT);
-    const broken = workflow("broken").do(() => {
+    const broken = workflow("broken").build(() => {
       throw new Error("no tree today");
     });
     await expect(
@@ -404,7 +404,7 @@ describe("trees", () => {
       return 1;
     });
     const inner = workflow("inner", leaf({}));
-    const outer = workflow("outer").do(() => inner({}));
+    const outer = workflow("outer").build(() => inner({}));
     const { wf } = await launch(outer);
     expect(ran).toBe(0);
     await expect(wf.run()).resolves.toBe(1);

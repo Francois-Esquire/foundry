@@ -32,11 +32,11 @@ const tests = step("ranch-tests")
   .do(({ commit }) =>
     workspace.current.git.withWorktree({ base: commit }, async () => {
       const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
-        check: false,
+        throwOnError: false,
       });
       const result =
         install.exitCode === 0
-          ? await run.exec(["bun", "run", "test"], { check: false })
+          ? await run.exec(["bun", "run", "test"], { throwOnError: false })
           : install;
       return {
         exitCode: result.exitCode,
@@ -91,7 +91,7 @@ const verdict = step("ranch-verdict")
 
 export const verifyChange = workflow("ranch-verify")
   .input(changeInput)
-  .do((input) =>
+  .build((input) =>
     verdict.parallel(
       { review: review({}, input), tests: tests({}, input) },
       input

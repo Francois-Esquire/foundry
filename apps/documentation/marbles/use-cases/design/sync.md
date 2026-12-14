@@ -219,7 +219,7 @@ const propose = step("propose")
 
 export const designSync = workflow("design-sync")
   .input(z.object({ file: z.string() }))
-  .do(({ file }) =>
+  .build(({ file }) =>
     propose({ palette: extract({ check: check({}, { file }) }) })
   );
 

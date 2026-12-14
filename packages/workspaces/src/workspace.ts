@@ -209,12 +209,12 @@ export class Workspace {
   }
 
   async read(
-    fileId: WorkspaceEntryId,
+    fileIdOrPath: WorkspaceEntryId | string,
     options?: WorkspaceOperationOptions
   ): Promise<FileContentResult> {
     options?.signal?.throwIfAborted();
     await this.#require();
-    const entry = await this.#catalogEntry(fileId);
+    const entry = await this.#catalogEntryOrPath(fileIdOrPath);
     if (entry.type !== "file") {
       return notRegular(entry);
     }
@@ -226,6 +226,96 @@ export class Workspace {
     }
     options?.signal?.throwIfAborted();
     return this.#adapter.readFile(entry, options);
+  }
+
+  async readBytes(
+    path: string,
+    options?: WorkspaceOperationOptions
+  ): Promise<Uint8Array | null> {
+    options?.signal?.throwIfAborted();
+    await this.#require();
+    if (!isStoragePath(path)) {
+      throw new InvalidWorkspaceInputError(
+        `Invalid relative workspace path: ${path}`
+      );
+    }
+    if (!this.#adapter.readBytes) {
+      throw new WorkspaceSourceUnsupportedError(
+        this.source.kind,
+        "reading raw bytes"
+      );
+    }
+    return this.#adapter.readBytes(path, options);
+  }
+
+  async readText(
+    path: string,
+    options?: WorkspaceOperationOptions
+  ): Promise<string | null> {
+    options?.signal?.throwIfAborted();
+    await this.#require();
+    if (!isStoragePath(path)) {
+      throw new InvalidWorkspaceInputError(
+        `Invalid relative workspace path: ${path}`
+      );
+    }
+    if (this.#adapter.readBytes) {
+      const bytes = await this.#adapter.readBytes(path, options);
+      if (bytes === null) {
+        return null;
+      }
+      const text = decodeText(bytes);
+      if (text === null) {
+        throw new InvalidWorkspaceInputError(`${path} is not valid UTF-8 text`);
+      }
+      return text;
+    }
+    const entry = (await this.files()).find((file) => file.path === path);
+    if (!entry) {
+      return null;
+    }
+    const content = await this.read(entry.id, options);
+    if (content.kind === "text") {
+      return content.text;
+    }
+    if (content.kind === "stale") {
+      return null;
+    }
+    if (content.kind === "binary") {
+      throw new InvalidWorkspaceInputError(`${path} is not valid UTF-8 text`);
+    }
+    throw new WorkspaceSourceUnavailableError(content.reason, {
+      issue: content.kind,
+    });
+  }
+
+  write(
+    path: string,
+    data: string | Uint8Array,
+    options?: WorkspaceOperationOptions
+  ): Promise<void> {
+    if (options?.signal?.aborted === true) {
+      return Promise.reject(options.signal.reason);
+    }
+    return this.#serialize(async () => {
+      options?.signal?.throwIfAborted();
+      const workspace = await this.#require();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      if (!this.#adapter.writeBytes) {
+        throw new WorkspaceSourceUnsupportedError(
+          this.source.kind,
+          "writing files"
+        );
+      }
+      const bytes =
+        typeof data === "string" ? new TextEncoder().encode(data) : data;
+      await this.#adapter.writeBytes(path, bytes, options);
+      await this.#observeSource(workspace, options);
+    });
   }
 
   save(
@@ -464,6 +554,27 @@ export class Workspace {
       throw new WorkspaceFileNotFoundError(this.id, entryId);
     }
     return entry;
+  }
+
+  async #catalogEntryOrPath(
+    entryIdOrPath: WorkspaceEntryId | string
+  ): Promise<WorkspaceEntry> {
+    const byId = await this.#context.catalog.getEntry(
+      this.id,
+      entryIdOrPath as WorkspaceEntryId
+    );
+    if (byId) {
+      return byId;
+    }
+    const entries = await this.#context.catalog.listEntries(this.id);
+    const byPath = entries.find((entry) => entry.path === entryIdOrPath);
+    if (byPath) {
+      return byPath;
+    }
+    throw new WorkspaceFileNotFoundError(
+      this.id,
+      entryIdOrPath as WorkspaceEntryId
+    );
   }
 
   async #require(): Promise<WorkspaceRegistration> {

@@ -564,7 +564,7 @@ describe("lib2 through the engine", () => {
           await run.ask.approval({ title: "Count?" });
           return input.n;
         });
-      return [tally, workflow("counting").do(() => tally({}, { n: seed }))];
+      return [tally, workflow("counting").build(() => tally({}, { n: seed }))];
     };
     const one = await startEngine({
       artifacts: openFeed(feedRoot, { id: "ws", root }).artifacts,

@@ -34,7 +34,7 @@ const ship = step("factory-ship")
     await run.exec(["git", "push", "origin", `${commit}:${destination}`]);
     const open = await run.exec(
       ["gh", "pr", "view", branch, "--json", "url", "--jq", ".url"],
-      { check: false }
+      { throwOnError: false }
     );
     const title = (await tasks.get(task))?.title ?? branch;
     const url =
@@ -60,4 +60,4 @@ const ship = step("factory-ship")
 
 export const deliver = workflow("factory-deliver")
   .input(candidate)
-  .do((input) => ship({ decision: approve({}, input) }, input));
+  .build((input) => ship({ decision: approve({}, input) }, input));

@@ -17,6 +17,10 @@ export interface WorkspaceSourceAdapter {
     bytes: Uint8Array,
     options?: SourceOperationOptions
   ): Promise<WriteOutcome>;
+  readBytes?(
+    path: string,
+    options?: SourceOperationOptions
+  ): Promise<Uint8Array | null>;
   readFile?(
     file: WorkspaceFile,
     options?: SourceOperationOptions
@@ -26,6 +30,11 @@ export interface WorkspaceSourceAdapter {
     changed: () => void,
     failed: (error: unknown) => void
   ): Promise<StorageSubscription | undefined>;
+  writeBytes?(
+    path: string,
+    bytes: Uint8Array,
+    options?: SourceOperationOptions
+  ): Promise<void>;
   writeFile?(
     file: WorkspaceFile,
     bytes: Uint8Array,

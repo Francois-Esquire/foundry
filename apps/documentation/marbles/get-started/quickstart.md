@@ -37,8 +37,8 @@ import { z } from "zod";
 
 const command = z.object({ exitCode: z.number(), stderr: z.string() });
 
-const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun run test", { check: false });
+const lint = step("lint").exec("bun run lint", { throwOnError: false });
+const tests = step("tests").exec("bun run test", { throwOnError: false });
 
 const verdict = step("verdict")
   .input(z.object({ lint: command, tests: command }))
@@ -47,10 +47,9 @@ const verdict = step("verdict")
     tests: testResult.exitCode === 0,
   }));
 
-export const prePush = workflow(
-  "pre-push",
-  verdict.parallel({ lint: lint(), tests: tests() })
-);
+export const prePush = workflow("pre-push")
+  .parallel({ lint, tests })
+  .next(verdict);
 ```
 
 Swap in your own repo commands, then run:
@@ -61,13 +60,13 @@ marbles trigger pre-push
 
 Three rules govern this tree.
 
-- `.exec("bun run test", { check: false })` turns a single command into a step
-  returning `{ exitCode, stdout, stderr }`. Passing `check: false` returns a
-  nonzero exit code as data instead of failing the step.
-- `verdict` declares its children in `.input(...)`. Children finish first, and
-  their results arrive directly in the parent callback.
-- `.parallel(...)` runs `lint()` and `tests()` concurrently. Calling a step
-  definition locks it as a node without executing it.
+- `.exec("bun run test", { throwOnError: false })` turns a single command into a
+  step returning `{ exitCode, stdout, stderr }`. Passing `throwOnError: false`
+  returns a nonzero exit code as data instead of failing the step.
+- `.parallel({ lint, tests })` runs `lint` and `tests` concurrently without
+  invoking them and produces a keyed `{ lint, tests }` result.
+- `.next(verdict)` feeds those parallel results into `verdict`, validated
+  against `verdict`'s `.input(...)` schema.
 
 ## Add an agent review
 

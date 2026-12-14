@@ -26,9 +26,12 @@ visible on its own. Keep ordinary calculations inside a step body. Make a group
 of steps a `workflow` when you want to launch it directly and also lock it
 inside larger trees.
 
-There are no race, branch, or loop combinators. Choose a tree in ordinary
-TypeScript inside `workflow().do(input => ...)`, and keep commands, file access,
-and agent turns inside step bodies.
+There are no race, branch, or loop combinators. Compose declarative pipelines
+with `.parallel(...)` and `.next(...)`, run inline durable bodies with
+`.do(async (results, input) => ...)` (or `workflow().do(async (input) => ...)`),
+or construct dynamic trees in ordinary TypeScript inside
+`workflow().build((input) => ...)`, keeping commands, file access, and agent
+turns inside step or `.do(...)` bodies.
 
 ## Run, enqueue, or lock
 

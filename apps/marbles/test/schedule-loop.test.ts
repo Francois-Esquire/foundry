@@ -626,7 +626,7 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       shipRuns += 1;
       return "shipped";
     });
-    const flaky = defineWorkflow("flaky").do(() => {
+    const flaky = defineWorkflow("flaky").build(() => {
       flakySetups += 1;
       throw new Error("launch boom");
     });

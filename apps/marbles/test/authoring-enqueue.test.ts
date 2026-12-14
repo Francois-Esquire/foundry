@@ -612,7 +612,7 @@ describe("an unnamed .enqueue() on replay", () => {
       });
     }
     const leaf = step("setup-leaf").do(() => "leaf");
-    const child = workflow().do(() => {
+    const child = workflow().build(() => {
       make("in-setup");
       return leaf();
     });
@@ -645,7 +645,7 @@ describe("an unnamed .enqueue() on replay", () => {
       record(step().do(() => "probe"));
       return "probed";
     });
-    const child = workflow().do(async () => {
+    const child = workflow().build(async () => {
       record(step().do(() => "setup"));
       await probe.run();
       return probe();
@@ -663,7 +663,7 @@ describe("an unnamed .enqueue() on replay", () => {
   it("claims a locked nested workflow's setup definitions in setup", async () => {
     const seen: string[] = [];
     const leaf = step("locked-leaf").do(() => "leaf");
-    const inner = workflow("locked-inner").do(() => {
+    const inner = workflow("locked-inner").build(() => {
       seen.push((identityOf(step().do(() => "x")) ?? "").split(":")[0] ?? "");
       return leaf();
     });

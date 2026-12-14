@@ -85,7 +85,7 @@ describe("monitor failure tracking and retries", () => {
       bodies.push("shipped");
       return "shipped";
     });
-    const flaky = workflow("flaky").do(() => {
+    const flaky = workflow("flaky").build(() => {
       setups += 1;
       if (setups === 1) {
         throw new Error("not yet");

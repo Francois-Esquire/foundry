@@ -121,9 +121,13 @@ Work in this order so config, types, and exports stay clean:
    Use `.exec("cmd $arg")` for single-command steps. Return plain JSON from
    steps (ISO strings for dates, never `Date` / `Map` / live handles).
 5. **Compose trees with `workflow`.**
-   Wire child steps by locking them (`parent({ a: childA(), b: childB() })` for
-   series, `parent.parallel({ ... })` for parallel). A workflow is lockable too
-   and can be nested inside another workflow.
+   Use `.parallel(...)` and `.next(...)` for declarative pipeline composition,
+   `.do(async (results, input) => ...)` (or `workflow().do(async (input) => ...)`)
+   for inline durable step bodies that run after preceding stages finish, or
+   `.build((input) => tree)` (and `workflow("name", tree)`) for dynamic/manual
+   DAG construction (`parent({ a: childA(), b: childB() })` for series,
+   `parent.parallel({ ... })` for parallel). A workflow is lockable too and can
+   be nested inside another workflow.
 6. **Export triggers and observers.**
    Export `schedule(...)`, `monitor(...)`, and `observe(...)` constants at top
    level. Monitor handlers trigger a run by *returning* a childless locked node

@@ -32,11 +32,14 @@ export type WorktreeHandle = Pick<
   | "entries"
   | "files"
   | "read"
+  | "readBytes"
+  | "readText"
   | "refresh"
   | "registration"
   | "save"
   | "scan"
   | "summary"
+  | "write"
 > & {
   readonly branch: string | null;
   readonly exec: Exec;

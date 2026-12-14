@@ -406,11 +406,14 @@ export type WorkspaceHandle = Pick<
   | "entries"
   | "files"
   | "read"
+  | "readBytes"
+  | "readText"
   | "refresh"
   | "registration"
   | "save"
   | "scan"
   | "summary"
+  | "write"
 > & {
   readonly git: WorkspaceGit;
   readonly root: string;

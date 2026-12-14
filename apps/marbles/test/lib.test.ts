@@ -102,7 +102,7 @@ describe("definitions", () => {
       .do((input) => `${input.a}!`);
     const twice = workflow("twice")
       .input(text)
-      .do((input) => bang({ a: shout({}, input) }));
+      .build((input) => bang({ a: shout({}, input) }));
     expect(twice.name).toBe("twice");
     await expect(launch(twice, { text: "hey" })).resolves.toBe("HEY!");
   });

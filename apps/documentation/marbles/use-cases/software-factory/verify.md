@@ -42,7 +42,7 @@ marbles trigger factory-verify --input '{"task":"<task id>","branch":"factory/<t
 ```
 
 If one child throws, Marbles aborts the other and fails the run. A failed
-test suite is not a throw: `check: false` turns it into an exit code the
+test suite is not a throw: `throwOnError: false` turns it into an exit code the
 verdict reads.
 
 ## The review

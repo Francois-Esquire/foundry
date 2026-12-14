@@ -609,7 +609,7 @@ it("a workflow's setup lines stay in Logs with their run and no step; body lines
     feed.log("[worker] body");
     return 1;
   });
-  const flow = workflow("flow").do(() => {
+  const flow = workflow("flow").build(() => {
     feed.log("plain setup");
     feed.log("[worker] setup");
     return body({});

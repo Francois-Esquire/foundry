@@ -5,7 +5,7 @@ import { z } from "zod";
 export const checkTask = step("check-task")
   .input(z.object({ task: z.string() }))
   .do(async ({ task }) => {
-    const tests = await run.exec(["bun", "test"], { check: false });
+    const tests = await run.exec(["bun", "test"], { throwOnError: false });
     await tasks.update(task, { metadata: { exitCode: tests.exitCode } });
     await tasks.complete(task);
     return { exitCode: tests.exitCode };

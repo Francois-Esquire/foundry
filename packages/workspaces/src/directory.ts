@@ -21,7 +21,9 @@ import { awaitWithSignal, isSignalAbort } from "./abort";
 import {
   errorCode,
   InvalidWorkspaceInputError,
+  isPermissionError,
   WorkspaceSourceUnavailableError,
+  WorkspaceSourceUnsupportedError,
 } from "./errors";
 import type { WorkspaceExtension } from "./extension";
 import type { ResolvedSource, WorkspaceFileSystem } from "./file-system";
@@ -124,13 +126,34 @@ export function directorySource<Ref extends object = DirectoryRef>(
       return { kind: "written" };
     },
 
+    async readBytes(
+      path: string,
+      opOptions?: SourceOperationOptions
+    ): Promise<Uint8Array | null> {
+      const signal = opOptions?.signal;
+      signal?.throwIfAborted();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      const read = await resolvePathBytes(filesystem, root, path, signal);
+      if (read.kind === "failure") {
+        if (read.issue === "missing") {
+          return null;
+        }
+        throwLocateFailure(read);
+      }
+      return read.bytes;
+    },
+
     async readFile(
       file: WorkspaceFile,
       opOptions?: SourceOperationOptions
     ): Promise<FileContentResult> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      const read = await resolveFileBytes(filesystem, root, file, signal);
+      const read = await resolvePathBytes(filesystem, root, file.path, signal);
       if (read.kind === "failure") {
         return { kind: contentKindFor(read.issue), reason: read.reason };
       }
@@ -170,6 +193,28 @@ export function directorySource<Ref extends object = DirectoryRef>(
         }
       : {}),
 
+    async writeBytes(
+      path: string,
+      bytes: Uint8Array,
+      opOptions?: SourceOperationOptions
+    ): Promise<void> {
+      const signal = opOptions?.signal;
+      signal?.throwIfAborted();
+      if (!isStoragePath(path)) {
+        throw new InvalidWorkspaceInputError(
+          `Invalid relative workspace path: ${path}`
+        );
+      }
+      await writeConfinedBytes(
+        filesystem,
+        root,
+        path,
+        bytes,
+        options.source ?? DIRECTORY_SOURCE,
+        signal
+      );
+    },
+
     async writeFile(
       file: WorkspaceFile,
       bytes: Uint8Array,
@@ -178,7 +223,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
     ): Promise<WriteOutcome> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      const read = await resolveFileBytes(filesystem, root, file, signal);
+      const read = await resolvePathBytes(filesystem, root, file.path, signal);
       if (read.kind === "failure") {
         return { kind: saveKindFor(read.issue), reason: read.reason };
       }
@@ -386,7 +431,7 @@ async function statSegment(
     const stats = await awaitWithSignal(filesystem.lstat(direct), signal);
     return { absolute: direct, stats };
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
   }
@@ -394,7 +439,7 @@ async function statSegment(
   try {
     entries = await awaitWithSignal(filesystem.readDirectory(parent), signal);
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
     return null;
@@ -414,7 +459,7 @@ async function statSegment(
     const stats = await awaitWithSignal(filesystem.lstat(resolved), signal);
     return { absolute: resolved, stats };
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
     return null;
@@ -437,6 +482,20 @@ function validateIntermediateSegment(
     : failure("missing", missingReason);
 }
 
+function inspectFailure(
+  error: unknown,
+  relativePath: string,
+  missingReason: string
+): ResolveFailure {
+  if (isPermissionError(error)) {
+    return failure(
+      "read-error",
+      `Could not inspect ${relativePath || "."} (${errorCode(error)})`
+    );
+  }
+  return failure("missing", missingReason);
+}
+
 async function locateRootEntry(
   filesystem: Pick<StorageReader, "lstat">,
   root: string,
@@ -452,7 +511,7 @@ async function locateRootEntry(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, "", expect.missingReason);
   }
 }
 
@@ -470,12 +529,23 @@ async function locateWithoutRealpath(
   let current = root;
   for (let index = 0; index < segments.length; index += 1) {
     signal?.throwIfAborted();
-    const step = await statSegment(
-      filesystem,
-      current,
-      segments[index] as string,
-      signal
-    );
+    let step: { readonly absolute: string; readonly stats: EntryStats } | null;
+    try {
+      step = await statSegment(
+        filesystem,
+        current,
+        segments[index] as string,
+        signal
+      );
+    } catch (error) {
+      if (isSignalAbort(error, signal)) {
+        throw error;
+      }
+      return failure(
+        "read-error",
+        `Could not inspect ${relativePath} (${errorCode(error)})`
+      );
+    }
     if (step === null) {
       return failure("missing", expect.missingReason);
     }
@@ -515,7 +585,9 @@ async function locateFastConfined(
       throw error;
     }
     const rootFailure = await checkRootFailure(filesystem, root, signal);
-    return rootFailure ?? failure("missing", expect.missingReason);
+    return (
+      rootFailure ?? inspectFailure(error, relativePath, expect.missingReason)
+    );
   }
   const invalid = validateEntryStats(stats, relativePath, expect);
   return invalid ?? { kind: "ok", resolved: absolute };
@@ -560,10 +632,21 @@ async function locateConfined(
     );
   }
 
-  const absolute =
-    relativePath === ""
-      ? root
-      : await resolveStoredPath(filesystem, root, relativePath, signal);
+  let absolute: string | null;
+  try {
+    absolute =
+      relativePath === ""
+        ? root
+        : await resolveStoredPath(filesystem, root, relativePath, signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    return failure(
+      "read-error",
+      `Could not inspect ${relativePath} (${errorCode(error)})`
+    );
+  }
   if (absolute === null) {
     return failure("missing", expect.missingReason);
   }
@@ -575,7 +658,7 @@ async function locateConfined(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, relativePath, expect.missingReason);
   }
   const invalid = validateEntryStats(stats, relativePath, expect);
   if (invalid !== undefined) {
@@ -589,7 +672,7 @@ async function locateConfined(
     if (isSignalAbort(error, signal)) {
       throw error;
     }
-    return failure("missing", expect.missingReason);
+    return inspectFailure(error, relativePath, expect.missingReason);
   }
   if (!isFilesystemPathWithin(root, resolved, filesystem.separator)) {
     return failure(
@@ -600,10 +683,10 @@ async function locateConfined(
   return { kind: "ok", resolved };
 }
 
-async function resolveFileBytes(
+async function resolvePathBytes(
   filesystem: StorageReader & Pick<WorkspaceFileSystem, "capabilities">,
   root: string,
-  file: WorkspaceFile,
+  path: string,
   signal?: AbortSignal
 ): Promise<
   | {
@@ -616,11 +699,11 @@ async function resolveFileBytes(
   const located = await locateConfined(
     filesystem,
     root,
-    file.path,
+    path,
     {
       expectedType: "file",
-      missingReason: `${file.path} is no longer present in the Workspace source`,
-      nonMatchingReason: `${file.path} is no longer a regular file`,
+      missingReason: `${path} is no longer present in the Workspace source`,
+      nonMatchingReason: `${path} is no longer a regular file`,
     },
     signal
   );
@@ -642,7 +725,7 @@ async function resolveFileBytes(
     }
     return failure(
       "read-error",
-      `Could not read ${file.path} (${errorCode(error)})`
+      `Could not read ${path} (${errorCode(error)})`
     );
   }
 }
@@ -678,4 +761,194 @@ function saveKindFor(issue: ResolveFailure["issue"]): "stale" | "failed" {
     case "read-error":
       return "failed";
   }
+}
+
+function throwLocateFailure(issue: ResolveFailure): never {
+  if (issue.issue === "root-unavailable") {
+    throw new WorkspaceSourceUnavailableError(issue.reason, {
+      issue: "unavailable",
+    });
+  }
+  if (issue.issue === "root-unreadable" || issue.issue === "read-error") {
+    throw new WorkspaceSourceUnavailableError(issue.reason, {
+      issue: "unreadable",
+    });
+  }
+  throw new InvalidWorkspaceInputError(issue.reason);
+}
+
+async function runWriteOp(
+  path: string,
+  operation: () => Promise<void>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  try {
+    signal?.throwIfAborted();
+    await awaitWithSignal(operation(), signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    if (error instanceof StorageApplicationError) {
+      throw error;
+    }
+    throw new WorkspaceSourceUnavailableError(
+      `Could not write ${path} (${errorCode(error)})`,
+      { cause: error }
+    );
+  }
+}
+
+async function createConfinedSegment<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>,
+  parentDir: string,
+  segment: string,
+  prefix: string,
+  sourceKind: string,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  if (!filesystem.createDirectory) {
+    throw new WorkspaceSourceUnsupportedError(
+      sourceKind,
+      "creating directories"
+    );
+  }
+  const nextDir = joinFilesystemPath(parentDir, segment, filesystem.separator);
+  try {
+    signal?.throwIfAborted();
+    await awaitWithSignal(filesystem.createDirectory(nextDir), signal);
+  } catch (error) {
+    if (isSignalAbort(error, signal)) {
+      throw error;
+    }
+    if (errorCode(error) !== "EEXIST") {
+      throw new WorkspaceSourceUnavailableError(
+        `Could not create directory ${prefix} (${errorCode(error)})`,
+        { cause: error }
+      );
+    }
+  }
+}
+
+async function ensureConfinedDirectory<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>,
+  root: string,
+  parentPath: string,
+  sourceKind: string,
+  signal: AbortSignal | undefined
+): Promise<string> {
+  const locatedRoot = await locateConfined(
+    filesystem,
+    root,
+    "",
+    {
+      expectedType: "directory",
+      missingReason: "Workspace root is unavailable",
+      nonMatchingReason: "Workspace root is not a directory",
+    },
+    signal
+  );
+  if (locatedRoot.kind === "failure") {
+    throwLocateFailure(locatedRoot);
+  }
+  if (parentPath === "") {
+    return locatedRoot.resolved;
+  }
+
+  let current = locatedRoot.resolved;
+  const segments = parentPath.split("/");
+  for (let index = 0; index < segments.length; index += 1) {
+    signal?.throwIfAborted();
+    const segment = segments[index] as string;
+    const prefix = segments.slice(0, index + 1).join("/");
+    const expect: LocateExpectation = {
+      expectedType: "directory",
+      missingReason: `Parent directory ${prefix} does not exist`,
+      nonMatchingReason: `Parent ${prefix} is not a directory`,
+    };
+    let located = await locateConfined(
+      filesystem,
+      root,
+      prefix,
+      expect,
+      signal
+    );
+    if (located.kind === "failure") {
+      if (located.issue !== "missing") {
+        throwLocateFailure(located);
+      }
+      await createConfinedSegment(
+        filesystem,
+        current,
+        segment,
+        prefix,
+        sourceKind,
+        signal
+      );
+      located = await locateConfined(filesystem, root, prefix, expect, signal);
+      if (located.kind === "failure") {
+        throwLocateFailure(located);
+      }
+    }
+    current = located.resolved;
+  }
+  return current;
+}
+
+async function writeConfinedBytes<Ref extends object>(
+  filesystem: WorkspaceFileSystem<Ref>,
+  root: string,
+  path: string,
+  bytes: Uint8Array,
+  sourceKind: string,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const slash = path.lastIndexOf("/");
+  const parentPath = slash < 0 ? "" : path.slice(0, slash);
+  const fileName = path.slice(slash + 1);
+  const parentDir = await ensureConfinedDirectory(
+    filesystem,
+    root,
+    parentPath,
+    sourceKind,
+    signal
+  );
+
+  const located = await locateConfined(
+    filesystem,
+    root,
+    path,
+    {
+      expectedType: "file",
+      missingReason: `${path} does not exist`,
+      nonMatchingReason: `${path} is not a regular file`,
+    },
+    signal
+  );
+  if (located.kind === "ok") {
+    await runWriteOp(
+      path,
+      () => filesystem.replaceFile(located.resolved, bytes),
+      signal
+    );
+    return;
+  }
+  if (located.issue !== "missing") {
+    throwLocateFailure(located);
+  }
+
+  const { createFile } = filesystem;
+  if (!createFile) {
+    throw new WorkspaceSourceUnsupportedError(sourceKind, "creating files");
+  }
+  const destination = joinFilesystemPath(
+    parentDir,
+    fileName,
+    filesystem.separator
+  );
+  await runWriteOp(
+    path,
+    () => createFile.call(filesystem, destination, bytes),
+    signal
+  );
 }

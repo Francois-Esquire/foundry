@@ -235,7 +235,7 @@ export const build = step("build")
   })
   .do(async ({ target }) => {
     const res = await run.exec(["bun", "run", "build", "--filter", target], {
-      check: false,
+      throwOnError: false,
     });
     if (res.exitCode === 2) {
       return bail({ reason: "bad-target", target });
@@ -247,7 +247,7 @@ export const build = step("build")
 // Single-command shortcut ($key substitutes validated input keys without shell parsing)
 export const install = step("install")
   .input(z.object({ pkg: z.string() }))
-  .exec("bun add $pkg", { check: true });
+  .exec("bun add $pkg", { throwOnError: true });
 ```
 
 - `bail(error)` — return from `.do()` to fail the step immediately without retrying (skips output schema validation).
@@ -255,9 +255,23 @@ export const install = step("install")
 - Direct execution: `await run.invoke(build, { target: "marbles" })` or `await build.run({ target: "marbles" })`.
 - Queueing: `await run.enqueue(build, { target: "marbles" }, { key? })`, `await build.enqueue(...)`, or `await step.enqueue("build", ...)`.
 
-### `workflow` and locking
+### `workflow` and composition
 
 ```ts
+// Declarative pipeline composition
+export const checks = workflow("checks")
+  .parallel({ lint, tests })
+  .next(verdict);
+
+// Inline durable step body (standalone or chained after .parallel() / .next())
+export const quick = workflow("quick")
+  .input(z.object({ target: z.string() }))
+  .do(async ({ target }) => run.exec(["bun", "test", target]));
+
+export const checked = workflow("checked")
+  .parallel({ lint, tests })
+  .do(async (results, input) => results.lint.exitCode === 0 && results.tests.exitCode === 0);
+
 // Static trees: children first, literal input second
 export const release = workflow(
   "release",
@@ -267,7 +281,7 @@ export const release = workflow(
   })
 );
 
-// Dynamic/parameterized setup with per-workflow execution environment config
+// Dynamic/parameterized DAG builder with per-workflow execution environment config
 export const deploy = workflow("deploy")
   .describe("Deploy to an environment")
   .config({
@@ -276,8 +290,12 @@ export const deploy = workflow("deploy")
     sandbox: box,                                     // true | false | SandboxSpec | SandboxInstance | box.persistent()
   })
   .input(z.object({ env: z.enum(["staging", "prod"]) }))
-  .do((input) => push({ build: build({}, { target: input.env }) }));
+  .build((input) => push({ build: build({}, { target: input.env }) }));
 ```
+
+- **`.parallel(...)` / `.next(...)`.** Declarative composition — pass step or workflow definitions directly without invoking them; unbound input keys bubble up into the workflow's inferred input type and runtime schema.
+- **`.do(async (input) => ...)` / `.do(async (results, input) => ...)`.** Inline durable step body (same execution semantics as `step().do(...)`). Standalone `workflow().do(fn)` returns a chainable `WorkflowPipeline`; chained `.do(fn)` runs after all preceding stages finish.
+- **`.build((input) => tree)`.** Dynamic DAG/tree builder returning a `LockedNode`. Keep `.build()` pure (no side effects).
 
 - Ambient workflow properties (read from the active workflow run, `null`/empty outside a workflow):
   - `workflow.id` (`string | null`), `workflow.name` (`string | null`), `workflow.input` (`Record<string, unknown> | null`).
@@ -295,7 +313,7 @@ export const deploy = workflow("deploy")
 
 ## Ambient Runtime (`run` & `feed`)
 
-Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, `schedule(...).do()`, `monitor().do({ change, files, response })`, `observe(src, event)`). Use `run` and `feed` anywhere inside steps, schedules, monitors, `durable()` blocks, or shared helper functions.
+Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, `workflow().parallel(...).do(results, input)`, `workflow().build(input)`, `schedule(...).do()`, `monitor().do({ change, files, response })`, `observe(src, event)`). Use `run` and `feed` anywhere inside steps, `.do(...)` bodies, schedules, monitors, `durable()` blocks, or shared helper functions.
 
 ### `run`
 
@@ -308,7 +326,7 @@ Callbacks take only their own data (`step().do(input)`, `workflow().do(input)`, 
 | `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |
 | `run.enqueue(targetOrName, input?, opts?)` | Enqueues a background run | Enqueues a background run linked to the current run |
 | `run.get(runId)` / `run.list(query?)` | Queries run history | Queries run history |
-| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ check?, cwd?, environment?, sandbox? }`; auto-drills active run sandbox, pass `sandbox: false` to opt out) |
+| `run.exec(argv, opts?)` | Throws (`requires an active run`) | Runs tracked command (`{ cwd?, environment?, sandbox?, throwOnError? }`; auto-drills active run sandbox, pass `sandbox: false` to opt out) |
 | `run.ask.question(...)` / `run.ask.approval(...)` | Throws (`requires an active run`) | Suspends the run durably until answered |
 | `run.stream.write(v)` / `run.stream.pipe(src)` | No-op | Writes to the active run stream |
 | `run.abort(reason?)` | No-op | Aborts the active run |

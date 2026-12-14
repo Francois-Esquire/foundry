@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   agent,
   artifact,
@@ -103,14 +101,11 @@ export const leaveWork = step("leave-work")
 const prepare = step("morning-window")
   .input(windowInput)
   .do(async (input) => {
-    const selected = profile.parse(
-      JSON.parse(
-        await readFile(
-          join(workspace.current.root, ".foundry/briefing.json"),
-          "utf8"
-        )
-      )
-    );
+    const raw = await workspace.readText(".foundry/briefing.json");
+    if (raw === null) {
+      throw new Error("Missing .foundry/briefing.json.");
+    }
+    const selected = profile.parse(JSON.parse(raw));
     Intl.DateTimeFormat("en", { timeZone: selected.timeZone });
     if (
       new Set(selected.sources.map((entry) => entry.id)).size !==
@@ -286,6 +281,6 @@ const writeReport = step("write-morning-report")
 
 export const morningReport = workflow("morning-report")
   .input(windowInput)
-  .do((input) =>
+  .build((input) =>
     writeReport({ evidence: collect({ window: prepare({}, input) }) })
   );

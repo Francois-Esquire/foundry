@@ -80,7 +80,7 @@ collide with the `files` seed map in `sandbox({ files })`). Both
 - `box.exec(...)` and `handle.exec(...)` resolve to `{ exitCode, stdout, stderr }`
   without throwing on a nonzero exit code.
 - `run.exec(argv, { sandbox: box })` checks the exit code and fails the step
-  unless `{ check: false }`.
+  unless `{ throwOnError: false }`.
 
 `sandbox` is also observable via `observe(sandbox, ...)` for lifecycle events
 (`sandbox.created`, `sandbox.started`, `sandbox.stopped`, `sandbox.failed`,

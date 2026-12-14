@@ -24,11 +24,11 @@ const tests = step("factory-tests")
   .do(async ({ commit }) => {
     await using wt = await worktree.create({ base: commit });
     const install = await wt.exec(["bun", "install", "--frozen-lockfile"], {
-      check: false,
+      throwOnError: false,
     });
     const result =
       install.exitCode === 0
-        ? await wt.exec(["bun", "test"], { check: false })
+        ? await wt.exec(["bun", "test"], { throwOnError: false })
         : install;
     return {
       exitCode: result.exitCode,
@@ -108,10 +108,5 @@ const verdict = step("factory-verdict")
   );
 
 export const verify = workflow("factory-verify")
-  .input(changeInput)
-  .do((input) =>
-    verdict.parallel(
-      { review: review({}, input), tests: tests({}, input) },
-      input
-    )
-  );
+  .parallel({ review, tests })
+  .next(verdict);

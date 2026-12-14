@@ -72,7 +72,7 @@ export const build = step("build")
   .config({ retry: { maxAttempts: 3 } })
   .do(async ({ target }) => {
     const res = await run.exec(["bun", "run", "build", "--filter", target], {
-      check: false,
+      throwOnError: false,
     });
     if (res.exitCode === 2) {
       // Permanent configuration error. Retrying will not help.

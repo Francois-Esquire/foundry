@@ -228,7 +228,7 @@ describe("top-level git and worktree resources", () => {
 
     const isolated = workflow("isolated-workflow")
       .config({ worktree: true })
-      .do(() => inspect());
+      .build(() => inspect());
 
     const engine = await startEngine({
       collect: [inspect, isolated],

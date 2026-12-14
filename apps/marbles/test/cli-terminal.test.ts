@@ -291,7 +291,7 @@ export const tick = step("tick").do(() => { appendFileSync(${JSON.stringify(tick
 export const tickSchedule = schedule(tick).every("1s");
 const message = z.object({ message: z.string(), enabled: z.boolean().default(false), count: z.number().default(0) });
 const echo = step("echo").input(message).do((input) => { writeFileSync(${JSON.stringify(marker)}, JSON.stringify(input)); return input; });
-export const manual = workflow("manual").input(message).do((input) => echo({}, input));
+export const manual = workflow("manual").input(message).build((input) => echo({}, input));
 `
   );
   const terminal = openTestCli(testHome(), config, []);

@@ -77,7 +77,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const roWf = workflow("ro-wf")
       .config({ sandbox: roBox, worktree: false })
-      .do(() => roStep());
+      .build(() => roStep());
 
     const cowStep = step("cow-step").do(async () => {
       const box = await workflow.sandbox();
@@ -123,7 +123,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const cowWf = workflow("cow-wf")
       .config({ sandbox: cowBox, worktree: false })
-      .do(() => cowStep());
+      .build(() => cowStep());
 
     const failingCowStep = step("failing-cow-step").do(async () => {
       await workflow.sandbox();
@@ -137,19 +137,19 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const failingCowWf = workflow("failing-cow-wf")
       .config({ sandbox: cowBox, worktree: false })
-      .do(() => failingCowStep());
+      .build(() => failingCowStep());
 
     const validPersistentRwWf = workflow("valid-persistent-rw-wf")
       .config({ sandbox: validPersistentRw, worktree: false })
-      .do(() => roStep());
+      .build(() => roStep());
 
     const validPersistentRoWf = workflow("valid-persistent-ro-wf")
       .config({ sandbox: validPersistentRo, worktree: false })
-      .do(() => roStep());
+      .build(() => roStep());
 
     const invalidPersistentCowWf = workflow("invalid-persistent-cow-wf")
       .config({ sandbox: invalidPersistentCow, worktree: false })
-      .do(() => roStep());
+      .build(() => roStep());
 
     const catalog = Catalog.collect([
       roBox,
@@ -336,7 +336,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
         sandbox: { access: "copy-on-write", image: "img:base" },
         worktree: false,
       })
-      .do(() => cowCheckStep());
+      .build(() => cowCheckStep());
 
     const catalog = Catalog.collect([cowCheckStep, cowCheckWf]);
     const createdEngine = createEngine({
@@ -454,7 +454,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
         },
         worktree: false,
       })
-      .do(() => pubStep());
+      .build(() => pubStep());
     const pubCatalog = Catalog.collect([pubStep, pubWf]);
     const publishedEngine = new PublishedEngine({
       artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
@@ -537,13 +537,13 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const remoteWf = workflow("remote-wf")
       .config({ sandbox: { image: "img:remote" } })
-      .do(() => remoteStep());
+      .build(() => remoteStep());
     const remoteCowWf = workflow("remote-cow-wf")
       .config({ sandbox: { access: "copy-on-write", image: "img:remote" } })
-      .do(() => remoteStep());
+      .build(() => remoteStep());
     const remoteRoWf = workflow("remote-ro-wf")
       .config({ sandbox: { access: "read-only", image: "img:remote" } })
-      .do(() => remoteStep());
+      .build(() => remoteStep());
 
     const catalog = Catalog.collect([
       remoteStep,

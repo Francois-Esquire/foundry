@@ -42,7 +42,7 @@ export const verify = workflow("verify")
     worktree: { base: "main", cleanup: "on-success" },
     sandbox: box,
   })
-  .do(() => runChecks());
+  .build(() => runChecks());
 ```
 
 Once configured on a run or workflow:

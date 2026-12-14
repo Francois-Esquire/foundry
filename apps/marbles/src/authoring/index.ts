@@ -150,6 +150,7 @@ export type { Log, LogLevel } from "~/lib/shared/log";
 export type {
   ResultTarget,
   WorkflowExport,
+  WorkflowPipeline,
   WorkflowResults,
 } from "./builder";
 export { step, workflow } from "./builder";
@@ -173,6 +174,7 @@ export type {
 export { models } from "./models";
 export type { ObserveOptions, Observer } from "./observe";
 export { observe } from "./observe";
+export type { BoundDefinition } from "./pipeline-types";
 export { agent, artifact, sandbox, skills, workspace } from "./resources";
 export type { RunApi, RunReads } from "./run";
 export { run } from "./run";

@@ -147,6 +147,30 @@ async function resolveStepEnvironment(
   return env;
 }
 
+async function driveChildren(
+  node: LockedNode,
+  ctx: StepContext,
+  scope: RunScope,
+  frame: Frame,
+  stageSlot?: { value?: unknown }
+): Promise<Record<string, unknown>> {
+  const declared = ctx.children.slice(0, node.children.length);
+  if (node.mode === "staged-parallel") {
+    const [first, ...rest] = declared;
+    const firstResult = first ? await first.run() : undefined;
+    if (stageSlot !== undefined) {
+      stageSlot.value = firstResult;
+    }
+    const parallelResults = await driveParallel(rest, scope, frame);
+    return first
+      ? { [first.name]: firstResult, ...parallelResults }
+      : parallelResults;
+  }
+  return node.mode === "parallel"
+    ? await driveParallel(declared, scope, frame)
+    : await driveSeries(declared);
+}
+
 async function runBody(
   node: LockedNode,
   body: Body,
@@ -156,20 +180,17 @@ async function runBody(
   bindings: Bindings,
   nesting: Nesting,
   workflowScope?: WorkflowScope,
-  inheritedEnv?: RunEnvironment
+  inheritedEnv?: RunEnvironment,
+  stageInput?: () => unknown,
+  stageSlot?: { value?: unknown }
 ): Promise<unknown> {
   const frame = scope.frame(ctx.path);
   await scope.enter(frame);
   scope.offerResumePrompt(frame);
-  const results =
-    node.mode === "parallel"
-      ? await driveParallel(
-          ctx.children.slice(0, node.children.length),
-          scope,
-          frame
-        )
-      : await driveSeries(ctx.children.slice(0, node.children.length));
-  const merged: Input = { ...results, ...node.literal };
+  const results = await driveChildren(node, ctx, scope, frame, stageSlot);
+  const merged: Input = node.mapInput
+    ? await node.mapInput(results, node.literal, stageInput?.())
+    : { ...results, ...node.literal };
   const { definition } = node;
   const where = describe(definition, key);
   const input = (
@@ -463,7 +484,8 @@ function materialize(
   parent: readonly string[] = [],
   nesting: Nesting = [],
   workflowScope?: WorkflowScope,
-  inheritedEnv?: RunEnvironment
+  inheritedEnv?: RunEnvironment,
+  stageInput?: () => unknown
 ): StepSpec<unknown, unknown> {
   const path = [...parent, key];
   const node: LockedNode = {
@@ -479,7 +501,9 @@ function materialize(
       `${describe(node.definition, key)}: child "${NESTED}" is reserved for nested workflows`
     );
   }
-  const children = node.children.map(([childKey, child]) =>
+  const stageSlot: { value?: unknown } | undefined =
+    node.mode === "staged-parallel" ? {} : undefined;
+  const children = node.children.map(([childKey, child], index) =>
     materialize(
       child,
       childKey,
@@ -488,7 +512,8 @@ function materialize(
       path,
       nesting,
       workflowScope,
-      inheritedEnv
+      inheritedEnv,
+      stageSlot !== undefined && index > 0 ? () => stageSlot.value : stageInput
     )
   );
   const retry =
@@ -510,7 +535,9 @@ function materialize(
             bindings,
             nesting,
             workflowScope,
-            inheritedEnv
+            inheritedEnv,
+            stageInput,
+            stageSlot
           );
         return workflowScope === undefined
           ? executeBody()

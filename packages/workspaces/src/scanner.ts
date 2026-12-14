@@ -13,6 +13,7 @@ import { joinFilesystemPath, lastPathSegment } from "@foundry/lib/paths";
 import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
 import {
   InvalidWorkspaceInputError,
+  isPermissionError,
   rootIssueFor,
   sourceIssueFor,
   WorkspaceSourceUnavailableError,
@@ -313,7 +314,7 @@ export async function resolveStoredPath(
         signal
       );
     } catch (error) {
-      if (isSignalAbort(error, signal)) {
+      if (isSignalAbort(error, signal) || isPermissionError(error)) {
         throw error;
       }
       return null;
@@ -338,7 +339,7 @@ async function exists(
     await awaitWithSignal(filesystem.lstat(path), signal);
     return true;
   } catch (error) {
-    if (isSignalAbort(error, signal)) {
+    if (isSignalAbort(error, signal) || isPermissionError(error)) {
       throw error;
     }
     return false;

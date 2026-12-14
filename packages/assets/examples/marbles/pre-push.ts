@@ -3,8 +3,8 @@ import { z } from "zod";
 
 const command = z.object({ exitCode: z.number(), stderr: z.string() });
 
-const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun run test", { check: false });
+const lint = step("lint").exec("bun run lint", { throwOnError: false });
+const tests = step("tests").exec("bun run test", { throwOnError: false });
 
 export const reviewer = agent({
   name: "diff-reviewer",
@@ -25,7 +25,6 @@ const verdict = step("verdict")
     tests: input.tests.exitCode === 0,
   }));
 
-export const prePush = workflow(
-  "pre-push",
-  verdict.parallel({ lint: lint(), review: review(), tests: tests() })
-);
+export const prePush = workflow("pre-push")
+  .parallel({ lint, review, tests })
+  .next(verdict);

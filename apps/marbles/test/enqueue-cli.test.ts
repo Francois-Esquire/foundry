@@ -153,7 +153,7 @@ describe("marbles trigger <name>", { timeout: 120_000 }, () => {
     const { file, root } = workspace(`import { writeFileSync } from "node:fs";
 import { monitor, schedule, step, workflow } from "@foundry.sh/marbles";
 export const leaf = step("leaf").do(() => ({ kind: "step" }));
-export const flow = workflow("flow").do(() => leaf({}));
+export const flow = workflow("flow").build(() => leaf({}));
 export const nightly = step("nightly").do(() => ({ kind: "schedule" }));
 export const nightlySchedule = schedule(nightly).every("1h");
 export const watcher = monitor("watched/**").name("watcher").every("1h").do(() => {
