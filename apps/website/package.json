@@ -14,16 +14,11 @@
     "@astrojs/mdx": "8.1.6",
     "@astrojs/react": "7.1.9",
     "@foundry/prompts": "workspace:*",
-    "@pierre/diffs": "1.7.2",
-    "@react-three/fiber": "9.8.2",
-    "@react-three/postprocessing": "3.2.2",
     "@vgpu/wgsl": "0.6.0",
     "@vgpu/wgsl-std": "0.6.0",
-    "postprocessing": "6.39.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sharp": "0.35.5",
-    "three": "^0.187.0",
     "vgpu": "0.6.0"
   },
   "devDependencies": {
@@ -31,7 +26,6 @@
     "@foundry/assets": "workspace:*",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@types/three": "^0.187.0",
     "astro": "7.4.13",
     "typescript": "^6.0.3"
   }

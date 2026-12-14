@@ -57,7 +57,6 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vgpu/wgsl": "0.6.0",
-    "@vgpu/wgsl-std": "0.6.0",
     "@vitejs/plugin-react": "6.3.0",
     "@vitest/coverage-v8": "^5.1.2",
     "d3-contour": "^4.0.3",
