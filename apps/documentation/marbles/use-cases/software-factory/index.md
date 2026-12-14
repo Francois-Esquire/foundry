@@ -78,7 +78,7 @@ needs:
   [provider adapter](/marbles/get-started/installation#install-a-provider-adapter) installed alongside Marbles.
 - Bun and a `bun test` suite. Change the commands in `verify.ts` for
   another toolchain.
-- `zod` and `ai` installed in the project (`ai` supplies `Output.object`).
+- `zod` installed in the project for step and structured-output schemas.
 
 Work in a test repository. The builder and the verification commands run
 before you approve delivery. A worktree gives the builder a separate checkout

@@ -1,11 +1,19 @@
 import type { JsonValue } from "./json";
 import { isPlainObject, plainJson } from "./plain-json";
 
+export type MetadataValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly MetadataValue[]
+  | { readonly [key: string]: MetadataValue | undefined };
+
+export type MetadataInput = Readonly<Record<string, MetadataValue | undefined>>;
+
 export type MetadataRecord = Readonly<Record<string, JsonValue>>;
 
-export type MetadataPatch = Readonly<
-  Record<string, JsonValue | null | undefined>
->;
+export type MetadataPatch = Readonly<Record<string, MetadataValue | undefined>>;
 
 export interface MergeMetadataOptions {
   readonly label?: string;
@@ -42,6 +50,7 @@ function readOwnDataProperty(at: string, target: object, key: string): unknown {
 const STRICT_JSON_OPTIONS = {
   forbidAccessors: true,
   forbidProto: true,
+  omitUndefined: true,
 } as const;
 
 export function cloneMetadataPatch<T extends object = MetadataPatch>(
@@ -74,7 +83,7 @@ export function cloneMetadataPatch<T extends object = MetadataPatch>(
 }
 
 export function mergeMetadata<T extends object = Record<string, JsonValue>>(
-  base: T | undefined,
+  base: T | MetadataInput | undefined,
   patch:
     | Readonly<Record<string, unknown>>
     | { readonly [K in keyof T]?: unknown }

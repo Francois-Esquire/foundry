@@ -45,7 +45,7 @@ describe("extend", () => {
     );
   });
 
-  it("keeps what it does not set, and overrides what it does", () => {
+  it("keeps what it does not set, overrides what it does, and clears model on provider change", () => {
     const reviewer = agent({
       model: "claude-opus-4.7",
       name: "reviewer",
@@ -56,8 +56,18 @@ describe("extend", () => {
       model: "claude-sonnet-4.6",
       provider: "claude-code",
     });
-    expect(reviewer.extend({ provider: "codex" })).toMatchObject({
+    expect(reviewer.extend({ provider: "claude-code" })).toMatchObject({
       model: "claude-opus-4.7",
+      provider: "claude-code",
+    });
+    const onCodex = reviewer.extend({ provider: "codex" });
+    expect(onCodex.provider).toBe("codex");
+    expect(onCodex.model).toBeUndefined();
+    expect("model" in { ...onCodex }).toBe(false);
+    expect(
+      reviewer.extend({ model: "gpt-5.5", provider: "codex" })
+    ).toMatchObject({
+      model: "gpt-5.5",
       provider: "codex",
     });
   });

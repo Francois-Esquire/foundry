@@ -1,5 +1,4 @@
 import { agent, artifact, feed, monitor, step } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 
 const finding = z.object({
@@ -20,9 +19,9 @@ export const audit = step("docs-drift")
   .input(z.object({ paths: z.array(z.string()) }))
   .do(async ({ paths }) => {
     const reply = await auditor.generate(`Changed: ${paths.join(", ")}`, {
-      output: Output.object({ schema: drift }),
+      output: drift,
     });
-    const { stale } = drift.parse(reply.output);
+    const { stale } = reply.output;
     if (stale.length > 0) {
       const body = stale
         .map((item) => `- ${item.doc}: "${item.claim}". ${item.fix}`)

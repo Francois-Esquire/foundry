@@ -1,4 +1,3 @@
-import type { TurnOptions } from "@foundry/agents/harness";
 import type { SessionStream } from "@foundry/agents/session";
 import { withReference } from "@foundry/core/agents";
 import { isPrompt, type Prompt } from "@foundry/prompts";
@@ -14,8 +13,11 @@ import {
   SANDBOX_HANDLE,
   SANDBOX_PERSISTENT,
 } from "~/lib/definitions/handles";
+import { normalizeOutput, normalizeSettings } from "~/lib/definitions/output";
+import { normalizeSkills } from "~/lib/definitions/skills";
 import type {
   Agent,
+  AgentChanges,
   AgentDefinition,
   AgentLike,
   AgentRoute,
@@ -26,16 +28,20 @@ import type {
   ArtifactVersion,
   ArtifactWriteOptions,
   DeferredAgent,
+  OutputSpec,
   PersistentSandbox,
   PersistentSandboxMeta,
   PersistentSandboxOptions,
+  ResolvedOutput,
   SandboxDefinition,
   SandboxHandle,
   SandboxInstance,
   Session,
   SessionOptions,
   SessionReply,
+  SkillsInput,
   TurnInput,
+  TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
@@ -134,14 +140,16 @@ function deepMerge(
 
 function mergeSettings(
   base: AgentSettings<Output.Output> | undefined,
-  over: AgentSettings<Output.Output> | undefined
+  over: AgentSettings<OutputSpec> | undefined
 ): AgentSettings<Output.Output> | undefined {
   if (over === undefined) {
     return base;
   }
   const { output, ...rest } = over;
   const merged = deepMerge(base ?? {}, rest);
-  return Object.hasOwn(over, "output") ? { ...merged, output } : merged;
+  return Object.hasOwn(over, "output")
+    ? { ...merged, output: normalizeOutput(output) }
+    : merged;
 }
 
 function routeOf(changes: AgentRoute): AgentRoute {
@@ -161,10 +169,18 @@ function pinned(route: AgentRoute): AgentRoute {
   );
 }
 
-type AgentChanges<OUTPUT extends Output.Output = Output.Output> = Pick<
-  AgentDefinition<OUTPUT>,
-  "model" | "provider" | "settings"
->;
+function mergeRoute(base: AgentRoute, changes: AgentRoute): AgentRoute {
+  const providerChanged =
+    Object.hasOwn(changes, "provider") && changes.provider !== base.provider;
+  const next: Record<string, string | undefined> = {
+    ...pinned(base),
+    ...routeOf(changes),
+  };
+  if (providerChanged && !Object.hasOwn(changes, "model")) {
+    next.model = undefined;
+  }
+  return pinned(next as AgentRoute);
+}
 
 export interface AgentMeta {
   readonly define?: object;
@@ -180,10 +196,10 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
 ): INSTANCE {
   const self = target as AgentLike<Output.Output>;
   const scope = captureScope();
-  const generate = <CALL extends Output.Output>(
+  const generate = <CALL extends OutputSpec>(
     input: TurnInput,
     options?: TurnOptions<CALL>
-  ): Promise<SessionReply<CALL>> => {
+  ): Promise<SessionReply<ResolvedOutput<CALL>>> => {
     const run = inRun();
     if (run) {
       return turnsOf(run.bindings, run.args).generate(self, input, options);
@@ -203,10 +219,10 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
       runtime.agents.session(self, options)
     );
   };
-  const stream = <CALL extends Output.Output>(
+  const stream = <CALL extends OutputSpec>(
     input: TurnInput,
     options?: TurnOptions<CALL>
-  ): SessionStream<CALL> => {
+  ): SessionStream<ResolvedOutput<CALL>> => {
     const run = inRun();
     if (run) {
       return turnsOf(run.bindings, run.args).stream(self, input, options);
@@ -233,24 +249,25 @@ export function agentInstance<OUTPUT extends Output.Output>(
   const self = definition as AgentDefinition<Output.Output>;
   const storedMeta =
     meta === undefined ? undefined : { ...meta, root: meta.root ?? definition };
-  const extend = <NEXT extends Output.Output = OUTPUT>(
+  const extend = <NEXT extends OutputSpec = OUTPUT>(
     changes: AgentChanges<NEXT>
-  ): Agent<NEXT> => {
+  ): Agent<ResolvedOutput<NEXT>> => {
     const merged = mergeSettings(
       self.settings,
-      changes.settings as AgentSettings<Output.Output> | undefined
+      changes.settings as AgentSettings<OutputSpec> | undefined
     );
     const promptRender = self[AGENT_PROMPT];
+    const { model: _model, provider: _provider, ...rest } = self;
     return agentInstance(
       {
-        ...self,
+        ...rest,
         ...(promptRender === undefined ? {} : { [AGENT_PROMPT]: promptRender }),
-        ...routeOf(changes),
+        ...mergeRoute(self, changes),
         id: baseId,
         ...(merged === undefined ? {} : { settings: merged }),
       },
       storedMeta
-    ) as unknown as Agent<NEXT>;
+    ) as unknown as Agent<ResolvedOutput<NEXT>>;
   };
   Object.defineProperty(definition, "id", {
     configurable: true,
@@ -268,25 +285,25 @@ export function agentInstance<OUTPUT extends Output.Output>(
   return instance;
 }
 
-interface AgentFields<OUTPUT extends Output.Output> extends AgentRoute {
-  readonly mcp?: AgentDefinition<OUTPUT>["mcp"];
+interface AgentFields<OUTPUT extends OutputSpec> extends AgentRoute {
+  readonly mcp?: AgentDefinition["mcp"];
   readonly prompt: string | Prompt;
   readonly settings?: AgentSettings<OUTPUT>;
-  readonly skills?: AgentDefinition<OUTPUT>["skills"];
+  readonly skills?: SkillsInput;
 }
 
-export interface AgentDeclaration<OUTPUT extends Output.Output = never>
+export interface AgentDeclaration<OUTPUT extends OutputSpec = never>
   extends AgentFields<OUTPUT> {
   readonly name?: string;
 }
 
-export interface AgentSpec<OUTPUT extends Output.Output = never>
+export interface AgentSpec<OUTPUT extends OutputSpec = never>
   extends AgentFields<OUTPUT> {
   readonly name?: never;
 }
 
 export type DefineAgent<
-  OUTPUT extends Output.Output = never,
+  OUTPUT extends OutputSpec = never,
   INPUT = undefined,
 > = (
   route: AgentRoute,
@@ -294,11 +311,11 @@ export type DefineAgent<
 ) => AgentSpec<OUTPUT> | Promise<AgentSpec<OUTPUT>>;
 
 export interface AgentRecipe {
-  readonly define: DefineAgent<Output.Output, unknown>;
+  readonly define: DefineAgent<OutputSpec, unknown>;
   readonly id: string;
   readonly input?: unknown;
   readonly route: AgentRoute;
-  readonly settings: readonly (AgentSettings<Output.Output> | undefined)[];
+  readonly settings: readonly (AgentSettings<OutputSpec> | undefined)[];
 }
 
 export function promptFields(
@@ -312,7 +329,7 @@ export function promptFields(
       };
 }
 
-function checkedSpec(id: string, value: unknown): AgentSpec<Output.Output> {
+function checkedSpec(id: string, value: unknown): AgentSpec<OutputSpec> {
   if (!isPlainObject(value)) {
     throw new Error(`agent "${id}": its function must return a definition`);
   }
@@ -330,7 +347,7 @@ function checkedSpec(id: string, value: unknown): AgentSpec<Output.Output> {
   ) {
     throw new Error(`agent "${id}": its function returned no prompt`);
   }
-  return value as unknown as AgentSpec<Output.Output>;
+  return value as unknown as AgentSpec<OutputSpec>;
 }
 
 async function buildRecipe(
@@ -340,7 +357,7 @@ async function buildRecipe(
   resolvedId?: string
 ): Promise<AgentDefinition<Output.Output>> {
   const id = resolvedId ?? recipe.id;
-  const route = { ...pinned(kept), ...pinned(recipe.route) };
+  const route = mergeRoute(kept, recipe.route);
   const spec = checkedSpec(id, await recipe.define(route, input));
   for (const key of ROUTE_KEYS) {
     const wanted = route[key];
@@ -351,16 +368,21 @@ async function buildRecipe(
       );
     }
   }
-  const settings = recipe.settings.reduce(
+  const normalizedSkills = normalizeSkills(spec.skills);
+  const settings = recipe.settings.reduce<
+    AgentSettings<Output.Output> | undefined
+  >(
     (merged, over) => mergeSettings(merged, over),
-    spec.settings
+    normalizeSettings(spec.settings)
   );
+  const { settings: _settings, skills: _skills, ...restSpec } = spec;
   return {
-    ...spec,
+    ...restSpec,
     ...promptFields(spec.prompt),
     ...route,
     id,
     kind: "agent",
+    ...(normalizedSkills === undefined ? {} : { skills: normalizedSkills }),
     ...(settings === undefined ? {} : { settings }),
   };
 }
@@ -402,22 +424,22 @@ export function recipeInstance<OUTPUT extends Output.Output, INPUT>(
     meta === undefined
       ? undefined
       : { ...meta, recipe, root: meta.root ?? data };
-  const extend = <NEXT extends Output.Output = OUTPUT>(
+  const extend = <NEXT extends OutputSpec = OUTPUT>(
     changes: AgentChanges<NEXT> & { readonly input?: INPUT }
-  ): DeferredAgent<NEXT, INPUT> => {
+  ): DeferredAgent<ResolvedOutput<NEXT>, INPUT> => {
     const id = activeAgentId(self) ?? baseId;
     const input = inputOf(id, changes, recipe.input);
     const updated: AgentRecipe = {
       define: recipe.define,
       id: baseId,
       ...(input === undefined ? {} : { input }),
-      route: { ...recipe.route, ...routeOf(changes) },
+      route: mergeRoute(recipe.route, changes),
       settings: [
         ...recipe.settings,
-        changes.settings as AgentSettings<Output.Output> | undefined,
+        changes.settings as AgentSettings<OutputSpec> | undefined,
       ],
     };
-    return recipeInstance<NEXT, INPUT>(updated, nextMeta);
+    return recipeInstance<ResolvedOutput<NEXT>, INPUT>(updated, nextMeta);
   };
   Object.defineProperty(data, "id", {
     configurable: true,

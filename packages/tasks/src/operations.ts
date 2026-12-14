@@ -1,11 +1,10 @@
-import type { MetadataPatch } from "@foundry/lib/patch";
+import type { MetadataInput, MetadataPatch } from "@foundry/lib/patch";
 import type { Revision } from "@foundry/lib/revision";
 import { z } from "zod";
 import {
-  type JsonObject,
   type TaskStatus,
+  taskMetadataInputSchema,
   taskMetadataPatchSchema,
-  taskMetadataSchema,
   taskStatusSchema,
 } from "./schema";
 
@@ -14,7 +13,7 @@ export interface CreateTaskInput {
   readonly description?: string | null;
   readonly id?: string;
   readonly key?: string;
-  readonly metadata?: JsonObject;
+  readonly metadata?: MetadataInput;
   readonly parentId?: string | null;
   readonly status?: TaskStatus;
   readonly tags?: readonly string[];
@@ -65,7 +64,7 @@ export const createTaskInputSchema: z.ZodType<
   description: z.string().nullable().optional(),
   id: nonEmpty.optional(),
   key: nonEmpty.optional(),
-  metadata: taskMetadataSchema.optional(),
+  metadata: taskMetadataInputSchema.optional(),
   parentId: nonEmpty.nullable().optional(),
   status: taskStatusSchema.optional(),
   tags: tagsSchema.optional(),
