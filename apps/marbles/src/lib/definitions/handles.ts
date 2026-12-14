@@ -15,6 +15,7 @@ export const OBSERVER_META = Symbol.for("marbles.observer.meta");
 
 export const DEFAULT_PROVIDER = Symbol.for("marbles.provider.default");
 export const PROVIDER_DECLARATION = Symbol.for("marbles.provider.declaration");
+export const BUDGET_DECLARATION = Symbol.for("marbles.budget.declaration");
 
 export const MODULE_SOURCE = Symbol.for("marbles.module.source");
 export const WORKSPACE_DECLARATION = Symbol.for(

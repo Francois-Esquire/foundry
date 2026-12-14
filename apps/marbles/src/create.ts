@@ -329,7 +329,12 @@ function modelsFor(
       : gateUsage(rawUsage, () =>
           isUsageAccessAllowed(loadSettings(settingsPath(usageStateRoot)))
         );
+  const budgets = [...options.catalog.budgets.values()].map((item) => ({
+    account: item.materialize(environment),
+    providers: item.providers,
+  }));
   const providers = new ProviderConfiguration({
+    ...(budgets.length > 0 ? { budgets } : {}),
     environment,
     ...(fixed ? { fixed } : {}),
     declared: options.catalog.providerEntries,

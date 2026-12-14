@@ -24,6 +24,7 @@ import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { ProviderEntryRecord } from "~/lib/providers/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
+import type { BudgetDeclaration } from "./budget";
 import type { PendingBatch } from "./collect";
 import { collectBatch, normalizedPath, walkStaticTree } from "./collect";
 import type { PoolConfig } from "./config";
@@ -66,6 +67,7 @@ export class Catalog {
   readonly filePools = new Map<string, string>();
   readonly agents = new Map<string, AgentLike<Output.Output>>();
   readonly artifacts = new Map<string, ArtifactDefinition>();
+  readonly budgets = new Map<string, BudgetDeclaration>();
   readonly definitions = new Map<string, AnyDefinition>();
   readonly monitors = new Map<string, MonitorRecord>();
   readonly observers: DeclaredObserver[] = [];
@@ -82,11 +84,13 @@ export class Catalog {
   #syntheticScope = 0;
   readonly #inferred = new Set<string>();
   readonly #providerOrigins = new Map<string, string | undefined>();
+  readonly #budgetOrigins = new Map<string, string | undefined>();
   readonly #definitionNames = new Map<AnyDefinition, string>();
   readonly #definitionOrigins = new Map<string, string | undefined>();
   readonly #nestedDefinitions = new Set<AnyDefinition>();
   readonly #structuralIdentities = new Map<AnyDefinition, string>();
   readonly #agentIds = new Map<object, string>();
+  readonly #seenBudgets = new Set<object>();
   readonly #seenConfigs = new Set<object>();
   readonly #seenMonitors = new Set<object>();
   readonly #seenObservers = new Set<object>();
@@ -148,7 +152,26 @@ export class Catalog {
         this.#seenProviders.add(item);
         this.provide(plugin, file);
       }
+      for (const item of config.budgets ?? []) {
+        this.#registerBudget(item, file);
+      }
     }
+  }
+
+  #registerBudget(item: BudgetDeclaration, origin: string | undefined): void {
+    this.#seenBudgets.add(item);
+    const existing = this.budgets.get(item.name);
+    if (existing !== undefined) {
+      if (existing === item) {
+        return;
+      }
+      const priorOrigin = this.#budgetOrigins.get(item.name);
+      throw new Error(
+        `budget "${item.name}" already declared${quoteOrigin(priorOrigin)}; cannot declare another budget with the same name${quoteOrigin(origin)}`
+      );
+    }
+    this.budgets.set(item.name, item);
+    this.#budgetOrigins.set(item.name, origin);
   }
 
   #declareProvider(item: ProviderEntryRecord): void {
@@ -295,7 +318,8 @@ export class Catalog {
       this.#seenSchedules.has(declaration) ||
       this.#seenMonitors.has(declaration) ||
       this.#seenObservers.has(declaration) ||
-      this.#seenProviders.has(declaration)
+      this.#seenProviders.has(declaration) ||
+      this.#seenBudgets.has(declaration)
     ) {
       return true;
     }
@@ -315,6 +339,9 @@ export class Catalog {
 
     this.#registerDefinitions(batch.definitions);
     this.#registerAgents(batch.agents);
+    for (const entry of batch.budgets) {
+      this.#registerBudget(entry.value, entry.file);
+    }
     this.#registerResources(batch);
     this.#registerObservers(batch.observers);
     this.#registerSchedules(batch.schedules);
@@ -786,6 +813,7 @@ export class Catalog {
     this.filePools.clear();
     this.agents.clear();
     this.artifacts.clear();
+    this.budgets.clear();
     this.definitions.clear();
     this.schedules.clear();
     this.monitors.clear();
@@ -797,6 +825,7 @@ export class Catalog {
     this.#defaultsFile = undefined;
     this.#defaultsSource = undefined;
     this.#providerOrigins.clear();
+    this.#budgetOrigins.clear();
     this.workspaces.clear();
     this.#counters.clear();
     this.#inferred.clear();
@@ -805,6 +834,7 @@ export class Catalog {
     this.#nestedDefinitions.clear();
     this.#structuralIdentities.clear();
     this.#agentIds.clear();
+    this.#seenBudgets.clear();
     this.#seenConfigs.clear();
     this.#seenMonitors.clear();
     this.#seenObservers.clear();

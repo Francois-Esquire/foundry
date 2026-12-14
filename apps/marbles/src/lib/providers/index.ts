@@ -4,7 +4,12 @@ import type {
   TextGenerator,
 } from "@foundry/models";
 import type { Dialect } from "@foundry/prompts";
-import { createUsage, type Usage } from "@foundry/usage";
+import {
+  type Account,
+  createUsage,
+  meteredAccount,
+  type Usage,
+} from "@foundry/usage";
 import {
   accountPatterns,
   ambientProblem,
@@ -41,6 +46,7 @@ import {
   invalid,
   messageOf,
   type Proposal,
+  type ProviderBudgetBinding,
   type ProviderConfigurationOptions,
   type ProviderEntry,
   ProviderStoreEditor,
@@ -56,6 +62,7 @@ import {
 // biome-ignore lint/performance/noBarrelFile: Preserve ProviderConfiguration entry point re-exports after internal editor split.
 export {
   type Proposal,
+  type ProviderBudgetBinding,
   type ProviderConfigurationOptions,
   type ProviderEntry,
   proposeProviders,
@@ -81,7 +88,82 @@ type Built =
       readonly key: string;
     };
 
+function budgetMatchSpecificity(
+  budget: ProviderBudgetBinding,
+  entryId: string,
+  pluginId: string,
+  billingProviderId: string | undefined
+): number {
+  if (budget.providers === "*") {
+    return 1;
+  }
+  if (budget.providers.includes(entryId)) {
+    return 4;
+  }
+  if (budget.providers.includes(pluginId)) {
+    return 3;
+  }
+  if (
+    billingProviderId !== undefined &&
+    budget.providers.includes(billingProviderId)
+  ) {
+    return 2;
+  }
+  return 0;
+}
+
+function matchBudgetForProvider(
+  budgets: readonly ProviderBudgetBinding[],
+  entry: Pick<ProviderEntryRecord, "id" | "plugin">,
+  usageAccount: Account | undefined
+): ProviderBudgetBinding | undefined {
+  let bestScore = 0;
+  let winners: ProviderBudgetBinding[] = [];
+  const billingProviderId = usageAccount?.provider?.id;
+  for (const item of budgets) {
+    const score = budgetMatchSpecificity(
+      item,
+      entry.id,
+      entry.plugin,
+      billingProviderId
+    );
+    if (score > bestScore) {
+      bestScore = score;
+      winners = [item];
+    } else if (score > 0 && score === bestScore) {
+      winners.push(item);
+    }
+  }
+  if (winners.length > 1) {
+    const names = winners
+      .map((winner) => `"${winner.account.name}"`)
+      .join(", ");
+    throw invalid(
+      `Provider "${entry.id}" matches multiple budgets (${names}); bind it to a single budget.`
+    );
+  }
+  return winners[0];
+}
+
+function normalizeBudgetBindings(
+  bindings: readonly ProviderBudgetBinding[] | undefined
+): readonly ProviderBudgetBinding[] {
+  if (!bindings || bindings.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  return bindings.map((binding) => {
+    if (seen.has(binding.account.name)) {
+      throw new Error(`Duplicate budget name "${binding.account.name}".`);
+    }
+    seen.add(binding.account.name);
+    return binding;
+  });
+}
+
 export class ProviderConfiguration {
+  readonly #budgets: readonly ProviderBudgetBinding[];
+  readonly #budgetNames: ReadonlySet<string>;
   readonly #editor: ProviderStoreEditor;
   readonly #owned = new ProviderInstances();
   readonly #listings = new Map<string, Listing>();
@@ -121,8 +203,13 @@ export class ProviderConfiguration {
           this.#recordInvalidContent(read, error, revision),
       }
     );
+    this.#budgets = normalizeBudgetBindings(options.budgets);
+    this.#budgetNames = new Set(this.#budgets.map((item) => item.account.name));
     this.#usage = options.usage ?? createUsage();
     this.#unloaded = false;
+    if (this.#budgets.length > 0) {
+      this.#applyUsageAccounts(this.#planUsageAccounts([]));
+    }
   }
 
   get configured(): boolean {
@@ -222,7 +309,9 @@ export class ProviderConfiguration {
           each.instance !== undefined && each.entry.position !== undefined
       )
       .sort((a, b) => (a.entry.position ?? 0) - (b.entry.position ?? 0));
+    let nextUsageAccounts: readonly Account[];
     try {
+      nextUsageAccounts = this.#planUsageAccounts(used);
       models.setProviders(
         [...fixed, ...used.map((each) => each.instance.provider)],
         providerAliases(machine, workspace, fixed, plugins.keys())
@@ -252,7 +341,7 @@ export class ProviderConfiguration {
         (each) => [each.entry.id, { material: each.identity }] as const
       ),
     ]);
-    this.#reconcileUsage(used);
+    this.#applyUsageAccounts(nextUsageAccounts);
   }
 
   async refresh(): Promise<readonly string[]> {
@@ -491,6 +580,7 @@ export class ProviderConfiguration {
     if (built.entry.state === "unloadable") {
       throw invalid(built.entry.problem ?? `"${entry.id}" cannot be built`);
     }
+    this.#assertBudgetCompatible(entry, built.instance?.usage);
     if (built.instance && built.instance !== this.#owned.get(built.key)) {
       drafts.set(built.key, built.instance);
     }
@@ -527,12 +617,39 @@ export class ProviderConfiguration {
     ].map(undefinedProvider);
   }
 
-  #reconcileUsage(
+  #assertBudgetCompatible(
+    entry: Pick<ProviderEntryRecord, "id" | "plugin">,
+    usageAccount: Account | undefined
+  ): ProviderBudgetBinding | undefined {
+    if (this.#budgetNames.has(entry.id)) {
+      throw invalid(
+        `Budget "${entry.id}" has the same name as provider "${entry.id}"; choose distinct names.`
+      );
+    }
+    return matchBudgetForProvider(this.#budgets, entry, usageAccount);
+  }
+
+  #planUsageAccounts(
     used: readonly (Built & { readonly instance: ProviderInstance })[]
-  ): void {
-    const nextAccounts = used.flatMap((each) =>
-      each.instance.usage === undefined ? [] : [each.instance.usage]
-    );
+  ): readonly Account[] {
+    const providerAccounts: Account[] = [];
+    for (const each of used) {
+      const matched = this.#assertBudgetCompatible(
+        each.entry,
+        each.instance.usage
+      );
+      if (matched !== undefined) {
+        const target =
+          each.instance.usage ?? meteredAccount({ name: each.entry.id });
+        providerAccounts.push(matched.account.bind(target));
+      } else if (each.instance.usage !== undefined) {
+        providerAccounts.push(each.instance.usage);
+      }
+    }
+    return [...providerAccounts, ...this.#budgets.map((item) => item.account)];
+  }
+
+  #applyUsageAccounts(nextAccounts: readonly Account[]): void {
     const nextNames = new Set(nextAccounts.map((account) => account.name));
     const preserved = this.#usage
       .list()

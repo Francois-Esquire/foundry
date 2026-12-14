@@ -4,6 +4,7 @@ import {
   AGENT_DEFINITION,
   AGENT_META,
   AGENT_PROMPT,
+  BUDGET_DECLARATION,
   DEFINITION_IDENTITY,
   MONITOR_META,
   OBSERVER_META,
@@ -19,9 +20,11 @@ import type {
 } from "~/lib/providers/plugins";
 
 import { providerEntrySchema } from "~/lib/providers/store";
+import { type BudgetDeclaration, isBudgetDeclaration } from "./budget";
 
 export type PoolConfig = number | { readonly limit: number };
 export interface MarblesConfig {
+  readonly budgets?: readonly BudgetDeclaration[];
   readonly exclude?: readonly string[];
   readonly include?: readonly string[];
   readonly pool?: string;
@@ -87,7 +90,12 @@ const profileSchema = z.custom<HarnessPermissionProfile>(
   (value) => typeof value === "object" && value !== null,
   "profile must be a harness permission profile"
 );
+const budgetSchema = z.custom<BudgetDeclaration>(
+  (value) => isBudgetDeclaration(value),
+  'each budget must be created with budget("name", ...)'
+);
 const schema = z.strictObject({
+  budgets: z.array(budgetSchema).readonly().optional(),
   exclude: z.array(patternSchema).readonly().optional(),
   include: z.array(patternSchema).readonly().optional(),
   pool: nameSchema.optional(),
@@ -118,6 +126,7 @@ const NON_CONFIG_MARKERS = [
   AGENT_DEFINITION,
   AGENT_META,
   AGENT_PROMPT,
+  BUDGET_DECLARATION,
   DEFINITION_IDENTITY,
   MONITOR_META,
   OBSERVER_META,

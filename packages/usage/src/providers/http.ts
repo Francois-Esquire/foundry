@@ -1,7 +1,7 @@
 import { withAbort } from "@foundry/lib/abort";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
-const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export type UsageFetch = (
   input: Parameters<typeof fetch>[0],
@@ -12,7 +12,7 @@ const cancelBody = (response: Response): void => {
   response.body?.cancel().catch(() => undefined);
 };
 
-async function readBoundedJson(
+export async function readBoundedJson(
   response: Response,
   signal: AbortSignal,
   maxBytes: number,
