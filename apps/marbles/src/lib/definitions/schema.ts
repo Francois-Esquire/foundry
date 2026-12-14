@@ -47,7 +47,8 @@ export async function validate<S extends StandardSchemaV1>(
 }
 
 export function jsonSchemaOf(
-  schema: StandardSchemaV1
+  schema: StandardSchemaV1,
+  io: "input" | "output" = "input"
 ): Record<string, unknown> | undefined {
   const props = schema["~standard"] as Partial<StandardJSONSchemaV1.Props>;
   const converter = props.jsonSchema;
@@ -55,7 +56,7 @@ export function jsonSchemaOf(
     return undefined;
   }
   try {
-    return converter.input({ target: "draft-2020-12" });
+    return converter[io]({ target: "draft-2020-12" });
   } catch {
     return undefined;
   }

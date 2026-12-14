@@ -24,11 +24,11 @@ const tests = step("factory-tests")
   .do(({ commit }) =>
     workspace.current.git.withWorktree({ base: commit }, async () => {
       const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
-        check: false,
+        throwOnError: false,
       });
       const result =
         install.exitCode === 0
-          ? await run.exec(["bun", "test"], { check: false })
+          ? await run.exec(["bun", "test"], { throwOnError: false })
           : install;
       return {
         exitCode: result.exitCode,
@@ -109,10 +109,5 @@ const verdict = step("factory-verdict")
   );
 
 export const verify = workflow("factory-verify")
-  .input(changeInput)
-  .do((input) =>
-    verdict.parallel(
-      { review: review({}, input), tests: tests({}, input) },
-      input
-    )
-  );
+  .parallel({ review, tests })
+  .next(verdict);

@@ -1,4 +1,11 @@
 import { enqueueDefinition, runDefinition } from "~/authoring/instances";
+import {
+  BOUND_DEFINITION,
+  type BoundDefinition,
+  type Empty,
+  type MergeInputs,
+  type RemainingInput,
+} from "~/authoring/pipeline-types";
 import { captureScope, trackLockedDeclaration } from "~/authoring/runtime";
 import type {
   AnyDefinition,
@@ -10,12 +17,13 @@ import type {
 import { isLockedNode } from "~/lib/definitions";
 import { inputKeysOf } from "~/lib/definitions/schema";
 
-type Children = Readonly<Record<string, LockedNode>>;
+export type Children = Readonly<Record<string, LockedNode>>;
 
 type Literal<R, C> = Omit<R, keyof C>;
-type NoInput<R> = Record<string, never> extends R ? [] : [children: never];
+export type NoInput<R> =
+  Record<string, never> extends R ? [] : [children: never];
 
-type LiteralArgs<R, C> =
+export type LiteralArgs<R, C> =
   Record<string, never> extends Literal<R, C>
     ? [input?: Literal<R, C>]
     : [input: Literal<R, C>];
@@ -29,7 +37,7 @@ type ChildFor<T, N> =
         : never
     : never;
 
-type Accepts<R, C extends Children> = string extends keyof R
+export type Accepts<R, C extends Children> = string extends keyof R
   ? C
   : {
       readonly [K in keyof C]: K extends keyof R ? ChildFor<R[K], C[K]> : never;
@@ -74,10 +82,27 @@ export interface Runnable<R, O> {
   run(...input: RunArgs<R>): Promise<O>;
 }
 
+export interface Bindable<R, O> {
+  with<const B extends Partial<R>>(
+    input: B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
+  ): BoundDefinition<RemainingInput<R, B>, O>;
+  with<
+    WIn extends Readonly<Record<string, unknown>> = Empty,
+    B extends Partial<R> = R,
+  >(
+    mapper: (
+      input: WIn
+    ) => B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
+  ): BoundDefinition<MergeInputs<WIn, RemainingInput<R, B>>, O>;
+}
+
 export interface StepDefinition<I = Record<string, never>, O = unknown, R = I>
   extends StepRecord<I, O>,
     Lockable<R, O>,
-    Runnable<R, O> {}
+    Runnable<R, O>,
+    Bindable<R, O> {
+  readonly __rawInput?: readonly [R];
+}
 
 export interface WorkflowDefinition<
   I = Record<string, never>,
@@ -85,7 +110,10 @@ export interface WorkflowDefinition<
   R = I,
 > extends WorkflowRecord<I, O>,
     Lockable<R, O>,
-    Runnable<R, O> {}
+    Runnable<R, O>,
+    Bindable<R, O> {
+  readonly __rawInput?: readonly [R];
+}
 
 function describe(definition: Shared): string {
   return definition.name ? `"${definition.name}"` : "an anonymous definition";
@@ -139,7 +167,10 @@ function lock(
 export function lockable<D extends AnyDefinition>(
   fields: Omit<
     D,
-    keyof Lockable<never, unknown> | keyof Runnable<never, unknown>
+    | keyof Lockable<never, unknown>
+    | keyof Runnable<never, unknown>
+    | keyof Bindable<never, unknown>
+    | "__rawInput"
   >
 ): D {
   const call = (children?: Children, literal?: Record<string, unknown>) =>
@@ -152,6 +183,18 @@ export function lockable<D extends AnyDefinition>(
       lock(definition, "parallel", children ?? {}, literal),
     series: (children?: Children, literal?: Record<string, unknown>) =>
       lock(definition, "series", children ?? {}, literal),
+    with: (
+      inputOrMapper:
+        | Readonly<Record<string, unknown>>
+        | ((input: never) => Readonly<Record<string, unknown>>)
+    ): BoundDefinition => ({
+      [BOUND_DEFINITION]: true,
+      binding:
+        typeof inputOrMapper === "function"
+          ? { fn: inputOrMapper, kind: "mapper" }
+          : { kind: "literal", values: inputOrMapper },
+      definition,
+    }),
   };
   for (const [key, value] of Object.entries(members)) {
     Object.defineProperty(call, key, {

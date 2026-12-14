@@ -21,10 +21,10 @@ export interface CommandResult {
 }
 
 export interface ExecOptions {
-  readonly check?: boolean;
   readonly cwd?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly sandbox?: SandboxHandle | SandboxInstance | false;
+  readonly throwOnError?: boolean;
 }
 
 export type Exec = (

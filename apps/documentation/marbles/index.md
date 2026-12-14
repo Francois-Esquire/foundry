@@ -17,7 +17,7 @@ Each habit maps to one or two lines of code:
 
 | What you do by hand | In Marbles |
 | --- | --- |
-| Run lint and tests, and ask an agent to read the diff | Three steps under `verdict.parallel(...)` |
+| Run lint and tests, and ask an agent to read the diff | `workflow("pre-push").parallel({ lint, review, tests }).next(verdict)` |
 | Try a change in a clean checkout | `workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)` |
 | Switch to Codex when Claude's weekly quota runs low | `usage.share("claude-code")` and `reviewer.extend({ provider })` |
 | Wait for a person to approve before pushing | `await run.ask.approval({ title })` |
@@ -30,8 +30,8 @@ import { agent, step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 const command = z.object({ exitCode: z.number() });
-const lint = step("lint").exec("bun run lint", { check: false });
-const tests = step("tests").exec("bun run test", { check: false });
+const lint = step("lint").exec("bun run lint", { throwOnError: false });
+const tests = step("tests").exec("bun run test", { throwOnError: false });
 
 export const reviewer = agent({
   prompt: "Review the uncommitted changes. Do not edit files.",
@@ -44,10 +44,9 @@ const verdict = step("verdict")
   .input(z.object({ lint: command, review: z.string(), tests: command }))
   .do((input) => input);
 
-export const prePush = workflow(
-  "pre-push",
-  verdict.parallel({ lint: lint(), review: review(), tests: tests() })
-);
+export const prePush = workflow("pre-push")
+  .parallel({ lint, review, tests })
+  .next(verdict);
 ```
 
 `marbles trigger pre-push` runs lint, tests, and the review at the same time,

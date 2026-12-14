@@ -62,7 +62,7 @@ export const factoryImport = step("factory-import")
 
 export const change = workflow("factory-change")
   .input(workInput)
-  .do((input) =>
+  .build((input) =>
     verify(
       { commit: build({}, input) },
       { branch: branchOf(input.task), task: input.task }

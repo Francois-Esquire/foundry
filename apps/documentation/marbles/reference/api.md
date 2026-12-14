@@ -96,9 +96,16 @@ step(name?)
     `maxAttempts` includes the first attempt.
 - **`.exec(command, options?)`.** Parses string templates into argv without a
   shell, substituting `$key` from validated `.input()` keys. Returns
-  `{ exitCode, stdout, stderr }`; nonzero exit throws unless `check: false`.
-  Accepts a function `(input) => string[] | Promise<string[]>` and/or computed
-  options `(input) => ExecOptions | Promise<ExecOptions>`.
+  `{ exitCode, stdout, stderr }`; nonzero exit throws unless
+  `throwOnError: false`. Accepts a function
+  `(input) => string[] | Promise<string[]>` and/or computed options
+  `(input) => ExecOptions | Promise<ExecOptions>`.
+- **Binding arguments (`.with(...)`):**
+  - `myStep.with({ key: value })`: binds static input values without executing
+    the step, returning a `BoundDefinition` usable in `.parallel(...)` and
+    `.next(...)`.
+  - `myStep.with((input) => ({ ... }))`: derives step input from workflow input
+    without executing the step.
 - **Locking:**
   - `myStep()` or `myStep({}, literalInput)`: locks a leaf node.
   - `parent({ a: childA(), b: childB() }, literalInput?)`: runs children in
@@ -115,17 +122,60 @@ step(name?)
 ### `workflow`
 
 ```ts
-// Static tree
+// Declarative pipeline composition
+export const prePush = workflow("pre-push")
+  .parallel({ lint, review, tests })
+  .next(verdict);
+
+export const mapped = workflow("mapped")
+  .parallel([lint, tests])
+  .next(verdict, ([lintOut, testsOut], input) => ({
+    lint: lintOut,
+    tests: testsOut,
+  }));
+
+// Inline durable workflow body (or chained after .parallel() / .next())
+export const quick = workflow("quick")
+  .input(schema)
+  .do(async (input) => doWork(input));
+
+export const checked = workflow("checked")
+  .parallel({ lint, tests })
+  .do(async (results, input) => results.lint.exitCode === 0 && results.tests.exitCode === 0);
+
+// Static tree (low-level locked node form)
 export const release = workflow("release", tree);
 export const lazy = workflow("lazy", () => tree);
 
-// Parameterized / configured builder
+// Dynamic DAG / tree builder with per-workflow execution environment config
 export const deploy = workflow("deploy")
   .describe(text)
   .config({ workspace?, worktree?, sandbox? })
   .input(schema)
-  .do((input) => tree);
+  .build((input) => tree);
 ```
+
+- **`.parallel([a, b])` / `.parallel({ a, b })`.** Runs step or sub-workflow
+  definitions concurrently without invoking them. Array form infers a tuple
+  `[OutA, OutB]`; object form infers `{ a: OutA; b: OutB }`.
+- **`.next(step, mapper?)` / `.next([a, b, ...])`.** Chains a step, sub-workflow,
+  or sequential array of steps after the previous stage. Without `mapper`, feeds
+  previous stage output and unbound workflow input keys directly; with
+  `mapper: (results, input) => StepInput`, passes previous stage results and
+  original workflow input as two separate parameters. Passing an array runs the
+  steps in series in order, threading each output into the next and returning
+  the last step's output.
+- **`.do(async (input) => ...)` / `.do(async (results, input) => ...)`.** Runs
+  an inline durable step body with full ambient `run`, `workspace`, `agent`,
+  and `tasks` access. Standalone `workflow().do(fn)` takes `(input)` and
+  returns a `WorkflowPipeline` (chainable with `.next(...)`, `.parallel(...)`,
+  or `.do(...)`). Chained `.do(fn)` runs after all preceding stages finish,
+  receiving `(results, input)`.
+- **`.build((input) => tree)`.** Dynamic DAG/tree builder that constructs and
+  returns a `LockedNode` up front from validated `input`. Keep `.build()` pure.
+- **Bottom-up input inference.** Unbound input keys required by composed steps
+  bubble up into the workflow's inferred input type and synthesized runtime
+  schema; incompatible types for the same key fail at compile time.
 
 - **`.config({ workspace?, worktree?, sandbox? })`.** Configures a shared run
   environment for all steps and nested workflows in the run.
@@ -255,7 +305,7 @@ export const onRun = observe(
 | `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd`, `run.workspace`, `run.worktree` | `null` | Live active run/frame metadata (`run.cwd` tracks active worktrees) |
 | `await run.sandbox()` | `null` | Shared `SandboxHandle` for the active run (lazily started) |
 | `run.sessions` / `run.stats` | Empty collection / zeroed stats | Live tracked sessions and token/turn/agent/session totals |
-| `run.exec(argv, opts?)` | Throws | Runs argv array (`{ check?, cwd?, environment?, sandbox? }`; auto-drills active sandbox, pass `sandbox: false` to opt out) |
+| `run.exec(argv, opts?)` | Throws | Runs argv array (`{ cwd?, environment?, sandbox?, throwOnError? }`; auto-drills active sandbox, pass `sandbox: false` to opt out) |
 | `run.ask.approval(opts)` | Throws | Suspends the run durably until approved/rejected (`{ approved, note? }`) |
 | `run.ask.question(opts)` | Throws | Suspends the step durably until answered (`string`) |
 | `run.invoke(targetOrName, input?)` | Starts a fresh run on the active host | Runs as a durable child frame under the current run |

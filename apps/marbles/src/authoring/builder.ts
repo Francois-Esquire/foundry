@@ -5,6 +5,7 @@ import {
   claimLoadDefinition,
   ownRun,
   trackCreatedDeclaration,
+  trackLockedDeclaration,
 } from "~/authoring/runtime";
 import { ambient } from "~/lib/async-context";
 import type { CommandResult, ExecOptions } from "~/lib/commands";
@@ -15,6 +16,7 @@ import type {
   SetupFn,
   StepConfig,
   StepFn,
+  StepRecord,
   WorkflowConfig,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
@@ -40,14 +42,44 @@ import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { enqueueNamed } from "./instances";
 import type {
+  Accepts,
+  Children,
   Enqueued,
   EnqueueOptions,
+  LiteralArgs,
+  NoInput,
   StepDefinition,
   WorkflowDefinition,
 } from "./lock";
 import { lockable } from "./lock";
-
-type Empty = Record<string, never>;
+import {
+  buildPipelineTree,
+  buildStaticPipelineTree,
+  trackStageTargets,
+} from "./pipeline";
+import { synthesizePipelineSchema } from "./pipeline-schema";
+import type {
+  Empty,
+  InputConflictError,
+  MergeInputs,
+  NextConflict,
+  PipelineMapper,
+  PipelineStage,
+  PipelineTarget,
+  RecordBranchConflict,
+  RecordInputs,
+  RecordOutputs,
+  SequenceConflict,
+  SequenceInputs,
+  SequenceOutput,
+  TargetInput,
+  TargetOutput,
+  TupleConflict,
+  TupleInputs,
+  TupleOutputs,
+  UnboundFromPrev,
+} from "./pipeline-types";
+import { isPipelineTarget } from "./pipeline-types";
 
 type Produces<O, X> = unknown extends O ? X : O;
 
@@ -271,6 +303,58 @@ interface WorkflowFields {
   readonly name?: string;
 }
 
+export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
+  extends WorkflowDefinition<I, O, R> {
+  do<NextO>(
+    fn: (results: O, input: I) => NextO | Promise<NextO>
+  ): WorkflowPipeline<I, NextO, R>;
+  next<T extends PipelineTarget>(
+    target: [NextConflict<R, O, T>] extends [never]
+      ? T
+      : InputConflictError<NextConflict<R, O, T>>
+  ): WorkflowPipeline<
+    MergeInputs<I, UnboundFromPrev<O, TargetInput<T>>>,
+    TargetOutput<T>,
+    MergeInputs<R, UnboundFromPrev<O, TargetInput<T>>>
+  >;
+  next<T extends PipelineTarget>(
+    target: T,
+    mapper: (results: O, input: I) => TargetInput<T> | Promise<TargetInput<T>>
+  ): WorkflowPipeline<I, TargetOutput<T>, R>;
+  next<const S extends readonly [PipelineTarget, ...PipelineTarget[]]>(
+    targets: [SequenceConflict<R, O, S>] extends [never]
+      ? S
+      : InputConflictError<SequenceConflict<R, O, S>>
+  ): WorkflowPipeline<
+    SequenceInputs<I, O, S>,
+    SequenceOutput<O, S>,
+    SequenceInputs<R, O, S>
+  >;
+  parallel<const B extends readonly PipelineTarget[]>(
+    branches: [TupleConflict<R, B, O>] extends [never]
+      ? B
+      : InputConflictError<TupleConflict<R, B, O>>
+  ): WorkflowPipeline<
+    TupleInputs<I, B, O>,
+    TupleOutputs<B>,
+    TupleInputs<R, B, O>
+  >;
+  parallel<const B extends Readonly<Record<string, PipelineTarget>>>(
+    branches: [RecordBranchConflict<R, B, O>] extends [never]
+      ? B
+      : InputConflictError<RecordBranchConflict<R, B, O>>
+  ): WorkflowPipeline<
+    RecordInputs<I, B, O>,
+    RecordOutputs<B>,
+    RecordInputs<R, B, O>
+  >;
+  parallel<C extends Children>(
+    children: C & Accepts<R, C>,
+    ...input: LiteralArgs<R, C>
+  ): LockedNode<O>;
+  parallel(...none: NoInput<R>): LockedNode<O>;
+}
+
 class WorkflowBuilder<I = Empty, R = Empty> {
   readonly #fields: WorkflowFields;
 
@@ -292,7 +376,50 @@ class WorkflowBuilder<I = Empty, R = Empty> {
     return new WorkflowBuilder({ ...this.#fields, input: schema });
   }
 
-  do<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
+  parallel<const B extends readonly PipelineTarget[]>(
+    branches: [TupleConflict<R, B>] extends [never]
+      ? B
+      : InputConflictError<TupleConflict<R, B>>
+  ): WorkflowPipeline<TupleInputs<I, B>, TupleOutputs<B>, TupleInputs<R, B>>;
+  parallel<const B extends Readonly<Record<string, PipelineTarget>>>(
+    branches: [RecordBranchConflict<R, B>] extends [never]
+      ? B
+      : InputConflictError<RecordBranchConflict<R, B>>
+  ): WorkflowPipeline<RecordInputs<I, B>, RecordOutputs<B>, RecordInputs<R, B>>;
+  parallel(branches: unknown): unknown {
+    return finishPipeline(this.#fields, [toParallelStage(branches)]);
+  }
+
+  next<T extends PipelineTarget>(
+    target: [NextConflict<R, Empty, T>] extends [never]
+      ? T
+      : InputConflictError<NextConflict<R, Empty, T>>
+  ): WorkflowPipeline<
+    MergeInputs<I, TargetInput<T>>,
+    TargetOutput<T>,
+    MergeInputs<R, TargetInput<T>>
+  >;
+  next<T extends PipelineTarget>(
+    target: T,
+    mapper: (
+      results: Empty,
+      input: I
+    ) => TargetInput<T> | Promise<TargetInput<T>>
+  ): WorkflowPipeline<I, TargetOutput<T>, R>;
+  next<const S extends readonly [PipelineTarget, ...PipelineTarget[]]>(
+    targets: [SequenceConflict<R, Empty, S>] extends [never]
+      ? S
+      : InputConflictError<SequenceConflict<R, Empty, S>>
+  ): WorkflowPipeline<
+    SequenceInputs<I, Empty, S>,
+    SequenceOutput<Empty, S>,
+    SequenceInputs<R, Empty, S>
+  >;
+  next(target: unknown, mapper?: unknown): unknown {
+    return finishPipeline(this.#fields, toNextStages(target, mapper));
+  }
+
+  build<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
     return finishWorkflow<I, O, R>(
       this.#fields.name,
       this.#fields.description,
@@ -302,6 +429,145 @@ class WorkflowBuilder<I = Empty, R = Empty> {
       this.#fields.config
     );
   }
+
+  do<O>(fn: (input: I) => O | Promise<O>): WorkflowPipeline<I, O, R> {
+    return finishPipeline<I, O, R>(this.#fields, [toDoStage(fn, false)]);
+  }
+}
+
+function toDoStage(
+  fn: (...args: never[]) => unknown,
+  takesResults: boolean
+): Extract<PipelineStage, { readonly kind: "do" }> {
+  const stepRecord: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
+    fn: takesResults
+      ? (payload) =>
+          (fn as (results: unknown, input: unknown) => unknown)(
+            payload.__results,
+            payload.__input
+          )
+      : (input) => (fn as (input: unknown) => unknown)(input),
+    kind: "step",
+    name: "$do",
+  };
+  return { kind: "do", step: stepRecord, takesResults };
+}
+
+function toNextStages(target: unknown, mapper?: unknown): PipelineStage[] {
+  if (Array.isArray(target)) {
+    if (target.length === 0) {
+      throw new Error("workflow.next(): expected at least one step");
+    }
+    return (target as readonly PipelineTarget[]).map((item) => ({
+      kind: "next",
+      target: item,
+    }));
+  }
+  return [
+    mapper === undefined
+      ? { kind: "next", target: target as PipelineTarget }
+      : {
+          kind: "next",
+          mapper: mapper as PipelineMapper,
+          target: target as PipelineTarget,
+        },
+  ];
+}
+
+function toParallelStage(branches: unknown): PipelineStage {
+  if (Array.isArray(branches)) {
+    if (branches.length === 0) {
+      throw new Error("workflow.parallel(): expected at least one branch");
+    }
+    return {
+      branches: [...(branches as readonly PipelineTarget[])],
+      kind: "parallel-array",
+    };
+  }
+  const record = branches as Readonly<Record<string, PipelineTarget>>;
+  if (Object.keys(record).length === 0) {
+    throw new Error("workflow.parallel(): expected at least one branch");
+  }
+  return {
+    branches: { ...record },
+    kind: "parallel-record",
+  };
+}
+
+function isParallelPipelineArg(
+  value: unknown
+): value is
+  | readonly PipelineTarget[]
+  | Readonly<Record<string, PipelineTarget>> {
+  if (Array.isArray(value)) {
+    return true;
+  }
+  if (typeof value !== "object" || value === null || isLockedNode(value)) {
+    return false;
+  }
+  const values = Object.values(value);
+  return values.length > 0 && values.every((item) => isPipelineTarget(item));
+}
+
+function finishPipeline<I, O, R>(
+  fields: WorkflowFields,
+  stages: readonly PipelineStage[]
+): WorkflowPipeline<I, O, R> {
+  trackStageTargets(stages);
+  const schema = synthesizePipelineSchema(fields.input, stages);
+  const staticTree = buildStaticPipelineTree(stages);
+  const setup: SetupFn<I, O> = (input) =>
+    buildPipelineTree(
+      stages,
+      (input ?? {}) as Readonly<Record<string, unknown>>
+    ) as LockedNode<O>;
+  const definition = finishWorkflow<I, O, R>(
+    fields.name,
+    fields.description,
+    schema,
+    setup,
+    staticTree,
+    fields.config
+  );
+  const lockParallel = definition.parallel;
+  Object.defineProperties(definition, {
+    do: {
+      configurable: true,
+      enumerable: true,
+      value: (fn: (results: unknown, input: unknown) => unknown) => {
+        trackLockedDeclaration(definition);
+        return finishPipeline(fields, [...stages, toDoStage(fn, true)]);
+      },
+    },
+    next: {
+      configurable: true,
+      enumerable: true,
+      value: (target: unknown, mapper?: PipelineMapper) => {
+        trackLockedDeclaration(definition);
+        return finishPipeline(fields, [
+          ...stages,
+          ...toNextStages(target, mapper),
+        ]);
+      },
+    },
+    parallel: {
+      configurable: true,
+      enumerable: true,
+      value: (arg?: unknown, literal?: Record<string, unknown>) => {
+        if (isParallelPipelineArg(arg)) {
+          trackLockedDeclaration(definition);
+          return finishPipeline(fields, [...stages, toParallelStage(arg)]);
+        }
+        return (
+          lockParallel as (
+            children?: Children,
+            lit?: Record<string, unknown>
+          ) => LockedNode
+        )(arg as Children | undefined, literal);
+      },
+    },
+  });
+  return definition as WorkflowPipeline<I, O, R>;
 }
 
 function finishWorkflow<I, O, R = I>(

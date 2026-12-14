@@ -130,7 +130,7 @@ describe("step().exec(command, options)", () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "marbles-exec-")));
     const checked = step("checked-later").exec("sh -c 'exit 4'", async () => {
       await Promise.resolve();
-      return { check: false };
+      return { throwOnError: false };
     });
     const engine = await startEngine({
       collect: [checked],

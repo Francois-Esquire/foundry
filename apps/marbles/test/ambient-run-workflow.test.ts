@@ -305,10 +305,10 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       value: 42,
     }));
 
-    const innerWorkflow = workflow("inner-wf").do(() => innerStep());
+    const innerWorkflow = workflow("inner-wf").build(() => innerStep());
 
     const sameNameStep = step("shared-label").do(() => "from-step");
-    const sameNameWorkflow = workflow("shared-label").do(() =>
+    const sameNameWorkflow = workflow("shared-label").build(() =>
       step().do(() => "from-workflow")()
     );
 
@@ -365,7 +365,7 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
     const release = workflow("release")
       .input(z.object({ sha: z.string() }))
-      .do((input) => {
+      .build((input) => {
         setupSeen.push({
           id: workflow.id,
           input: workflow.input,
