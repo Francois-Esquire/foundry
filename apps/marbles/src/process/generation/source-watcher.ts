@@ -356,7 +356,10 @@ export class SourceWatcher {
     if (this.#paused()) {
       return;
     }
-    const now = await this.#fingerprintNow(this.#current, onlyDirty);
+    const against = this.#refused
+      ? watching(this.#current, this.#refused)
+      : this.#current;
+    const now = await this.#fingerprintNow(against, onlyDirty);
     if (
       this.#stale(epoch, now) ||
       (await this.#matchesRefused()) ||
@@ -449,7 +452,9 @@ export class SourceWatcher {
         sources.set(r.id, { ...existing, outside: read });
       } else {
         const printed = this.#print(r, outsideKeys);
-        this.#dirtyRoots.delete(printed.root);
+        if (existing !== undefined && printed.tree === existing.tree) {
+          this.#dirtyRoots.delete(printed.root);
+        }
         sources.set(r.id, printed);
       }
     }

@@ -260,6 +260,7 @@ async function cloneFiltered(
   destRoot: string,
   isExcluded: (relativePath: string) => boolean,
   options: {
+    readonly hasExclusions: boolean;
     readonly respectGitignore: boolean;
     readonly rootGitignore?: Ignore;
     readonly signal?: AbortSignal;
@@ -303,7 +304,7 @@ async function cloneFiltered(
       }
       const srcPath = join(srcDir, entry.name);
       const dstPath = join(dstDir, entry.name);
-      if (isDir && entry.name === ".git" && !isExcluded(".git/")) {
+      if (isDir && entry.name === ".git" && !options.hasExclusions) {
         recordStrategy(await cloneDirectory(srcPath, dstPath, options.signal));
         continue;
       }
@@ -695,19 +696,19 @@ export async function stageCopyOnWrite(
   const basePath = join(stageContainerDir, "base");
 
   const exclude = options?.exclude;
+  const hasExclusions = exclude !== undefined && exclude.length > 0;
   const respectGitignore = options?.respectGitignore ?? true;
   const rootGitignore = respectGitignore
     ? await readGitignoreAsync(source)
     : undefined;
-  const needsFilter =
-    (exclude !== undefined && exclude.length > 0) ||
-    rootGitignore !== undefined;
+  const needsFilter = hasExclusions || respectGitignore;
   let strategy: CopyOnWriteStrategy;
   let baseline: StageBaseline;
   try {
     await chmod(stageContainerDir, PRIVATE_DIR_MODE);
     strategy = needsFilter
       ? await cloneFiltered(source, workPath, compileExclusions(exclude), {
+          hasExclusions,
           respectGitignore,
           ...(rootGitignore === undefined ? {} : { rootGitignore }),
           ...(options?.signal === undefined ? {} : { signal: options.signal }),

@@ -264,7 +264,8 @@ function treeFiles(
   digests: FileDigests,
   ignored: ReadonlySet<string>
 ): { readonly files: ReadonlyMap<string, string>; readonly root: string } {
-  const protectedTarget = registration.config ?? undefined;
+  const protectedTarget =
+    registration.config ?? join(registration.root, ".foundry", "marbles");
   let { root } = registration;
   let files = filesBelow(root, TREE_LIMIT, ignored, protectedTarget);
   if (files === undefined && registration.config !== null) {
