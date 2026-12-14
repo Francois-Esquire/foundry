@@ -4,6 +4,17 @@ export const FEED_ENTRY_TYPE = "application/vnd.foundry.feed-entry+markdown";
 export const FEED_ENTRY_FILE = "entry.md";
 export const FEED_MEDIA_DIR = "media";
 export const FEED_POST_EVENT = "marbles.feed.post";
+const ARTIFACT_MEDIA_PREFIX = "artifact:";
+
+export function artifactMediaRef(path: string): string {
+  return `${ARTIFACT_MEDIA_PREFIX}${path}`;
+}
+
+export function parseArtifactMediaRef(ref: string): string | undefined {
+  return ref.startsWith(ARTIFACT_MEDIA_PREFIX)
+    ? ref.slice(ARTIFACT_MEDIA_PREFIX.length)
+    : undefined;
+}
 
 const FEED_KINDS = ["result", "milestone"] as const;
 type FeedKind = (typeof FEED_KINDS)[number];
@@ -29,7 +40,8 @@ const MAX_NOTE = 2000;
 const TRAILING_SEPARATORS = /[\\/]+$/;
 
 function pathBasename(path: string): string {
-  const trimmed = path.replace(TRAILING_SEPARATORS, "");
+  const unwrapped = parseArtifactMediaRef(path) ?? path;
+  const trimmed = unwrapped.replace(TRAILING_SEPARATORS, "");
   if (trimmed === "") {
     return "";
   }

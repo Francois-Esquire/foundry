@@ -5,7 +5,7 @@ import type {
   ArtifactSubstrate,
   FileInputs,
 } from "@foundry/artifacts";
-import { artifactIdSchema } from "@foundry/artifacts";
+import { artifactIdSchema, contentIdSchema } from "@foundry/artifacts";
 import { classifyFile } from "@foundry/lib/file-classification";
 import { collectPages } from "@foundry/lib/pagination";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
@@ -22,6 +22,7 @@ import {
   INPUT_DELIVERIES,
   INPUT_STATUSES,
   type InputStatus,
+  parseArtifactMediaRef,
 } from "~/lib/feed/entry";
 import {
   type OwnerLiveness,
@@ -32,7 +33,8 @@ import { sha256HexSync } from "~/lib/shared/hash";
 const TRAILING_SEPARATORS = /[\\/]+$/;
 
 function pathBasename(path: string): string {
-  const trimmed = path.replace(TRAILING_SEPARATORS, "");
+  const unwrapped = parseArtifactMediaRef(path) ?? path;
+  const trimmed = unwrapped.replace(TRAILING_SEPARATORS, "");
   if (trimmed === "") {
     return "";
   }
@@ -130,8 +132,41 @@ export async function feedEntry(
   return artifact ? feedMetadataOf(artifact) : undefined;
 }
 
+async function readMediaBytes(
+  path: string,
+  post: EntryDraft,
+  artifacts: Pick<ArtifactSubstrate, "create" | "get" | "list" | "write"> &
+    Partial<Pick<ArtifactSubstrate, "readFile">>,
+  readMedia: ((path: string) => Promise<Uint8Array>) | undefined
+): Promise<Uint8Array> {
+  const artifactPath = parseArtifactMediaRef(path);
+  if (artifactPath !== undefined) {
+    const parsedContentId =
+      post.artifact === undefined
+        ? undefined
+        : contentIdSchema.safeParse(post.artifact.contentId);
+    const fromArtifact =
+      parsedContentId?.success && artifacts.readFile !== undefined
+        ? await artifacts.readFile(parsedContentId.data, artifactPath)
+        : null;
+    if (fromArtifact === null) {
+      throw new Error(
+        `feed.post: cannot read artifact media "${artifactPath}"`
+      );
+    }
+    return fromArtifact.blob;
+  }
+  if (readMedia === undefined) {
+    throw new Error(
+      "Feed media requires readMedia to be configured on the feed publisher"
+    );
+  }
+  return await readMedia(path);
+}
+
 export function feedPublisher(
-  artifacts: Pick<ArtifactSubstrate, "create" | "get" | "list" | "write">,
+  artifacts: Pick<ArtifactSubstrate, "create" | "get" | "list" | "write"> &
+    Partial<Pick<ArtifactSubstrate, "readFile">>,
   workspace: FeedWorkspace,
   options: {
     readonly liveness?: OwnerLiveness;
@@ -158,20 +193,14 @@ export function feedPublisher(
   ): Promise<ArtifactId> {
     const id = entryId(workspace.id, source, post.id);
     const { readMedia } = options;
-    if (post.media.length > 0 && readMedia === undefined) {
-      throw new Error(
-        "Feed media requires readMedia to be configured on the feed publisher"
-      );
-    }
     const media = await Promise.all(
       post.media.map(async (path) => {
         const name = pathBasename(path);
+        const bytes = await readMediaBytes(path, post, artifacts, readMedia);
         return [
           `${FEED_MEDIA_DIR}/${name}`,
           {
-            bytes: await (readMedia as (path: string) => Promise<Uint8Array>)(
-              path
-            ),
+            bytes,
             mime: classifyFile(name).mime,
           },
         ] as const;

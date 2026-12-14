@@ -57,6 +57,6 @@ function setupArticle({ configPath, draft, root }: SetupInput): string {
     `- **First step:** \`${draft.name}\` (${STARTER.description})`,
     `- **Guide:** ${STARTER_GUIDE}`,
     "",
-    `Launch \`${draft.name}\` from Marbles on the Dashboard tab. Steps that call \`report\` publish here.`,
+    `Launch \`${draft.name}\` from Marbles on the Dashboard tab. Steps that call \`feed.push()\` publish here.`,
   ].join("\n");
 }

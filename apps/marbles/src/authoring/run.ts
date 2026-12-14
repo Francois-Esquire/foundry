@@ -10,6 +10,7 @@ import type { CommandResult, ExecOptions } from "~/lib/commands";
 import type { AnyDefinition } from "~/lib/definitions";
 import {
   abortActiveRun,
+  activeRunArtifact,
   activeRunCwd,
   activeRunId,
   activeRunPath,
@@ -31,6 +32,7 @@ import {
 import type {
   Ask,
   Run,
+  RunArtifact,
   RunStats,
   SandboxHandle,
   SessionCollection,
@@ -134,6 +136,9 @@ const api = {
   },
   get active(): boolean {
     return isInActiveRun();
+  },
+  get artifact(): RunArtifact | null {
+    return activeRunArtifact();
   },
   ask,
   get cwd(): string | null {

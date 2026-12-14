@@ -6,11 +6,13 @@ import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import type {
   Approval,
   ApprovalRequest,
-  ArtifactDefinition,
-  ArtifactFiles,
+  ArtifactRef,
   ArtifactVersion,
+  FeedArtifactInput,
+  FeedPushInput,
   Question,
-  ReportEntry,
+  RunArtifact,
+  RunArtifactLink,
   SandboxHandle,
   SessionRef,
   WorkspaceHandle,
@@ -18,10 +20,16 @@ import type {
 } from "~/lib/definitions/types";
 import { executionArgs, executionContext } from "~/lib/durable/execution";
 import {
+  artifactMediaRef,
   FEED_INPUT_KIND,
   FEED_POST_EVENT,
   feedPayload,
 } from "~/lib/feed/entry";
+import {
+  createRunArtifact,
+  isAmbientArtifactResource,
+  isRunArtifact,
+} from "~/lib/runs/artifact";
 import { callingRun } from "~/lib/runs/calling";
 import type { RunEnvironment } from "~/lib/runs/environment";
 import type { Current, Frame, RunScope } from "~/lib/runs/scope";
@@ -119,6 +127,33 @@ export function activeRunSignal(): AbortSignal | null {
 
 export function activeRunSession(): SessionRef | null {
   return activeExecution()?.scope.session ?? null;
+}
+
+export function activeRunArtifact(): RunArtifact | null {
+  const active = activeExecution();
+  if (active === undefined) {
+    return null;
+  }
+  const workflowName = ambient.currentWorkflow.get()?.name;
+  return createRunArtifact({
+    artifacts: () => active.bindings.artifacts(active.managerArgs),
+    ledger: active.scope.ledger,
+    runId: active.scope.id,
+    serialize: (work) => active.scope.serializeArtifactWrite(work),
+    ...(workflowName === undefined ? {} : { workflowName }),
+    workspaceId: active.bindings.context?.workspaceId ?? "",
+  });
+}
+
+export function requireRunArtifact(word: string): RunArtifact {
+  requireExecution(word);
+  const current = activeRunArtifact();
+  if (current === null) {
+    throw new Error(
+      `${word} requires an active run; call it inside a step, schedule, monitor, or durable() block`
+    );
+  }
+  return current;
 }
 
 export function activeRunSessionTracker(): SessionTracker | undefined {
@@ -339,44 +374,115 @@ export async function askQuestion(question: Question): Promise<string> {
   return answer.choice;
 }
 
-export function postFeedEntry(
-  kind: "milestone" | "result",
-  entry: ReportEntry,
-  artifact?: { readonly artifactId: string; readonly contentId: string }
-): void {
-  const active = requireExecution(`feed.${kind}()`);
+function isRunArtifactLink(value: unknown): value is RunArtifactLink {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    typeof Reflect.get(value, "artifactId") === "string" &&
+    typeof Reflect.get(value, "contentId") === "string"
+  );
+}
+
+function isArtifactVersion(value: unknown): value is ArtifactVersion {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    typeof Reflect.get(value, "artifactId") === "string" &&
+    typeof Reflect.get(value, "id") === "string" &&
+    typeof Reflect.get(value, "revision") === "number"
+  );
+}
+
+function collectMediaPaths(entry: FeedPushInput): readonly string[] {
+  const videoPaths: readonly string[] =
+    typeof entry.video === "string" ? [entry.video] : (entry.video ?? []);
+  return [...(entry.images ?? []), ...videoPaths, ...(entry.media ?? [])];
+}
+
+async function resolveFeedArtifact(
+  input: FeedArtifactInput,
+  active: ActiveStepExecution
+): Promise<RunArtifactLink | undefined> {
+  if (isAmbientArtifactResource(input)) {
+    return await activeRunArtifact()?.resolve();
+  }
+  if (isRunArtifact(input)) {
+    return await input.resolve();
+  }
+  if (isRunArtifactLink(input)) {
+    return { artifactId: input.artifactId, contentId: input.contentId };
+  }
+  if (isArtifactVersion(input)) {
+    return { artifactId: input.artifactId, contentId: input.id };
+  }
+  const ref = input as ArtifactRef;
+  const latest = await active.bindings
+    .artifacts(active.managerArgs)
+    .latest(ref);
+  if (latest === undefined) {
+    const label = typeof ref === "string" ? ref : ref.name;
+    throw new Error(
+      `feed.push(): artifact "${label}" has no written version yet`
+    );
+  }
+  return {
+    artifactId: latest.version.artifactId,
+    contentId: latest.version.id,
+  };
+}
+
+async function artifactFilePaths(
+  artifact: RunArtifactLink | undefined,
+  active: ActiveStepExecution
+): Promise<ReadonlySet<string>> {
+  if (artifact === undefined) {
+    return new Set();
+  }
+  const content = await active.bindings
+    .artifacts(active.managerArgs)
+    .getContent(artifact.contentId);
+  return new Set(
+    content === null
+      ? []
+      : Object.entries(content.tree)
+          .filter(([, node]) => node.type === "file")
+          .map(([path]) => path)
+  );
+}
+
+export async function pushFeedEntry(entry: FeedPushInput): Promise<void> {
+  const active = requireExecution("feed.push()");
+  const kind = entry.milestone ? "milestone" : "result";
   const { occurrence } = active.scope.claim(active.frame, "report");
+  const resolvedArtifact =
+    entry.artifact === undefined
+      ? undefined
+      : await resolveFeedArtifact(entry.artifact, active);
+  const media = collectMediaPaths(entry);
   const { resolveFeedMedia } = active.bindings;
+  let resolveMedia = resolveFeedMedia;
+  if (media.length > 0 && resolvedArtifact !== undefined) {
+    const inArtifact = await artifactFilePaths(resolvedArtifact, active);
+    resolveMedia = (path: string) => {
+      if (inArtifact.has(path)) {
+        return artifactMediaRef(path);
+      }
+      return resolveFeedMedia === undefined ? path : resolveFeedMedia(path);
+    };
+  }
   active.ctx.emit(FEED_POST_EVENT, {
     ...feedPayload(
       {
-        ...(entry.body === undefined ? {} : { body: entry.body }),
+        ...(entry.caption === undefined ? {} : { body: entry.caption }),
         key: entry.key ?? `${kind}:${occurrence}`,
         kind,
-        ...(entry.media === undefined ? {} : { media: entry.media }),
+        ...(media.length === 0 ? {} : { media }),
         title: entry.title,
       },
-      resolveFeedMedia === undefined
-        ? undefined
-        : { resolveMedia: resolveFeedMedia }
+      resolveMedia === undefined ? undefined : { resolveMedia }
     ),
-    ...(artifact === undefined ? {} : { artifact }),
+    ...(resolvedArtifact === undefined ? {} : { artifact: resolvedArtifact }),
   });
-}
-
-export async function postFeedArtifact(
-  definition: ArtifactDefinition,
-  files: ArtifactFiles,
-  entry?: Partial<ReportEntry>
-): Promise<ArtifactVersion> {
-  const active = requireExecution("feed.artifact()");
-  const version = await active.bindings
-    .artifacts(active.managerArgs)
-    .write(definition, files);
-  postFeedEntry(
-    "result",
-    { ...entry, title: entry?.title ?? definition.name },
-    { artifactId: version.artifactId, contentId: version.id }
-  );
-  return version;
 }

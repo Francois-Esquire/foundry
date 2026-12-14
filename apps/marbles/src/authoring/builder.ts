@@ -20,7 +20,11 @@ import type {
   WorkflowConfig,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
-import { captureRunExec, sessionCollectionOf } from "~/lib/definitions/context";
+import {
+  activeRunArtifact,
+  captureRunExec,
+  sessionCollectionOf,
+} from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
   EXPLICIT_NAME,
@@ -29,6 +33,7 @@ import {
 import type { Input, Output } from "~/lib/definitions/schema";
 import { inputKeysOf } from "~/lib/definitions/schema";
 import type {
+  RunArtifact,
   RunStats,
   SandboxHandle,
   SessionCollection,
@@ -664,6 +669,7 @@ const workflowSessions: SessionCollection = sessionCollectionOf(
 );
 
 export interface WorkflowExport {
+  readonly artifact: RunArtifact | null;
   enqueue<O = unknown>(
     name: string,
     input?: Record<string, unknown>,
@@ -704,6 +710,11 @@ function createWorkflow(
 }
 
 Object.defineProperties(createWorkflow, {
+  artifact: {
+    enumerable: true,
+    get: (): RunArtifact | null =>
+      ambient.currentWorkflow.get() === undefined ? null : activeRunArtifact(),
+  },
   enqueue: {
     enumerable: true,
     value: <O = unknown>(

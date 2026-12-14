@@ -211,13 +211,13 @@ describe("trees", () => {
 
   it("identifies asks and reports by their position in the body", async () => {
     const twice = step("twice").do(async () => {
-      feed.milestone({ title: "start" });
+      await feed.push({ milestone: true, title: "start" });
       const first = await run.ask.question({ title: "first?" });
       const second = await run.ask.question({
         choices: ["a", "b"],
         title: "second?",
       });
-      feed.result({ body: "done", key: "final", title: "end" });
+      await feed.push({ caption: "done", key: "final", title: "end" });
       return `${first}/${second}`;
     });
     const { root, wf } = await launch(twice);

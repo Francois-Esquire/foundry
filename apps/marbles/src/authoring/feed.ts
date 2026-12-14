@@ -1,16 +1,6 @@
 import { activeHost } from "~/authoring/runtime";
-import {
-  postFeedArtifact,
-  postFeedEntry,
-  writeRunLog,
-} from "~/lib/definitions/context";
-import type {
-  ArtifactDefinition,
-  ArtifactFiles,
-  ArtifactVersion,
-  Feed,
-  ReportEntry,
-} from "~/lib/definitions/types";
+import { pushFeedEntry, writeRunLog } from "~/lib/definitions/context";
+import type { Feed, FeedPushInput } from "~/lib/definitions/types";
 import { createLog } from "~/lib/shared/log";
 
 const feedLog = createLog((level, message) => {
@@ -24,18 +14,8 @@ const feedLog = createLog((level, message) => {
 });
 
 export const feed: Feed = Object.freeze({
-  artifact(
-    definition: ArtifactDefinition,
-    files: ArtifactFiles,
-    entry?: Partial<ReportEntry>
-  ): Promise<ArtifactVersion> {
-    return postFeedArtifact(definition, files, entry);
-  },
   log: feedLog,
-  milestone(entry: ReportEntry): void {
-    postFeedEntry("milestone", entry);
-  },
-  result(entry: ReportEntry): void {
-    postFeedEntry("result", entry);
+  push(entry: FeedPushInput): Promise<void> {
+    return pushFeedEntry(entry);
   },
 });

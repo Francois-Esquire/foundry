@@ -296,8 +296,8 @@ describe("a workspace, a sandbox, or an artifact", () => {
 
 it("direct calls publish through their host engine and stop using it after disposal", async () => {
   const engine = host();
-  const publish = step("direct-report").do(() => {
-    feed.result({ title: "Direct result" });
+  const publish = step("direct-report").do(async () => {
+    await feed.push({ title: "Direct result" });
     return run.id;
   });
   const id = await publish.run();

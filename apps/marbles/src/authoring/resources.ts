@@ -18,14 +18,25 @@ import {
 } from "~/authoring/runtime";
 import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
+import {
+  activeRunArtifact,
+  requireRunArtifact,
+} from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
 import { normalizeSkills, skillSet } from "~/lib/definitions/skills";
 import type {
   Agent,
   AgentLike,
   Agents,
+  ArtifactDefinition,
+  ArtifactFileContent,
+  ArtifactFiles,
   ArtifactInstance,
+  ArtifactRef,
+  ArtifactVersion,
+  ArtifactWriteOptions,
   DeferredAgent,
+  LatestArtifact,
   LoadedWorkspace,
   OutputSpec,
   ResolvedOutput,
@@ -51,6 +62,10 @@ import {
   WORKSPACES,
 } from "~/lib/events/source";
 import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
+import {
+  AMBIENT_ARTIFACT_RESOURCE,
+  isArtifactDefinition,
+} from "~/lib/runs/artifact";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
 
@@ -302,7 +317,29 @@ export const sandbox: SandboxResource = Object.assign(
   }
 );
 
-export interface ArtifactResource extends ScopedArtifacts {
+export interface ArtifactResource
+  extends Omit<ScopedArtifacts, "get" | "latest" | "write"> {
+  files(): Promise<readonly string[]>;
+  get(artifact?: ArtifactRef): ReturnType<ScopedArtifacts["get"]>;
+  readonly id: string | null;
+  latest(artifact?: ArtifactRef): Promise<LatestArtifact | undefined>;
+  readonly populated: boolean;
+  read(path: string): Promise<Uint8Array | undefined>;
+  readText(path: string): Promise<string | undefined>;
+  write(
+    artifact: ArtifactDefinition,
+    files: ArtifactFiles,
+    options?: ArtifactWriteOptions
+  ): Promise<ArtifactVersion>;
+  write(
+    path: string,
+    content: ArtifactFileContent,
+    options?: ArtifactWriteOptions
+  ): Promise<ArtifactVersion>;
+  write(
+    files: ArtifactFiles,
+    options?: ArtifactWriteOptions
+  ): Promise<ArtifactVersion>;
   (spec: { readonly name: string; readonly type: string }): ArtifactInstance;
 }
 
@@ -329,27 +366,97 @@ function createArtifact(spec: {
   });
 }
 
-export const artifact: ArtifactResource = Object.assign(
-  createArtifact as ArtifactResource,
-  {
-    create: (...args: Parameters<ScopedArtifacts["create"]>) =>
+Object.defineProperties(createArtifact, {
+  [AMBIENT_ARTIFACT_RESOURCE]: { value: true },
+  create: {
+    enumerable: true,
+    value: (...args: Parameters<ScopedArtifacts["create"]>) =>
       artifactsManager().then((manager) => manager.create(...args)),
-    get: (...args: Parameters<ScopedArtifacts["get"]>) =>
-      artifactsManager().then((manager) => manager.get(...args)),
-    getContent: (...args: Parameters<ScopedArtifacts["getContent"]>) =>
+  },
+  files: {
+    enumerable: true,
+    value: (): Promise<readonly string[]> =>
+      activeRunArtifact()?.files() ?? Promise.resolve([]),
+  },
+  get: {
+    enumerable: true,
+    value: (ref?: ArtifactRef) =>
+      ref === undefined
+        ? (activeRunArtifact()?.get() ?? Promise.resolve(null))
+        : artifactsManager().then((manager) => manager.get(ref)),
+  },
+  getContent: {
+    enumerable: true,
+    value: (...args: Parameters<ScopedArtifacts["getContent"]>) =>
       artifactsManager().then((manager) => manager.getContent(...args)),
-    latest: (...args: Parameters<ScopedArtifacts["latest"]>) =>
-      artifactsManager().then((manager) => manager.latest(...args)),
-    listContents: (...args: Parameters<ScopedArtifacts["listContents"]>) =>
+  },
+  id: {
+    enumerable: true,
+    get: (): string | null => activeRunArtifact()?.id ?? null,
+  },
+  latest: {
+    enumerable: true,
+    value: (ref?: ArtifactRef) =>
+      ref === undefined
+        ? (activeRunArtifact()?.latest() ?? Promise.resolve(undefined))
+        : artifactsManager().then((manager) => manager.latest(ref)),
+  },
+  listContents: {
+    enumerable: true,
+    value: (...args: Parameters<ScopedArtifacts["listContents"]>) =>
       artifactsManager().then((manager) => manager.listContents(...args)),
-    readFile: (...args: Parameters<ScopedArtifacts["readFile"]>) =>
+  },
+  populated: {
+    enumerable: true,
+    get: (): boolean => activeRunArtifact()?.populated ?? false,
+  },
+  read: {
+    enumerable: true,
+    value: (path: string): Promise<Uint8Array | undefined> =>
+      activeRunArtifact()?.read(path) ?? Promise.resolve(undefined),
+  },
+  readFile: {
+    enumerable: true,
+    value: (...args: Parameters<ScopedArtifacts["readFile"]>) =>
       artifactsManager().then((manager) => manager.readFile(...args)),
-    readRoot: (...args: Parameters<ScopedArtifacts["readRoot"]>) =>
+  },
+  readRoot: {
+    enumerable: true,
+    value: (...args: Parameters<ScopedArtifacts["readRoot"]>) =>
       artifactsManager().then((manager) => manager.readRoot(...args)),
-    write: (...args: Parameters<ScopedArtifacts["write"]>) =>
-      artifactsManager().then((manager) => manager.write(...args)),
-  }
-);
+  },
+  readText: {
+    enumerable: true,
+    value: (path: string): Promise<string | undefined> =>
+      activeRunArtifact()?.readText(path) ?? Promise.resolve(undefined),
+  },
+  write: {
+    enumerable: true,
+    value: (
+      first: ArtifactDefinition | ArtifactFiles | string,
+      second?: ArtifactFiles | ArtifactFileContent | ArtifactWriteOptions,
+      third?: ArtifactWriteOptions
+    ): Promise<ArtifactVersion> => {
+      if (isArtifactDefinition(first)) {
+        return artifactsManager().then((manager) =>
+          manager.write(first, second as ArtifactFiles, third)
+        );
+      }
+      let current: ReturnType<typeof requireRunArtifact>;
+      try {
+        current = requireRunArtifact("artifact.write()");
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      if (typeof first === "string") {
+        return current.write(first, second as ArtifactFileContent, third);
+      }
+      return current.write(first, second as ArtifactWriteOptions | undefined);
+    },
+  },
+});
+
+export const artifact: ArtifactResource = createArtifact as ArtifactResource;
 
 export const skills = {
   define(source: SkillSource) {

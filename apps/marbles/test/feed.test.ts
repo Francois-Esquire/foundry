@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
-import { feed, run, step } from "@foundry.sh/marbles";
+import { artifact, feed, run, step, workflow } from "@foundry.sh/marbles";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { localFeedPayload } from "~/host/feed-media";
 import type { Engine } from "~/lib/engine";
 import { feedPublisher } from "~/lib/feed";
-import { feedQuestionSchema } from "~/lib/feed/entry";
+import { artifactMediaRef, feedQuestionSchema } from "~/lib/feed/entry";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { feedReader, formatPosted } from "~/lib/feed/read";
 import { createLog, formatLogValues } from "~/lib/shared/log";
@@ -179,8 +179,12 @@ describe("engine", () => {
     const store = openFeed(undefined, workspace());
     const summarize = step("summarize")
       .input(z.object({ text: z.string() }))
-      .do((input) => {
-        feed.result({ body: input.text, key: "summary", title: "Summary" });
+      .do(async (input) => {
+        await feed.push({
+          caption: input.text,
+          key: "summary",
+          title: "Summary",
+        });
         return input.text;
       });
     const engine = await engineOver(store, {
@@ -203,6 +207,468 @@ describe("engine", () => {
       step: "summarize",
     });
     await engine.dispose();
+  });
+
+  it("supports feed.push options (caption, milestone, images, video, key upsert, and all artifact forms)", async () => {
+    const store = openFeed(undefined, workspace());
+    const diskImage = join(root, "disk-chart.png");
+    const diskVideo = join(root, "demo.mp4");
+    await writeFile(diskImage, PNG);
+    await writeFile(diskVideo, "fake video bytes");
+
+    const namedReport = artifact({ name: "named-report", type: "text/plain" });
+    const unwritten = artifact({ name: "unwritten", type: "text/plain" });
+
+    const publishAll = step("publish-all").do(async () => {
+      // 1. Milestone with upsert key
+      await feed.push({
+        caption: "Draft progress",
+        key: "progress",
+        milestone: true,
+        title: "Progress v1",
+      });
+      await feed.push({
+        caption: "Updated progress",
+        key: "progress",
+        milestone: true,
+        title: "Progress v2",
+      });
+
+      // 2. Ambient artifact unpopulated: passing `artifact` omits link cleanly
+      expect(artifact.populated).toBe(false);
+      await feed.push({
+        artifact,
+        caption: "Before any files were written",
+        key: "before-files",
+        title: "Before Files",
+      });
+
+      // 3. Populate ambient artifact (single-file + multi-file merge) and attach with artifact-backed image
+      await artifact.write("notes.md", "# Notes\nLine 1");
+      await artifact.write({
+        "metrics.json": JSON.stringify({ ok: true }),
+        "shots/preview.png": PNG,
+      });
+      expect(artifact.populated).toBe(true);
+      await feed.push({
+        artifact,
+        caption: "Ambient post with artifact image and workspace video",
+        images: ["shots/preview.png", diskImage],
+        key: "ambient-post",
+        title: "Ambient Post",
+        video: diskVideo,
+      });
+
+      // 4. Declared ArtifactInstance attachment (and unwritten refusal)
+      await expect(
+        feed.push({ artifact: unwritten, title: "Should fail" })
+      ).rejects.toThrow('artifact "unwritten" has no written version yet');
+
+      const declaredVersion = await namedReport.write({
+        "summary.txt": "declared content",
+      });
+      await feed.push({
+        artifact: namedReport,
+        caption: "Attached by instance",
+        key: "declared-post",
+        title: "Declared Post",
+      });
+
+      // 5. Explicit ArtifactVersion attachment
+      await feed.push({
+        artifact: declaredVersion,
+        caption: "Attached by version",
+        key: "version-post",
+        title: "Version Post",
+      });
+
+      return {
+        ambientFiles: await artifact.files(),
+        ambientId: artifact.id,
+        ambientNotes: await artifact.readText("notes.md"),
+        declaredArtifactId: declaredVersion.artifactId,
+        declaredContentId: declaredVersion.id,
+      };
+    });
+
+    const engine = await engineOver(store, {
+      collect: [namedReport, unwritten, publishAll],
+      print: () => undefined,
+    });
+
+    const launched = await engine.launch<{
+      ambientFiles: readonly string[];
+      ambientId: string | null;
+      ambientNotes: string | undefined;
+      declaredArtifactId: string;
+      declaredContentId: string;
+    }>("publish-all", {});
+    const out = await launched.result;
+    await engine.stop();
+
+    expect(out.ambientFiles, "merged ambient files").toEqual([
+      "metrics.json",
+      "notes.md",
+      "shots/preview.png",
+    ]);
+    expect(out.ambientNotes, "readText from ambient artifact").toBe(
+      "# Notes\nLine 1"
+    );
+
+    const entries = await store.read();
+    const byTitle = new Map(entries.map((item) => [item.title, item]));
+
+    expect(byTitle.has("Progress v1"), "upserted milestone replaced").toBe(
+      false
+    );
+    expect(byTitle.get("Progress v2"), "upserted milestone").toMatchObject({
+      body: "# Progress v2\n\nUpdated progress\n",
+      kind: "milestone",
+    });
+
+    expect(
+      byTitle.get("Before Files")?.artifact,
+      "unpopulated ambient artifact omitted"
+    ).toBeUndefined();
+
+    const ambientPost = byTitle.get("Ambient Post");
+    expect(ambientPost, "ambient post linked").toMatchObject({
+      artifact: { artifactId: out.ambientId },
+      body: "# Ambient Post\n\nAmbient post with artifact image and workspace video\n",
+      kind: "result",
+    });
+    expect(
+      ambientPost?.media.map(({ kind, path }) => ({ kind, path })),
+      "artifact-backed image + disk image + disk video"
+    ).toEqual([
+      { kind: "image", path: "media/preview.png" },
+      { kind: "image", path: "media/disk-chart.png" },
+      { kind: "video", path: "media/demo.mp4" },
+    ]);
+    expect(Buffer.from(ambientPost?.media[0]?.bytes ?? [])).toEqual(PNG);
+
+    expect(byTitle.get("Declared Post")?.artifact, "declared link").toEqual({
+      artifactId: out.declaredArtifactId,
+      contentId: out.declaredContentId,
+    });
+    expect(byTitle.get("Version Post")?.artifact, "version link").toEqual({
+      artifactId: out.declaredArtifactId,
+      contentId: out.declaredContentId,
+    });
+
+    await engine.dispose();
+  });
+
+  it("shares one durable ambient artifact across workflow steps, parallel writes, and ask suspensions, isolated per run", async () => {
+    const store = openFeed(undefined, workspace());
+
+    const plan = step("plan")
+      .input(z.object({ label: z.string() }))
+      .do(async ({ label }) => {
+        const initiallyPopulated = artifact.populated;
+        await artifact.write("plan.md", `plan:${label}`);
+        return {
+          artifactId: artifact.id,
+          initiallyPopulated,
+          workflowArtifactId: workflow.artifact?.id ?? null,
+        };
+      });
+
+    const branchA = step("branch-a").do(async () => {
+      await artifact.write("parallel/a.txt", "from-a");
+      return "a";
+    });
+
+    const branchB = step("branch-b").do(async () => {
+      await artifact.write({
+        "parallel/b.txt": "from-b",
+        "parallel/plot.png": PNG,
+      });
+      return "b";
+    });
+
+    const finish = step("finish").do(async () => {
+      const approval = await run.ask.approval({ title: "Publish bundle?" });
+      const filesAfterResume = await artifact.files();
+      const planText = await artifact.readText("plan.md");
+      await artifact.write("decision.txt", approval.approved ? "yes" : "no");
+      await feed.push({
+        artifact: workflow.artifact ?? undefined,
+        caption: `Published after approval (${planText})`,
+        images: ["parallel/plot.png"],
+        title: `Bundle ${planText}`,
+      });
+      return {
+        approved: approval.approved,
+        artifactId: artifact.id,
+        filesAfterResume,
+        finalFiles: await artifact.files(),
+        planned: workflow.results.get(plan),
+      };
+    });
+
+    const pipeline = workflow("bundle-pipeline")
+      .input(z.object({ label: z.string() }))
+      .next(plan)
+      .parallel([branchA, branchB])
+      .next(finish, () => ({}));
+
+    const engine = await engineOver(store, {
+      askable: true,
+      collect: [plan, branchA, branchB, finish, pipeline],
+      print: () => undefined,
+    });
+
+    const runOne = await engine.launch<{
+      approved: boolean;
+      artifactId: string | null;
+      filesAfterResume: readonly string[];
+      finalFiles: readonly string[];
+      planned: {
+        artifactId: string | null;
+        initiallyPopulated: boolean;
+        workflowArtifactId: string | null;
+      };
+    }>("bundle-pipeline", { label: "v1" });
+
+    await expect
+      .poll(
+        async () =>
+          (await store.read()).filter((e) => e.input?.status === "open").length,
+        { timeout: 5000 }
+      )
+      .toBe(1);
+    const open = (await store.read()).find((e) => e.input?.status === "open");
+    if (!open) {
+      throw new Error("expected open approval");
+    }
+    await engine.answer(open.id, "approve");
+
+    const resultOne = await runOne.result;
+    expect(
+      resultOne.planned.initiallyPopulated,
+      "lazy before first write"
+    ).toBe(false);
+    expect(
+      resultOne.planned.workflowArtifactId,
+      "workflow.artifact matches artifact.id"
+    ).toBe(resultOne.planned.artifactId);
+    expect(resultOne.artifactId, "same ambient artifact across steps").toBe(
+      resultOne.planned.artifactId
+    );
+    expect(
+      resultOne.filesAfterResume,
+      "parallel writes merged and preserved across suspension"
+    ).toEqual([
+      "parallel/a.txt",
+      "parallel/b.txt",
+      "parallel/plot.png",
+      "plan.md",
+    ]);
+    expect(resultOne.finalFiles, "post-resume write merged").toEqual([
+      "decision.txt",
+      "parallel/a.txt",
+      "parallel/b.txt",
+      "parallel/plot.png",
+      "plan.md",
+    ]);
+
+    // Second run gets its own isolated ambient artifact
+    const runTwo = await engine.launch<{
+      artifactId: string | null;
+      finalFiles: readonly string[];
+    }>("bundle-pipeline", { label: "v2" });
+    await expect
+      .poll(
+        async () =>
+          (await store.read()).filter((e) => e.input?.status === "open").length,
+        { timeout: 5000 }
+      )
+      .toBe(1);
+    const openTwo = (await store.read()).find(
+      (e) => e.input?.status === "open"
+    );
+    if (!openTwo) {
+      throw new Error("expected second open approval");
+    }
+    await engine.answer(openTwo.id, "approve");
+    const resultTwo = await runTwo.result;
+    expect(resultTwo.artifactId, "distinct artifact per run").not.toBe(
+      resultOne.artifactId
+    );
+
+    const posts = (await store.read()).filter((e) => e.kind === "result");
+    expect(posts.map((p) => p.title).sort()).toEqual([
+      "Bundle plan:v1",
+      "Bundle plan:v2",
+    ]);
+    expect(
+      posts.every((p) => p.media.length === 1 && p.media[0]?.kind === "image"),
+      "artifact-backed image loaded on each post"
+    ).toBe(true);
+
+    await engine.stop();
+    await engine.dispose();
+  });
+
+  it("never rolls back the ambient artifact pointer when a parallel branch replays after a sibling wrote a newer version", async () => {
+    const store = openFeed(undefined, workspace());
+    let bWritten = false;
+
+    const branchA = step("branch-a").do(async () => {
+      await artifact.write("a.txt", "from-a");
+      await run.ask.approval({ title: "Continue branch A?" });
+      const files = await artifact.files();
+      const bText = await artifact.readText("b.txt");
+      await feed.push({
+        artifact,
+        caption: `files=${files.join(",")}`,
+        title: "After Replay",
+      });
+      return { bText, files };
+    });
+
+    const branchB = step("branch-b").do(async () => {
+      await artifact.write("b.txt", "from-b");
+      bWritten = true;
+      return "done-b";
+    });
+
+    const parallelWf = workflow("parallel-replay").parallel([branchA, branchB]);
+
+    const engine = await engineOver(store, {
+      askable: true,
+      collect: [branchA, branchB, parallelWf],
+      print: () => undefined,
+    });
+
+    const launched = await engine.launch<
+      readonly [{ bText: string | undefined; files: readonly string[] }, string]
+    >("parallel-replay", {});
+
+    await expect
+      .poll(
+        async () =>
+          bWritten &&
+          (await store.read()).some((e) => e.input?.status === "open"),
+        { timeout: 5000 }
+      )
+      .toBe(true);
+    const open = (await store.read()).find((e) => e.input?.status === "open");
+    if (!open) {
+      throw new Error("expected open approval");
+    }
+    await engine.answer(open.id, "approve");
+
+    const [resultA] = await launched.result;
+    expect(resultA.files, "sibling write preserved after replay").toEqual([
+      "a.txt",
+      "b.txt",
+    ]);
+    expect(resultA.bText, "sibling file readable after replay").toBe("from-b");
+
+    const post = (await store.read()).find((e) => e.title === "After Replay");
+    expect(post?.body).toContain("files=a.txt,b.txt");
+    expect(post?.artifact).toBeDefined();
+
+    await engine.stop();
+    await engine.dispose();
+  });
+
+  it("claims feed.push occurrence keys synchronously before awaits and serializes reads/resolve behind queued writes", async () => {
+    const store = openFeed(undefined, workspace());
+
+    const concurrent = step("concurrent-push").do(async () => {
+      // Unawaited write raced against feed.push({ artifact, images }) + a second fast feed.push
+      await Promise.all([
+        artifact.write("chart.png", PNG),
+        feed.push({
+          artifact,
+          caption: "First call (waits on queued write)",
+          images: ["chart.png"],
+          title: "First",
+        }),
+        feed.push({
+          caption: "Second call (resolves immediately)",
+          title: "Second",
+        }),
+      ]);
+      return await artifact.files();
+    });
+
+    const engine = await engineOver(store, {
+      collect: [concurrent],
+      print: () => undefined,
+    });
+
+    const launched = await engine.launch<readonly string[]>(
+      "concurrent-push",
+      {}
+    );
+    await expect(launched.result).resolves.toEqual(["chart.png"]);
+    await engine.stop();
+
+    const entries = await store.read();
+    const byTitle = new Map(entries.map((e) => [e.title, e]));
+    expect(
+      byTitle.size,
+      "both concurrent pushes keep distinct keys without overwriting"
+    ).toBe(2);
+    expect(
+      byTitle.get("First")?.artifact,
+      "waited for queued write"
+    ).toBeDefined();
+    expect(
+      byTitle.get("First")?.media.map(({ kind, path }) => ({ kind, path }))
+    ).toEqual([{ kind: "image", path: "media/chart.png" }]);
+    expect(Buffer.from(byTitle.get("First")?.media[0]?.bytes ?? [])).toEqual(
+      PNG
+    );
+    expect(byTitle.get("Second")?.body).toContain(
+      "Second call (resolves immediately)"
+    );
+
+    await engine.dispose();
+  });
+
+  it("fails closed on missing artifact media instead of falling back to disk readMedia", async () => {
+    const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
+    const created = await artifacts.create({
+      entries: { "present.txt": { bytes: "ok", mime: "text/plain" } },
+      name: "bundle",
+      type: "application/vnd.foundry.run-artifact",
+    });
+    const contentId = created.content?.id;
+    if (!contentId) {
+      throw new Error("expected artifact content");
+    }
+
+    let diskReadCalled = false;
+    const publisher = feedPublisher(
+      artifacts,
+      { id: "ws-a", name: "a", root },
+      {
+        readMedia: () => {
+          diskReadCalled = true;
+          return Promise.resolve(new Uint8Array(PNG));
+        },
+      }
+    );
+
+    await expect(
+      publisher.publish(
+        {
+          artifact: { artifactId: created.id, contentId },
+          body: "missing image",
+          key: "missing",
+          kind: "result",
+          media: [artifactMediaRef("missing.png")],
+          title: "Missing Artifact Media",
+        },
+        { definition: "d", path: ["d"], runId: "rn-1" }
+      )
+    ).rejects.toThrow('cannot read artifact media "missing.png"');
+    expect(diskReadCalled, "disk readMedia was never called").toBe(false);
   });
 });
 

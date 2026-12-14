@@ -450,9 +450,35 @@ export interface Sandboxes {
   start(sandbox: SandboxDefinition | SandboxSpec): Promise<SandboxHandle>;
 }
 
-export type ArtifactFiles = Readonly<
-  Record<string, string | Uint8Array | FileInput>
->;
+export type ArtifactFileContent = string | Uint8Array | FileInput;
+
+export type ArtifactFiles = Readonly<Record<string, ArtifactFileContent>>;
+
+export interface RunArtifactLink {
+  readonly artifactId: string;
+  readonly contentId: string;
+}
+
+export interface RunArtifact {
+  files(): Promise<readonly string[]>;
+  get(): Promise<ArtifactResolved | null>;
+  readonly id: string;
+  latest(): Promise<LatestArtifact | undefined>;
+  readonly populated: boolean;
+  read(path: string): Promise<Uint8Array | undefined>;
+  readText(path: string): Promise<string | undefined>;
+  resolve(): Promise<RunArtifactLink | undefined>;
+  readonly versionId: string | undefined;
+  write(
+    path: string,
+    content: ArtifactFileContent,
+    options?: ArtifactWriteOptions
+  ): Promise<ArtifactVersion>;
+  write(
+    files: ArtifactFiles,
+    options?: ArtifactWriteOptions
+  ): Promise<ArtifactVersion>;
+}
 
 type AsJson<T> = T extends string | number | boolean | null | undefined
   ? T
@@ -526,25 +552,30 @@ export interface Ask {
   question(question: Question): Promise<string>;
 }
 
-export interface ReportEntry {
-  readonly body?: string;
+export type FeedArtifactInput =
+  | ArtifactRef
+  | ArtifactVersion
+  | RunArtifact
+  | RunArtifactLink
+  | ((spec: {
+      readonly name: string;
+      readonly type: string;
+    }) => ArtifactInstance);
+
+export interface FeedPushInput {
+  readonly artifact?: FeedArtifactInput;
+  readonly caption?: string;
+  readonly images?: readonly string[];
   readonly key?: string;
   readonly media?: readonly string[];
+  readonly milestone?: boolean;
   readonly title: string;
+  readonly video?: string | readonly string[];
 }
 
-export interface Report {
-  artifact(
-    artifact: ArtifactDefinition,
-    files: ArtifactFiles,
-    entry?: Partial<ReportEntry>
-  ): Promise<ArtifactVersion>;
-  milestone(entry: ReportEntry): void;
-  result(entry: ReportEntry): void;
-}
-
-export interface Feed extends Report {
+export interface Feed {
   readonly log: Log;
+  push(entry: FeedPushInput): Promise<void>;
 }
 
 export interface Stream {
@@ -555,6 +586,7 @@ export interface Stream {
 export interface Run {
   abort(reason?: unknown): void;
   readonly active: boolean;
+  readonly artifact: RunArtifact | null;
   readonly ask: Ask;
   readonly cwd: string | null;
   readonly exec: Exec;
