@@ -106,7 +106,7 @@ const summarize = step("summarize-count")
 
 export const fileSummary = workflow("file-summary")
   .input(z.object({ extension: z.string() }))
-  .do((input) =>
+  .build((input) =>
     summarize({ count: count({}, { extension: input.extension }) }, input)
   );
 ```

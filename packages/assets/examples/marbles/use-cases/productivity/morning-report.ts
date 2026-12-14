@@ -290,6 +290,6 @@ const writeReport = step("write-morning-report")
 
 export const morningReport = workflow("morning-report")
   .input(windowInput)
-  .do((input) =>
+  .build((input) =>
     writeReport({ evidence: collect({ window: prepare({}, input) }) })
   );

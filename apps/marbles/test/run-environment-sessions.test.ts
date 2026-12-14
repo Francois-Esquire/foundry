@@ -80,7 +80,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       };
     });
 
-    const innerWorkflow = workflow("inner-wf").do(() => innerStep());
+    const innerWorkflow = workflow("inner-wf").build(() => innerStep());
 
     const snapshots: {
       readonly afterCreateCount: number;
@@ -143,7 +143,9 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         };
       });
 
-    const mainWf = workflow("main-wf").do(() => stepTwo({ first: stepOne() }));
+    const mainWf = workflow("main-wf").build(() =>
+      stepTwo({ first: stepOne() })
+    );
 
     const catalog = Catalog.collect([
       coder,
@@ -347,7 +349,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         };
       });
 
-    const mainWf = workflow("sandboxed-wf").do(() =>
+    const mainWf = workflow("sandboxed-wf").build(() =>
       summarize.parallel({ a: parA(), b: parB(), c: cmdStep() })
     );
 
@@ -476,7 +478,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     }));
     const ciWf = workflow("ci-wf")
       .config({ sandbox: extraBox })
-      .do(() => ciStep());
+      .build(() => ciStep());
     const ciCatalog = Catalog.collect({
       config: defineConfig({ sandbox: false }),
       declarations: [extraBox, ciStep, ciWf],
@@ -545,16 +547,16 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const templateWf = workflow("template-wf")
       .input(z.object({ marker: z.string() }))
       .config({ sandbox: templateBox })
-      .do((input) => probeStep({}, { marker: input.marker }));
+      .build((input) => probeStep({}, { marker: input.marker }));
 
     const persistentWf = workflow("persistent-wf")
       .input(z.object({ marker: z.string() }))
       .config({ sandbox: persistentBox, worktree: false })
-      .do((input) => probeStep({}, { marker: input.marker }));
+      .build((input) => probeStep({}, { marker: input.marker }));
 
     const invalidWf = workflow("invalid-wf")
       .config({ sandbox: persistentBox, worktree: true })
-      .do(() => probeStep({}, { marker: "bad" }));
+      .build(() => probeStep({}, { marker: "bad" }));
 
     const catalog = Catalog.collect([
       templateBox,
@@ -636,7 +638,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       childBoxId: (await workflow.sandbox())?.id,
       childWorktreeRoot: workflow.worktree?.root,
     }));
-    const nestedChildWf = workflow("nested-child-wf").do(() =>
+    const nestedChildWf = workflow("nested-child-wf").build(() =>
       nestedChildStep()
     );
 
@@ -694,7 +696,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         };
       });
 
-    const ephemeralWf = workflow("ephemeral-wf").do(() =>
+    const ephemeralWf = workflow("ephemeral-wf").build(() =>
       verifyStep({ edited: editStep() })
     );
 
@@ -709,7 +711,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const apiWf = workflow("api-wf")
       .config({ sandbox: true, workspace: apiRepo, worktree: true })
-      .do(() => apiStep());
+      .build(() => apiStep());
 
     let keptOnFailRoot: string | undefined;
     const failingStep = step("failing-step").do(() => {
@@ -718,7 +720,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const onSuccessFailWf = workflow("on-success-fail-wf")
       .config({ sandbox: false, worktree: { cleanup: "on-success" } })
-      .do(() => failingStep());
+      .build(() => failingStep());
 
     const nonGitWs = workspace({ path: "../plain-dir" });
     const nonGitStep = step("non-git-step").do(() => ({
@@ -731,14 +733,14 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         workspace: nonGitWs,
         worktree: { ifNotGit: "skip" },
       })
-      .do(() => nonGitStep());
+      .build(() => nonGitStep());
     const nonGitErrorWf = workflow("non-git-error-wf")
       .config({
         sandbox: false,
         workspace: nonGitWs,
         worktree: { ifNotGit: "error" },
       })
-      .do(() => nonGitStep());
+      .build(() => nonGitStep());
 
     const catalog = Catalog.collect({
       config: defineConfig({ sandbox: true, worktree: true }),
@@ -1243,10 +1245,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const badInstanceWf = workflow("bad-instance-wf")
       .config({ sandbox: false, worktree: true })
-      .do(() => badInstanceStep());
+      .build(() => badInstanceStep());
     const okInstanceWf = workflow("ok-instance-wf")
       .config({ sandbox: false, worktree: true })
-      .do(() => okInstanceStep());
+      .build(() => okInstanceStep());
     const wtCatalog = Catalog.collect([
       mountPersistent,
       nonePersistent,
@@ -1295,7 +1297,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     }));
     const childWfB = workflow("child-wf-b")
       .config({ sandbox: false, workspace: wsB, worktree: false })
-      .do(() => {
+      .build(() => {
         childSetupWorkspaceRoot = workspace.current.root;
         return childLeaf();
       });
@@ -1304,7 +1306,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       cwd: run.cwd,
       ws: workspace.current.root,
     }));
-    const plainDynamicWf = workflow("plain-dynamic-wf").do(() =>
+    const plainDynamicWf = workflow("plain-dynamic-wf").build(() =>
       plainDynamicStep()
     );
     const overriddenCaller = step("overridden-caller")
@@ -1337,7 +1339,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       .do((input) => input);
     const parentWf = workflow("parent-wf")
       .config({ sandbox: false, worktree: false })
-      .do(() =>
+      .build(() =>
         collectStep({
           fromA: callerInA(),
           fromOverride: overriddenCaller(),
@@ -1347,14 +1349,14 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     let failedAlwaysWt: string | undefined;
     const failSetupAlwaysWf = workflow("fail-setup-always")
       .config({ sandbox: false, worktree: { cleanup: "always" } })
-      .do(() => {
+      .build(() => {
         failedAlwaysWt = workflow.worktree?.root;
         throw new Error("boom in always setup");
       });
     let failedOnSuccessWt: string | undefined;
     const failSetupOnSuccessWf = workflow("fail-setup-on-success")
       .config({ sandbox: false, worktree: { cleanup: "on-success" } })
-      .do(() => {
+      .build(() => {
         failedOnSuccessWt = workflow.worktree?.root;
         throw new Error("boom in on-success setup");
       });

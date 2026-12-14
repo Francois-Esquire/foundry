@@ -63,7 +63,7 @@ workflow("fix-issue")
       ifNotGit: "skip",      // "skip" | "error"
     },
   })
-  .do(() => fix());
+  .build(() => fix());
 ```
 
 Every step in the run inherits that worktree via `run.cwd`, `run.worktree`,

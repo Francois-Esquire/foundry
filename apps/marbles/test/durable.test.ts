@@ -195,7 +195,7 @@ it("establishes contexts for workflow setup, agents and observers after await", 
     return calls;
   };
   const leaf = step("leaf").do(() => "done");
-  const flow = workflow("flow").do(async () => {
+  const flow = workflow("flow").build(async () => {
     await Promise.resolve();
     await durable(compute);
     return leaf();
@@ -507,16 +507,16 @@ it("nested workflow setups isolate sibling contexts", async () => {
       return calls;
     });
   const leaf = step("leaf").do(() => 1);
-  const alpha = workflow("alpha").do(async () => {
+  const alpha = workflow("alpha").build(async () => {
     await helper();
     return leaf();
   });
-  const beta = workflow("beta").do(async () => {
+  const beta = workflow("beta").build(async () => {
     await helper();
     return leaf();
   });
   const last = step("last").do(() => calls);
-  const root = workflow("root").do(() => last({ a: alpha(), b: beta() }));
+  const root = workflow("root").build(() => last({ a: alpha(), b: beta() }));
   const engine = regressionEngine();
   engine.define(root);
   await engine.start();

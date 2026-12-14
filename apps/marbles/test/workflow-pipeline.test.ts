@@ -703,4 +703,191 @@ describe("workflow pipeline composition", () => {
       "dynamic mapped array executes all branches"
     ).resolves.toEqual(["a@es2022", "b@es2022"]);
   });
+
+  it("supports standalone workflow().do(), chained .do(results, input) after stages, and workflow().build() tree builder", async () => {
+    const events: string[] = [];
+
+    const standaloneDo = workflow("standalone-do")
+      .input(z.object({ count: z.number(), label: z.string() }))
+      .do(async (input) => {
+        expectTypeOf(input).toEqualTypeOf<{ count: number; label: string }>();
+        await Promise.resolve();
+        events.push(`standalone:${input.label}`);
+        return { doubled: input.count * 2, label: input.label };
+      });
+
+    expectTypeOf(standaloneDo).toMatchTypeOf<
+      WorkflowPipeline<
+        { count: number; label: string },
+        { doubled: number; label: string },
+        { count: number; label: string }
+      >
+    >();
+
+    const formatDoubled = step("format-doubled")
+      .input(z.object({ doubled: z.number(), label: z.string() }))
+      .do(({ doubled, label }) => `${label}=${String(doubled)}`);
+
+    const doThenNext = workflow("do-then-next")
+      .input(z.object({ count: z.number(), label: z.string() }))
+      .do(async ({ count, label }) => {
+        await Promise.resolve();
+        return { doubled: count * 2, label };
+      })
+      .next(formatDoubled);
+
+    const branchA = step("do-branch-a")
+      .input(z.object({ dir: z.string() }))
+      .do(async ({ dir }) => {
+        await Promise.resolve();
+        events.push("branch-a");
+        return { ok: true, path: `${dir}/a` };
+      });
+
+    const branchB = step("do-branch-b")
+      .input(z.object({ dir: z.string(), tag: z.string() }))
+      .do(async ({ dir, tag }) => {
+        await Promise.resolve();
+        events.push("branch-b");
+        return `${tag}:${dir}/b`;
+      });
+
+    const parallelThenDo = workflow("parallel-then-do")
+      .parallel({ a: branchA, b: branchB })
+      .do(async (results, input) => {
+        expectTypeOf(results).toEqualTypeOf<{
+          a: { ok: boolean; path: string };
+          b: string;
+        }>();
+        expectTypeOf(input).toEqualTypeOf<{ dir: string; tag: string }>();
+        await Promise.resolve();
+        events.push("after-parallel-do");
+        return {
+          aOk: results.a.ok,
+          aPath: results.a.path,
+          bVal: results.b,
+          inputDir: input.dir,
+          inputTag: input.tag,
+        };
+      });
+
+    expectTypeOf(parallelThenDo).toMatchTypeOf<
+      WorkflowPipeline<
+        { dir: string; tag: string },
+        {
+          aOk: boolean;
+          aPath: string;
+          bVal: string;
+          inputDir: string;
+          inputTag: string;
+        },
+        { dir: string; tag: string }
+      >
+    >();
+
+    const chainedDoAfterNext = workflow("next-then-do-then-do")
+      .next(branchA)
+      .do(async (results, input) => {
+        expectTypeOf(results).toEqualTypeOf<{ ok: boolean; path: string }>();
+        expectTypeOf(input).toEqualTypeOf<{ dir: string }>();
+        await Promise.resolve();
+        return `${input.dir}->${results.path}`;
+      })
+      .do((results, input) => `${results} (${input.dir})`);
+
+    const builtLeaf = step("built-leaf")
+      .input(z.object({ env: z.string() }))
+      .do(({ env }) => `deployed:${env}`);
+
+    const builtFlow = workflow("built-flow")
+      .input(z.object({ env: z.enum(["staging", "prod"]) }))
+      .build((input) => builtLeaf({}, { env: input.env }));
+
+    const catalog = Catalog.collect([
+      standaloneDo,
+      doThenNext,
+      parallelThenDo,
+      chainedDoAfterNext,
+      builtFlow,
+    ]);
+    expect(catalog.hasCollected(branchA), "collects parallel branch A").toBe(
+      true
+    );
+    expect(catalog.hasCollected(branchB), "collects parallel branch B").toBe(
+      true
+    );
+    expect(catalog.hasCollected(formatDoubled), "collects chained next").toBe(
+      true
+    );
+
+    const engine = await startEngine({
+      collect: [
+        standaloneDo,
+        doThenNext,
+        parallelThenDo,
+        chainedDoAfterNext,
+        builtFlow,
+      ],
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    const parallelDoEntry = engine
+      .definitions()
+      .find((item) => item.name === "parallel-then-do");
+    expect(
+      parallelDoEntry?.inputSchema,
+      "chained .do() preserves exact inferred input schema without opening additionalProperties"
+    ).toEqual({
+      properties: {
+        dir: { type: "string" },
+        tag: { type: "string" },
+      },
+      required: ["dir", "tag"],
+      type: "object",
+    });
+
+    await expect(
+      engine.run("standalone-do", { count: 7, label: "run" }),
+      "standalone workflow().do() executes async body and returns value"
+    ).resolves.toEqual({ doubled: 14, label: "run" });
+
+    await expect(
+      engine.run("standalone-do", { count: "bad", label: "run" }),
+      "standalone workflow().do() validates input schema"
+    ).rejects.toThrow(EXPECTED_NUMBER);
+
+    await expect(
+      engine.run("do-then-next", { count: 6, label: "res" }),
+      "standalone workflow().do() chains into .next()"
+    ).resolves.toBe("res=12");
+
+    events.length = 0;
+    await expect(
+      engine.run("parallel-then-do", { dir: "src", tag: "v2" }),
+      "chained .parallel(...).do(results, input) receives both stage results and inferred input"
+    ).resolves.toEqual({
+      aOk: true,
+      aPath: "src/a",
+      bVal: "v2:src/b",
+      inputDir: "src",
+      inputTag: "v2",
+    });
+    expect(
+      events.at(-1),
+      "preceding parallel steps finish before .do() runs"
+    ).toBe("after-parallel-do");
+    expect(events.slice(0, 2).sort()).toEqual(["branch-a", "branch-b"]);
+
+    await expect(
+      engine.run("next-then-do-then-do", { dir: "pkg" }),
+      "chained .next().do().do() threads results and input"
+    ).resolves.toBe("pkg->pkg/a (pkg)");
+
+    await expect(
+      engine.run("built-flow", { env: "prod" }),
+      "workflow().build() constructs and runs DAG as before"
+    ).resolves.toBe("deployed:prod");
+  });
 });

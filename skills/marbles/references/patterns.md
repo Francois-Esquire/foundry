@@ -276,7 +276,7 @@ export const handleTask = step("handle-task")
 
 export const workTask = workflow("work-task")
   .input(z.object({ taskId: z.string() }))
-  .do(({ taskId }) => handleTask({}, { taskId }));
+  .build(({ taskId }) => handleTask({}, { taskId }));
 
 export const dispatchReady = observe(tasks, async () => {
   const inFlight = await run.list({
@@ -375,7 +375,8 @@ export const testInSandbox = step("test-in-sandbox")
 - **Branching on live values around managed calls.** Changing the call order of
   `agent.session`, `sandbox.start`, or `run.ask.*` based on `Date.now()` or live
   state breaks replay. Branch on recorded `input` instead.
-- **Doing work inside `workflow().do(...)`.** Workflow setup is not durable and
-  runs on every resume — only build and return the locked tree there.
+- **Doing work inside `workflow().build(...)`.** Tree builder setup is not
+  durable and runs on every resume — only construct and return the locked tree
+  there. Put durable inline work in `.do(...)` or a `step().do(...)`.
 - **Scheduling a tree with children directly.** Wrap it in an exported
   `workflow("name", tree)` first.

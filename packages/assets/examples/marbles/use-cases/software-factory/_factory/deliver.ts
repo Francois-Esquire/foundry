@@ -60,4 +60,4 @@ const ship = step("factory-ship")
 
 export const deliver = workflow("factory-deliver")
   .input(candidate)
-  .do((input) => ship({ decision: approve({}, input) }, input));
+  .build((input) => ship({ decision: approve({}, input) }, input));

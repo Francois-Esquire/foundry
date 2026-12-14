@@ -62,7 +62,7 @@ function incrementing() {
     });
   const plusOne = workflow("plus-one")
     .input(z.object({ n: z.number() }))
-    .do((input) => add({}, { n: input.n }));
+    .build((input) => add({}, { n: input.n }));
   const sum = step("sum")
     .input(z.object({ a: z.number(), b: z.number() }))
     .do((input) => input.a + input.b);
@@ -134,7 +134,7 @@ describe("a workflow locked inside another", () => {
       });
     const waiting = workflow("waiting")
       .input(z.object({ label: z.string() }))
-      .do((input) => wait({}, { label: input.label }));
+      .build((input) => wait({}, { label: input.label }));
     const joined = step("join")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => `${input.a}+${input.b}`);
@@ -160,7 +160,7 @@ describe("a workflow locked inside another", () => {
       .do((input) => input.text.toUpperCase());
     const greet = workflow("greet")
       .input(z.object({ name: z.string() }))
-      .do((input) => {
+      .build((input) => {
         order.push(`setup ${input.name}`);
         return shout({}, { text: `hi ${input.name}` });
       });
@@ -189,9 +189,11 @@ describe("a workflow locked inside another", () => {
   });
 
   it("refuses a workflow locked inside itself, directly or through another, and lets .run() recurse", async () => {
-    const selfish: WorkflowDefinition = workflow("selfish").do(() => selfish());
-    const ping: WorkflowDefinition = workflow("ping").do(() => pong());
-    const pong: WorkflowDefinition = workflow("pong").do(() => ping());
+    const selfish: WorkflowDefinition = workflow("selfish").build(() =>
+      selfish()
+    );
+    const ping: WorkflowDefinition = workflow("ping").build(() => pong());
+    const pong: WorkflowDefinition = workflow("pong").build(() => ping());
     const countdown = step("countdown")
       .input(z.object({ n: z.number() }))
       .do(async (input): Promise<number> => {
@@ -204,7 +206,7 @@ describe("a workflow locked inside another", () => {
       "counting"
     )
       .input(z.object({ n: z.number() }))
-      .do((input) => countdown({}, { n: input.n }));
+      .build((input) => countdown({}, { n: input.n }));
     const engine = await engineFor();
 
     await expect(engine.execute(selfish, {})).rejects.toThrow(SELF_NESTED);
@@ -261,7 +263,7 @@ describe("a workflow locked inside another", () => {
       .do((input) => input.text);
     const typed = workflow("typed")
       .input(z.object({ n: z.number() }))
-      .do((input) => plusOne({}, { n: input.n }));
+      .build((input) => plusOne({}, { n: input.n }));
     expect(() => {
       typed({ n: plusOne({}, { n: 1 }) });
       sum({ a: typed({}, { n: 1 }), b: typed({}, { n: 2 }) });
@@ -279,7 +281,7 @@ describe("a workflow locked inside another", () => {
       .do((input) => `ran:${input.label}`);
     const inner = workflow("reserved-input")
       .input(z.object({ $workflow: z.string() }))
-      .do((input) => body({}, { label: input.$workflow }));
+      .build((input) => body({}, { label: input.$workflow }));
     expect(() => inner({ $workflow: leaf() })).toThrow(RESERVED_WORKFLOW_CHILD);
 
     const outer = workflow("literal-reserved", () =>
@@ -310,7 +312,7 @@ describe("a nested workflow's run", () => {
       });
     const gate = workflow("gate")
       .input(z.object({ state: z.string() }))
-      .do((input) => {
+      .build((input) => {
         counts.setup += 1;
         return approve({ prepared: prep() }, { state: input.state });
       });

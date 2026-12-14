@@ -1,4 +1,4 @@
-import type { AnyDefinition } from "~/lib/definitions";
+import type { AnyDefinition, StepRecord } from "~/lib/definitions";
 
 export type Empty = Record<string, never>;
 
@@ -335,6 +335,11 @@ export type PipelineMapper = (
   | Promise<Readonly<Record<string, unknown>>>;
 
 export type PipelineStage =
+  | {
+      readonly kind: "do";
+      readonly step: StepRecord<Readonly<Record<string, unknown>>, unknown>;
+      readonly takesResults: boolean;
+    }
   | {
       readonly kind: "next";
       readonly mapper?: PipelineMapper;

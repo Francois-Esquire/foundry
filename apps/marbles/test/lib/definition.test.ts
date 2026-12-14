@@ -101,7 +101,7 @@ describe("definitions and locking", () => {
     const fromFn = workflow("b", () => leaf({}));
     const fromBuilder = workflow("c")
       .input(z.object({ task: z.string() }))
-      .do(() => leaf({}));
+      .build(() => leaf({}));
     expect(await fromTree.setup({})).toBe(tree);
     expect(fromFn.setup).toBeDefined();
     expect(fromBuilder.setup).toBeDefined();

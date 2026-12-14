@@ -56,10 +56,15 @@ export const checks = workflow("checks")
   (exposed in `marbles trigger`, TUI forms, and MCP tool schemas). If two steps
   require the same key with incompatible types, TypeScript reports a compile-time
   error.
-- **Static tree and imperative escape hatch.** The resulting pipeline is a
+- **Inline durable step bodies with `.do(...)`.** Call
+  `workflow("name").do(async (input) => ...)` to run a durable step body directly
+  as a workflow (and optionally chain `.next(...)` / `.parallel(...)` / `.do(...)`
+  after it), or chain `.do(async (results, input) => ...)` after `.parallel(...)`
+  or `.next(...)` to run inline durable logic once all preceding stages finish.
+- **Static tree and dynamic DAG builder.** The resulting pipeline is a
   standard `WorkflowDefinition` (discoverable by the catalog, runnable via
-  `.run()` / `.enqueue()`, lockable, and inspectable as a static DAG). You can
-  still use `workflow("name").do((input) => ...)` or `workflow("name", tree)`
+  `.run()` / `.enqueue()`, lockable, and inspectable as a static DAG). Use
+  `workflow("name").build((input) => ...)` or `workflow("name", tree)`
   when you need dynamic branching or manual `LockedNode` construction.
 
 ## Parameterized workflows and shared environments
@@ -86,16 +91,16 @@ export const deploy = workflow("deploy")
     sandbox: box,
   })
   .input(z.object({ env: z.enum(["staging", "prod"]) }))
-  .do((input) => build({}, { env: input.env }));
+  .build((input) => build({}, { env: input.env }));
 ```
 
 `.config({ workspace?, worktree?, sandbox? })` sets the shared environment for
 every step and nested workflow in the run; see
 [Environments](/marbles/core/environments).
 
-**Keep `.do()` setup pure.** Workflow setup runs again whenever Marbles
+**Keep `.build()` setup pure.** Workflow tree setup runs again whenever Marbles
 rebuilds a suspended run after a restart or hot reload. Do no side effects
-inside `workflow().do()`; put all work inside steps.
+inside `workflow().build()`; put all work inside steps or `.do(...)` bodies.
 
 ## Nest a workflow
 

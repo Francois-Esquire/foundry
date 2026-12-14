@@ -35,7 +35,7 @@ it("a step named `a.b` keeps its own turns: its sibling `a`, and `a`'s dynamic c
   const join = step()
     .input(z.object({ a: z.unknown(), "a.b": z.unknown() }))
     .do(() => "joined");
-  const flow = workflow("flow").do(() =>
+  const flow = workflow("flow").build(() =>
     join({ a: own({}), "a.b": dotted({}) })
   );
   const engine = await startEngine({

@@ -104,7 +104,7 @@ describe("Engine", () => {
       .do((input) => `${input.a}${input.b}`);
     const twice = workflow("twice")
       .input(text)
-      .do((input) =>
+      .build((input) =>
         join({ a: shout({}, input), b: shout({}, { text: "!" }) })
       );
     const engine = await startEngine({ collect: [twice], print });

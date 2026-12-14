@@ -91,7 +91,7 @@ const verdict = step("ranch-verdict")
 
 export const verifyChange = workflow("ranch-verify")
   .input(changeInput)
-  .do((input) =>
+  .build((input) =>
     verdict.parallel(
       { review: review({}, input), tests: tests({}, input) },
       input

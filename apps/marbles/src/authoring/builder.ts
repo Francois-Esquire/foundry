@@ -16,6 +16,7 @@ import type {
   SetupFn,
   StepConfig,
   StepFn,
+  StepRecord,
   WorkflowConfig,
 } from "~/lib/definitions";
 import { isLockedNode } from "~/lib/definitions";
@@ -304,6 +305,9 @@ interface WorkflowFields {
 
 export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
   extends WorkflowDefinition<I, O, R> {
+  do<NextO>(
+    fn: (results: O, input: I) => NextO | Promise<NextO>
+  ): WorkflowPipeline<I, NextO, R>;
   next<T extends PipelineTarget>(
     target: [NextConflict<R, O, T>] extends [never]
       ? T
@@ -415,7 +419,7 @@ class WorkflowBuilder<I = Empty, R = Empty> {
     return finishPipeline(this.#fields, toNextStages(target, mapper));
   }
 
-  do<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
+  build<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
     return finishWorkflow<I, O, R>(
       this.#fields.name,
       this.#fields.description,
@@ -425,6 +429,28 @@ class WorkflowBuilder<I = Empty, R = Empty> {
       this.#fields.config
     );
   }
+
+  do<O>(fn: (input: I) => O | Promise<O>): WorkflowPipeline<I, O, R> {
+    return finishPipeline<I, O, R>(this.#fields, [toDoStage(fn, false)]);
+  }
+}
+
+function toDoStage(
+  fn: (...args: never[]) => unknown,
+  takesResults: boolean
+): Extract<PipelineStage, { readonly kind: "do" }> {
+  const stepRecord: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
+    fn: takesResults
+      ? (payload) =>
+          (fn as (results: unknown, input: unknown) => unknown)(
+            payload.__results,
+            payload.__input
+          )
+      : (input) => (fn as (input: unknown) => unknown)(input),
+    kind: "step",
+    name: "$do",
+  };
+  return { kind: "do", step: stepRecord, takesResults };
 }
 
 function toNextStages(target: unknown, mapper?: unknown): PipelineStage[] {
@@ -505,6 +531,14 @@ function finishPipeline<I, O, R>(
   );
   const lockParallel = definition.parallel;
   Object.defineProperties(definition, {
+    do: {
+      configurable: true,
+      enumerable: true,
+      value: (fn: (results: unknown, input: unknown) => unknown) => {
+        trackLockedDeclaration(definition);
+        return finishPipeline(fields, [...stages, toDoStage(fn, true)]);
+      },
+    },
     next: {
       configurable: true,
       enumerable: true,

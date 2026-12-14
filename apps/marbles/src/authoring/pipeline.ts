@@ -11,6 +11,9 @@ import {
 
 export function trackStageTargets(stages: readonly PipelineStage[]): void {
   for (const stage of stages) {
+    if (stage.kind === "do") {
+      continue;
+    }
     if (stage.kind === "next") {
       trackLockedDeclaration(unwrapTarget(stage.target));
     } else if (stage.kind === "parallel-array") {
@@ -332,6 +335,77 @@ function buildFirstNextNode(
   };
 }
 
+function buildFirstDoNode(
+  stage: Extract<PipelineStage, { readonly kind: "do" }>,
+  workflowInput: Readonly<Record<string, unknown>>
+): LockedNode {
+  return {
+    children: [],
+    definition: stage.step,
+    kind: "node",
+    literal: workflowInput,
+    mode: "series",
+    parsed: true,
+  };
+}
+
+function buildDoAfterNode(
+  prevNode: LockedNode,
+  stage: Extract<PipelineStage, { readonly kind: "do" }>,
+  workflowInput: Readonly<Record<string, unknown>>
+): LockedNode {
+  return {
+    children: [["$prev", prevNode]],
+    definition: stage.step,
+    kind: "node",
+    literal: workflowInput,
+    mapInput: (results, literal) => ({
+      __input: literal,
+      __results: results.$prev,
+    }),
+    mode: "series",
+    parsed: true,
+  };
+}
+
+function buildFusedParallelDo(
+  prevParallel: ReturnType<typeof buildParallelStageNode>,
+  stage: Extract<PipelineStage, { readonly kind: "do" }>,
+  workflowInput: Readonly<Record<string, unknown>>
+): LockedNode {
+  return {
+    children: prevParallel.children,
+    definition: stage.step,
+    kind: "node",
+    literal: workflowInput,
+    mapInput: (results, literal) => {
+      const prevValue =
+        prevParallel.kind === "array"
+          ? prevParallel.keys.map((key) => results[key])
+          : Object.fromEntries(
+              prevParallel.keys.map((key) => [key, results[key]])
+            );
+      return { __input: literal, __results: prevValue };
+    },
+    mode: "parallel",
+    parsed: true,
+  };
+}
+
+function appendDoStage(
+  current: LockedNode | undefined,
+  pendingParallel: ReturnType<typeof buildParallelStageNode> | undefined,
+  stage: Extract<PipelineStage, { readonly kind: "do" }>,
+  workflowInput: Readonly<Record<string, unknown>>
+): LockedNode {
+  if (pendingParallel !== undefined) {
+    return buildFusedParallelDo(pendingParallel, stage, workflowInput);
+  }
+  return current === undefined
+    ? buildFirstDoNode(stage, workflowInput)
+    : buildDoAfterNode(current, stage, workflowInput);
+}
+
 export function buildPipelineTree(
   stages: readonly PipelineStage[],
   workflowInput: Readonly<Record<string, unknown>>
@@ -340,6 +414,11 @@ export function buildPipelineTree(
   let pendingParallel: ReturnType<typeof buildParallelStageNode> | undefined;
 
   for (const stage of stages) {
+    if (stage.kind === "do") {
+      current = appendDoStage(current, pendingParallel, stage, workflowInput);
+      pendingParallel = undefined;
+      continue;
+    }
     if (stage.kind === "next") {
       if (pendingParallel === undefined) {
         current =
@@ -441,6 +520,29 @@ function appendStaticNext(
   };
 }
 
+function appendStaticDo(
+  current: LockedNode | undefined,
+  pendingParallel: PendingStaticParallel | undefined,
+  stage: Extract<PipelineStage, { readonly kind: "do" }>
+): LockedNode {
+  if (pendingParallel !== undefined) {
+    return {
+      children: pendingParallel.children,
+      definition: stage.step,
+      kind: "node",
+      literal: {},
+      mode: "parallel",
+    };
+  }
+  return {
+    children: current === undefined ? [] : [["$prev", current]],
+    definition: stage.step,
+    kind: "node",
+    literal: {},
+    mode: "series",
+  };
+}
+
 export function buildStaticPipelineTree(
   stages: readonly PipelineStage[]
 ): LockedNode {
@@ -448,6 +550,11 @@ export function buildStaticPipelineTree(
   let pendingParallel: PendingStaticParallel | undefined;
 
   for (const stage of stages) {
+    if (stage.kind === "do") {
+      current = appendStaticDo(current, pendingParallel, stage);
+      pendingParallel = undefined;
+      continue;
+    }
     if (stage.kind === "next") {
       current = appendStaticNext(current, pendingParallel, stage);
       pendingParallel = undefined;

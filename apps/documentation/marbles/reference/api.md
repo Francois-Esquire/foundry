@@ -134,16 +134,25 @@ export const mapped = workflow("mapped")
     tests: testsOut,
   }));
 
+// Inline durable workflow body (or chained after .parallel() / .next())
+export const quick = workflow("quick")
+  .input(schema)
+  .do(async (input) => doWork(input));
+
+export const checked = workflow("checked")
+  .parallel({ lint, tests })
+  .do(async (results, input) => results.lint.exitCode === 0 && results.tests.exitCode === 0);
+
 // Static tree (low-level locked node form)
 export const release = workflow("release", tree);
 export const lazy = workflow("lazy", () => tree);
 
-// Parameterized / configured imperative escape hatch
+// Dynamic DAG / tree builder with per-workflow execution environment config
 export const deploy = workflow("deploy")
   .describe(text)
   .config({ workspace?, worktree?, sandbox? })
   .input(schema)
-  .do((input) => tree);
+  .build((input) => tree);
 ```
 
 - **`.parallel([a, b])` / `.parallel({ a, b })`.** Runs step or sub-workflow
@@ -156,6 +165,14 @@ export const deploy = workflow("deploy")
   original workflow input as two separate parameters. Passing an array runs the
   steps in series in order, threading each output into the next and returning
   the last step's output.
+- **`.do(async (input) => ...)` / `.do(async (results, input) => ...)`.** Runs
+  an inline durable step body with full ambient `run`, `workspace`, `agent`,
+  and `tasks` access. Standalone `workflow().do(fn)` takes `(input)` and
+  returns a `WorkflowPipeline` (chainable with `.next(...)`, `.parallel(...)`,
+  or `.do(...)`). Chained `.do(fn)` runs after all preceding stages finish,
+  receiving `(results, input)`.
+- **`.build((input) => tree)`.** Dynamic DAG/tree builder that constructs and
+  returns a `LockedNode` up front from validated `input`. Keep `.build()` pure.
 - **Bottom-up input inference.** Unbound input keys required by composed steps
   bubble up into the workflow's inferred input type and synthesized runtime
   schema; incompatible types for the same key fail at compile time.

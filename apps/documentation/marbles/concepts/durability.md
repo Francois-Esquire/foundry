@@ -82,7 +82,7 @@ instead of temporary paths or live handles:
 | Artifact version | `$FOUNDRY_ROOT/artifacts/` | Temporary Git worktrees and sandboxes. |
 
 Because step retries and retried observer handlers can re-enter your code, pass
-a deduplication `{ key }` to `run.enqueue(...)`, keep `workflow().do()` tree
+a deduplication `{ key }` to `run.enqueue(...)`, keep `workflow().build()` tree
 setup pure, and save outputs as artifacts or commits before a worktree cleans
 up.
 

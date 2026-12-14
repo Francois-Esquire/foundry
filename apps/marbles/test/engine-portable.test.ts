@@ -94,7 +94,7 @@ describe("portable Engine execution", () => {
         const result = await run.exec(["echo", "hello"]);
         return `ok:${result.stdout.trim()}`;
       });
-      const wf = workflow("portable-wf").do(() => runStep());
+      const wf = workflow("portable-wf").build(() => runStep());
       engine.define(runStep);
       engine.define(wf);
       await engine.start();
