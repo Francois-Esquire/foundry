@@ -73,8 +73,9 @@ export function openLanguageModel(
   modelId: string,
   options?: LanguageModelOptions
 ): LanguageModelV4 {
-  if (!provider.languageModel) {
+  const open = provider.languageModel;
+  if (typeof open !== "function") {
     throw new Error(`Provider "${provider.id}" has no languageModel.`);
   }
-  return provider.languageModel(modelId, options);
+  return open(modelId, options);
 }

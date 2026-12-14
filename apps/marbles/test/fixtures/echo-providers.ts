@@ -121,11 +121,12 @@ function echo<S>(plugin: ProviderPlugin<S>) {
     const openModel = provider.languageModel;
     const defaultModelId =
       provider.defaults?.text ?? provider.models[0]?.modelId ?? "";
-    const textGenerator = openModel
-      ? languageModelTextGenerator((modelId) =>
-          openModel(modelId ?? defaultModelId)
-        )
-      : created.textGenerator;
+    const textGenerator =
+      typeof openModel === "function"
+        ? languageModelTextGenerator((modelId) =>
+            openModel(modelId ?? defaultModelId)
+          )
+        : created.textGenerator;
     const echoProvider = textGenerator
       ? Object.assign(provider, { textGenerator })
       : provider;

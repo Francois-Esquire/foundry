@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
+import ignore, { type Ignore } from "ignore";
 
 import type { WorkspaceRecord } from "~/state/workspace";
 import { DATA_EXTENSIONS, isModulePath } from "~/workspace/source";
@@ -19,6 +20,79 @@ const SKIPPED = new Set([
 const TREE_LIMIT = 20_000;
 
 const CHANGED = "changed since it was read";
+
+interface IgnoreScope {
+  readonly base: string;
+  readonly matcher: Ignore;
+}
+
+function toPosix(path: string): string {
+  return sep === "/" ? path : path.split(sep).join("/");
+}
+
+function readGitignore(dir: string): Ignore | undefined {
+  try {
+    const content = readFileSync(join(dir, ".gitignore"), "utf8");
+    return ignore().add(content);
+  } catch {
+    return undefined;
+  }
+}
+
+function scopedPath(base: string, relPosix: string): string | null {
+  if (base === "") {
+    return relPosix;
+  }
+  const prefix = `${base}/`;
+  return relPosix.startsWith(prefix) ? relPosix.slice(prefix.length) : null;
+}
+
+function isGitignored(
+  scopes: readonly IgnoreScope[],
+  relPosix: string,
+  isDirectory: boolean
+): boolean {
+  let verdict = false;
+  for (const scope of scopes) {
+    const scoped = scopedPath(scope.base, relPosix);
+    if (scoped === null || scoped === "") {
+      continue;
+    }
+    const result = scope.matcher.test(isDirectory ? `${scoped}/` : scoped);
+    if (result.ignored) {
+      verdict = true;
+    } else if (result.unignored) {
+      verdict = false;
+    }
+  }
+  return verdict;
+}
+
+function isProtectedTarget(
+  candidate: string,
+  protectedTarget: string | undefined
+): boolean {
+  if (protectedTarget === undefined) {
+    return false;
+  }
+  if (candidate === protectedTarget) {
+    return true;
+  }
+  const toCandidate = relative(protectedTarget, candidate);
+  if (
+    toCandidate !== "" &&
+    !toCandidate.startsWith("..") &&
+    !toCandidate.startsWith(sep)
+  ) {
+    return true;
+  }
+  const toProtected = relative(candidate, protectedTarget);
+  return (
+    toProtected !== "" &&
+    !toProtected.startsWith("..") &&
+    !toProtected.startsWith(sep)
+  );
+}
 
 export class FileDigests {
   readonly #known = new Map<
@@ -93,21 +167,79 @@ function entriesOf(dir: string): Dirent[] {
   }
 }
 
+function shouldSkipEntry(
+  entry: Dirent,
+  path: string,
+  relPosix: string,
+  scopes: readonly IgnoreScope[],
+  ignored: ReadonlySet<string>,
+  protectedTarget: string | undefined
+): boolean {
+  if (SKIPPED.has(entry.name) || ignored.has(path)) {
+    return true;
+  }
+  if (isProtectedTarget(path, protectedTarget)) {
+    return false;
+  }
+  return isGitignored(scopes, toPosix(relPosix), entry.isDirectory());
+}
+
+function nextGitignoreScopes(
+  path: string,
+  relPosix: string,
+  scopes: readonly IgnoreScope[]
+): readonly IgnoreScope[] {
+  const nestedMatcher = readGitignore(path);
+  return nestedMatcher === undefined
+    ? scopes
+    : [...scopes, { base: relPosix, matcher: nestedMatcher }];
+}
+
 function filesBelow(
   dir: string,
   limit: number,
-  ignored: ReadonlySet<string>
+  ignored: ReadonlySet<string>,
+  protectedTarget?: string
 ): string[] | undefined {
   const files: string[] = [];
-  const pending = [dir];
-  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
-    for (const entry of entriesOf(at)) {
-      const path = join(at, entry.name);
-      if (SKIPPED.has(entry.name) || ignored.has(path)) {
+  const rootMatcher = readGitignore(dir);
+  const initialScopes: readonly IgnoreScope[] =
+    rootMatcher === undefined ? [] : [{ base: "", matcher: rootMatcher }];
+  const pending: {
+    readonly dir: string;
+    readonly relBase: string;
+    readonly scopes: readonly IgnoreScope[];
+  }[] = [{ dir, relBase: "", scopes: initialScopes }];
+
+  for (
+    let current = pending.pop();
+    current !== undefined;
+    current = pending.pop()
+  ) {
+    for (const entry of entriesOf(current.dir)) {
+      const path = join(current.dir, entry.name);
+      const relPosix =
+        current.relBase === ""
+          ? entry.name
+          : `${current.relBase}/${entry.name}`;
+      if (
+        shouldSkipEntry(
+          entry,
+          path,
+          relPosix,
+          current.scopes,
+          ignored,
+          protectedTarget
+        )
+      ) {
         continue;
       }
       if (entry.isDirectory()) {
-        pending.push(path);
+        pending.push({
+          dir: path,
+          relBase: relPosix,
+          scopes: nextGitignoreScopes(path, relPosix, current.scopes),
+        });
       } else if (entry.isFile() && importable(path)) {
         files.push(path);
       }
@@ -132,11 +264,12 @@ function treeFiles(
   digests: FileDigests,
   ignored: ReadonlySet<string>
 ): { readonly files: ReadonlyMap<string, string>; readonly root: string } {
+  const protectedTarget = registration.config ?? undefined;
   let { root } = registration;
-  let files = filesBelow(root, TREE_LIMIT, ignored);
+  let files = filesBelow(root, TREE_LIMIT, ignored, protectedTarget);
   if (files === undefined && registration.config !== null) {
     root = dirname(registration.config);
-    files = filesBelow(root, TREE_LIMIT, ignored);
+    files = filesBelow(root, TREE_LIMIT, ignored, protectedTarget);
   }
   const entries = new Map<string, string>();
   for (const file of files ?? []) {

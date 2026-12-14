@@ -22,13 +22,7 @@
       ]
     },
     "apps/marbles": {
-      "ignoreDependencies": [
-        "@ai-sdk/mcp",
-        "@ai-sdk/openai-compatible",
-        "croner",
-        "evlog",
-        "ignore"
-      ],
+      "ignoreDependencies": ["@ai-sdk/openai-compatible", "croner"],
       "entry": [
         "one-time/move-run-output.ts",
         "src/providers/*.ts",

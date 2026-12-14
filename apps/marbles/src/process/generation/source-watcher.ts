@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { type FSWatcher, realpathSync, watch as watchFs } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { z } from "zod";
 import {
@@ -89,12 +89,42 @@ function mergeOutside(
   return fingerprintOf(watched.installation, sources);
 }
 
+const FAST_SKIP_SEGMENTS = new Set([
+  ".cache",
+  ".git",
+  ".next",
+  ".turbo",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+]);
+
+function isFastSkippedFilename(filename: string | Buffer | null): boolean {
+  if (filename === null) {
+    return false;
+  }
+  const text = typeof filename === "string" ? filename : filename.toString();
+  if (text === "") {
+    return false;
+  }
+  const normalized = text.replaceAll("\\", "/");
+  for (const segment of normalized.split("/")) {
+    if (FAST_SKIP_SEGMENTS.has(segment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class SourceWatcher {
   #coordinator!: SourceWatcherCoordinator;
   #current: Fingerprint;
   #debounceTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #digests = new FileDigests();
+  readonly #dirtyRoots = new Set<string>();
   #epoch = 0;
+  readonly #fsWatchers = new Map<string, FSWatcher>();
   readonly #ignored: ReadonlySet<string>;
   #installation = "";
   #installationAt = 0;
@@ -104,6 +134,7 @@ export class SourceWatcher {
   #polling: boolean;
   #refused: Fingerprint | undefined;
   #reloadsInFlight = 0;
+  #watchTriggerTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(opts: SourceWatcherOptions) {
     this.#opts = opts;
@@ -132,11 +163,13 @@ export class SourceWatcher {
       this.#installation,
       new Map(records.map((r) => [r.id, this.#print(r)]))
     );
+    this.#syncFsWatchers();
   }
 
   setWorkspace(id: string, source: PrintTarget | WorkspacePrint): void {
     const print = "files" in source ? source : this.#print(source);
     this.#current = withSource(this.#current, id, print);
+    this.#syncFsWatchers();
   }
 
   beginPending(record: PrintTarget): void {
@@ -148,12 +181,14 @@ export class SourceWatcher {
     this.#pending.delete(id);
     if (commit && print !== undefined) {
       this.#current = withSource(this.#current, id, print);
+      this.#syncFsWatchers();
     }
   }
 
   forgetWorkspace(id: string): WorkspacePrint | undefined {
     const saved = this.#current.sources.get(id);
     this.#current = withSource(this.#current, id);
+    this.#syncFsWatchers();
     return saved;
   }
 
@@ -184,18 +219,12 @@ export class SourceWatcher {
     if (this.#pollTimer !== undefined || !this.#canWatch()) {
       return;
     }
+    const intervalMs = this.#opts.pollMs ?? 5000;
     this.#pollTimer = setInterval(() => {
-      if (this.#polling) {
-        return;
-      }
-      this.#polling = true;
-      this.pollOnce()
-        .catch(() => undefined)
-        .finally(() => {
-          this.#polling = false;
-        });
-    }, this.#opts.pollMs ?? 1000);
+      this.#triggerPoll(this.#opts.pollMs === undefined);
+    }, intervalMs);
     this.#pollTimer.unref();
+    this.#syncFsWatchers();
   }
 
   stop(): void {
@@ -204,6 +233,91 @@ export class SourceWatcher {
     this.#pollTimer = undefined;
     clearTimeout(this.#debounceTimer);
     this.#debounceTimer = undefined;
+    clearTimeout(this.#watchTriggerTimer);
+    this.#watchTriggerTimer = undefined;
+    for (const watcher of this.#fsWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+    }
+    this.#fsWatchers.clear();
+    this.#dirtyRoots.clear();
+  }
+
+  #triggerPoll(onlyDirty: boolean): void {
+    if (this.#polling) {
+      return;
+    }
+    this.#polling = true;
+    this.#pollWithMode(onlyDirty)
+      .catch(() => undefined)
+      .finally(() => {
+        this.#polling = false;
+      });
+  }
+
+  #scheduleFsPoll(): void {
+    if (this.#watchTriggerTimer !== undefined || !this.#canWatch()) {
+      return;
+    }
+    this.#watchTriggerTimer = setTimeout(() => {
+      this.#watchTriggerTimer = undefined;
+      this.#triggerPoll(true);
+    }, 50);
+    this.#watchTriggerTimer.unref();
+  }
+
+  #syncFsWatchers(): void {
+    if (this.#pollTimer === undefined) {
+      return;
+    }
+    const desired = new Set<string>();
+    for (const part of this.#current.sources.values()) {
+      desired.add(part.root);
+    }
+    for (const [root, watcher] of this.#fsWatchers) {
+      if (!desired.has(root)) {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors.
+        }
+        this.#fsWatchers.delete(root);
+        this.#dirtyRoots.delete(root);
+      }
+    }
+    for (const root of desired) {
+      if (this.#fsWatchers.has(root)) {
+        continue;
+      }
+      try {
+        const watcher = watchFs(
+          root,
+          { persistent: false, recursive: true },
+          (_event, filename) => {
+            if (isFastSkippedFilename(filename)) {
+              return;
+            }
+            this.#dirtyRoots.add(root);
+            this.#scheduleFsPoll();
+          }
+        );
+        watcher.on("error", () => {
+          try {
+            watcher.close();
+          } catch {
+            // Ignore close errors.
+          }
+          this.#fsWatchers.delete(root);
+          this.#dirtyRoots.add(root);
+        });
+        this.#fsWatchers.set(root, watcher);
+      } catch {
+        // Platform or filesystem does not support recursive fs.watch; fallback polling covers this root.
+      }
+    }
   }
 
   async requestReload(options: {
@@ -231,11 +345,15 @@ export class SourceWatcher {
   }
 
   async pollOnce(): Promise<void> {
+    await this.#pollWithMode(false);
+  }
+
+  async #pollWithMode(onlyDirty: boolean): Promise<void> {
     const epoch = this.#epoch;
     if (this.#paused()) {
       return;
     }
-    const now = await this.#fingerprintNow(this.#current);
+    const now = await this.#fingerprintNow(this.#current, onlyDirty);
     if (
       this.#stale(epoch, now) ||
       (await this.#matchesRefused()) ||
@@ -300,7 +418,10 @@ export class SourceWatcher {
     );
   }
 
-  async #fingerprintNow(against?: Fingerprint): Promise<Fingerprint> {
+  async #fingerprintNow(
+    against?: Fingerprint,
+    onlyDirty = false
+  ): Promise<Fingerprint> {
     if (
       Date.now() - this.#installationAt >=
       (this.#opts.installationPollMs ?? 5000)
@@ -308,15 +429,28 @@ export class SourceWatcher {
       this.#refreshInstallation();
     }
     const records = await this.#coordinator.listHostedRecords();
-    return fingerprintOf(
-      this.#installation,
-      new Map(
-        records.map((r) => [
-          r.id,
-          this.#print(r, against?.sources.get(r.id)?.outside.keys() ?? []),
-        ])
-      )
-    );
+    const sources = new Map<string, WorkspacePrint>();
+    for (const r of records) {
+      const outsideKeys = against?.sources.get(r.id)?.outside.keys() ?? [];
+      const existing = this.#current.sources.get(r.id);
+      const canReuseTree =
+        onlyDirty &&
+        existing !== undefined &&
+        this.#fsWatchers.has(existing.root) &&
+        !this.#dirtyRoots.has(existing.root);
+      if (canReuseTree) {
+        const read = new Map<string, string>();
+        for (const file of outsideKeys) {
+          read.set(file, this.#digests.of(file) ?? "missing");
+        }
+        sources.set(r.id, { ...existing, outside: read });
+      } else {
+        const printed = this.#print(r, outsideKeys);
+        this.#dirtyRoots.delete(printed.root);
+        sources.set(r.id, printed);
+      }
+    }
+    return fingerprintOf(this.#installation, sources);
   }
 
   async #matchesRefused(): Promise<boolean> {
