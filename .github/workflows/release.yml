@@ -22,7 +22,7 @@ jobs:
   release:
     name: Prepare release PRs and GitHub Releases
     concurrency:
-      group: release-please
+      group: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_target') && 'release-please-refresh' || 'release-please' }}
       cancel-in-progress: false
     if: >-
       (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
