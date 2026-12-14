@@ -37,7 +37,7 @@ it.each(["publication", "cleanup"] as const)(
     }
     const engine = testEngine(instances);
     engine.define({
-      fn: () => {
+      fn: async () => {
         if (stage === "cleanup") {
           const runId = run.id;
           const runPath = run.path;
@@ -54,7 +54,7 @@ it.each(["publication", "cleanup"] as const)(
               },
             });
         }
-        feed.result({ title: "done" });
+        await feed.post({ title: "done" });
         return 42;
       },
       kind: "step",

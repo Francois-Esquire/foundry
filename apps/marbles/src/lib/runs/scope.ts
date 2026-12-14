@@ -128,6 +128,7 @@ export class RunScope {
   readonly session: SessionRef;
   readonly sessions: SessionTracker;
   readonly #answers: ReadonlyMap<string, readonly unknown[]>;
+  #artifactQueue: Promise<unknown> = Promise.resolve();
   #ended: Promise<void> | undefined;
   #outcome?: EnvironmentOutcome;
   #root: Step | undefined;
@@ -370,6 +371,12 @@ export class RunScope {
 
   work(): readonly LiveWork[] {
     return [...this.frames.values()].flatMap((frame) => frame.work.list());
+  }
+
+  serializeArtifactWrite<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#artifactQueue.then(work);
+    this.#artifactQueue = next.catch(() => undefined);
+    return next;
   }
 
   claim(frame: Frame, kind: string): { key: string; occurrence: number } {
