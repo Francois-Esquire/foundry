@@ -1671,9 +1671,13 @@ describe("an instance that reads the process environment", () => {
       view.readPrivate(),
       "getter-returned method retains target receiver for private fields"
     ).toBe("private");
-    await expect(view.languageModel?.("model").doGenerate(CALL)).resolves.toBe(
-      "ran"
-    );
+    const openModel = view.languageModel;
+    expect(typeof openModel).toBe("function");
+    await expect(
+      (typeof openModel === "function" ? openModel : undefined)?.(
+        "model"
+      ).doGenerate(CALL)
+    ).resolves.toBe("ran");
     await expect(view.dispose?.()).resolves.toBeUndefined();
     expect(Object.keys(view)).toEqual(Object.keys(original));
 

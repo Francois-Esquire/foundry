@@ -8,27 +8,13 @@
         "src/web/scan/wasm-worker.ts",
         "test/browser/**/*.test.ts"
       ],
-      "ignore": ["test/fixtures/**"],
-      "ignoreDependencies": ["@vgpu/wgsl-std"]
+      "ignore": ["test/fixtures/**"]
     },
     "apps/website": {
-      "ignore": ["src/components/ascii-*.{ts,tsx}"],
-      "ignoreDependencies": [
-        "@pierre/diffs",
-        "@react-three/fiber",
-        "@react-three/postprocessing",
-        "@vgpu/wgsl-std",
-        "postprocessing"
-      ]
+      "ignoreDependencies": ["@vgpu/wgsl-std"]
     },
     "apps/marbles": {
-      "ignoreDependencies": [
-        "@ai-sdk/mcp",
-        "@ai-sdk/openai-compatible",
-        "croner",
-        "evlog",
-        "ignore"
-      ],
+      "ignoreDependencies": ["@ai-sdk/openai-compatible", "croner"],
       "entry": [
         "one-time/move-run-output.ts",
         "src/providers/*.ts",

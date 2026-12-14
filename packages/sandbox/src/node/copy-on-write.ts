@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   readlink,
   realpath,
   rm,
@@ -14,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import ignore, { type Ignore } from "ignore";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import {
@@ -180,43 +182,148 @@ async function cloneEntry(
   return "copy";
 }
 
+interface IgnoreScope {
+  readonly base: string;
+  readonly matcher: Ignore;
+}
+
+async function readGitignoreAsync(dir: string): Promise<Ignore | undefined> {
+  try {
+    const content = await readFile(join(dir, ".gitignore"), "utf8");
+    return ignore().add(content);
+  } catch {
+    return undefined;
+  }
+}
+
+function scopedIgnorePath(base: string, rel: string): string | null {
+  if (base === "") {
+    return rel;
+  }
+  const prefix = `${base}/`;
+  return rel.startsWith(prefix) ? rel.slice(prefix.length) : null;
+}
+
+function isGitignoredRel(
+  scopes: readonly IgnoreScope[],
+  rel: string,
+  isDirectory: boolean
+): boolean {
+  let verdict = false;
+  for (const scope of scopes) {
+    const scoped = scopedIgnorePath(scope.base, rel);
+    if (scoped === null || scoped === "") {
+      continue;
+    }
+    const result = scope.matcher.test(isDirectory ? `${scoped}/` : scoped);
+    if (result.ignored) {
+      verdict = true;
+    } else if (result.unignored) {
+      verdict = false;
+    }
+  }
+  return verdict;
+}
+
+function shouldSkipFilteredEntry(
+  rel: string,
+  isDir: boolean,
+  isExcluded: (relativePath: string) => boolean,
+  respectGitignore: boolean,
+  scopes: readonly IgnoreScope[]
+): boolean {
+  if (isExcluded(rel)) {
+    return true;
+  }
+  return (
+    respectGitignore && scopes.length > 0 && isGitignoredRel(scopes, rel, isDir)
+  );
+}
+
+async function nextCowScopes(
+  respectGitignore: boolean,
+  srcPath: string,
+  rel: string,
+  scopes: readonly IgnoreScope[]
+): Promise<readonly IgnoreScope[]> {
+  if (!respectGitignore) {
+    return scopes;
+  }
+  const nested = await readGitignoreAsync(srcPath);
+  return nested === undefined
+    ? scopes
+    : [...scopes, { base: rel, matcher: nested }];
+}
+
 async function cloneFiltered(
   sourceRoot: string,
   destRoot: string,
   isExcluded: (relativePath: string) => boolean,
-  signal?: AbortSignal
+  options: {
+    readonly hasExclusions: boolean;
+    readonly respectGitignore: boolean;
+    readonly rootGitignore?: Ignore;
+    readonly signal?: AbortSignal;
+  }
 ): Promise<CopyOnWriteStrategy> {
   await mkdir(destRoot, { recursive: true });
   let strategy: CopyOnWriteStrategy = defaultCopyOnWriteStrategy();
+  const initialScopes: readonly IgnoreScope[] =
+    options.respectGitignore && options.rootGitignore !== undefined
+      ? [{ base: "", matcher: options.rootGitignore }]
+      : [];
+
+  const recordStrategy = (used: CopyOnWriteStrategy): void => {
+    if (used === "copy") {
+      strategy = "copy";
+    }
+  };
 
   const copyDirFiltered = async (
     currentRel: string,
     srcDir: string,
-    dstDir: string
+    dstDir: string,
+    scopes: readonly IgnoreScope[]
   ): Promise<void> => {
-    assertNotAborted(signal, "copy-on-write staging was cancelled");
+    assertNotAborted(options.signal, "copy-on-write staging was cancelled");
     const entries = await readdir(srcDir, { withFileTypes: true });
     for (const entry of entries) {
       const rel =
         currentRel === "" ? entry.name : `${currentRel}/${entry.name}`;
-      if (isExcluded(rel)) {
+      const isDir = entry.isDirectory();
+      if (
+        shouldSkipFilteredEntry(
+          rel,
+          isDir,
+          isExcluded,
+          options.respectGitignore,
+          scopes
+        )
+      ) {
         continue;
       }
       const srcPath = join(srcDir, entry.name);
       const dstPath = join(dstDir, entry.name);
-      if (entry.isDirectory()) {
-        await mkdir(dstPath, { recursive: true });
-        await copyDirFiltered(rel, srcPath, dstPath);
-      } else {
-        const used = await cloneEntry(srcPath, dstPath, signal);
-        if (used === "copy") {
-          strategy = "copy";
-        }
+      if (isDir && entry.name === ".git" && !options.hasExclusions) {
+        recordStrategy(await cloneDirectory(srcPath, dstPath, options.signal));
+        continue;
       }
+      if (isDir) {
+        await mkdir(dstPath, { recursive: true });
+        const nextScopes = await nextCowScopes(
+          options.respectGitignore,
+          srcPath,
+          rel,
+          scopes
+        );
+        await copyDirFiltered(rel, srcPath, dstPath, nextScopes);
+        continue;
+      }
+      recordStrategy(await cloneEntry(srcPath, dstPath, options.signal));
     }
   };
 
-  await copyDirFiltered("", sourceRoot, destRoot);
+  await copyDirFiltered("", sourceRoot, destRoot, initialScopes);
   return strategy;
 }
 
@@ -589,19 +696,24 @@ export async function stageCopyOnWrite(
   const basePath = join(stageContainerDir, "base");
 
   const exclude = options?.exclude;
+  const hasExclusions = exclude !== undefined && exclude.length > 0;
+  const respectGitignore = options?.respectGitignore ?? true;
+  const rootGitignore = respectGitignore
+    ? await readGitignoreAsync(source)
+    : undefined;
+  const needsFilter = hasExclusions || respectGitignore;
   let strategy: CopyOnWriteStrategy;
   let baseline: StageBaseline;
   try {
     await chmod(stageContainerDir, PRIVATE_DIR_MODE);
-    strategy =
-      exclude !== undefined && exclude.length > 0
-        ? await cloneFiltered(
-            source,
-            workPath,
-            compileExclusions(exclude),
-            options?.signal
-          )
-        : await cloneDirectory(source, workPath, options?.signal);
+    strategy = needsFilter
+      ? await cloneFiltered(source, workPath, compileExclusions(exclude), {
+          hasExclusions,
+          respectGitignore,
+          ...(rootGitignore === undefined ? {} : { rootGitignore }),
+          ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        })
+      : await cloneDirectory(source, workPath, options?.signal);
     baseline = await captureStageBaseline(
       workPath,
       basePath,

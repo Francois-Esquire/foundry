@@ -22,6 +22,7 @@ export type CopyOnWriteStrategy = "clonefile" | "reflink" | "copy";
 
 export interface CopyOnWriteStageOptions {
   readonly exclude?: readonly string[];
+  readonly respectGitignore?: boolean;
   readonly signal?: AbortSignal;
   readonly stagingRoot?: string;
 }

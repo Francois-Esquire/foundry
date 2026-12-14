@@ -122,6 +122,34 @@ describe("sourceDigests", () => {
     }
     expect(sourceDigests(records, new Map()).get("w")).toBe(before);
   });
+
+  it("respects root and nested .gitignore rules while still watching the configured Marbles source", () => {
+    const root = join(temporaryDirectory("marbles-fingerprint-"), "project");
+    mkdirSync(join(root, ".worktrees", "branch-a"), { recursive: true });
+    mkdirSync(join(root, "target", "debug"), { recursive: true });
+    mkdirSync(join(root, ".foundry", "marbles"), { recursive: true });
+    mkdirSync(join(root, "packages", "sub", "generated"), { recursive: true });
+    writeFileSync(
+      join(root, ".gitignore"),
+      ".worktrees/\n/target\n.foundry/\n"
+    );
+    writeFileSync(join(root, "packages", "sub", ".gitignore"), "generated/\n");
+    const config = join(root, ".foundry", "marbles", "index.ts");
+    writeFileSync(config, "export const v = 1;\n");
+    const records = [{ config, id: "w", root }];
+
+    const before = sourceDigests(records, new Map()).get("w");
+    writeFileSync(join(root, ".worktrees", "branch-a", "a.ts"), "export {};\n");
+    writeFileSync(join(root, "target", "debug", "b.ts"), "export {};\n");
+    writeFileSync(
+      join(root, "packages", "sub", "generated", "c.ts"),
+      "export {};\n"
+    );
+    expect(sourceDigests(records, new Map()).get("w")).toBe(before);
+
+    writeFileSync(config, "export const v = 2;\n");
+    expect(sourceDigests(records, new Map()).get("w")).not.toBe(before);
+  });
 });
 
 describe("treeDigest", () => {

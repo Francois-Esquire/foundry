@@ -384,4 +384,48 @@ describe("copy-on-write staging", () => {
       "aborted extract"
     ).rejects.toMatchObject({ code: "cancelled" });
   });
+
+  it("respects root and nested .gitignore rules by default and allows opting out", async () => {
+    const root = await makeTempDir("cow-gitignore-");
+    const source = join(root, "repo");
+    await mkdir(join(source, ".worktrees", "wt-1"), { recursive: true });
+    await mkdir(join(source, "target"), { recursive: true });
+    await mkdir(join(source, "src", "gen"), { recursive: true });
+    await writeFile(join(source, ".gitignore"), ".worktrees/\n/target\n");
+    await writeFile(join(source, "src", ".gitignore"), "gen/\n");
+    await writeFile(join(source, "src", "index.ts"), "export const ok = 1;\n");
+    await writeFile(join(source, ".worktrees", "wt-1", "huge.txt"), "skip\n");
+    await writeFile(join(source, "target", "artifact.bin"), "skip\n");
+    await writeFile(join(source, "src", "gen", "out.ts"), "skip\n");
+
+    const staged = await stageCopyOnWrite(source, {
+      stagingRoot: join(root, "staging-default"),
+    });
+    onTestFinished(() => staged.dispose());
+
+    expect(await readFile(join(staged.path, "src", "index.ts"), "utf8")).toBe(
+      "export const ok = 1;\n"
+    );
+    await expect(stat(join(staged.path, ".worktrees"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(join(staged.path, "target"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(join(staged.path, "src", "gen"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const unfiltered = await stageCopyOnWrite(source, {
+      respectGitignore: false,
+      stagingRoot: join(root, "staging-all"),
+    });
+    onTestFinished(() => unfiltered.dispose());
+    expect(
+      await readFile(
+        join(unfiltered.path, ".worktrees", "wt-1", "huge.txt"),
+        "utf8"
+      )
+    ).toBe("skip\n");
+  });
 });
