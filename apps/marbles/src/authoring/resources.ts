@@ -451,7 +451,10 @@ Object.defineProperties(createArtifact, {
       if (typeof first === "string") {
         return current.write(first, second as ArtifactFileContent, third);
       }
-      return current.write(first, second as ArtifactWriteOptions | undefined);
+      return current.write(
+        first as ArtifactFiles,
+        second as ArtifactWriteOptions | undefined
+      );
     },
   },
 });
