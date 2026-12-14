@@ -9,7 +9,7 @@ import type {
   ArtifactRef,
   ArtifactVersion,
   FeedArtifactInput,
-  FeedPushInput,
+  FeedPostInput,
   Question,
   RunArtifact,
   RunArtifactLink,
@@ -396,7 +396,7 @@ function isArtifactVersion(value: unknown): value is ArtifactVersion {
   );
 }
 
-function collectMediaPaths(entry: FeedPushInput): readonly string[] {
+function collectMediaPaths(entry: FeedPostInput): readonly string[] {
   const videoPaths: readonly string[] =
     typeof entry.video === "string" ? [entry.video] : (entry.video ?? []);
   return [...(entry.images ?? []), ...videoPaths, ...(entry.media ?? [])];
@@ -411,7 +411,7 @@ async function verifyExplicitLink(
     .getContent(link.contentId);
   if (content === null || content.artifactId !== link.artifactId) {
     throw new Error(
-      `feed.push(): artifact content "${link.contentId}" does not belong to artifact "${link.artifactId}"`
+      `feed.post(): artifact content "${link.contentId}" does not belong to artifact "${link.artifactId}"`
     );
   }
   return link;
@@ -446,7 +446,7 @@ async function resolveFeedArtifact(
   if (latest === undefined) {
     const label = typeof ref === "string" ? ref : ref.name;
     throw new Error(
-      `feed.push(): artifact "${label}" has no written version yet`
+      `feed.post(): artifact "${label}" has no written version yet`
     );
   }
   return {
@@ -455,14 +455,14 @@ async function resolveFeedArtifact(
   };
 }
 
-interface RecordedFeedPush {
+interface RecordedFeedPost {
   readonly artifact: RunArtifactLink | null;
 }
 
-function recordedFeedPush(
+function recordedFeedPost(
   active: ActiveStepExecution,
   claimKey: string
-): RecordedFeedPush | undefined {
+): RecordedFeedPost | undefined {
   const saved = active.scope.ledger.get<unknown>(claimKey);
   if (typeof saved !== "object" || saved === null || !("artifact" in saved)) {
     return undefined;
@@ -493,14 +493,14 @@ async function artifactFilePaths(
   );
 }
 
-export async function pushFeedEntry(entry: FeedPushInput): Promise<void> {
-  const active = requireExecution("feed.push()");
+export async function postFeedEntry(entry: FeedPostInput): Promise<void> {
+  const active = requireExecution("feed.post()");
   const kind = entry.milestone ? "milestone" : "result";
   const { key: claimKey, occurrence } = active.scope.claim(
     active.frame,
     "report"
   );
-  const replayed = recordedFeedPush(active, claimKey);
+  const replayed = recordedFeedPost(active, claimKey);
   let resolvedArtifact: RunArtifactLink | undefined;
   if (replayed !== undefined) {
     resolvedArtifact = replayed.artifact ?? undefined;
@@ -538,7 +538,7 @@ export async function pushFeedEntry(entry: FeedPushInput): Promise<void> {
   if (replayed === undefined) {
     active.scope.ledger.set(claimKey, {
       artifact: resolvedArtifact ?? null,
-    } satisfies RecordedFeedPush);
+    } satisfies RecordedFeedPost);
   }
   active.ctx.emit(FEED_POST_EVENT, payload);
 }

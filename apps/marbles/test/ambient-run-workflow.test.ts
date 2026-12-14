@@ -79,11 +79,11 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     await expect(run.exec(["echo", "hi"])).rejects.toThrow(
       "requires an active run"
     );
-    await expect(feed.push({ title: "Outside" })).rejects.toThrow(
+    await expect(feed.post({ title: "Outside" })).rejects.toThrow(
       "requires an active run"
     );
     await expect(
-      feed.push({ milestone: true, title: "Outside" })
+      feed.post({ milestone: true, title: "Outside" })
     ).rejects.toThrow("requires an active run");
 
     const root = temporaryDirectory("marbles-ambient-");
@@ -120,11 +120,11 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         expect(run.session?.id).toBeTruthy();
 
         feed.log(`starting ${label}`);
-        await feed.push({ milestone: true, title: `Started ${label}` });
+        await feed.post({ milestone: true, title: `Started ${label}` });
         const version = await reportArtifact.write({
           "out.txt": `artifact:${label}`,
         });
-        await feed.push({
+        await feed.post({
           artifact: version,
           title: "Summary Artifact",
         });

@@ -1,6 +1,6 @@
 import { activeHost } from "~/authoring/runtime";
-import { pushFeedEntry, writeRunLog } from "~/lib/definitions/context";
-import type { Feed, FeedPushInput } from "~/lib/definitions/types";
+import { postFeedEntry, writeRunLog } from "~/lib/definitions/context";
+import type { Feed, FeedPostInput } from "~/lib/definitions/types";
 import { createLog } from "~/lib/shared/log";
 
 const feedLog = createLog((level, message) => {
@@ -15,7 +15,7 @@ const feedLog = createLog((level, message) => {
 
 export const feed: Feed = Object.freeze({
   log: feedLog,
-  push(entry: FeedPushInput): Promise<void> {
-    return pushFeedEntry(entry);
+  post(entry: FeedPostInput): Promise<void> {
+    return postFeedEntry(entry);
   },
 });

@@ -45,12 +45,12 @@ async function openEntry(
 describe("lib2 through the engine", () => {
   it("suspends on an approval, resumes on the answer, and settles the run scope", async () => {
     const release = step("release").do(async () => {
-      await feed.push({ milestone: true, title: "Ready to release" });
+      await feed.post({ milestone: true, title: "Ready to release" });
       const { approved, note } = await run.ask.approval({
         body: "Ship v2?",
         title: "Release v2",
       });
-      await feed.push({
+      await feed.post({
         caption: approved ? "shipped" : "held",
         title: "Outcome",
       });
@@ -128,7 +128,7 @@ describe("lib2 through the engine", () => {
         bodies.push(run.session?.id.length ?? 0);
         const session = await agent.session(reviewer);
         const { approved } = await run.ask.approval({ title: "Release v2" });
-        await feed.push({
+        await feed.post({
           caption: JSON.stringify({
             approved,
             runSession: run.session?.id,

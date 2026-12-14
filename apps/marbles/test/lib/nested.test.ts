@@ -49,7 +49,7 @@ it("nested calls share run identity, reporting, streaming, and suspension", asyn
       })
     )
     .do(async (input) => {
-      await feed.push({ title: "Nested result" });
+      await feed.post({ title: "Nested result" });
       run.stream.write("nested output");
       return {
         answer: await run.ask.question({ title: "Continue child?" }),

@@ -89,7 +89,7 @@ and from Marbles-managed triggers.
 
 **Feed post**:
 A human-readable update published to the feed by an active run via
-`feed.push(...)`. A post carries a title and optional caption, and may attach
+`feed.post(...)`. A post carries a title and optional caption, and may attach
 media (images, video, or files), mark a progress milestone, or link an
 artifact.
 
@@ -98,7 +98,7 @@ A temporary, lazily created artifact scoped to a single run and shared across
 every step in that run. Steps write files and media into it through the ambient
 `artifact` resource (merging files across steps by default); its identity and
 populated state survive suspensions and retries, and it can be passed directly
-into `feed.push({ ..., artifact })` or inspected when the run finishes.
+into `feed.post({ ..., artifact })` or inspected when the run finishes.
 
 ## Run stream
 

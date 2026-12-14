@@ -109,7 +109,7 @@ export function FeedList({
           description={
             filtered
               ? "Nothing from this workspace yet."
-              : "Steps publish results and milestones here with feed.push()."
+              : "Steps publish results and milestones here with feed.post()."
           }
           title={filtered ? "No entries here." : "No entries yet."}
           {...(filtered ? { onReset, resetLabel: "Show all workspaces" } : {})}

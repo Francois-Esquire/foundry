@@ -54,7 +54,7 @@ it.each(["publication", "cleanup"] as const)(
               },
             });
         }
-        await feed.push({ title: "done" });
+        await feed.post({ title: "done" });
         return 42;
       },
       kind: "step",

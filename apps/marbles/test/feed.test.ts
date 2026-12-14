@@ -180,7 +180,7 @@ describe("engine", () => {
     const summarize = step("summarize")
       .input(z.object({ text: z.string() }))
       .do(async (input) => {
-        await feed.push({
+        await feed.post({
           caption: input.text,
           key: "summary",
           title: "Summary",
@@ -209,7 +209,7 @@ describe("engine", () => {
     await engine.dispose();
   });
 
-  it("supports feed.push options (caption, milestone, images, video, key upsert, and all artifact forms)", async () => {
+  it("supports feed.post options (caption, milestone, images, video, key upsert, and all artifact forms)", async () => {
     const store = openFeed(undefined, workspace());
     const diskImage = join(root, "disk-chart.png");
     const diskVideo = join(root, "demo.mp4");
@@ -221,13 +221,13 @@ describe("engine", () => {
 
     const publishAll = step("publish-all").do(async () => {
       // 1. Milestone with upsert key
-      await feed.push({
+      await feed.post({
         caption: "Draft progress",
         key: "progress",
         milestone: true,
         title: "Progress v1",
       });
-      await feed.push({
+      await feed.post({
         caption: "Updated progress",
         key: "progress",
         milestone: true,
@@ -236,7 +236,7 @@ describe("engine", () => {
 
       // 2. Ambient artifact unpopulated: passing `artifact` omits link cleanly
       expect(artifact.populated).toBe(false);
-      await feed.push({
+      await feed.post({
         artifact,
         caption: "Before any files were written",
         key: "before-files",
@@ -250,7 +250,7 @@ describe("engine", () => {
         "shots/preview.png": PNG,
       });
       expect(artifact.populated).toBe(true);
-      await feed.push({
+      await feed.post({
         artifact,
         caption: "Ambient post with artifact image and workspace video",
         images: ["shots/preview.png", diskImage],
@@ -261,13 +261,13 @@ describe("engine", () => {
 
       // 4. Declared ArtifactInstance attachment (and unwritten refusal)
       await expect(
-        feed.push({ artifact: unwritten, title: "Should fail" })
+        feed.post({ artifact: unwritten, title: "Should fail" })
       ).rejects.toThrow('artifact "unwritten" has no written version yet');
 
       const declaredVersion = await namedReport.write({
         "summary.txt": "declared content",
       });
-      await feed.push({
+      await feed.post({
         artifact: namedReport,
         caption: "Attached by instance",
         key: "declared-post",
@@ -275,7 +275,7 @@ describe("engine", () => {
       });
 
       // 5. Explicit ArtifactVersion attachment
-      await feed.push({
+      await feed.post({
         artifact: declaredVersion,
         caption: "Attached by version",
         key: "version-post",
@@ -392,7 +392,7 @@ describe("engine", () => {
       const filesAfterResume = await artifact.files();
       const planText = await artifact.readText("plan.md");
       await artifact.write("decision.txt", approval.approved ? "yes" : "no");
-      await feed.push({
+      await feed.post({
         artifact: workflow.artifact ?? undefined,
         caption: `Published after approval (${planText})`,
         images: ["parallel/plot.png"],
@@ -522,7 +522,7 @@ describe("engine", () => {
       const bText = await artifact.readText("b.txt");
       const versionId = run.artifact?.versionId;
       const resolved = await run.artifact?.resolve();
-      await feed.push({
+      await feed.post({
         artifact,
         caption: `files=${files.join(",")}`,
         title: "After Replay",
@@ -594,20 +594,20 @@ describe("engine", () => {
     await engine.dispose();
   });
 
-  it("claims feed.push occurrence keys synchronously before awaits and serializes reads/resolve behind queued writes", async () => {
+  it("claims feed.post occurrence keys synchronously before awaits and serializes reads/resolve behind queued writes", async () => {
     const store = openFeed(undefined, workspace());
 
     const concurrent = step("concurrent-push").do(async () => {
-      // Unawaited write raced against feed.push({ artifact, images }) + a second fast feed.push
+      // Unawaited write raced against feed.post({ artifact, images }) + a second fast feed.post
       await Promise.all([
         artifact.write("chart.png", PNG),
-        feed.push({
+        feed.post({
           artifact,
           caption: "First call (waits on queued write)",
           images: ["chart.png"],
           title: "First",
         }),
-        feed.push({
+        feed.post({
           caption: "Second call (resolves immediately)",
           title: "Second",
         }),
@@ -705,7 +705,7 @@ describe("engine", () => {
       const v1 = await artifact.write("pic.png", PNG);
 
       // #2: explicit artifact: ref preserved through Node resolver
-      await feed.push({
+      await feed.post({
         artifact,
         caption: "first snapshot",
         images: ["artifact:pic.png"],
@@ -715,7 +715,7 @@ describe("engine", () => {
       // #8: mismatched { artifactId, contentId } rejected
       const otherVersion = await other.write({ "x.txt": "other" });
       await expect(
-        feed.push({
+        feed.post({
           artifact: { artifactId: v1.artifactId, contentId: otherVersion.id },
           title: "Mismatched",
         })

@@ -79,7 +79,7 @@ export type {
   ExecutionConfig,
   Feed,
   FeedArtifactInput,
-  FeedPushInput,
+  FeedPostInput,
   FilesSandbox,
   ImageSandbox,
   LatestArtifact,

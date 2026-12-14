@@ -562,7 +562,7 @@ export type FeedArtifactInput =
       readonly type: string;
     }) => ArtifactInstance);
 
-export interface FeedPushInput {
+export interface FeedPostInput {
   readonly artifact?: FeedArtifactInput;
   readonly caption?: string;
   readonly images?: readonly string[];
@@ -575,7 +575,7 @@ export interface FeedPushInput {
 
 export interface Feed {
   readonly log: Log;
-  push(entry: FeedPushInput): Promise<void>;
+  post(entry: FeedPostInput): Promise<void>;
 }
 
 export interface Stream {
