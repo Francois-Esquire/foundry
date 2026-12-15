@@ -76,24 +76,28 @@ async function resolveTargetLiteral(
 ): Promise<Record<string, unknown>> {
   const definition = unwrapTarget(target);
   const rawWorkflowInput = rawPipelineInputOf(workflowInput);
-  const available =
+  const rawAvailable =
     prevRecord === undefined
       ? rawWorkflowInput
       : { ...rawWorkflowInput, ...prevRecord };
   if (isBoundDefinition(target)) {
     if (target.binding.kind === "literal") {
       return {
-        ...pickForDefinition(definition, available),
+        ...pickForDefinition(definition, rawAvailable),
         ...target.binding.values,
       };
     }
-    const mapped = await target.binding.fn(available as never);
+    const mapperAvailable =
+      prevRecord === undefined
+        ? workflowInput
+        : { ...workflowInput, ...prevRecord };
+    const mapped = await target.binding.fn(mapperAvailable as never);
     return {
-      ...pickForDefinition(definition, available),
+      ...pickForDefinition(definition, rawAvailable),
       ...mapped,
     };
   }
-  return pickForDefinition(definition, available);
+  return pickForDefinition(definition, rawAvailable);
 }
 
 async function applyTargetBinding(
