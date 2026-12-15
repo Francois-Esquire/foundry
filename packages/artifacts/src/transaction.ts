@@ -121,16 +121,16 @@ async function discardPublished(
   files: BlobFiles | undefined,
   published: ReadonlySet<string>
 ): Promise<void> {
-  if (files === undefined) {
+  // Without a store transaction we cannot hold off concurrent attaches between
+  // the ownership check and unlink; leave published files for recover().
+  if (files === undefined || store.transaction === undefined) {
     return;
   }
   for (const path of published) {
     try {
-      await (store.transaction === undefined
-        ? removeUnownedBlobPath(store, files, path)
-        : store.transaction((view) =>
-            removeUnownedBlobPath(view, files, path)
-          ));
+      await store.transaction((view) =>
+        removeUnownedBlobPath(view, files, path)
+      );
     } catch {
       // Leave unverified files for recovery.
     }

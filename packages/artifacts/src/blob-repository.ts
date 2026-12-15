@@ -74,7 +74,7 @@ export async function loadRetainedBlobPaths(
   return new Set(blobs.flatMap((blob) => (blob.path ? [blob.path] : [])));
 }
 
-export async function isBlobPathOwned(
+async function isBlobPathOwned(
   store: ArtifactStore,
   path: string
 ): Promise<boolean> {

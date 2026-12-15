@@ -969,29 +969,18 @@ describe("reliability regressions", () => {
     const before = await publishedFiles(blobs);
     const rev = required(seeded.content).revision;
 
-    const staleStore: ArtifactStore = {
-      commit: async (write) => {
-        await base.commit(write);
-      },
-      findBlobs: (digest) => base.findBlobs(digest),
-      findReferences: (id) => base.findReferences(id),
-      getArtifact: (id) => base.getArtifact(id),
-      getBlob: (id) => base.getBlob(id),
-      getContent: (id) => base.getContent(id),
-      listArtifacts: (query) => base.listArtifacts(query),
-      listBlobs: () => base.listBlobs(),
-      listContents: (artifactId) => base.listContents(artifactId),
-    };
-    const racingStore = interceptCommits(staleStore, async (write, commit) => {
-      await new Artifacts({ files, store: base }).write({
-        artifactId: seeded.id,
-        changes: { put: { "a.txt": { bytes: "concurrent" } } },
-      });
-      await commit(write);
-    });
+    const transactionalRefusal = interceptCommits(base, () =>
+      Promise.reject(
+        new StaleContentError(seeded.id, {
+          contentId: seeded.contentId,
+          revision: rev,
+          updatedAt: required(seeded.content).updatedAt,
+        })
+      )
+    );
     await expect(
       runArtifactTransaction(
-        racingStore,
+        transactionalRefusal,
         (ops) =>
           ops.write({
             artifactId: seeded.id,
@@ -1001,12 +990,51 @@ describe("reliability regressions", () => {
           }),
         { files }
       ),
-      "stale commit rejects"
+      "stale commit on transactional store rejects"
     ).rejects.toBeInstanceOf(StaleContentError);
     expect(
       (await publishedFiles(blobs)).length,
-      "unpublished blob cleaned up on StaleContentError"
+      "unpublished blob cleaned up on transactional StaleContentError"
     ).toBe(before.length);
+
+    const nonTransactionalBase = new MemoryArtifactStore();
+    const { files: nonTxFiles, objects: nonTxObjects } = objectStorage();
+    const nonTransactionalStore: ArtifactStore = {
+      commit: () => Promise.reject(new Error("commit failed")),
+      findBlobs: (hash) => nonTransactionalBase.findBlobs(hash),
+      findReferences: (id) => nonTransactionalBase.findReferences(id),
+      getArtifact: (id) => nonTransactionalBase.getArtifact(id),
+      getBlob: (id) => nonTransactionalBase.getBlob(id),
+      getContent: (id) => nonTransactionalBase.getContent(id),
+      listArtifacts: (query) => nonTransactionalBase.listArtifacts(query),
+      listBlobs: () => nonTransactionalBase.listBlobs(),
+      listContents: (artifactId) =>
+        nonTransactionalBase.listContents(artifactId),
+    };
+    await expect(
+      runArtifactTransaction(
+        nonTransactionalStore,
+        (ops) =>
+          ops.create({
+            entries: { "deferred.txt": { bytes: "left for recover" } },
+            name: "Deferred",
+            type: "text/plain",
+          }),
+        { files: nonTxFiles }
+      ),
+      "non-transactional commit failure rejects"
+    ).rejects.toThrow("commit failed");
+    expect(
+      nonTxObjects.size,
+      "non-transactional store defers failed-commit cleanup to recover()"
+    ).toBe(1);
+    await new Artifacts({
+      files: nonTxFiles,
+      store: nonTransactionalStore,
+    }).recover();
+    expect(nonTxObjects.size, "recover() prunes the deferred orphan file").toBe(
+      0
+    );
 
     class FailsAfterCommit extends MemoryArtifactStore {
       override async commit(
@@ -1154,6 +1182,75 @@ describe("reliability regressions", () => {
       (await artifacts.getContent(second.id))?.state,
       "concurrently frozen content survived sweep"
     ).toBe("frozen");
+
+    const third = await artifacts.revise({
+      artifactId: one.id,
+      changes: { put: { "a.txt": { bytes: "v3" } } },
+      contentId: first,
+      expectedRevision: required(await artifacts.getContent(first)).revision,
+    });
+    await artifacts.select({ artifactId: one.id, contentId: first });
+
+    const touchedSelectRacing = new Artifacts({
+      clock,
+      store: interceptCommits(nonTransactional, async (write, commit) => {
+        await artifacts.select({ artifactId: one.id, contentId: third.id });
+        await commit(write);
+      }),
+    });
+    await expect(
+      touchedSelectRacing.transaction(async (scoped) => {
+        await scoped.rename(one.id, "Renamed before sweep");
+        await scoped.tag(third.id, "keep");
+        await scoped.sweep({ olderThan: clock() + 100 });
+      }),
+      "sweep still enforces stored artifact precondition after earlier rename/tag in same transaction"
+    ).rejects.toBeInstanceOf(StaleContentError);
+    expect(
+      await artifacts.getContent(third.id),
+      "concurrently selected candidate survived touched-row sweep"
+    ).not.toBeNull();
+
+    await artifacts.select({ artifactId: one.id, contentId: first });
+    const touchedFreezeRacing = new Artifacts({
+      clock,
+      store: interceptCommits(nonTransactional, async (write, commit) => {
+        await artifacts.freeze(third.id);
+        await commit(write);
+      }),
+    });
+    await expect(
+      touchedFreezeRacing.transaction(async (scoped) => {
+        await scoped.rename(one.id, "Renamed before sweep");
+        await scoped.tag(third.id, "keep");
+        await scoped.sweep({ olderThan: clock() + 100 });
+      }),
+      "sweep still enforces stored revision precondition after earlier tag in same transaction"
+    ).rejects.toBeInstanceOf(StaleContentError);
+    expect(
+      (await artifacts.getContent(third.id))?.state,
+      "concurrently frozen candidate survived touched-row sweep"
+    ).toBe("frozen");
+
+    const fourth = await artifacts.revise({
+      artifactId: one.id,
+      changes: { put: { "a.txt": { bytes: "v4" } } },
+      contentId: first,
+      expectedRevision: required(await artifacts.getContent(first)).revision,
+    });
+    const uncontended = await artifacts.transaction(async (scoped) => {
+      await scoped.select({ artifactId: one.id, contentId: first });
+      await scoped.tag(fourth.id, "transient");
+      return scoped.sweep({ olderThan: clock() + 100 });
+    });
+    expect(
+      uncontended.contents,
+      "uncontended select+tag+sweep in one transaction still commits cleanly"
+    ).toBe(1);
+    expect(
+      await artifacts.getContent(fourth.id),
+      "uncontended candidate was swept"
+    ).toBeNull();
 
     const { files, objects } = objectStorage();
     const bindingStore = new MemoryArtifactStore();
