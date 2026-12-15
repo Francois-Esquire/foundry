@@ -53,7 +53,20 @@ export function hostCommands(deps: HostCommandDeps) {
       return await (await live(workspace)).snapshot(runs, activities);
     },
     "feed.answer": runNull(true, (h, p) =>
-      h.actions.answer(p.entryId, p.answer)
+      h.actions.answer(
+        p.entryId,
+        p.answer,
+        p.expectedRevision === undefined && p.suspensionId === undefined
+          ? undefined
+          : {
+              ...(p.expectedRevision === undefined
+                ? {}
+                : { expectedRevision: p.expectedRevision }),
+              ...(p.suspensionId === undefined
+                ? {}
+                : { suspensionId: p.suspensionId }),
+            }
+      )
     ),
     "provider.usage": async ({ force, workspace }) =>
       await (await live(workspace)).providerUsage({ force: force === true }),

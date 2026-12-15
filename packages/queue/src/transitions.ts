@@ -1,17 +1,18 @@
 import { sameInstance } from "@foundry/lib/instance-identity";
 import type { JsonValue } from "@foundry/lib/json";
-import type {
-  ErrorShape,
-  Instant,
-  Job,
-  JobId,
-  Lease,
-  PoolName,
-  QueueEvent,
-  QueueOwner,
-  Run,
-  RunId,
-  Suspension,
+import {
+  type ErrorShape,
+  type Instant,
+  isTerminalJob,
+  type Job,
+  type JobId,
+  type Lease,
+  type PoolName,
+  type QueueEvent,
+  type QueueOwner,
+  type Run,
+  type RunId,
+  type Suspension,
 } from "./domain";
 import type { QueueWrite } from "./store/index";
 
@@ -43,6 +44,11 @@ export interface QueuedRunInput {
   readonly pool: PoolName;
 }
 
+export const DEFAULT_POOL_LIMIT = 1;
+
+export const validPoolLimit = (limit: number): boolean =>
+  limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit >= 1);
+
 export const bump = (run: Run, state: Run["state"]): Run => ({
   ...run,
   revision: run.revision + 1,
@@ -57,12 +63,14 @@ export const delayOf = (delayMs: number | undefined): number =>
 
 export const heldBy = (
   run: Run | undefined,
-  lease: Lease
+  lease: Lease,
+  now: Instant
 ): run is Run & { readonly state: { readonly kind: "running" } } =>
   run?.state.kind === "running" &&
   run.state.lease.claimedAt === lease.claimedAt &&
   run.state.lease.generation === lease.generation &&
-  sameInstance(run.state.lease.owner, lease.owner);
+  sameInstance(run.state.lease.owner, lease.owner) &&
+  (run.state.lease.expiresAt === undefined || run.state.lease.expiresAt > now);
 
 export const leaseExpiry = (
   now: Instant,
@@ -340,12 +348,14 @@ export const starting = ({
   job,
   now,
   owner,
+  poolLimit,
   run,
 }: {
   readonly expiresAt?: Instant;
   readonly job: Job;
   readonly now: Instant;
   readonly owner: QueueOwner;
+  readonly poolLimit: number;
   readonly run: Run;
 }): {
   readonly active: Job;
@@ -370,7 +380,11 @@ export const starting = ({
     active,
     change: {
       facts: [{ run: running, type: "run.started" }],
-      write: { jobs: [active], runs: [running] },
+      write: {
+        expected: { poolCapacity: [{ limit: poolLimit, pool: run.pool }] },
+        jobs: [active],
+        runs: [running],
+      },
     },
     running,
   };
@@ -399,7 +413,10 @@ export const resolution = ({
     kind: "queued",
     queuedAt: now,
   });
-  const live = run.state.kind === "suspended";
+  const live =
+    !isTerminalJob(job.state) &&
+    run.state.kind === "suspended" &&
+    run.state.suspensionId === suspension.id;
   return {
     change: {
       facts: [

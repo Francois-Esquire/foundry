@@ -6,7 +6,7 @@ import type { BaseContext } from "@foundry/workflows/executable";
 import type { Executions } from "~/lib/executions";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedEntry } from "~/lib/feed";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { FeedRouter } from "~/lib/feed/route";
 import { feedRouter } from "~/lib/feed/route";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -178,8 +178,12 @@ export class QueuedWorkflows {
     await this.#router.cancelWith(record.step, runId, cancelRun);
   }
 
-  answer(entryId: string, answer: FeedAnswer): Promise<void> {
-    return this.#router.answer(entryId, answer);
+  answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void> {
+    return this.#router.answer(entryId, answer, options);
   }
 
   following(runId: string): boolean {

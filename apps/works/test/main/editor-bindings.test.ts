@@ -768,7 +768,7 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
         await expect(
           imposterClient.call("read", { binding: opened.binding }),
           "different runtime instance cannot reuse claimed binding"
-        ).rejects.toMatchObject({ code: "unauthorized" });
+        ).rejects.toMatchObject({ code: "stale-runtime" });
 
         const watchStream = await docs.client.stream("watch", {
           binding: opened.binding,
@@ -831,7 +831,9 @@ describe("Editor discovery, preferences, bindings, and works.editors.binding", (
             contentId: docs.version.contentId,
             generation: freshContext.installation.generation,
             installationId: moduleInstallationId(docs.mod.id),
-            runtimeInstanceId: runtimeInstanceIdSchema.parse("docs-iso-2"),
+            runtimeInstanceId:
+              freshContext.installation.runtimeInstanceId ??
+              runtimeInstanceIdSchema.parse("docs-iso-2"),
           },
           EDITOR_CAPABILITIES
         );

@@ -308,14 +308,6 @@ describe("a dispatched run that moves between engine generations", () => {
     expect(started.status).toBe("queued");
 
     const second = await switchFrom(fixture, first, 1);
-    await whenLogged(fixture, `hold2 ${String(second)}`);
-    expect(await workspace.getRun(started.runId)).toMatchObject({
-      kind: "workflow",
-      name: "hold2",
-      runId: started.runId,
-      status: "running",
-    });
-
     const generations = readProcessGenerations(fixture.machine.state);
     const retired = generations.find((generation) => generation.pid === first);
     expect(retired?.role).toBe("retiring");
@@ -336,7 +328,13 @@ describe("a dispatched run that moves between engine generations", () => {
           line.includes("retired engine generation") && line.includes("died")
       )
     ).toBe(false);
-    expect((await workspace.getRun(started.runId)).status).toBe("running");
+    await whenLogged(fixture, `hold2 ${String(second)}`);
+    expect(await workspace.getRun(started.runId)).toMatchObject({
+      kind: "workflow",
+      name: "hold2",
+      runId: started.runId,
+      status: "running",
+    });
 
     openGate(2, fixture);
     await vi.waitFor(
@@ -395,6 +393,9 @@ describe("a dispatched run that moves between engine generations", () => {
     expect(started.status).toBe("queued");
 
     await switchFrom(fixture, first, 1);
+    openGate(1, fixture);
+    expect((await holding).value).toBe(first);
+    await gone(first);
     const finished = await vi.waitFor(
       async () => {
         const read = await workspace.getRun(started.runId);
@@ -407,10 +408,6 @@ describe("a dispatched run that moves between engine generations", () => {
     expect(finished.session?.id).toBe(started.session?.id);
     expect(finished.text).toContain("Answer briefly.");
     expect(finished.text).toContain("Carry on after the switch");
-
-    openGate(1, fixture);
-    expect((await holding).value).toBe(first);
-    await gone(first);
     expect((await workspace.getRun(started.runId)).status).toBe("completed");
   }, 150_000);
 });

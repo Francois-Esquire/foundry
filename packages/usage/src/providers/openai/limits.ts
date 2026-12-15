@@ -70,9 +70,15 @@ const connect = (child: CodexProcess) => {
     }
     pending.clear();
   };
+  rl.on("error", () => fail(new Error("Codex app-server stdout failed.")));
   const write = (message: unknown) => {
-    if (!closed) {
+    if (closed || child.stdin.destroyed || child.stdin.writableEnded) {
+      return;
+    }
+    try {
       child.stdin.write(`${JSON.stringify(message)}\n`);
+    } catch {
+      fail(new Error("Codex app-server stopped reading."));
     }
   };
   rl.on("line", (line) => {
@@ -284,9 +290,10 @@ const windowsOf = (
     if (!finite(reported.usedPercent)) {
       continue;
     }
-    const mins = finite(reported.windowDurationMins)
-      ? reported.windowDurationMins
-      : fallback;
+    const mins =
+      finite(reported.windowDurationMins) && reported.windowDurationMins > 0
+        ? reported.windowDurationMins
+        : fallback;
     windows.push(
       windowOf(mins, {
         resetsAt: dateFrom(reported.resetsAt),

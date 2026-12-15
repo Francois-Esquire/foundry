@@ -822,7 +822,18 @@ describe("store events", () => {
           { dependsOnId: b.id, taskId: c.id },
         ],
       },
-      tasks: [{ after: null, before: b, id: b.id }],
+      tasks: [
+        {
+          after: {
+            ...c,
+            revision: c.revision + 1,
+            updatedAt: expect.any(Number),
+          },
+          before: c,
+          id: c.id,
+        },
+        { after: null, before: b, id: b.id },
+      ],
     });
   });
 
@@ -844,6 +855,7 @@ describe("store events", () => {
       "re-pathed"
     ).toEqual([
       [rootA?.id, "000002000001"],
+      [rootB?.id, "000002"],
       [childA?.id, "000002000001000001"],
       [grandA?.id, "000002000001000001000001"],
     ]);
@@ -1130,7 +1142,11 @@ describe.each(sharedStores)(
       expect(rootC.scope, "created in C carries scope").toBe("ws-c");
       expect(rootB.scope, "created in B carries scope").toBe("ws-b");
 
-      expect(await wsB.get(rootC.id), "get across scopes").toEqual(rootC);
+      expect(await wsB.get(rootC.id), "get across scopes").toMatchObject({
+        ...rootC,
+        revision: rootC.revision + 1,
+        updatedAt: expect.any(Number),
+      });
       const treeFromB = await wsB.get(rootC.id, { depth: 2 });
       expect(
         treeFromB?.subtasks?.map((t) => [t.id, t.subtasks?.map((c) => c.id)]),

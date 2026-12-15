@@ -772,5 +772,46 @@ describe("the models.dev feed", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(asked.length, "stopped after dispose").toBe(count);
     expect(feed.current(), "still nothing").toBe(undefined);
+
+    const redirected = createModelsDevFeed({
+      fetch: fakeFetch(async () => new Response(null, { status: 302 })),
+      retryFirstMs: 60_000,
+    });
+    expect(await redirected.loaded, "redirect refused").toBe(undefined);
+    redirected.dispose();
+
+    const syncThrow = createModelsDevFeed({
+      fetch: fakeFetch(() => {
+        throw new Error("sync transport boom");
+      }),
+      retryFirstMs: 60_000,
+    });
+    expect(await syncThrow.loaded, "sync throw handled").toBe(undefined);
+    syncThrow.dispose();
+
+    const protoPayload = JSON.parse(
+      '{"models":{"__proto__/evil":{},"constructor/x":{}},"providers":{"__proto__":{"models":{"evil":{"cost":{"input":1,"output":2}}}}}}'
+    ) as unknown;
+    const protoCatalog = modelsDevCatalog(protoPayload);
+    expect(protoCatalog).toBeDefined();
+    expect(Object.getPrototypeOf(protoCatalog)).toBeNull();
+
+    const syncUsage = createUsage({ clock: () => NOW });
+    syncUsage.add({
+      history: () => {
+        throw new Error("sync history throw");
+      },
+      limits: () => {
+        throw new Error("sync limits throw");
+      },
+      name: "sync-fail",
+    });
+    const syncSnap = await syncUsage.query("sync-fail", { since: NOW });
+    expect(syncSnap.failed, "sync limits throw captured").toContain(
+      "sync limits throw"
+    );
+    expect(syncSnap.consumptionFailed, "sync history throw captured").toContain(
+      "sync history throw"
+    );
   });
 });

@@ -17,6 +17,7 @@ import type {
   Factory,
 } from "./definitions";
 import { runEffectPromise } from "./effect-interop";
+import { getOwnEntry } from "./own-entry";
 import type {
   ChannelMessage,
   Channels,
@@ -40,8 +41,10 @@ import type {
 } from "./slices/snapshot";
 import { Snapshot } from "./slices/snapshot";
 import type { StepContext, StepSpec } from "./step-context";
+import { assertSerializable, pipeSource } from "./step-io";
+import type { SuspensionResolveOptions } from "./suspension-key";
 import type { Bail, Unsubscribe } from "./types";
-import { isBail, NonSerializableValueError, StepBailError } from "./types";
+import { isBail, StepBailError } from "./types";
 
 export type { StepContext, StepSpec } from "./step-context";
 // biome-ignore lint/performance/noBarrelFile: Preserve the declared @foundry/workflows/step compatibility API.
@@ -86,6 +89,7 @@ export abstract class Step<
     | AsyncGenerator<unknown, O | Bail<unknown>, unknown>;
 
   readonly #children: Step[] = [];
+  #dynamicChildStart: number | undefined;
 
   readonly #runtime: StepRuntime<I, X> | undefined;
   #definitionPlan: LeafDefinitionPlan<I, O, X> | undefined;
@@ -414,6 +418,36 @@ export abstract class Step<
   }
 
   /** @internal */
+  detachAbortTree(): void {
+    if (this.#substrate === undefined) {
+      return;
+    }
+    this.#substrate.executable.detachParentAbort();
+    for (const child of this.#children) {
+      child.detachAbortTree();
+    }
+  }
+
+  /** @internal */
+  beginAttempt(): void {
+    this.#ensureSubstrate();
+    if (this.#dynamicChildStart === undefined) {
+      this.#dynamicChildStart = this.#children.length;
+    } else {
+      for (let i = this.#dynamicChildStart; i < this.#children.length; i += 1) {
+        const stale = this.#children[i];
+        if (stale !== undefined) {
+          if (!stale.isTerminal) {
+            stale.executable.abort("attempt-replaced");
+          }
+          stale.detachAbortTree();
+        }
+      }
+      this.#children.length = this.#dynamicChildStart;
+    }
+  }
+
+  /** @internal */
   get clock(): ClockSlot {
     return this.#requireRuntime().clock;
   }
@@ -530,17 +564,20 @@ export abstract class Step<
     return this.executable.config;
   }
 
-  get status(): StepStatus {
+  #ownStepSnapshot(): StepSnapshot | undefined {
     const state = Effect.runSync(this.snapshot.current);
-    const key = this.path.join(".");
-    return state.steps[key]?.status ?? "pending";
+    return getOwnEntry(state.steps, this.path.join("."));
+  }
+
+  get status(): StepStatus {
+    return this.#ownStepSnapshot()?.status ?? "pending";
   }
 
   /** @internal */
   get #statusChanges(): Stream.Stream<StepStatus> {
     const key = this.path.join(".");
     return this.snapshot.stepsChanges.pipe(
-      Stream.map((steps) => steps[key]?.status ?? "pending"),
+      Stream.map((steps) => getOwnEntry(steps, key)?.status ?? "pending"),
       Stream.changes
     );
   }
@@ -550,9 +587,7 @@ export abstract class Step<
   }
 
   get output(): O | undefined {
-    const state = Effect.runSync(this.snapshot.current);
-    const key = this.path.join(".");
-    return state.steps[key]?.output as O | undefined;
+    return this.#ownStepSnapshot()?.output as O | undefined;
   }
 
   /** @internal */
@@ -576,9 +611,7 @@ export abstract class Step<
   }
 
   get progress(): number {
-    const state = Effect.runSync(this.snapshot.current);
-    const key = this.path.join(".");
-    return state.steps[key]?.progress ?? 0;
+    return this.#ownStepSnapshot()?.progress ?? 0;
   }
 
   set progress(value: number) {
@@ -656,7 +689,7 @@ export abstract class Step<
 
   /** @internal */
   #resolve(name: string, value: unknown): Effect.Effect<void> {
-    return this.executable.resolve(name, value);
+    return this.executable.resolve(name, value).pipe(Effect.asVoid);
   }
 
   resolve(name: string, value: unknown): Promise<void> {
@@ -669,16 +702,20 @@ export abstract class Step<
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
   ): Promise<void> {
     return runEffectPromise(
-      this.executable.resolveOccurrence(
-        stepPath,
-        name,
-        occurrence,
-        value,
-        correlationId
-      )
+      this.executable
+        .resolveOccurrence(
+          stepPath,
+          name,
+          occurrence,
+          value,
+          correlationIdOrOptions,
+          options
+        )
+        .pipe(Effect.asVoid)
     );
   }
 
@@ -726,9 +763,7 @@ export abstract class Step<
 
   /** @internal */
   #attemptFromSnapshot(): number {
-    const state = Effect.runSync(this.snapshot.current);
-    const key = this.path.join(".");
-    return state.steps[key]?.attempt ?? 0;
+    return this.#ownStepSnapshot()?.attempt ?? 0;
   }
 
   emit(type: string, payload?: unknown): void {
@@ -767,7 +802,7 @@ export abstract class Step<
       });
       return;
     }
-    Step.#assertSerializable(value, `${this.name}.write`);
+    assertSerializable(value, `${this.name}.write`);
     this.#s.channels.chunks.push({
       at: this.#s.channels.nowIso(),
       path: this.path,
@@ -776,70 +811,10 @@ export abstract class Step<
     });
   }
 
-  async pipe<T>(source: ReadableStream<T> | AsyncIterable<T>): Promise<void> {
-    if (this.signal.aborted) {
-      return;
-    }
-
-    if (source instanceof ReadableStream) {
-      const reader = source.getReader();
-      const onAbort = (): void => {
-        reader.cancel().catch(() => undefined);
-      };
-      this.signal.addEventListener("abort", onAbort);
-      try {
-        while (!this.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) {
-            return;
-          }
-          this.write(value);
-        }
-      } finally {
-        this.signal.removeEventListener("abort", onAbort);
-        releaseReader(reader);
-      }
-      return;
-    }
-
-    const iter: AsyncIterator<T> = source[Symbol.asyncIterator]();
-    const onAbort = (): void => {
-      iter.return?.().catch(() => undefined);
-    };
-    this.signal.addEventListener("abort", onAbort);
-    try {
-      while (!this.signal.aborted) {
-        const result = await iter.next();
-        if (result.done) {
-          return;
-        }
-        this.write(result.value);
-      }
-    } finally {
-      this.signal.removeEventListener("abort", onAbort);
-    }
-  }
-
-  /** @internal */
-  static #assertSerializable(value: unknown, where: string): void {
-    if (value === undefined) {
-      return;
-    }
-    let serialized: string | undefined;
-    try {
-      serialized = JSON.stringify(value);
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      throw new NonSerializableValueError(
-        `${where}: value is not JSON-serializable (${reason})`,
-        { cause: err }
-      );
-    }
-    if (serialized === undefined) {
-      throw new NonSerializableValueError(
-        `${where}: value is not JSON-serializable (JSON.stringify returned undefined)`
-      );
-    }
+  pipe<T>(source: ReadableStream<T> | AsyncIterable<T>): Promise<void> {
+    return pipeSource(source, this.signal, (value) => {
+      this.write(value);
+    });
   }
 
   get state(): SnapshotState {
@@ -916,7 +891,7 @@ export abstract class Step<
         ...(input === undefined ? {} : { input }),
         ...(ctxExtension === undefined ? {} : { ctxExtension }),
         assertResult: (value) => {
-          Step.#assertSerializable(value, `${this.#specName}.complete`);
+          assertSerializable(value, `${this.#specName}.complete`);
         },
         stepMode: true,
       }
@@ -958,14 +933,5 @@ class RuntimeStep<
     | Promise<O | Bail<unknown>>
     | AsyncGenerator<unknown, O | Bail<unknown>, unknown> {
     return this.#body.call(this, input, context);
-  }
-}
-
-function releaseReader(reader: { releaseLock(): void }): void {
-  try {
-    reader.releaseLock();
-  } catch {
-    // biome-ignore lint/complexity/noUselessReturn: End the best-effort operation on failure.
-    return;
   }
 }

@@ -54,8 +54,11 @@ export function isBail<E>(value: unknown): value is Bail<E> {
 export class StepBailError extends Error {
   readonly bail: Bail<unknown>;
   readonly stepName: string;
-  constructor(stepName: string, bailResult: Bail<unknown>) {
-    super(`Step "${stepName}" bailed: ${JSON.stringify(bailResult.error)}`);
+  constructor(stepName: string, bailResult: Bail<unknown>, message?: string) {
+    super(
+      message ??
+        `Step "${stepName}" bailed: ${JSON.stringify(bailResult.error)}`
+    );
     this.name = "StepBailError";
     this.stepName = stepName;
     this.bail = bailResult;

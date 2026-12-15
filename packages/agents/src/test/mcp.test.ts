@@ -348,10 +348,10 @@ describe("a live stdio echo server", () => {
       {
         args: [
           "-e",
-          `require("node:fs").writeFileSync(${JSON.stringify(said)}, JSON.stringify({ custom: process.env.CUSTOM, owner: process.env.${SPAWN_OWNER_ENV}, pid: process.pid, record: process.env.${SPAWN_RECORD_ENV}, term: process.env.TERM })); setInterval(() => undefined, 1000);`,
+          `require("node:fs").writeFileSync(${JSON.stringify(said)}, JSON.stringify({ custom: process.env.CUSTOM, home: process.env.HOME, owner: process.env.${SPAWN_OWNER_ENV}, pid: process.pid, record: process.env.${SPAWN_RECORD_ENV}, term: process.env.TERM })); setInterval(() => undefined, 1000);`,
         ],
         command: process.execPath,
-        env: { CUSTOM: "given" },
+        env: { CUSTOM: "given", HOME: "/custom/mcp-home" },
         kind: "stdio",
       },
       {}
@@ -364,6 +364,7 @@ describe("a live stdio echo server", () => {
       const child = JSON.parse(readFileSync(said, "utf8"));
       expect(child, "child environment").toEqual({
         custom: "given",
+        home: "/custom/mcp-home",
         owner: `owner ${dir}`,
         pid: child.pid,
         record: dir,

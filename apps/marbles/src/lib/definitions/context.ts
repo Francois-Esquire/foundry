@@ -326,6 +326,7 @@ async function suspendFor(
     key: parsed.data.key ?? `ask:${occurrence}`,
   };
   const resolution = await ctx.suspend<unknown>({
+    ...(raw.mode === "approval" ? { bindRequest: true } : {}),
     ...(correlationId === undefined ? {} : { correlationId }),
     kind: FEED_INPUT_KIND,
     name: parsed.data.key

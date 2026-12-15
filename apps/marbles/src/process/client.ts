@@ -796,8 +796,18 @@ function remoteWorkspace(
   };
   return {
     actions: {
-      answer: (entryId, answer) =>
-        send("feed.answer", { answer, entryId, workspace: id }),
+      answer: (entryId, answer, options) =>
+        send("feed.answer", {
+          answer,
+          entryId,
+          ...(options?.expectedRevision === undefined
+            ? {}
+            : { expectedRevision: options.expectedRevision }),
+          ...(options?.suspensionId === undefined
+            ? {}
+            : { suspensionId: options.suspensionId }),
+          workspace: id,
+        }),
       launch: async (name, input) =>
         (
           await command("runs.launch", {

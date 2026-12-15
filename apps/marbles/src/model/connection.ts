@@ -2,7 +2,7 @@ import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { InputValues } from "~/lib/definitions/inputs";
 import type { DefinitionEntry } from "~/lib/definitions/registry";
 import type { SessionRef } from "~/lib/definitions/types";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { StepInput } from "~/lib/runs/step-work";
 import type { PendingApprovalSummary } from "~/lib/sandbox/interactions";
@@ -54,7 +54,11 @@ interface RunControls {
 }
 
 export interface WorkspaceActions {
-  answer(entryId: string, answer: FeedAnswer): Promise<void>;
+  answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void>;
   launch(name: string, input: InputValues | undefined): Promise<string>;
   readonly runs: RunControls;
 }

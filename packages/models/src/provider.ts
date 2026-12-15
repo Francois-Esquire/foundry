@@ -46,11 +46,22 @@ export interface Provider {
   readonly turnLimit?: TurnLimit;
 }
 
+const RAW_TEXT_GENERATORS = new WeakMap<TextGenerator, TextGenerator>();
+
+export function rawTextGenerator(generator: TextGenerator): TextGenerator {
+  return RAW_TEXT_GENERATORS.get(generator) ?? generator;
+}
+
 export function providerTextGenerator(
   provider: Pick<Provider, "defaults" | "id" | "models">,
   openLanguageModel: (modelId: string) => LanguageModelV4
 ): TextGenerator {
-  return languageModelTextGenerator((modelId) => {
+  const raw = languageModelTextGenerator((modelId) =>
+    openLanguageModel(
+      modelId ?? catalogRow(provider as Provider, "text").modelId
+    )
+  );
+  const generator = languageModelTextGenerator((modelId) => {
     if (modelId !== undefined) {
       const row = provider.models.find(
         (entry) => entry.kind === "text" && entry.id === modelId
@@ -59,6 +70,8 @@ export function providerTextGenerator(
     }
     return openLanguageModel(catalogRow(provider as Provider, "text").modelId);
   });
+  RAW_TEXT_GENERATORS.set(generator, raw);
+  return generator;
 }
 
 export function fromSdk(

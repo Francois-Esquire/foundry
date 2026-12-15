@@ -90,6 +90,17 @@ export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
                   [...current.jobs.values()].find(
                     (job) => job.policy.idempotencyKey === key
                   )?.id,
+                poolOf: (name) => current.pools.get(name),
+                runningInPool: (name) => {
+                  let count = 0;
+                  for (const run of current.runs.values()) {
+                    if (run.state.kind === "running" && run.pool === name) {
+                      count += 1;
+                    }
+                  }
+                  return count;
+                },
+                runOf: (id) => current.runs.get(id),
                 runRevision: (id) => current.runs.get(id)?.revision,
                 suspensionRevision: (id) =>
                   current.suspensions.get(id)?.revision,
@@ -101,7 +112,7 @@ export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
             (conflict) =>
               conflict === undefined
                 ? Effect.void
-                : Effect.fail(new WriteConflictError({ id: conflict }))
+                : Effect.fail(new WriteConflictError(conflict))
           ),
         getJob: (id) => read((current) => current.jobs.get(id)),
         getRun: (id) => read((current) => current.runs.get(id)),

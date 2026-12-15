@@ -1253,6 +1253,7 @@ it("a workflow continuing another workflow's session keeps its unrecorded turn: 
   const usageStore = await failingUsage(() => failing);
   const first = await startEngine({
     collect: [helper, creator, consumer],
+    pools: { default: 2 },
     print: () => undefined,
     sessions,
     state,
@@ -1262,6 +1263,7 @@ it("a workflow continuing another workflow's session keeps its unrecorded turn: 
   await wait.ready;
   const other = await startEngine({
     collect: [helper, creator, consumer],
+    pools: { default: 2 },
     print: () => undefined,
     sessions,
     state,

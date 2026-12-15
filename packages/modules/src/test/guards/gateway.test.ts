@@ -1,11 +1,15 @@
 import {
+  createModuleCapabilityCatalog,
   createModuleGateway,
   createModuleGatewayRuntimeDispatcher,
+  generateModuleGatewayClient,
   type ModuleCapabilityProvider,
   ModuleGatewayContractError,
   type ModuleGatewayDispatchResult,
   type ModuleGatewayInvocationFrame,
 } from "@foundry/modules/gateway";
+import { buildModuleSdkPack } from "@foundry/modules/sdk";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import {
   RecordingTransport,
@@ -15,6 +19,7 @@ import {
   trackedSignal,
   unaryProvider,
 } from "../helpers/gateway-host";
+import { packFile } from "../helpers/gateway-sdk";
 
 describe("gateway", () => {
   const NOTIFY = { alias: "notify", capability: "platform.notifications" };
@@ -367,5 +372,100 @@ describe("gateway", () => {
         reason: "done",
       });
     }
+  });
+
+  it("emits valid TypeScript for hyphenated capability aliases", async () => {
+    const catalog = createModuleCapabilityCatalog({
+      generation: 1,
+      registrations: [
+        unaryProvider("platform.notifications", () => Promise.resolve({}))
+          .registration,
+        streamProvider("platform.activity", async function* none() {
+          yield* [];
+        }).registration,
+      ],
+    });
+    const manifest = {
+      capabilities: [
+        {
+          alias: "my-tool",
+          capability: "platform.notifications",
+          reason: "Notify.",
+          version: 1,
+        },
+        {
+          alias: "live-events",
+          capability: "platform.activity",
+          reason: "Stream.",
+          version: 1,
+        },
+      ],
+      compatibility: { gateway: "1", runtime: "bun@1" },
+      format: "foundry.module/1",
+      program: { entry: "outputs/program/index.js" },
+      views: {},
+    };
+    const generated = generateModuleGatewayClient({ catalog, manifest });
+    expect(generated, "quoted hyphenated interface keys").toContain(
+      '  readonly "my-tool": {'
+    );
+    expect(generated, "quoted hyphenated binding keys").toContain(
+      '    "live-events": Object.freeze({'
+    );
+
+    const pack = await buildModuleSdkPack();
+    const files = new Map<string, string>([
+      ["/virtual/gateway.ts", generated],
+      [
+        "/virtual/use.ts",
+        `import type { GatewayClient } from "@foundry/module-sdk";
+import { bindModuleGateway } from "./gateway";
+
+export async function run(client: GatewayClient): Promise<void> {
+  const gateway = bindModuleGateway(client);
+  await gateway["my-tool"].call({});
+  for await (const event of gateway["live-events"].observe({})) {
+    void event;
+  }
+}
+`,
+      ],
+      ["/virtual/sdk/index.d.ts", packFile(pack, "dist/index.d.ts")],
+    ]);
+    const options: ts.CompilerOptions = {
+      lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      noEmit: true,
+      paths: { "@foundry/module-sdk": ["/virtual/sdk/index.d.ts"] },
+      strict: true,
+      target: ts.ScriptTarget.ES2022,
+    };
+    const host = ts.createCompilerHost(options);
+    const readFile = host.readFile.bind(host);
+    const fileExists = host.fileExists.bind(host);
+    const directoryExists = host.directoryExists?.bind(host);
+    host.readFile = (filePath) => files.get(filePath) ?? readFile(filePath);
+    host.fileExists = (filePath) => files.has(filePath) || fileExists(filePath);
+    host.directoryExists = (directory) =>
+      directory === "/virtual" ||
+      directory === "/virtual/sdk" ||
+      Boolean(directoryExists?.(directory));
+    host.getSourceFile = (filePath, languageVersion) => {
+      const content = host.readFile(filePath);
+      return content === undefined
+        ? undefined
+        : ts.createSourceFile(filePath, content, languageVersion, true);
+    };
+    const program = ts.createProgram({
+      host,
+      options,
+      rootNames: ["/virtual/gateway.ts", "/virtual/use.ts"],
+    });
+    const diagnostics = ts
+      .getPreEmitDiagnostics(program)
+      .filter((d) => d.category === ts.DiagnosticCategory.Error)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
+    expect(diagnostics, "strict TypeScript diagnostics").toEqual([]);
   });
 });

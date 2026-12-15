@@ -126,7 +126,9 @@ export class Authorization {
 
   constructor(options: AuthorizationOptions, binding?: InternalBinding) {
     this.#store = options.store;
-    this.durability = options.store.durability ?? "commit";
+    this.durability =
+      options.store.durability ??
+      (binding?.defaultEffects === undefined ? "commit" : "host");
     this.#clock = options.clock ?? systemClock;
     this.#generateId =
       options.generateId ?? ((prefix) => `${prefix}_${crypto.randomUUID()}`);
@@ -142,6 +144,11 @@ export class Authorization {
   }
 
   within(store: AuthorizationStore, effects?: CommitEffects): Authorization {
+    if (effects !== undefined && store.durability === "commit") {
+      throw new AuthorizationStateError(
+        "within() cannot bind CommitEffects to a commit-durable store; omit durability or set durability to 'host'"
+      );
+    }
     return new Authorization(
       {
         clock: this.#clock,
@@ -463,8 +470,7 @@ export class Authorization {
   async deny(grantId: GrantId, input: DenyGrantInput): Promise<Grant> {
     const effects = this.#resolveEffects(input.effects);
     assertNonEmptyText(input.reason, "reason");
-    const now = this.#clock();
-    const updated = await this.#inTransaction(async (view) => {
+    const { now, updated } = await this.#inTransaction(async (view) => {
       const existing = await view.getGrant(grantId);
       if (existing === null) {
         throw new AuthorizationNotFoundError("grant", grantId);
@@ -474,22 +480,23 @@ export class Authorization {
           `Cannot deny grant ${grantId} in state ${existing.state}`
         );
       }
+      const at = this.#clock();
       const denied: Grant = {
         ...existing,
         deniedBy: {
           approver: input.approver,
-          at: now,
+          at,
           reason: input.reason,
         },
         revision: nextRevision(existing.revision),
         state: "denied",
-        updatedAt: now,
+        updatedAt: at,
       };
       await view.commit({
         expectedGrantRevisions: { [existing.id]: existing.revision },
         putGrants: [denied],
       });
-      return denied;
+      return { now: at, updated: denied };
     });
 
     this.#scheduleEvents(
@@ -509,11 +516,11 @@ export class Authorization {
         : (reasonOrOptions ?? {});
     const effects = this.#resolveEffects(options.effects);
 
-    const now = this.#clock();
-    const revokedIds = await this.#inTransaction(async (view) => {
+    const { now, revokedIds } = await this.#inTransaction(async (view) => {
       const matched = await selectRevocationTargets(view, target);
+      const at = this.#clock();
       if (matched.length === 0) {
-        return [];
+        return { now: at, revokedIds: [] };
       }
       const expectedGrantRevisions = Object.create(null) as Record<
         GrantId,
@@ -524,19 +531,19 @@ export class Authorization {
         return {
           ...grant,
           revision: nextRevision(grant.revision),
-          revokedAt: now,
+          revokedAt: at,
           ...(options.reason === undefined
             ? {}
             : { revokedReason: options.reason }),
           state: "revoked",
-          updatedAt: now,
+          updatedAt: at,
         };
       });
       await view.commit({
         expectedGrantRevisions,
         putGrants: updated,
       });
-      return updated.map((grant) => grant.id);
+      return { now: at, revokedIds: updated.map((grant) => grant.id) };
     });
 
     if (revokedIds.length > 0) {
@@ -557,30 +564,32 @@ export class Authorization {
 
   async restrict(input: AddRestrictionInput): Promise<Restriction> {
     const effects = this.#resolveEffects(input.effects);
-    validateScope(input.scope);
+    validateScope(input.scope, "restrictive");
     assertNonEmptyText(input.reason, "reason");
-    const now = this.#clock();
-    const restriction: Restriction = {
-      ...(input.appliesUnder === undefined
-        ? {}
-        : { appliesUnder: input.appliesUnder }),
-      createdAt: now,
-      ...(input.holder === undefined ? {} : { holder: input.holder }),
-      id: input.id ?? this.#nextRestrictionId(),
-      kind: input.kind,
-      reason: input.reason,
-      revision: INITIAL_REVISION,
-      scope: input.scope,
-      updatedAt: now,
-    };
 
-    await this.#inTransaction(async (view) => {
-      if ((await view.getRestriction(restriction.id)) !== null) {
+    const { now, restriction } = await this.#inTransaction(async (view) => {
+      const id = input.id ?? this.#nextRestrictionId();
+      if ((await view.getRestriction(id)) !== null) {
         throw new AuthorizationValidationError(
-          `Restriction id ${restriction.id} already exists`
+          `Restriction id ${id} already exists`
         );
       }
-      await view.commit({ putRestrictions: [restriction] });
+      const at = this.#clock();
+      const created: Restriction = {
+        ...(input.appliesUnder === undefined
+          ? {}
+          : { appliesUnder: input.appliesUnder }),
+        createdAt: at,
+        ...(input.holder === undefined ? {} : { holder: input.holder }),
+        id,
+        kind: input.kind,
+        reason: input.reason,
+        revision: INITIAL_REVISION,
+        scope: input.scope,
+        updatedAt: at,
+      };
+      await view.commit({ putRestrictions: [created] });
+      return { now: at, restriction: created };
     });
 
     this.#scheduleEvents(
@@ -595,14 +604,14 @@ export class Authorization {
     options: LiftRestrictionOptions = {}
   ): Promise<void> {
     const effects = this.#resolveEffects(options.effects);
-    const now = this.#clock();
-    const existed = await this.#inTransaction(async (view) => {
+    const { existed, now } = await this.#inTransaction(async (view) => {
       const existing = await view.getRestriction(id);
+      const at = this.#clock();
       if (existing === null) {
-        return false;
+        return { existed: false, now: at };
       }
       await view.commit({ deleteRestrictions: [id] });
-      return true;
+      return { existed: true, now: at };
     });
 
     if (existed) {
@@ -846,7 +855,9 @@ export class Authorization {
     for (const id of uniqueIds(grantPath)) {
       const member = grantMap.get(id);
       if (member === undefined) {
-        continue;
+        throw new AuthorizationStateError(
+          `Grant path member ${id} is missing from transaction snapshot`
+        );
       }
       expectedGrantRevisions[member.id] = member.revision;
       if (member.usesRemaining === undefined) {

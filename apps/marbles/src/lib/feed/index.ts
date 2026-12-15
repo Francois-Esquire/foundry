@@ -59,7 +59,9 @@ export interface FeedSource {
 interface InputState {
   readonly answer?: string;
   readonly note?: string;
+  readonly revision?: number;
   readonly status: InputStatus;
+  readonly suspensionId?: string;
 }
 
 export interface FeedPublisher {
@@ -87,9 +89,11 @@ const feedMetadataSchema = z.object({
       mode: z.enum(ASK_MODES).optional(),
       note: z.string().optional(),
       pid: z.number().int().optional(),
+      revision: z.number().int().nonnegative().optional(),
       sessionId: z.string().optional(),
       started: z.string().nullable().optional(),
       status: z.enum(INPUT_STATUSES),
+      suspensionId: z.string().min(1).optional(),
     })
     .optional(),
   key: z.string(),
@@ -320,7 +324,10 @@ export function feedPublisher(
         publish(
           {
             body: question.body,
-            id: `ask:${question.key}`,
+            id:
+              state.suspensionId === undefined
+                ? `ask:${question.key}`
+                : `ask:${question.key}:${state.suspensionId}`,
             input,
             key: question.key,
             kind: "input",

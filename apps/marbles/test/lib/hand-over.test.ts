@@ -52,6 +52,13 @@ it("hands its queued runs to the next engine, which runs them, while its running
       "handed to the next engine generation"
     );
   }
+  expect(old.executions.get(running.id)?.status).toBe("running");
+
+  finish.open();
+  expect(await running.result).toBe("old");
+  await ended;
+  expect((await storedExecution(state, running.id))?.status).toBe("complete");
+
   await vi.waitFor(
     async () => {
       for (const run of queued) {
@@ -61,12 +68,6 @@ it("hands its queued runs to the next engine, which runs them, while its running
     { timeout: 5000 }
   );
   expect(ran).toEqual(["old:1", "next:2", "next:3"]);
-  expect(old.executions.get(running.id)?.status).toBe("running");
-
-  finish.open();
-  expect(await running.result).toBe("old");
-  await ended;
-  expect((await storedExecution(state, running.id))?.status).toBe("complete");
 });
 
 it("refuses a top-level launch once it has begun to retire, as moving to the next engine", async () => {

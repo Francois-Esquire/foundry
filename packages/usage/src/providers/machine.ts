@@ -29,9 +29,10 @@ export const childEnv = (
   drop: readonly string[],
   set: Readonly<Record<string, string>> = {}
 ): Record<string, string> => {
+  const dropped = new Set(drop.map((key) => key.toUpperCase()));
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && !drop.includes(key)) {
+    if (value !== undefined && !dropped.has(key.toUpperCase())) {
       result[key] = value;
     }
   }

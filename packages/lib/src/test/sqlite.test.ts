@@ -1,3 +1,4 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
   assertScope,
   batches,
@@ -11,11 +12,13 @@ import {
   rowBatches,
   SQLITE_D1_MAX_PARAMETERS,
   SQLITE_MAX_PARAMETERS,
+  type SqliteSyncDatabase,
   sqliteBytes,
   storableNumber,
   storableText,
   UNSTORABLE_TEXT,
   whyUnstorable,
+  writeTransaction,
 } from "@foundry/lib/sqlite";
 import {
   execInAnotherProcess,
@@ -24,6 +27,7 @@ import {
 } from "@foundry/lib/testing";
 import { asc, eq, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
+import { drizzle as drizzleSync } from "drizzle-orm/sql-js";
 import {
   foreignKey,
   index,
@@ -35,7 +39,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 const items = sqliteTable(
   "items",
@@ -54,6 +58,7 @@ const items = sqliteTable(
 );
 
 const COLUMNS = 5;
+const LOCKED_ERROR = /locked|busy/i;
 
 interface Item {
   readonly count: number;
@@ -273,6 +278,143 @@ describe("a file database other connections and processes share", () => {
         .execute("SELECT count(*) AS n FROM items"),
       "raw client"
     ).toMatchObject({ rows: [{ n: 2 }] });
+  });
+
+  it("runs writeTransaction with an immediate write lock, rollback, and nested savepoints", async () => {
+    const db = await databases.open();
+    const path = databases.path(db);
+
+    let externalAttempt: string | undefined;
+    const saved = await writeTransaction(db, async (tx) => {
+      // Even before any write runs, BEGIN IMMEDIATE already holds the write lock.
+      externalAttempt = execInAnotherProcess(path, [
+        "BEGIN IMMEDIATE",
+        "INSERT INTO items (scope, id, item_count, data, note) VALUES ('s', 'ext', 1, x'01', 'ext')",
+        "COMMIT",
+      ]);
+      await tx.insert(items).values(item("s", 1));
+      await expect(
+        writeTransaction(tx, async (nested) => {
+          await nested.insert(items).values(item("s", 2));
+          throw new Error("inner rollback");
+        }),
+        "nested savepoint rolls back"
+      ).rejects.toThrow("inner rollback");
+      return "ok";
+    });
+    expect(saved, "returned value").toBe("ok");
+    expect(externalAttempt, "external writer blocked immediately").toMatch(
+      LOCKED_ERROR
+    );
+    expect(
+      (await db.select().from(items)).map((row) => row.id),
+      "outer committed, inner rolled back"
+    ).toEqual(["item-001"]);
+
+    await expect(
+      writeTransaction(db, async (tx) => {
+        await tx.insert(items).values(item("s", 3));
+        throw new Error("outer rollback");
+      }),
+      "outer rolls back on error"
+    ).rejects.toThrow("outer rollback");
+    expect(
+      (await db.select().from(items)).map((row) => row.id),
+      "rolled back write absent"
+    ).toEqual(["item-001"]);
+
+    const inferredCount: number = await writeTransaction(db, async () => 42);
+    expect(inferredCount, "infers async callback return type").toBe(42);
+  });
+
+  it("runs writeTransaction on a real synchronous SQLite driver and rejects Promise-returning callbacks with rollback", () => {
+    const raw = new DatabaseSync(":memory:");
+    onTestFinished(() => raw.close());
+    const queries: string[] = [];
+    const client = {
+      prepare(query: string) {
+        const statement = raw.prepare(query);
+        let rows: unknown[][] = [];
+        let rowIndex = -1;
+        return {
+          bind(params: SQLInputValue[] = []) {
+            statement.setReturnArrays(true);
+            rows = statement.all(...params) as unknown as unknown[][];
+            rowIndex = -1;
+          },
+          free() {
+            // node:sqlite statements are finalized automatically.
+          },
+          get(params?: SQLInputValue[]) {
+            if (params !== undefined) {
+              statement.setReturnArrays(true);
+              return (statement.get(...params) as unknown[] | undefined) ?? [];
+            }
+            return rows[rowIndex] ?? [];
+          },
+          getAsObject(params?: SQLInputValue[]) {
+            statement.setReturnArrays(false);
+            const row = statement.get(...(params ?? [])) as
+              | Record<string, unknown>
+              | undefined;
+            return row ?? {};
+          },
+          run(params: SQLInputValue[] = []) {
+            statement.run(...params);
+          },
+          step() {
+            rowIndex += 1;
+            return rowIndex < rows.length;
+          },
+        };
+      },
+    };
+    const syncDb: SqliteSyncDatabase = drizzleSync(client as never, {
+      logger: { logQuery: (query) => queries.push(query) },
+    });
+    for (const statement of tableStatements(items)) {
+      syncDb.run(statement);
+    }
+
+    const value: number = writeTransaction(syncDb, (tx) => {
+      tx.insert(items).values(item("sync", 1)).run();
+      return 7;
+    });
+    expect(value, "synchronous return value").toBe(7);
+    expect(queries, "acquired immediate transaction").toContain(
+      "begin immediate"
+    );
+    expect(
+      syncDb
+        .select()
+        .from(items)
+        .all()
+        .map((row) => row.id),
+      "synchronous write committed"
+    ).toEqual(["item-001"]);
+
+    expect(
+      () =>
+        // @ts-expect-error synchronous SQLite databases must reject async callbacks
+        writeTransaction(syncDb, async (tx) => {
+          tx.insert(items).values(item("sync", 2)).run();
+          await Promise.resolve();
+          return 99;
+        }),
+      "rejects Promise-returning callback at runtime"
+    ).toThrow(
+      new TypeError(
+        "writeTransaction callback for a synchronous SQLite database must not return a Promise"
+      )
+    );
+    expect(
+      syncDb
+        .select()
+        .from(items)
+        .all()
+        .map((row) => row.id),
+      "rejected async callback rolled back its write"
+    ).toEqual(["item-001"]);
   });
 
   it("refuses to hand out a client, file, or reopen for a database it did not open", async () => {
