@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -12,6 +13,7 @@ import {
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type lookProcesses,
   nodeStartedAt,
@@ -53,7 +55,9 @@ import { testHome } from "./helpers/home";
 import { readWorkspace, touchWorkspace } from "./helpers/registry";
 
 const zodPath = createRequire(import.meta.url).resolve("zod");
-const TOKEN_ARGUMENT = /--token (\S+)/;
+const realGenerationEntry = fileURLToPath(
+  new URL("../src/process/generation.ts", import.meta.url)
+);
 
 const looking = vi.hoisted(() => ({
   fake: undefined as typeof lookProcesses | undefined,
@@ -934,20 +938,47 @@ export const hold = step("hold").do(async () => {
     expect(mode(machine.socket)).toBe(0o600);
   });
 
-  it("refuses a second registration for a generation that registered already", async () => {
-    const { machine, source } = fixture();
+  it("keeps the generation token off argv and refuses a second registration for a generation that registered already", async () => {
+    const { home, machine, source } = fixture();
     writeFileSync(source, greeter("greet"));
-    await daemonFor(machine);
+    const tokenFile = join(home, "captured-token.txt");
+    const wrapperEntry = join(home, "capture-token-generation.ts");
+    writeFileSync(
+      wrapperEntry,
+      [
+        'import { spawn } from "node:child_process";',
+        'import { writeFileSync } from "node:fs";',
+        "const chunks: Buffer[] = [];",
+        "for await (const chunk of process.stdin) {",
+        "  chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));",
+        "}",
+        'const token = Buffer.concat(chunks).toString("utf8").trim();',
+        `writeFileSync(${JSON.stringify(tokenFile)}, token);`,
+        `const child = spawn(process.execPath, [${JSON.stringify(realGenerationEntry)}, ...process.argv.slice(2)], { stdio: ["pipe", "inherit", "inherit"] });`,
+        'child.stdin.end(token + "\\n");',
+        'process.once("SIGTERM", () => child.kill("SIGTERM"));',
+        'process.once("SIGINT", () => child.kill("SIGINT"));',
+        'child.once("exit", (code) => process.exit(code ?? 1));',
+        "",
+      ].join("\n")
+    );
+    const daemon = await startDaemon({
+      generationEntry: wrapperEntry,
+      layout: machine,
+    });
+    daemons.push(daemon);
     const client = await connect({ layout: machine, start: false });
     const summary = await client.attach(source);
+    const token = readFileSync(tokenFile, "utf8").trim();
+    expect(token.length).toBeGreaterThan(0);
     const args = execFileSync("ps", [
       "-o",
       "args=",
       "-p",
       String(summary.pid),
     ]).toString();
-    const token = TOKEN_ARGUMENT.exec(args)?.[1];
-    expect(token).toBeDefined();
+    expect(args).not.toContain("--token");
+    expect(args).not.toContain(token);
     const socket = await dialSocket(machine.socket);
     const intruder = new Channel(socketTransport(socket));
     await expect(
@@ -959,6 +990,63 @@ export const hold = step("hold").do(async () => {
     expect(rolled.value).toEqual({ greeting: "Hello Ada" });
     intruder.close();
     client.close();
+  }, 60_000);
+
+  it("supports stdin newline-delimited tokens without EOF and legacy --token argv fallback for in-place upgrades", async () => {
+    const { home, machine } = fixture();
+    const expectedToken = "legacy-upgrade-token";
+    const receivedTokens: string[] = [];
+    const server = createServer((socket) => {
+      const channel = new Channel(socketTransport(socket), {
+        request(method, params) {
+          if (method === DAEMON_METHODS.register) {
+            receivedTokens.push((params as { readonly token: string }).token);
+            setImmediate(() => {
+              channel.request(GENERATION_METHODS.stop).catch(() => undefined);
+            });
+            return Promise.resolve({ id: "1" });
+          }
+          return Promise.resolve(null);
+        },
+      });
+    });
+    const fakeSocket = join(home, "fake-steward.sock");
+    await new Promise<void>((resolve) => server.listen(fakeSocket, resolve));
+    try {
+      // 1. Stdin token ending with newline, without closing stdin (no EOF)
+      const stdinChild = spawn(
+        process.execPath,
+        [realGenerationEntry, "--socket", fakeSocket],
+        {
+          env: { ...process.env, FOUNDRY_ROOT: machine.home },
+          stdio: ["pipe", "pipe", "pipe"],
+        }
+      );
+      stdinChild.stdin.write("stdin-newline-token\n");
+      const stdinExit = await new Promise<number | null>((resolve) =>
+        stdinChild.once("exit", (code) => resolve(code))
+      );
+      stdinChild.stdin.end();
+      expect(stdinExit).toBe(0);
+
+      // 2. Legacy --token argv fallback (old steward during in-place upgrade)
+      const legacyChild = spawn(
+        process.execPath,
+        [realGenerationEntry, "--socket", fakeSocket, "--token", expectedToken],
+        {
+          env: { ...process.env, FOUNDRY_ROOT: machine.home },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      const legacyExit = await new Promise<number | null>((resolve) =>
+        legacyChild.once("exit", (code) => resolve(code))
+      );
+      expect(legacyExit).toBe(0);
+
+      expect(receivedTokens).toEqual(["stdin-newline-token", expectedToken]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }, 60_000);
 
   it("records a generation's start as soon as it is spawned, before it loads", async () => {

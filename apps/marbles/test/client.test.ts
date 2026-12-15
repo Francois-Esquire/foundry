@@ -1,4 +1,9 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  type ChildProcess,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "node:child_process";
 import {
   fstatSync,
   mkdirSync,
@@ -18,6 +23,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Layout, layout } from "~/layout";
+import { reconnectProcess } from "~/process/access";
 import { Channel, socketTransport } from "~/process/channel";
 import {
   connect,
@@ -112,14 +118,37 @@ describe("connecting to the Marbles process", () => {
     expect(asked).toEqual(["hello"]);
   });
 
-  it("refuses an outdated daemon when start is false and stops it when asked", async () => {
+  it("accepts a same-protocol daemon of another version when start is false, and refuses an incompatible protocol", async () => {
+    expect(PROTOCOL).toBe(4);
+    const compatAt = machine();
+    const compatAsked = await fakeDaemon(compatAt, () => oldHello(compatAt));
+    const compatClient = await connect({ layout: compatAt, start: false });
+    try {
+      expect(compatClient.hello.version).toBe("0.0.0-old");
+      expect(compatClient.hello.protocol).toBe(PROTOCOL);
+    } finally {
+      compatClient.close();
+    }
+    const compatCliRead = await connect({
+      layout: compatAt,
+      replace: false,
+      start: true,
+    });
+    try {
+      expect(compatCliRead.hello.version).toBe("0.0.0-old");
+      expect(compatCliRead.hello.protocol).toBe(PROTOCOL);
+    } finally {
+      compatCliRead.close();
+    }
+    expect(compatAsked).toEqual(["hello", "hello"]);
+
     const at = machine();
     const asked = await fakeDaemon(at, (method, socket) => {
       if (method === "shutdown") {
         setImmediate(() => socket.destroy());
         return;
       }
-      return oldHello(at);
+      return { ...oldHello(at), protocol: PROTOCOL - 1 };
     });
     const refused = connect({ layout: at, start: false });
     await expect(refused).rejects.toThrow(ProcessMismatchError);
@@ -128,13 +157,21 @@ describe("connecting to the Marbles process", () => {
     await expect(refused).rejects.toThrow("marbles stop");
     expect(asked).toEqual(["hello"]);
 
+    const controller = new AbortController();
+    await expect(
+      reconnectProcess(at.home, at.home, controller.signal)
+    ).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+
     const agreed: string[][] = [];
     const stopped = await stopProcess({
       layout: at,
       onStopping: () => agreed.push([...asked]),
     });
     expect(stopped?.version).toBe("0.0.0-old");
-    expect(agreed).toEqual([["hello", "hello", "shutdown"]]);
+    expect(agreed).toEqual([["hello", "hello", "hello", "shutdown"]]);
   });
 
   it("replaces an outdated daemon cleanly when start is true", async () => {
@@ -210,18 +247,23 @@ describe("connecting to the Marbles process", () => {
     await stopProcess({ layout: at });
   }, 60_000);
 
-  it("refuses a newer daemon even when start is true instead of shutting it down", async () => {
+  it("keeps a newer same-protocol daemon and refuses a newer protocol daemon without shutting it down", async () => {
     const newerVersionAt = machine();
     const newerVersionAsked = await fakeDaemon(newerVersionAt, () => ({
       ...oldHello(newerVersionAt),
       version: "99.0.0",
     }));
-    await expect(
-      connect({ layout: newerVersionAt, start: true, timeoutMs: 2000 })
-    ).rejects.toMatchObject({
-      code: "daemon_outdated",
-      name: "ProcessMismatchError",
+    const client = await connect({
+      layout: newerVersionAt,
+      start: true,
+      timeoutMs: 2000,
     });
+    try {
+      expect(client.hello.version).toBe("99.0.0");
+      expect(client.hello.protocol).toBe(PROTOCOL);
+    } finally {
+      client.close();
+    }
     expect(newerVersionAsked).toEqual(["hello"]);
 
     const newerProtocolAt = machine();
@@ -579,5 +621,201 @@ it("starts, unhosts with --workspace, and stops the Marbles process under marble
     expect(refused.stderr).toContain(
       `unknown command "${removed}"; ${removed} is now ${hint}`
     );
+  }
+}, 120_000);
+
+it("honors explicit --source inside a git worktree for start, trigger, and stop --workspace", async () => {
+  const home = testHome();
+  const primary = await realpath(temporaryDirectory("marbles-wt-source-"));
+  const primarySource = join(primary, ".foundry", "marbles");
+  mkdirSync(primarySource, { recursive: true });
+  writeFileSync(
+    join(primarySource, "index.ts"),
+    [
+      'import { step } from "@foundry.sh/marbles";',
+      'export const ping = step("ping").do(() => ({ from: "primary" }));',
+      "",
+    ].join("\n")
+  );
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+  };
+  execFileSync("git", ["init", "-b", "main"], { cwd: primary, env: gitEnv });
+  execFileSync("git", ["add", "."], { cwd: primary, env: gitEnv });
+  execFileSync("git", ["commit", "-m", "initial"], {
+    cwd: primary,
+    env: gitEnv,
+  });
+
+  const worktree = join(primary, ".worktrees", "feat-source");
+  execFileSync("git", ["worktree", "add", "-b", "feat-source", worktree], {
+    cwd: primary,
+    env: gitEnv,
+  });
+  const worktreeReal = await realpath(worktree);
+  writeFileSync(
+    join(worktreeReal, ".foundry", "marbles", "index.ts"),
+    [
+      'import { step } from "@foundry.sh/marbles";',
+      'export const ping = step("ping").do(() => ({ from: "worktree" }));',
+      "",
+    ].join("\n")
+  );
+
+  const runFromWorktree = (...args: string[]) =>
+    spawnSync("bun", cliArgs(...args), {
+      cwd: worktreeReal,
+      encoding: "utf8",
+      env: home.env,
+      input: "",
+      timeout: 60_000,
+    });
+
+  try {
+    const implicitStart = runFromWorktree("start");
+    expect(implicitStart.status, implicitStart.stderr).toBe(0);
+    expect(implicitStart.stdout, "implicit start maps to primary").toContain(
+      `hosts ${primary}`
+    );
+
+    const implicitTrigger = runFromWorktree("trigger", "ping", "--json");
+    expect(implicitTrigger.status, implicitTrigger.stderr).toBe(0);
+    expect(
+      JSON.parse(implicitTrigger.stdout).value,
+      "implicit trigger runs primary"
+    ).toEqual({ from: "primary" });
+
+    const explicitStart = runFromWorktree(
+      "start",
+      "--source",
+      "./.foundry/marbles",
+      "--json"
+    );
+    expect(explicitStart.status, explicitStart.stderr).toBe(0);
+    const worktreeStarted = JSON.parse(explicitStart.stdout) as {
+      readonly id: string;
+      readonly root: string;
+    };
+    expect(worktreeStarted.root, "explicit --source hosts worktree").toBe(
+      worktreeReal
+    );
+
+    const explicitTrigger = runFromWorktree(
+      "trigger",
+      "ping",
+      "--source",
+      "./.foundry/marbles",
+      "--json"
+    );
+    expect(explicitTrigger.status, explicitTrigger.stderr).toBe(0);
+    expect(
+      JSON.parse(explicitTrigger.stdout).value,
+      "explicit --source trigger runs worktree"
+    ).toEqual({ from: "worktree" });
+
+    const detached = runFromWorktree(
+      "stop",
+      "--workspace",
+      "--source",
+      "./.foundry/marbles"
+    );
+    expect(detached.status, detached.stderr).toBe(0);
+    expect(
+      detached.stdout,
+      "stop --workspace --source detaches worktree"
+    ).toContain(`detached ${worktreeReal}`);
+
+    const taskById = runFromWorktree(
+      "tasks",
+      "create",
+      "worktree task by id",
+      "--workspace",
+      worktreeStarted.id,
+      "--json"
+    );
+    expect(taskById.status, taskById.stderr).toBe(0);
+
+    const worktreeTasksAfterId = runFromWorktree(
+      "tasks",
+      "list",
+      "--workspace",
+      worktreeStarted.id,
+      "--json"
+    );
+    expect(worktreeTasksAfterId.status, worktreeTasksAfterId.stderr).toBe(0);
+    expect(
+      (
+        JSON.parse(worktreeTasksAfterId.stdout) as {
+          readonly items: readonly { readonly title: string }[];
+        }
+      ).items.map((item) => item.title),
+      "write targeting stopped worktree by id lands in worktree"
+    ).toEqual(["worktree task by id"]);
+
+    const primaryTasks = runFromWorktree("tasks", "list", "--json");
+    expect(primaryTasks.status, primaryTasks.stderr).toBe(0);
+    expect(
+      (
+        JSON.parse(primaryTasks.stdout) as {
+          readonly items: readonly { readonly title: string }[];
+        }
+      ).items,
+      "primary workspace remains clean"
+    ).toEqual([]);
+
+    const wtOnlyDir = join(worktreeReal, "wt-only-pkg");
+    const wtOnlySource = join(wtOnlyDir, ".foundry", "marbles");
+    mkdirSync(wtOnlySource, { recursive: true });
+    writeFileSync(join(wtOnlySource, "index.ts"), "export default {};\n");
+    const runFromWtOnly = (...args: string[]) =>
+      spawnSync("bun", cliArgs(...args), {
+        cwd: wtOnlyDir,
+        encoding: "utf8",
+        env: home.env,
+        input: "",
+        timeout: 60_000,
+      });
+
+    const wtOnlyStart = runFromWtOnly("start", "--json");
+    expect(wtOnlyStart.status, wtOnlyStart.stderr).toBe(0);
+    const wtOnlyInfo = JSON.parse(wtOnlyStart.stdout) as {
+      readonly id: string;
+      readonly root: string;
+    };
+    expect(wtOnlyInfo.root).toBe(wtOnlyDir);
+
+    const wtOnlyDetached = runFromWtOnly("stop", "--workspace");
+    expect(wtOnlyDetached.status, wtOnlyDetached.stderr).toBe(0);
+
+    const implicitWtWrite = runFromWtOnly(
+      "tasks",
+      "create",
+      "implicit worktree task",
+      "--json"
+    );
+    expect(implicitWtWrite.status, implicitWtWrite.stderr).toBe(0);
+
+    const wtOnlyTasks = runFromWtOnly(
+      "tasks",
+      "list",
+      "--workspace",
+      wtOnlyInfo.id,
+      "--json"
+    );
+    expect(wtOnlyTasks.status, wtOnlyTasks.stderr).toBe(0);
+    expect(
+      (
+        JSON.parse(wtOnlyTasks.stdout) as {
+          readonly items: readonly { readonly title: string }[];
+        }
+      ).items.map((item) => item.title),
+      "implicit write inside stopped worktree targets worktree, not primary"
+    ).toEqual(["implicit worktree task"]);
+  } finally {
+    await stopProcess({ layout: home.layout }).catch(() => undefined);
   }
 }, 120_000);

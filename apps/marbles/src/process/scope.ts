@@ -62,6 +62,7 @@ interface ResolveHostedOptions extends ResolveBaseOptions {
 interface ResolveWriteOptions extends ResolveBaseOptions {
   readonly attach: (target: {
     readonly config: string | null;
+    readonly exactSource: boolean;
     readonly root: string;
   }) => Promise<string>;
   readonly mode: "write";
@@ -206,12 +207,13 @@ async function resolveWrite(
 
   const target =
     useLocalCwd || resolved === undefined
-      ? { config: null, root: options.cwd ?? "" }
+      ? { config: null, exactSource: false, root: options.cwd ?? "" }
       : {
           config:
             resolved.kind === "recorded"
               ? resolved.entry.config
               : resolved.config,
+          exactSource: true,
           root: resolvedWorkspaceRoot(resolved),
         };
   return await options.attach(target);

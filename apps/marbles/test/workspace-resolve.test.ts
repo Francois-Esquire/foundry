@@ -566,19 +566,29 @@ describe("resolveWorkspace", () => {
     const internalWtSource = join(internalWt, ".foundry", "marbles");
     expect(
       canonicalWorkspacePlacement(internalWtSource, undefined),
-      "canonicalWorkspacePlacement maps internal worktree source to primary"
+      "canonicalWorkspacePlacement maps implicit internal worktree source to primary"
     ).toEqual({
       config: primaryConfig,
       configPath: primaryConfig,
       root: primaryRoot,
     });
     expect(
+      canonicalWorkspacePlacement(internalWtSource, undefined, {
+        exactSource: true,
+      }),
+      "canonicalWorkspacePlacement preserves explicit internal worktree source"
+    ).toEqual({
+      config: internalWtSource,
+      configPath: internalWtSource,
+      root: internalWt,
+    });
+    expect(
       resolveWorkspace(inventory, { source: internalWtSource }),
-      "resolveWorkspace agrees with canonicalWorkspacePlacement for internal worktree source"
+      "resolveWorkspace honors explicit internal worktree source"
     ).toEqual({
       ok: true,
       workspace: {
-        entry: primaryEntry,
+        entry: legacyInternalWtEntry,
         kind: "recorded",
         matchedBy: "source",
       },
@@ -587,11 +597,34 @@ describe("resolveWorkspace", () => {
     const externalWtSource = join(externalWt, ".foundry", "marbles");
     expect(
       canonicalWorkspacePlacement(externalWtSource, undefined),
-      "canonicalWorkspacePlacement maps external worktree source to primary"
+      "canonicalWorkspacePlacement maps implicit external worktree source to primary"
     ).toEqual({
       config: primaryConfig,
       configPath: primaryConfig,
       root: primaryRoot,
+    });
+    expect(
+      canonicalWorkspacePlacement(externalWtSource, undefined, {
+        exactSource: true,
+      }),
+      "canonicalWorkspacePlacement preserves explicit external worktree source"
+    ).toEqual({
+      config: externalWtSource,
+      configPath: externalWtSource,
+      root: externalWt,
+    });
+    expect(
+      resolveWorkspace(inventory, { source: externalWtSource }),
+      "resolveWorkspace discovers explicit external worktree source instead of redirecting to primary"
+    ).toEqual({
+      ok: true,
+      workspace: {
+        config: externalWtSource,
+        id: idFor(externalWt),
+        kind: "discovered",
+        matchedBy: "source",
+        root: externalWt,
+      },
     });
 
     expect(
