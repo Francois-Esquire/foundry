@@ -8,7 +8,10 @@ import { feed, run, step } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
-import { MemoryExecutionStore } from "~/lib/executions/store";
+import {
+  type ExecutionStore,
+  MemoryExecutionStore,
+} from "~/lib/executions/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -516,8 +519,9 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
   const store = new MemoryExecutionStore();
   const flushEntered = deferred();
   const releaseFlush = deferred();
+  let holdProgress = true;
   let storeClosed = false;
-  const gatedStore: typeof store = {
+  const gatedStore: ExecutionStore = {
     close: async () => {
       storeClosed = true;
       await store.close();
@@ -528,8 +532,11 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
     observe: (id, observation, updatedAt) =>
       store.observe(id, observation, updatedAt),
     progress: async (id, progress, updatedAt) => {
-      flushEntered.resolve();
-      await releaseFlush.promise;
+      if (holdProgress) {
+        holdProgress = false;
+        flushEntered.resolve();
+        await releaseFlush.promise;
+      }
       await store.progress(id, progress, updatedAt);
     },
     remove: (ids, removals, updatedAt) =>
@@ -541,7 +548,6 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
   try {
     const launched = await engine.launch<string>("quick", {});
     expect(await launched.result).toBe("ok");
-    engine.executions.progress(launched.id, "tick");
     await flushEntered.promise;
 
     let firstStopped = false;
