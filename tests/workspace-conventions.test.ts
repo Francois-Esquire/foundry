@@ -32,7 +32,7 @@ const CLEAN_FORBIDDEN_SEGMENT =
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const ALLOWED_CLEAN_SCRIPTS: Readonly<Record<string, string>> = {
-  "apps/marbles": "src/database/migrations",
+  "apps/marbles": "src/database/migrations/bundled.ts",
 };
 
 const ALL_WORKSPACES = workspaceDirs();
@@ -201,5 +201,56 @@ describe("workspace manifest, script, and repository conventions", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("keeps bun.lock workspace entries in sync with package.json names and versions", () => {
+    const raw = readFileSync(join(REPO_ROOT, "bun.lock"), "utf8");
+    const bunGlobal = (
+      globalThis as {
+        Bun?: { JSONC?: { parse: (text: string) => unknown } };
+      }
+    ).Bun;
+    const lock = (
+      bunGlobal?.JSONC
+        ? bunGlobal.JSONC.parse(raw)
+        : JSON.parse(raw.replace(/,(\s*[}\]])/g, "$1"))
+    ) as {
+      workspaces?: Record<string, { name?: string; version?: string }>;
+    };
+
+    const lockedWorkspaces = lock.workspaces ?? {};
+    const expectedDirs = ALL_WORKSPACES.map((dir) =>
+      relative(REPO_ROOT, dir)
+    ).sort();
+    const lockedDirs = Object.keys(lockedWorkspaces)
+      .filter((dir) => dir !== "")
+      .sort();
+
+    expect(lockedDirs).toEqual(expectedDirs);
+
+    const mismatches: string[] = [];
+    for (const dir of ALL_WORKSPACES) {
+      const rel = relative(REPO_ROOT, dir);
+      const manifest = readManifest(dir);
+      const locked = lockedWorkspaces[rel];
+      if (!locked) {
+        mismatches.push(`${rel}: missing from bun.lock`);
+        continue;
+      }
+      if (locked.name !== manifest.name) {
+        mismatches.push(
+          `${rel}: bun.lock name ${JSON.stringify(locked.name)} !== package.json ${JSON.stringify(manifest.name)}`
+        );
+      }
+      if (
+        manifest.version !== undefined &&
+        locked.version !== manifest.version
+      ) {
+        mismatches.push(
+          `${rel}: bun.lock version ${JSON.stringify(locked.version)} !== package.json ${JSON.stringify(manifest.version)}`
+        );
+      }
+    }
+    expect(mismatches).toEqual([]);
   });
 });

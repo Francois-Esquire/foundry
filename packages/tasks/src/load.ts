@@ -4,7 +4,9 @@ import type { CreateTaskInput, TaskUpdateEntry } from "./operations";
 import {
   childrenOf,
   expandAll,
+  hasMetadata,
   hasTags,
+  type MetadataQuery,
   ordered,
   requireDepth,
   type TaskNode,
@@ -31,13 +33,14 @@ interface UpdateLoadPlan {
 export async function loadTaskPage(
   query: TaskQuery,
   list: (
-    filter: Pick<TaskQuery, "parentId" | "status">
+    filter: Pick<TaskQuery, "metadata" | "parentId" | "status">
   ) => Promise<readonly Task[]>
 ): Promise<Page<TaskNode, number>> {
   const depth = requireDepth(query.depth);
   const filter =
     depth === 0
       ? {
+          ...(query.metadata === undefined ? {} : { metadata: query.metadata }),
           ...(query.parentId === undefined ? {} : { parentId: query.parentId }),
           ...(query.status === undefined ? {} : { status: query.status }),
         }
@@ -47,7 +50,8 @@ export async function loadTaskPage(
     (task) =>
       (query.status === undefined || task.status === query.status) &&
       (query.parentId === undefined || task.parentId === query.parentId) &&
-      hasTags(task, query.tags)
+      hasTags(task, query.tags) &&
+      hasMetadata(task, query.metadata)
   );
   const page = sliceRanked(matching, pageLimit(query.limit), query.cursor ?? 0);
   return depth === 0
@@ -70,9 +74,15 @@ export async function loadSubtree(
 
 export async function loadReadySnapshot(
   store: TaskStore,
-  parentGate: boolean
+  parentGate: boolean,
+  metadata?: MetadataQuery
 ): Promise<TaskSnapshot> {
-  const openTasks = (await store.list({ status: "open" })).map(normalizeTask);
+  const openTasks = (
+    await store.list({
+      ...(metadata === undefined ? {} : { metadata }),
+      status: "open",
+    })
+  ).map(normalizeTask);
   if (openTasks.length === 0) {
     return { dependencies: [], tasks: [] };
   }

@@ -6,5 +6,8 @@
     "src/test/**/*.test.ts",
     "src/test/setup*.ts",
     "src/test/fixtures"
-  ]
+  ],
+  "compilerOptions": {
+    "tsBuildInfoFile": "./.cache/tsbuildinfo.build.json"
+  }
 }

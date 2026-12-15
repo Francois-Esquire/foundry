@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
+import { distUrl } from "~/dist-layout";
 import type { Layout } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import {
@@ -90,13 +91,12 @@ const MAX_CLIENT_BUFFER_BYTES = 2 * MAX_LINE_BYTES;
 const STOPPING_MSG =
   "the Marbles process is stopping; retry once it has exited";
 
-const defaultEntry = (): string =>
-  fileURLToPath(
-    new URL(
-      import.meta.url.endsWith(".ts") ? "./generation.ts" : "./generation.js",
-      import.meta.url
-    )
-  );
+const defaultEntry = (): string => {
+  if (import.meta.url.endsWith(".ts")) {
+    return fileURLToPath(new URL("./generation.ts", import.meta.url));
+  }
+  return fileURLToPath(distUrl(import.meta.url, "generation.js"));
+};
 
 async function everyOf<T>(
   items: readonly T[],

@@ -150,6 +150,179 @@ describe.each(stores)("Tasks on the %s store", (_, open) => {
       ]);
     });
 
+    it("indexes and queries tasks by metadata across list, ready, updates, and deletes", async () => {
+      const store = await open();
+      const tracker = new Tasks({ clock: steppingClock(), store });
+      await tracker.create([
+        {
+          id: "epic",
+          metadata: {
+            linearId: "ENG-100",
+            provider: "linear",
+            synced: true,
+          },
+          tags: ["sync"],
+          title: "Epic",
+        },
+        {
+          id: "gh-bug",
+          metadata: {
+            external: { owner: "acme", repo: "web" },
+            issueNumber: 42,
+            labels: ["bug", "p1"],
+            provider: "github",
+          },
+          parentId: "epic",
+          tags: ["sync", "bug"],
+          title: "GitHub bug",
+        },
+        {
+          dependsOn: ["gh-bug"],
+          id: "gh-followup",
+          metadata: {
+            issueNumber: 43,
+            provider: "github",
+            synced: false,
+          },
+          parentId: "epic",
+          title: "GitHub follow-up",
+        },
+        {
+          id: "jira-item",
+          metadata: {
+            externalId: null,
+            issueNumber: "42",
+            provider: "jira",
+            synced: 1,
+          },
+          title: "Jira item",
+        },
+        {
+          id: "plain",
+          title: "Plain task",
+        },
+      ]);
+
+      expect(
+        ids((await tracker.list({ metadata: { linearId: "ENG-100" } })).items),
+        "single key lookup"
+      ).toEqual(["epic"]);
+      expect(
+        ids(
+          (
+            await tracker.list({
+              metadata: { issueNumber: 42, provider: "github" },
+            })
+          ).items
+        ),
+        "multi-key AND lookup"
+      ).toEqual(["gh-bug"]);
+      expect(
+        ids((await tracker.list({ metadata: { issueNumber: "42" } })).items),
+        "string vs number strictness"
+      ).toEqual(["jira-item"]);
+      expect(
+        ids((await tracker.list({ metadata: { synced: true } })).items),
+        "boolean vs number strictness"
+      ).toEqual(["epic"]);
+      expect(
+        ids((await tracker.list({ metadata: { externalId: null } })).items),
+        "explicit null vs missing key"
+      ).toEqual(["jira-item"]);
+      expect(
+        ids(
+          (
+            await tracker.list({
+              metadata: {
+                external: { owner: "acme", repo: "web" },
+                labels: ["bug", "p1"],
+              },
+            })
+          ).items
+        ),
+        "nested object canonical key order and array equality"
+      ).toEqual(["gh-bug"]);
+      expect(
+        ids((await tracker.list({ metadata: {} })).items),
+        "empty metadata filter matches all"
+      ).toEqual(["epic", "gh-bug", "gh-followup", "jira-item", "plain"]);
+      expect(
+        ids(
+          (
+            await tracker.list({
+              metadata: { n: Number.NaN as unknown as number },
+            })
+          ).items
+        ),
+        "non-JSON query value matches nothing"
+      ).toEqual([]);
+
+      const deepMatch = await tracker.list({
+        depth: 1,
+        metadata: { linearId: "ENG-100" },
+      });
+      expect(
+        deepMatch.items.map((t) => [t.id, ids(t.subtasks ?? [])]),
+        "metadata query with depth expansion"
+      ).toEqual([["epic", ["gh-bug", "gh-followup"]]]);
+
+      expect(
+        ids((await tracker.ready({ metadata: { provider: "github" } })).items),
+        "ready with metadata excludes blocked tasks"
+      ).toEqual(["gh-bug"]);
+
+      await tracker.complete("gh-bug");
+      expect(
+        ids((await tracker.ready({ metadata: { provider: "github" } })).items),
+        "ready with metadata after dependency completes"
+      ).toEqual(["gh-followup"]);
+
+      await tracker.update("epic", {
+        metadata: { linearId: "ENG-101", synced: null },
+      });
+      expect(
+        ids((await tracker.list({ metadata: { linearId: "ENG-100" } })).items),
+        "old metadata value no longer matches after update"
+      ).toEqual([]);
+      expect(
+        ids((await tracker.list({ metadata: { linearId: "ENG-101" } })).items),
+        "new metadata value matches after update"
+      ).toEqual(["epic"]);
+      expect(
+        ids((await tracker.list({ metadata: { synced: true } })).items),
+        "cleared metadata key no longer matches"
+      ).toEqual([]);
+      expect(
+        ids((await tracker.list({ metadata: { synced: null } })).items),
+        "cleared metadata key does not match explicit null"
+      ).toEqual([]);
+
+      await tracker.delete("jira-item");
+      expect(
+        ids((await tracker.list({ metadata: { provider: "jira" } })).items),
+        "deleted task no longer matches metadata query"
+      ).toEqual([]);
+
+      expect(
+        taskQuerySchema.safeParse({
+          metadata: { issueNumber: 42, provider: "github" },
+        }).success,
+        "taskQuerySchema accepts metadata"
+      ).toBe(true);
+      expect(
+        readyQuerySchema.safeParse({
+          metadata: { provider: "linear" },
+        }).success,
+        "readyQuerySchema accepts metadata"
+      ).toBe(true);
+      expect(
+        taskQuerySchema.safeParse({
+          metadata: { bad: Number.NaN },
+        }).success,
+        "taskQuerySchema rejects non-JSON metadata"
+      ).toBe(false);
+    });
+
     it("starts and completes tasks until blocked ones are ready, then cancels and reopens one", async () => {
       await tasks.start("design", { requireReady: true });
       expect(await tasks.availability("design"), "design active").toEqual({

@@ -45,6 +45,7 @@ const COMPOSED = [
   "scheduling_occurrences",
   "scheduling_schedules",
   "task_dependencies",
+  "task_metadata",
   "tasks",
   "workspace_entries",
   "workspaces",

@@ -14,12 +14,7 @@ export interface NodeCursorDriverOptions
   readonly spawn?: CliSpawn;
 }
 
-const WORKER_SCRIPT_CANDIDATES = [
-  "./worker.ts",
-  "./worker.js",
-  "./cursor-worker.js",
-  "../cursor-worker.js",
-] as const;
+const WORKER_SCRIPT_CANDIDATES = ["./worker.ts", "./worker.js"] as const;
 
 function tryResolveFilePath(
   relativePath: string,

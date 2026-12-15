@@ -9,3 +9,4 @@
 /packages/*/package.json @Francois-Esquire
 /apps/*/package.json @Francois-Esquire
 /apps/*/tsdown.config.ts @Francois-Esquire
+/tooling/vscode-extension/package.json @Francois-Esquire

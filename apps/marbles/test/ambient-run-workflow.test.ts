@@ -48,16 +48,28 @@ afterEach(async () => {
 describe("ambient run, feed, workflow.results, and collapsed domain resources", () => {
   it("exposes failsafe empty-context defaults outside a run and live ambient state inside steps, durable blocks, schedules, and lightweight observers", async () => {
     expect(run.active).toBe(false);
+    expect(run.artifact).toBeNull();
     expect(run.id).toBeNull();
     expect(run.path).toBeNull();
     expect(run.signal).toBeNull();
     expect(run.session).toBeNull();
     expect(run.cwd).toBeNull();
+    expect(workflow.artifact).toBeNull();
     expect(workflow.id).toBeNull();
     expect(workflow.name).toBeNull();
     expect(workflow.input).toBeNull();
     expect(workflow.results.entries()).toEqual([]);
     expect(workflow.results.byName("missing")).toBeUndefined();
+    expect(artifact.id).toBeNull();
+    expect(artifact.populated).toBe(false);
+    await expect(artifact.files()).resolves.toEqual([]);
+    await expect(artifact.read("missing.txt")).resolves.toBeUndefined();
+    await expect(artifact.readText("missing.txt")).resolves.toBeUndefined();
+    await expect(artifact.latest()).resolves.toBeUndefined();
+    await expect(artifact.get()).resolves.toBeNull();
+    await expect(artifact.write("a.txt", "hello")).rejects.toThrow(
+      "requires an active run"
+    );
     expect(() => run.abort("noop")).not.toThrow();
     expect(() => run.stream.write("noop")).not.toThrow();
     expect(() => feed.log("noop")).not.toThrow();
@@ -67,12 +79,12 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     await expect(run.exec(["echo", "hi"])).rejects.toThrow(
       "requires an active run"
     );
-    expect(() => feed.milestone({ title: "Outside" })).toThrow(
+    await expect(feed.post({ title: "Outside" })).rejects.toThrow(
       "requires an active run"
     );
-    expect(() => feed.result({ title: "Outside" })).toThrow(
-      "requires an active run"
-    );
+    await expect(
+      feed.post({ milestone: true, title: "Outside" })
+    ).rejects.toThrow("requires an active run");
 
     const root = temporaryDirectory("marbles-ambient-");
     const observedTasks: {
@@ -108,12 +120,14 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         expect(run.session?.id).toBeTruthy();
 
         feed.log(`starting ${label}`);
-        feed.milestone({ title: `Started ${label}` });
-        const version = await feed.artifact(
-          reportArtifact,
-          { "out.txt": `artifact:${label}` },
-          { title: "Summary Artifact" }
-        );
+        await feed.post({ milestone: true, title: `Started ${label}` });
+        const version = await reportArtifact.write({
+          "out.txt": `artifact:${label}`,
+        });
+        await feed.post({
+          artifact: version,
+          title: "Summary Artifact",
+        });
         const latest = await artifact.latest(reportArtifact);
         const readBack = await artifact.readFile(version.id, "out.txt");
 

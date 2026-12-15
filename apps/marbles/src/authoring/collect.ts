@@ -9,6 +9,7 @@ import type {
 } from "~/lib/definitions/types";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Schedule } from "~/lib/schedule/triggers";
+import { type BudgetDeclaration, isBudgetDeclaration } from "./budget";
 import { configOf } from "./config";
 import type {
   CollectInput,
@@ -42,6 +43,7 @@ interface PendingEntry<T> {
 export interface PendingBatch {
   readonly agents: PendingEntry<AgentLike<Output.Output>>[];
   readonly artifacts: PendingEntry<ArtifactDefinition>[];
+  readonly budgets: PendingEntry<BudgetDeclaration>[];
   readonly configs: { readonly file: string; readonly value: unknown }[];
   readonly definitions: PendingEntry<AnyDefinition>[];
   readonly monitors: PendingEntry<MonitorRecord>[];
@@ -203,6 +205,7 @@ function workspaceInputItems(wsInput: WorkspaceInput): readonly unknown[] {
     wsInput.definitions,
     wsInput.agents,
     wsInput.artifacts,
+    wsInput.budgets,
     wsInput.sandboxes,
     wsInput.workspaces,
     wsInput.observers,
@@ -219,6 +222,7 @@ export function collectBatch(
   const batch: PendingBatch = {
     agents: [],
     artifacts: [],
+    budgets: [],
     configs: [],
     definitions: [],
     monitors: [],
@@ -259,6 +263,10 @@ export function collectBatch(
     }
     if (isAgent(value)) {
       batch.agents.push({ ...entryMeta(file, exportKey), value });
+      return;
+    }
+    if (isBudgetDeclaration(value)) {
+      batch.budgets.push({ ...entryMeta(file, exportKey), value });
       return;
     }
     if (addResourceToBatch(batch, value, file)) {

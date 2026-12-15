@@ -1,6 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -27,6 +26,7 @@ import { recordSpawned } from "~/process/spawned";
 import { workspaceState } from "~/state/workspace";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
+import { withProbeMigrationFolder } from "./helpers/migrations";
 import { readWorkspace, touchWorkspace } from "./helpers/registry";
 
 const SRC = resolve("src");
@@ -139,23 +139,7 @@ async function exited(child: ChildProcess): Promise<void> {
 }
 
 function withProbeMigration(dir: string): string {
-  const folder = join(dir, "migrations-next");
-  cpSync(MIGRATIONS, folder, { recursive: true });
-  const journalPath = join(folder, "meta", "_journal.json");
-  const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  const last = journal.entries.at(-1);
-  if (last === undefined) {
-    throw new Error("no migrations are committed");
-  }
-  journal.entries.push({ ...last, tag: "9999_probe", when: last.when + 1 });
-  writeFileSync(journalPath, JSON.stringify(journal));
-  writeFileSync(
-    join(folder, "9999_probe.sql"),
-    "CREATE TABLE `marbles_probe` (`id` text PRIMARY KEY NOT NULL);"
-  );
-  return folder;
+  return withProbeMigrationFolder(dir);
 }
 
 describe("reading the Marbles database", () => {

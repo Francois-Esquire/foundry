@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Tasks } from "@foundry/tasks";
+import { isBudgetDeclaration } from "~/authoring/budget";
 import { Catalog, type ModuleSource } from "~/authoring/catalog";
 import { configOf } from "~/authoring/config";
 import {
@@ -78,6 +79,9 @@ function describeUnexported(item: object): string | undefined {
   if (provider !== undefined) {
     return `provider "${provider.id}"`;
   }
+  if (isBudgetDeclaration(item)) {
+    return `budget "${item.name}"`;
+  }
   if (isAgent(item)) {
     return `agent "${item.id}"`;
   }
@@ -97,7 +101,8 @@ function warnUnexported(
     catalog.schedules.size === 0 &&
     catalog.monitors.size === 0 &&
     catalog.observers.length === 0 &&
-    catalog.providers.size === 0;
+    catalog.providers.size === 0 &&
+    catalog.budgets.size === 0;
   const labels: string[] = [];
   for (const item of created) {
     if (catalog.hasCollected(item) || locked.has(item)) {

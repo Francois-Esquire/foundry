@@ -194,7 +194,7 @@ const LISTS: Readonly<Record<ListResource, ListSpec>> = {
     ],
     depth: true,
     fields: [...TASK_FIELDS, "workspaceId"],
-    filters: ["status", "parentId", "tags", "ready"],
+    filters: ["status", "parentId", "tags", "ready", "metadata"],
     identity: "id",
     workspace: true,
   },
@@ -559,7 +559,7 @@ function taskQuery(
   if (refused.length > 0) {
     throw new ToolRefusal(
       "invalid_filter",
-      `filter.ready lists open tasks nothing holds back, so it takes no ${listNames(refused)}; ready takes tags alone`
+      `filter.ready lists open tasks nothing holds back, so it takes no ${listNames(refused)}; ready takes tags and metadata`
     );
   }
   if (input.depth !== undefined) {

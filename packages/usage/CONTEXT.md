@@ -113,10 +113,12 @@ period, set by the account holder.
 _Avoid_: budget, spending limit
 
 **Budget**:
-A view of a dollar cap, period-to-date spend, and money left. The provider
-can report the cap, or the account holder can configure an allocation and
-supply spend for the same billing period. A configured allocation is used
-for reporting.
+A view of a dollar cap, period-to-date spend, and money left. A provider or
+gateway endpoint can report the cap and spend directly, or the account holder
+can configure an allocation and supply spend for the same billing period. One
+shared budget can be bound to several accounts or harnesses that route through
+the same gateway, giving them a shared identity and spend cap while preserving
+each harness's own history.
 
 **Balance**:
 A prepaid limit: the money left to draw down.

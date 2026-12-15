@@ -3,21 +3,28 @@ import nodeModule from "node:module";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBunEvaluatingLoad } from "~/authoring/runtime";
+import { distUrl, isInDistSubdir } from "~/dist-layout";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { realPathOf } from "~/state/workspace";
 
 const MARBLES_ROOT = realpathSync(
   fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../.." : "..", import.meta.url)
+    new URL(
+      import.meta.url.endsWith(".ts") || isInDistSubdir(import.meta.url)
+        ? "../.."
+        : "..",
+      import.meta.url
+    )
   )
 );
 const MARBLES_CODE = [join(MARBLES_ROOT, "src"), join(MARBLES_ROOT, "dist")];
 
-const entryUrl = (srcPath: string, distFile: string): string =>
-  new URL(
-    import.meta.url.endsWith(".ts") ? srcPath : `./${distFile}`,
-    import.meta.url
-  ).href;
+const entryUrl = (srcPath: string, distFile: string): string => {
+  if (import.meta.url.endsWith(".ts")) {
+    return new URL(srcPath, import.meta.url).href;
+  }
+  return distUrl(import.meta.url, distFile).href;
+};
 
 const SELF_URLS: ReadonlyMap<string, string> = new Map([
   ["@foundry.sh/marbles", entryUrl("../authoring/index.ts", "index.js")],

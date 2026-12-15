@@ -118,7 +118,12 @@ export async function configureMachineProvider(
     });
   } else {
     const opened = await openWorkspace(flags, { print });
+    const budgets = [...opened.catalog.budgets.values()].map((item) => ({
+      account: item.materialize(opened.environment),
+      providers: item.providers,
+    }));
     configuration = new ProviderConfiguration({
+      ...(budgets.length > 0 ? { budgets } : {}),
       declared: opened.catalog.providerEntries,
       environment: opened.environment,
       liveEnv: () => process.env,

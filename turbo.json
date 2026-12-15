@@ -10,7 +10,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", "out/**", ".cache/tsbuildinfo.json"]
+      "outputs": ["dist/**", "out/**", ".cache/tsbuildinfo.build.json"]
     },
     "typecheck": {
       "dependsOn": ["^build"],

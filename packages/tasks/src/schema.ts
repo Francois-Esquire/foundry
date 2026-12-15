@@ -49,7 +49,7 @@ const METADATA_INPUT_JSON_OPTIONS = {
   omitUndefined: true,
 } as const;
 
-const taskMetadataSchema = z.preprocess(
+export const taskMetadataSchema = z.preprocess(
   (value, context) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       return value;

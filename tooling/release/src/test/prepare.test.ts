@@ -1,4 +1,13 @@
-import { readFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GitHub, Manifest } from "release-please";
 import { parseConventionalCommits } from "release-please/build/src/commit";
@@ -360,3 +369,168 @@ test("release PR config replaces default beep-boop copy with Front Range header 
   expect(body).toContain("gh workflow run release.yml --ref main");
   expect(body).toContain("### Shipping checklist");
 });
+
+test("WorkspacePlugin updates released workspace versions in bun.lock while preserving JSONC", async () => {
+  const github = await GitHub.create({
+    defaultBranch: "main",
+    owner: "test",
+    repo: "test",
+  });
+  const config = JSON.parse(
+    readFileSync(join(ROOT, "release-please-config.json"), "utf8")
+  ).packages;
+  const plugin = new WorkspacePlugin(github, "main", config, ROOT);
+  const version = Version.parse("0.0.99");
+  const candidate = {
+    config: config["apps/marbles"],
+    path: "apps/marbles",
+    pullRequest: {
+      body: new PullRequestBody([]),
+      draft: false,
+      headRefName: "release-please--branches--main--components--marbles",
+      labels: [],
+      title: PullRequestTitle.ofComponentTargetBranchVersion(
+        "marbles",
+        "main",
+        version
+      ),
+      updates: [
+        {
+          createIfMissing: false,
+          path: "apps/marbles/package.json",
+          updater: { updateContent: (content: string) => content },
+        },
+      ],
+      version,
+    },
+  };
+
+  const [release] = await plugin.run([candidate]);
+  const lockUpdate = release?.pullRequest.updates.find(
+    (update) => update.path === "bun.lock"
+  );
+  expect(lockUpdate).toBeDefined();
+  expect(lockUpdate?.createIfMissing).toBe(false);
+
+  const sampleLock = [
+    "{",
+    '  "lockfileVersion": 3,',
+    '  "workspaces": {',
+    '    "apps/marbles": {',
+    '      "name": "@foundry.sh/marbles",',
+    '      "version": "0.0.6",',
+    "    },",
+    '    "apps/spyglass": {',
+    '      "name": "@foundry.sh/spyglass",',
+    '      "version": "0.0.4",',
+    "    },",
+    "  },",
+    "}",
+    "",
+  ].join("\n");
+
+  const updated = lockUpdate?.updater.updateContent(sampleLock);
+  expect(updated).toContain('"version": "0.0.99",');
+  expect(updated).toContain('"version": "0.0.4",');
+  expect(updated).toBe(sampleLock.replace('"0.0.6"', '"0.0.99"'));
+});
+
+test("WorkspacePlugin attaches incremental Marbles migrations only when the schema changed", async () => {
+  const github = await GitHub.create({
+    defaultBranch: "main",
+    owner: "test",
+    repo: "test",
+  });
+  const version = Version.parse("0.0.7");
+  const candidateFor = () => ({
+    config: { releaseType: "node" as const },
+    path: "apps/marbles",
+    pullRequest: {
+      body: new PullRequestBody([
+        { component: "marbles", notes: "## 0.0.7", version },
+      ]),
+      draft: false,
+      headRefName: "release-please--branches--main--components--marbles",
+      labels: ["autorelease: pending"],
+      title: PullRequestTitle.ofComponentTargetBranchVersion(
+        "marbles",
+        "main",
+        version
+      ),
+      updates: [],
+      version,
+    },
+  });
+
+  const tempRoot = mkdtempSync(join(tmpdir(), "release-marbles-migrations-"));
+  try {
+    const tempMarbles = join(tempRoot, "apps/marbles");
+    mkdirSync(join(tempMarbles, "src/database"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(tempRoot, "node_modules"));
+    cpSync(
+      join(ROOT, "apps/marbles/drizzle.generate.ts"),
+      join(tempMarbles, "drizzle.generate.ts")
+    );
+    cpSync(
+      join(ROOT, "apps/marbles/src/database/migrations"),
+      join(tempMarbles, "src/database/migrations"),
+      {
+        filter: (src) => !src.endsWith("bundled.ts"),
+        recursive: true,
+      }
+    );
+    writeFileSync(
+      join(tempMarbles, "src/database/schema.ts"),
+      `export * from ${JSON.stringify(join(ROOT, "apps/marbles/src/database/schema.ts"))};
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+export const marblesReleaseProbe = sqliteTable("marbles_release_probe", {
+  id: text("id").primaryKey(),
+});
+`
+    );
+
+    const beforeJournal = JSON.parse(
+      readFileSync(
+        join(tempMarbles, "src/database/migrations/meta/_journal.json"),
+        "utf8"
+      )
+    ) as { entries: unknown[] };
+    const nextPrefix = String(beforeJournal.entries.length).padStart(4, "0");
+    const expectedSqlPath = `apps/marbles/src/database/migrations/${nextPrefix}_v0_0_7.sql`;
+    const expectedSnapshotPath = `apps/marbles/src/database/migrations/meta/${nextPrefix}_snapshot.json`;
+
+    const changedPlugin = new WorkspacePlugin(github, "main", {}, tempRoot);
+    const [changed] = await changedPlugin.run([candidateFor()]);
+    const updates = changed?.pullRequest.updates ?? [];
+    const byPath = new Map(updates.map((u) => [u.path, u]));
+    expect([...byPath.keys()].sort()).toEqual([
+      expectedSqlPath,
+      expectedSnapshotPath,
+      "apps/marbles/src/database/migrations/meta/_journal.json",
+    ]);
+    expect(byPath.get(expectedSqlPath)?.createIfMissing).toBe(true);
+    expect(byPath.get(expectedSnapshotPath)?.createIfMissing).toBe(true);
+    expect(
+      byPath.get("apps/marbles/src/database/migrations/meta/_journal.json")
+        ?.createIfMissing
+    ).toBe(false);
+    const sqlContent = byPath
+      .get(expectedSqlPath)
+      ?.updater.updateContent(undefined);
+    expect(sqlContent).toContain("marbles_release_probe");
+    expect(sqlContent).not.toContain("marbles_workspaces");
+
+    // Apply the generated migration files so schema matches committed migrations -> subsequent run attaches nothing.
+    for (const [relPath, update] of byPath) {
+      writeFileSync(join(tempRoot, relPath), update.updater.updateContent(""));
+    }
+    const [unchanged] = await changedPlugin.run([candidateFor()]);
+    expect(
+      unchanged?.pullRequest.updates.filter(({ path }) =>
+        path.startsWith("apps/marbles/src/database/migrations/")
+      )
+    ).toEqual([]);
+  } finally {
+    rmSync(tempRoot, { force: true, recursive: true });
+  }
+}, 60_000);

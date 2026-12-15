@@ -17,6 +17,7 @@ import type {
 import type { Handler, Source } from "~/lib/events/source";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { Schedule } from "~/lib/schedule/triggers";
+import { type BudgetDeclaration, isBudgetDeclaration } from "./budget";
 import type { MarblesConfig } from "./config";
 import type { Observer } from "./observe";
 
@@ -42,6 +43,7 @@ export type WorkspaceDeclarationItem =
   | AnyDefinition
   | AgentLike<Output.Output>
   | ArtifactDefinition
+  | BudgetDeclaration
   | SandboxDefinition
   | WorkspaceDefinition
   | Schedule
@@ -53,6 +55,7 @@ export type WorkspaceDeclarationItem =
 export interface WorkspaceInput {
   readonly agents?: readonly AgentLike<Output.Output>[];
   readonly artifacts?: readonly ArtifactDefinition[];
+  readonly budgets?: readonly BudgetDeclaration[];
   readonly config?: MarblesConfig;
   readonly declarations?: readonly WorkspaceDeclarationItem[];
   readonly definitions?: readonly AnyDefinition[];
@@ -114,6 +117,7 @@ export function defineWorkspace(input: WorkspaceInput): WorkspaceDeclaration {
 const WORKSPACE_INPUT_KEYS = new Set([
   "agents",
   "artifacts",
+  "budgets",
   "config",
   "declarations",
   "definitions",
@@ -253,6 +257,7 @@ export function isDeclarationItem(value: unknown): boolean {
     isWorkspaceDeclaration(value) ||
     isDefinition(value) ||
     isAgent(value) ||
+    isBudgetDeclaration(value) ||
     isWorkspaceDefinition(value) ||
     isSandboxDefinition(value) ||
     isArtifactDefinition(value) ||

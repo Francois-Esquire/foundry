@@ -32,6 +32,7 @@ export {
 } from "./operations";
 export type {
   DepthOptions,
+  MetadataQuery,
   ReadyQuery,
   TagQuery,
   TaskNode,

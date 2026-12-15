@@ -10,8 +10,7 @@
       "includes": [
         "**",
         "!**/tooling/vscode-extension/fixtures/**",
-        "!**/packages/prompts/src/test/**",
-        "!**/packages/agents/src/test/prompts.test.ts"
+        "!**/packages/prompts/src/test/**"
       ]
     },
     {
@@ -19,8 +18,7 @@
       "includes": [
         "**",
         "!**/tooling/vscode-extension/fixtures/**",
-        "!**/packages/prompts/src/test/**",
-        "!**/packages/agents/src/test/prompts.test.ts"
+        "!**/packages/prompts/src/test/**"
       ]
     }
   ],
@@ -45,23 +43,6 @@
           "performance": {
             "noBarrelFile": "off",
             "noReExportAll": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": ["apps/spyglass/src/web/scene/**"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noRestrictedGlobals": {
-              "level": "error",
-              "options": {
-                "deniedGlobals": {
-                  "document": "UI DOM belongs in src/web/ui/."
-                }
-              }
-            }
           }
         }
       }
