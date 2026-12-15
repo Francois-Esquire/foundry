@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GUEST_HARNESSES, guestAuth } from "~/host/guest/credentials";
@@ -847,6 +847,164 @@ describe("guest CLI preparation", () => {
             }),
             "rejects sibling-prefix URL bypass against releaseBaseURL without trailing slash"
           ).rejects.toThrow("pinned official release");
+
+          fetchSpy.mockClear();
+          for (const badMember of [
+            "../escape",
+            "/etc/passwd",
+            "--checkpoint=1",
+            "dir/../cli",
+          ]) {
+            await expect(
+              prepareGuest(archiveContainer, {
+                auth: { token: `bad-${badMember}` },
+                guest: tokenDescriptor("bad-member", {
+                  artifact: () => ({
+                    archive: { sha512: sha512Hex, url },
+                    executable: "/opt/foundry/bin/archive-cli",
+                    files: [
+                      {
+                        executable: true,
+                        member: badMember,
+                        path: "/opt/foundry/bin/archive-cli",
+                      },
+                    ],
+                    packageName: "@example/archive-cli",
+                    version: "1.0.0",
+                  }),
+                  expectedVersion: "1.0.0",
+                  releaseBaseURL: releaseBase,
+                }),
+                harness: `archive-bad-member-${badMember}`,
+                sessionId: `bm-${badMember}`,
+                signal,
+              }),
+              `rejects unsafe tar member "${badMember}"`
+            ).rejects.toThrow("Invalid CLI archive member");
+          }
+          expect(
+            fetchSpy,
+            "invalid archive members rejected before fetching"
+          ).not.toHaveBeenCalled();
+
+          const symlinkDir = temps.tempDir("marbles-symlink-tar-");
+          const outsideSecret = join(
+            temps.tempDir("marbles-outside-"),
+            "secret"
+          );
+          writeFileSync(outsideSecret, "do-not-read");
+          symlinkSync(outsideSecret, join(symlinkDir, "cli"));
+          const symlinkTarPath = join(symlinkDir, "symlink.tar.gz");
+          execFileSync("tar", [
+            "-czf",
+            symlinkTarPath,
+            "-C",
+            symlinkDir,
+            "cli",
+          ]);
+          const symlinkTarBytes = new Uint8Array(readFileSync(symlinkTarPath));
+          const symlinkSha512 = createHash("sha512")
+            .update(symlinkTarBytes)
+            .digest("hex");
+          fetchSpy.mockImplementation(
+            async () => new Response(symlinkTarBytes, { status: 200 })
+          );
+          await expect(
+            prepareGuest(archiveContainer, {
+              auth: { token: "k7" },
+              guest: makeArchiveDescriptor({
+                sha512: symlinkSha512,
+                url,
+              }),
+              harness: "archive-symlink-member",
+              sessionId: "a-7",
+              signal,
+            }),
+            "rejects symlink tar member escaping extraction directory"
+          ).rejects.toThrow("must be a regular file");
+
+          fetchSpy.mockClear();
+          for (const badVersion of [
+            "1.0.0/../../other",
+            "1.0.0?foo=bar",
+            "1.0.0#frag",
+            "../1.0.0",
+          ]) {
+            await expect(
+              prepareGuest(archiveContainer, {
+                auth: { token: `ver-${badVersion}` },
+                guest: tokenDescriptor("bad-version", {
+                  artifact: () => ({
+                    executable: "/opt/foundry/bin/archive-cli",
+                    files: [
+                      {
+                        executable: true,
+                        member: "cli",
+                        path: "/opt/foundry/bin/archive-cli",
+                      },
+                    ],
+                    packageName: "@example/archive-cli",
+                    version: badVersion,
+                  }),
+                  expectedVersion: "1.0.0",
+                }),
+                harness: `npm-bad-version-${badVersion}`,
+                sessionId: `bv-${badVersion}`,
+                signal,
+              }),
+              `rejects invalid package version "${badVersion}"`
+            ).rejects.toThrow("Invalid CLI package version");
+          }
+          expect(
+            fetchSpy,
+            "invalid package versions rejected before fetching"
+          ).not.toHaveBeenCalled();
+
+          const seenUrls: string[] = [];
+          fetchSpy.mockImplementation(async (input) => {
+            const requested = String(input);
+            seenUrls.push(requested);
+            if (requested.endsWith(".tgz")) {
+              return new Response(tarballBytes, { status: 200 });
+            }
+            return new Response(
+              JSON.stringify({
+                dist: {
+                  integrity: sha512Sri,
+                  tarball:
+                    "https://registry.npmjs.org/@example/archive-cli/-/archive-cli-1.0.0.tgz",
+                },
+              }),
+              { headers: { "content-type": "application/json" }, status: 200 }
+            );
+          });
+          await prepareGuest(archiveContainer, {
+            auth: { token: "k8" },
+            guest: tokenDescriptor("encoded-version", {
+              artifact: () => ({
+                executable: "/opt/foundry/bin/archive-cli",
+                files: [
+                  {
+                    executable: true,
+                    member: "cli",
+                    path: "/opt/foundry/bin/archive-cli",
+                  },
+                ],
+                packageName: "@example/archive-cli",
+                version: "1.0.0+build.1",
+              }),
+              expectedVersion: "1.0.0",
+            }),
+            harness: "npm-encoded-version",
+            sessionId: "a-8",
+            signal,
+          });
+          expect(
+            seenUrls[0],
+            "npm registry request URL-encodes valid package version"
+          ).toBe(
+            "https://registry.npmjs.org/%40example%2Farchive-cli/1.0.0%2Bbuild.1"
+          );
         }
       );
     } finally {

@@ -23,7 +23,6 @@ import {
 import { resolveHostMountSpecs, stageCopyOnWrite } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
-import { createUsage } from "@foundry/usage";
 import { createModelsDevFeed, type PriceFeed } from "@foundry/usage/pricing";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { Catalog } from "~/authoring/catalog";
@@ -33,11 +32,6 @@ import {
   setDefaultRoot,
   setDefaultRuntime,
 } from "~/authoring/runtime";
-import {
-  isUsageAccessAllowed,
-  loadSettings,
-  settingsPath,
-} from "~/cli/settings";
 import { ChangeRecorder } from "~/database/changes";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
@@ -64,6 +58,7 @@ import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
+import { createGatedUsage } from "~/host/usage-access";
 import {
   ensureWorktreeDir,
   localWorkspaces,
@@ -99,7 +94,6 @@ import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/state/output";
 import { defaultStateRoot } from "~/state/workspace";
-import { gateUsage } from "~/workspace/provider-usage";
 
 installNodeContextRuntime();
 
@@ -315,20 +309,20 @@ function modelsFor(
     modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
   );
   const fixed = options.providers;
-  const rawUsage = createUsage({ catalog: priceFeed.current });
-  const usageStateRoot =
-    options.stateRoot ??
-    (options.stores === undefined &&
-    options.database === undefined &&
-    options.stateDir === undefined
-      ? layout().state
-      : undefined);
-  const usage =
-    usageStateRoot === undefined
-      ? rawUsage
-      : gateUsage(rawUsage, () =>
-          isUsageAccessAllowed(loadSettings(settingsPath(usageStateRoot)))
-        );
+  const usage = createGatedUsage({
+    catalog: priceFeed.current,
+    ...(options.databaseFile === undefined
+      ? {}
+      : { databaseFile: options.databaseFile }),
+    environment,
+    ...(options.home === undefined ? {} : { home: options.home }),
+    root: options.root,
+    ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+    ...(options.stateRoot === undefined
+      ? {}
+      : { stateRoot: options.stateRoot }),
+    workspaceId: options.workspaceId,
+  });
   const budgets = [...options.catalog.budgets.values()].map((item) => ({
     account: item.materialize(environment),
     providers: item.providers,

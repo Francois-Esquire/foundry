@@ -8,11 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { localFeedPayload } from "~/host/feed-media";
 import type { Engine } from "~/lib/engine";
-import { feedPublisher } from "~/lib/feed";
+import { feedEntry, feedPublisher } from "~/lib/feed";
 import { artifactMediaRef, feedQuestionSchema } from "~/lib/feed/entry";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { feedReader, formatPosted } from "~/lib/feed/read";
+import { feedRouter } from "~/lib/feed/route";
+import type { Suspension } from "~/lib/runs/queue";
 import { createLog, formatLogValues } from "~/lib/shared/log";
+import { dispatchCommand } from "~/process/contract";
 import { registerSetupStep, SETUP_STEP } from "~/workspace/setup-step";
 
 import type { TestEngineOptions } from "./helpers/engine";
@@ -843,8 +846,11 @@ describe("questions", () => {
       answer: "yes",
       choices: ["yes", "no"],
       mode: "question",
+      revision: 0,
       status: "answered",
+      suspensionId: question.input?.suspensionId,
     });
+    expect(question.input?.suspensionId).toBeTruthy();
     expect(answered?.body).toContain("> Answered: yes");
     await expect(engine.answer(question.id, "no")).rejects.toThrow(
       NO_LONGER_WAITING
@@ -884,6 +890,187 @@ describe("questions", () => {
     const [entry] = await store.read();
     expect(entry?.input?.status).toBe("cancelled");
     await engine.dispose();
+  });
+
+  it("binds approval cards to immutable suspensionId and revision so stale cards cannot approve replaced requests", async () => {
+    const store = openFeed(undefined, workspace());
+    const suspensions = new Map<string, Suspension>();
+    const resolved: {
+      readonly expectedRevision: number | undefined;
+      readonly id: string;
+      readonly resolution: unknown;
+    }[] = [];
+
+    const makeSuspension = (
+      id: string,
+      title: string,
+      revision = 0,
+      status: Suspension["status"] = "pending"
+    ): Suspension => ({
+      id,
+      kind: "marbles.feed.input",
+      request: {
+        body: `Body for ${title}`,
+        choices: ["approve", "reject"],
+        key: "deploy",
+        mode: "approval",
+        title,
+      },
+      revision,
+      runId: "rn-stale-approval",
+      status,
+      stepPath: ["deploy"],
+    });
+
+    const queue = {
+      cancelRun: async () => undefined,
+      on: () => () => undefined,
+      resolve: async (
+        id: string,
+        resolution: unknown,
+        options?: { readonly expectedRevision?: number }
+      ) => {
+        const current = suspensions.get(id);
+        if (current?.status !== "pending") {
+          throw new Error("not pending");
+        }
+        if (
+          options?.expectedRevision !== undefined &&
+          current.revision !== options.expectedRevision
+        ) {
+          const error = new Error("stale");
+          error.name = "StaleSuspensionRevisionError";
+          throw error;
+        }
+        resolved.push({
+          expectedRevision: options?.expectedRevision,
+          id,
+          resolution,
+        });
+        suspensions.set(id, {
+          ...current,
+          revision: current.revision + 1,
+          status: "resolved",
+        });
+      },
+      suspension: async (id: string) => suspensions.get(id),
+      suspensions: async () =>
+        [...suspensions.values()].filter((s) => s.status === "pending"),
+    };
+
+    const makeRouter = () =>
+      feedRouter({
+        askable: true,
+        durable: true,
+        entry: (id) => feedEntry(store.artifacts, id),
+        feed: store.publisher,
+        print: () => undefined,
+        queue,
+      });
+
+    const router = makeRouter();
+    suspensions.set("susp-1", makeSuspension("susp-1", "Deploy staging", 0));
+    await router.publishPending("deploy", "rn-stale-approval");
+
+    const firstCard = (await store.read()).find(
+      (item) => item.input?.suspensionId === "susp-1"
+    );
+    expect(firstCard, "first approval card bound to susp-1").toMatchObject({
+      input: { revision: 0, status: "open", suspensionId: "susp-1" },
+      title: "Deploy staging",
+    });
+    if (!firstCard) {
+      throw new Error("expected first approval card");
+    }
+
+    suspensions.set(
+      "susp-1",
+      makeSuspension("susp-1", "Deploy staging", 1, "cancelled")
+    );
+    suspensions.set("susp-2", makeSuspension("susp-2", "Deploy PRODUCTION", 0));
+    await router.publishPending("deploy", "rn-stale-approval");
+
+    const entries = await store.read();
+    const secondCard = entries.find(
+      (item) => item.input?.suspensionId === "susp-2"
+    );
+    expect(secondCard, "replacement card bound to susp-2").toMatchObject({
+      input: { revision: 0, status: "open", suspensionId: "susp-2" },
+      title: "Deploy PRODUCTION",
+    });
+    expect(
+      secondCard?.id,
+      "distinct feed IDs per suspensionId even when key repeats"
+    ).not.toBe(firstCard.id);
+    if (!secondCard) {
+      throw new Error("expected second approval card");
+    }
+
+    await expect(router.answer(firstCard.id, "approve")).rejects.toThrow(
+      NO_LONGER_WAITING
+    );
+    const restarted = makeRouter();
+    await expect(restarted.answer(firstCard.id, "approve")).rejects.toThrow(
+      NO_LONGER_WAITING
+    );
+
+    const legacyCardId = await store.publisher.publishInput(
+      {
+        body: "Legacy card without suspensionId",
+        choices: ["approve", "reject"],
+        key: "deploy",
+        mode: "approval",
+        title: "Deploy staging",
+      },
+      { definition: "deploy", path: ["deploy"], runId: "rn-stale-approval" },
+      { status: "open" }
+    );
+    await expect(
+      restarted.answer(legacyCardId, "approve"),
+      "legacy open card without suspensionId fails closed"
+    ).rejects.toThrow(NO_LONGER_WAITING);
+
+    await expect(
+      router.answer(secondCard.id, "approve", {
+        expectedRevision: 0,
+        suspensionId: "susp-1",
+      })
+    ).rejects.toThrow(NO_LONGER_WAITING);
+    await expect(
+      router.answer(secondCard.id, "approve", {
+        expectedRevision: 1,
+        suspensionId: "susp-2",
+      })
+    ).rejects.toThrow(NO_LONGER_WAITING);
+    expect(resolved, "no stale call resolved any suspension").toEqual([]);
+
+    await dispatchCommand(
+      "feed.answer",
+      {
+        answer: "approve",
+        entryId: secondCard.id,
+        expectedRevision: 0,
+        suspensionId: "susp-2",
+        workspace: "ws-a",
+      },
+      {
+        "feed.answer": async ({
+          answer,
+          entryId,
+          expectedRevision,
+          suspensionId,
+        }) => {
+          await router.answer(entryId, answer, {
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            ...(suspensionId === undefined ? {} : { suspensionId }),
+          });
+          return null;
+        },
+      }
+    );
+    expect(resolved).toEqual([
+      { expectedRevision: 0, id: "susp-2", resolution: "approve" },
+    ]);
   });
 });
 

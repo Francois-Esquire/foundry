@@ -112,7 +112,9 @@ describe("lib2 through the engine", () => {
       choices: ["approve", "reject"],
       mode: "approval",
       note: "after the docs land",
+      revision: 0,
       status: "answered",
+      suspensionId: question.input?.suspensionId,
     });
     await engine.stop();
   });
@@ -273,11 +275,8 @@ describe("lib2 through the engine", () => {
     await first.dispose();
     expect(held).toBeDefined();
     expect(await lingered).toBeInstanceOf(Error);
-    const statuses = new Map(
-      (await one.runs()).map((entry) => [entry.id, entry.status])
-    );
-    expect(statuses.get(running.id)).toBe("cancelled");
-    expect(statuses.get(suspended.id)).toBe("suspended");
+    expect((await storedRun(state, running.id))?.status).toBe("cancelled");
+    expect((await storedRun(state, suspended.id))?.status).toBe("suspended");
     expect(
       (await feedOne.read()).find((entry) => entry.id === question.id)?.input
         ?.status

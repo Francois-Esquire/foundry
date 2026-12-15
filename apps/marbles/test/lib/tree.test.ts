@@ -404,6 +404,53 @@ describe("trees", () => {
     ]);
   });
 
+  it("aborts only the parallel frame when a step catches a failed parallel sub-workflow", async () => {
+    const seen: string[] = [];
+    const hang = step("hang").do(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      seen.push(run.signal?.aborted ? "sibling-aborted" : "sibling-ran");
+      return "late";
+    });
+    const bail = step("bail").do((): string => {
+      throw new Error("sub-parallel boom");
+    });
+    const both = step("both")
+      .input(z.object({ a: z.string(), b: z.string() }))
+      .do((input) => input);
+    const subWf = workflow(
+      "sub-parallel",
+      both.parallel({ a: hang({}), b: bail({}) })
+    );
+    const followUp = step("follow-up").do(() => ({
+      aborted: run.signal?.aborted ?? true,
+      value: "recovered",
+    }));
+    const caller = step("caller").do(async () => {
+      let caught = "";
+      try {
+        await subWf.run({});
+      } catch (error) {
+        caught = error instanceof Error ? error.message : String(error);
+      }
+      const after = (await followUp.run({})) as {
+        readonly aborted: boolean;
+        readonly value: string;
+      };
+      return {
+        after,
+        callerAborted: run.signal?.aborted ?? true,
+        caught,
+      };
+    });
+    const { wf } = await launch(caller);
+    await expect(wf.run()).resolves.toEqual({
+      after: { aborted: false, value: "recovered" },
+      callerAborted: false,
+      caught: "sub-parallel boom",
+    });
+    expect(seen).toEqual(["sibling-aborted"]);
+  });
+
   it("a rejected launch registers no run scope", async () => {
     const typed = step("typed")
       .input(z.object({ n: z.number() }))
