@@ -31,9 +31,17 @@ export const docsDrift = step("docs-drift")
   .config({ pool: "agents", profile: "read-only" })
   .input(z.object({ paths: z.array(z.string()).min(1) }))
   .do(async ({ paths }) => {
-    const diffResult = await run.exec(["git", "diff", "HEAD", "--", ...paths], {
+    let diffResult = await run.exec(["git", "diff", "HEAD", "--", ...paths], {
       throwOnError: false,
     });
+    let diffLabel = "Working-tree diff";
+    if (diffResult.exitCode !== 0 || diffResult.stdout.trim() === "") {
+      diffResult = await run.exec(
+        ["git", "diff", "origin/main...HEAD", "--", ...paths],
+        { throwOnError: false }
+      );
+      diffLabel = "Branch diff vs origin/main";
+    }
     const diffText =
       diffResult.exitCode === 0 && diffResult.stdout.trim() !== ""
         ? diffResult.stdout.slice(0, MAX_DIFF_CHARS)
@@ -41,7 +49,7 @@ export const docsDrift = step("docs-drift")
     const diffSection =
       diffText === ""
         ? ""
-        : `\n\nWorking-tree diff (truncated to ${MAX_DIFF_CHARS} chars):\n\`\`\`diff\n${diffText}\n\`\`\``;
+        : `\n\n${diffLabel} (truncated to ${MAX_DIFF_CHARS} chars):\n\`\`\`diff\n${diffText}\n\`\`\``;
 
     const reply = await docsAuditor.generate(
       prompt`Check @AGENTS.md, @docs/CONTEXT-MAP.md, @apps/marbles/README.md, and Marbles docs/website examples for drift from these changed paths:\n${paths.map((p) => `- ${p}`).join("\n")}${diffSection}`,

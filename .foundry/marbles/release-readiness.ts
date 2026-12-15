@@ -86,6 +86,11 @@ export const releaseReadiness = workflow("release-readiness")
         prompt`Audit release readiness at HEAD ${head} (since ${lastTag ?? "last 20 commits"}) against @AGENTS.md and @package.json.\n\nGate results:\n${gateSummary}\n\nChanges:\n${changeSummary}`,
         { signal: AbortSignal.timeout(180_000) }
       );
+      if (reply.status !== "complete" || reply.text.trim() === "") {
+        throw new Error(
+          `Release auditor returned ${reply.status} without a report.`
+        );
+      }
       return reply.text;
     }, [head, lastTag, checks]);
 

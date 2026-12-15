@@ -26,8 +26,37 @@ interface WorktreeStatus {
     readonly url: string;
   };
   readonly pruned: boolean;
+  readonly pruneError?: string;
   readonly root: string;
-  readonly state: "active" | "merged-clean" | "merged-dirty" | "primary";
+  readonly state:
+    | "active"
+    | "external"
+    | "merged-clean"
+    | "merged-dirty"
+    | "primary";
+}
+
+const TRAILING_SLASHES = /\/+$/;
+
+function isManagedWorktree(root: string, repository: string): boolean {
+  const normalizedRoot = root.replaceAll("\\", "/");
+  const normalizedRepo = repository
+    .replaceAll("\\", "/")
+    .replace(TRAILING_SLASHES, "");
+  return normalizedRoot.startsWith(`${normalizedRepo}/.worktrees/`);
+}
+
+async function isCommitMergedIntoMain(headSha: string): Promise<boolean> {
+  for (const target of ["origin/main", "main"]) {
+    const check = await run.exec(
+      ["git", "merge-base", "--is-ancestor", headSha, target],
+      { throwOnError: false }
+    );
+    if (check.exitCode === 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export const fetchMergedPrs = step("worktree-merged-prs")
@@ -56,9 +85,67 @@ export const fetchMergedPrs = step("worktree-merged-prs")
     return JSON.parse(result.stdout) as MergedPr[];
   });
 
+async function classifyWorktree(
+  entry: Awaited<ReturnType<typeof worktree.list>>[number],
+  currentRoot: string,
+  mergedByBranch: ReadonlyMap<string, MergedPr>,
+  prune: boolean
+): Promise<WorktreeStatus> {
+  const isPrimary =
+    entry.root === entry.repository || entry.root === currentRoot;
+  const managed = isManagedWorktree(entry.root, entry.repository);
+  const dirty = await entry.isDirty();
+  const merged =
+    entry.branch === null ? undefined : mergedByBranch.get(entry.branch);
+
+  let state: WorktreeStatus["state"] = "active";
+  if (isPrimary) {
+    state = "primary";
+  } else if (!managed) {
+    state = "external";
+  } else if (merged !== undefined) {
+    const ancestorMerged = await isCommitMergedIntoMain(await entry.head());
+    if (ancestorMerged) {
+      state = dirty ? "merged-dirty" : "merged-clean";
+    }
+  }
+
+  let pruned = false;
+  let pruneError: string | undefined;
+  if (prune && state === "merged-clean") {
+    const removed = await run.exec(
+      ["git", "worktree", "remove", "--", entry.root],
+      { throwOnError: false }
+    );
+    if (removed.exitCode === 0) {
+      pruned = true;
+    } else {
+      pruneError = removed.stderr.trim() || removed.stdout.trim();
+    }
+  }
+
+  return {
+    branch: entry.branch,
+    dirty,
+    ...(merged === undefined
+      ? {}
+      : {
+          mergedPr: {
+            mergedAt: merged.mergedAt,
+            number: merged.number,
+            url: merged.url,
+          },
+        }),
+    ...(pruneError === undefined ? {} : { pruneError }),
+    pruned,
+    root: entry.root,
+    state,
+  };
+}
+
 export const worktreeHygiene = workflow("worktree-hygiene")
   .describe(
-    "Audit git worktrees against merged PRs and working-tree dirtiness; pass { prune: true } to remove clean merged worktrees."
+    "Audit .worktrees/* against merged PRs, git ancestry, and working-tree dirtiness; pass { prune: true } to remove clean merged worktrees."
   )
   .config({ pool: "checks" })
   .input(z.object({ prune: z.boolean().optional() }))
@@ -70,41 +157,9 @@ export const worktreeHygiene = workflow("worktree-hygiene")
 
     const statuses: WorktreeStatus[] = [];
     for (const entry of entries) {
-      const isPrimary =
-        entry.root === entry.repository || entry.root === currentRoot;
-      const dirty = await entry.isDirty();
-      const merged =
-        entry.branch === null ? undefined : mergedByBranch.get(entry.branch);
-
-      let state: WorktreeStatus["state"] = "active";
-      if (isPrimary) {
-        state = "primary";
-      } else if (merged !== undefined) {
-        state = dirty ? "merged-dirty" : "merged-clean";
-      }
-
-      let pruned = false;
-      if (prune && state === "merged-clean") {
-        await entry.remove();
-        pruned = true;
-      }
-
-      statuses.push({
-        branch: entry.branch,
-        dirty,
-        ...(merged === undefined
-          ? {}
-          : {
-              mergedPr: {
-                mergedAt: merged.mergedAt,
-                number: merged.number,
-                url: merged.url,
-              },
-            }),
-        pruned,
-        root: entry.root,
-        state,
-      });
+      statuses.push(
+        await classifyWorktree(entry, currentRoot, mergedByBranch, prune)
+      );
     }
 
     const reclaimable = statuses.filter(
@@ -127,7 +182,7 @@ export const worktreeHygiene = workflow("worktree-hygiene")
       `Total worktrees: ${statuses.length} (${reclaimable.length} merged-clean, ${mergedDirty.length} merged-dirty, ${prunedCount} pruned)`,
       ...reclaimable.map(
         (item) =>
-          `- [merged-clean${item.pruned ? ", pruned" : ""}] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number}`
+          `- [merged-clean${item.pruned ? ", pruned" : ""}] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number}${item.pruneError ? ` (prune failed: ${item.pruneError})` : ""}`
       ),
       ...mergedDirty.map(
         (item) =>

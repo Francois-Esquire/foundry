@@ -111,20 +111,30 @@ export const packageAuditPass = step("package-audit-pass")
         };
       }
 
-      return await durable(`package-audit-pass:${reviewer}`, async (): Promise<AuditPassResult> => {
-        const reply = await target.agent.generate(
-          prompt`Run $audit and $thermo-nuclear-review on repository scope \`${scope}\` against @AGENTS.md, @docs/CONTEXT-MAP.md, and docs/adr/0001-0003. Focus on tier/runtime boundary violations, authorization/sandbox seams, resource leaks, and real correctness bugs. Cite exact file paths and line numbers; ignore style nitpicks.`,
-          { output: auditSchema, signal: AbortSignal.timeout(240_000) }
-        );
-        return {
-          createTasks,
-          findings: reply.output.findings,
-          markdown: reply.output.markdown,
-          reviewer,
-          scope,
-          skipped: false,
-        };
-      }, [reviewer, scope, fingerprint]);
+      const cached =
+        await durable(`package-audit-pass:${reviewer}`, async () => {
+          const reply = await target.agent.generate(
+            prompt`Run the attached audit and thermo-nuclear-review skills on repository scope \`${scope}\` against @AGENTS.md, @docs/CONTEXT-MAP.md, and docs/adr/0001-0003. Focus on tier/runtime boundary violations, authorization/sandbox seams, resource leaks, and real correctness bugs. Cite exact file paths and line numbers; ignore style nitpicks.`,
+            { output: auditSchema, signal: AbortSignal.timeout(240_000) }
+          );
+          if (reply.status !== "complete") {
+            throw new Error(
+              `Package audit (${reviewer}) returned status=${reply.status}.`
+            );
+          }
+          return {
+            findings: reply.output.findings,
+            markdown: reply.output.markdown,
+          };
+        }, [reviewer, scope, fingerprint]);
+      return {
+        createTasks,
+        findings: cached.findings,
+        markdown: cached.markdown,
+        reviewer,
+        scope,
+        skipped: false,
+      };
     }
   );
 

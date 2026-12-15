@@ -27,8 +27,13 @@ export const dependencyHygiene = workflow("dependency-hygiene")
   .config({ pool: "agents", profile: "read-only" })
   .next(checkOutdated)
   .do(async (results) => {
-    const raw = (results.stdout || results.stderr).trim();
-    if (raw === "" || results.exitCode === 0) {
+    if (results.exitCode !== 0 && results.stdout.trim() === "") {
+      throw new Error(
+        `bun outdated failed (exit ${results.exitCode}): ${results.stderr.trim() || "no output"}`
+      );
+    }
+    const raw = results.stdout.trim();
+    if (raw === "") {
       const cleanReport = `# Dependency Hygiene\n\nChecked at ${new Date().toISOString()}: all workspace dependencies are up to date.\n`;
       const version = await artifact.write(
         "dependency-hygiene.md",

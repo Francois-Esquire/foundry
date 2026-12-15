@@ -8,6 +8,7 @@ import {
   step,
   tasks,
   workflow,
+  worktree,
 } from "@foundry.sh/marbles";
 import { z } from "zod";
 import { implementer } from "./agents";
@@ -229,7 +230,13 @@ export const fetchPrFeedback = step("pr-feedback-fetch")
         { throwOnError: false }
       ),
       run.exec(
-        ["gh", "api", `repos/{owner}/{repo}/pulls/${String(pr)}/comments`],
+        [
+          "gh",
+          "api",
+          "--paginate",
+          "--slurp",
+          `repos/{owner}/{repo}/pulls/${String(pr)}/comments?per_page=100`,
+        ],
         { throwOnError: false }
       ),
     ]);
@@ -239,12 +246,18 @@ export const fetchPrFeedback = step("pr-feedback-fetch")
         `Failed to fetch PR #${pr}: ${detailRes.stderr.trim() || detailRes.stdout.trim()}`
       );
     }
+    if (inlineRes.exitCode !== 0) {
+      throw new Error(
+        `Failed to fetch inline review comments for PR #${pr}: ${inlineRes.stderr.trim() || inlineRes.stdout.trim()}`
+      );
+    }
 
     const detail = JSON.parse(detailRes.stdout) as PrDetail;
-    const inlineComments: InlineReviewComment[] =
-      inlineRes.exitCode === 0 && inlineRes.stdout.trim() !== ""
-        ? (JSON.parse(inlineRes.stdout) as InlineReviewComment[])
-        : [];
+    const inlinePages =
+      inlineRes.stdout.trim() === ""
+        ? []
+        : (JSON.parse(inlineRes.stdout) as InlineReviewComment[][]);
+    const inlineComments = inlinePages.flat();
 
     const failingChecks = (detail.statusCheckRollup ?? [])
       .filter(
@@ -332,14 +345,35 @@ export const prFeedback = workflow("pr-feedback")
 
     let implementerDispatched = false;
     if (mustFix.length > 0) {
+      const approvalBody = [
+        `PR #${snapshot.number} (${snapshot.head}) has ${mustFix.length} must-fix item(s):`,
+        ...mustFix.map(
+          (item, index) =>
+            `${index + 1}. ${item.title}${item.location ? ` (${item.location})` : ""}\n   Summary: ${item.summary}\n   Action: ${item.action}`
+        ),
+        "",
+        "Approve to create an isolated worktree for this PR branch and dispatch implementer with these exact items.",
+      ].join("\n");
+
       const approval = await run.ask.approval({
-        body: `PR #${snapshot.number} has ${mustFix.length} must-fix item(s):\n${mustFix.map((item) => `- ${item.title}`).join("\n")}\n\nApprove to dispatch implementer to address them.`,
+        body: approvalBody,
         title: `Dispatch implementer for PR #${snapshot.number} (${mustFix.length} must-fix)?`,
       });
       if (approval.approved) {
-        const session = await implementer.session({ profile: "edit" });
+        await run.exec(["git", "fetch", "origin", snapshot.head], {
+          throwOnError: false,
+        });
+        await using prWorktree = await worktree.create({
+          base: `origin/${snapshot.head}`,
+          branch: snapshot.head,
+          reuse: true,
+        });
+        const session = await implementer.session({
+          cwd: prWorktree.root,
+          profile: "edit",
+        });
         await session.generate(
-          prompt`Address these verified must-fix items on PR #${String(snapshot.number)} (${snapshot.head}) following @AGENTS.md:\n${JSON.stringify(mustFix, null, 2)}`,
+          prompt`Address these approved must-fix items on PR #${String(snapshot.number)} (${snapshot.head}) inside ${prWorktree.root} following @AGENTS.md:\n${JSON.stringify(mustFix, null, 2)}`,
           { signal: AbortSignal.timeout(300_000) }
         );
         implementerDispatched = true;

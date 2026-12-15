@@ -33,6 +33,7 @@ type IntakeRoute =
   | "worktree-hygiene";
 
 type IntakeStage =
+  | "cancelled"
   | "done"
   | "failed"
   | "queued"
@@ -55,14 +56,15 @@ const REVIEW_ROUTES: ReadonlySet<string> = new Set<IntakeRoute>([
   "pr-stack",
 ]);
 
-interface GitHubIssue {
-  readonly author?: { readonly login?: string };
-  readonly authorAssociation?: string;
-  readonly body?: string;
+interface GitHubRestIssue {
+  readonly author_association?: string;
+  readonly body?: string | null;
+  readonly html_url: string;
   readonly labels?: readonly { readonly name?: string }[];
   readonly number: number;
+  readonly pull_request?: unknown;
   readonly title: string;
-  readonly url: string;
+  readonly user?: { readonly login?: string } | null;
 }
 
 function stripControlChars(input: string): string {
@@ -139,6 +141,32 @@ async function promote(
   });
 }
 
+async function settleTaskForRun(
+  task: Task,
+  status: string,
+  error?: string
+): Promise<void> {
+  if (status === "complete") {
+    const route =
+      typeof task.metadata.route === "string" ? task.metadata.route : "";
+    const nextStage: IntakeStage = REVIEW_ROUTES.has(route) ? "review" : "done";
+    await promote(task, nextStage, {
+      ...(nextStage === "done" ? { status: "completed" } : {}),
+    });
+    return;
+  }
+  if (status === "cancelled") {
+    await promote(task, "cancelled", { status: "cancelled" });
+    return;
+  }
+  if (status === "failed") {
+    await promote(task, "failed", {
+      metadata: { lastError: error ?? "workflow run failed" },
+      status: "open",
+    });
+  }
+}
+
 async function dispatchRoute(
   route: IntakeRoute,
   task: Task
@@ -176,16 +204,10 @@ export const githubIssueIntake = workflow("github-issue-intake")
     const listed = await run.exec(
       [
         "gh",
-        "issue",
-        "list",
-        "--label",
-        INTAKE_LABEL,
-        "--state",
-        "open",
-        "--limit",
-        "20",
-        "--json",
-        "number,title,body,author,authorAssociation,url,labels",
+        "api",
+        "--paginate",
+        "--slurp",
+        `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(INTAKE_LABEL)}&state=open&per_page=100`,
       ],
       { throwOnError: false }
     );
@@ -195,16 +217,19 @@ export const githubIssueIntake = workflow("github-issue-intake")
       );
     }
 
-    const issues = JSON.parse(listed.stdout) as GitHubIssue[];
+    const pages = JSON.parse(listed.stdout) as GitHubRestIssue[][];
+    const issues = pages
+      .flat()
+      .filter((item) => item.pull_request === undefined);
     const created: number[] = [];
     const skipped: { readonly issue: number; readonly reason: string }[] = [];
 
     for (const issue of issues) {
-      const association = issue.authorAssociation ?? "";
+      const association = issue.author_association ?? "";
       if (!TRUSTED_ASSOCIATIONS.has(association)) {
         skipped.push({
           issue: issue.number,
-          reason: `untrusted authorAssociation (${association || "NONE"})`,
+          reason: `untrusted author_association (${association || "NONE"})`,
         });
         continue;
       }
@@ -237,7 +262,7 @@ export const githubIssueIntake = workflow("github-issue-intake")
       }
 
       await tasks.create({
-        description: `Source: ${issue.url}\nAuthor: ${issue.author?.login ?? "unknown"} (${association})\n\n${body}`,
+        description: `Source: ${issue.html_url}\nAuthor: ${issue.user?.login ?? "unknown"} (${association})\n\n${body}`,
         metadata: {
           attempt: 1,
           externalId,
@@ -246,7 +271,7 @@ export const githubIssueIntake = workflow("github-issue-intake")
           sanitized: true,
           ...(scope === undefined ? {} : { scope }),
           source: "github",
-          url: issue.url,
+          url: issue.html_url,
         },
         tags: ["intake", `route:${route}`, "stage:queued"],
         title: `Issue #${issue.number}: ${title}`,
@@ -299,6 +324,20 @@ async function handleQueued(task: Task): Promise<void> {
   }
   await promote(task, "running", { metadata: { runId }, status: "active" });
   feed.log(`Intake routed ${task.id} → ${route} (run ${runId})`);
+
+  // Guard against fast runs that settled before metadata.runId was persisted.
+  const current = await run.get(runId);
+  if (
+    current &&
+    (current.status === "complete" ||
+      current.status === "failed" ||
+      current.status === "cancelled")
+  ) {
+    const refreshed = await tasks.get(task.id);
+    if (refreshed && stageOf(refreshed) === "running") {
+      await settleTaskForRun(refreshed, current.status, current.error);
+    }
+  }
 }
 
 export const intakeRouter = observe(
@@ -319,11 +358,10 @@ export const intakeRouter = observe(
           await handleQueued(task);
           break;
         case "review":
-          await feed.post({
-            caption: `Run ${String(task.metadata.runId ?? "unknown")} finished for ${task.title}.`,
-            title: `Intake ready for review: ${task.title}`,
-          });
           await promote(task, "done", { status: "completed" });
+          feed.log(
+            `Intake completed review for ${task.title} (run ${String(task.metadata.runId ?? "unknown")})`
+          );
           break;
         case "retry": {
           const nextAttempt =
@@ -348,7 +386,11 @@ export const intakeRouter = observe(
 export const intakeRunWatcher = observe(
   run,
   async (event) => {
-    if (event.type !== "run.completed" && event.type !== "run.failed") {
+    if (
+      event.type !== "run.completed" &&
+      event.type !== "run.failed" &&
+      event.type !== "run.cancelled"
+    ) {
       return;
     }
     const matched = await tasks.list({
@@ -358,23 +400,20 @@ export const intakeRunWatcher = observe(
       return;
     }
     const details = await run.get(event.data.runId);
+    let status = "failed";
+    if (event.type === "run.completed") {
+      status = "complete";
+    } else if (event.type === "run.cancelled") {
+      status = "cancelled";
+    }
     for (const task of matched.items) {
-      if (event.type === "run.completed") {
-        const route =
-          typeof task.metadata.route === "string" ? task.metadata.route : "";
-        const nextStage: IntakeStage = REVIEW_ROUTES.has(route)
-          ? "review"
-          : "done";
-        await promote(task, nextStage, {
-          ...(nextStage === "done" ? { status: "completed" } : {}),
-        });
-      } else {
-        await promote(task, "failed", {
-          metadata: { lastError: details?.error ?? "workflow run failed" },
-          status: "open",
-        });
+      if (stageOf(task) === "running") {
+        await settleTaskForRun(task, status, details?.error);
       }
     }
   },
-  { name: "intake-run-watcher", types: ["run.completed", "run.failed"] }
+  {
+    name: "intake-run-watcher",
+    types: ["run.completed", "run.failed", "run.cancelled"],
+  }
 );

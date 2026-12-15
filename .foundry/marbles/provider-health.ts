@@ -12,12 +12,17 @@ const LOW_HEADROOM_THRESHOLD = 0.2;
 
 interface AccountHealth {
   readonly account: string;
-  readonly budget?: unknown;
+  readonly budget?: {
+    readonly cap: number;
+    readonly currency: string;
+    readonly remaining: number;
+    readonly share: number;
+    readonly spent: number;
+  };
   readonly error?: string;
   readonly lowHeadroom: boolean;
   readonly provider?: string;
   readonly share?: number;
-  readonly snapshot?: unknown;
   readonly status: "ok" | "error";
 }
 
@@ -44,7 +49,7 @@ export const probeProviderAvailability = step("probe-provider-availability")
 
 export const queryProviderHeadroom = step("query-provider-headroom")
   .describe(
-    "Query usage, headroom, and budget stats across configured provider accounts."
+    "Query usage headroom and budget stats across configured provider accounts."
   )
   .do(async () => {
     const accounts = usage.list();
@@ -53,18 +58,26 @@ export const queryProviderHeadroom = step("query-provider-headroom")
         const { name } = account;
         const provider = account.provider?.id;
         try {
-          const [snapshot, share, budget] = await Promise.all([
-            usage.query(name),
+          const [share, budget] = await Promise.all([
             usage.share(name),
             usage.budget(name),
           ]);
           return {
             account: name,
-            budget,
+            ...(budget === undefined
+              ? {}
+              : {
+                  budget: {
+                    cap: budget.cap,
+                    currency: budget.currency,
+                    remaining: budget.remaining,
+                    share: budget.share,
+                    spent: budget.spent,
+                  },
+                }),
             lowHeadroom: share !== undefined && share < LOW_HEADROOM_THRESHOLD,
             ...(provider === undefined ? {} : { provider }),
             ...(share === undefined ? {} : { share }),
-            snapshot,
             status: "ok",
           };
         } catch (error) {
@@ -109,13 +122,10 @@ export const providerHealth = workflow("provider-health")
             return `- ${entry.account}: ${pct}${flag}`;
           });
 
-    const artifactPayload = JSON.parse(
-      JSON.stringify({ accounts, availability, collectedAt })
-    ) as Record<string, unknown>;
-
+    const payload = { accounts, availability, collectedAt };
     const version = await artifact.write(
       "provider-health.json",
-      JSON.stringify(artifactPayload, null, 2)
+      JSON.stringify(payload, null, 2)
     );
     const lowCount = accounts.filter((entry) => entry.lowHeadroom).length;
     await feed.post({
@@ -128,17 +138,8 @@ export const providerHealth = workflow("provider-health")
     });
 
     return {
-      accounts: accounts.map((entry) => ({
-        account: entry.account,
-        ...(entry.error === undefined ? {} : { error: entry.error }),
-        lowHeadroom: entry.lowHeadroom,
-        ...(entry.provider === undefined ? {} : { provider: entry.provider }),
-        ...(entry.share === undefined ? {} : { share: entry.share }),
-        status: entry.status,
-      })),
+      ...payload,
       artifactVersion: version.id,
-      availability,
-      collectedAt,
     };
   });
 
