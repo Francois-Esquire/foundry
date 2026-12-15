@@ -11,17 +11,19 @@ import type {
 import { Deferred, Effect, Result } from "effect";
 import {
   asJson,
+  CorruptCheckpointError,
+  corruptCheckpoint,
   DEFAULT_MAX_CHECKPOINT_BYTES,
   makeCheckpointCoordinator,
   NotJsonError,
   notJson,
+  parseWorkflowCheckpoint,
   type SaveFailure,
   SETTLED_STEP_STATUSES,
   settleSaveFailure,
   turnDeadlineOf,
   type WorkflowCheckpoint,
   type WorkflowCheckpointMode,
-  WorkflowCheckpointSchema,
 } from "./checkpoint-coordinator";
 import type { ClockNow } from "./clock";
 import {
@@ -33,7 +35,7 @@ import {
 } from "./control-signals";
 import type { Runnable } from "./definitions";
 import { errorToShape } from "./effect-interop";
-import { type BaseContext, suspensionOccurrenceKey } from "./slices/executable";
+import type { BaseContext } from "./slices/executable";
 import type { StepSnapshot } from "./slices/snapshot";
 import { type Bail, isBail, isNonSerializableValueError } from "./types";
 import { Workflow, type WorkflowResult } from "./workflow";
@@ -86,18 +88,13 @@ const settledSteps = (
     )
   );
 
-const suspendedOn = ({ originPath, suspension }: SuspendSignal) =>
+const suspendedOn = ({ key, suspension }: SuspendSignal) =>
   Effect.map(
     asJson(suspension.request ?? null, "suspension request"),
     (request): RunOutcome => ({
       kind: "suspended",
       suspension: {
-        key: suspensionOccurrenceKey(
-          originPath,
-          suspension.name,
-          suspension.occurrence ?? 0,
-          suspension.correlationId
-        ),
+        key,
         kind: suspension.kind ?? "external",
         reason: suspension.reason,
         request,
@@ -157,8 +154,7 @@ const hydrate = <I, O, X extends BaseContext>(
       catch: errorToShape,
       try: () => workflow.root,
     });
-    const parsed = WorkflowCheckpointSchema.safeParse(context.checkpoint);
-    const checkpoint = parsed.success ? parsed.data : undefined;
+    const checkpoint = yield* parseWorkflowCheckpoint(context.checkpoint);
     yield* root.snapshot.seed(settledSteps(checkpoint), {
       memoize: workflow.persistence.results !== "transient",
     });
@@ -169,7 +165,7 @@ const hydrate = <I, O, X extends BaseContext>(
     }
     yield* Effect.forEach(
       context.resolutions,
-      ([key, value]) => root.executable.resolve(key, value),
+      ([key, value]) => root.executable.resolveKey(key, value),
       { discard: true }
     );
   });
@@ -354,6 +350,11 @@ export const workflowHandler =
           )
         );
       }).pipe(
+        Effect.catchIf(
+          (error): error is CorruptCheckpointError =>
+            error instanceof CorruptCheckpointError,
+          (error) => Effect.succeed(corruptCheckpoint(error))
+        ),
         Effect.ensuring(
           Effect.promise(() => workflow.dispose({ abort: false }))
         )

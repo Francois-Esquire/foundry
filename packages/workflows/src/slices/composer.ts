@@ -5,9 +5,11 @@ import {
   TurnYieldSignal,
 } from "../control-signals";
 import { errorToShape, runEffectPromise } from "../effect-interop";
+import { getOwnEntry } from "../own-entry";
 import type { Step } from "../step";
+import { digestStepInput } from "../suspension-key";
 import type { Bail } from "../types";
-import { isBail, StepBailError } from "../types";
+import { isBail, isStepBailError, StepBailError } from "../types";
 import type { Channels } from "./channels";
 import type { Executable, ExecutableConfig, Witness } from "./executable";
 
@@ -62,6 +64,8 @@ export class Composer<S extends BaseScope = BaseScope> {
   readonly path: readonly string[];
   readonly scope: S;
   readonly executable: Executable;
+  readonly #staticSegments = new Set<string>();
+  #attemptSegments: Set<string> | undefined;
 
   protected constructor(args: {
     name: string;
@@ -73,6 +77,31 @@ export class Composer<S extends BaseScope = BaseScope> {
     this.scope = args.scope;
     this.path = args.path;
     this.executable = args.executable;
+  }
+
+  /** @internal */
+  beginAttempt(): void {
+    this.#attemptSegments = new Set();
+  }
+
+  #allocateSegment(name: string): string {
+    const used = (candidate: string): boolean =>
+      this.#staticSegments.has(candidate) ||
+      (this.#attemptSegments?.has(candidate) ?? false);
+    let segment = name;
+    if (used(segment)) {
+      let index = 1;
+      while (used(`${name}#${index}`)) {
+        index += 1;
+      }
+      segment = `${name}#${index}`;
+    }
+    if (this.#attemptSegments === undefined) {
+      this.#staticSegments.add(segment);
+    } else {
+      this.#attemptSegments.add(segment);
+    }
+    return segment;
   }
 
   static root<ScopeType extends BaseScope>(
@@ -100,14 +129,44 @@ export class Composer<S extends BaseScope = BaseScope> {
       | [input: unknown, config?: Partial<ExecutableConfig>]
   ): Composer<S> {
     const [input, config] = inputAndConfig;
-    const childExec =
-      inputAndConfig.length > 0
-        ? this.executable.fork({ config, input, name })
-        : this.executable.fork({ config, name });
+    return this.#forkChild(
+      name,
+      inputAndConfig.length > 0,
+      input,
+      config,
+      false
+    );
+  }
+
+  #forkAttemptChild(
+    name: string,
+    hasInput: boolean,
+    input?: unknown
+  ): Composer<S> {
+    return this.#forkChild(name, hasInput, input, undefined, true);
+  }
+
+  #forkChild(
+    name: string,
+    hasInput: boolean,
+    input: unknown,
+    config: Partial<ExecutableConfig> | undefined,
+    useAttemptSignal: boolean
+  ): Composer<S> {
+    const pathSegment = this.#allocateSegment(name);
+    const childExec = hasInput
+      ? this.executable.fork({
+          config,
+          input,
+          name,
+          pathSegment,
+          useAttemptSignal,
+        })
+      : this.executable.fork({ config, name, pathSegment, useAttemptSignal });
     return new Composer({
       executable: childExec,
       name,
-      path: [...this.path, name],
+      path: childExec.path,
       scope: this.scope,
     });
   }
@@ -117,8 +176,14 @@ export class Composer<S extends BaseScope = BaseScope> {
     return this;
   }
 
-  complete(value: unknown, attempt = 1): void {
-    this.scope.channels.complete(this.path, this.name, attempt, value);
+  complete(value: unknown, attempt = 1, inputDigest?: string): void {
+    this.scope.channels.complete(
+      this.path,
+      this.name,
+      attempt,
+      value,
+      inputDigest
+    );
   }
 
   fail(error: Error, attempt = 1): void {
@@ -130,13 +195,51 @@ export class Composer<S extends BaseScope = BaseScope> {
     );
   }
 
+  #driveChild<CI, CO>(
+    child: Composer<S>,
+    step: Step<CI, CO>,
+    abortReason = "interrupted"
+  ): Effect.Effect<CO | Bail<unknown>, Error> {
+    return child.executable
+      .drive(child.#witness(), step as Step<unknown, CO>)
+      .pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            this.#abortChild(child, abortReason);
+          })
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            child.executable.detachParentAbort();
+          })
+        )
+      );
+  }
+
+  #abortChild(child: Composer<S>, reason: string): void {
+    if (child.executable.aborted) {
+      return;
+    }
+    const state = Effect.runSync(child.scope.channels.snapshot.current);
+    const status = getOwnEntry(state.steps, child.path.join("."))?.status;
+    if (
+      status !== "complete" &&
+      status !== "failed" &&
+      status !== "skipped" &&
+      status !== "aborted"
+    ) {
+      child.scope.channels.aborted(child.path, child.name, 1, reason);
+    }
+    child.executable.abort(reason);
+  }
+
   #invoke<CI, CO>(
     step: Step<CI, CO>,
     input: CI,
     as?: string
   ): Effect.Effect<CO | Bail<unknown>, Error> {
-    const child = this.fork(as ?? step.name, input);
-    return child.executable.drive(child.#witness(), step as Step<unknown, CO>);
+    const child = this.#forkAttemptChild(as ?? step.name, true, input);
+    return this.#driveChild(child, step);
   }
 
   #parallel<Specs extends Record<string, ParallelEntry>>(
@@ -152,12 +255,15 @@ export class Composer<S extends BaseScope = BaseScope> {
       );
     }
     const { concurrency, name } = resolved;
-    return this.#wrap(name, (wrapper) =>
-      this.#runParallelEntries<Specs>(
-        wrapper,
-        Object.entries(specs),
-        concurrency
-      )
+    const entries = Object.entries(specs);
+    const wrapperInput = Object.fromEntries(
+      entries.map(([key, spec]) => [key, spec.input])
+    );
+    return this.#wrap(
+      name,
+      (wrapper) =>
+        this.#runParallelEntries<Specs>(wrapper, entries, concurrency),
+      wrapperInput
     );
   }
 
@@ -187,17 +293,18 @@ export class Composer<S extends BaseScope = BaseScope> {
         return Effect.succeed(false);
       }
       const [key, spec] = entry;
-      const child = wrapper.fork(key, spec.input);
+      const child = wrapper.#forkAttemptChild(key, true, spec.input);
       const seeded = wrapper.scope.channels.snapshot.hasSeeded(
         child.path.join(".")
       );
       if (!seeded && wrapper.executable.shouldYield()) {
+        child.executable.detachParentAbort();
         yieldSignal = new TurnYieldSignal(child.path);
         return Effect.succeed(false);
       }
       nextIndex += 1;
       return Effect.flatMap(
-        Effect.result(child.executable.drive(child.#witness(), spec.step)),
+        Effect.result(this.#driveChild(child, spec.step, "parallel-aborted")),
         (res) => {
           if (Result.isFailure(res)) {
             if (isTurnYieldSignal(res.failure)) {
@@ -205,6 +312,9 @@ export class Composer<S extends BaseScope = BaseScope> {
               return Effect.succeed(false);
             }
             return Effect.fail(res.failure);
+          }
+          if (isBail(res.success)) {
+            return Effect.fail(new StepBailError(spec.step.name, res.success));
           }
           outputs[index] = [key, res.success];
           return Effect.succeed(true);
@@ -235,31 +345,45 @@ export class Composer<S extends BaseScope = BaseScope> {
     specs: Specs,
     name = "race"
   ): Effect.Effect<RaceOut<Specs>, Error> {
-    return this.#wrap(name, (wrapper) =>
-      Effect.gen(function* () {
-        const entries = Object.entries(specs) as [
-          keyof Specs & string,
-          ParallelEntry,
-        ][];
-        const controlFailure = yield* Deferred.make<never, Error>();
-        const arms = entries.map(([k, spec]) => {
-          const child = wrapper.fork(k, spec.input);
-          return child.executable.drive(child.#witness(), spec.step).pipe(
-            Effect.tapError((error) =>
-              isControlSignal(error)
-                ? Deferred.fail(controlFailure, error).pipe(Effect.asVoid)
-                : Effect.void
-            ),
-            Effect.map((value) => ({ value, winner: k }) as RaceOut<Specs>)
+    const self = this;
+    const entries = Object.entries(specs) as [
+      keyof Specs & string,
+      ParallelEntry,
+    ][];
+    const wrapperInput = Object.fromEntries(
+      entries.map(([k, spec]) => [k, spec.input])
+    );
+    return this.#wrap(
+      name,
+      (wrapper) =>
+        Effect.gen(function* () {
+          const controlFailure = yield* Deferred.make<never, Error>();
+          const arms = entries.map(([k, spec]) => {
+            const child = wrapper.#forkAttemptChild(k, true, spec.input);
+            return self.#driveChild(child, spec.step, "race-lost").pipe(
+              Effect.flatMap((value) =>
+                isBail(value)
+                  ? Effect.fail(new StepBailError(spec.step.name, value))
+                  : Effect.succeed({ value, winner: k } as RaceOut<Specs>)
+              ),
+              Effect.tapError((error) =>
+                isControlSignal(error) || isStepBailError(error)
+                  ? Deferred.fail(controlFailure, error).pipe(Effect.asVoid)
+                  : Effect.void
+              )
+            );
+          });
+          const [first, ...rest] = arms;
+          if (!first) {
+            return yield* Effect.fail(new Error(`race "${name}" empty`));
+          }
+          const raced = rest.reduce(
+            (acc, next) => Effect.race(acc, next),
+            first
           );
-        });
-        const [first, ...rest] = arms;
-        if (!first) {
-          return yield* Effect.fail(new Error(`race "${name}" empty`));
-        }
-        const raced = rest.reduce((acc, next) => Effect.race(acc, next), first);
-        return yield* Effect.raceFirst(raced, Deferred.await(controlFailure));
-      })
+          return yield* Effect.raceFirst(raced, Deferred.await(controlFailure));
+        }),
+      wrapperInput
     );
   }
 
@@ -270,16 +394,20 @@ export class Composer<S extends BaseScope = BaseScope> {
     input: unknown,
     name = "branch"
   ): Effect.Effect<CO | Bail<unknown>, Error> {
-    return this.#wrap(name, (wrapper) =>
-      Effect.gen(function* () {
-        const cond = yield* Effect.promise(() =>
-          Promise.resolve(predicate(input))
-        );
-        const armKey = cond ? "ifTrue" : "ifFalse";
-        const arm = cond ? ifTrue : ifFalse;
-        const child = wrapper.fork(armKey, input);
-        return yield* child.executable.drive(child.#witness(), arm);
-      })
+    const self = this;
+    return this.#wrap(
+      name,
+      (wrapper) =>
+        Effect.gen(function* () {
+          const cond = yield* Effect.promise(() =>
+            Promise.resolve(predicate(input))
+          );
+          const armKey = cond ? "ifTrue" : "ifFalse";
+          const arm = cond ? ifTrue : ifFalse;
+          const child = wrapper.#forkAttemptChild(armKey, true, input);
+          return yield* self.#driveChild(child, arm);
+        }),
+      input
     );
   }
 
@@ -288,25 +416,31 @@ export class Composer<S extends BaseScope = BaseScope> {
     initialInput: unknown,
     name = "sequence"
   ): Effect.Effect<O, Error> {
-    return this.#wrap(name, (wrapper) =>
-      Effect.gen(function* () {
-        let value: unknown = initialInput;
-        for (const step of steps) {
-          const child = wrapper.fork(step.name, value);
-          const result = yield* child.executable.drive(child.#witness(), step);
-          if (isBail(result)) {
-            return yield* Effect.fail(
-              new Error(
-                `Sequence "${name}" bailed at "${step.name}": ${JSON.stringify(
-                  result.error
-                )}`
-              )
-            );
+    const self = this;
+    return this.#wrap(
+      name,
+      (wrapper) =>
+        Effect.gen(function* () {
+          let value: unknown = initialInput;
+          for (const step of steps) {
+            const child = wrapper.#forkAttemptChild(step.name, true, value);
+            const result = yield* self.#driveChild(child, step);
+            if (isBail(result)) {
+              return yield* Effect.fail(
+                new StepBailError(
+                  step.name,
+                  result,
+                  `Sequence "${name}" bailed at "${step.name}": ${JSON.stringify(
+                    result.error
+                  )}`
+                )
+              );
+            }
+            value = result;
           }
-          value = result;
-        }
-        return value as O;
-      })
+          return value as O;
+        }),
+      initialInput
     );
   }
 
@@ -368,21 +502,26 @@ export class Composer<S extends BaseScope = BaseScope> {
 
   #wrap<A>(
     name: string,
-    body: (wrapper: Composer<S>) => Effect.Effect<A, Error>
+    body: (wrapper: Composer<S>) => Effect.Effect<A, Error>,
+    input?: unknown
   ): Effect.Effect<A, Error> {
-    const wrapper = this.fork(name);
+    const wrapper = this.#forkAttemptChild(name, false);
     return Effect.gen(function* () {
-      const seeded = wrapper.scope.channels.snapshot.consumeSeeded(
+      const inputDigest = digestStepInput(input);
+      const seeded = wrapper.scope.channels.snapshot.seededEntry(
         wrapper.path.join(".")
       );
-      if (seeded.found) {
+      if (
+        seeded.found &&
+        (seeded.inputDigest === undefined || seeded.inputDigest === inputDigest)
+      ) {
         return seeded.output as A;
       }
       wrapper.mount();
       return yield* body(wrapper).pipe(
         Effect.tap((value) =>
           Effect.sync(() => {
-            wrapper.complete(value);
+            wrapper.complete(value, 1, inputDigest);
           }).pipe(Effect.andThen(wrapper.executable.notifyStepSettled()))
         ),
         Effect.tapError((err) =>
@@ -394,6 +533,12 @@ export class Composer<S extends BaseScope = BaseScope> {
           })
         )
       );
-    });
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          wrapper.executable.detachParentAbort();
+        })
+      )
+    );
   }
 }

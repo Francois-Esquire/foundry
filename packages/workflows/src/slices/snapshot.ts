@@ -2,7 +2,7 @@ import type { Scope } from "effect";
 
 import { Effect, Match, Stream, SubscriptionRef } from "effect";
 import { type ClockNow, isoTimestamp } from "../clock";
-import { defineOwnEntry } from "../own-entry";
+import { defineOwnEntry, getOwnEntry } from "../own-entry";
 import type {
   SnapshotState,
   StepSnapshot,
@@ -30,10 +30,16 @@ export interface SnapshotOptions {
   readonly now?: ClockNow;
 }
 
+interface SeededStep {
+  readonly inputDigest?: string;
+  readonly output: unknown;
+}
+
 export class Snapshot {
   readonly #now: ClockNow;
-  readonly #seeded = new Map<string, unknown>();
+  readonly #seeded = new Map<string, SeededStep>();
   readonly #state: SubscriptionRef.SubscriptionRef<SnapshotState>;
+  readonly #unmemoized = new Set<string>();
 
   private constructor(args: {
     now: ClockNow;
@@ -75,6 +81,9 @@ export class Snapshot {
           attempt: e.attempt,
           completedAt: e.at,
           durationMs: durationFrom(prev?.startedAt, e.at),
+          ...(e.inputDigest === undefined
+            ? {}
+            : { inputDigest: e.inputDigest }),
           name: e.name,
           namespace: namespaceOf(e.path),
           output: e.value,
@@ -200,8 +209,18 @@ export class Snapshot {
     if (event._tag === "custom") {
       return Effect.void;
     }
-    return SubscriptionRef.update(this.#state, (prev) =>
-      Snapshot.apply({ ...prev, updatedAt: event.at }, event)
+    const clearUnmemoized =
+      event._tag === "step.complete"
+        ? Effect.sync(() => {
+            this.#unmemoized.delete(keyOf(event.path));
+          })
+        : Effect.void;
+    return clearUnmemoized.pipe(
+      Effect.andThen(
+        SubscriptionRef.update(this.#state, (prev) =>
+          Snapshot.apply({ ...prev, updatedAt: event.at }, event)
+        )
+      )
     );
   }
 
@@ -211,25 +230,49 @@ export class Snapshot {
     options: { readonly memoize?: boolean } = {}
   ): Effect.Effect<void> {
     const memoize = options.memoize ?? true;
-    return SubscriptionRef.update(this.#state, (prev) => {
-      const mergedResults: Record<string, unknown> = { ...prev.results };
+    return Effect.sync(() => {
       for (const [key, step] of Object.entries(steps)) {
-        if (step.status === "complete") {
-          if (memoize) {
-            this.#seeded.set(key, step.output);
-          }
-          if (step.output !== undefined) {
-            defineOwnEntry(mergedResults, key, step.output);
-          }
+        if (step.status !== "complete") {
+          continue;
+        }
+        if (memoize) {
+          this.#seeded.set(key, {
+            ...(step.inputDigest === undefined
+              ? {}
+              : { inputDigest: step.inputDigest }),
+            output: step.output,
+          });
+          this.#unmemoized.delete(key);
+        } else {
+          this.#seeded.delete(key);
+          this.#unmemoized.add(key);
         }
       }
-      return {
-        ...prev,
-        results: mergedResults,
-        steps: { ...prev.steps, ...steps },
-        updatedAt: isoTimestamp(this.#now),
-      };
-    });
+    }).pipe(
+      Effect.andThen(
+        SubscriptionRef.update(this.#state, (prev) => {
+          const mergedResults: Record<string, unknown> = { ...prev.results };
+          if (memoize) {
+            for (const [key, step] of Object.entries(steps)) {
+              if (step.status === "complete" && step.output !== undefined) {
+                defineOwnEntry(mergedResults, key, step.output);
+              }
+            }
+          }
+          return {
+            ...prev,
+            results: mergedResults,
+            steps: { ...prev.steps, ...steps },
+            updatedAt: isoTimestamp(this.#now),
+          };
+        })
+      )
+    );
+  }
+
+  /** @internal */
+  canReplayComplete(key: string): boolean {
+    return !this.#unmemoized.has(key);
   }
 
   /** @internal */
@@ -238,17 +281,24 @@ export class Snapshot {
   }
 
   /** @internal */
-  consumeSeeded(
-    key: string
-  ):
-    | { readonly found: true; readonly output: unknown }
+  seededEntry(key: string):
+    | {
+        readonly found: true;
+        readonly inputDigest?: string;
+        readonly output: unknown;
+      }
     | { readonly found: false } {
-    if (!this.#seeded.has(key)) {
+    const entry = this.#seeded.get(key);
+    if (entry === undefined) {
       return { found: false };
     }
-    const output = this.#seeded.get(key);
-    this.#seeded.delete(key);
-    return { found: true, output };
+    return {
+      found: true,
+      ...(entry.inputDigest === undefined
+        ? {}
+        : { inputDigest: entry.inputDigest }),
+      output: entry.output,
+    };
   }
 
   setWorkflow(workflow: WorkflowSnapshot): Effect.Effect<void> {
@@ -353,8 +403,10 @@ const withStep = (
   fn: (prev: StepSnapshot | undefined) => StepSnapshot
 ): SnapshotState => {
   const key = keyOf(path);
-  const prev = Object.hasOwn(state.steps, key) ? state.steps[key] : undefined;
-  return { ...state, steps: { ...state.steps, [key]: fn(prev) } };
+  return {
+    ...state,
+    steps: { ...state.steps, [key]: fn(getOwnEntry(state.steps, key)) },
+  };
 };
 
 const clearCursorIf = (state: SnapshotState, key: string): SnapshotState => {

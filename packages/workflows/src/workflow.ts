@@ -5,7 +5,6 @@ import {
   Effect,
   Exit,
   Stream as FxStream,
-  Option,
   PubSub,
   Scope as ScopeMod,
   SubscriptionRef,
@@ -44,6 +43,7 @@ import type {
 } from "./slices/snapshot";
 import type { StepSpec } from "./step";
 import { isStepBailError, Step } from "./step";
+import type { SuspensionResolveOptions } from "./suspension-key";
 import type { LogSink, TelemetryLogEntry, TelemetryState } from "./telemetry";
 import { noopSink, Telemetry } from "./telemetry";
 import type { Bail, RunStatus } from "./types";
@@ -158,13 +158,21 @@ export interface WorkflowObservationCallbacks {
   readonly onProgress: (value: number) => void;
 }
 
+const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
+  "complete",
+  "failed",
+  "cancelled",
+]);
+
 /** @internal */
 interface WorkflowRuntime<I, O, X extends BaseContext> {
   readonly clock: ClockSlot;
+  pendingSuspensionKey: string | undefined;
   readonly persistence?: WorkflowPersistence;
   readonly result: Deferred.Deferred<WorkflowResult<O>>;
   readonly root: Step<I, O, X>;
   readonly scope: Scope.Closeable;
+  settledStatus: RunStatus | undefined;
   readonly state: SubscriptionRef.SubscriptionRef<WorkflowState>;
   readonly status: SubscriptionRef.SubscriptionRef<RunStatus>;
   readonly telemetry: Telemetry;
@@ -419,33 +427,45 @@ export abstract class Workflow<
       )
     );
 
-    Effect.runSync(
-      Effect.forkIn(
-        FxStream.runForEach(SubscriptionRef.changes(status), (next) =>
-          SubscriptionRef.update(state, (row) => ({
-            ...row,
-            status: next,
-            ...(next === "running" && row.startedAt === undefined
-              ? { startedAt: isoTimestamp(readNow) }
-              : {}),
-          }))
-        ),
-        scope
-      )
-    );
-
-    return new RuntimeWorkflow({
+    const runtime: WorkflowRuntime<Input, Output, Context> = {
       clock,
+      pendingSuspensionKey: undefined,
       result,
       root,
       scope,
+      settledStatus: undefined,
       state,
       status,
       telemetry,
       ...(options.persistence === undefined
         ? {}
         : { persistence: options.persistence }),
-    });
+    };
+
+    Effect.runSync(
+      Effect.forkIn(
+        FxStream.runForEach(SubscriptionRef.changes(status), (next) =>
+          SubscriptionRef.update(state, (row) => {
+            if (
+              runtime.settledStatus !== undefined &&
+              next !== runtime.settledStatus
+            ) {
+              return row;
+            }
+            return {
+              ...row,
+              status: next,
+              ...(next === "running" && row.startedAt === undefined
+                ? { startedAt: isoTimestamp(readNow) }
+                : {}),
+            };
+          })
+        ),
+        scope
+      )
+    );
+
+    return new RuntimeWorkflow(runtime);
   }
 
   step<NewI, NewO, CX extends BaseContext = X>(
@@ -504,19 +524,6 @@ export abstract class Workflow<
     return runEffectPromise(Deferred.await(this.#result));
   }
 
-  #incrementMetric(key: string, by = 1): Effect.Effect<void> {
-    return Effect.sync(() => {
-      this.#telemetry.incrementMetric(key, by);
-    }).pipe(
-      Effect.flatMap(() =>
-        SubscriptionRef.update(this.#state, (row) => ({
-          ...row,
-          telemetry: this.#telemetry.snapshot(),
-        }))
-      )
-    );
-  }
-
   #appendLog(args: {
     readonly level: "debug" | "info" | "warn" | "error";
     readonly message: string;
@@ -540,30 +547,116 @@ export abstract class Workflow<
     eventMetric: string;
     stateExtra?: Partial<WorkflowState>;
     result: WorkflowResult<O>;
-  }): Effect.Effect<void> {
+  }): Effect.Effect<boolean> {
     const self = this;
     return Effect.gen(function* () {
-      const at = isoTimestamp(self.#requireRuntime().clock.current);
+      const runtime = self.#requireRuntime();
+      if (runtime.settledStatus !== undefined) {
+        return false;
+      }
+      runtime.settledStatus = opts.status;
+      runtime.pendingSuspensionKey = undefined;
+      const at = isoTimestamp(runtime.clock.current);
+      self.#telemetry.incrementMetric(opts.eventMetric);
+      self.#telemetry.incrementMetric(`workflow.status.${opts.status}`);
+      const telemetrySnapshot = self.#telemetry.snapshot();
       yield* SubscriptionRef.update(self.#state, (row) => ({
         ...row,
         completedAt: row.completedAt ?? at,
         status: opts.status,
+        telemetry: telemetrySnapshot,
         ...opts.stateExtra,
       }));
-      yield* self.#incrementMetric(opts.eventMetric);
-      yield* self.#incrementMetric(`workflow.status.${opts.status}`);
       yield* SubscriptionRef.set(self.#status, opts.status);
-      const settled = yield* Deferred.poll(self.#result);
-      if (Option.isNone(settled)) {
-        yield* Deferred.succeed(self.#result, opts.result);
-        yield* Effect.sync(() => {
-          self.#auditSink.settle({
-            at,
-            runId: self.#runId ?? self.root.id,
-            status: opts.status,
-          });
+      yield* Deferred.succeed(self.#result, opts.result);
+      yield* Effect.sync(() => {
+        self.#auditSink.settle({
+          at,
+          runId: self.#runId ?? self.root.id,
+          status: opts.status,
         });
+      });
+      return true;
+    });
+  }
+
+  #alreadySettledFailure(): Effect.Effect<never, Error> {
+    const status = this.#requireRuntime().settledStatus ?? this.status;
+    return Effect.fail(new Error(`Workflow "${this.name}" already ${status}`));
+  }
+
+  #settleOrFail<T>(
+    opts: {
+      status: RunStatus;
+      eventMetric: string;
+      stateExtra?: Partial<WorkflowState>;
+      result: WorkflowResult<O>;
+    },
+    value: T
+  ): Effect.Effect<T, Error> {
+    return Effect.flatMap(this.#settle(opts), (won) =>
+      won ? Effect.succeed(value) : this.#alreadySettledFailure()
+    );
+  }
+
+  #handleRunError(err: Error): Effect.Effect<Bail<unknown>, Error> {
+    const self = this;
+    return Effect.gen(function* () {
+      const runtime = self.#requireRuntime();
+      if (runtime.settledStatus !== undefined) {
+        return yield* Effect.fail(err);
       }
+
+      if (isTurnYieldSignal(err)) {
+        yield* SubscriptionRef.update(self.#state, (row) =>
+          runtime.settledStatus === undefined
+            ? { ...row, status: "queued" as const }
+            : row
+        );
+        if (runtime.settledStatus === undefined) {
+          yield* SubscriptionRef.set(self.#status, "queued");
+        }
+        return yield* Effect.fail(err);
+      }
+
+      if (isSuspendSignal(err)) {
+        const at = isoTimestamp(runtime.clock.current);
+        runtime.pendingSuspensionKey = err.key;
+        self.#telemetry.incrementMetric("workflow.suspensions");
+        self.#telemetry.incrementMetric("workflow.status.suspended");
+        const telemetrySnapshot = self.#telemetry.snapshot();
+        yield* SubscriptionRef.update(self.#state, (row) =>
+          runtime.settledStatus === undefined
+            ? {
+                ...row,
+                status: "suspended" as const,
+                suspendedAt: at,
+                suspension: err.suspension,
+                telemetry: telemetrySnapshot,
+              }
+            : row
+        );
+        if (runtime.settledStatus === undefined) {
+          yield* SubscriptionRef.set(self.#status, "suspended");
+        }
+        return yield* Effect.fail(err);
+      }
+
+      if (err instanceof WorkflowControlSignal) {
+        return yield* Effect.fail(err);
+      }
+
+      if (isStepBailError(err)) {
+        return err.bail;
+      }
+
+      yield* self.#settle({
+        eventMetric: "workflow.failures",
+        result: { error: err, status: "failed" },
+        stateExtra: { error: errorToShape(err) },
+        status: "failed",
+      });
+      return yield* Effect.fail(err);
     });
   }
 
@@ -574,89 +667,60 @@ export abstract class Workflow<
   ): Effect.Effect<O | Bail<unknown>, Error> {
     const self = this;
     return Effect.gen(function* () {
+      const runtime = self.#requireRuntime();
+      if (runtime.settledStatus !== undefined) {
+        return yield* self.#alreadySettledFailure();
+      }
+      runtime.pendingSuspensionKey = undefined;
       const nextInput = resolveInput(input, self.root.input);
-      yield* SubscriptionRef.update(self.#state, (row) => ({
-        ...row,
-        input: nextInput,
-      }));
-      yield* self.#incrementMetric("workflow.runs");
-      yield* self.#incrementMetric("workflow.status.running");
+      self.#telemetry.incrementMetric("workflow.runs");
+      self.#telemetry.incrementMetric("workflow.status.running");
+      const telemetrySnapshot = self.#telemetry.snapshot();
+      yield* SubscriptionRef.update(self.#state, (row) =>
+        runtime.settledStatus === undefined
+          ? {
+              ...row,
+              input: nextInput,
+              telemetry: telemetrySnapshot,
+            }
+          : row
+      );
+      if (runtime.settledStatus !== undefined) {
+        return yield* self.#alreadySettledFailure();
+      }
+      runtime.pendingSuspensionKey = undefined;
       yield* SubscriptionRef.set(self.#status, "running");
 
       const result: O | Bail<unknown> = yield* Effect.tryPromise({
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
         try: () => self.root.run(nextInput, ctxExtension),
-      }).pipe(
-        Effect.catch((err) =>
-          Effect.gen(function* () {
-            const currentStatus = yield* SubscriptionRef.get(self.#status);
-            if (currentStatus === "cancelled") {
-              return yield* Effect.fail(err);
-            }
+      }).pipe(Effect.catch((err) => self.#handleRunError(err)));
 
-            if (isTurnYieldSignal(err)) {
-              yield* SubscriptionRef.update(self.#state, (row) => ({
-                ...row,
-                status: "queued" as const,
-              }));
-              yield* SubscriptionRef.set(self.#status, "queued");
-              return yield* Effect.fail(err);
-            }
-
-            if (isSuspendSignal(err)) {
-              const at = isoTimestamp(self.#requireRuntime().clock.current);
-              yield* SubscriptionRef.update(self.#state, (row) => ({
-                ...row,
-                status: "suspended" as const,
-                suspendedAt: at,
-                suspension: err.suspension,
-              }));
-              yield* self.#incrementMetric("workflow.suspensions");
-              yield* self.#incrementMetric("workflow.status.suspended");
-              yield* SubscriptionRef.set(self.#status, "suspended");
-              return yield* Effect.fail(err);
-            }
-
-            if (err instanceof WorkflowControlSignal) {
-              return yield* Effect.fail(err);
-            }
-
-            if (isStepBailError(err)) {
-              return err.bail;
-            }
-
-            yield* self.#settle({
-              eventMetric: "workflow.failures",
-              result: { error: err, status: "failed" },
-              stateExtra: { error: errorToShape(err) },
-              status: "failed",
-            });
-            return yield* Effect.fail(err);
-          })
-        )
-      );
-
-      if (typeof result === "object" && result !== null && "_bail" in result) {
+      if (isBail(result)) {
         const bail = result;
         const bailError = new Error(
           `Workflow "${self.name}" bailed: ${JSON.stringify(bail.error)}`
         );
-        yield* self.#settle({
-          eventMetric: "workflow.bails",
-          result: { error: bailError, status: "failed" },
-          stateExtra: { error: errorToShape(bailError) },
-          status: "failed",
-        });
-        return bail;
+        return yield* self.#settleOrFail(
+          {
+            eventMetric: "workflow.bails",
+            result: { error: bailError, status: "failed" },
+            stateExtra: { error: errorToShape(bailError) },
+            status: "failed",
+          },
+          bail
+        );
       }
 
-      yield* self.#settle({
-        eventMetric: "workflow.completions",
-        result: { status: "complete", value: result },
-        stateExtra: { output: result },
-        status: "complete",
-      });
-      return result;
+      return yield* self.#settleOrFail(
+        {
+          eventMetric: "workflow.completions",
+          result: { status: "complete", value: result },
+          stateExtra: { output: result },
+          status: "complete",
+        },
+        result
+      );
     });
   }
 
@@ -686,6 +750,9 @@ export abstract class Workflow<
   #cancel(reason?: string): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
+      if (self.#requireRuntime().settledStatus !== undefined) {
+        return;
+      }
       self.root.abort(reason);
       yield* self.#settle({
         eventMetric: "workflow.cancellations",
@@ -702,12 +769,12 @@ export abstract class Workflow<
     return runEffectPromise(this.#cancel(reason));
   }
 
-  #resolve(name: string, value: unknown): Effect.Effect<void> {
-    return Effect.promise(() => this.root.resolve(name, value));
+  #resolve(name: string, value: unknown): Effect.Effect<string> {
+    return this.root.executable.resolve(name, value);
   }
 
   resolve(name: string, value: unknown): Promise<void> {
-    return runEffectPromise(this.#resolve(name, value));
+    return runEffectPromise(this.#resolve(name, value).pipe(Effect.asVoid));
   }
 
   #resolveOccurrence(
@@ -715,16 +782,16 @@ export abstract class Workflow<
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
-  ): Effect.Effect<void> {
-    return Effect.promise(() =>
-      this.root.resolveOccurrence(
-        stepPath,
-        name,
-        occurrence,
-        value,
-        correlationId
-      )
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
+  ): Effect.Effect<string, Error> {
+    return this.root.executable.resolveOccurrence(
+      stepPath,
+      name,
+      occurrence,
+      value,
+      correlationIdOrOptions,
+      options
     );
   }
 
@@ -733,22 +800,52 @@ export abstract class Workflow<
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
   ): Promise<void> {
     return runEffectPromise(
-      this.#resolveOccurrence(stepPath, name, occurrence, value, correlationId)
+      this.#resolveOccurrence(
+        stepPath,
+        name,
+        occurrence,
+        value,
+        correlationIdOrOptions,
+        options
+      ).pipe(Effect.asVoid)
     );
+  }
+
+  #requeueIfActive(resolvedKey: string): Effect.Effect<void> {
+    const self = this;
+    return Effect.gen(function* () {
+      const runtime = self.#requireRuntime();
+      if (runtime.settledStatus !== undefined) {
+        return;
+      }
+      if (
+        runtime.pendingSuspensionKey !== undefined &&
+        runtime.pendingSuspensionKey !== resolvedKey
+      ) {
+        return;
+      }
+      runtime.pendingSuspensionKey = undefined;
+      yield* SubscriptionRef.set(self.#status, "queued");
+      yield* SubscriptionRef.update(self.#state, (row) =>
+        runtime.settledStatus === undefined
+          ? { ...row, status: "queued" as const }
+          : row
+      );
+    });
   }
 
   #resume(name: string, value: unknown): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
-      yield* self.#resolve(name, value);
-      yield* SubscriptionRef.set(self.#status, "queued");
-      yield* SubscriptionRef.update(self.#state, (row) => ({
-        ...row,
-        status: "queued" as const,
-      }));
+      if (self.#requireRuntime().settledStatus !== undefined) {
+        return;
+      }
+      const resolvedKey = yield* self.#resolve(name, value);
+      yield* self.#requeueIfActive(resolvedKey);
     });
   }
 
@@ -761,22 +858,23 @@ export abstract class Workflow<
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
-  ): Effect.Effect<void> {
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
+  ): Effect.Effect<void, Error> {
     const self = this;
     return Effect.gen(function* () {
-      yield* self.#resolveOccurrence(
+      if (self.#requireRuntime().settledStatus !== undefined) {
+        return;
+      }
+      const resolvedKey = yield* self.#resolveOccurrence(
         stepPath,
         name,
         occurrence,
         value,
-        correlationId
+        correlationIdOrOptions,
+        options
       );
-      yield* SubscriptionRef.set(self.#status, "queued");
-      yield* SubscriptionRef.update(self.#state, (row) => ({
-        ...row,
-        status: "queued" as const,
-      }));
+      yield* self.#requeueIfActive(resolvedKey);
     });
   }
 
@@ -785,10 +883,18 @@ export abstract class Workflow<
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
   ): Promise<void> {
     return runEffectPromise(
-      this.#resumeOccurrence(stepPath, name, occurrence, value, correlationId)
+      this.#resumeOccurrence(
+        stepPath,
+        name,
+        occurrence,
+        value,
+        correlationIdOrOptions,
+        options
+      )
     );
   }
 
@@ -798,6 +904,10 @@ export abstract class Workflow<
   ): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
+      const runtime = self.#requireRuntime();
+      if (TERMINAL_RUN_STATUSES.has(persisted.status)) {
+        runtime.settledStatus = persisted.status;
+      }
       yield* SubscriptionRef.set(self.#status, persisted.status);
       yield* SubscriptionRef.update(self.#state, (row) => ({
         ...row,

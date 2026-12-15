@@ -272,15 +272,21 @@ describe("a restart between suspension and approval", () => {
       signed: "signed",
     });
     expect(calls, "restore replays settled steps").toHaveLength(3);
-    const ignored = Workflow.attach(pipeline(), null);
-    await restoreWorkflow(ignored, { not: "a checkpoint" });
-    await restoreWorkflow(ignored, {
-      steps: { "pipeline.fetch": { name: "fetch", status: "lost" } },
-      tree: null,
-    });
+    const corrupt = Workflow.attach(pipeline(), null);
+    await expect(
+      restoreWorkflow(corrupt, { not: "a checkpoint" }),
+      "corrupt checkpoint rejected"
+    ).rejects.toThrow("Invalid workflow checkpoint");
+    await expect(
+      restoreWorkflow(corrupt, {
+        steps: { "pipeline.fetch": { name: "fetch", status: "lost" } },
+        tree: null,
+      }),
+      "invalid step status rejected"
+    ).rejects.toThrow("Invalid workflow checkpoint");
     expect(
-      ignored.root.steps["pipeline.fetch"]?.status,
-      "unparseable checkpoint"
+      corrupt.root.steps["pipeline.fetch"]?.status,
+      "unparseable checkpoint leaves step pending"
     ).toBe("pending");
   });
 });
