@@ -111,6 +111,7 @@ export interface SandboxSessionSettings {
   container: Container;
   delegation?: DelegationScope;
   drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
+  ensureSession?: () => Promise<void>;
   execution?: Execution;
   guests?: Partial<Readonly<Record<string, GuestDescriptor<unknown>>>>;
   harness: string;
@@ -351,7 +352,7 @@ async function cliSession(
       : descriptor?.usesHostCodingTools) ?? false;
   const nativeId = container.row?.nativeId;
 
-  return await openDriverSession({
+  const session = await openDriverSession({
     agentId: settings.agentId,
     ...(settings.authoritySessionId === undefined
       ? {}
@@ -388,7 +389,8 @@ async function cliSession(
         settings.store,
         settings.sessionId,
         harness,
-        nativeId
+        nativeId,
+        { dryRun: true }
       );
       if (createDriver === undefined) {
         throw new Error(
@@ -453,4 +455,17 @@ async function cliSession(
     skipProfileGrants: (settings.delegation?.depth ?? 0) > 0,
     store: settings.store,
   });
+  try {
+    await settings.ensureSession?.();
+    await assertGuestSessionState(
+      settings.store,
+      settings.sessionId,
+      harness,
+      nativeId as string
+    );
+  } catch (error) {
+    await session.close?.().catch(() => undefined);
+    throw error;
+  }
+  return session;
 }

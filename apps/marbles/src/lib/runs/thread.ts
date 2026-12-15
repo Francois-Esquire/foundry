@@ -280,9 +280,11 @@ function inputFields(input: unknown): string {
 function harnessTool(event: Record<string, unknown>): ThreadPart {
   const outcome = String(event.outcome) as keyof typeof HARNESS_STATUS;
   const summary = firstString(event, ["reason", "inputSummary"]);
+  const session = firstString(event, ["sessionId", "session"]);
   return {
     id: label(event.toolCallId, "unknown"),
     name: label(event.toolName, "tool"),
+    ...(session === undefined ? {} : { session: clip(session, MAX_NAME) }),
     status: HARNESS_STATUS[outcome] ?? "running",
     ...(summary === undefined ? {} : { summary: clip(summary, MAX_SUMMARY) }),
     type: "thread-tool",

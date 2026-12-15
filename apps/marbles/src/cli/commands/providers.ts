@@ -245,7 +245,7 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
 }
 
 export const providersCommand = defineCommand({
-  flags: { switches: new Set(["--yes"]) },
+  flags: { switches: new Set(["--yes", "-y"]) },
   group: "system",
   name: "providers",
   needs: "none",

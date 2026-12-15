@@ -1,3 +1,4 @@
+import { canonicalizeJson } from "@foundry/lib/json";
 import type { Bail } from "@foundry/workflows/types";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
@@ -28,6 +29,7 @@ import {
 } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
+  DEFINITION_SOURCE,
   EXPLICIT_NAME,
   STATIC_TREE,
 } from "~/lib/definitions/handles";
@@ -85,7 +87,11 @@ import type {
   TupleOutputs,
   UnboundFromPrev,
 } from "./pipeline-types";
-import { isPipelineTarget } from "./pipeline-types";
+import {
+  isBoundDefinition,
+  isPipelineTarget,
+  unwrapTarget,
+} from "./pipeline-types";
 
 type Produces<O, X> = unknown extends O ? X : O;
 
@@ -141,6 +147,11 @@ function tagged<D extends AnyDefinition>(
   staticTree?: LockedNode,
   sourceText?: string
 ): D {
+  if (sourceText !== undefined) {
+    Object.defineProperty(definition, DEFINITION_SOURCE, {
+      value: sourceText,
+    });
+  }
   if (explicitName) {
     Object.defineProperty(definition, EXPLICIT_NAME, { value: true });
   } else {
@@ -456,7 +467,12 @@ function toDoStage(
     kind: "step",
     name: "$do",
   };
-  return { kind: "do", step: stepRecord, takesResults };
+  return {
+    kind: "do",
+    sourceText: fn.toString(),
+    step: stepRecord,
+    takesResults,
+  };
 }
 
 function toNextStages(target: unknown, mapper?: unknown): PipelineStage[] {
@@ -501,7 +517,8 @@ function toParallelStage(branches: unknown): PipelineStage {
 }
 
 function isParallelPipelineArg(
-  value: unknown
+  value: unknown,
+  hasLiteral: boolean
 ): value is
   | readonly PipelineTarget[]
   | Readonly<Record<string, PipelineTarget>> {
@@ -512,7 +529,61 @@ function isParallelPipelineArg(
     return false;
   }
   const values = Object.values(value);
-  return values.length > 0 && values.every((item) => isPipelineTarget(item));
+  if (values.length === 0) {
+    return !hasLiteral;
+  }
+  return values.every((item) => isPipelineTarget(item));
+}
+
+function stableBindingSource(target: PipelineTarget): string {
+  if (!isBoundDefinition(target)) {
+    return "";
+  }
+  if (target.binding.kind === "mapper") {
+    return `+with-mapper:${target.binding.fn.toString()}`;
+  }
+  try {
+    return `+with-literal:${canonicalizeJson(target.binding.values)}`;
+  } catch {
+    return `+with-literal:${String(target.binding.values)}`;
+  }
+}
+
+function targetSourceText(target: PipelineTarget): string {
+  const definition = unwrapTarget(target);
+  const base =
+    definition.name === undefined
+      ? `${definition.kind}:src:${
+          typeof Reflect.get(definition, DEFINITION_SOURCE) === "string"
+            ? (Reflect.get(definition, DEFINITION_SOURCE) as string)
+            : (definition.kind === "step"
+                ? definition.fn
+                : definition.setup
+              ).toString()
+        }`
+      : `${definition.kind}:name:${definition.name}`;
+  return `${base}${stableBindingSource(target)}`;
+}
+
+function pipelineSourceText(stages: readonly PipelineStage[]): string {
+  const parts = stages.map((stage) => {
+    if (stage.kind === "do") {
+      return `do:${stage.takesResults ? "chained" : "first"}:${stage.sourceText}`;
+    }
+    if (stage.kind === "next") {
+      const mapper = stage.mapper ? `:${stage.mapper.toString()}` : "";
+      return `next:${targetSourceText(stage.target)}${mapper}`;
+    }
+    if (stage.kind === "parallel-array") {
+      return `parallel-array:[${stage.branches.map(targetSourceText).join(",")}]`;
+    }
+    return `parallel-record:{${Object.entries(stage.branches)
+      .map(
+        ([key, branch]) => `${JSON.stringify(key)}:${targetSourceText(branch)}`
+      )
+      .join(",")}}`;
+  });
+  return `pipeline:${parts.join("|")}`;
 }
 
 function finishPipeline<I, O, R>(
@@ -522,6 +593,7 @@ function finishPipeline<I, O, R>(
   trackStageTargets(stages);
   const schema = synthesizePipelineSchema(fields.input, stages);
   const staticTree = buildStaticPipelineTree(stages);
+  const sourceText = pipelineSourceText(stages);
   const setup: SetupFn<I, O> = (input) =>
     buildPipelineTree(
       stages,
@@ -533,7 +605,8 @@ function finishPipeline<I, O, R>(
     schema,
     setup,
     staticTree,
-    fields.config
+    fields.config,
+    sourceText
   );
   const lockParallel = definition.parallel;
   Object.defineProperties(definition, {
@@ -559,8 +632,9 @@ function finishPipeline<I, O, R>(
     parallel: {
       configurable: true,
       enumerable: true,
-      value: (arg?: unknown, literal?: Record<string, unknown>) => {
-        if (isParallelPipelineArg(arg)) {
+      value: (...args: unknown[]) => {
+        const [arg, literal] = args;
+        if (isParallelPipelineArg(arg, args.length > 1)) {
           trackLockedDeclaration(definition);
           return finishPipeline(fields, [...stages, toParallelStage(arg)]);
         }
@@ -569,7 +643,10 @@ function finishPipeline<I, O, R>(
             children?: Children,
             lit?: Record<string, unknown>
           ) => LockedNode
-        )(arg as Children | undefined, literal);
+        )(
+          arg as Children | undefined,
+          literal as Record<string, unknown> | undefined
+        );
       },
     },
   });
@@ -582,7 +659,8 @@ function finishWorkflow<I, O, R = I>(
   input: StandardSchemaV1 | undefined,
   setup: SetupFn<I, O>,
   staticTree?: LockedNode,
-  config?: WorkflowConfig
+  config?: WorkflowConfig,
+  sourceText?: string
 ): WorkflowDefinition<I, O, R> {
   const definition = lockable<WorkflowDefinition<I, O, R>>({
     ...(config === undefined ? {} : { config }),
@@ -592,7 +670,7 @@ function finishWorkflow<I, O, R = I>(
     kind: "workflow",
     setup,
   });
-  return tagged(definition, name !== undefined, staticTree);
+  return tagged(definition, name !== undefined, staticTree, sourceText);
 }
 
 type TreeArg<O = unknown> = LockedNode<O> | (() => LockedNode<O>);

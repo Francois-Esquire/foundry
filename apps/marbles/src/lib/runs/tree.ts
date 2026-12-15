@@ -12,6 +12,7 @@ import type {
 } from "~/lib/definitions";
 import { isLockedNode, rootLock } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
+import { DEFINITION_SOURCE } from "~/lib/definitions/handles";
 import { notJson, validate } from "~/lib/definitions/schema";
 import { withinDurableContext } from "~/lib/durable";
 import { asRun } from "~/lib/runs/calling";
@@ -578,16 +579,25 @@ export function factoryFor(
   definition: AnyDefinition,
   bindings: () => Bindings,
   scopes: RunScopes,
-  name: string = nameOf(definition)
+  name: string = nameOf(definition),
+  options?: { readonly anonymous?: boolean }
 ): DefinitionFactory {
   return (rawInput, execution) => {
     const bound = bindings();
     const runId = execution?.runId ?? crypto.randomUUID();
     return asRunWork(runId, bound, () =>
-      openRun(definition, name, scopes, bound, rawInput, {
-        ...execution,
-        runId,
-      })
+      openRun(
+        definition,
+        name,
+        scopes,
+        bound,
+        rawInput,
+        {
+          ...execution,
+          runId,
+        },
+        options?.anonymous === true
+      )
     );
   };
 }
@@ -598,7 +608,8 @@ async function openRun(
   scopes: RunScopes,
   bound: Bindings,
   rawInput: unknown,
-  { resolutions, runId }: RunExecution
+  { resolutions, runId }: RunExecution,
+  anonymous = false
 ): Promise<Step<unknown, unknown>> {
   const input = (
     definition.input
@@ -610,11 +621,17 @@ async function openRun(
     bound.context?.cwd ?? bound.root,
     bound.host,
     async (scope) => {
+      const explicitSource = Reflect.get(definition, DEFINITION_SOURCE);
       const source =
-        definition.kind === "step" ? definition.fn : definition.setup;
+        typeof explicitSource === "string"
+          ? explicitSource
+          : (definition.kind === "step"
+              ? definition.fn
+              : definition.setup
+            ).toString();
       scope.durableOwner =
         definition.name ??
-        `${definition.kind}:${sha256HexSync(source.toString())}`;
+        (anonymous ? `${definition.kind}:${sha256HexSync(source)}` : name);
       if (!isWorkflow(definition) && bound.environment !== undefined) {
         const environment = bound.environment({
           ...(definition.config === undefined
