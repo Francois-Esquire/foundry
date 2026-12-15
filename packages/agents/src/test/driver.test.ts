@@ -320,6 +320,7 @@ describe.each(stores)("a native driver session on the %s store", (_, open) => {
     expect(afterFirst, "native session recorded").toContainEqual({
       harness: "native",
       nativeSessionId: "native-1",
+      throughMessageId: "",
       type: "harness_session",
     });
     expect(afterFirst, "tool event stored").toContainEqual({
@@ -2101,5 +2102,135 @@ describe("driver detach, turn leases, expired-session recovery, and compaction",
         sessionId: "s-quarantine",
       })
     ).toBeUndefined();
+
+    const { driver: omittedCapDriver } = nativeDriver([], {
+      capabilities: { interruption: true, steering: false },
+      id: "omitted-cap-driver",
+    });
+    await expect(
+      checkPolicy(omittedCapDriver, {
+        hasCallerApprovalHook: true,
+        sessionId: "s-policy-omitted",
+      }),
+      "omitted enforcesApprovalHook fails closed for caller approvalHook"
+    ).rejects.toThrow("cannot enforce a caller approvalHook");
+
+    for (const action of ["*", "fs.read", "web.fetch", "mcp.tool"]) {
+      const restrictedAuth = createMemoryAuthorization();
+      await restrictedAuth.restrict({
+        kind: "deny",
+        reason: `Block ${action}`,
+        scope: { action, target: { kind: "any" } },
+      });
+      await expect(
+        checkPolicy(genericDriver, {
+          authorization: restrictedAuth,
+          sessionId: `s-policy-${action}`,
+        }),
+        `generic guard rejects ${action} restriction`
+      ).rejects.toThrow(`Block ${action}`);
+    }
+
+    const domainCmdAuth = createMemoryAuthorization();
+    await domainCmdAuth.restrict({
+      kind: "deny",
+      reason: "Block domain command",
+      scope: { action: "domain.command", target: { kind: "any" } },
+    });
+    await expect(
+      checkPolicy(genericDriver, {
+        authorization: domainCmdAuth,
+        sessionId: "s-policy-domain-cmd",
+      }),
+      "unrelated domain.command restriction does not block generic native CLI preflight"
+    ).resolves.toBeUndefined();
+
+    const seenMcpRestrictions: {
+      action: string;
+      target: unknown;
+      tool?: string;
+    }[] = [];
+    const { driver: inspectingDriver } = nativeDriver([], {
+      assertPolicyEnforceable: async (ctx) => {
+        const affecting = await ctx.restrictionsAffecting([
+          { action: "mcp.tool", target: { kind: "any" } },
+        ]);
+        for (const r of affecting) {
+          seenMcpRestrictions.push(r.scope);
+        }
+      },
+      id: "inspecting-driver",
+    });
+    await checkPolicy(inspectingDriver, {
+      attachedHostTools: ["gh__search"],
+      profile: {
+        allowedTools: [],
+        disallowedTools: ["gh__search"],
+        maxSteps: 4,
+        mode: "attended",
+        unresolved: "ask",
+      },
+      sessionId: "s-policy-mcp-tool",
+    });
+    expect(
+      seenMcpRestrictions,
+      "assertDriverEnforceable forwards mcp.tool constraint tool name to driver preflight"
+    ).toEqual([
+      {
+        action: "mcp.tool",
+        target: { kind: "exact", value: "gh" },
+        tool: "search",
+      },
+    ]);
+
+    const failedFirstStore = new MemorySessionStore();
+    const { driver: failFirstDriver, received: failFirstReceived } =
+      nativeDriver(
+        [
+          async (opts) => {
+            await opts.onSessionId?.("native-fail-1");
+            throw new Error("first turn exploded");
+          },
+          () => [textDelta("recovered")],
+        ],
+        { id: "fail-first-driver" }
+      );
+    const failFirstSession = createDriverSession(
+      driverSettings({
+        model: { harness: "fail-first-driver", id: "model" },
+        sessionId: "s-fail-first",
+        store: failedFirstStore,
+      }),
+      failFirstDriver
+    );
+    expect(
+      (await failFirstSession.generate("first prompt")).status,
+      "first turn errored"
+    ).toBe("error");
+    await failFirstSession.generate("second prompt");
+    expect(
+      String(failFirstReceived[1]?.input),
+      "second turn receives handoff of failed first turn"
+    ).toContain("first prompt");
+
+    const { driver: hangingStartDriver } = nativeDriver([], {
+      id: "hang-start",
+      run: () => forever(),
+    });
+    const hangSession = createDriverSession(
+      driverSettings({
+        model: { harness: "hang-start", id: "model" },
+        sessionId: "s-hang-start",
+      }),
+      hangingStartDriver
+    );
+    const startAbort = new AbortController();
+    const hangStream = hangSession.stream("hi", { signal: startAbort.signal });
+    setTimeout(() => startAbort.abort(new Error("cancelled startup")), 15);
+    await Array.fromAsync(hangStream);
+    expect(
+      (await hangStream.message).status,
+      "hanging driver.run() startup settles on abort"
+    ).toBe("error");
   });
 });

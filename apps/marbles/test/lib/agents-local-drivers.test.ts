@@ -94,6 +94,9 @@ describe("local driver and control-plane routing", () => {
         : {}),
       capabilities: {
         deferredApprovals: true,
+        ...(options.id === "claude-code" || options.id === "pi"
+          ? { enforcesApprovalHook: true }
+          : {}),
         interruption: true,
         nativeAutoReview: options.nativeAutoReview,
         nativeCodingTools: true,

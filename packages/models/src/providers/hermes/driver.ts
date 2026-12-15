@@ -1,7 +1,9 @@
-import type {
-  HarnessCapabilities,
-  HarnessPermissionProfile,
-  HarnessTurnDriver,
+import {
+  type HarnessCapabilities,
+  type HarnessPermissionProfile,
+  type HarnessPolicyPreflightContext,
+  type HarnessTurnDriver,
+  validateHarnessProfile,
 } from "@foundry/core/agents";
 import { createAcpDriver } from "../acp/driver";
 import {
@@ -15,6 +17,10 @@ import type {
   AcpPermissionToolCall,
   AcpToolCallDialect,
 } from "../acp/types";
+import {
+  assertNativeBypassPolicyEnforceable,
+  baseHarnessRuleToolName,
+} from "../harness/policy";
 
 export const HERMES_DEFAULT_POST_PROMPT_SETTLE_MS = 250;
 export const HERMES_DEFAULT_POST_LOAD_DRAIN_MS = 100;
@@ -304,19 +310,75 @@ registerAcpToolMatcherDialect(
   HERMES_TOOL_CALL_DIALECT
 );
 
+const HERMES_NATIVE_TOOL_SET = new Set(
+  HERMES_NATIVE_CODING_TOOLS.map((tool) => tool.toLowerCase())
+);
+
+function isHermesNativeCodingTool(tool: string): boolean {
+  const base = baseHarnessRuleToolName(tool);
+  return base.length > 0 && HERMES_NATIVE_TOOL_SET.has(base.toLowerCase());
+}
+
 function assertHermesDisallowedToolsEnforceable(
   profile: HarnessPermissionProfile,
   registeredTools: Readonly<Record<string, unknown>> | undefined
 ): void {
-  const unsupported = profile.disallowedTools.find(
-    (toolName) =>
-      registeredTools === undefined || !Object.hasOwn(registeredTools, toolName)
-  );
+  const registeredLower =
+    registeredTools === undefined
+      ? undefined
+      : new Set(
+          Object.keys(registeredTools).map((name) => name.trim().toLowerCase())
+        );
+  const unsupported = profile.disallowedTools.find((toolName) => {
+    const base = baseHarnessRuleToolName(toolName).toLowerCase();
+    return (
+      base.length === 0 ||
+      isHermesNativeCodingTool(base) ||
+      registeredLower === undefined ||
+      !registeredLower.has(base)
+    );
+  });
   if (unsupported !== undefined) {
     throw new Error(
       `Hermes ACP cannot enforce disallowed native tool "${unsupported}" because built-in coding tools bypass ACP permission checks. Remove this restriction or use Claude Code.`
     );
   }
+}
+
+async function assertHermesPolicyEnforceable(
+  context: HarnessPolicyPreflightContext
+): Promise<void> {
+  validateHarnessProfile(context.profile);
+  if (context.hasCallerApprovalHook) {
+    throw new Error(
+      "Hermes ACP cannot enforce a caller approvalHook on built-in coding tools. Omit approvalHook or use Claude Code."
+    );
+  }
+  const attachedHostToolsLower =
+    context.attachedHostTools === undefined
+      ? undefined
+      : new Set(
+          context.attachedHostTools.map((tool) => tool.trim().toLowerCase())
+        );
+  const unsupported = context.profile.disallowedTools.find((toolName) => {
+    const base = baseHarnessRuleToolName(toolName).toLowerCase();
+    return (
+      base.length === 0 ||
+      isHermesNativeCodingTool(base) ||
+      (attachedHostToolsLower !== undefined &&
+        !attachedHostToolsLower.has(base))
+    );
+  });
+  if (unsupported !== undefined) {
+    throw new Error(
+      `Hermes ACP cannot enforce disallowed native tool "${unsupported}" because built-in coding tools bypass ACP permission checks. Remove this restriction or use Claude Code.`
+    );
+  }
+  await assertNativeBypassPolicyEnforceable(context, {
+    formatRestrictionError: (restriction) =>
+      `Hermes ACP cannot enforce Authorization ${restriction.kind} restriction (${restriction.reason}) on built-in coding tools. Remove this restriction or use Claude Code.`,
+    isNativeTool: isHermesNativeCodingTool,
+  });
 }
 
 export function createHermesDriver(
@@ -355,6 +417,7 @@ export function createHermesDriver(
 
   return {
     ...inner,
+    assertPolicyEnforceable: assertHermesPolicyEnforceable,
     async run(run) {
       assertHermesDisallowedToolsEnforceable(run.profile, run.tools);
       return await inner.run(run);

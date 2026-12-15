@@ -274,7 +274,10 @@ export function scopeFromRequest(request: AccessRequest): Scope | null {
   let hasConstraints = false;
   if (request.attributes !== undefined) {
     for (const [key, value] of Object.entries(request.attributes)) {
-      if (!isJsonPrimitive(value)) {
+      if (
+        !isJsonPrimitive(value) ||
+        (typeof value === "number" && !Number.isFinite(value))
+      ) {
         if (request.constraintsDigest === undefined) {
           return null;
         }
@@ -422,17 +425,17 @@ function compareCandidates(
   principal: Principal,
   invocationId: string | undefined
 ): number {
-  const leftReusable = left.usesRemaining === undefined ? 0 : 1;
-  const rightReusable = right.usesRemaining === undefined ? 0 : 1;
-  if (leftReusable !== rightReusable) {
-    return leftReusable - rightReusable;
-  }
   if (invocationId !== undefined) {
     const leftBound = left.invocationId === invocationId ? 0 : 1;
     const rightBound = right.invocationId === invocationId ? 0 : 1;
     if (leftBound !== rightBound) {
       return leftBound - rightBound;
     }
+  }
+  const leftReusable = left.usesRemaining === undefined ? 0 : 1;
+  const rightReusable = right.usesRemaining === undefined ? 0 : 1;
+  if (leftReusable !== rightReusable) {
+    return leftReusable - rightReusable;
   }
   const leftDirect = isDirectPrincipalGrant(left.holder, principal) ? 0 : 1;
   const rightDirect = isDirectPrincipalGrant(right.holder, principal) ? 0 : 1;
