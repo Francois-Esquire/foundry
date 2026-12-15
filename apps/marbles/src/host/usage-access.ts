@@ -68,9 +68,16 @@ function isUsageAccessAllowedForOptions(options: UsageAccessOptions): boolean {
       return decision === "allowed";
     }
   }
-  return isUsageAccessAllowed(
-    loadSettings(settingsPath(machineUsageStateRoot(options)))
-  );
+  const engineMachineRoot = machineUsageStateRoot(options);
+  const engineDecision = readUsageAccessSetting(engineMachineRoot);
+  if (engineDecision !== "unset") {
+    return engineDecision === "allowed";
+  }
+  const defaultMachineRoot = layout().state;
+  if (resolve(engineMachineRoot) !== resolve(defaultMachineRoot)) {
+    return isUsageAccessAllowed(loadSettings(settingsPath(defaultMachineRoot)));
+  }
+  return isUsageAccessAllowed(loadSettings(settingsPath(engineMachineRoot)));
 }
 
 export function createGatedUsage(

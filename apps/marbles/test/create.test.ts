@@ -285,6 +285,21 @@ it("fails closed on usageAccess across stateDir, database, and stores even when 
     }),
   ];
 
+  const previousFoundryRoot = process.env.FOUNDRY_ROOT;
+  process.env.FOUNDRY_ROOT = foundryHome;
+  const emptyHome = join(base, "empty-home");
+  await mkdir(emptyHome, { recursive: true });
+  const fallbackEngine = createEngine({
+    catalog: new Catalog(),
+    environment: {},
+    home: emptyHome,
+    plugins: [],
+    print: () => undefined,
+    root: repo,
+    workspaceId: ws.id,
+  });
+  cases.push(fallbackEngine);
+
   try {
     for (const engine of cases) {
       engine.providerUsage.add(probeAccount);
@@ -300,6 +315,11 @@ it("fails closed on usageAccess across stateDir, database, and stores even when 
       "history never queried when usageAccess is false"
     ).not.toHaveBeenCalled();
   } finally {
+    if (previousFoundryRoot === undefined) {
+      delete process.env.FOUNDRY_ROOT;
+    } else {
+      process.env.FOUNDRY_ROOT = previousFoundryRoot;
+    }
     await Promise.all(cases.map((engine) => engine.dispose()));
     db.close();
     await rm(base, { force: true, recursive: true });

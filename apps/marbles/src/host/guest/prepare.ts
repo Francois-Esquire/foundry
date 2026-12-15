@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type { Container } from "@foundry/sandbox";
 import { z } from "zod";
@@ -83,7 +83,12 @@ function assertValidPackageVersion(version: string): string {
 
 function isInsideDirectory(root: string, target: string): boolean {
   const rel = relative(root, target);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  return (
+    rel !== "" &&
+    rel !== ".." &&
+    !rel.startsWith(`..${sep}`) &&
+    !isAbsolute(rel)
+  );
 }
 
 async function downloadGuestCli(
