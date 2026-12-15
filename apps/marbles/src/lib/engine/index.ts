@@ -1066,6 +1066,8 @@ export class Engine {
           stopError = error;
           hasStopError = true;
         }
+      } finally {
+        this.#stopping = undefined;
       }
     }
     if (hasStopError) {
