@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   fstatSync,
+  linkSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeSync,
@@ -58,9 +61,21 @@ export class FileLockTimeoutError extends Error {
 
 type LockFile =
   | { readonly kind: "missing" }
-  | { readonly kind: "holder"; readonly owner: ProcessIdentity }
+  | {
+      readonly ctimeMs: number;
+      readonly ino: number;
+      readonly kind: "holder";
+      readonly mtimeMs: number;
+      readonly owner: ProcessIdentity;
+    }
   | { readonly kind: "empty"; readonly ino: number; readonly mtimeMs: number }
   | { readonly kind: "other" };
+
+interface FileIdentity {
+  readonly ctimeMs: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+}
 
 function absentOr(error: unknown): LockFile {
   return { kind: hasErrorCode(error, "ENOENT") ? "missing" : "other" };
@@ -89,7 +104,10 @@ function readLock(path: string): LockFile {
   const pid = Number(contents);
   return Number.isInteger(pid) && pid > 0
     ? {
+        ctimeMs: file.ctimeMs,
+        ino: file.ino,
         kind: "holder",
+        mtimeMs: file.mtimeMs,
         owner: { pid, started: ownerStart(path, pid, file) },
       }
     : { kind: "other" };
@@ -136,12 +154,43 @@ function noteOwner(path: string, mode: number, file: OwnerNote): void {
 
 function sameLock(a: LockFile, b: LockFile): boolean {
   if (a.kind === "holder" && b.kind === "holder") {
-    return a.owner.pid === b.owner.pid && a.owner.started === b.owner.started;
+    return (
+      a.ino === b.ino &&
+      a.mtimeMs === b.mtimeMs &&
+      a.owner.pid === b.owner.pid &&
+      a.owner.started === b.owner.started
+    );
   }
   if (a.kind === "empty" && b.kind === "empty") {
     return a.ino === b.ino && a.mtimeMs === b.mtimeMs;
   }
   return false;
+}
+
+function matchesRenamedLock(aside: string, expected: LockFile): boolean {
+  if (expected.kind !== "holder" && expected.kind !== "empty") {
+    return false;
+  }
+  let fd: number;
+  try {
+    fd = openSync(aside, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const contents = readFileSync(fd, "utf8");
+    const stats = fstatSync(fd);
+    if (stats.ino !== expected.ino || stats.mtimeMs !== expected.mtimeMs) {
+      return false;
+    }
+    return expected.kind === "empty"
+      ? contents === ""
+      : Number(contents) === expected.owner.pid;
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function abandoned(lock: LockFile): boolean {
@@ -184,17 +233,17 @@ export function lockContents(): string {
   return String(thisProcess().pid);
 }
 
-function create(path: string, mode: number): boolean {
+function createLockFile(path: string, mode: number): FileIdentity | undefined {
   let file: number;
   try {
     file = openSync(path, "wx", mode);
   } catch (error) {
     if (hasErrorCode(error, "EEXIST")) {
-      return false;
+      return undefined;
     }
     throw error;
   }
-  let written: { readonly ctimeMs: number; readonly ino: number };
+  let written: FileIdentity;
   try {
     try {
       writeSync(file, lockContents());
@@ -208,10 +257,10 @@ function create(path: string, mode: number): boolean {
   }
   try {
     if (statSync(path).ino !== written.ino) {
-      return false;
+      return undefined;
     }
   } catch {
-    return false;
+    return undefined;
   }
   const { pid, started } = thisProcess();
   if (started !== null) {
@@ -222,7 +271,56 @@ function create(path: string, mode: number): boolean {
       started,
     });
   }
-  return true;
+  return {
+    ctimeMs: written.ctimeMs,
+    ino: written.ino,
+    mtimeMs: written.mtimeMs,
+  };
+}
+
+function create(path: string, mode: number): boolean {
+  return createLockFile(path, mode) !== undefined;
+}
+
+function removeFileIf(
+  path: string,
+  matches: (aside: string) => boolean
+): boolean {
+  const aside = `${path}.${randomUUID()}.reclaim`;
+  try {
+    renameSync(path, aside);
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+  if (matches(aside)) {
+    rmSync(aside, { force: true });
+    return true;
+  }
+  try {
+    linkSync(aside, path);
+  } catch (error) {
+    if (!hasErrorCode(error, "EEXIST")) {
+      throw error;
+    }
+  }
+  rmSync(aside, { force: true });
+  return false;
+}
+
+function removeOwnerNoteIf(path: string, identity: FileIdentity): void {
+  removeFileIf(ownerNotePath(path), (aside) => {
+    try {
+      const note = JSON.parse(
+        readFileSync(aside, "utf8")
+      ) as Partial<OwnerNote>;
+      return note.ino === identity.ino && note.ctimeMs === identity.ctimeMs;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function removeAbandonedBreakTurn(turn: string): boolean {
@@ -233,59 +331,27 @@ function removeAbandonedBreakTurn(turn: string): boolean {
   if (!abandoned(existing)) {
     return false;
   }
-  if (sameLock(readLock(turn), existing)) {
-    rmSync(turn, { force: true });
-    rmSync(ownerNotePath(turn), { force: true });
-  }
-  return true;
-}
-
-function createBreakTurn(turn: string, mode: number): number | undefined {
-  let file: number;
-  try {
-    file = openSync(turn, "wx", mode);
-  } catch (error) {
-    if (hasErrorCode(error, "EEXIST")) {
-      return undefined;
-    }
-    throw error;
-  }
-  let written: { readonly ctimeMs: number; readonly ino: number };
-  try {
-    try {
-      writeSync(file, lockContents());
-      written = fstatSync(file);
-    } finally {
-      closeSync(file);
-    }
-  } catch (error) {
-    rmSync(turn, { force: true });
-    throw error;
-  }
-  try {
-    if (statSync(turn).ino !== written.ino) {
-      return undefined;
-    }
-  } catch {
-    return undefined;
-  }
-  const { pid, started } = thisProcess();
-  if (started !== null) {
-    noteOwner(turn, mode, {
-      ctimeMs: written.ctimeMs,
-      ino: written.ino,
-      pid,
-      started,
+  const removed = removeFileIf(turn, (aside) =>
+    matchesRenamedLock(aside, existing)
+  );
+  if (removed && existing.kind === "holder") {
+    removeOwnerNoteIf(turn, {
+      ctimeMs: existing.ctimeMs,
+      ino: existing.ino,
+      mtimeMs: existing.mtimeMs,
     });
   }
-  return written.ino;
+  return removed;
 }
 
-function acquireBreakTurn(turn: string, mode: number): number | undefined {
+function acquireBreakTurn(
+  turn: string,
+  mode: number
+): FileIdentity | undefined {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const ino = createBreakTurn(turn, mode);
-    if (ino !== undefined) {
-      return ino;
+    const identity = createLockFile(turn, mode);
+    if (identity !== undefined) {
+      return identity;
     }
     if (attempt === 1 || !removeAbandonedBreakTurn(turn)) {
       return undefined;
@@ -294,21 +360,24 @@ function acquireBreakTurn(turn: string, mode: number): number | undefined {
   return undefined;
 }
 
-function releaseBreakTurn(turn: string, ino: number): void {
-  try {
-    if (statSync(turn).ino === ino) {
-      rmSync(turn, { force: true });
-      rmSync(ownerNotePath(turn), { force: true });
+function releaseBreakTurn(turn: string, identity: FileIdentity): void {
+  const removed = removeFileIf(turn, (aside) => {
+    try {
+      const stats = statSync(aside);
+      return stats.ino === identity.ino && stats.mtimeMs === identity.mtimeMs;
+    } catch {
+      return false;
     }
-  } catch {
-    // Already removed.
+  });
+  if (removed) {
+    removeOwnerNoteIf(turn, identity);
   }
 }
 
 function breakStaleLock(path: string, seen: LockFile, mode: number): boolean {
   const turn = `${path}.break`;
-  const turnIno = acquireBreakTurn(turn, mode);
-  if (turnIno === undefined) {
+  const identity = acquireBreakTurn(turn, mode);
+  if (identity === undefined) {
     return false;
   }
   try {
@@ -317,7 +386,7 @@ function breakStaleLock(path: string, seen: LockFile, mode: number): boolean {
     }
     return true;
   } finally {
-    releaseBreakTurn(turn, turnIno);
+    releaseBreakTurn(turn, identity);
   }
 }
 

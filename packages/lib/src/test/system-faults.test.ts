@@ -30,6 +30,9 @@ const faults = vi.hoisted(() => ({
   beforeRemoval: undefined as
     | { readonly path: string; readonly run: () => void }
     | undefined,
+  beforeRename: undefined as
+    | { readonly path: string; readonly run: () => void }
+    | undefined,
   failWrite: false,
   unread: new Set<number>(),
 }));
@@ -70,6 +73,14 @@ vi.mock("node:fs", async (original) => {
         ...rest
       );
     }) as typeof actual.readFileSync,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      const hook = faults.beforeRename;
+      if (hook && args[0] === hook.path) {
+        faults.beforeRename = undefined;
+        hook.run();
+      }
+      actual.renameSync(...args);
+    },
     rmSync: (...args: Parameters<typeof actual.rmSync>) => {
       const hook = faults.beforeRemoval;
       if (hook && args[0] === hook.path) {
@@ -125,6 +136,7 @@ afterEach(async () => {
   faults.afterWrite = undefined;
   faults.beforeRead = undefined;
   faults.beforeRemoval = undefined;
+  faults.beforeRename = undefined;
   faults.failWrite = false;
   faults.unread.clear();
   await rm(directory, { force: true, recursive: true });
@@ -193,6 +205,71 @@ describe("a file lock under racing processes and failing disks", () => {
       holder: other,
     });
     expect(await readFile(lock, "utf8"), "untouched").toBe(String(other));
+  });
+
+  it("does not delete a freshly created live .break turn when two reclaimers race on an abandoned one", async () => {
+    const dead = exitedPid();
+    const turn = `${lock}.break`;
+    await writeFile(lock, String(dead));
+    await writeFile(turn, String(dead));
+    let liveIno: number | undefined;
+    faults.beforeRename = {
+      path: turn,
+      run: () => {
+        rmSync(turn, { force: true });
+        writeFileSync(turn, String(process.pid));
+        liveIno = statSync(turn).ino;
+      },
+    };
+
+    const result = tryFileLock(lock, { breakStale: true });
+
+    expect(result, "loser backs off instead of breaking").toMatchObject({
+      holder: dead,
+    });
+    expect(liveIno, "live replacement created").toBeTypeOf("number");
+    expect(statSync(turn).ino, "live .break turn preserved intact").toBe(
+      liveIno
+    );
+    expect(await readFile(turn, "utf8"), "live holder intact").toBe(
+      String(process.pid)
+    );
+    expect(
+      (await readdir(directory)).filter((name) => name.includes(".reclaim")),
+      "no reclaim temp files left"
+    ).toEqual([]);
+  });
+
+  it("does not delete another breaker's .break turn if releaseBreakTurn races with replacement", async () => {
+    const dead = exitedPid();
+    const turn = `${lock}.break`;
+    await writeFile(lock, String(dead));
+    let replacementIno: number | undefined;
+    faults.beforeRename = {
+      path: turn,
+      run: () => {
+        rmSync(turn, { force: true });
+        writeFileSync(turn, String(process.ppid));
+        replacementIno = statSync(turn).ino;
+      },
+    };
+
+    const acquired = tryFileLock(lock, { breakStale: true });
+    expect("release" in acquired, "breaker acquired lock").toBe(true);
+    if ("release" in acquired) {
+      acquired.release();
+    }
+    expect(replacementIno, "replacement created").toBeTypeOf("number");
+    expect(statSync(turn).ino, "replacement .break preserved intact").toBe(
+      replacementIno
+    );
+    expect(await readFile(turn, "utf8"), "replacement holder intact").toBe(
+      String(process.ppid)
+    );
+    expect(
+      (await readdir(directory)).filter((name) => name.includes(".reclaim")),
+      "no reclaim temp files left"
+    ).toEqual([]);
   });
 });
 

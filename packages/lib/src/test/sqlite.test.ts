@@ -1,3 +1,4 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
   assertScope,
   batches,
@@ -26,6 +27,7 @@ import {
 } from "@foundry/lib/testing";
 import { asc, eq, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
+import { drizzle as drizzleSync } from "drizzle-orm/sql-js";
 import {
   foreignKey,
   index,
@@ -37,7 +39,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 const items = sqliteTable(
   "items",
@@ -323,14 +325,96 @@ describe("a file database other connections and processes share", () => {
 
     const inferredCount: number = await writeTransaction(db, async () => 42);
     expect(inferredCount, "infers async callback return type").toBe(42);
+  });
 
-    const checkSyncTypes = (syncDb: SqliteSyncDatabase) => {
-      const value: number = writeTransaction(syncDb, () => 1);
-      // @ts-expect-error synchronous SQLite databases must reject async callbacks
-      writeTransaction(syncDb, async () => 1);
-      return value;
+  it("runs writeTransaction on a real synchronous SQLite driver and rejects Promise-returning callbacks with rollback", () => {
+    const raw = new DatabaseSync(":memory:");
+    onTestFinished(() => raw.close());
+    const queries: string[] = [];
+    const client = {
+      prepare(query: string) {
+        const statement = raw.prepare(query);
+        let rows: unknown[][] = [];
+        let rowIndex = -1;
+        return {
+          bind(params: SQLInputValue[] = []) {
+            statement.setReturnArrays(true);
+            rows = statement.all(...params) as unknown as unknown[][];
+            rowIndex = -1;
+          },
+          free() {
+            // node:sqlite statements are finalized automatically.
+          },
+          get(params?: SQLInputValue[]) {
+            if (params !== undefined) {
+              statement.setReturnArrays(true);
+              return (statement.get(...params) as unknown[] | undefined) ?? [];
+            }
+            return rows[rowIndex] ?? [];
+          },
+          getAsObject(params?: SQLInputValue[]) {
+            statement.setReturnArrays(false);
+            const row = statement.get(...(params ?? [])) as
+              | Record<string, unknown>
+              | undefined;
+            return row ?? {};
+          },
+          run(params: SQLInputValue[] = []) {
+            statement.run(...params);
+          },
+          step() {
+            rowIndex += 1;
+            return rowIndex < rows.length;
+          },
+        };
+      },
     };
-    expect(typeof checkSyncTypes).toBe("function");
+    const syncDb: SqliteSyncDatabase = drizzleSync(client as never, {
+      logger: { logQuery: (query) => queries.push(query) },
+    });
+    for (const statement of tableStatements(items)) {
+      syncDb.run(statement);
+    }
+
+    const value: number = writeTransaction(syncDb, (tx) => {
+      tx.insert(items).values(item("sync", 1)).run();
+      return 7;
+    });
+    expect(value, "synchronous return value").toBe(7);
+    expect(queries, "acquired immediate transaction").toContain(
+      "begin immediate"
+    );
+    expect(
+      syncDb
+        .select()
+        .from(items)
+        .all()
+        .map((row) => row.id),
+      "synchronous write committed"
+    ).toEqual(["item-001"]);
+
+    expect(
+      () =>
+        // @ts-expect-error synchronous SQLite databases must reject async callbacks
+        writeTransaction(syncDb, async (tx) => {
+          tx.insert(items).values(item("sync", 2)).run();
+          await Promise.resolve();
+          return 99;
+        }),
+      "rejects Promise-returning callback at runtime"
+    ).toThrow(
+      new TypeError(
+        "writeTransaction callback for a synchronous SQLite database must not return a Promise"
+      )
+    );
+    expect(
+      syncDb
+        .select()
+        .from(items)
+        .all()
+        .map((row) => row.id),
+      "rejected async callback rolled back its write"
+    ).toEqual(["item-001"]);
   });
 
   it("refuses to hand out a client, file, or reopen for a database it did not open", async () => {
