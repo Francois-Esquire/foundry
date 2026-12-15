@@ -198,8 +198,15 @@ it("keeps tool content out of the run output and shows it from the session", asy
       },
       type: "harness-tool",
     }),
-    "denied harness-tool maps to denied thread-tool"
-  ).toMatchObject({ id: "denied-cli", status: "denied", type: "thread-tool" });
+    "denied harness-tool maps to denied thread-tool and preserves sessionId"
+  ).toEqual({
+    id: "denied-cli",
+    name: "shell",
+    session: "s1",
+    status: "denied",
+    summary: "rm",
+    type: "thread-tool",
+  });
   expect(
     state.items.map((item) => item.type),
     "one item per tool, in order"
@@ -416,6 +423,34 @@ it("keeps each step's tools apart, every item bounded and every key its own", ()
   expect(state.items, "same tool id in two steps").toMatchObject([
     { id: "a:1", name: "first", status: "complete" },
     { id: "b:1", name: "second", status: "running" },
+  ]);
+
+  const cliStream = streamStep(
+    EMPTY_STREAM,
+    chunk(["cli"], {
+      event: {
+        inputSummary: "Input fields: command",
+        outcome: "started",
+        sessionId: "sess-cli-1",
+        toolCallId: "cmd-1",
+        toolName: "Bash",
+      },
+      type: "harness-tool",
+    })
+  );
+  expect(
+    cliStream.items,
+    "CLI harness-tool stream item preserves session pointer"
+  ).toEqual([
+    {
+      call: "cmd-1",
+      id: "cli:cmd-1",
+      name: "Bash",
+      session: "sess-cli-1",
+      status: "running",
+      summary: "Input fields: command",
+      type: "thread-tool",
+    },
   ]);
 
   state = streamStep(EMPTY_STREAM, chunk(["a"], "x".repeat(1_000_000)));

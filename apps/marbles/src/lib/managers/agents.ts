@@ -1009,6 +1009,34 @@ async function openUnentered<OUTPUT extends Output.Output>(
   }
 }
 
+async function openSessionHarness(
+  deps: AgentsDeps,
+  opening: Opening,
+  meter: CostMeter | undefined,
+  ensureSession: (() => Promise<void>) | undefined
+): Promise<SessionHarness | HarnessSession> {
+  const harness = opening.options.sandbox
+    ? await openSandboxSession(
+        deps,
+        {
+          ...opening,
+          ...(ensureSession === undefined ? {} : { ensureSession }),
+          options: opening.options,
+        },
+        await startedSandbox(opening.options.sandbox)
+      )
+    : await openLocalSession(deps, opening, meter);
+  if (ensureSession !== undefined) {
+    try {
+      await ensureSession();
+    } catch (error) {
+      await harness.close?.().catch(() => undefined);
+      throw error;
+    }
+  }
+  return harness;
+}
+
 async function openBuilt<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
@@ -1025,9 +1053,6 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ? await keptRoute(deps, definition, pinned)
       : freshRoute(deps, definition);
   const id = pinned?.id ?? crypto.randomUUID();
-  if (pinned === undefined) {
-    await fileSession(deps.sessions, site.parent, id);
-  }
   const ran =
     pinned?.instance !== undefined && (await hasRun(deps.sessions, pinned.id));
   const resolution = resolveRoute(deps, route);
@@ -1085,13 +1110,11 @@ async function openBuilt<OUTPUT extends Output.Output>(
     resolution.reportedCallCost
       ? costMeter(resolution.reportedCallCost)
       : undefined;
-  const harness = options.sandbox
-    ? await openSandboxSession(
-        deps,
-        { ...opening, options },
-        await startedSandbox(options.sandbox)
-      )
-    : await openLocalSession(deps, opening, meter);
+  const ensureSession =
+    pinned === undefined
+      ? () => fileSession(deps.sessions, site.parent, id)
+      : undefined;
+  const harness = await openSessionHarness(deps, opening, meter, ensureSession);
   if (options.allowHandoff === true && pinned !== undefined) {
     await NativeSessionBindings.quarantineUnscoped(deps.sessions, {
       harness: executor.harness,
@@ -1181,6 +1204,7 @@ async function openSandboxSession(
   deps: AgentsDeps,
   {
     definition,
+    ensureSession,
     execution,
     executor,
     id,
@@ -1191,7 +1215,10 @@ async function openSandboxSession(
     resolution,
     site,
     skills,
-  }: Omit<Opening, "options"> & { readonly options: SandboxAgentOptions },
+  }: Omit<Opening, "options"> & {
+    readonly ensureSession?: () => Promise<void>;
+    readonly options: SandboxAgentOptions;
+  },
   sandbox: SandboxHandle
 ): Promise<HarnessSession> {
   const { source } = site;
@@ -1253,6 +1280,7 @@ async function openSandboxSession(
     ...(deps.sandboxGuest?.drivers
       ? { drivers: deps.sandboxGuest.drivers }
       : {}),
+    ...(ensureSession === undefined ? {} : { ensureSession }),
     ...(execution ? { execution } : {}),
     ...(deps.sandboxGuest?.guests ? { guests: deps.sandboxGuest.guests } : {}),
     harness: executor.harness,

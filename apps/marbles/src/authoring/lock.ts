@@ -92,7 +92,11 @@ export interface Bindable<R, O> {
   >(
     mapper: (
       input: WIn
-    ) => B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
+    ) =>
+      | (B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never })
+      | Promise<
+          B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
+        >
   ): BoundDefinition<MergeInputs<WIn, RemainingInput<R, B>>, O>;
 }
 
@@ -186,7 +190,11 @@ export function lockable<D extends AnyDefinition>(
     with: (
       inputOrMapper:
         | Readonly<Record<string, unknown>>
-        | ((input: never) => Readonly<Record<string, unknown>>)
+        | ((
+            input: never
+          ) =>
+            | Readonly<Record<string, unknown>>
+            | Promise<Readonly<Record<string, unknown>>>)
     ): BoundDefinition => ({
       [BOUND_DEFINITION]: true,
       binding:

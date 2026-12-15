@@ -59,7 +59,9 @@ export function defineCommand<
 }
 
 export function isFlag(word: string): boolean {
-  return word.startsWith("--") || word === "-h" || word === "-v";
+  return (
+    word.startsWith("--") || word === "-h" || word === "-v" || word === "-y"
+  );
 }
 
 export function noPositionals(

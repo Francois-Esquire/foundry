@@ -5,7 +5,8 @@ export async function assertGuestSessionState(
   store: SessionStore,
   sessionId: string,
   harness: string,
-  containerId: string
+  containerId: string,
+  options?: { readonly dryRun?: boolean }
 ): Promise<void> {
   if (!(sessionId.trim() && harness.trim() && containerId.trim())) {
     throw new Error(
@@ -27,7 +28,7 @@ export async function assertGuestSessionState(
       `Native history unavailable for ${harness} session "${sessionId}". Keep its sandbox open or start a new session; a replacement VM cannot resume the old CLI history.`
     );
   }
-  if (environment?.id === containerId) {
+  if (options?.dryRun === true || environment?.id === containerId) {
     return;
   }
 
