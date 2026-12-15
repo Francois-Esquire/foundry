@@ -30,6 +30,7 @@ export interface WorkspaceSummary {
   readonly pid?: number;
   readonly root: string;
   readonly state: WorkspaceState;
+  readonly warnings?: readonly string[];
 }
 
 interface RunControls {

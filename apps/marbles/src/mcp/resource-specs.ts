@@ -53,7 +53,15 @@ const TASK_FIELDS = [
   "settledAt",
 ] as const;
 const TASK_RELATIONS = ["dependsOn", "dependents"] as const;
-const SUMMARY_FIELDS = ["id", "root", "source", "state", "error", "pid"];
+const SUMMARY_FIELDS = [
+  "id",
+  "root",
+  "source",
+  "state",
+  "error",
+  "pid",
+  "warnings",
+];
 const CONFIG_FIELDS = [
   "definitions",
   "agents",
@@ -199,7 +207,7 @@ const LISTS: Readonly<Record<ListResource, ListSpec>> = {
     workspace: true,
   },
   workspaces: {
-    defaults: ["id", "root", "source", "state", "error"],
+    defaults: ["id", "root", "source", "state", "error", "warnings"],
     depth: false,
     fields: SUMMARY_FIELDS,
     filters: [],

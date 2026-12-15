@@ -5,6 +5,7 @@ import {
   spawnSync,
 } from "node:child_process";
 import {
+  existsSync,
   fstatSync,
   mkdirSync,
   readdirSync,
@@ -22,6 +23,7 @@ import {
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { providerStoreForState, writeDatabase } from "~/database/open";
 import { type Layout, layout } from "~/layout";
 import { reconnectProcess } from "~/process/access";
 import { Channel, socketTransport } from "~/process/channel";
@@ -37,6 +39,7 @@ import { type HelloResult, PROTOCOL } from "~/process/protocol";
 import { recordSpawned, SPAWN_RECORD_ENV } from "~/process/spawned";
 import { version } from "../package.json";
 import { cliArgs } from "./helpers/cli";
+import { exitedPid, seedExecution } from "./helpers/executions";
 import { testHome } from "./helpers/home";
 import { outputLines } from "./helpers/output-lines";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -119,7 +122,7 @@ describe("connecting to the Marbles process", () => {
   });
 
   it("accepts a same-protocol daemon of another version when start is false, and refuses an incompatible protocol", async () => {
-    expect(PROTOCOL).toBe(4);
+    expect(PROTOCOL).toBe(5);
     const compatAt = machine();
     const compatAsked = await fakeDaemon(compatAt, () => oldHello(compatAt));
     const compatClient = await connect({ layout: compatAt, start: false });
@@ -295,6 +298,227 @@ describe("connecting to the Marbles process", () => {
       name: "ProcessMismatchError",
     });
     expect(asked).toEqual(["hello"]);
+  });
+
+  it("supports idle auto-upgrade for mcp: keeps stopped daemon unstarted, refuses busy/unverifiable older daemon, upgrades idle/queued/suspended and handles concurrent upgrades", async () => {
+    const stoppedAt = machine();
+    await expect(
+      connect({
+        layout: stoppedAt,
+        replace: "idle",
+        start: false,
+        timeoutMs: 500,
+      })
+    ).rejects.toThrow(NoProcessError);
+    expect(daemonAlive(stoppedAt), "stopped daemon stays unstarted").toBe(
+      false
+    );
+
+    const busyAt = machine();
+    const busyQueries: unknown[] = [];
+    const busyAsked: string[] = [];
+    const busyServer: Server = createServer((socket) => {
+      const channel = new Channel(socketTransport(socket), {
+        request(method, params) {
+          busyAsked.push(method);
+          if (method === "hello") {
+            return Promise.resolve({
+              ...oldHello(busyAt),
+              protocol: PROTOCOL - 1,
+            });
+          }
+          if (method === "runs.list") {
+            busyQueries.push(params);
+            return Promise.resolve({
+              items: [{ runId: "run-active-1" }],
+              total: 1,
+            });
+          }
+          return Promise.resolve({});
+        },
+      });
+      cleanup.push(() => channel.close());
+    });
+    await new Promise<void>((resolve) =>
+      busyServer.listen(busyAt.socket, resolve)
+    );
+    cleanup.push(
+      () => new Promise<void>((resolve) => busyServer.close(() => resolve()))
+    );
+    const busyRefused = connect({
+      layout: busyAt,
+      replace: "idle",
+      start: false,
+      timeoutMs: 2000,
+    });
+    await expect(busyRefused).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+    await expect(busyRefused).rejects.toThrow("1 active run");
+    await expect(busyRefused).rejects.toThrow("marbles stop");
+    expect(busyAsked, "busy older daemon is never shut down").toEqual([
+      "hello",
+      "runs.list",
+    ]);
+    expect(busyQueries, "only running runs block idle upgrade").toEqual([
+      { query: { limit: 1, status: ["running"] } },
+    ]);
+
+    const failingAt = machine();
+    const failingAsked = await fakeDaemon(failingAt, (method) => {
+      if (method === "hello") {
+        return { ...oldHello(failingAt), protocol: PROTOCOL - 1 };
+      }
+      if (method === "runs.list") {
+        return Promise.reject(new Error("unknown command runs.list"));
+      }
+      return {};
+    });
+    const failingRefused = connect({
+      layout: failingAt,
+      replace: "idle",
+      start: false,
+      timeoutMs: 2000,
+    });
+    await expect(failingRefused).rejects.toMatchObject({
+      code: "daemon_outdated",
+      name: "ProcessMismatchError",
+    });
+    await expect(failingRefused).rejects.toThrow(
+      "could not be verified as idle"
+    );
+    expect(
+      failingAsked,
+      "failed runs.list fails closed without shutting down daemon"
+    ).toEqual(["hello", "runs.list"]);
+
+    const idleAt = machine();
+    const idleQueries: unknown[] = [];
+    const sockets = new Set<Socket>();
+    let shuttingDown = false;
+    const idleServer: Server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+      const channel = new Channel(socketTransport(socket), {
+        request(method, params) {
+          if (method === "hello") {
+            return Promise.resolve({
+              ...oldHello(idleAt),
+              protocol: PROTOCOL - 1,
+            });
+          }
+          if (method === "runs.list") {
+            idleQueries.push(params);
+            // Queued and suspended runs are excluded by status: ["running"],
+            // so total is 0 and idle upgrade proceeds cleanly.
+            return Promise.resolve({ items: [], total: 0 });
+          }
+          if (method === "shutdown") {
+            if (shuttingDown) {
+              // Simulate a concurrent caller whose socket closes mid-shutdown.
+              setImmediate(() => socket.destroy());
+              return new Promise(() => undefined);
+            }
+            shuttingDown = true;
+            setImmediate(() => {
+              idleServer.close();
+              for (const peer of sockets) {
+                peer.destroy();
+              }
+              rmSync(idleAt.socket, { force: true });
+            });
+            return Promise.resolve();
+          }
+          return Promise.resolve({});
+        },
+      });
+      cleanup.push(() => channel.close());
+    });
+    await new Promise<void>((resolve) =>
+      idleServer.listen(idleAt.socket, resolve)
+    );
+    cleanup.push(
+      () => new Promise<void>((resolve) => idleServer.close(() => resolve()))
+    );
+    cleanup.push(async () => {
+      await stopProcess({ layout: idleAt }).catch(() => undefined);
+    });
+    const [firstUpgraded, secondUpgraded] = await Promise.all([
+      connect({
+        layout: idleAt,
+        replace: "idle",
+        start: false,
+        timeoutMs: 20_000,
+      }),
+      connect({
+        layout: idleAt,
+        replace: "idle",
+        start: false,
+        timeoutMs: 20_000,
+      }),
+    ]);
+    try {
+      expect(
+        idleQueries.every(
+          (q) =>
+            JSON.stringify(q) ===
+            JSON.stringify({ query: { limit: 1, status: ["running"] } })
+        ),
+        "idle upgrade queries only running runs"
+      ).toBe(true);
+      expect(firstUpgraded.hello.protocol).toBe(PROTOCOL);
+      expect(firstUpgraded.hello.version).toBe(version);
+      expect(secondUpgraded.hello.protocol).toBe(PROTOCOL);
+      expect(secondUpgraded.hello.version).toBe(version);
+      expect(secondUpgraded.hello.pid).toBe(firstUpgraded.hello.pid);
+    } finally {
+      firstUpgraded.close();
+      secondUpgraded.close();
+    }
+    await stopProcess({ layout: idleAt });
+  }, 60_000);
+
+  it("sends three-way triggers option on the wire only when explicitly set", async () => {
+    const at = machine();
+    const payloads: unknown[] = [];
+    const server: Server = createServer((socket) => {
+      const channel = new Channel(socketTransport(socket), {
+        request(method, params) {
+          if (method === "hello") {
+            return Promise.resolve({ ...oldHello(at), version });
+          }
+          if (method === "workspaces.attach") {
+            payloads.push(params);
+            return Promise.resolve({
+              config: "/ws/marbles.ts",
+              id: "ws-1",
+              root: "/ws",
+              state: "ready",
+            });
+          }
+          return Promise.resolve({});
+        },
+      });
+      cleanup.push(() => channel.close());
+    });
+    await new Promise<void>((resolve) => server.listen(at.socket, resolve));
+    cleanup.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve()))
+    );
+    const client = await connect({ layout: at, start: false, timeoutMs: 2000 });
+    try {
+      await client.attach("/ws/marbles.ts", { root: "/ws" });
+      await client.attach("/ws/marbles.ts", { root: "/ws", triggers: false });
+      await client.attach("/ws/marbles.ts", { root: "/ws", triggers: true });
+      expect(payloads).toEqual([
+        { root: "/ws", source: "/ws/marbles.ts" },
+        { root: "/ws", source: "/ws/marbles.ts", triggers: false },
+        { root: "/ws", source: "/ws/marbles.ts", triggers: true },
+      ]);
+    } finally {
+      client.close();
+    }
   });
 
   it("reads every page of hosted workspaces in client.workspaces()", async () => {
@@ -816,6 +1040,240 @@ it("honors explicit --source inside a git worktree for start, trigger, and stop 
       "implicit write inside stopped worktree targets worktree, not primary"
     ).toEqual(["implicit worktree task"]);
   } finally {
+    await stopProcess({ layout: home.layout }).catch(() => undefined);
+  }
+}, 120_000);
+
+it("persists --no-triggers across manual trigger, dashboard attach, source reload, and orphan recovery, and re-enables via marbles start", async () => {
+  const home = testHome();
+  const root = await realpath(temporaryDirectory("marbles-no-triggers-"));
+  const marker = join(root, "schedule-fired.txt");
+  const source = join(root, "marbles.ts");
+  const writeWorkspace = (revision: number) =>
+    writeFileSync(
+      source,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { schedule, step } from "@foundry.sh/marbles";',
+        `export const ping = step("ping").do(() => ({ ok: true, revision: ${String(revision)} }));`,
+        'export const tick = schedule("tick").every("1s").do(() => {',
+        `  writeFileSync(${JSON.stringify(marker)}, "fired");`,
+        "  return { ticked: true };",
+        "});",
+        "",
+      ].join("\n")
+    );
+  writeWorkspace(1);
+  const marbles = (...args: string[]) =>
+    spawnSync("bun", cliArgs(...args, "--source", source), {
+      cwd: root,
+      encoding: "utf8",
+      env: home.env,
+      input: "",
+      timeout: 60_000,
+    });
+
+  try {
+    const started = marbles("start", "--no-triggers", "--json");
+    expect(started.status, started.stderr).toBe(0);
+    const startedInfo = JSON.parse(started.stdout) as {
+      readonly id: string;
+      readonly root: string;
+      readonly triggers?: boolean;
+    };
+    expect(
+      startedInfo,
+      "start --no-triggers reports triggers: false"
+    ).toMatchObject({
+      root,
+      triggers: false,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(
+      existsSync(marker),
+      "background schedule does not fire under --no-triggers"
+    ).toBe(false);
+
+    const triggered = marbles("trigger", "ping", "--json");
+    expect(triggered.status, triggered.stderr).toBe(0);
+    expect(
+      JSON.parse(triggered.stdout).value,
+      "manual trigger succeeds under --no-triggers"
+    ).toEqual({ ok: true, revision: 1 });
+
+    // Dashboard-style attach omits triggers and must preserve --no-triggers.
+    const client = await connect({ layout: home.layout, start: false });
+    try {
+      await client.attach(source, { root });
+
+      // Seed an orphaned running workflow owned by a dead PID and verify
+      // orphan recovery still runs while triggers are disabled.
+      const at = new Date(Date.now() - 2000).toISOString();
+      await writeDatabase(home.layout.database, (database) =>
+        seedExecution(
+          { database, scope: startedInfo.id },
+          {
+            id: "rn-orphan-no-triggers",
+            kind: "workflow",
+            name: "ping",
+            owner: { pid: exitedPid(), started: null },
+            pool: "marbles",
+            status: "running",
+            timestamps: { queuedAt: at, startedAt: at, updatedAt: at },
+          }
+        )
+      );
+      const recoverDeadline = Date.now() + 10_000;
+      let recoveredStatus = "running";
+      while (Date.now() < recoverDeadline) {
+        const { item } = await client.command("runs.get", {
+          id: "rn-orphan-no-triggers",
+          workspace: startedInfo.id,
+        });
+        recoveredStatus = item.status;
+        if (recoveredStatus === "failed") {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      expect(
+        recoveredStatus,
+        "orphan recovery still runs while triggers are disabled"
+      ).toBe("failed");
+
+      // Edit source file and trigger a reload; --no-triggers must survive reload.
+      writeWorkspace(2);
+      await client.reload(startedInfo.id);
+    } finally {
+      client.close();
+    }
+
+    const afterReload = marbles("trigger", "ping", "--json");
+    expect(afterReload.status, afterReload.stderr).toBe(0);
+    expect(
+      JSON.parse(afterReload.stdout).value,
+      "reloaded workspace serves updated step"
+    ).toEqual({ ok: true, revision: 2 });
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(
+      existsSync(marker),
+      "background schedule stays disabled across dashboard attach and reload"
+    ).toBe(false);
+
+    const resumed = marbles("start", "--json");
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(
+      JSON.parse(resumed.stdout),
+      "normal start omits triggers: false"
+    ).not.toHaveProperty("triggers");
+
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(marker) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(
+      existsSync(marker),
+      "re-attaching without --no-triggers activates background schedule"
+    ).toBe(true);
+  } finally {
+    await stopProcess({ layout: home.layout }).catch(() => undefined);
+  }
+}, 120_000);
+
+it("evaluates no_providers_configured per workspace from enabled store entries without PATH probes", async () => {
+  const home = testHome({ providers: false });
+  const rootA = await realpath(temporaryDirectory("marbles-warn-a-"));
+  const rootB = await realpath(temporaryDirectory("marbles-warn-b-"));
+  const sourceA = join(rootA, "marbles.ts");
+  const sourceB = join(rootB, "marbles.ts");
+  writeFileSync(sourceA, 'import "@foundry.sh/marbles";\n');
+  writeFileSync(sourceB, 'import "@foundry.sh/marbles";\n');
+  // Strip developer PATH entries while keeping bun's own binary directory.
+  const isolatedEnv = {
+    ...home.env,
+    PATH: join(process.execPath, ".."),
+  };
+  const startAt = (root: string, source: string) => {
+    const out = spawnSync(
+      "bun",
+      cliArgs("start", "--source", source, "--json"),
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: isolatedEnv,
+        input: "",
+        timeout: 60_000,
+      }
+    );
+    expect(out.status, out.stderr).toBe(0);
+    return (JSON.parse(out.stdout) as { readonly id: string }).id;
+  };
+
+  const idA = startAt(rootA, sourceA);
+  const idB = startAt(rootB, sourceB);
+  const client = await connect({ layout: home.layout, start: false });
+  const providers = providerStoreForState(home.layout.state);
+  try {
+    // 0 providers configured -> both workspaces warn.
+    const emptyList = await client.command("workspaces.list", {});
+    expect(
+      emptyList.items.find((w) => w.id === idA)?.warnings,
+      "workspace A warns with 0 providers"
+    ).toEqual(["no_providers_configured"]);
+    expect(
+      (await client.command("workspaces.get", { id: idA })).item.warnings,
+      "workspaces.get warns with 0 providers"
+    ).toEqual(["no_providers_configured"]);
+
+    // Disabled-only machine provider -> still warns.
+    await providers.update(undefined, () => ({
+      machine: {
+        providers: [{ enabled: false, id: "codex", plugin: "codex" }],
+        version: 1,
+      },
+    }));
+    expect(
+      (await client.command("workspaces.get", { id: idA })).item.warnings,
+      "disabled-only machine provider still warns"
+    ).toEqual(["no_providers_configured"]);
+
+    // Workspace-scoped enabled provider on B only -> B clears warning, A still warns.
+    await providers.update(idB, () => ({
+      workspace: {
+        providers: [{ enabled: true, id: "codex-b", plugin: "codex" }],
+        version: 1,
+      },
+    }));
+    const scopedList = await client.command("workspaces.list", {});
+    expect(
+      scopedList.items.find((w) => w.id === idA)?.warnings,
+      "workspace A still warns when only workspace B has an enabled provider"
+    ).toEqual(["no_providers_configured"]);
+    expect(
+      scopedList.items.find((w) => w.id === idB),
+      "workspace B omits warnings when it has an enabled workspace provider"
+    ).not.toHaveProperty("warnings");
+
+    // Enabled machine provider -> both workspaces omit warnings.
+    await providers.update(undefined, () => ({
+      machine: {
+        providers: [{ enabled: true, id: "codex", plugin: "codex" }],
+        version: 1,
+      },
+    }));
+    const enabledList = await client.command("workspaces.list", {});
+    expect(
+      enabledList.items.find((w) => w.id === idA),
+      "workspace A clears warnings with enabled machine provider"
+    ).not.toHaveProperty("warnings");
+    expect(
+      enabledList.items.find((w) => w.id === idB),
+      "workspace B clears warnings with enabled machine provider"
+    ).not.toHaveProperty("warnings");
+  } finally {
+    client.close();
     await stopProcess({ layout: home.layout }).catch(() => undefined);
   }
 }, 120_000);

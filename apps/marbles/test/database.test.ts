@@ -639,12 +639,13 @@ opened.close();
       "utf8"
     );
 
-    // Initialize a 0.0.6-era DB with existing data.
+    // Initialize a 0.0.6-era DB with existing data (0000_init columns only).
     const initial = await initializeDatabase(file, { migrations: folder });
     try {
-      await initial.database
-        .insert(marblesWorkspaces)
-        .values(workspaceRow("kept"));
+      const kept = workspaceRow("kept");
+      await initial.database.run(
+        sql`insert into marbles_workspaces (id, root, first_seen, last_seen, hosted) values (${kept.id}, ${kept.root}, ${kept.firstSeen}, ${kept.lastSeen}, 0)`
+      );
     } finally {
       initial.close();
     }
@@ -734,7 +735,9 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
     expect(releaseFiles[`${nextTag}.sql`]).toContain(
       "marbles_incremental_probe"
     );
-    expect(releaseFiles[`${nextTag}.sql`]).not.toContain("marbles_workspaces");
+    expect(releaseFiles[`${nextTag}.sql`]).not.toContain(
+      "CREATE TABLE `marbles_workspaces`"
+    );
 
     // checkMigrations passes once the release migration is committed.
     expect(() =>

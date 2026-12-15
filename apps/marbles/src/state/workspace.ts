@@ -16,6 +16,7 @@ export interface WorkspaceRecord {
   readonly id: string;
   readonly lastSeen: string;
   readonly root: string;
+  readonly triggers: boolean;
 }
 
 export function workspaceState(state: string, root: string): Workspace {

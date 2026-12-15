@@ -568,8 +568,102 @@ it("lists workspaces with source for config, default fields, projection and page
     })
   );
   expect(fields.message).toContain(
-    '"id", "root", "source", "state", "error", "pid"'
+    '"id", "root", "source", "state", "error", "pid", "warnings"'
   );
+});
+
+it("surfaces workspace warnings in list and get when present and omits them when empty", async () => {
+  const { connected } = await serve({
+    "workspaces.get": (input) => ({
+      item:
+        (input as { readonly id?: string }).id === "own"
+          ? {
+              config: "/own/marbles.ts",
+              id: "own",
+              pid: 7,
+              root: "/own",
+              state: "ready",
+              warnings: ["no_providers_configured"],
+            }
+          : {
+              config: null,
+              id: "idle",
+              root: "/idle",
+              state: "stopped",
+              warnings: [],
+            },
+    }),
+    "workspaces.list": () => ({
+      items: [
+        {
+          config: "/own/marbles.ts",
+          id: "own",
+          pid: 7,
+          root: "/own",
+          state: "ready",
+          warnings: ["no_providers_configured"],
+        },
+        {
+          config: null,
+          id: "idle",
+          root: "/idle",
+          state: "stopped",
+          warnings: [],
+        },
+      ],
+      total: 2,
+    }),
+  });
+
+  expect(
+    structured(await connected.call("list", { resource: "workspaces" })),
+    "list includes warnings when non-empty and omits when empty"
+  ).toEqual({
+    items: [
+      {
+        id: "own",
+        root: "/own",
+        source: "/own/marbles.ts",
+        state: "ready",
+        warnings: ["no_providers_configured"],
+      },
+      { id: "idle", root: "/idle", source: null, state: "stopped" },
+    ],
+    total: 2,
+  });
+
+  expect(
+    structured(
+      await connected.call("get", {
+        fields: ["warnings"],
+        id: "own",
+        resource: "workspace",
+      })
+    ),
+    "get supports selecting warnings field"
+  ).toEqual({
+    item: {
+      id: "own",
+      warnings: ["no_providers_configured"],
+    },
+  });
+
+  expect(
+    structured(
+      await connected.call("get", {
+        id: "idle",
+        resource: "workspace",
+      })
+    ),
+    "get omits empty warnings"
+  ).toEqual({
+    item: {
+      id: "idle",
+      root: "/idle",
+      source: null,
+      state: "stopped",
+    },
+  });
 });
 
 it("lists definitions from the hosted workspace, filtered by kind and name, keeping name", async () => {

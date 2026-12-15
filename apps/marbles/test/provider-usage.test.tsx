@@ -822,4 +822,83 @@ describe("provider usage TUI formatting and dashboard view", () => {
     );
     expect(pricesFrame, "shows $15.00 output price").toContain("$15.00");
   });
+
+  it("distinguishes daemon-not-running and loading from no-provider-accounts-configured", async () => {
+    const snapshot = {
+      definitions: [],
+      feed: [],
+      mode: "live" as const,
+      runs: [],
+      status: "Ready",
+      triggers: [],
+      workspace: "demo",
+    };
+    const openProviders = async (
+      ui: Awaited<ReturnType<typeof mount>>
+    ): Promise<void> => {
+      await act(async () => {
+        ui.mockInput.pressKey("k", { ctrl: true });
+      });
+      await flush(ui);
+      await act(async () => {
+        ui.mockInput.typeText("provider accounts");
+      });
+      await flush(ui);
+      await press(ui, "RETURN");
+    };
+
+    const onClose = () => undefined;
+    const disconnectedUi = await mount(
+      <DashboardView onClose={onClose} snapshot={snapshot} />,
+      { height: 24, width: 120 }
+    );
+    await openProviders(disconnectedUi);
+    const disconnectedFrame = await frameWith(
+      disconnectedUi,
+      "Daemon not running"
+    );
+    expect(
+      disconnectedFrame,
+      "disconnected state does not claim no accounts configured"
+    ).not.toContain("No provider accounts configured");
+
+    let resolveReport: ((report: ProviderUsageReport) => void) | undefined;
+    const pendingUsage = () =>
+      new Promise<ProviderUsageReport>((resolve) => {
+        resolveReport = resolve;
+      });
+    const loadingUi = await mount(
+      <DashboardView
+        onClose={onClose}
+        onProviderUsage={pendingUsage}
+        snapshot={snapshot}
+      />,
+      { height: 24, width: 120 }
+    );
+    await openProviders(loadingUi);
+    const loadingFrame = await frameWith(
+      loadingUi,
+      "Loading provider accounts…"
+    );
+    expect(
+      loadingFrame,
+      "loading state does not claim no accounts configured"
+    ).not.toContain("No provider accounts configured");
+
+    await act(async () => {
+      resolveReport?.({
+        accounts: [],
+        fetchedAt: Date.now(),
+        prices: [],
+      });
+    });
+    const emptyFrame = await frameWith(
+      loadingUi,
+      "No provider accounts configured."
+    );
+    expect(
+      emptyFrame,
+      "ready empty state shows live providers title"
+    ).toContain("Provider Accounts & Limits · live");
+  });
 });

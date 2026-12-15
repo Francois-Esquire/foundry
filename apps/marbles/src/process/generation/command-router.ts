@@ -198,6 +198,7 @@ export class CommandRouter {
           registry: all.registry,
         }),
         ...workspaceReadCommands({
+          database: all.database,
           hosted: this.#coordinator.summaries,
           registry: all.registry,
           stateRoot: this.#coordinator.stateRoot,

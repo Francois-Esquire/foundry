@@ -35,7 +35,7 @@ async function serve(flags: GlobalFlags): Promise<void> {
   const cwd = resolve(flags.directory);
   const roots = createRootsTracker();
   const server = createMcpServer({
-    connect: () => connect({ layout: machine, start: false }),
+    connect: () => connect({ layout: machine, replace: "idle", start: false }),
     cwd,
     roots,
     ...(flags.sourceExplicit ? { source: resolve(cwd, flags.config) } : {}),

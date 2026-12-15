@@ -5,7 +5,7 @@ import type {
   TaskCommandKind,
   TaskCommandResult,
 } from "~/model/tasks";
-import type { Hosted } from "~/process/access";
+import type { AttachToProcessOptions, Hosted } from "~/process/access";
 import { attachToProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
 import { resolveClientWorkspace } from "~/process/scope";
@@ -28,7 +28,10 @@ export interface CliIo {
 
 export interface CliContext {
   readonly argv: readonly string[];
-  attachWorkspace(run: (hosted: Hosted) => Promise<void>): Promise<void>;
+  attachWorkspace(
+    run: (hosted: Hosted) => Promise<void>,
+    options?: AttachToProcessOptions
+  ): Promise<void>;
   readonly entry?: string;
   findWorkspace(): OpenedWorkspace;
   readonly flags: GlobalFlags;
@@ -268,7 +271,8 @@ export function createCliContext(options: CliContextOptions): CliContext {
   const resolvedLayout = options.layout ?? resolveLayout();
   return {
     argv: options.argv,
-    attachWorkspace: (run) => attachToProcess(flags, run),
+    attachWorkspace: (run, attachOptions) =>
+      attachToProcess(flags, run, attachOptions),
     ...(options.entry === undefined ? {} : { entry: options.entry }),
     findWorkspace: () => findWorkspace(flags),
     flags,

@@ -8,6 +8,11 @@ import { Words } from "~/components/ui/words";
 
 export type UsageTone = "ok" | "warn" | "danger" | "muted";
 export type ProviderUsageSubTab = "accounts" | "prices";
+export type ProviderUsageStatus =
+  | "disconnected"
+  | "loading"
+  | "ready"
+  | "error";
 
 export interface WindowCellView {
   readonly bar: string;
@@ -109,22 +114,56 @@ function WindowCell({
   );
 }
 
+function accountsEmptyMessage(status: ProviderUsageStatus): string {
+  switch (status) {
+    case "disconnected":
+      return "Daemon not running. Start Marbles to inspect live provider accounts and limits.";
+    case "loading":
+      return "Loading provider accounts…";
+    case "error":
+      return "Could not load provider accounts.";
+    case "ready":
+      return "No provider accounts configured.";
+    default:
+      return status satisfies never;
+  }
+}
+
+function pricesEmptyMessage(status: ProviderUsageStatus): string {
+  switch (status) {
+    case "disconnected":
+      return "Daemon not running. Start Marbles to load model list prices.";
+    case "loading":
+      return "Loading model list prices…";
+    case "error":
+      return "Could not load model list prices.";
+    case "ready":
+      return "No models available from configured providers.";
+    default:
+      return status satisfies never;
+  }
+}
+
 export function ProviderUsageToolbar({
   age,
   loading,
   onRefresh,
   onSubTab,
+  status = "ready",
   subTab,
 }: {
   readonly age?: string;
   readonly loading: boolean;
   readonly onRefresh: () => void;
   readonly onSubTab: (tab: ProviderUsageSubTab) => void;
+  readonly status?: ProviderUsageStatus;
   readonly subTab: ProviderUsageSubTab;
 }) {
   let statusText = "";
-  if (loading) {
-    statusText = "Querying providers…";
+  if (status === "disconnected") {
+    statusText = "Daemon not running";
+  } else if (loading || status === "loading") {
+    statusText = "Loading provider accounts…";
   } else if (age) {
     statusText = `Updated ${age}`;
   }
@@ -174,6 +213,7 @@ export function ProviderAccountsPanel({
   onSelect,
   rows,
   selectedId,
+  status = "ready",
   wide,
   compact,
 }: {
@@ -182,6 +222,7 @@ export function ProviderAccountsPanel({
   readonly onSelect: (id: string) => void;
   readonly rows: readonly ProviderAccountRowView[];
   readonly selectedId?: string;
+  readonly status?: ProviderUsageStatus;
   readonly wide: boolean;
 }) {
   const windowCol = 11;
@@ -193,9 +234,9 @@ export function ProviderAccountsPanel({
       id="panel:provider-accounts"
       scrollable={active}
       selectedId={selectedId ? `provider-account:${selectedId}` : undefined}
-      title="Provider Accounts & Limits"
+      title="Provider Accounts & Limits · live"
     >
-      {rows.length === 0 && <Text>No provider accounts configured.</Text>}
+      {rows.length === 0 && <Text>{accountsEmptyMessage(status)}</Text>}
       {compact &&
         rows.map((row) => (
           <SelectableRow
@@ -397,12 +438,14 @@ export function ProviderAccountDetail({
 export function ModelPricesPanel({
   active,
   rows,
+  status = "ready",
   wide,
   compact,
 }: {
   readonly compact?: boolean;
   readonly active: boolean;
   readonly rows: readonly ModelPriceRowView[];
+  readonly status?: ProviderUsageStatus;
   readonly wide: boolean;
 }) {
   const gap = wide ? 2 : 1;
@@ -415,9 +458,7 @@ export function ModelPricesPanel({
       scrollable={active}
       title="Model List Prices · USD per 1M tokens"
     >
-      {rows.length === 0 && (
-        <Text>No models available from configured providers.</Text>
-      )}
+      {rows.length === 0 && <Text>{pricesEmptyMessage(status)}</Text>}
       {compact &&
         rows.map((row) => (
           <box flexShrink={0} key={row.id} marginBottom={1}>
