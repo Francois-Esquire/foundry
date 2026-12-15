@@ -8,6 +8,10 @@ import { feed, run, step } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
+import {
+  type ExecutionStore,
+  MemoryExecutionStore,
+} from "~/lib/executions/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -472,6 +476,107 @@ it("joins a late cancelling escalation before the earlier graceful stop resolves
   } finally {
     gate.resolve();
     releaseCancel.resolve();
+    await engine.dispose().catch(() => undefined);
+  }
+});
+
+it("clears internal running state on stop so post-stop calls reject cleanly instead of hitting a torn-down queue", async () => {
+  const engine = testEngine();
+  engine.define({ fn: () => "ok", kind: "step", name: "quick" });
+  await engine.start();
+  try {
+    const launched = await engine.launch<string>("quick", {});
+    expect(await launched.result).toBe("ok");
+    await engine.stop();
+
+    expect(
+      engine.stream(launched.id),
+      "stream returns undefined after stop"
+    ).toBeUndefined();
+    expect(() => engine.runs(), "runs rejects after stop").toThrow(
+      "engine is stopping"
+    );
+    await expect(
+      engine.launch("quick", {}),
+      "launch rejects after stop"
+    ).rejects.toThrow("engine is stopping");
+    expect(
+      () => engine.resume(launched.id, "quick"),
+      "resume rejects after stop"
+    ).toThrow("engine is stopping");
+    await expect(
+      engine.answer("missing", "yes"),
+      "answer rejects after stop"
+    ).rejects.toThrow("engine is stopping");
+    const retired = await engine.retire(thisProcess());
+    await expect(retired.ended).resolves.toBeUndefined();
+  } finally {
+    await engine.dispose();
+  }
+});
+
+it("keeps concurrent stop() and dispose() waiting until in-flight execution flush finishes", async () => {
+  const store = new MemoryExecutionStore();
+  const flushEntered = deferred();
+  const releaseFlush = deferred();
+  let holdProgress = true;
+  let storeClosed = false;
+  const gatedStore: ExecutionStore = {
+    close: async () => {
+      storeClosed = true;
+      await store.close();
+    },
+    gaps: () => store.gaps(),
+    get: (id) => store.get(id),
+    list: () => store.list(),
+    observe: (id, observation, updatedAt) =>
+      store.observe(id, observation, updatedAt),
+    progress: async (id, progress, updatedAt) => {
+      if (holdProgress) {
+        holdProgress = false;
+        flushEntered.resolve();
+        await releaseFlush.promise;
+      }
+      await store.progress(id, progress, updatedAt);
+    },
+    remove: (ids, removals, updatedAt) =>
+      store.remove(ids, removals, updatedAt),
+  };
+  const engine = testEngine({ executionStore: gatedStore });
+  engine.define({ fn: () => "ok", kind: "step", name: "quick" });
+  await engine.start();
+  try {
+    const launched = await engine.launch<string>("quick", {});
+    expect(await launched.result).toBe("ok");
+    await flushEntered.promise;
+
+    let firstStopped = false;
+    let secondStopped = false;
+    const first = engine.stop().then(() => {
+      firstStopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = engine.stop().then(() => {
+      secondStopped = true;
+    });
+    const disposing = engine.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(firstStopped, "first stop waits for execution flush").toBe(false);
+    expect(
+      secondStopped,
+      "second stop joins in-flight #stopping even after #running is cleared"
+    ).toBe(false);
+    expect(storeClosed, "dispose waits before closing execution store").toBe(
+      false
+    );
+
+    releaseFlush.resolve();
+    await Promise.all([first, second, disposing]);
+    expect(secondStopped).toBe(true);
+    expect(storeClosed).toBe(true);
+  } finally {
+    releaseFlush.resolve();
     await engine.dispose().catch(() => undefined);
   }
 });

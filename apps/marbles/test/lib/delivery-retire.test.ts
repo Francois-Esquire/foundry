@@ -175,3 +175,42 @@ it("hands its queued runs over though giving up the delivery claim fails", async
   finish.resolve();
   await active.result;
 }, 30_000);
+
+it("lets an in-flight observer finish within the grace window on retire and preserves retries for the next generation", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const old = engineHere();
+  old.observe(
+    TASKS,
+    async () => {
+      entered.resolve();
+      await release.promise;
+      throw new Error("transient during retire");
+    },
+    { name: "retrying-watcher", retries: 1 }
+  );
+  await old.start();
+  await new Tasks({ store: old.taskStore }).create({ title: "retry-me" });
+  await entered.promise;
+
+  const retiring = old.retire(successor());
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  release.resolve();
+  const retired = await retiring;
+  await retired.ended;
+
+  const next = engineHere();
+  const delivered: string[] = [];
+  next.observe(
+    TASKS,
+    (payload) => {
+      delivered.push(...titles(payload));
+    },
+    { name: "retrying-watcher", retries: 1 }
+  );
+  await next.start();
+  await vi.waitFor(() => expect(delivered).toEqual(["retry-me"]), {
+    interval: 50,
+    timeout: 10_000,
+  });
+}, 30_000);
