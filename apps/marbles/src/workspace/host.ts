@@ -2,13 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { basename } from "node:path";
 
 import { expectHost, releaseEngine } from "~/authoring/runtime";
-import {
-  isUsageAccessAllowed,
-  loadSettings,
-  settingsPath,
-} from "~/cli/settings";
 import type { MarblesDatabase } from "~/database/open";
-
 import { openHostDatabase } from "~/database/open";
 import { inputFromFields, SchemaError } from "~/lib/definitions/schema";
 import type { Engine } from "~/lib/engine";
@@ -33,6 +27,11 @@ import type {
   WorkspaceConfigSnapshot,
   WorkspacePolicyState,
 } from "~/model/settings";
+import {
+  isUsageAccessAllowed,
+  loadSettings,
+  settingsPath,
+} from "~/state/settings";
 import type { Workspace } from "~/state/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
@@ -513,8 +512,8 @@ function hosted(
     }
   };
   const actions: WorkspaceActions = {
-    async answer(entryId, answer) {
-      await engine.answer(entryId, answer);
+    async answer(entryId, answer, options) {
+      await engine.answer(entryId, answer, options);
     },
     async launch(name, input) {
       if (!dispatches.definitions().some((entry) => entry.name === name)) {

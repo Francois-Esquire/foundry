@@ -112,7 +112,9 @@ describe("lib2 through the engine", () => {
       choices: ["approve", "reject"],
       mode: "approval",
       note: "after the docs land",
+      revision: 0,
       status: "answered",
+      suspensionId: question.input?.suspensionId,
     });
     await engine.stop();
   });

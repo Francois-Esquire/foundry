@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import { useAsyncAction } from "~/tui/hooks/use-async-action";
 import { inputState } from "./feed-answer";
@@ -8,8 +8,32 @@ import { ALL_WORKSPACES, feedKey, feedScopes, scopedFeed } from "./feed-model";
 export type FeedFocus = "list" | "reader";
 export type AnswerHandler = (
   entryId: string,
-  answer: FeedAnswer
+  answer: FeedAnswer,
+  options?: FeedAnswerOptions
 ) => Promise<void>;
+
+function answerTargetKey(entry: FeedEntrySnapshot): string {
+  const suspensionId = entry.input?.suspensionId;
+  const revision = entry.input?.revision;
+  if (suspensionId === undefined && revision === undefined) {
+    return feedKey(entry);
+  }
+  return `${feedKey(entry)}:${suspensionId ?? ""}:${revision === undefined ? "" : String(revision)}`;
+}
+
+function answerOptionsOf(
+  entry: FeedEntrySnapshot
+): FeedAnswerOptions | undefined {
+  const suspensionId = entry.input?.suspensionId;
+  const expectedRevision = entry.input?.revision;
+  if (suspensionId === undefined && expectedRevision === undefined) {
+    return undefined;
+  }
+  return {
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    ...(suspensionId === undefined ? {} : { suspensionId }),
+  };
+}
 
 interface Answering {
   readonly choosing?: string;
@@ -29,7 +53,7 @@ function useAnswer(
     onAnswer && entry && inputState(entry.input) === "pending"
       ? entry
       : undefined;
-  const questionKey = question && feedKey(question);
+  const questionKey = question && answerTargetKey(question);
   const current = answering?.key === questionKey ? answering : undefined;
   const choices = question?.input?.choices ?? [];
   const approval = question?.input?.mode === "approval";
@@ -44,7 +68,7 @@ function useAnswer(
   const start = useCallback(() => {
     if (question) {
       pin(question);
-      setAnswering({ draft: "", key: feedKey(question) });
+      setAnswering({ draft: "", key: answerTargetKey(question) });
     }
   }, [question, pin]);
   const setDraft = useCallback(
@@ -62,10 +86,13 @@ function useAnswer(
         return;
       }
       const { id } = question;
-      const key = feedKey(question);
+      const key = answerTargetKey(question);
+      const options = answerOptionsOf(question);
       delivery.run(async () => {
         setTarget(key);
-        await onAnswer(id, answer);
+        await (options === undefined
+          ? onAnswer(id, answer)
+          : onAnswer(id, answer, options));
         setAnswering((previous) =>
           previous?.key === key ? undefined : previous
         );
@@ -78,7 +105,11 @@ function useAnswer(
     (choice: string) => {
       if (approval && question) {
         pin(question);
-        setAnswering({ choosing: choice, draft: "", key: feedKey(question) });
+        setAnswering({
+          choosing: choice,
+          draft: "",
+          key: answerTargetKey(question),
+        });
         return;
       }
       submit(choice);
@@ -105,7 +136,7 @@ function useAnswer(
     choosing: current?.choosing,
     draft: current?.draft ?? "",
     error:
-      entry !== undefined && target === feedKey(entry)
+      entry !== undefined && target === answerTargetKey(entry)
         ? delivery.error
         : undefined,
     question,

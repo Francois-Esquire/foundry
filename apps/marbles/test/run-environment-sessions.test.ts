@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { HarnessPermissionProfile } from "@foundry/agents/harness";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import { Models } from "@foundry/models";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
@@ -17,6 +20,8 @@ import {
   workspace,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
+import { simulateReadableStream } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { releaseEngine, setHost } from "~/authoring/runtime";
@@ -2081,5 +2086,156 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     ).not.toBe(firstHandle.id);
     await scope.settle("complete");
     await replayContainers.shutdown();
+  });
+
+  it("preserves an explicit caller profile when drilling a workflow sandbox instead of overwriting it with the workflow profile", async () => {
+    const root = temporaryDirectory("marbles-profile-drill-");
+    initGitRepo(root);
+    const driver = createFakeDriver({ connect: true });
+    const containers = createContainers({
+      driver,
+      instanceLabel: "marbles-profile-drill-test",
+      store: new MemoryContainerStore(),
+    });
+
+    const usage = {
+      inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 0, total: 0 },
+      outputTokens: { reasoning: 0, text: 0, total: 0 },
+    };
+    const writeAttempts = new Map<string, number>();
+    const makeModel = () =>
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          const promptText = JSON.stringify(options.prompt);
+          const target = promptText.includes("strict-probe")
+            ? "/workspace/strict.txt"
+            : "/workspace/inherited.txt";
+          const count = writeAttempts.get(target) ?? 0;
+          writeAttempts.set(target, count + 1);
+          return {
+            stream: simulateReadableStream<LanguageModelV4StreamPart>({
+              chunks:
+                count === 0
+                  ? [
+                      {
+                        input: JSON.stringify({
+                          content: "written",
+                          file_path: target,
+                        }),
+                        toolCallId: `write-${target}`,
+                        toolName: "write",
+                        type: "tool-call",
+                      },
+                      {
+                        finishReason: { raw: undefined, unified: "tool-calls" },
+                        type: "finish",
+                        usage,
+                      },
+                    ]
+                  : [
+                      { id: "t1", type: "text-start" },
+                      { delta: "done", id: "t1", type: "text-delta" },
+                      { id: "t1", type: "text-end" },
+                      {
+                        finishReason: { raw: undefined, unified: "stop" },
+                        type: "finish",
+                        usage,
+                      },
+                    ],
+            }),
+          };
+        },
+      });
+
+    const models = new Models({
+      providers: [
+        {
+          available: true,
+          id: "fake",
+          languageModel: () => makeModel(),
+          models: [{ id: "m1", kind: "text", modelId: "m1" }],
+        },
+      ],
+    });
+
+    const permissive: HarnessPermissionProfile = {
+      allowedTools: ["read", "write"],
+      disallowedTools: [],
+      maxSteps: 5,
+      mode: "scheduled",
+      unresolved: "deny",
+    };
+    const strict: HarnessPermissionProfile = {
+      allowedTools: ["read"],
+      disallowedTools: ["write"],
+      maxSteps: 5,
+      mode: "scheduled",
+      unresolved: "deny",
+    };
+
+    const box = sandbox({ image: "img:profile" });
+    const coder = agent({ name: "profile-coder", prompt: "Work in sandbox." });
+
+    const runStep = step("profile-step").do(async () => {
+      const currentBox = await workflow.sandbox();
+      if (currentBox === null) {
+        throw new Error("expected workflow sandbox");
+      }
+      await currentBox.files.copyIn({
+        "/workspace/inherited.txt": "initial",
+        "/workspace/strict.txt": "initial",
+      });
+
+      const strictSession = await coder.session({ profile: strict });
+      await strictSession.generate("strict-probe");
+
+      const inheritedSession = await coder.session();
+      await inheritedSession.generate("inherited-probe");
+
+      const strictFile = await currentBox.files.readFile(
+        "/workspace/strict.txt"
+      );
+      const inheritedFile = await currentBox.files.readFile(
+        "/workspace/inherited.txt"
+      );
+      return {
+        inheritedWritten:
+          inheritedFile === null
+            ? null
+            : new TextDecoder().decode(inheritedFile),
+        strictWritten:
+          strictFile === null ? null : new TextDecoder().decode(strictFile),
+      };
+    });
+
+    const wf = workflow("profile-wf")
+      .config({ profile: permissive, sandbox: box, worktree: false })
+      .build(() => runStep());
+
+    const catalog = Catalog.collect([box, coder, runStep, wf]);
+    const engine = await startEngine({
+      catalog,
+      containers,
+      live: true,
+      models,
+      print: () => undefined,
+      root,
+      workspaceId: "profile-drill-test",
+    });
+    engines.push(engine);
+    setHost(engine, catalog);
+
+    const out = (await run.invoke(wf)) as {
+      readonly inheritedWritten: string | null;
+      readonly strictWritten: string | null;
+    };
+    expect(
+      out.strictWritten,
+      "explicit strict caller profile blocked write despite permissive workflow profile"
+    ).toBe("initial");
+    expect(
+      out.inheritedWritten,
+      "omitted caller profile still inherited workflow profile"
+    ).toBe("written");
   });
 });
