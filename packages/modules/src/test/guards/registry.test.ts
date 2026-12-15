@@ -1,6 +1,8 @@
 import { type ArtifactId, Artifacts, type ContentId } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { interceptCommits } from "@foundry/artifacts/testing";
+import type { AuthorizationStore } from "@foundry/authorization/store";
+import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import { StorageApplicationError } from "@foundry/core/storage";
 import {
   type AccessRegistry,
@@ -409,6 +411,122 @@ describe("registry", () => {
         );
       }
     );
+
+    it("rolls back a separate authorization transaction when a non-SQLite store transaction fails at commit", async () => {
+      const memory = new MemoryModuleStore();
+      const control: { failCommit: boolean } = { failCommit: false };
+      const failingCommit: ModuleStore = {
+        commit: (write) => memory.commit(write),
+        getInstallation: (id) => memory.getInstallation(id),
+        getManifest: (contentId) => memory.getManifest(contentId),
+        getModule: (id) => memory.getModule(id),
+        listInstallations: (query) => memory.listInstallations(query),
+        listManifests: (query) => memory.listManifests(query),
+        listModules: (query) => memory.listModules(query),
+        transaction: (work) =>
+          memory.transaction(async (view) => {
+            const result = await work(view);
+            if (control.failCommit) {
+              throw new Error("store commit failed");
+            }
+            return result;
+          }),
+      };
+      const { installation, registry } = await granted(failingCommit);
+      control.failCommit = true;
+
+      await expect(
+        registry.deleteInstallation({
+          expectedGeneration: installation.generation,
+          installationId: installation.id,
+        }),
+        "commit failure"
+      ).rejects.toThrow("store commit failed");
+
+      const context = await registry.getGatewayContext(installation.id);
+      expect(context?.installation.id, "installation kept").toBe(
+        installation.id
+      );
+      expect(
+        context?.grants.map((grant) => grant.capability).sort(),
+        "grants rolled back with store"
+      ).toEqual([NEWS_READ, WEATHER_READ]);
+    });
+
+    it("rolls back MemoryModuleStore when a separate authorization store fails at commit, and refuses two non-memory separate stores", async () => {
+      const authInner = new MemoryAuthorizationStore();
+      const authControl: { failCommit: boolean } = { failCommit: false };
+      const failingAuthStore: AuthorizationStore = {
+        commit: (write) => authInner.commit(write),
+        getClaim: (id) => authInner.getClaim(id),
+        getGrant: (id) => authInner.getGrant(id),
+        getRestriction: (id) => authInner.getRestriction(id),
+        listGrants: (query) => authInner.listGrants(query),
+        listRestrictions: (query) => authInner.listRestrictions(query),
+        transaction: (work) =>
+          authInner.transaction(async (view) => {
+            const result = await work(view);
+            if (authControl.failCommit) {
+              throw new Error("auth commit failed");
+            }
+            return result;
+          }),
+      };
+      const artifacts = new Artifacts({ store: new MemoryArtifactStore() });
+      const registry = new Modules({
+        authorizationStore: failingAuthStore,
+        store: new MemoryModuleStore(),
+      });
+      const { version } = await project(artifacts, registry);
+      const installation = await ensureInstallation({
+        installationId: installationIdSchema.parse("auth-fail-inst"),
+        now: 0,
+        store: registry,
+        version,
+      });
+      const access = createModuleAccess({ providers, store: registry });
+      await access.approve({ capability: WEATHER_READ, installation, version });
+
+      authControl.failCommit = true;
+      await expect(
+        registry.deleteInstallation({
+          expectedGeneration: installation.generation,
+          installationId: installation.id,
+        }),
+        "auth commit failure rolls back MemoryModuleStore"
+      ).rejects.toThrow("auth commit failed");
+
+      authControl.failCommit = false;
+      const context = await registry.getGatewayContext(installation.id);
+      expect(context?.installation.id, "installation rolled back").toBe(
+        installation.id
+      );
+      expect(
+        context?.grants.map((grant) => grant.capability),
+        "grants rolled back"
+      ).toEqual([WEATHER_READ]);
+
+      const customModuleInner = new MemoryModuleStore();
+      const customModuleStore: ModuleStore = {
+        commit: (write) => customModuleInner.commit(write),
+        getInstallation: (id) => customModuleInner.getInstallation(id),
+        getManifest: (contentId) => customModuleInner.getManifest(contentId),
+        getModule: (id) => customModuleInner.getModule(id),
+        listInstallations: (query) =>
+          customModuleInner.listInstallations(query),
+        listManifests: (query) => customModuleInner.listManifests(query),
+        listModules: (query) => customModuleInner.listModules(query),
+        transaction: (work) => customModuleInner.transaction(work),
+      };
+      const splitRegistry = new Modules({
+        authorizationStore: failingAuthStore,
+        store: customModuleStore,
+      });
+      await expect(
+        splitRegistry.transaction(() => Promise.resolve()),
+        "refuses two separate non-memory transactional stores"
+      ).rejects.toThrow("openAuthorizationStore");
+    });
   });
 
   describe("Module retirement", () => {

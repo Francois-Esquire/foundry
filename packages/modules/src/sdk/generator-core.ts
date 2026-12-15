@@ -2,6 +2,7 @@ export const MODULE_GATEWAY_GENERATED_PATH =
   "packages/module-sdk/generated/gateway.ts";
 
 const ALIAS_PATTERN = /^[a-z][a-z0-9-]*$/u;
+const IDENTIFIER_PATTERN = /^[a-z][a-z0-9]*$/u;
 const CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
 
 export interface GatewayCatalog {
@@ -286,20 +287,25 @@ function jsonLiteral(value: unknown): boolean {
   );
 }
 
+function propertyKey(alias: string): string {
+  return IDENTIFIER_PATTERN.test(alias) ? alias : JSON.stringify(alias);
+}
+
 function member(
   alias: string,
   descriptor: GatewayCapability
 ): readonly string[] {
   const input = type(descriptor.input);
+  const key = propertyKey(alias);
   if (descriptor.mode === "unary") {
     return [
-      `  readonly ${alias}: {`,
+      `  readonly ${key}: {`,
       `    call(input: ${input}, options?: { signal?: AbortSignal }): Promise<${type(descriptor.output)}>;`,
       "  };",
     ];
   }
   return [
-    `  readonly ${alias}: {`,
+    `  readonly ${key}: {`,
     `    observe(input: ${input}, options?: { signal?: AbortSignal }): AsyncIterable<${type(descriptor.event)}>;`,
     "  };",
   ];
@@ -307,10 +313,11 @@ function member(
 
 function binding(alias: string, descriptor: GatewayCapability): string {
   const input = type(descriptor.input);
+  const key = propertyKey(alias);
   if (descriptor.mode === "unary") {
-    return `    ${alias}: Object.freeze({ call: (input: ${input}, options?: { signal?: AbortSignal }) => client.call(${JSON.stringify(alias)}, input, options) as Promise<${type(descriptor.output)}> }),`;
+    return `    ${key}: Object.freeze({ call: (input: ${input}, options?: { signal?: AbortSignal }) => client.call(${JSON.stringify(alias)}, input, options) as Promise<${type(descriptor.output)}> }),`;
   }
-  return `    ${alias}: Object.freeze({ observe: (input: ${input}, options?: { signal?: AbortSignal }) => client.observe(${JSON.stringify(alias)}, input, options) as AsyncIterable<${type(descriptor.event)}> }),`;
+  return `    ${key}: Object.freeze({ observe: (input: ${input}, options?: { signal?: AbortSignal }) => client.observe(${JSON.stringify(alias)}, input, options) as AsyncIterable<${type(descriptor.event)}> }),`;
 }
 
 function type(value: PortableSchema | undefined): string {
