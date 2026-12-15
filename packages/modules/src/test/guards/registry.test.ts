@@ -3,6 +3,7 @@ import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { interceptCommits } from "@foundry/artifacts/testing";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
+import { StorageApplicationError } from "@foundry/core/storage";
 import {
   type AccessRegistry,
   createModuleAccess,
@@ -347,13 +348,17 @@ describe("registry", () => {
         providers,
         store: registry,
       });
-      await expect(
-        access.carryOver({
+      const cancelError = await access
+        .carryOver({
           expectedGeneration: installation.generation,
           installationId: installation.id,
           requests: [],
         })
-      ).rejects.toThrow("cancellation failed");
+        .catch((error: unknown) => error);
+      expect(cancelError).toBeInstanceOf(StorageApplicationError);
+      expect((cancelError as Error).cause).toEqual(
+        expect.objectContaining({ message: "cancellation failed" })
+      );
       expect(
         (await registry.getGatewayContext(installation.id))?.grants
       ).toEqual([]);

@@ -178,10 +178,13 @@ export function createSandboxToolkit(
       const matches = out === "" ? "No matches found." : out;
 
       if (fileGlob) {
-        if (exitCode !== 0) {
-          throw grepError(stderr, exitCode);
+        if (exitCode === 0) {
+          return matches;
         }
-        return matches;
+        if (exitCode === 1 && stderr.trim() === "") {
+          return matches;
+        }
+        throw grepError(stderr, exitCode);
       }
       if (exitCode === 0) {
         return matches;
@@ -199,14 +202,20 @@ export function createSandboxToolkit(
     globDefinition,
     async ({ pattern, path }) => {
       const base = resolve(path ?? workdir);
+      const resolvedBase = await reading(base);
       const regex = globToRegExp(pattern);
-      const entries = await sandbox.files.list(await reading(base), {
+      const entries = await sandbox.files.list(resolvedBase, {
         recursive: true,
       });
-      const prefix = base === "/" ? "/" : `${base}/`;
+      const prefix = resolvedBase === "/" ? "/" : `${resolvedBase}/`;
       const found = entries
         .filter((entry) => entry.type === "file")
-        .filter((entry) => regex.test(entry.path.slice(prefix.length)))
+        .filter((entry) => {
+          const rel = entry.path.startsWith(prefix)
+            ? entry.path.slice(prefix.length)
+            : entry.path;
+          return regex.test(rel);
+        })
         .map((entry) => relative(entry.path));
       return found.length === 0 ? "No files found." : found.join("\n");
     },
@@ -367,7 +376,7 @@ function grepCommand(
       "+",
     ];
   }
-  return ["grep", "-r", ...flags, "-e", input.pattern, target];
+  return ["grep", "-r", ...flags, "-e", input.pattern, "--", target];
 }
 
 function grepError(stderr: string, exitCode: number): SandboxError {

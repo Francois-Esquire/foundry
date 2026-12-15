@@ -17,6 +17,13 @@ export async function loadRuntimeGatewayContext(
   ) {
     throw staleRuntime(runtime, "selection or generation has changed");
   }
+  if (
+    installation.status === "active" &&
+    installation.runtimeInstanceId !== undefined &&
+    installation.runtimeInstanceId !== runtime.runtimeInstanceId
+  ) {
+    throw staleRuntime(runtime, "runtime instance has changed");
+  }
   return context;
 }
 

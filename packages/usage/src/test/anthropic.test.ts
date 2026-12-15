@@ -1039,5 +1039,26 @@ describe("Anthropic OAuth usage", () => {
     ] as [string, Partial<OAuthOpts>, string][]) {
       await expect(read(patch), label).rejects.toThrow(message);
     }
+    const safeCap = decodeAnthropicOAuthUsage(
+      {
+        extra_usage: {
+          decimal_places: 999,
+          is_enabled: true,
+          monthly_limit: 5000,
+          used_credits: 100,
+        },
+        five_hour: { utilization: 10 },
+        spend: {
+          enabled: true,
+          limit: { amount_minor: -100, currency: "USD", exponent: 2 },
+          used: { amount_minor: 50, currency: "USD", exponent: 1.5 },
+        },
+      },
+      NOW
+    );
+    expect(
+      safeCap.limits.some((l) => l.kind === "spend-cap"),
+      "malformed decimal_places and negative spend amounts produce no spend-cap"
+    ).toBe(false);
   });
 });

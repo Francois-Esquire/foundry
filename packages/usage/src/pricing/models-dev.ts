@@ -117,9 +117,16 @@ function firstPartyCost(
   if (slash === -1) {
     return;
   }
-  const provider = providers[key.slice(0, slash)];
+  const providerKey = key.slice(0, slash);
+  const modelKey = key.slice(slash + 1);
+  const provider = Object.hasOwn(providers, providerKey)
+    ? providers[providerKey]
+    : undefined;
   const models = isObject(provider) ? provider.models : undefined;
-  const entry = isObject(models) ? models[key.slice(slash + 1)] : undefined;
+  const entry =
+    isObject(models) && Object.hasOwn(models, modelKey)
+      ? models[modelKey]
+      : undefined;
   return isObject(entry) ? validCost(entry.cost) : undefined;
 }
 
@@ -130,7 +137,7 @@ export function modelsDevCatalog(
     return;
   }
   const providers = isObject(payload.providers) ? payload.providers : {};
-  const catalog: ModelsDevCatalog = {};
+  const catalog = Object.create(null) as ModelsDevCatalog;
   for (const [key, model] of Object.entries(payload.models)) {
     if (isObject(model)) {
       const cost = firstPartyCost(key, model, providers);
@@ -238,7 +245,9 @@ export function lookupModelsDevCosts(
   if (key === undefined) {
     return undefined;
   }
-  const meta = index.catalog[key]?.cost;
+  const meta = Object.hasOwn(index.catalog, key)
+    ? index.catalog[key]?.cost
+    : undefined;
   if (!meta) {
     return undefined;
   }

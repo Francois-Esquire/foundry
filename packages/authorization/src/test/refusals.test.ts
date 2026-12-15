@@ -1,6 +1,7 @@
 import {
   type AccessRequest,
   Authorization,
+  AuthorizationStateError,
   grantId,
   type Principal,
   type PrincipalMatcher,
@@ -654,5 +655,91 @@ describe.each(stores)("authority tree refusals on the %s store", (_, open) => {
       sessionId: "s1",
       state: "active",
     });
+  });
+
+  it("defaults within() durability to host with effects and samples clock inside transactions", async () => {
+    let now = 1000;
+    const store = new MemoryAuthorizationStore();
+    const auth = new Authorization({ clock: () => now, store });
+    const events: string[] = [];
+    auth.watch((event) => {
+      events.push(event.type);
+    });
+    const afterCommits: (() => Promise<void>)[] = [];
+    const baseStore = (): AuthorizationStore => ({
+      commit: (write) => store.commit(write),
+      getClaim: (id) => store.getClaim(id),
+      getGrant: (id) => store.getGrant(id),
+      getRestriction: (id) => store.getRestriction(id),
+      listGrants: (q) => store.listGrants(q),
+      listRestrictions: (q) => store.listRestrictions(q),
+    });
+    const hostBound = auth.within(baseStore(), {
+      afterCommit: (fn) => {
+        afterCommits.push(fn);
+      },
+    });
+    expect(hostBound.durability, "omitted durability defaults to host").toBe(
+      "host"
+    );
+    await hostBound.grant({
+      holder: exact(BOB),
+      requestedBy: ALICE,
+      scope: { action: "tx.test", target: { kind: "any" } },
+    });
+    expect(events, "deferred until host commit").toEqual([]);
+    for (const cb of afterCommits) {
+      await cb();
+    }
+    expect(events, "emitted after host commit").toEqual(["grant.issued"]);
+    expect(
+      () => auth.within(store, { afterCommit: () => undefined }),
+      "commit-durable store rejects CommitEffects"
+    ).toThrow(AuthorizationStateError);
+
+    const delayedAuth = new Authorization({
+      clock: () => now,
+      store: {
+        ...baseStore(),
+        transaction: async (work) => {
+          now += 500;
+          return await work(store);
+        },
+      },
+    });
+    const pending = await delayedAuth.request({
+      holder: exact(BOB),
+      requestedBy: BOB,
+      scope: { action: "clock.test", target: { kind: "any" } },
+    });
+    const denied = await delayedAuth.deny(pending.id, {
+      approver: ALICE,
+      reason: "no",
+    });
+    expect(denied.updatedAt, "deny timestamp sampled in tx").toBe(now);
+    const restriction = await delayedAuth.restrict({
+      kind: "deny",
+      reason: "halt",
+      scope: { action: "clock.test", target: { kind: "any" } },
+    });
+    expect(restriction.createdAt, "restrict timestamp sampled in tx").toBe(now);
+    const toRevoke = await delayedAuth.grant({
+      holder: exact(BOB),
+      requestedBy: ALICE,
+      scope: { action: "clock.revoke", target: { kind: "any" } },
+    });
+    await delayedAuth.revoke({ grantId: toRevoke.id, kind: "grant" });
+    expect(
+      (await delayedAuth.getGrant(toRevoke.id))?.revokedAt,
+      "revoke timestamp sampled in tx"
+    ).toBe(now);
+    const liftedAt: number[] = [];
+    delayedAuth.watch((event) => {
+      if (event.type === "restriction.lifted") {
+        liftedAt.push(event.at);
+      }
+    });
+    await delayedAuth.liftRestriction(restriction.id);
+    expect(liftedAt, "liftRestriction timestamp sampled in tx").toEqual([now]);
   });
 });

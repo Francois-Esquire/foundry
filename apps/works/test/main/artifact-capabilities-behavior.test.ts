@@ -678,7 +678,9 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
           contentId: versionContentId,
           generation: context.installation.generation,
           installationId,
-          runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-retry-2"),
+          runtimeInstanceId:
+            context.installation.runtimeInstanceId ??
+            runtimeInstanceIdSchema.parse("runtime-retry-2"),
         };
         const client = createArtifactClient(
           composed2.programs.invocations,

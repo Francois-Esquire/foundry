@@ -102,7 +102,10 @@ export function conflictKeeper(options: ConflictKeeperOptions): ConflictKeeper {
       .filter((entry) => entry.isDirectory() && entry.name !== stamp)
       .map((entry) => entry.name)
       .sort();
-    for (const name of older.slice(0, older.length - (keptConflicts - 1))) {
+    for (const name of older.slice(
+      0,
+      Math.max(0, older.length - (keptConflicts - 1))
+    )) {
       await rm(join(parent, name), { force: true, recursive: true });
     }
     return keptRoot;

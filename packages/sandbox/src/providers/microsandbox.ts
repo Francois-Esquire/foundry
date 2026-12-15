@@ -63,12 +63,8 @@ const PULL_POLICY = {
 } as const;
 
 const DEFAULT_ALLOWLIST_PORT = 443;
-
-const DENY_GUEST_EGRESS_POLICY: MicrosandboxNetworkPolicy = Object.freeze({
-  defaultEgress: "deny",
-  defaultIngress: "allow",
-  rules: Object.freeze([]),
-});
+const TRUSTED_GUEST_PATH =
+  "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 const MICROSANDBOX_CAPABILITIES: DriverCapabilities = Object.freeze({
   endpoints: Object.freeze(["loopback"] as const),
@@ -176,10 +172,14 @@ export function createMicrosandboxDriver(
     removeResource: removeIfPresent,
     async stopResource(name) {
       const { Sandbox } = await sdk();
-      const handle = await Sandbox.get(name);
-      await handle
-        .stopWithTimeout(REMOVE_STOP_TIMEOUT_MS)
-        .catch(() => handle.killWithTimeout(REMOVE_STOP_TIMEOUT_MS));
+      try {
+        const handle = await Sandbox.get(name);
+        await handle
+          .stopWithTimeout(REMOVE_STOP_TIMEOUT_MS)
+          .catch(() => handle.killWithTimeout(REMOVE_STOP_TIMEOUT_MS));
+      } catch (error: unknown) {
+        await ignoreMissingSandbox(error);
+      }
     },
     async validateMounts(mounts) {
       await resolveHostMountSpecs(mounts, allowedMountRoots);
@@ -272,12 +272,18 @@ function configureNetwork(
   spec: ContainerSpec,
   ports: readonly LoopbackPortMapping[]
 ): void {
+  const defaultIngress: MicrosandboxNetworkPolicy["defaultIngress"] =
+    ports.length > 0 ? "allow" : "deny";
   builder.network((network: MicrosandboxNetworkBuilder) => {
     let configured = network.http((http) => http.denyResponse(false));
     if (typeof spec.network === "object") {
-      configured = allowlistNetwork(configured, spec.network);
+      configured = allowlistNetwork(configured, spec.network, defaultIngress);
     } else if (spec.network === "none") {
-      configured = configured.policy(DENY_GUEST_EGRESS_POLICY);
+      configured = configured.policy({
+        defaultEgress: "deny",
+        defaultIngress,
+        rules: [],
+      });
     }
     for (const mapping of ports) {
       assertPrivatePortMapping(mapping);
@@ -293,7 +299,8 @@ function configureNetwork(
 
 function allowlistNetwork(
   network: MicrosandboxNetworkBuilder,
-  { destinations }: NetworkAllowlist
+  { destinations }: NetworkAllowlist,
+  defaultIngress: MicrosandboxNetworkPolicy["defaultIngress"]
 ): MicrosandboxNetworkBuilder {
   const portsOf = (destination: NetworkAllowlist["destinations"][number]) =>
     destination.ports ?? [DEFAULT_ALLOWLIST_PORT];
@@ -301,7 +308,7 @@ function allowlistNetwork(
   return network
     .policy({
       defaultEgress: "deny",
-      defaultIngress: "allow",
+      defaultIngress,
       rules: destinations.map((destination) => ({
         action: "allow",
         destination: { domain: destination.host, kind: "domain" },
@@ -348,7 +355,10 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     this.spec = spec;
     this.ports = ports;
     this.storage = guestStorage(native.fs(), (argv) =>
-      this.exec(argv, { cwd: spec.workdir, env: {} })
+      this.exec(argv, {
+        cwd: spec.workdir,
+        env: { PATH: TRUSTED_GUEST_PATH },
+      })
     );
   }
 
@@ -387,6 +397,9 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     command: SandboxCommand,
     options: DriverExecOptions
   ): Promise<SandboxExecResult> {
+    if (options.signal?.aborted === true) {
+      throw new SandboxError("cancelled", "exec aborted");
+    }
     const [cmd, ...args] = toPosixArgv(command);
     if (cmd === undefined) {
       throw new SandboxError("invalid_contract", "exec requires a command");
@@ -395,9 +408,13 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const handle = await this.native.execStreamWith(cmd, (b) =>
       configureExec(b, args, options)
     );
-    return options.signal
-      ? collectWithSignal(handle, options.signal)
-      : collectBoundedProcess(handle, MAX_EXEC_OUTPUT_BYTES);
+    try {
+      return options.signal
+        ? await collectWithSignal(handle, options.signal)
+        : await collectBoundedProcess(handle, MAX_EXEC_OUTPUT_BYTES);
+    } finally {
+      await handle[Symbol.asyncDispose]();
+    }
   }
 
   async execStream(
@@ -473,7 +490,10 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
     const handle = await this.native.execStreamWith(cmd, (builder) =>
       configureExec(builder, args, options).tty(false).stdinNull()
     );
-    const settled = collectBoundedProcess(handle, MAX_SERVICE_OUTPUT_BYTES);
+    const settled = collectBoundedProcess(
+      handle,
+      MAX_SERVICE_OUTPUT_BYTES
+    ).finally(() => handle[Symbol.asyncDispose]());
     return Object.freeze({
       id: `container-process-${globalThis.crypto.randomUUID()}`,
       kill: () => handle.kill(),
@@ -502,6 +522,8 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
         );
         return pipedProcess(handle, options.signal);
       })();
+      launch.catch(() => undefined);
+      cancellation.promise.catch(() => undefined);
       return await Promise.race([launch, cancellation.promise]);
     } finally {
       options.signal?.removeEventListener("abort", abort);
@@ -549,7 +571,7 @@ class MicrosandboxHandle implements DriverHandle<MicroSandbox> {
   async unmount(id: string, target: string): Promise<void> {
     const result = await this.exec(["umount", target], {
       cwd: this.spec.workdir,
-      env: {},
+      env: { PATH: TRUSTED_GUEST_PATH },
     });
     if (result.exitCode !== 0) {
       throw new SandboxError(
@@ -629,6 +651,7 @@ async function collectWithSignal(
   signal: AbortSignal
 ): Promise<SandboxExecResult> {
   const aborted = Promise.withResolvers<never>();
+  aborted.promise.catch(() => undefined);
   const onAbort = (): void => {
     aborted.reject(new SandboxError("cancelled", "exec aborted"));
   };
@@ -637,12 +660,10 @@ async function collectWithSignal(
     if (signal.aborted) {
       throw new SandboxError("cancelled", "exec aborted");
     }
-    return await Promise.race([
-      collectBoundedProcess(handle, MAX_EXEC_OUTPUT_BYTES),
-      aborted.promise,
-    ]);
+    const running = collectBoundedProcess(handle, MAX_EXEC_OUTPUT_BYTES);
+    running.catch(() => undefined);
+    return await Promise.race([running, aborted.promise]);
   } finally {
     signal.removeEventListener("abort", onAbort);
-    await handle[Symbol.asyncDispose]();
   }
 }

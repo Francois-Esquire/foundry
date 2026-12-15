@@ -476,8 +476,12 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       const toRemove = activeWorktree;
       activeWorktree = null;
       ownsWorktree = false;
-      ledger.set(worktreeLedgerKey, undefined);
-      await toRemove.remove().catch(() => undefined);
+      try {
+        await toRemove.remove({ force: true });
+        ledger.set(worktreeLedgerKey, undefined);
+      } catch {
+        // Keep the ledger record so a future resume or cleanup can retry removal.
+      }
     }
   };
 

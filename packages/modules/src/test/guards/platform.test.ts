@@ -1,3 +1,4 @@
+import { StorageApplicationError } from "@foundry/core/storage";
 import {
   ensureInstallation,
   installationIdSchema,
@@ -349,13 +350,18 @@ describe("platform", () => {
       store: h.store.value,
     });
 
-    await expect(
-      failingAfterCommit.selectVersion({
+    const error = await failingAfterCommit
+      .selectVersion({
         installation: h.installation,
         version: v2,
-      }),
-      "post-commit error surfaces"
-    ).rejects.toThrow("post-commit cancel failed");
+      })
+      .catch((caught: unknown) => caught);
+    expect(error, "post-commit error surfaces").toBeInstanceOf(
+      StorageApplicationError
+    );
+    expect((error as Error).cause).toEqual(
+      expect.objectContaining({ message: "post-commit cancel failed" })
+    );
 
     expect((await h.row())?.contentId, "selection committed").toBe(
       v2.contentId
