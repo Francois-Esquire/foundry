@@ -239,6 +239,7 @@ export function createDriverSession(
                 type: "harness-approval-request",
               });
             },
+            sessionId,
           }),
           turnPermits
         ),
@@ -289,6 +290,38 @@ export function createDriverSession(
       });
     };
 
+    const closeLateAttempt = (
+      attemptPromise: Promise<AsyncIterable<StreamPart>>
+    ): Promise<void> =>
+      attemptPromise
+        .then((lateSource) => lateSource[Symbol.asyncIterator]().return?.())
+        .then(
+          () => undefined,
+          () => undefined
+        );
+
+    const startDriverAttempt = async (
+      attemptInput: SessionInput,
+      nativeSessionId: string | undefined,
+      responseFormat:
+        | Extract<Awaited<Output.Output["responseFormat"]>, { type: "json" }>
+        | undefined,
+      progress: TurnProgress
+    ): Promise<AsyncIterable<StreamPart>> => {
+      const attemptPromise = runDriverAttempt(
+        attemptInput,
+        nativeSessionId,
+        responseFormat,
+        progress
+      );
+      try {
+        return await withAbort(attemptPromise, signal);
+      } catch (error) {
+        closeLateAttempt(attemptPromise);
+        throw error;
+      }
+    };
+
     const executeWithRecovery = async (
       driverInput: SessionInput,
       nativeSessionId: string | undefined,
@@ -299,7 +332,7 @@ export function createDriverSession(
     ): Promise<void> => {
       const progress: TurnProgress = { emitted: false };
       try {
-        const source = await runDriverAttempt(
+        const source = await startDriverAttempt(
           driverInput,
           nativeSessionId,
           responseFormat,
@@ -334,7 +367,7 @@ export function createDriverSession(
             input
           );
         const freshProgress: TurnProgress = { emitted: false };
-        const freshSource = await runDriverAttempt(
+        const freshSource = await startDriverAttempt(
           recoveryInput,
           undefined,
           responseFormat,
@@ -718,7 +751,7 @@ function createBindingCursor(options: {
       const carriedThrough =
         nextNativeSessionId === activeNativeSessionId
           ? activeThroughMessageId
-          : undefined;
+          : "";
       const alreadyPersisted =
         nextNativeSessionId === persistedNativeSessionId &&
         options.providerInstanceId === persistedProviderInstanceId;
@@ -727,8 +760,6 @@ function createBindingCursor(options: {
       if (alreadyPersisted) {
         return;
       }
-      persistedNativeSessionId = nextNativeSessionId;
-      persistedProviderInstanceId = options.providerInstanceId;
       await persistBinding(nextNativeSessionId, carriedThrough);
     },
     recordUserMessage(messageId: string) {

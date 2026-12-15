@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { constants } from "node:os";
 import { Writable } from "node:stream";
 import type { ExecHandle, ExecSink } from "microsandbox";
@@ -66,6 +65,44 @@ export async function pipedProcess(
   return process;
 }
 
+function waitForWritable(
+  output: Writable,
+  signal?: AbortSignal
+): Promise<void> {
+  if (output.destroyed || output.closed) {
+    return Promise.resolve();
+  }
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = (): void => {
+      output.off("drain", onReady);
+      output.off("close", onReady);
+      output.off("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onReady = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    const onAbort = (): void => {
+      cleanup();
+      reject(processError(signal?.reason ?? "Process aborted"));
+    };
+    output.once("drain", onReady);
+    output.once("close", onReady);
+    output.once("error", onError);
+    if (signal?.aborted === true) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function forwardOutput(
   handle: ExecHandle,
   process: ProcessController,
@@ -78,8 +115,8 @@ async function forwardOutput(
     }
     if (event.kind === "stdout" || event.kind === "stderr") {
       const output = event.kind === "stdout" ? process.stdout : process.stderr;
-      if (!output.write(event.data)) {
-        await once(output, "drain", { signal });
+      if (!(output.destroyed || output.write(event.data))) {
+        await waitForWritable(output, signal);
       }
     } else if (event.kind === "exited") {
       exitCode = event.code;

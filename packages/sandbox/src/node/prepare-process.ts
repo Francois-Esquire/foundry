@@ -1,5 +1,4 @@
-import { Readable, Writable } from "node:stream";
-import { finished } from "node:stream/promises";
+import { type PassThrough, Readable, Writable } from "node:stream";
 import { SandboxError } from "../errors";
 import type { SandboxPipedProcess } from "../sandbox";
 import { ProcessController, processError } from "./process-controller";
@@ -54,18 +53,40 @@ export function prepareSandboxProcess(
           "Sandbox spawn hook requires Node byte streams"
         );
       }
-      child.stdout.on("error", (error: Error) => process.fail(error));
-      child.stderr.on("error", (error: Error) => process.fail(error));
+      const attachOutput = (source: Readable, target: PassThrough): void => {
+        const failPrematureClose = (): void => {
+          if (
+            !(source.readableEnded || target.destroyed || target.writableEnded)
+          ) {
+            process.failOutput(
+              target,
+              new SandboxError(
+                "provider_failed",
+                "Process output closed before completion"
+              )
+            );
+          }
+        };
+        source.on("error", (error: Error) =>
+          process.failOutput(target, processError(error))
+        );
+        source.once("close", failPrematureClose);
+        if (source.readableEnded) {
+          target.end();
+          return;
+        }
+        if (source.destroyed) {
+          failPrematureClose();
+          return;
+        }
+        source.pipe(target);
+      };
       child.stdin.on("error", (error: Error) => process.fail(error));
       process.stdin.pipe(child.stdin);
-      child.stdout.pipe(process.stdout, { end: false });
-      child.stderr.pipe(process.stderr, { end: false });
-      const [exit] = await Promise.all([
-        child.exited,
-        finished(child.stdout, { readable: true, writable: false }),
-        finished(child.stderr, { readable: true, writable: false }),
-      ]);
-      process.complete(exit.exitCode);
+      attachOutput(child.stdout, process.stdout);
+      attachOutput(child.stderr, process.stderr);
+      const exit = await child.exited;
+      process.complete(exit.exitCode, { endOutputs: false });
     } catch (error) {
       process.fail(processError(error));
     }

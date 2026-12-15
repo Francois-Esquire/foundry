@@ -1,21 +1,20 @@
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import {
   chmod,
   cp,
   lstat,
   mkdir,
   mkdtemp,
-  readdir,
-  readFile,
-  readlink,
+  open,
   realpath,
   rm,
   stat,
+  symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import ignore, { type Ignore } from "ignore";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
 import {
@@ -27,15 +26,29 @@ import {
   type CopyOnWriteStageOptions,
   type CopyOnWriteStrategy,
   compileExclusions,
+  DEFAULT_TRANSFER_CONCURRENCY,
+  runBoundedPool,
   type StagedCopyOnWrite,
 } from "../transfer";
+import {
+  couldMatchIncludePrefixes,
+  hasAnyGitignore,
+  type IgnoreScope,
+  isManifestPathExcluded,
+  matchesIncludePrefixes,
+  readRootIgnoreScopes,
+  resolveChildScopes,
+  shouldSkipFilteredEntry,
+} from "./cow-ignore";
 import {
   compareHandlesByContent,
   hashHandleSha256,
   isWithin,
   openContainedFile,
   readContainedDirectory,
+  readContainedLink,
   readHandleBounded,
+  writeHandleBytes,
 } from "./safe-fs";
 
 const execFileAsync = promisify(execFile);
@@ -149,110 +162,71 @@ async function cloneDirectory(
   return "copy";
 }
 
-async function cloneEntry(
-  source: string,
+const COPY_CHUNK_BYTES = 64 * 1024;
+
+async function cloneSingleFile(
+  sourceRoot: string,
+  rel: string,
   destination: string,
+  isSymlink: boolean,
   signal?: AbortSignal
-): Promise<CopyOnWriteStrategy> {
-  const stats = await lstat(source);
-  if (stats.isDirectory()) {
-    return await cloneDirectory(source, destination, signal);
-  }
-  if (process.platform === "darwin") {
-    try {
-      await runCp(["-c", "-P", source, destination], signal);
-      return "clonefile";
-    } catch {
-      assertNotAborted(signal, "copy-on-write staging was cancelled");
-      await rm(destination, { force: true }).catch(() => undefined);
-    }
-  } else if (process.platform === "linux") {
-    try {
-      await runCp(["--reflink=always", "-a", source, destination], signal);
-      return "reflink";
-    } catch {
-      assertNotAborted(signal, "copy-on-write staging was cancelled");
-      await rm(destination, { force: true }).catch(() => undefined);
-    }
-  }
-  await cp(source, destination, {
-    preserveTimestamps: true,
-    verbatimSymlinks: true,
-  });
-  return "copy";
-}
-
-interface IgnoreScope {
-  readonly base: string;
-  readonly matcher: Ignore;
-}
-
-async function readGitignoreAsync(dir: string): Promise<Ignore | undefined> {
-  try {
-    const content = await readFile(join(dir, ".gitignore"), "utf8");
-    return ignore().add(content);
-  } catch {
+): Promise<CopyOnWriteStrategy | undefined> {
+  assertNotAborted(signal, "copy-on-write staging was cancelled");
+  if (isSymlink) {
+    const target = await readContainedLink(sourceRoot, rel);
+    await symlink(target, destination);
     return undefined;
   }
-}
-
-function scopedIgnorePath(base: string, rel: string): string | null {
-  if (base === "") {
-    return rel;
-  }
-  const prefix = `${base}/`;
-  return rel.startsWith(prefix) ? rel.slice(prefix.length) : null;
-}
-
-function isGitignoredRel(
-  scopes: readonly IgnoreScope[],
-  rel: string,
-  isDirectory: boolean
-): boolean {
-  let verdict = false;
-  for (const scope of scopes) {
-    const scoped = scopedIgnorePath(scope.base, rel);
-    if (scoped === null || scoped === "") {
-      continue;
+  const srcHandle = await openContainedFile(sourceRoot, rel);
+  let dstHandle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    const srcStat = await srcHandle.stat();
+    dstHandle = await open(
+      destination,
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to create a fresh regular file without following symlinks.
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        fsConstants.O_NOFOLLOW,
+      0o600
+    );
+    const buffer = new Uint8Array(COPY_CHUNK_BYTES);
+    let reading = true;
+    while (reading) {
+      assertNotAborted(signal, "copy-on-write staging was cancelled");
+      const { bytesRead } = await srcHandle.read(
+        buffer,
+        0,
+        buffer.byteLength,
+        null
+      );
+      if (bytesRead === 0) {
+        reading = false;
+      } else {
+        await writeHandleBytes(dstHandle, buffer.subarray(0, bytesRead), rel);
+      }
     }
-    const result = scope.matcher.test(isDirectory ? `${scoped}/` : scoped);
-    if (result.ignored) {
-      verdict = true;
-    } else if (result.unignored) {
-      verdict = false;
+    if (process.platform !== "win32") {
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask preserves source file permission bits.
+      await dstHandle.chmod(srcStat.mode & 0o777);
     }
+    await dstHandle.utimes(srcStat.atime, srcStat.mtime).catch(() => undefined);
+    return "copy";
+  } catch (error: unknown) {
+    await dstHandle?.close().catch(() => undefined);
+    dstHandle = undefined;
+    await rm(destination, { force: true }).catch(() => undefined);
+    throw error;
+  } finally {
+    await dstHandle?.close().catch(() => undefined);
+    await srcHandle.close().catch(() => undefined);
   }
-  return verdict;
 }
 
-function shouldSkipFilteredEntry(
-  rel: string,
-  isDir: boolean,
-  isExcluded: (relativePath: string) => boolean,
-  respectGitignore: boolean,
-  scopes: readonly IgnoreScope[]
-): boolean {
-  if (isExcluded(rel)) {
-    return true;
-  }
-  return (
-    respectGitignore && scopes.length > 0 && isGitignoredRel(scopes, rel, isDir)
-  );
-}
-
-async function nextCowScopes(
-  respectGitignore: boolean,
-  srcPath: string,
-  rel: string,
-  scopes: readonly IgnoreScope[]
-): Promise<readonly IgnoreScope[]> {
-  if (!respectGitignore) {
-    return scopes;
-  }
-  const nested = await readGitignoreAsync(srcPath);
-  return nested === undefined
-    ? scopes
-    : [...scopes, { base: rel, matcher: nested }];
+interface PendingCopyTask {
+  readonly dstPath: string;
+  readonly isSymlink: boolean;
+  readonly rel: string;
 }
 
 async function cloneFiltered(
@@ -262,18 +236,19 @@ async function cloneFiltered(
   options: {
     readonly hasExclusions: boolean;
     readonly respectGitignore: boolean;
-    readonly rootGitignore?: Ignore;
+    readonly rootScopes: readonly IgnoreScope[];
     readonly signal?: AbortSignal;
   }
-): Promise<CopyOnWriteStrategy> {
+): Promise<{
+  readonly scopes: readonly IgnoreScope[];
+  readonly strategy: CopyOnWriteStrategy;
+}> {
   await mkdir(destRoot, { recursive: true });
   let strategy: CopyOnWriteStrategy = defaultCopyOnWriteStrategy();
-  const initialScopes: readonly IgnoreScope[] =
-    options.respectGitignore && options.rootGitignore !== undefined
-      ? [{ base: "", matcher: options.rootGitignore }]
-      : [];
+  const discoveredScopes: IgnoreScope[] = [...options.rootScopes];
+  const fileTasks: PendingCopyTask[] = [];
 
-  const recordStrategy = (used: CopyOnWriteStrategy): void => {
+  const recordStrategy = (used: CopyOnWriteStrategy | undefined): void => {
     if (used === "copy") {
       strategy = "copy";
     }
@@ -283,48 +258,98 @@ async function cloneFiltered(
     currentRel: string,
     srcDir: string,
     dstDir: string,
-    scopes: readonly IgnoreScope[]
+    scopes: readonly IgnoreScope[],
+    applyGitignore: boolean
   ): Promise<void> => {
     assertNotAborted(options.signal, "copy-on-write staging was cancelled");
-    const entries = await readdir(srcDir, { withFileTypes: true });
+    const entries = await readContainedDirectory(sourceRoot, srcDir);
     for (const entry of entries) {
       const rel =
         currentRel === "" ? entry.name : `${currentRel}/${entry.name}`;
       const isDir = entry.isDirectory();
       if (
-        shouldSkipFilteredEntry(
-          rel,
-          isDir,
-          isExcluded,
-          options.respectGitignore,
-          scopes
-        )
+        shouldSkipFilteredEntry(rel, isDir, isExcluded, applyGitignore, scopes)
       ) {
         continue;
       }
       const srcPath = join(srcDir, entry.name);
       const dstPath = join(dstDir, entry.name);
-      if (isDir && entry.name === ".git" && !options.hasExclusions) {
-        recordStrategy(await cloneDirectory(srcPath, dstPath, options.signal));
-        continue;
-      }
       if (isDir) {
-        await mkdir(dstPath, { recursive: true });
-        const nextScopes = await nextCowScopes(
-          options.respectGitignore,
-          srcPath,
+        await copySubdirFiltered(
+          entry.name,
           rel,
-          scopes
+          srcPath,
+          dstPath,
+          scopes,
+          applyGitignore
         );
-        await copyDirFiltered(rel, srcPath, dstPath, nextScopes);
         continue;
       }
-      recordStrategy(await cloneEntry(srcPath, dstPath, options.signal));
+      if (entry.isSymbolicLink()) {
+        fileTasks.push({ dstPath, isSymlink: true, rel });
+      } else if (entry.isFile()) {
+        fileTasks.push({ dstPath, isSymlink: false, rel });
+      }
     }
   };
 
-  await copyDirFiltered("", sourceRoot, destRoot, initialScopes);
-  return strategy;
+  const copySubdirFiltered = async (
+    name: string,
+    rel: string,
+    srcPath: string,
+    dstPath: string,
+    scopes: readonly IgnoreScope[],
+    applyGitignore: boolean
+  ): Promise<void> => {
+    if (name === ".git") {
+      if (!options.hasExclusions) {
+        recordStrategy(await cloneDirectory(srcPath, dstPath, options.signal));
+        return;
+      }
+      await mkdir(dstPath, { recursive: true });
+      await copyDirFiltered(rel, srcPath, dstPath, [], false);
+      return;
+    }
+    await mkdir(dstPath, { recursive: true });
+    const nextScopes = await resolveChildScopes(
+      sourceRoot,
+      rel,
+      scopes,
+      applyGitignore,
+      discoveredScopes,
+      options.signal
+    );
+    await copyDirFiltered(rel, srcPath, dstPath, nextScopes, applyGitignore);
+  };
+
+  await copyDirFiltered(
+    "",
+    sourceRoot,
+    destRoot,
+    options.rootScopes,
+    options.respectGitignore
+  );
+
+  await runBoundedPool(
+    fileTasks,
+    {
+      concurrency: DEFAULT_TRANSFER_CONCURRENCY,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    },
+    async (task) => {
+      recordStrategy(
+        await cloneSingleFile(
+          sourceRoot,
+          task.rel,
+          task.dstPath,
+          task.isSymlink,
+          options.signal
+        )
+      );
+    }
+  );
+
+  return { scopes: discoveredScopes, strategy };
 }
 
 interface WalkedEntry {
@@ -343,37 +368,10 @@ type StageBaseline =
       readonly kind: "manifest";
     };
 
-function matchesIncludePrefixes(
-  rel: string,
-  prefixes: readonly string[] | undefined
-): boolean {
-  if (prefixes === undefined || prefixes.length === 0) {
-    return true;
-  }
-  return prefixes.some(
-    (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
-  );
-}
-
-function couldMatchIncludePrefixes(
-  dirRel: string,
-  prefixes: readonly string[] | undefined
-): boolean {
-  if (prefixes === undefined || prefixes.length === 0) {
-    return true;
-  }
-  return prefixes.some(
-    (prefix) =>
-      dirRel === prefix ||
-      dirRel.startsWith(`${prefix}/`) ||
-      prefix.startsWith(`${dirRel}/`)
-  );
-}
-
 async function walkTree(
   root: string,
   options: {
-    readonly isExcluded: (relativePath: string) => boolean;
+    readonly isExcluded: (relativePath: string, isDir: boolean) => boolean;
     readonly includePrefixes?: readonly string[];
     readonly signal?: AbortSignal;
   }
@@ -398,11 +396,12 @@ async function walkTree(
     for (const entry of entries) {
       const rel =
         currentRel === "" ? entry.name : `${currentRel}/${entry.name}`;
-      if (options.isExcluded(rel)) {
+      const isDir = entry.isDirectory();
+      if (options.isExcluded(rel, isDir)) {
         continue;
       }
       const fullPath = join(dirPath, entry.name);
-      if (entry.isDirectory()) {
+      if (isDir) {
         if (couldMatchIncludePrefixes(rel, options.includePrefixes)) {
           await visit(rel, fullPath);
         }
@@ -430,7 +429,7 @@ async function captureBaselineManifest(
     if (entry.kind === "symlink") {
       manifest.set(rel, {
         kind: "symlink",
-        target: await readlink(join(workPath, rel)),
+        target: await readContainedLink(workPath, rel),
       });
     } else {
       const handle = await openContainedFile(workPath, rel);
@@ -479,8 +478,8 @@ async function directoryEntryModified(
   }
   if (baseEntry.kind === "symlink") {
     const [a, b] = await Promise.all([
-      readlink(join(baseRoot, rel)),
-      readlink(join(workRoot, rel)),
+      readContainedLink(baseRoot, rel),
+      readContainedLink(workRoot, rel),
     ]);
     return a !== b;
   }
@@ -511,7 +510,7 @@ async function manifestEntryModified(
     return true;
   }
   if (baseEntry.kind === "symlink") {
-    return (await readlink(join(workRoot, rel))) !== baseEntry.target;
+    return (await readContainedLink(workRoot, rel)) !== baseEntry.target;
   }
   if (baseEntry.size !== workEntry.size) {
     return true;
@@ -526,7 +525,7 @@ async function manifestEntryModified(
 
 interface DiffWalkOptions {
   readonly includePrefixes?: readonly string[];
-  readonly isExcluded: (relativePath: string) => boolean;
+  readonly isExcluded: (relativePath: string, isDir: boolean) => boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -584,7 +583,7 @@ async function diffAgainstManifest(
   const baseEntries = new Map<string, ManifestEntry>();
   for (const [rel, entry] of manifest) {
     if (
-      !options.isExcluded(rel) &&
+      !isManifestPathExcluded(rel, options.isExcluded) &&
       matchesIncludePrefixes(rel, options.includePrefixes)
     ) {
       baseEntries.set(rel, entry);
@@ -630,7 +629,7 @@ function computeDiffSets(
 
 const PRIVATE_DIR_MODE = 0o700;
 const STICKY_BIT_MASK = 0o1000;
-const WORLD_WRITE_MASK = 0o002;
+const GROUP_OR_WORLD_WRITE_MASK = 0o022;
 
 async function assertSafeStagingRoot(stagingRoot: string): Promise<void> {
   const info = await lstat(stagingRoot);
@@ -645,14 +644,15 @@ async function assertSafeStagingRoot(stagingRoot: string): Promise<void> {
   }
   // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks sticky bit.
   const isSticky = (info.mode & STICKY_BIT_MASK) !== 0;
-  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks world-writable bit.
-  const isWorldWritable = (info.mode & WORLD_WRITE_MASK) !== 0;
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks group-writable and world-writable bits.
+  const isGroupOrWorldWritable = (info.mode & GROUP_OR_WORLD_WRITE_MASK) !== 0;
   const isRootSticky = info.uid === 0 && isSticky;
-  const isOwnedPrivate = info.uid === process.getuid() && !isWorldWritable;
+  const isOwnedPrivate =
+    info.uid === process.getuid() && !isGroupOrWorldWritable;
   if (!(isRootSticky || isOwnedPrivate)) {
     throw new SandboxError(
       "invalid_contract",
-      `copy-on-write stagingRoot must be owned by the current user and not world-writable: ${stagingRoot}`
+      `copy-on-write stagingRoot must be owned by the current user and not group- or world-writable: ${stagingRoot}`
     );
   }
 }
@@ -698,22 +698,33 @@ export async function stageCopyOnWrite(
   const exclude = options?.exclude;
   const hasExclusions = exclude !== undefined && exclude.length > 0;
   const respectGitignore = options?.respectGitignore ?? true;
-  const rootGitignore = respectGitignore
-    ? await readGitignoreAsync(source)
-    : undefined;
-  const needsFilter = hasExclusions || respectGitignore;
   let strategy: CopyOnWriteStrategy;
   let baseline: StageBaseline;
+  let stagedIgnoreScopes: readonly IgnoreScope[] = [];
   try {
     await chmod(stageContainerDir, PRIVATE_DIR_MODE);
-    strategy = needsFilter
-      ? await cloneFiltered(source, workPath, compileExclusions(exclude), {
+    const rootScopes = respectGitignore
+      ? await readRootIgnoreScopes(source, options?.signal)
+      : [];
+    const needsFilter =
+      hasExclusions ||
+      rootScopes.length > 0 ||
+      (respectGitignore && (await hasAnyGitignore(source, options?.signal)));
+    if (needsFilter) {
+      ({ scopes: stagedIgnoreScopes, strategy } = await cloneFiltered(
+        source,
+        workPath,
+        compileExclusions(exclude),
+        {
           hasExclusions,
           respectGitignore,
-          ...(rootGitignore === undefined ? {} : { rootGitignore }),
+          rootScopes,
           ...(options?.signal === undefined ? {} : { signal: options.signal }),
-        })
-      : await cloneDirectory(source, workPath, options?.signal);
+        }
+      ));
+    } else {
+      strategy = await cloneDirectory(source, workPath, options?.signal);
+    }
     baseline = await captureStageBaseline(
       workPath,
       basePath,
@@ -728,8 +739,9 @@ export async function stageCopyOnWrite(
   }
 
   let disposed = false;
+  let disposePromise: Promise<void> | undefined;
   const assertNotDisposed = (): void => {
-    if (disposed) {
+    if (disposed || disposePromise !== undefined) {
       throw new SandboxError(
         "invalid_transition",
         "copy-on-write mount has already been disposed"
@@ -777,7 +789,15 @@ export async function stageCopyOnWrite(
         ...(exclude ?? []),
         ...(diffOptions?.exclude ?? []),
       ];
-      const isExcluded = compileExclusions(combinedExcludes);
+      const isPatternExcluded = compileExclusions(combinedExcludes);
+      const isExcluded = (relativePath: string, isDir: boolean): boolean =>
+        shouldSkipFilteredEntry(
+          relativePath,
+          isDir,
+          isPatternExcluded,
+          respectGitignore,
+          stagedIgnoreScopes
+        );
       const includePrefixes = diffOptions?.include?.map(assertSafeRelativePath);
       const { added, deleted, modified, stagedEntries } = await computeDiffSets(
         baseline,
@@ -854,12 +874,28 @@ export async function stageCopyOnWrite(
         read: (relativePath: string) => readStagedFile(relativePath),
       });
     },
-    async dispose(): Promise<void> {
+    dispose(): Promise<void> {
       if (disposed) {
-        return;
+        return Promise.resolve();
       }
-      disposed = true;
-      await rm(stageContainerDir, { force: true, recursive: true });
+      if (disposePromise === undefined) {
+        const pending = rm(stageContainerDir, {
+          force: true,
+          recursive: true,
+        }).then(
+          () => {
+            disposed = true;
+          },
+          (error: unknown) => {
+            if (disposePromise === pending) {
+              disposePromise = undefined;
+            }
+            throw error;
+          }
+        );
+        disposePromise = pending;
+      }
+      return disposePromise;
     },
     path: workPath,
     source,

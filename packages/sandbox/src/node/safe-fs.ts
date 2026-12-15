@@ -6,6 +6,7 @@ import {
   mkdir,
   open,
   readdir,
+  readlink,
   realpath,
 } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -305,6 +306,29 @@ export async function writeContainedFile(
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+export async function readContainedLink(
+  root: string,
+  relativePath: string
+): Promise<string> {
+  const safe = assertSafeRelativePath(relativePath);
+  const parts = safe.split("/");
+  const parentDir = await walkContainedParents(
+    root,
+    parts.slice(0, -1),
+    false,
+    relativePath
+  );
+  const full = join(parentDir, parts.at(-1) as string);
+  const info = await lstat(full);
+  if (!info.isSymbolicLink()) {
+    throw new SandboxError(
+      "invalid_contract",
+      `path is not a symbolic link: ${JSON.stringify(relativePath)}`
+    );
+  }
+  return await readlink(full);
 }
 
 export async function readContainedDirectory(

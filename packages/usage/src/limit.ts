@@ -104,7 +104,10 @@ export const spendHeadroom = (
   limit: Reported<SpendCap>
 ): Required<Headroom> => {
   const remaining = Math.max(0, limit.cap.amount - limit.used.amount);
-  const share = limit.cap.amount > 0 ? remaining / limit.cap.amount : 0;
+  const rawShare = limit.cap.amount > 0 ? remaining / limit.cap.amount : 0;
+  const share = Number.isFinite(rawShare)
+    ? Math.min(1, Math.max(0, rawShare))
+    : 0;
   return { remaining, share, unit: "usd" };
 };
 
