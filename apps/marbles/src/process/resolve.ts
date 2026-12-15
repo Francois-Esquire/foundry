@@ -351,7 +351,11 @@ function resolveSelectorPath(
     return undefined;
   }
   const c = canon(raw);
-  if (!(ctx.indexed.some((i) => i.root === c) || existsSync(c))) {
+  const exact = ctx.indexed.find((i) => i.root === c);
+  if (exact) {
+    return ok(rec(exact.entry, "path"));
+  }
+  if (!existsSync(c)) {
     return undefined;
   }
   const resolved = resolveDir(c, "path", ctx);

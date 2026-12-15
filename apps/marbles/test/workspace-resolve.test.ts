@@ -593,6 +593,17 @@ describe("resolveWorkspace", () => {
         matchedBy: "source",
       },
     });
+    expect(
+      resolveWorkspace(inventory, { selector: internalWt }),
+      "resolveWorkspace honors explicit registered worktree path selector"
+    ).toEqual({
+      ok: true,
+      workspace: {
+        entry: legacyInternalWtEntry,
+        kind: "recorded",
+        matchedBy: "path",
+      },
+    });
 
     const externalWtSource = join(externalWt, ".foundry", "marbles");
     expect(
