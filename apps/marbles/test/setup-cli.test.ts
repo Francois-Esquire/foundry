@@ -243,7 +243,13 @@ describe("marbles setup CLI", () => {
           root: options.root,
         },
       };
-      await startCommand.run({ ...ctx, hosted: hosted as never }, {});
+      await startCommand.run(
+        {
+          ...ctx,
+          attachWorkspace: async (fn) => await fn(hosted as never),
+        },
+        { noTriggers: false }
+      );
       return captured;
     };
 
