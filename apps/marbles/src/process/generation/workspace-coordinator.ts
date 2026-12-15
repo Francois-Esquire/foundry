@@ -320,7 +320,8 @@ export class WorkspaceCoordinator {
   attach = (
     source: string,
     setup?: SetupDraftParams,
-    root?: string
+    root?: string,
+    exactSource?: boolean
   ): Promise<WorkspaceSummary> => {
     if (!isAbsolute(source)) {
       return Promise.reject(
@@ -328,6 +329,7 @@ export class WorkspaceCoordinator {
       );
     }
     const placement = canonicalWorkspacePlacement(source, root, {
+      ...(exactSource ? { exactSource: true } : {}),
       stateRoot: this.#machine.state,
     });
     const workspace = this.#machine.workspace(placement.root);

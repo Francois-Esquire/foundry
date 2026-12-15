@@ -61,6 +61,7 @@ export interface ConnectOptions {
 }
 
 export interface AttachOptions {
+  readonly exactSource?: boolean;
   readonly root?: string;
   readonly setup?: SetupDraftParams;
 }
@@ -366,24 +367,22 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
     found ?? (await dialUntil(options, timeoutMs)),
     layout
   );
-  if (opened.hello.version !== version || opened.hello.protocol !== PROTOCOL) {
-    if (!(replace && isDaemonOlder(opened.hello))) {
-      opened.channel.close();
-      throw incompatible(opened.hello, layout);
-    }
+  const protocolMismatch = opened.hello.protocol !== PROTOCOL;
+  const shouldUpgrade =
+    replace &&
+    isDaemonOlder(opened.hello) &&
+    (protocolMismatch || opened.hello.version !== version);
+  if (shouldUpgrade) {
     await stopOpened(
       opened,
       layout,
       options.timeoutMs ?? STOP_PROCESS_TIMEOUT_MS
     );
     opened = sameStore(await dialUntil(options, timeoutMs), layout);
-    if (
-      opened.hello.version !== version ||
-      opened.hello.protocol !== PROTOCOL
-    ) {
-      opened.channel.close();
-      throw incompatible(opened.hello, layout);
-    }
+  }
+  if (opened.hello.protocol !== PROTOCOL) {
+    opened.channel.close();
+    throw incompatible(opened.hello, layout);
   }
   return clientOver(opened, layout);
 }
@@ -479,7 +478,7 @@ function incompatible(
   layout: Layout
 ): ProcessMismatchError {
   return new ProcessMismatchError(
-    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client requires ${version} (protocol ${PROTOCOL}); stop it with \`marbles stop\` first`
+    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; stop it with \`marbles stop\` first`
   );
 }
 
@@ -624,7 +623,8 @@ function clientOver(
   return {
     attach: (source, options = {}) =>
       command("workspaces.attach", {
-        ...options,
+        ...(options.exactSource ? { exactSource: true } : {}),
+        ...(options.setup === undefined ? {} : { setup: options.setup }),
         root: options.root ?? process.cwd(),
         source,
       }),

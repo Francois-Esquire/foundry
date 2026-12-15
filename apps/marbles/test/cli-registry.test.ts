@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineCommand } from "~/cli/command";
 import type { CliIo } from "~/cli/context";
 import { COMMAND_LIST, COMMANDS, formatHelp, runCli } from "~/cli/index";
+import { version } from "../package.json";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const cliDir = fileURLToPath(new URL("../src/cli/", import.meta.url));
@@ -115,6 +116,7 @@ describe("CLI command registry and help generation", () => {
     expect(help).toContain("Flags:");
     expect(help).toContain("--source <path>");
     expect(help).toContain("--json");
+    expect(help).toContain("--version, -v");
     expect(help).toContain("Tasks, the workspace backlog");
     for (const command of COMMAND_LIST) {
       const firstUsage =
@@ -186,6 +188,35 @@ describe("CLI command registry and help generation", () => {
     );
     expect(help.stderr()).toBe("");
     expect(process.exitCode).toBe(previousExitCode);
+
+    for (const argv of [["--version"], ["-v"], ["version"]] as const) {
+      const ver = captureIo();
+      await runCli(argv, undefined, { interactive: false, io: ver.io });
+      expect(ver.stdout().trim(), argv.join(" ")).toBe(version);
+      expect(ver.stderr(), argv.join(" ")).toBe("");
+      expect(process.exitCode, argv.join(" ")).toBe(previousExitCode);
+    }
+
+    const verJson = captureIo();
+    await runCli(["--version", "--json"], undefined, {
+      interactive: false,
+      io: verJson.io,
+    });
+    expect(JSON.parse(verJson.stdout())).toEqual({ version });
+
+    for (const [argv, expected] of [
+      [["trigger", "-v"], "trigger: unknown option -v"],
+      [["trigger", "--version"], "trigger: unknown option --version"],
+      [["bogus", "-v"], "bogus: unknown option -v"],
+    ] as const) {
+      process.exitCode = previousExitCode;
+      const rejected = captureIo();
+      await runCli(argv, undefined, { interactive: false, io: rejected.io });
+      expect(rejected.stdout(), argv.join(" ")).toBe("");
+      expect(rejected.stderr(), argv.join(" ")).toContain(expected);
+      expect(process.exitCode, argv.join(" ")).toBe(1);
+    }
+    process.exitCode = previousExitCode;
 
     const settingsJson = captureIo();
     await runCli(["--json", "settings"], undefined, {
