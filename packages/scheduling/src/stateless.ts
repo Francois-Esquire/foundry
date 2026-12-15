@@ -6,8 +6,15 @@ import {
 } from "@foundry/lib/process-identity";
 import { Clock, Effect } from "effect";
 import { firstDue, validateCadence, validatePolicies } from "./cadence";
+import {
+  DEFAULT_CLAIM_TTL_MS,
+  DEFAULT_MAX_OCCURRENCES,
+  DEFAULT_SETTLE_POLL_MS,
+  earliest,
+} from "./defaults";
 import type { ScheduleDispatchService } from "./dispatch";
 import {
+  type DispatchedOccurrence,
   type Instant,
   type JobOutcome,
   type Occurrence,
@@ -22,7 +29,7 @@ import {
 } from "./domain";
 import {
   type Commit,
-  DEFAULT_CLAIM_TTL_MS,
+  type Evaluation,
   makeEvaluator,
   makeStoreCommit,
   sameJson,
@@ -30,7 +37,12 @@ import {
 } from "./evaluator";
 import type { ScheduleStoreService } from "./store/index";
 
-const DEFAULT_MAX_OCCURRENCES = 100;
+const upcomingDueAfter = (store: ScheduleStoreService, after: Instant) =>
+  store.nextDueAt === undefined
+    ? Effect.succeed<Instant | null>(null)
+    : Effect.map(store.nextDueAt(after), (upcoming) =>
+        upcoming !== undefined && upcoming > after ? upcoming : null
+      );
 
 export interface StatelessScheduleOptions {
   readonly commit?: Commit;
@@ -213,6 +225,41 @@ export const triggerScheduleNow = (
     })
   );
 
+const resolveActiveAfterSettlement = (
+  store: ScheduleStoreService,
+  existing: DispatchedOccurrence,
+  cursor: ScheduleCursor | undefined
+) => {
+  if (cursor === undefined || cursor.activeJobId !== existing.state.jobId) {
+    return Effect.succeed<{
+      readonly activeJobId: string | undefined;
+      readonly activeOccurrence: Occurrence | undefined;
+    }>({ activeJobId: cursor?.activeJobId, activeOccurrence: undefined });
+  }
+  return Effect.map(
+    store.listOccurrences({
+      scheduleId: existing.scheduleId,
+      state: "dispatched",
+    }),
+    (open) => {
+      const activeOccurrence = open
+        .filter(
+          (occurrence) =>
+            occurrence.id !== existing.id &&
+            occurrence.state.kind === "dispatched"
+        )
+        .at(-1);
+      return {
+        activeJobId:
+          activeOccurrence?.state.kind === "dispatched"
+            ? activeOccurrence.state.jobId
+            : undefined,
+        activeOccurrence,
+      };
+    }
+  );
+};
+
 export const recordSettlement = (
   store: ScheduleStoreService,
   occurrenceId: OccurrenceId,
@@ -226,12 +273,16 @@ export const recordSettlement = (
       if (existing === undefined || existing.state.kind !== "dispatched") {
         return;
       }
+      const dispatchedExisting: DispatchedOccurrence = {
+        ...existing,
+        state: existing.state,
+      };
       const settledAt =
         options.settledAt ?? options.now ?? (yield* Clock.currentTimeMillis);
       const settled: Occurrence = {
         ...existing,
         state: {
-          jobId: existing.state.jobId,
+          jobId: dispatchedExisting.state.jobId,
           kind: "settled",
           outcome,
           settledAt,
@@ -241,21 +292,8 @@ export const recordSettlement = (
         store.getSchedule(existing.scheduleId),
         store.getCursor(existing.scheduleId),
       ]);
-      let activeJobId = cursor?.activeJobId;
-      if (cursor !== undefined && cursor.activeJobId === existing.state.jobId) {
-        const open = yield* store.listOccurrences({
-          scheduleId: existing.scheduleId,
-          state: "dispatched",
-        });
-        activeJobId = open
-          .flatMap((occurrence) =>
-            occurrence.id !== existing.id &&
-            occurrence.state.kind === "dispatched"
-              ? [occurrence.state.jobId]
-              : []
-          )
-          .at(-1);
-      }
+      const { activeJobId, activeOccurrence } =
+        yield* resolveActiveAfterSettlement(store, dispatchedExisting, cursor);
       const nextCursor =
         cursor === undefined
           ? undefined
@@ -268,6 +306,12 @@ export const recordSettlement = (
           ...(nextCursor !== undefined && cursor !== undefined
             ? { expectedCursors: [cursor] }
             : {}),
+          expectedOccurrences: [
+            { id: existing.id, occurrence: existing },
+            ...(activeOccurrence === undefined
+              ? []
+              : [{ id: activeOccurrence.id, occurrence: activeOccurrence }]),
+          ],
           ...(nextCursor !== undefined && schedule !== undefined
             ? { expectedSchedules: [schedule] }
             : {}),
@@ -280,3 +324,99 @@ export const recordSettlement = (
     })
   );
 };
+
+export interface EvaluateDueSchedulesOptions {
+  readonly claimTtlMs?: number;
+  readonly dispatch: ScheduleDispatchService;
+  readonly isOwnerGone?: (owner: ProcessIdentity) => boolean;
+  readonly maxOccurrencesPerSchedule?: number;
+  readonly nextEventId?: () => string;
+  readonly now?: Instant;
+  readonly owner?: SchedulerOwner;
+  readonly settlePollMs?: number;
+  readonly signal?: AbortSignal;
+  readonly store: ScheduleStoreService;
+}
+
+export interface ScheduleEvaluationFailure {
+  readonly error: ScheduleError;
+  readonly scheduleId: ScheduleId;
+}
+
+export interface EvaluateDueSchedulesResult {
+  readonly decided: readonly Occurrence[];
+  readonly errors: readonly ScheduleEvaluationFailure[];
+  readonly soonest: Instant | undefined;
+}
+
+const loadCandidates = (store: ScheduleStoreService, now: Instant) =>
+  store.listDueSchedules !== undefined && store.nextDueAt !== undefined
+    ? Effect.map(store.listDueSchedules(now), (candidates) => ({
+        candidates,
+        useIndexedDue: true,
+      }))
+    : Effect.map(store.listSchedules, (candidates) => ({
+        candidates,
+        useIndexedDue: false,
+      }));
+
+export const evaluateDueSchedules = (
+  options: EvaluateDueSchedulesOptions
+): Effect.Effect<EvaluateDueSchedulesResult, ScheduleError> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const self: SchedulerOwner =
+        options.owner ??
+        (yield* Effect.acquireRelease(
+          Effect.sync(() => openInstance(portableProcess())),
+          (instance) => Effect.sync(() => closeInstance(instance))
+        ));
+      const settlePollMs = options.settlePollMs ?? DEFAULT_SETTLE_POLL_MS;
+      const commit = makeStoreCommit(options.store, options.nextEventId);
+      const { evaluate } = makeEvaluator({
+        claimTtlMs: options.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS,
+        commit,
+        dispatch: options.dispatch,
+        isOwnerGone: options.isOwnerGone ?? neverGone,
+        maxOccurrencesPerSchedule:
+          options.maxOccurrencesPerSchedule ?? DEFAULT_MAX_OCCURRENCES,
+        self,
+        store: options.store,
+      });
+      const now = options.now ?? (yield* Clock.currentTimeMillis);
+      const { candidates, useIndexedDue } = yield* loadCandidates(
+        options.store,
+        now
+      );
+      const decided: Occurrence[] = [];
+      const errors: ScheduleEvaluationFailure[] = [];
+      let soonest: Instant | undefined;
+      for (const schedule of candidates) {
+        if (options.signal?.aborted) {
+          break;
+        }
+        const result = yield* evaluate(schedule, now).pipe(
+          Effect.catch((error) => {
+            errors.push({ error, scheduleId: schedule.id });
+            return Effect.succeed<Evaluation>({
+              decided: [],
+              nextDueAt: now + settlePollMs,
+              open: false,
+            });
+          })
+        );
+        decided.push(...result.decided);
+        soonest = earliest(soonest, result.nextDueAt);
+        if (result.open) {
+          soonest = earliest(soonest, now + settlePollMs);
+        }
+      }
+      if (useIndexedDue && !options.signal?.aborted) {
+        soonest = earliest(
+          soonest,
+          yield* upcomingDueAfter(options.store, now)
+        );
+      }
+      return { decided, errors, soonest };
+    })
+  );

@@ -12,7 +12,7 @@ import {
   grantId,
 } from "@foundry/authorization";
 import type { HarnessPermissionProfile } from "@foundry/core/agents";
-import type { JsonValue } from "@foundry/lib/json";
+import { canonicalizeJson, type JsonValue } from "@foundry/lib/json";
 import type {
   ApprovalLifetime,
   ApprovalResolution,
@@ -121,6 +121,7 @@ interface ExpectedApprovalBinding {
 }
 
 export interface SettleApprovalOptions {
+  readonly allowAlreadySettled?: boolean;
   readonly approvalId: string;
   readonly expected?: ExpectedApprovalBinding;
   readonly grant?: Grant;
@@ -300,6 +301,47 @@ function validateGrantBinding(
   return { grant: owned, lifetime };
 }
 
+function grantAlreadyMatchesResolution(
+  grant: Grant,
+  resolution: ApprovalResolution,
+  allowAlreadySettled: boolean | undefined
+): boolean {
+  if (allowAlreadySettled !== true) {
+    return false;
+  }
+  if (resolution.approved) {
+    return (
+      grant.state === "active" &&
+      (grant.usesRemaining === undefined || grant.usesRemaining > 0)
+    );
+  }
+  return grant.state === "denied";
+}
+
+function applyGrantResolution(
+  authorization: Authorization,
+  grant: Grant,
+  resolution: ApprovalResolution,
+  approver: Principal,
+  allowAlreadySettled: boolean | undefined
+): Promise<Grant> {
+  if (grantAlreadyMatchesResolution(grant, resolution, allowAlreadySettled)) {
+    return Promise.resolve(grant);
+  }
+  if (resolution.approved) {
+    return authorization.approve(grant.id, {
+      approver,
+      ...(resolution.reason === undefined ? {} : { reason: resolution.reason }),
+      rootAuthority: true,
+      usesRemaining: 1,
+    });
+  }
+  return authorization.deny(grant.id, {
+    approver,
+    reason: resolution.reason ?? "Denied by approver.",
+  });
+}
+
 export async function settleApprovalGrant(
   authority: ApprovalAuthority,
   options: SettleApprovalOptions
@@ -317,17 +359,13 @@ export async function settleApprovalGrant(
   const approver = resolution.approver ?? HOST_APPROVER;
   const reasonField =
     resolution.reason === undefined ? {} : { reason: resolution.reason };
-  const settled = resolution.approved
-    ? await authority.authorization.approve(grant.id, {
-        approver,
-        ...reasonField,
-        rootAuthority: true,
-        usesRemaining: 1,
-      })
-    : await authority.authorization.deny(grant.id, {
-        approver,
-        reason: resolution.reason ?? "Denied by approver.",
-      });
+  const settled = await applyGrantResolution(
+    authority.authorization,
+    grant,
+    resolution,
+    approver,
+    options.allowAlreadySettled
+  );
   if (
     resolution.approved &&
     settled.state === "active" &&
@@ -443,6 +481,7 @@ async function settleSingleTurnResponse(
   };
   try {
     const settled = await settleApprovalGrant(authority, {
+      allowAlreadySettled: true,
       approvalId: response.approvalId,
       expected,
       persistResponse: false,
@@ -481,15 +520,73 @@ async function settleSingleTurnResponse(
 }
 
 export interface ValidatedTurnResponse {
+  readonly alreadyPersisted: boolean;
   readonly request: Extract<SessionPart, { type: "tool_approval_request" }>;
   readonly response: Extract<SessionPart, { type: "tool_approval_response" }>;
   readonly toolCall: Extract<SessionPart, { type: "tool_call" }> | undefined;
 }
 
+function responsesMatch(
+  existing: Extract<SessionPart, { type: "tool_approval_response" }>,
+  incoming: Extract<SessionPart, { type: "tool_approval_response" }>
+): boolean {
+  return (
+    existing.approvalId === incoming.approvalId &&
+    existing.approved === incoming.approved &&
+    (existing.scope ?? "once") === (incoming.scope ?? "once") &&
+    (existing.reason ?? "") === (incoming.reason ?? "")
+  );
+}
+
+async function canRecoverPersistedResponse(
+  authorization: Authorization | undefined,
+  allParts: readonly SessionPart[],
+  incoming: Extract<SessionPart, { type: "tool_approval_response" }>
+): Promise<boolean> {
+  if (authorization === undefined) {
+    return false;
+  }
+  const existing = allParts.find(
+    (p): p is Extract<SessionPart, { type: "tool_approval_response" }> =>
+      p.type === "tool_approval_response" &&
+      p.approvalId === incoming.approvalId
+  );
+  if (existing === undefined || !responsesMatch(existing, incoming)) {
+    return false;
+  }
+  const grant = await authorization.getGrant(grantId(incoming.approvalId));
+  if (grant === null) {
+    return false;
+  }
+  if (grant.state === "pending") {
+    return true;
+  }
+  const request = allParts.find(
+    (p): p is Extract<SessionPart, { type: "tool_approval_request" }> =>
+      p.type === "tool_approval_request" && p.approvalId === incoming.approvalId
+  );
+  const hasToolResult =
+    request !== undefined &&
+    allParts.some(
+      (p) => p.type === "tool_result" && p.toolCallId === request.toolCallId
+    );
+  if (hasToolResult) {
+    return false;
+  }
+  if (incoming.approved) {
+    return (
+      grant.state === "active" &&
+      (grant.usesRemaining === undefined || grant.usesRemaining > 0)
+    );
+  }
+  return grant.state === "denied";
+}
+
 export async function validateTurnApprovalResponses(
   store: SessionStore,
   sessionId: string,
-  parts: readonly SessionPart[]
+  parts: readonly SessionPart[],
+  authorization?: Authorization
 ): Promise<readonly ValidatedTurnResponse[]> {
   const responses = parts.filter(
     (p): p is Extract<SessionPart, { type: "tool_approval_response" }> =>
@@ -504,9 +601,51 @@ export async function validateTurnApprovalResponses(
     full ??= await store.listMessages(sessionId);
     return full;
   };
+  const seenApprovalIds = new Set<string>();
   const validated: ValidatedTurnResponse[] = [];
   for (const response of responses) {
-    const source = await loadResponseSource(active, response, getFull);
+    if (seenApprovalIds.has(response.approvalId)) {
+      throw new InvalidApprovalResponseError(
+        `Duplicate approval response for "${response.approvalId}" in the same turn.`,
+        "duplicate_in_turn"
+      );
+    }
+    seenApprovalIds.add(response.approvalId);
+    let source: SessionMessage[];
+    let alreadyPersisted = false;
+    try {
+      source = await loadResponseSource(active, response, getFull);
+    } catch (error) {
+      if (
+        !(
+          error instanceof InvalidApprovalResponseError &&
+          error.reason === "already_responded"
+        )
+      ) {
+        throw error;
+      }
+      const activeParts = active.flatMap((m) => m.parts);
+      if (
+        await canRecoverPersistedResponse(authorization, activeParts, response)
+      ) {
+        source = active;
+        alreadyPersisted = true;
+      } else {
+        const fullMessages = await getFull();
+        const fullParts = fullMessages.flatMap((m) => m.parts);
+        if (
+          !(await canRecoverPersistedResponse(
+            authorization,
+            fullParts,
+            response
+          ))
+        ) {
+          throw error;
+        }
+        source = fullMessages;
+        alreadyPersisted = true;
+      }
+    }
     const allParts = source.flatMap((m) => m.parts);
     const request = allParts.find(
       (p): p is Extract<SessionPart, { type: "tool_approval_request" }> =>
@@ -520,7 +659,7 @@ export async function validateTurnApprovalResponses(
       (p): p is Extract<SessionPart, { type: "tool_call" }> =>
         p.type === "tool_call" && p.toolCallId === request.toolCallId
     );
-    validated.push({ request, response, toolCall });
+    validated.push({ alreadyPersisted, request, response, toolCall });
   }
   return validated;
 }
@@ -572,18 +711,78 @@ export async function resolveHarnessApproval(
   }
 }
 
-function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined || typeof value !== "object") {
-    return JSON.stringify(value);
+function isJsonOmittedValue(value: unknown): boolean {
+  return (
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "symbol"
+  );
+}
+
+function normalizeForCanonicalJson(
+  value: unknown,
+  seen: WeakSet<object>
+): unknown {
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== "object") {
+    return undefined;
+  }
+  if (seen.has(value)) {
+    return value;
+  }
+  if (
+    "toJSON" in value &&
+    typeof (value as { toJSON?: unknown }).toJSON === "function"
+  ) {
+    return normalizeForCanonicalJson(
+      (value as { toJSON: () => unknown }).toJSON(),
+      seen
+    );
   }
   if (Array.isArray(value)) {
-    return `[${value.map((el) => (el === undefined ? "null" : canonicalJson(el))).join(",")}]`;
+    seen.add(value);
+    try {
+      return value.map((item) =>
+        isJsonOmittedValue(item) ? null : normalizeForCanonicalJson(item, seen)
+      );
+    } finally {
+      seen.delete(value);
+    }
   }
-  const obj = value as Record<string, unknown>;
-  return `{${Object.keys(obj)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
-    .join(",")}}`;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  seen.add(value);
+  try {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const [key, item] of Object.entries(value)) {
+      if (isJsonOmittedValue(item)) {
+        continue;
+      }
+      out[key] = normalizeForCanonicalJson(item, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function canonicalToolInput(value: unknown): string {
+  const normalized = normalizeForCanonicalJson(value, new WeakSet());
+  if (normalized === undefined) {
+    return "undefined";
+  }
+  return canonicalizeJson(normalized);
 }
 
 const toBase64Url = (buffer: ArrayBuffer): string =>
@@ -596,7 +795,7 @@ export async function fingerprintToolInput(input: unknown): Promise<string> {
   return toBase64Url(
     await crypto.subtle.digest(
       "SHA-256",
-      textEncoder.encode(canonicalJson(input))
+      textEncoder.encode(canonicalToolInput(input))
     )
   );
 }

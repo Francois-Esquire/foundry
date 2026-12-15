@@ -1,4 +1,4 @@
-import { createConnection, createServer } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import { SandboxError } from "../errors";
 
 export interface LoopbackPortMapping {
@@ -10,17 +10,28 @@ export interface LoopbackPortMapping {
 export async function reserveLoopbackPorts(
   guestPorts: readonly number[]
 ): Promise<readonly LoopbackPortMapping[]> {
-  const mappings: LoopbackPortMapping[] = [];
-  for (const guestPort of guestPorts) {
-    mappings.push(
+  const held: {
+    readonly guestPort: number;
+    readonly port: number;
+    readonly server: Server;
+  }[] = [];
+  try {
+    for (const guestPort of guestPorts) {
+      const { port, server } = await bindLoopbackProbe();
+      held.push({ guestPort, port, server });
+    }
+  } finally {
+    await Promise.all(held.map(({ server }) => closeServer(server)));
+  }
+  return Object.freeze(
+    held.map(({ guestPort, port }) =>
       Object.freeze({
         guestPort,
         host: "127.0.0.1",
-        hostPort: await freeLoopbackPort(),
+        hostPort: port,
       })
-    );
-  }
-  return Object.freeze(mappings);
+    )
+  );
 }
 
 export function probeTcp(host: string, port: number): Promise<boolean> {
@@ -42,22 +53,31 @@ export function probeTcp(host: string, port: number): Promise<boolean> {
   });
 }
 
-function freeLoopbackPort(): Promise<number> {
+function bindLoopbackProbe(): Promise<{
+  readonly port: number;
+  readonly server: Server;
+}> {
   return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
       const port = typeof address === "object" && address ? address.port : 0;
-      probe.close(() => {
-        if (port > 0) {
-          resolve(port);
-        } else {
+      if (port > 0) {
+        resolve({ port, server });
+      } else {
+        server.close(() => {
           reject(
             new SandboxError("provider_failed", "could not reserve a host port")
           );
-        }
-      });
+        });
+      }
     });
+  });
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
   });
 }

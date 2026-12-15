@@ -5,16 +5,12 @@ import {
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  closeSync,
-  constants,
   linkSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
-  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import {
@@ -29,6 +25,7 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
+import { writePrivateFileAtomic } from "./atomic-file";
 import {
   compareStarts,
   groupIdTaken,
@@ -81,13 +78,6 @@ function recoveryOf({
   }
   return resolveFoundryPaths(resolvePath(root), sep).processes;
 }
-
-const CREATE =
-  // biome-ignore lint/suspicious/noBitwiseOperators: open(2) takes its flags as one bit set.
-  constants.O_CREAT |
-  constants.O_EXCL |
-  constants.O_NOFOLLOW |
-  constants.O_WRONLY;
 
 let reported = false;
 
@@ -245,7 +235,7 @@ export function recordGroup(
       saved = false;
       return;
     }
-    if (!saveMembers(pid, record, members, system)) {
+    if (!saveMembers(pid, started ?? null, record, members, system)) {
       saved = false;
     }
   };
@@ -541,6 +531,7 @@ function provedIn(
 
 function saveMembers(
   pgid: number,
+  leaderStarted: string | null,
   path: string,
   members: ReadonlyMap<number, SeenProcess>,
   system: ProcessGroupOps
@@ -549,6 +540,14 @@ function saveMembers(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const record = JSON.parse(readFileSync(path, "utf8")) as SpawnRecord;
+      if (
+        record.pid !== pgid ||
+        (leaderStarted !== null &&
+          (typeof record.started !== "string" ||
+            compareStarts(record.started, leaderStarted) !== "same"))
+      ) {
+        return false;
+      }
       const known = record.members ?? [];
       const added = [...members]
         .filter(([pid, seen]) =>
@@ -706,19 +705,9 @@ export function forgetRecord(
 }
 
 export function writePrivate(path: string, text: string): void {
-  const partial = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
-  const fd = openSync(partial, CREATE, 0o600);
-  try {
-    writeSync(fd, text);
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    renameSync(partial, path);
-  } catch (error) {
-    rmSync(partial, { force: true });
-    throw error;
-  }
+  writePrivateFileAtomic(dirname(path), basename(path), text, {
+    replaceSymlink: true,
+  });
 }
 
 export function execFileRecorded(

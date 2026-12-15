@@ -1,4 +1,4 @@
-export function environmentOverlay<R extends string | undefined>(
+function environmentOverlay<R extends string | undefined>(
   target: Readonly<Record<string, string>>,
   removed: R,
   ambient: NodeJS.ProcessEnv = typeof process === "undefined" ? {} : process.env

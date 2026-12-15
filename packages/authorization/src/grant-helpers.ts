@@ -13,11 +13,17 @@ import type {
   IssueGrantInput,
   RequestGrantInput,
 } from "./schema";
-import type {
-  AccessRequest,
-  Principal,
-  PrincipalMatcher,
-  Scope,
+import {
+  type AccessRequest,
+  type ConstraintBound,
+  isJsonPrimitive,
+  isValidCommandPrefix,
+  type MatchMode,
+  normalizeDomain,
+  type Principal,
+  type PrincipalMatcher,
+  type Scope,
+  type ScopeMatcher,
 } from "./scope";
 
 export interface BuildGrantFields {
@@ -224,8 +230,167 @@ export function assertPositiveInteger(value: number, field: string): void {
   }
 }
 
-export function validateScope(scope: Scope): void {
+export function validateScope(scope: Scope, mode: MatchMode = "allow"): void {
   assertNonEmptyText(scope.action, "scope.action");
+  validateScopeMatcher(scope.target);
+  if (scope.constraintsDigest !== undefined) {
+    assertNonEmptyText(scope.constraintsDigest, "scope.constraintsDigest");
+  }
+  if (scope.constraints !== undefined) {
+    validateConstraints(scope.constraints, mode);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateScopeMatcher(target: unknown): void {
+  if (!isRecord(target)) {
+    throw new AuthorizationValidationError("scope.target must be an object");
+  }
+  const matcher = target as ScopeMatcher;
+  switch (matcher.kind) {
+    case "any":
+      return;
+    case "exact":
+    case "prefix":
+      if (typeof matcher.value !== "string") {
+        throw new AuthorizationValidationError(
+          `scope.target.${matcher.kind} value must be a string`
+        );
+      }
+      return;
+    case "in":
+      if (
+        !(
+          Array.isArray(matcher.values) &&
+          matcher.values.every((value) => typeof value === "string")
+        )
+      ) {
+        throw new AuthorizationValidationError(
+          "scope.target.in values must be an array of strings"
+        );
+      }
+      return;
+    default:
+      throw new AuthorizationValidationError(
+        "scope.target has an unsupported matcher kind"
+      );
+  }
+}
+
+function validateConstraints(constraints: unknown, mode: MatchMode): void {
+  if (!isRecord(constraints)) {
+    throw new AuthorizationValidationError(
+      "scope.constraints must be an object"
+    );
+  }
+  for (const [key, bound] of Object.entries(constraints)) {
+    validateConstraintBound(bound, `scope.constraints.${key}`, mode);
+  }
+}
+
+function validateRangeBound(
+  bound: Extract<ConstraintBound, { readonly op: "range" }>,
+  field: string
+): void {
+  if (bound.min !== undefined) {
+    assertFiniteNumber(bound.min, `${field}.min`);
+  }
+  if (bound.max !== undefined) {
+    assertFiniteNumber(bound.max, `${field}.max`);
+  }
+  if (
+    bound.min !== undefined &&
+    bound.max !== undefined &&
+    bound.min > bound.max
+  ) {
+    throw new AuthorizationValidationError(
+      `${field}.min must not exceed ${field}.max`
+    );
+  }
+}
+
+function validateCommandPrefixBound(
+  value: unknown,
+  field: string,
+  mode: MatchMode
+): void {
+  if (typeof value !== "string") {
+    throw new AuthorizationValidationError(`${field}.value must be a string`);
+  }
+  const valid =
+    mode === "allow" ? isValidCommandPrefix(value) : value.trim().length > 0;
+  if (!valid) {
+    throw new AuthorizationValidationError(
+      `${field}.value must be a valid command prefix`
+    );
+  }
+}
+
+function validateConstraintBound(
+  rawBound: unknown,
+  field: string,
+  mode: MatchMode
+): void {
+  if (!isRecord(rawBound)) {
+    throw new AuthorizationValidationError(`${field} must be an object`);
+  }
+  const bound = rawBound as ConstraintBound;
+  switch (bound.op) {
+    case "eq":
+      assertFinitePrimitive(bound.value, `${field}.value`);
+      return;
+    case "in":
+      if (!Array.isArray(bound.values)) {
+        throw new AuthorizationValidationError(
+          `${field}.values must be an array`
+        );
+      }
+      for (const value of bound.values) {
+        assertFinitePrimitive(value, `${field}.values[]`);
+      }
+      return;
+    case "range":
+      validateRangeBound(bound, field);
+      return;
+    case "prefix":
+      if (typeof bound.value !== "string") {
+        throw new AuthorizationValidationError(
+          `${field}.value must be a string`
+        );
+      }
+      return;
+    case "domainSuffix":
+      if (
+        typeof bound.value !== "string" ||
+        normalizeDomain(bound.value) === null
+      ) {
+        throw new AuthorizationValidationError(
+          `${field}.value must be a valid domain suffix`
+        );
+      }
+      return;
+    case "commandPrefix":
+      validateCommandPrefixBound(bound.value, field, mode);
+      return;
+    default:
+      throw new AuthorizationValidationError(
+        `${field} has an unsupported constraint op`
+      );
+  }
+}
+
+function assertFinitePrimitive(value: unknown, field: string): void {
+  if (
+    !isJsonPrimitive(value) ||
+    (typeof value === "number" && !Number.isFinite(value))
+  ) {
+    throw new AuthorizationValidationError(
+      `${field} must be a finite JSON primitive`
+    );
+  }
 }
 
 function assertFiniteNumber(value: number, field: string): void {

@@ -125,7 +125,7 @@ describe("sandbox coding tools", () => {
       })
     ).toBe("checked");
     expect(container.commands.exec).toHaveBeenCalledWith(
-      ["grep", "-r", "-n", "-e", "const", "/workspace"],
+      ["grep", "-r", "-n", "-e", "const", "--", "/workspace"],
       { cwd: "/workspace" }
     );
   });

@@ -14,6 +14,13 @@ import ignore from "ignore";
 import { awaitWithSignal, isSignalAbort } from "./abort";
 import { sourceIssueFor, WorkspaceSourceUnavailableError } from "./errors";
 
+const HARD_IGNORED_SEGMENTS: ReadonlySet<string> = new Set([
+  ".git",
+  ".foundry",
+]);
+
+const RESERVED_WORKSPACE_SEGMENTS: ReadonlySet<string> = new Set([".git"]);
+
 const BASELINE_IGNORE_PATTERNS: readonly string[] = [
   ".git/",
   ".foundry/",
@@ -22,6 +29,28 @@ const BASELINE_IGNORE_PATTERNS: readonly string[] = [
   ".DS_Store",
   "Thumbs.db",
 ];
+
+const TRAILING_DOTS_AND_SPACES = /[. ]+$/u;
+
+function isHardIgnoredPath(relativePath: string): boolean {
+  return relativePath
+    .split("/")
+    .some((segment) =>
+      HARD_IGNORED_SEGMENTS.has(
+        segment.replace(TRAILING_DOTS_AND_SPACES, "").toLowerCase()
+      )
+    );
+}
+
+export function isReservedWorkspacePath(relativePath: string): boolean {
+  return relativePath
+    .split("/")
+    .some((segment) =>
+      RESERVED_WORKSPACE_SEGMENTS.has(
+        segment.replace(TRAILING_DOTS_AND_SPACES, "").toLowerCase()
+      )
+    );
+}
 
 interface IgnoreScope {
   readonly base: string;
@@ -64,6 +93,9 @@ function isIgnored(
   relativePath: string,
   isDirectory: boolean
 ): boolean {
+  if (isHardIgnoredPath(relativePath)) {
+    return true;
+  }
   let verdict = false;
   for (const scope of scopes) {
     const scoped = scopedPath(scope.base, relativePath);

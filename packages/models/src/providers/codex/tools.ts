@@ -62,6 +62,92 @@ function requestToolName(
   return method;
 }
 
+const APPROVAL_METHODS = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+]);
+
+async function answerApprovalRequest(
+  connection: AppServerConnection,
+  method: string,
+  params: Record<string, unknown>,
+  id: string | number,
+  run: DriverRun,
+  report: ReportTool,
+  context: CodexRequestContext
+): Promise<void> {
+  const toolCallId = String(params.itemId ?? id);
+  const toolName = requestToolName(method, params);
+  const withinLimit = await context.recordStep({
+    input: params,
+    toolCallId,
+    toolName,
+  });
+  if (!withinLimit) {
+    connection.respond(id, approvalRpcResponse(method, params, false));
+    return;
+  }
+  if (
+    method === "item/fileChange/requestApproval" &&
+    run.profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool))
+  ) {
+    await report({
+      input: params,
+      outcome: "denied",
+      reason: "Denied by harness profile.",
+      toolCallId,
+      toolName,
+    });
+    connection.respond(id, approvalRpcResponse(method, params, false));
+    return;
+  }
+  const result = await run.permission({
+    input: params,
+    sessionId: run.sessionId,
+    signal: run.signal,
+    toolCallId,
+    toolName,
+  });
+  if (run.signal.aborted) {
+    if (result.behavior === "allow") {
+      result.release?.();
+    }
+    connection.respond(id, approvalRpcResponse(method, params, false));
+    return;
+  }
+  if (result.behavior === "deny") {
+    if (result.deferred === true && result.interrupt === true) {
+      connection.respond(id, approvalRpcResponse(method, params, false));
+      context.onDeferredInterrupt(toolCallId, result.message);
+      return;
+    }
+    await report({
+      input: params,
+      outcome: "denied",
+      reason: result.message,
+      toolCallId,
+      toolName,
+    });
+    connection.respond(id, approvalRpcResponse(method, params, false));
+    return;
+  }
+  if (result.updatedInput !== undefined) {
+    result.release?.();
+    await report({
+      input: params,
+      outcome: "denied",
+      reason: "Native Codex tools cannot replace approved input.",
+      toolCallId,
+      toolName,
+    });
+    connection.respond(id, approvalRpcResponse(method, params, false));
+    return;
+  }
+  const held = context.holdPermit(toolCallId, result);
+  connection.respond(id, approvalRpcResponse(method, params, held));
+}
+
 export async function answerRequest(
   connection: AppServerConnection,
   method: string,
@@ -75,75 +161,16 @@ export async function answerRequest(
     await callHostTool(connection, params, id, run, report, context);
     return;
   }
-  if (
-    [
-      "item/commandExecution/requestApproval",
-      "item/fileChange/requestApproval",
-      "item/permissions/requestApproval",
-    ].includes(method)
-  ) {
-    const toolCallId = String(params.itemId ?? id);
-    const toolName = requestToolName(method, params);
-    const withinLimit = await context.recordStep({
-      input: params,
-      toolCallId,
-      toolName,
-    });
-    if (!withinLimit) {
-      connection.respond(id, approvalRpcResponse(method, params, false));
-      return;
-    }
-    if (
-      method === "item/fileChange/requestApproval" &&
-      run.profile.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool))
-    ) {
-      await report({
-        input: params,
-        outcome: "denied",
-        reason: "Denied by harness profile.",
-        toolCallId,
-        toolName,
-      });
-      connection.respond(id, approvalRpcResponse(method, params, false));
-      return;
-    }
-    const result = await run.permission({
-      input: params,
-      sessionId: run.sessionId,
-      signal: run.signal,
-      toolCallId,
-      toolName,
-    });
-    if (result.behavior === "deny") {
-      if (result.deferred === true && result.interrupt === true) {
-        connection.respond(id, approvalRpcResponse(method, params, false));
-        context.onDeferredInterrupt(toolCallId, result.message);
-        return;
-      }
-      await report({
-        input: params,
-        outcome: "denied",
-        reason: result.message,
-        toolCallId,
-        toolName,
-      });
-      connection.respond(id, approvalRpcResponse(method, params, false));
-      return;
-    }
-    if (result.updatedInput !== undefined) {
-      result.release?.();
-      await report({
-        input: params,
-        outcome: "denied",
-        reason: "Native Codex tools cannot replace approved input.",
-        toolCallId,
-        toolName,
-      });
-      connection.respond(id, approvalRpcResponse(method, params, false));
-      return;
-    }
-    const held = context.holdPermit(toolCallId, result);
-    connection.respond(id, approvalRpcResponse(method, params, held));
+  if (APPROVAL_METHODS.has(method)) {
+    await answerApprovalRequest(
+      connection,
+      method,
+      params,
+      id,
+      run,
+      report,
+      context
+    );
     return;
   }
   if (method === "item/tool/requestUserInput") {

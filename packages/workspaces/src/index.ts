@@ -51,6 +51,7 @@ export type {
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
+  WorktreeRemoveOptions,
 } from "./git";
 export type { ObserveOptions } from "./observation";
 export { polling } from "./observation";

@@ -438,95 +438,105 @@ describe.each(stores)("two queues sharing the %s store", (_, open) => {
     const ticking = <E>(check: Effect.Effect<boolean, E>, stage: string) =>
       until(Effect.andThen(TestClock.adjust(500), check), stage);
     await run(
-      withQueue(store, {}, (successor) =>
-        Effect.gen(function* () {
-          yield* successor.register("work", () =>
-            Effect.succeed(complete("successor"))
-          );
-          const long = yield* withQueue(
-            store,
-            { defaultLimit: Number.POSITIVE_INFINITY },
-            (retiring) =>
-              Effect.gen(function* () {
-                const aborted = yield* Deferred.make<void>();
-                const running = new Set<string>();
-                yield* retiring.register("work", ({ job, signal }) =>
-                  Effect.andThen(
-                    Effect.sync(() => {
-                      running.add(String(job.input));
-                      signal.addEventListener("abort", () => {
-                        if (job.input === "doomed") {
-                          Deferred.doneUnsafe(aborted, Exit.void);
-                        }
-                      });
-                    }),
-                    Effect.never
-                  )
-                );
-                const hung = yield* retiring.submit({
-                  handler: handler("work"),
-                  input: "long",
-                });
-                const doomed = yield* retiring.submit({
-                  handler: handler("work"),
-                  input: "doomed",
-                });
-                const later = yield* retiring.submit({
-                  delayMs: 1000,
-                  handler: handler("work"),
-                  input: "later",
-                });
-                yield* until(
-                  Effect.sync(
-                    () => running.has("long") && running.has("doomed")
-                  ),
-                  "retiring queue busy"
-                );
-                expect(
-                  yield* successor.recover(),
-                  "a live queue's runs are left alone"
-                ).toEqual({ adopted: [], interrupted: [] });
-                expect(yield* retiring.retire(), "queued run released").toEqual(
-                  [yield* openRunOf(retiring, later.id)]
-                );
-                expect(
-                  (yield* Effect.flip(
-                    retiring.submit({ handler: handler("work") })
-                  ))._tag,
-                  "retiring refuses new work"
-                ).toBe("QueueRetiringError");
-                yield* ticking(
-                  Effect.map(
-                    successor.getJob(later.id),
-                    (job) => job?.state.kind === "complete"
-                  ),
-                  "the successor runs what was released"
-                );
-                expect(
-                  (yield* successor.awaitJob(later.id)).state,
-                  "run by the successor"
-                ).toMatchObject({ output: "successor" });
-                yield* successor.cancel(doomed.id, "stop");
-                yield* ticking(
-                  Deferred.isDone(aborted),
-                  "cancel reaches the run"
-                );
-                expect(
-                  (yield* retiring.awaitJob(doomed.id)).state,
-                  "cancelled from the other queue"
-                ).toMatchObject({ kind: "cancelled", reason: "stop" });
-                return { job: hung, run: yield* openRunOf(retiring, hung.id) };
-              })
-          );
-          expect(
-            (yield* successor.recover()).interrupted,
-            "a closed queue's running work recovered"
-          ).toEqual([long.run]);
-          expect(
-            (yield* successor.awaitJob(long.job.id)).state,
-            "interrupted without retry"
-          ).toMatchObject({ error: { message: "owner gone" }, kind: "failed" });
-        })
+      withQueue(
+        store,
+        { defaultLimit: Number.POSITIVE_INFINITY },
+        (successor) =>
+          Effect.gen(function* () {
+            yield* successor.register("work", () =>
+              Effect.succeed(complete("successor"))
+            );
+            const long = yield* withQueue(
+              store,
+              { defaultLimit: Number.POSITIVE_INFINITY },
+              (retiring) =>
+                Effect.gen(function* () {
+                  const aborted = yield* Deferred.make<void>();
+                  const running = new Set<string>();
+                  yield* retiring.register("work", ({ job, signal }) =>
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        running.add(String(job.input));
+                        signal.addEventListener("abort", () => {
+                          if (job.input === "doomed") {
+                            Deferred.doneUnsafe(aborted, Exit.void);
+                          }
+                        });
+                      }),
+                      Effect.never
+                    )
+                  );
+                  const hung = yield* retiring.submit({
+                    handler: handler("work"),
+                    input: "long",
+                  });
+                  const doomed = yield* retiring.submit({
+                    handler: handler("work"),
+                    input: "doomed",
+                  });
+                  const later = yield* retiring.submit({
+                    delayMs: 1000,
+                    handler: handler("work"),
+                    input: "later",
+                  });
+                  yield* until(
+                    Effect.sync(
+                      () => running.has("long") && running.has("doomed")
+                    ),
+                    "retiring queue busy"
+                  );
+                  expect(
+                    yield* successor.recover(),
+                    "a live queue's runs are left alone"
+                  ).toEqual({ adopted: [], interrupted: [] });
+                  expect(
+                    yield* retiring.retire(),
+                    "queued run released"
+                  ).toEqual([yield* openRunOf(retiring, later.id)]);
+                  expect(
+                    (yield* Effect.flip(
+                      retiring.submit({ handler: handler("work") })
+                    ))._tag,
+                    "retiring refuses new work"
+                  ).toBe("QueueRetiringError");
+                  yield* ticking(
+                    Effect.map(
+                      successor.getJob(later.id),
+                      (job) => job?.state.kind === "complete"
+                    ),
+                    "the successor runs what was released"
+                  );
+                  expect(
+                    (yield* successor.awaitJob(later.id)).state,
+                    "run by the successor"
+                  ).toMatchObject({ output: "successor" });
+                  yield* successor.cancel(doomed.id, "stop");
+                  yield* ticking(
+                    Deferred.isDone(aborted),
+                    "cancel reaches the run"
+                  );
+                  expect(
+                    (yield* retiring.awaitJob(doomed.id)).state,
+                    "cancelled from the other queue"
+                  ).toMatchObject({ kind: "cancelled", reason: "stop" });
+                  return {
+                    job: hung,
+                    run: yield* openRunOf(retiring, hung.id),
+                  };
+                })
+            );
+            expect(
+              (yield* successor.recover()).interrupted,
+              "a closed queue's running work recovered"
+            ).toEqual([long.run]);
+            expect(
+              (yield* successor.awaitJob(long.job.id)).state,
+              "interrupted without retry"
+            ).toMatchObject({
+              error: { message: "owner gone" },
+              kind: "failed",
+            });
+          })
       )
     );
   });
@@ -641,6 +651,11 @@ describe("leases", () => {
             if (held === undefined) {
               return yield* Effect.die(new Error("no run"));
             }
+            const thiefLease = {
+              claimedAt: 30,
+              expiresAt: 200,
+              owner: { instanceId: "thief", pid: 2, started: "t" },
+            };
             yield* store.commit({
               runs: [
                 {
@@ -648,11 +663,7 @@ describe("leases", () => {
                   revision: held.revision + 1,
                   state: {
                     kind: "running",
-                    lease: {
-                      claimedAt: 30,
-                      expiresAt: 200,
-                      owner: { instanceId: "thief", pid: 2, started: "t" },
-                    },
+                    lease: thiefLease,
                   },
                 },
               ],
@@ -662,14 +673,34 @@ describe("leases", () => {
               yield* Deferred.await(reason),
               "abort reason names the lost lease"
             ).toBeInstanceOf(Error);
-            expect(
-              (yield* queue.awaitJob(next.id)).state.kind,
-              "the freed slot runs the next job"
-            ).toBe("complete");
+            yield* until(
+              Effect.map(
+                queue.pools,
+                (pools) =>
+                  (pools.find((pool) => pool.name === "solo")?.active ?? 0) ===
+                  0
+              ),
+              "local slot freed"
+            );
             expect(
               (yield* runsOf(queue, job.id))[0]?.state.kind,
               "the thief keeps the run"
             ).toBe("running");
+            expect(
+              (yield* queue.getJob(next.id))?.state.kind,
+              "store-wide pool limit holds next while thief holds the slot"
+            ).toBe("pending");
+            yield* settleRun(
+              store,
+              held.id,
+              thiefLease,
+              Exit.succeed(complete("thief done"))
+            );
+            yield* queue.resume;
+            expect(
+              (yield* queue.awaitJob(next.id)).state.kind,
+              "the freed slot runs the next job once thief finishes"
+            ).toBe("complete");
           })
       )
     );

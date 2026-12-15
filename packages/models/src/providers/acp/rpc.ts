@@ -118,7 +118,9 @@ export class AcpConnection {
   >();
   private readonly waiters: DeliveryWaiter[] = [];
   private decodedMessages = 0;
+  private dispatchedMessages = 0;
   private deliveredMessages = 0;
+  private readonly completedSeqs = new Set<number>();
 
   constructor(
     child: CliProcess,
@@ -159,15 +161,21 @@ export class AcpConnection {
         this.inFlightIds.clear();
         this.responseWatermarks.clear();
         this.responseHooks.clear();
+        this.completedSeqs.clear();
         this.releaseAllWaiters();
         options.onClose?.(error);
       },
       onMessage: async (method, params, id) => {
-        const seq = this.deliveredMessages + 1;
+        this.dispatchedMessages += 1;
+        const seq = this.dispatchedMessages;
         try {
           await options.onMessage(method, params, id, seq);
         } finally {
-          this.deliveredMessages = seq;
+          this.completedSeqs.add(seq);
+          while (this.completedSeqs.has(this.deliveredMessages + 1)) {
+            this.deliveredMessages += 1;
+            this.completedSeqs.delete(this.deliveredMessages);
+          }
           this.flushWaiters();
         }
       },

@@ -1,18 +1,20 @@
 import type { JsonValue } from "@foundry/lib/json";
 import { Cause, Clock, Effect, Exit, Option } from "effect";
-import type {
-  ErrorShape,
-  Instant,
-  Job,
-  Run,
-  RunId,
-  RunOutcome,
-  Suspension,
-  SuspensionRequest,
+import {
+  type ErrorShape,
+  type Instant,
+  isTerminalJob,
+  type Job,
+  type Run,
+  type RunId,
+  type RunOutcome,
+  type Suspension,
+  type SuspensionRequest,
 } from "./domain";
 import { type Ledger, newId } from "./ledger";
 import { nextAttemptAt } from "./retry";
 import {
+  cancellation,
   completion,
   type FollowUp,
   failedJob,
@@ -33,6 +35,30 @@ const errorShapeOf = (cause: Cause.Cause<ErrorShape>): ErrorShape =>
 
 export const makeSettlement = (ledger: Ledger) => {
   const { commit, store } = ledger;
+
+  const cancel = (
+    job: Job,
+    run: Run,
+    reason: string | undefined,
+    suspension?: Suspension
+  ) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const blocking =
+        suspension ??
+        (run.state.kind === "suspended"
+          ? yield* store.getSuspension(run.state.suspensionId)
+          : undefined);
+      const cancelled = cancellation({
+        job,
+        now,
+        reason,
+        run,
+        suspension: blocking,
+      });
+      yield* commit(now, cancelled.change);
+      return cancelled.suspension;
+    });
 
   const newRun = (input: Omit<QueuedRunInput, "id">, chosen?: RunId) =>
     Effect.map(
@@ -61,6 +87,9 @@ export const makeSettlement = (ledger: Ledger) => {
 
   const fail = (job: Job, run: Run, error: ErrorShape, retryable: boolean) =>
     Effect.gen(function* () {
+      if (isTerminalJob(job.state)) {
+        return;
+      }
       const now = yield* Clock.currentTimeMillis;
       const next: FollowUp = retryable
         ? yield* followUp(job, run, error, now)
@@ -68,32 +97,40 @@ export const makeSettlement = (ledger: Ledger) => {
       yield* commit(now, failure({ error, next, now, run }));
     });
 
-  const interrupt = (job: Job, run: Run, reason: string) =>
+  const interrupt = (job: Job, run: Run, reason: string, at?: Instant) =>
     Effect.gen(function* () {
       const { state } = run;
       if (state.kind !== "running") {
-        return;
+        return false;
       }
-      const now = yield* Clock.currentTimeMillis;
-      const next = yield* followUp(
-        job,
-        run,
-        { message: reason, name: "interrupted" },
-        now
-      );
+      const now = at ?? (yield* Clock.currentTimeMillis);
+      const next: FollowUp = isTerminalJob(job.state)
+        ? { facts: [], jobs: [], runs: [] }
+        : yield* followUp(
+            job,
+            run,
+            { message: reason, name: "interrupted" },
+            now
+          );
       yield* commit(
         now,
         interruption({ next, now, reason, run: { ...run, state } })
       );
+      return true;
     });
 
   const complete = (job: Job, run: Run, output: JsonValue) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      commit(now, completion({ job, now, output, run }))
-    );
+    isTerminalJob(job.state)
+      ? Effect.void
+      : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          commit(now, completion({ job, now, output, run }))
+        );
 
   const suspend = (job: Job, run: Run, request: SuspensionRequest) =>
     Effect.gen(function* () {
+      if (isTerminalJob(job.state)) {
+        return;
+      }
       const now = yield* Clock.currentTimeMillis;
       const pending = yield* store.listSuspensions({
         runId: run.id,
@@ -120,17 +157,19 @@ export const makeSettlement = (ledger: Ledger) => {
     });
 
   const yieldBack = (job: Job, run: Run, delayMs: number | undefined) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      commit(
-        now,
-        yielding({
-          ...(delayMs === undefined ? {} : { delayMs }),
-          job,
-          now,
-          run,
-        })
-      )
-    );
+    isTerminalJob(job.state)
+      ? Effect.void
+      : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          commit(
+            now,
+            yielding({
+              ...(delayMs === undefined ? {} : { delayMs }),
+              job,
+              now,
+              run,
+            })
+          )
+        );
 
   const conclude = (
     job: Job,
@@ -161,7 +200,7 @@ export const makeSettlement = (ledger: Ledger) => {
     }
   };
 
-  return { conclude, fail, interrupt, newRun };
+  return { cancel, conclude, fail, interrupt, newRun };
 };
 
 export type Settlement = ReturnType<typeof makeSettlement>;

@@ -123,7 +123,8 @@ export function gatedScheduleStore(
     ...(nextDueAt === undefined
       ? {}
       : { nextDueAt: (after) => through(nextDueAt.call(store, after)) }),
-    releaseClaim: (id, owner) => through(store.releaseClaim(id, owner)),
+    releaseClaim: (id, owner, expected) =>
+      through(store.releaseClaim(id, owner, expected)),
   };
 }
 

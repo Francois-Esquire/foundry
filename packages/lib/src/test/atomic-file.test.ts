@@ -27,7 +27,7 @@ import {
   writeFileAtomicSync,
   writePrivateFileAtomic,
 } from "@foundry/lib/node/atomic-file";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface WriteOptions {
   readonly createDirectory?: boolean;
@@ -233,6 +233,20 @@ it("enforces POSIX ownership, mode, and symlink safety in ensureOwnedDirectory, 
     () => ensurePrivateDirectory(linkDir),
     "rejects symlink directory"
   ).toThrow("unsafe directory");
+  expect(
+    () => writePrivateFileAtomic(linkDir, "secret.json", "x"),
+    "rejects symlink parent directory"
+  ).toThrow("unsafe directory");
+  const notDir = join(directory, "not-a-dir");
+  writeFileSync(notDir, "file");
+  expect(
+    () => writePrivateFileAtomic(notDir, "secret.json", "x"),
+    "rejects non-directory parent"
+  ).toThrow("unsafe directory");
+  expect(
+    () => writePrivateFileAtomic(groupWritable, "secret.json", "x"),
+    "rejects group-writable parent directory"
+  ).toThrow("group- or world-writable");
 
   writePrivateFileAtomic(nested, "secret.json", '{"v":1}\n');
   expect(
@@ -274,4 +288,20 @@ it("enforces POSIX ownership, mode, and symlink safety in ensureOwnedDirectory, 
     (await readdir(nested)).filter((name) => name.endsWith(".tmp")),
     "no temp files left after errors"
   ).toEqual([]);
+
+  const platform = vi
+    .spyOn(process, "platform", "get")
+    .mockReturnValue("win32");
+  try {
+    expect(
+      () => ensureOwnedDirectory(groupWritable),
+      "skips POSIX mode-bit rejection on win32"
+    ).not.toThrow();
+    expect(
+      () => writePrivateFileAtomic(groupWritable, "win.json", '{"win":true}\n'),
+      "writes private file on win32 without POSIX mode failure"
+    ).not.toThrow();
+  } finally {
+    platform.mockRestore();
+  }
 });

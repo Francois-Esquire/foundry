@@ -1,9 +1,5 @@
 import { canonicalizeJson } from "@foundry/lib/json";
-import {
-  type MetadataInput,
-  type MetadataPatch,
-  mergeMetadata,
-} from "@foundry/lib/patch";
+import type { MetadataPatch } from "@foundry/lib/patch";
 import {
   assertExpectedRevision,
   INITIAL_REVISION,
@@ -22,18 +18,9 @@ import {
   TaskNotFoundError,
   TaskRevisionConflictError,
 } from "./errors";
+import { allocatePath, assertWithinDepth, freshId } from "./paths";
 import {
-  type CreateTaskInput,
-  MAX_BATCH_SIZE,
-  type TaskUpdateEntry,
-  type TaskUpdatePatch,
-} from "./operations";
-import {
-  depthOfPath,
   edgeKey,
-  type JsonObject,
-  MAX_TASK_PATH_SEGMENT,
-  TASK_PATH_SEGMENT_WIDTH,
   type Task,
   type TaskDelta,
   type TaskDependency,
@@ -43,13 +30,12 @@ import {
   type TaskStoreWrite,
   taskId,
 } from "./schema";
-
-const UUID_HEX = /^[0-9a-f]{32}$/i;
-const ID_PREFIX = "tk-";
-const ID_HEX_LENGTH = 8;
-const UUID_DASHES = /-/g;
-const TASK_PATH_RADIX = 36;
-const TASK_PATH_SEGMENT_PATTERN = /^[0-9a-z]+$/;
+import {
+  type ParsedCreateInput,
+  type ParsedDependenciesPatch,
+  type ParsedUpdateEntry,
+  patchedMetadata,
+} from "./validate";
 
 export interface TransitionContext {
   readonly availability?: AvailabilityOptions;
@@ -99,48 +85,6 @@ export function createTaskGraph(snapshot: TaskSnapshot): TaskGraph {
   };
 }
 
-function allocatePath(
-  tasks: ReadonlyMap<TaskId, Task>,
-  parentId: TaskId | null,
-  scope: string
-): string {
-  let prefix = "";
-  if (parentId !== null) {
-    const parent = tasks.get(parentId);
-    if (parent === undefined) {
-      throw new TaskNotFoundError(parentId);
-    }
-    prefix = parent.path;
-  }
-  const expectedLength = prefix.length + TASK_PATH_SEGMENT_WIDTH;
-  let maxSegment = 0;
-  for (const candidate of tasks.values()) {
-    if (candidate.scope !== scope || candidate.parentId !== parentId) {
-      continue;
-    }
-    if (
-      candidate.path.length === expectedLength &&
-      candidate.path.startsWith(prefix)
-    ) {
-      const rawSegment = candidate.path.slice(prefix.length, expectedLength);
-      if (TASK_PATH_SEGMENT_PATTERN.test(rawSegment)) {
-        const segment = Number.parseInt(rawSegment, TASK_PATH_RADIX);
-        if (Number.isInteger(segment) && segment > maxSegment) {
-          maxSegment = segment;
-        }
-      }
-    }
-  }
-  const next = maxSegment + 1;
-  if (next > MAX_TASK_PATH_SEGMENT) {
-    throw new TaskError(
-      "invalid_operation",
-      `Cannot allocate path under ${parentId ?? "root"}: maximum of ${MAX_TASK_PATH_SEGMENT} siblings reached`
-    );
-  }
-  return `${prefix}${next.toString(TASK_PATH_RADIX).padStart(TASK_PATH_SEGMENT_WIDTH, "0")}`;
-}
-
 function checkExpectedRevision(
   graph: TaskGraph,
   id: TaskId,
@@ -163,7 +107,7 @@ function assertTaskReady(
   graph: TaskGraph,
   ctx: TransitionContext,
   id: TaskId
-): void {
+): TaskGraph {
   const current = requireTaskInGraph(graph, id);
   const working: TaskSnapshot = {
     dependencies: [...graph.edges.values()],
@@ -171,7 +115,22 @@ function assertTaskReady(
   };
   const found = availabilityIn(working, current.id, ctx.availability ?? {});
   if (found?.kind === "ready") {
-    return;
+    const guarded: TaskId[] = [current.id];
+    for (const edge of graph.edges.values()) {
+      if (edge.taskId === current.id) {
+        guarded.push(edge.dependsOnId);
+      }
+    }
+    if (ctx.availability?.parentGate === true) {
+      const seen = new Set<TaskId>([current.id]);
+      let { parentId } = current;
+      while (parentId !== null && !seen.has(parentId)) {
+        seen.add(parentId);
+        guarded.push(parentId);
+        parentId = graph.tasks.get(parentId)?.parentId ?? null;
+      }
+    }
+    return withCheckedBaseline(graph, guarded);
   }
   const why =
     found?.kind === "blocked"
@@ -188,17 +147,21 @@ function assertTaskReady(
 function createTask(
   graph: TaskGraph,
   ctx: TransitionContext,
-  input: CreateTaskInput,
-  parentId: TaskId | null
+  input: ParsedCreateInput,
+  parentId: TaskId | null,
+  excludedIds?: ReadonlySet<TaskId>
 ): TransitionResult<Task> {
   const idGen = ctx.id ?? (() => crypto.randomUUID());
-  const id =
-    input.id === undefined ? freshId(graph.tasks, idGen) : taskId(input.id);
+  const id = input.id ?? freshId(graph.tasks, idGen, excludedIds);
   if (graph.tasks.has(id)) {
-    throw new TaskConflictError(`Task ${id} already exists`);
+    throw new TaskConflictError(`Task ${id} already exists`, {
+      conflict: "id",
+      taskId: id,
+    });
   }
+  let parent: Task | undefined;
   if (parentId !== null) {
-    const parent = requireTaskInGraph(graph, parentId);
+    parent = requireTaskInGraph(graph, parentId);
     if (parent.scope !== ctx.scope) {
       throw new TaskError(
         "invalid_placement",
@@ -207,28 +170,33 @@ function createTask(
     }
   }
   const path = allocatePath(graph.tasks, parentId, ctx.scope);
-  const status = input.status ?? "open";
-  const title = requireTitle(input.title);
-  const metadata = checkedMetadata(input.metadata ?? {});
-  const tags = uniqueTags(input.tags ?? []);
+  const depth = assertWithinDepth(id, path);
   const now = ctx.now();
   const created: Task = {
     createdAt: now,
-    depth: depthOfPath(path),
-    description: input.description ?? null,
+    depth,
+    description: input.description,
     id,
-    metadata,
+    metadata: input.metadata,
     parentId,
     path,
     revision: INITIAL_REVISION,
     scope: ctx.scope,
-    settledAt: isSettled(status) ? now : null,
-    status,
-    tags,
-    title,
+    settledAt: isSettled(input.status) ? now : null,
+    status: input.status,
+    tags: input.tags,
+    title: input.title,
     updatedAt: now,
   };
-  let next = putTasksInGraph(graph, [created], now);
+  const updatedRecords: Task[] = [created];
+  if (parent !== undefined && graph.originalById.has(parent.id)) {
+    updatedRecords.push({
+      ...parent,
+      revision: committedRevision(graph, parent),
+      updatedAt: now,
+    });
+  }
+  let next = putTasksInGraph(graph, updatedRecords, now);
   if (parentId !== null) {
     next = withCheckedBaseline(next, [parentId]);
   }
@@ -242,16 +210,14 @@ function patchTaskFields(
   patch: TaskFieldPatch
 ): TransitionResult<Task> {
   const current = requireTaskInGraph(graph, id);
-  const nextTitle =
-    patch.title === undefined ? current.title : requireTitle(patch.title);
+  const nextTitle = patch.title ?? current.title;
   const nextDescription =
     patch.description === undefined ? current.description : patch.description;
   const nextMetadata =
     patch.metadata === undefined
       ? current.metadata
       : patchedMetadata(current.metadata, patch.metadata);
-  const nextTags =
-    patch.tags === undefined ? current.tags : uniqueTags(patch.tags);
+  const nextTags = patch.tags ?? current.tags;
 
   const changed =
     nextTitle !== current.title ||
@@ -284,12 +250,16 @@ function transitionStatus(
   status: TaskStatus,
   options: { readonly requireReady?: boolean } = {}
 ): TransitionResult<Task> {
-  const current = requireTaskInGraph(graph, id);
+  let nextGraph = graph;
+  const current = requireTaskInGraph(nextGraph, id);
   if (options.requireReady === true) {
-    assertTaskReady(graph, ctx, current.id);
+    nextGraph = assertTaskReady(nextGraph, ctx, current.id);
   }
   if (current.status === status) {
-    return { graph: withCheckedBaseline(graph, [current.id]), value: current };
+    return {
+      graph: withCheckedBaseline(nextGraph, [current.id]),
+      value: current,
+    };
   }
   if (isSettled(current.status) && isSettled(status)) {
     throw new TaskError(
@@ -300,13 +270,13 @@ function transitionStatus(
   const now = ctx.now();
   const updated: Task = {
     ...current,
-    revision: committedRevision(graph, current),
+    revision: committedRevision(nextGraph, current),
     settledAt: isSettled(status) ? now : null,
     status,
     updatedAt: now,
   };
   return {
-    graph: putTasksInGraph(graph, [updated], now),
+    graph: putTasksInGraph(nextGraph, [updated], now),
     value: updated,
   };
 }
@@ -338,32 +308,22 @@ function moveTask(
     return { graph: withCheckedBaseline(graph, checked), value: current };
   }
   const newPath = allocatePath(graph.tasks, parentId, current.scope);
+  const movedDepth = assertWithinDepth(current.id, newPath);
   const oldPath = current.path;
   const now = ctx.now();
   const moved: Task = {
     ...current,
-    depth: depthOfPath(newPath),
+    depth: movedDepth,
     parentId,
     path: newPath,
     revision: committedRevision(graph, current),
     updatedAt: now,
   };
-  const updatedTasks: Task[] = [moved];
-  for (const candidate of graph.tasks.values()) {
-    if (candidate.id === current.id || candidate.scope !== current.scope) {
-      continue;
-    }
-    if (candidate.path.startsWith(oldPath)) {
-      const nextPath = `${newPath}${candidate.path.slice(oldPath.length)}`;
-      updatedTasks.push({
-        ...candidate,
-        depth: depthOfPath(nextPath),
-        path: nextPath,
-        revision: committedRevision(graph, candidate),
-        updatedAt: now,
-      });
-    }
-  }
+  const updatedTasks: Task[] = [
+    moved,
+    ...repathDescendants(graph, current, oldPath, newPath, now),
+    ...bumpExistingTasks(graph, [current.parentId, parentId], now),
+  ];
   let next = putTasksInGraph(graph, updatedTasks, now);
   if (parentId !== null) {
     next = withCheckedBaseline(next, [parentId]);
@@ -371,8 +331,58 @@ function moveTask(
   return { graph: next, value: moved };
 }
 
+function repathDescendants(
+  graph: TaskGraph,
+  movedRoot: Task,
+  oldPath: string,
+  newPath: string,
+  now: Timestamp
+): Task[] {
+  const updated: Task[] = [];
+  for (const candidate of graph.tasks.values()) {
+    if (
+      candidate.id === movedRoot.id ||
+      candidate.scope !== movedRoot.scope ||
+      !candidate.path.startsWith(oldPath)
+    ) {
+      continue;
+    }
+    const nextPath = `${newPath}${candidate.path.slice(oldPath.length)}`;
+    updated.push({
+      ...candidate,
+      depth: assertWithinDepth(candidate.id, nextPath),
+      path: nextPath,
+      revision: committedRevision(graph, candidate),
+      updatedAt: now,
+    });
+  }
+  return updated;
+}
+
+function touchDependencyOwner(
+  graph: TaskGraph,
+  ctx: TransitionContext,
+  task: Task,
+  guardedIds: readonly TaskId[]
+): TaskGraph {
+  if (!graph.originalById.has(task.id)) {
+    return withCheckedBaseline(graph, [task.id, ...guardedIds]);
+  }
+  const now = ctx.now();
+  const updated: Task = {
+    ...task,
+    revision: committedRevision(graph, task),
+    updatedAt: now,
+  };
+  return withCheckedBaseline(
+    putTasksInGraph(graph, [updated], now),
+    guardedIds
+  );
+}
+
 function addDependency(
   graph: TaskGraph,
+  ctx: TransitionContext,
   id: TaskId,
   dependsOnId: TaskId
 ): TransitionResult<TaskDependency> {
@@ -391,10 +401,12 @@ function addDependency(
   const key = edgeKey(edge);
   if (graph.edges.has(key)) {
     throw new TaskConflictError(
-      `Task ${task.id} already depends on ${dependsOn.id}`
+      `Task ${task.id} already depends on ${dependsOn.id}`,
+      { conflict: "dependency", taskId: task.id }
     );
   }
-  if (reaches(graph.edges, dependsOn.id, task.id)) {
+  const traversal = reaches(graph.edges, dependsOn.id, task.id);
+  if (traversal.reachable) {
     throw new TaskError(
       "cycle",
       `dependency ${task.id} -> ${dependsOn.id} would close a cycle`
@@ -402,15 +414,15 @@ function addDependency(
   }
   const edges = new Map(graph.edges);
   edges.set(key, edge);
-  const next = withCheckedBaseline({ ...graph, edges }, [
-    task.id,
-    dependsOn.id,
+  const next = touchDependencyOwner({ ...graph, edges }, ctx, task, [
+    ...traversal.visited,
   ]);
   return { graph: next, value: edge };
 }
 
 function removeDependency(
   graph: TaskGraph,
+  ctx: TransitionContext,
   id: TaskId,
   dependsOnId: TaskId
 ): TransitionResult<TaskDependency> {
@@ -426,14 +438,13 @@ function removeDependency(
   }
   const edges = new Map(graph.edges);
   edges.delete(key);
-  const next = withCheckedBaseline({ ...graph, edges }, [
-    task.id,
+  const next = touchDependencyOwner({ ...graph, edges }, ctx, task, [
     dependsOn.id,
   ]);
   return { graph: next, value: edge };
 }
 
-export function removeTask(
+export function assertRemovable(
   graph: TaskGraph,
   id: TaskId,
   expectedRevision?: Revision
@@ -452,25 +463,50 @@ export function removeTask(
       `Task ${target.id} still has ${childCount} children; move or remove them first`
     );
   }
+  return checked;
+}
+
+export function removeTask(
+  graph: TaskGraph,
+  ctx: TransitionContext,
+  id: TaskId,
+  expectedRevision?: Revision
+): TransitionResult<Task> {
+  const checked = assertRemovable(graph, id, expectedRevision);
+  const target = checked.value;
   const tasks = new Map(checked.graph.tasks);
   tasks.delete(target.id);
   const edges = new Map(checked.graph.edges);
+  const affectedIds = new Set<TaskId>();
+  if (target.parentId !== null && tasks.has(target.parentId)) {
+    affectedIds.add(target.parentId);
+  }
   for (const [key, edge] of checked.graph.edges) {
     if (edge.taskId === target.id || edge.dependsOnId === target.id) {
       edges.delete(key);
+      if (edge.dependsOnId === target.id && tasks.has(edge.taskId)) {
+        affectedIds.add(edge.taskId);
+      }
     }
   }
-  return {
-    graph: {
-      ...checked.graph,
-      edges,
-      tasks,
-    },
-    value: target,
+  let next: TaskGraph = {
+    ...checked.graph,
+    edges,
+    tasks,
   };
+  if (affectedIds.size > 0) {
+    const now = ctx.now();
+    const bumped = bumpExistingTasks(next, affectedIds, now);
+    if (bumped.length > 0) {
+      next = putTasksInGraph(next, bumped, now);
+    }
+  }
+  return { graph: next, value: target };
 }
 
-function extractFieldPatch(patch: TaskUpdatePatch): TaskFieldPatch | undefined {
+function extractFieldPatch(
+  patch: ParsedUpdateEntry
+): TaskFieldPatch | undefined {
   if (
     patch.title === undefined &&
     patch.description === undefined &&
@@ -491,15 +527,16 @@ function extractFieldPatch(patch: TaskUpdatePatch): TaskFieldPatch | undefined {
 
 function applyDependencyPatch(
   graph: TaskGraph,
+  ctx: TransitionContext,
   id: TaskId,
-  patch: TaskUpdatePatch["dependsOn"]
+  patch: ParsedDependenciesPatch | undefined
 ): TaskGraph {
   let current = graph;
   for (const depId of patch?.remove ?? []) {
-    ({ graph: current } = removeDependency(current, id, taskId(depId)));
+    ({ graph: current } = removeDependency(current, ctx, id, depId));
   }
   for (const depId of patch?.add ?? []) {
-    ({ graph: current } = addDependency(current, id, taskId(depId)));
+    ({ graph: current } = addDependency(current, ctx, id, depId));
   }
   return current;
 }
@@ -507,37 +544,35 @@ function applyDependencyPatch(
 function applyTaskUpdate(
   graph: TaskGraph,
   ctx: TransitionContext,
-  id: TaskId,
-  patch: TaskUpdatePatch
+  entry: ParsedUpdateEntry
 ): TransitionResult<Task> {
+  const { id } = entry;
   let { graph: current } = checkExpectedRevision(
     graph,
     id,
-    patch.expectedRevision
+    entry.expectedRevision
   );
   const entryCtx = withSharedEntryClock(ctx);
-  const fieldPatch = extractFieldPatch(patch);
+  const fieldPatch = extractFieldPatch(entry);
   if (fieldPatch !== undefined) {
     ({ graph: current } = patchTaskFields(current, entryCtx, id, fieldPatch));
   }
-  current = applyDependencyPatch(current, id, patch.dependsOn);
-  if (patch.parentId !== undefined) {
-    const nextParentId =
-      patch.parentId === null ? null : taskId(patch.parentId);
-    ({ graph: current } = moveTask(current, entryCtx, id, nextParentId));
+  current = applyDependencyPatch(current, entryCtx, id, entry.dependsOn);
+  if (entry.parentId !== undefined) {
+    ({ graph: current } = moveTask(current, entryCtx, id, entry.parentId));
   }
-  if (patch.status !== undefined) {
+  if (entry.status !== undefined) {
     ({ graph: current } = transitionStatus(
       current,
       entryCtx,
       id,
-      patch.status,
-      patch.requireReady === undefined
+      entry.status,
+      entry.requireReady === undefined
         ? {}
-        : { requireReady: patch.requireReady }
+        : { requireReady: entry.requireReady }
     ));
-  } else if (patch.requireReady === true) {
-    assertTaskReady(current, entryCtx, id);
+  } else if (entry.requireReady === true) {
+    current = assertTaskReady(current, entryCtx, id);
   }
   return {
     graph: current,
@@ -545,14 +580,13 @@ function applyTaskUpdate(
   };
 }
 
-function collectDeclaredKeys(inputs: readonly CreateTaskInput[]): Set<string> {
+function collectDeclaredKeys(
+  inputs: readonly ParsedCreateInput[]
+): Set<string> {
   const declaredKeys = new Set<string>();
   for (const input of inputs) {
     if (input.key === undefined) {
       continue;
-    }
-    if (input.key.length === 0) {
-      throw new TaskError("invalid_operation", "batch key must not be empty");
     }
     if (declaredKeys.has(input.key)) {
       throw new TaskError(
@@ -566,7 +600,7 @@ function collectDeclaredKeys(inputs: readonly CreateTaskInput[]): Set<string> {
 }
 
 function resolveCreateParentId(
-  input: CreateTaskInput,
+  input: ParsedCreateInput,
   keys: ReadonlyMap<string, TaskId>,
   declaredKeys: ReadonlySet<string>
 ): TaskId | null {
@@ -594,7 +628,8 @@ function resolveCreateParentId(
 
 function applyCreateDependencies(
   graph: TaskGraph,
-  inputs: readonly CreateTaskInput[],
+  ctx: TransitionContext,
+  inputs: readonly ParsedCreateInput[],
   createdIds: readonly TaskId[],
   keys: ReadonlyMap<string, TaskId>
 ): TaskGraph {
@@ -604,9 +639,9 @@ function applyCreateDependencies(
     if (id === undefined) {
       continue;
     }
-    for (const depRef of input.dependsOn ?? []) {
+    for (const depRef of input.dependsOn) {
       const resolvedDepId = keys.get(depRef) ?? taskId(depRef);
-      ({ graph: current } = addDependency(current, id, resolvedDepId));
+      ({ graph: current } = addDependency(current, ctx, id, resolvedDepId));
     }
   }
   return current;
@@ -614,18 +649,10 @@ function applyCreateDependencies(
 
 export function applyCreateBatch(
   snapshot: TaskSnapshot,
-  inputs: readonly CreateTaskInput[],
-  ctx: TransitionContext
+  inputs: readonly ParsedCreateInput[],
+  ctx: TransitionContext,
+  excludedIds?: ReadonlySet<TaskId>
 ): AppliedCommit<readonly Task[]> {
-  if (inputs.length === 0) {
-    throw new TaskError("invalid_operation", "empty create batch");
-  }
-  if (inputs.length > MAX_BATCH_SIZE) {
-    throw new TaskError(
-      "invalid_operation",
-      `create batch exceeds maximum of ${MAX_BATCH_SIZE} tasks`
-    );
-  }
   const declaredKeys = collectDeclaredKeys(inputs);
   let graph = createTaskGraph(snapshot);
   const keys = new Map<string, TaskId>();
@@ -637,7 +664,8 @@ export function applyCreateBatch(
       graph,
       ctx,
       input,
-      resolvedParentId
+      resolvedParentId,
+      excludedIds
     );
     graph = nextGraph;
     createdIds.push(created.id);
@@ -646,7 +674,7 @@ export function applyCreateBatch(
     }
   }
 
-  graph = applyCreateDependencies(graph, inputs, createdIds, keys);
+  graph = applyCreateDependencies(graph, ctx, inputs, createdIds, keys);
   const write = buildCommitWrite(graph, ctx);
   return {
     value: createdIds.map((id) => requireTaskInGraph(graph, id)),
@@ -656,23 +684,14 @@ export function applyCreateBatch(
 
 export function applyUpdateBatch(
   snapshot: TaskSnapshot,
-  updates: readonly TaskUpdateEntry[],
+  updates: readonly ParsedUpdateEntry[],
   ctx: TransitionContext
 ): AppliedCommit<readonly Task[]> {
-  if (updates.length === 0) {
-    throw new TaskError("invalid_operation", "empty update batch");
-  }
-  if (updates.length > MAX_BATCH_SIZE) {
-    throw new TaskError(
-      "invalid_operation",
-      `update batch exceeds maximum of ${MAX_BATCH_SIZE} updates`
-    );
-  }
   let graph = createTaskGraph(snapshot);
   const resultIds: TaskId[] = [];
   let batchScope: string | undefined;
   for (const entry of updates) {
-    const target = requireTaskInGraph(graph, taskId(entry.id));
+    const target = requireTaskInGraph(graph, entry.id);
     if (batchScope !== undefined && target.scope !== batchScope) {
       throw new TaskError(
         "invalid_operation",
@@ -682,16 +701,52 @@ export function applyUpdateBatch(
     batchScope = target.scope;
   }
   for (const entry of updates) {
-    const { id, ...patch } = entry;
-    const targetId = taskId(id);
-    ({ graph } = applyTaskUpdate(graph, ctx, targetId, patch));
-    resultIds.push(targetId);
+    ({ graph } = applyTaskUpdate(graph, ctx, entry));
+    resultIds.push(entry.id);
   }
   const write = buildCommitWrite(graph, ctx);
+  const committedById = new Map(
+    (write.putTasks ?? []).map((task) => [task.id, task])
+  );
   return {
-    value: resultIds.map((id) => committedTaskInGraph(graph, id)),
+    value: resultIds.map(
+      (id) =>
+        committedById.get(id) ??
+        graph.originalById.get(id) ??
+        requireTaskInGraph(graph, id)
+    ),
     write,
   };
+}
+
+function collectMembershipChangedIds(
+  graph: TaskGraph,
+  deleteTasks: readonly TaskId[],
+  putDependencies: readonly TaskDependency[],
+  deleteDependencies: readonly TaskDependency[]
+): ReadonlySet<TaskId> {
+  const changed = new Set<TaskId>([
+    ...putDependencies.map((edge) => edge.taskId),
+    ...deleteDependencies.map((edge) => edge.taskId),
+  ]);
+  const addParent = (parentId: TaskId | null | undefined) => {
+    if (parentId !== undefined && parentId !== null) {
+      changed.add(parentId);
+    }
+  };
+  for (const id of deleteTasks) {
+    addParent(graph.originalById.get(id)?.parentId);
+  }
+  for (const [id, task] of graph.tasks) {
+    const before = graph.originalById.get(id);
+    if (before === undefined) {
+      addParent(task.parentId);
+    } else if (before.parentId !== task.parentId) {
+      addParent(before.parentId);
+      addParent(task.parentId);
+    }
+  }
+  return changed;
 }
 
 function diffGraph(graph: TaskGraph): {
@@ -700,22 +755,32 @@ function diffGraph(graph: TaskGraph): {
   readonly putDependencies: readonly TaskDependency[];
   readonly putTasks: readonly Task[];
 } {
-  const putTasks: Task[] = [];
-  for (const [id, task] of graph.tasks) {
-    const before = graph.originalById.get(id);
-    if (before === undefined || !sameTaskDomain(before, task)) {
-      putTasks.push(task);
-    }
-  }
-  const deleteTasks = [...graph.originalById.keys()].filter(
-    (id) => !graph.tasks.has(id)
-  );
   const putDependencies = [...graph.edges.entries()]
     .filter(([key]) => !graph.originalEdges.has(key))
     .map(([, edge]) => edge);
   const deleteDependencies = [...graph.originalEdges.entries()]
     .filter(([key]) => !graph.edges.has(key))
     .map(([, edge]) => edge);
+  const deleteTasks = [...graph.originalById.keys()].filter(
+    (id) => !graph.tasks.has(id)
+  );
+  const membershipChangedIds = collectMembershipChangedIds(
+    graph,
+    deleteTasks,
+    putDependencies,
+    deleteDependencies
+  );
+  const putTasks: Task[] = [];
+  for (const [id, task] of graph.tasks) {
+    const before = graph.originalById.get(id);
+    if (
+      before === undefined ||
+      !sameTaskDomain(before, task) ||
+      membershipChangedIds.has(id)
+    ) {
+      putTasks.push(task);
+    }
+  }
   return { deleteDependencies, deleteTasks, putDependencies, putTasks };
 }
 
@@ -773,6 +838,30 @@ export function buildCommitWrite(
   };
 }
 
+function bumpExistingTasks(
+  graph: TaskGraph,
+  ids: Iterable<TaskId | null>,
+  now: Timestamp
+): Task[] {
+  const seen = new Set<TaskId>();
+  const bumped: Task[] = [];
+  for (const id of ids) {
+    if (id === null || seen.has(id) || !graph.originalById.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const task = graph.tasks.get(id);
+    if (task !== undefined) {
+      bumped.push({
+        ...task,
+        revision: committedRevision(graph, task),
+        updatedAt: now,
+      });
+    }
+  }
+  return bumped;
+}
+
 function committedRevision(graph: TaskGraph, task: Task): Revision {
   const original = graph.originalById.get(task.id);
   return original === undefined
@@ -780,10 +869,16 @@ function committedRevision(graph: TaskGraph, task: Task): Revision {
     : nextRevision(original.revision);
 }
 
-function committedTaskInGraph(graph: TaskGraph, id: TaskId): Task {
-  const task = requireTaskInGraph(graph, id);
-  const before = graph.originalById.get(id);
-  return before !== undefined && sameTaskDomain(before, task) ? before : task;
+function sameTags(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sameTaskDomain(before: Task, after: Task): boolean {
@@ -867,46 +962,11 @@ function withCheckedBaseline(
   return next === undefined ? graph : { ...graph, checkedRevisions: next };
 }
 
-function freshId(
-  tasks: ReadonlyMap<TaskId, Task>,
-  generate: () => string
-): TaskId {
-  const maxAttempts = 64;
-  let lastId: TaskId | undefined;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const id = formatGeneratedTaskId(generate());
-    lastId = id;
-    if (!tasks.has(id)) {
-      return id;
-    }
-  }
-  throw new TaskConflictError(`Task ${lastId ?? "unknown"} already exists`);
-}
-
-function formatGeneratedTaskId(raw: string): TaskId {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    throw new TaskError(
-      "invalid_operation",
-      "ID generator returned an empty task ID"
-    );
-  }
-  const hex = trimmed.replace(UUID_DASHES, "");
-  const isUuidV4 = UUID_HEX.test(hex) && hex[12] === "4";
-  if (trimmed.startsWith(ID_PREFIX)) {
-    return taskId(trimmed);
-  }
-  if (isUuidV4) {
-    return taskId(`${ID_PREFIX}${hex.slice(0, ID_HEX_LENGTH)}`);
-  }
-  return taskId(`${ID_PREFIX}${trimmed}`);
-}
-
 function reaches(
   edges: ReadonlyMap<string, TaskDependency>,
   from: TaskId,
   to: TaskId
-): boolean {
+): { readonly reachable: boolean; readonly visited: ReadonlySet<TaskId> } {
   const next = new Map<TaskId, TaskId[]>();
   for (const edge of edges.values()) {
     const targets = next.get(edge.taskId) ?? [];
@@ -921,7 +981,7 @@ function reaches(
       break;
     }
     if (current === to) {
-      return true;
+      return { reachable: true, visited: seen };
     }
     for (const target of next.get(current) ?? []) {
       if (!seen.has(target)) {
@@ -930,55 +990,5 @@ function reaches(
       }
     }
   }
-  return false;
-}
-
-function invalidMetadataError(error: unknown): TaskError {
-  return new TaskError(
-    "invalid_operation",
-    `metadata: ${error instanceof Error ? error.message : String(error)}`,
-    { cause: error }
-  );
-}
-
-function checkedMetadata(metadata: MetadataInput): JsonObject {
-  try {
-    return mergeMetadata<JsonObject>(metadata, undefined, {
-      label: "metadata",
-    });
-  } catch (error) {
-    throw invalidMetadataError(error);
-  }
-}
-
-function patchedMetadata(stored: JsonObject, patch: MetadataPatch): JsonObject {
-  try {
-    return mergeMetadata<JsonObject>(stored, patch, { label: "metadata" });
-  } catch (error) {
-    throw invalidMetadataError(error);
-  }
-}
-
-function uniqueTags(tags: readonly string[]): readonly string[] {
-  return [...new Set(tags)];
-}
-
-function sameTags(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function requireTitle(title: string): string {
-  const trimmed = title.trim();
-  if (trimmed.length === 0) {
-    throw new TaskError("invalid_operation", "title must not be empty");
-  }
-  return trimmed;
+  return { reachable: false, visited: seen };
 }

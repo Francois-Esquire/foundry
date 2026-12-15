@@ -58,6 +58,7 @@ export function piExtension(
 ): string {
   return `export default function(pi) {
     const key = process.env.FOUNDRY_PI_API_KEY;
+    delete process.env.FOUNDRY_PI_API_KEY;
     if (key) pi.registerProvider(${JSON.stringify(provider)}, { apiKey: key });
     ${instructions ? `pi.on("before_agent_start", () => ({ systemPrompt: ${JSON.stringify(instructions)} }));` : ""}
     const host = new Set(${JSON.stringify(tools.map((tool) => tool.name))});
