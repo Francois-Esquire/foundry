@@ -2,6 +2,7 @@ import type { ContentId } from "@foundry/artifacts";
 import { withAbort } from "@foundry/lib/abort";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { type Clock, systemClock } from "@foundry/lib/time";
+import { type ModuleAccess, transactionalCarryOver } from "../access";
 import { createBackgroundTasks, type WaitUntil } from "../background-tasks";
 import type { Installation, InstallationId, ModuleVersion } from "../domain";
 import { ModuleStoreConflictError, ModuleStoreNotFoundError } from "../errors";
@@ -12,7 +13,8 @@ import type {
   ModuleGatewaySession,
   ModuleRuntimeIdentity,
 } from "../gateway/types";
-import type { ModuleCommands } from "../modules";
+import type { ModuleAccessRequest } from "../grants";
+import type { ModuleCommands, Modules } from "../modules";
 import type { ModuleVersions } from "../version";
 import {
   type ModulePlatformRuntimeSupport,
@@ -381,42 +383,32 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       this.#assertNoPendingCleanup(input.installationId);
       const signal = this.#turnSignal(input.signal);
       signal.throwIfAborted();
-      const version = input.selection
-        ? await this.#version(installation, input.contentId)
-        : undefined;
-      const select = async () => {
-        signal.throwIfAborted();
-        if (installation.containerId !== null) {
-          await this.options.stopRetainedContainer(installation.containerId);
-        }
-        signal.throwIfAborted();
-        const generation = await this.#selectProposedVersion(input);
-        const selected = await this.#installationAt(
-          input.installationId,
-          generation
-        );
+      const changing = installation.contentId !== input.contentId;
+      const version =
+        input.selection || changing
+          ? await this.#version(installation, input.contentId)
+          : undefined;
+      const record = async () => {
+        const requests =
+          input.selection && version !== undefined
+            ? await withAbort(
+                input.selection.access.requests({ installation, version }),
+                signal
+              )
+            : undefined;
+        await this.#prepareVersionSelection(installation, changing, signal);
+        const selected = await this.#commitVersionSelection({
+          access: input.selection?.access,
+          changing,
+          installation,
+          requests,
+          version,
+        });
         this.#notifySettled(input.installationId);
         return selected;
       };
-      if (!(input.selection && version)) {
-        return select();
-      }
-      const { access, checkouts } = input.selection;
-      const record = async () => {
-        const requests = await withAbort(
-          access.requests({ installation, version }),
-          signal
-        );
-        signal.throwIfAborted();
-        await access.carryOver({
-          expectedGeneration: installation.generation,
-          installationId: installation.id,
-          requests,
-        });
-        return select();
-      };
-      return checkouts?.select
-        ? checkouts.select(version, record, signal)
+      return input.selection?.checkouts?.select && version !== undefined
+        ? input.selection.checkouts.select(version, record, signal)
         : record();
     });
   }
@@ -442,14 +434,46 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         });
         installation = await this.#current(input.installationId);
       }
-      if (installation.containerId !== null) {
-        await this.options.removeContainer(installation.containerId);
+      if (installation.status !== "idle" && installation.status !== "failed") {
+        throw supervisorError(
+          installation.status === "stopping"
+            ? "cleanup-pending"
+            : "already-active",
+          `Installation ${input.installationId} is ${installation.status}${installation.holder === null ? "" : ` under ${installation.holder}`}`
+        );
       }
-      await this.options.files.delete(input.installationId);
-      await this.options.store.deleteInstallation({
-        expectedGeneration: installation.generation,
-        installationId: input.installationId,
-      });
+      this.#assertNoPendingCleanup(input.installationId);
+      const reserved = await this.options.store.transaction(
+        async (registry) => {
+          const started = await registry.startInstallation({
+            ...this.#held(input.installationId, installation.generation),
+            by: "user",
+          });
+          return registry.stopInstallation({
+            ...this.#held(input.installationId, started.generation),
+            by: "user",
+          });
+        }
+      );
+      try {
+        if (reserved.containerId !== null) {
+          await this.options.removeContainer(reserved.containerId);
+        }
+        await this.options.files.delete(input.installationId);
+        await this.options.store.deleteInstallation({
+          expectedGeneration: reserved.generation,
+          holder: this.ownership.holder,
+          installationId: input.installationId,
+        });
+      } catch (error) {
+        await this.options.store
+          .settleInstallation({
+            ...this.#held(input.installationId, reserved.generation),
+            to: "stopped",
+          })
+          .catch(() => undefined);
+        throw error;
+      }
       this.#notifySettled(input.installationId);
     });
   }
@@ -538,6 +562,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
 
     let handle: ModuleProgramRuntimeHandle | undefined;
     let session: ModuleGatewaySession | undefined;
+    let heldGeneration = starting.generation;
     try {
       if (installation.containerId !== null) {
         await this.options.stopRetainedContainer(installation.containerId);
@@ -575,10 +600,9 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       });
       await this.#loadSelection(input.installationId, starting.generation);
       input.signal?.throwIfAborted();
-      await this.options.files.discardBackup(input.installationId);
       const activeTime = this.#now();
       const leaseExpiresAt = this.ownership.leaseExpiry(activeTime);
-      await this.options.store.settleInstallation({
+      const settled = await this.options.store.settleInstallation({
         expectedGeneration: starting.generation,
         holder: this.ownership.holder,
         installationId: input.installationId,
@@ -587,6 +611,8 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         runtimeInstanceId: handle.runtimeInstanceId,
         to: "active",
       });
+      heldGeneration = settled.generation;
+      await this.options.files.discardBackup(input.installationId);
       const active: ActiveProgramRecord = {
         handle,
         leaseExpiresAt,
@@ -604,7 +630,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       const claimStopping = () =>
         this.options.store
           .stopInstallation({
-            ...this.#held(input.installationId, starting.generation),
+            ...this.#held(input.installationId, heldGeneration),
             by: interrupted ? "release" : "failure",
           })
           .catch((claimError: unknown) =>
@@ -613,7 +639,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       let stopping = await claimStopping();
       const cleanup = this.#teardowns.record(
         input.installationId,
-        stopping?.generation ?? starting.generation,
+        stopping?.generation ?? heldGeneration,
         // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: A retryable cleanup clears each released resource from the enclosing start's state, so a retry repeats only what is still live.
         async () => {
           const failures: unknown[] = [];
@@ -858,6 +884,84 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     this.#background.track(fenceLostActiveProgram(active));
   }
 
+  async #prepareVersionSelection(
+    installation: Installation,
+    changing: boolean,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted();
+    if (installation.containerId !== null) {
+      await this.options.stopRetainedContainer(installation.containerId);
+    }
+    signal.throwIfAborted();
+    if (changing) {
+      await this.options.files.backup(installation.id);
+    }
+    signal.throwIfAborted();
+  }
+
+  async #commitVersionSelection(input: {
+    readonly access: Pick<ModuleAccess, "requests" | "carryOver"> | undefined;
+    readonly changing: boolean;
+    readonly installation: Installation;
+    readonly requests: readonly ModuleAccessRequest[] | undefined;
+    readonly version: ModuleVersion | undefined;
+  }): Promise<Installation> {
+    const { access, changing, installation, requests, version } = input;
+    const selectIn = (
+      registry: Pick<Modules, "getGatewayContext" | "selectInstallationVersion">
+    ) =>
+      changing && version !== undefined
+        ? registry.selectInstallationVersion({
+            expectedGeneration: installation.generation,
+            installationId: installation.id,
+            now: this.#now(),
+            version,
+          })
+        : installationAtIn(registry, installation.id, installation.generation);
+    if (access === undefined || requests === undefined) {
+      return selectIn(this.options.store);
+    }
+    const carryOverInTx = transactionalCarryOver(access, this.options.store);
+    if (carryOverInTx !== undefined) {
+      return this.options.store.transaction(async (registry, effects) => {
+        const next = await selectIn(registry);
+        await carryOverInTx({
+          effects,
+          expectedGeneration: next.generation,
+          installationId: next.id,
+          registry,
+          requests,
+        });
+        return next;
+      });
+    }
+    const priorVersion = changing
+      ? await this.#version(installation, installation.contentId)
+      : undefined;
+    const selected = await selectIn(this.options.store);
+    try {
+      await access.carryOver({
+        expectedGeneration: selected.generation,
+        installationId: selected.id,
+        requests,
+      });
+    } catch (error) {
+      if (priorVersion !== undefined) {
+        await this.options.store
+          .selectInstallationVersion({
+            expectedGeneration: selected.generation,
+            installationId: selected.id,
+            now: this.#now(),
+            version: priorVersion,
+          })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+    return selected;
+  }
+
   async #selectProposedVersion(input: {
     readonly installationId: InstallationId;
     readonly expectedGeneration: number;
@@ -1051,4 +1155,25 @@ function isOwnershipConflict(error: unknown): boolean {
     error instanceof ModuleStoreConflictError ||
     error instanceof ModuleStoreNotFoundError
   );
+}
+
+async function installationAtIn(
+  registry: Pick<Modules, "getGatewayContext">,
+  installationId: InstallationId,
+  expectedGeneration: number
+): Promise<Installation> {
+  const context = await registry.getGatewayContext(installationId);
+  if (context === null) {
+    throw supervisorError(
+      "installation-not-found",
+      `Installation ${installationId} was not found`
+    );
+  }
+  if (context.installation.generation !== expectedGeneration) {
+    throw supervisorError(
+      "stale-generation",
+      `Installation generation is ${context.installation.generation}, not ${expectedGeneration}`
+    );
+  }
+  return context.installation;
 }

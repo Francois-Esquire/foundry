@@ -269,7 +269,7 @@ describe("platform", () => {
     expect((await h.context())?.grants).toEqual([]);
   });
 
-  it("loses a changed Grant even when recording the selection fails, and restores the checkout", async () => {
+  it("keeps existing Grants and restores the checkout when recording the selection fails", async () => {
     const h = await approved();
     await h.checkouts.ensure({ version: h.v1 });
     const v2 = await h.publish("2.0.0", [weatherRequest(["Rome"])]);
@@ -285,8 +285,51 @@ describe("platform", () => {
     ).rejects.toThrow("store unavailable");
 
     expect((await h.row())?.contentId).toBe(h.v1.contentId);
-    expect((await h.context())?.grants).toEqual([]);
+    expect(await grantsOf(h)).toEqual([WEATHER]);
     expect(await h.checkedOutTag()).toBe(tag("1.0.0"));
+  });
+
+  it("keeps existing Grants when version selection aborts or fails before committing", async () => {
+    const h = await approved();
+    await h.checkouts.ensure({ version: h.v1 });
+    const v2 = await h.publish("2.0.0", [weatherRequest(["Rome"])]);
+
+    const caller = new AbortController();
+    h.files.once("backup", () => {
+      caller.abort(new Error("caller cancelled"));
+      return Promise.resolve();
+    });
+    await expect(
+      h.installations.selectVersion({
+        installation: h.installation,
+        signal: caller.signal,
+        version: v2,
+      }),
+      "aborted before commit"
+    ).rejects.toThrow("caller cancelled");
+    expect((await h.row())?.contentId, "aborted keeps version").toBe(
+      h.v1.contentId
+    );
+    expect(await grantsOf(h), "aborted keeps Grants").toEqual([WEATHER]);
+    expect(await h.checkedOutTag(), "aborted restores checkout").toBe(
+      tag("1.0.0")
+    );
+
+    h.files.once("backup", () => Promise.reject(new Error("backup failed")));
+    await expect(
+      h.installations.selectVersion({
+        installation: h.installation,
+        version: v2,
+      }),
+      "backup failed"
+    ).rejects.toThrow("backup failed");
+    expect((await h.row())?.contentId, "backup failure keeps version").toBe(
+      h.v1.contentId
+    );
+    expect(await grantsOf(h), "backup failure keeps Grants").toEqual([WEATHER]);
+    expect(await h.checkedOutTag(), "backup failure restores checkout").toBe(
+      tag("1.0.0")
+    );
   });
 
   it("still settles a failed start idle when its failure claim first hits a store error", async () => {

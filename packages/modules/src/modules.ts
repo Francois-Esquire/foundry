@@ -39,7 +39,6 @@ import {
   mapPageErrors,
   ownedInput,
   PAGE_SHAPE as PAGE,
-  TARGET_SHAPE as TARGET,
   TRANSITION_SHAPE as TRANSITION,
   VERSION_SHAPE as VERSION,
   withoutTransaction,
@@ -150,6 +149,7 @@ export interface SetInstallationContainerIdInput
 
 export interface DeleteInstallationInput {
   readonly expectedGeneration: number;
+  readonly holder?: string;
   readonly installationId: InstallationId;
 }
 
@@ -263,53 +263,58 @@ export class Modules {
     const txDurability = rollsBack ? "host" : this.durability;
     let result: T;
     try {
-      result = await this.#exclusive(async (store) => {
-        if (store.openAuthorizationStore !== undefined) {
-          const txAuth = this.authorization.within(
-            store.openAuthorizationStore(),
-            effects
-          );
+      if (
+        this.#store.openAuthorizationStore === undefined &&
+        this.#authorizationStore?.transaction !== undefined
+      ) {
+        // Keep the separate auth tx outside the module store tx so a module store commit failure rolls auth back too.
+        result = await this.#authorizationStore.transaction((txAuthStore) =>
+          this.#exclusive((store) => {
+            const txAuth = this.authorization.within(txAuthStore, effects);
+            return work(
+              Modules.#boundTo(
+                store,
+                txDurability,
+                this.#artifactOfContent,
+                txAuth
+              ),
+              effects
+            );
+          })
+        );
+      } else {
+        result = await this.#exclusive(async (store) => {
+          if (store.openAuthorizationStore !== undefined) {
+            const txAuth = this.authorization.within(
+              store.openAuthorizationStore(),
+              effects
+            );
+            return await work(
+              Modules.#boundTo(
+                store,
+                txDurability,
+                this.#artifactOfContent,
+                txAuth
+              ),
+              effects
+            );
+          }
+          if (rollsBack) {
+            throw new TypeError(
+              "Modules.transaction() requires an authorizationStore (or store.openAuthorizationStore) to guarantee atomic rollback."
+            );
+          }
           return await work(
             Modules.#boundTo(
               store,
               txDurability,
               this.#artifactOfContent,
-              txAuth
+              this.authorization
             ),
             effects
           );
-        }
-        if (this.#authorizationStore?.transaction !== undefined) {
-          return await this.#authorizationStore.transaction(
-            async (txAuthStore) => {
-              const txAuth = this.authorization.within(txAuthStore, effects);
-              return await work(
-                Modules.#boundTo(
-                  store,
-                  txDurability,
-                  this.#artifactOfContent,
-                  txAuth
-                ),
-                effects
-              );
-            }
-          );
-        }
-        if (rollsBack) {
-          throw new TypeError(
-            "Modules.transaction() requires an authorizationStore (or store.openAuthorizationStore) to guarantee atomic rollback."
-          );
-        }
-        return await work(
-          Modules.#boundTo(
-            store,
-            txDurability,
-            this.#artifactOfContent,
-            this.authorization
-          ),
-          effects
-        );
-      });
+        });
+      }
     } catch (error) {
       open = false;
       if (!rollsBack) {
@@ -692,14 +697,22 @@ export class Modules {
   }
 
   async deleteInstallation(input: DeleteInstallationInput): Promise<void> {
-    const owned = ownedInput<DeleteInstallationInput>(input, TARGET);
+    const owned = ownedInput<DeleteInstallationInput>(input, DELETE_TARGET);
     if (BOUND.has(this)) {
       const { installation } = atGeneration(
         await this.#store.getInstallation(owned.installationId),
         owned.installationId,
         owned.expectedGeneration
       );
-      if (installation.status !== "idle" && installation.status !== "failed") {
+      const heldForDelete =
+        owned.holder !== undefined &&
+        installation.status === "stopping" &&
+        installation.holder === owned.holder;
+      if (
+        installation.status !== "idle" &&
+        installation.status !== "failed" &&
+        !heldForDelete
+      ) {
         throw notFrom(installation, "delete");
       }
       await this.authorization.revoke(
@@ -868,6 +881,11 @@ function atGeneration(
 }
 
 const HELD = { ...TRANSITION, holder: "value" } as const;
+const DELETE_TARGET = {
+  expectedGeneration: "value",
+  holder: "value",
+  installationId: "value",
+} as const;
 const HELD_LEASE = { ...HELD, by: "value", leaseExpiresAt: "value" } as const;
 
 function notFrom(

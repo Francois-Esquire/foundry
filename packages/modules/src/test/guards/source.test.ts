@@ -32,6 +32,10 @@ import {
   requireModuleSettings,
   resolveModuleSettings,
 } from "@foundry/modules";
+import {
+  createModuleCapabilityCatalog,
+  type ModuleCapabilityRegistration,
+} from "@foundry/modules/gateway";
 import { MemoryModuleStore } from "@foundry/modules/store/memory";
 import { SqliteModuleStore } from "@foundry/modules/store/sqlite";
 import { containerSpecSchema } from "@foundry/sandbox";
@@ -533,6 +537,101 @@ describe("source", () => {
     ]);
     expect(created[0].artifactId).toBe(created[1].artifactId);
     expect((await artifacts.list()).items).toHaveLength(2);
+  });
+
+  it("never deadlocks when create runs concurrently with saveWorkspaceSource or publish", async () => {
+    const { artifacts, store } = await project();
+    const delay = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    const within = <T>(promise: Promise<T>, ms = 1000): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`deadlocked after ${ms}ms`)), ms)
+        ),
+      ]);
+    let onStoreTx: (() => void) | undefined;
+    const baseStore = faultySourceRegistry(store, () => ({}));
+    const delayedStore: ModuleUnit<"getModule" | "registerModule"> = {
+      ...baseStore,
+      transaction<T>(
+        work: (
+          registry: Pick<Modules, "getModule" | "registerModule">,
+          effects: Parameters<Parameters<Modules["transaction"]>[0]>[1]
+        ) => Promise<T>
+      ): Promise<T> {
+        return store.transaction(async (inner, effects) => {
+          onStoreTx?.();
+          await delay(15);
+          return work(inner, effects);
+        });
+      },
+    };
+    const projects = createModuleProjects({ artifacts, store: delayedStore });
+
+    const opened = await projects.workspaceSource({ moduleId: id });
+    const buildableSource = {
+      ...source,
+      "foundry.module.json": JSON.stringify({
+        ...VALID_MANIFEST,
+        program: { entry: "outputs/packages/server/dist/index.js" },
+      }),
+      "src/index.ts": "export const saved = true;",
+    };
+    const enteredSave = Promise.withResolvers<void>();
+    onStoreTx = () => {
+      onStoreTx = undefined;
+      enteredSave.resolve();
+    };
+    const creatingForSave = projects.create({
+      id: moduleIdSchema.parse("concurrent-save"),
+      name: "Concurrent Save",
+      source,
+    });
+    await enteredSave.promise;
+    const saving = projects.saveWorkspaceSource({
+      expected: opened.binding,
+      moduleId: id,
+      source: buildableSource,
+    });
+    const [createdSave, savedBinding] = await within(
+      Promise.all([creatingForSave, saving])
+    );
+    expect(createdSave.idempotent, "create during save").toBe(false);
+    expect(savedBinding.contentId, "save landed").toBe(
+      opened.binding.contentId
+    );
+
+    const catalog = createModuleCapabilityCatalog({
+      generation: 1,
+      registrations: [] as readonly ModuleCapabilityRegistration[],
+    });
+    const enteredPublish = Promise.withResolvers<void>();
+    onStoreTx = () => {
+      onStoreTx = undefined;
+      enteredPublish.resolve();
+    };
+    const creatingForPublish = projects.create({
+      id: moduleIdSchema.parse("concurrent-publish"),
+      name: "Concurrent Publish",
+      source,
+    });
+    await enteredPublish.promise;
+    const publishing = projects.publish({
+      catalog,
+      expected: savedBinding,
+      moduleId: id,
+      outputs: { "packages/server/dist/index.js": new Uint8Array([1]) },
+      source: buildableSource,
+      tag: "1.0.0",
+    });
+    const [createdPublish, published] = await within(
+      Promise.all([creatingForPublish, publishing])
+    );
+    expect(createdPublish.idempotent, "create during publish").toBe(false);
+    expect(published.version.tag, "publish landed").toBe("1.0.0");
   });
 
   it("persists incomplete or manifest-less edits in place without cutting a version", async () => {

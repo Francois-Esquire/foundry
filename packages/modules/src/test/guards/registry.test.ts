@@ -404,6 +404,47 @@ describe("registry", () => {
         );
       }
     );
+
+    it("rolls back a separate authorization transaction when a non-SQLite store transaction fails at commit", async () => {
+      const memory = new MemoryModuleStore();
+      const control: { failCommit: boolean } = { failCommit: false };
+      const failingCommit: ModuleStore = {
+        commit: (write) => memory.commit(write),
+        getInstallation: (id) => memory.getInstallation(id),
+        getManifest: (contentId) => memory.getManifest(contentId),
+        getModule: (id) => memory.getModule(id),
+        listInstallations: (query) => memory.listInstallations(query),
+        listManifests: (query) => memory.listManifests(query),
+        listModules: (query) => memory.listModules(query),
+        transaction: (work) =>
+          memory.transaction(async (view) => {
+            const result = await work(view);
+            if (control.failCommit) {
+              throw new Error("store commit failed");
+            }
+            return result;
+          }),
+      };
+      const { installation, registry } = await granted(failingCommit);
+      control.failCommit = true;
+
+      await expect(
+        registry.deleteInstallation({
+          expectedGeneration: installation.generation,
+          installationId: installation.id,
+        }),
+        "commit failure"
+      ).rejects.toThrow("store commit failed");
+
+      const context = await registry.getGatewayContext(installation.id);
+      expect(context?.installation.id, "installation kept").toBe(
+        installation.id
+      );
+      expect(
+        context?.grants.map((grant) => grant.capability).sort(),
+        "grants rolled back with store"
+      ).toEqual([NEWS_READ, WEATHER_READ]);
+    });
   });
 
   describe("Module retirement", () => {
