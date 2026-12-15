@@ -444,6 +444,23 @@ describe("provider usage cache and report", () => {
       usage.share("missing", "weekly"),
       "unknown share rejects asynchronously"
     ).rejects.toThrow("missing");
+
+    allowed = true;
+    const directInFlight = usage.query("claude-code");
+    expect(limitReads, "direct query started when re-enabled").toBe(2);
+    expect(observedSignal?.aborted, "direct query signal active").toBe(false);
+    allowed = false;
+    const directBlocked = await usage.query("claude-code");
+    expect(
+      observedSignal?.aborted,
+      "direct in-flight usage query signal aborted when access disabled"
+    ).toBe(true);
+    expect(directBlocked.unsupported).toContain("disabled");
+    releaseLimits?.();
+    const directSettled = await directInFlight;
+    expect(directSettled.unsupported).toContain("disabled");
+    expect(directSettled.identity).toBeUndefined();
+    expect(limitReads, "blocked retry triggered no additional read").toBe(2);
   });
 
   it("keeps a fresh cache intact when an earlier aborted read settles after re-enabling", async () => {

@@ -1104,4 +1104,108 @@ describe("the node file system", () => {
     ).rejects.toBe(createReason);
     expect(createCalls, "createFile not invoked").toBe(0);
   });
+
+  it("blocks .git and .foundry across scans and reads/writes, rejects internal intermediate symlinks, and enforces expectedDigest and mode mask on replaceFile", async () => {
+    const { root, workspace } = await hosted({
+      ".foundry/state.json": '{"secret":true}',
+      ".git/config": "[core]\n\trepositoryformatversion = 0\n",
+      ".gitignore": "!.git/\n!.git/config\n!.foundry/\n!.foundry/state.json\n",
+      "real/note.txt": "hello",
+    });
+
+    expect(
+      (await workspace.files()).map((f) => f.path),
+      "!.git/ and !.foundry/ in .gitignore cannot un-ignore baseline metadata"
+    ).toEqual([".gitignore", "real/note.txt"]);
+
+    for (const forbidden of [
+      ".git",
+      ".git/config",
+      ".GIT/config",
+      ".Git/hooks/pre-commit",
+      ".git./config",
+      ".git/hooks/pre-commit",
+    ]) {
+      await expect(
+        workspace.readBytes(forbidden),
+        `readBytes rejects ${forbidden}`
+      ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+      await expect(
+        workspace.readText(forbidden),
+        `readText rejects ${forbidden}`
+      ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+      await expect(
+        workspace.write(forbidden, "pwned"),
+        `write rejects ${forbidden}`
+      ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+      expect(
+        await workspace.createFile({ path: forbidden, text: "pwned" }),
+        `createFile rejects ${forbidden}`
+      ).toMatchObject({ kind: "failed" });
+    }
+
+    await symlink(join(root, "real"), join(root, "alias"));
+    await expect(
+      workspace.readBytes("alias/note.txt"),
+      "internal intermediate symlink rejected even with realpath"
+    ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+    await expect(
+      workspace.write("alias/note.txt", "overwrite"),
+      "write through internal intermediate symlink rejected"
+    ).rejects.toBeInstanceOf(InvalidWorkspaceInputError);
+
+    const filePath = join(root, "real", "note.txt");
+    if (process.platform !== "win32") {
+      await chmod(filePath, 0o4755);
+    }
+    await nodeFileSystem.replaceFile(
+      filePath,
+      new TextEncoder().encode("updated"),
+      await digestOf("hello")
+    );
+    if (process.platform !== "win32") {
+      const info = await lstat(filePath);
+      // biome-ignore lint/suspicious/noBitwiseOperators: Verify SUID/SGID/sticky bits are stripped.
+      expect(info.mode & 0o7000, "special permission bits stripped").toBe(0);
+    }
+
+    await expect(
+      nodeFileSystem.replaceFile(
+        filePath,
+        new TextEncoder().encode("stale"),
+        await digestOf("hello")
+      ),
+      "replaceFile rejects mismatched expectedDigest"
+    ).rejects.toThrow("Storage changed before replacement");
+    expect(
+      await readFile(filePath, "utf8"),
+      "file unchanged after digest conflict"
+    ).toBe("updated");
+
+    const currentDigest = await digestOf("updated");
+    const outcomes = await Promise.allSettled([
+      nodeFileSystem.replaceFile(
+        filePath,
+        new TextEncoder().encode("winner-a"),
+        currentDigest
+      ),
+      nodeFileSystem.replaceFile(
+        filePath,
+        new TextEncoder().encode("winner-b"),
+        currentDigest
+      ),
+    ]);
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+    const rejected = outcomes.filter((o) => o.status === "rejected");
+    expect(
+      fulfilled,
+      "exactly one concurrent replaceFile succeeds"
+    ).toHaveLength(1);
+    expect(rejected, "the other concurrent replaceFile conflicts").toHaveLength(
+      1
+    );
+    expect(["winner-a", "winner-b"], "winning replacement persisted").toContain(
+      await readFile(filePath, "utf8")
+    );
+  });
 });

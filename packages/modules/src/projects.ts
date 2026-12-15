@@ -136,18 +136,22 @@ export function createModuleProjects(options: {
     throw error;
   }
 
-  async function requireArtifact(
-    moduleId: ModuleId,
-    reader: Pick<ArtifactOperations, "get"> = artifacts
-  ) {
+  async function requireModule(moduleId: ModuleId) {
     const module = await store.getModule(moduleId);
     if (module === null) {
       throw new ModuleProjectError(`Module ${moduleId} is not registered`);
     }
+    return module;
+  }
+
+  async function requireArtifact(
+    module: Module,
+    reader: Pick<ArtifactOperations, "get"> = artifacts
+  ) {
     const artifact = await reader.get(module.artifactId);
     if (artifact?.type !== MODULE_MIME || !isUsableContent(artifact.content)) {
       throw new ModuleProjectError(
-        `Module ${moduleId} has no authored Content`
+        `Module ${module.id} has no authored Content`
       );
     }
     return { artifact, content: artifact.content, module };
@@ -209,11 +213,9 @@ export function createModuleProjects(options: {
           `This release cannot run on this host: ${unsupported.map((fact) => fact.detail).join("; ")}`
         );
       }
+      const module = await requireModule(input.moduleId);
       return artifacts.transaction(async (scoped) => {
-        const { artifact, content, module } = await requireArtifact(
-          input.moduleId,
-          scoped
-        );
+        const { artifact, content } = await requireArtifact(module, scoped);
         if (
           !sameModuleSourceBinding(bindingOf(artifact, content), input.expected)
         ) {
@@ -263,8 +265,9 @@ export function createModuleProjects(options: {
       metadata,
     }: Parameters<ModuleProjects["saveWorkspaceSource"]>[0]) {
       const entries = admittedSourceFiles(source);
+      const module = await requireModule(moduleId);
       return artifacts.transaction(async (scoped) => {
-        const { artifact, content } = await requireArtifact(moduleId, scoped);
+        const { artifact, content } = await requireArtifact(module, scoped);
         if (!sameModuleSourceBinding(bindingOf(artifact, content), expected)) {
           throw new ModuleStoreConflictError(
             "Module source changed since this workspace opened; reopen before saving"
@@ -298,7 +301,8 @@ export function createModuleProjects(options: {
     async workspaceSource({
       moduleId,
     }: Parameters<ModuleProjects["workspaceSource"]>[0]) {
-      const { artifact, content } = await requireArtifact(moduleId);
+      const module = await requireModule(moduleId);
+      const { artifact, content } = await requireArtifact(module);
       const source = new Map<string, string>();
       for (const [path, entry] of Object.entries(content.tree)) {
         if (!path.startsWith(SOURCE_PREFIX)) {

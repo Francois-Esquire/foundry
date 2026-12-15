@@ -1,7 +1,7 @@
+import type { JsonValue } from "@foundry/lib/json";
 import type { Schedule, Scope } from "effect";
 
 import { Clock, Effect, HashMap, Option, Ref } from "effect";
-import { z } from "zod";
 import { type ClockNow, isoTimestamp } from "../clock";
 import {
   isControlSignal,
@@ -14,12 +14,28 @@ import {
   runEffectPromise,
 } from "../effect-interop";
 import { isJsonValue } from "../json-value";
+import { defineOwnEntry, getOwnEntry } from "../own-entry";
 import { parseDuration, toSchedule } from "../retry-schedule";
 import type { Step, StepContext } from "../step";
+import {
+  computeSuspensionKey,
+  digestStepInput,
+  matchesInputDigest,
+  parseSuspensionOccurrenceKey,
+  resolveOccurrenceIdentity,
+  type SuspensionResolveOptions,
+  suspensionOccurrenceKey,
+} from "../suspension-key";
 import type { Bail, Duration, RetryPolicy, Unsubscribe } from "../types";
-import { isBail, isNonSerializableValueError, StepBailError } from "../types";
+import {
+  isBail,
+  isNonSerializableValueError,
+  isStepBailError,
+  StepBailError,
+} from "../types";
 import type { Channels, SuspensionRequest, SuspensionState } from "./channels";
 import type { Composer, ParallelEntry, ParallelOptions } from "./composer";
+import type { StepSnapshot } from "./snapshot";
 
 // biome-ignore lint/performance/noBarrelFile: Preserve SuspendSignal compatibility exports from slices/executable.
 export { isSuspendSignal, SuspendSignal } from "../control-signals";
@@ -46,54 +62,46 @@ export interface TurnHooks {
   readonly shouldYield?: () => boolean;
 }
 
-export function suspensionOccurrenceKey(
-  stepPath: readonly string[],
-  name: string,
-  occurrence: number,
-  correlationId?: string
-): string {
-  return correlationId === undefined
-    ? JSON.stringify([stepPath, name, occurrence])
-    : JSON.stringify([stepPath, name, occurrence, correlationId]);
-}
-
-export interface SuspensionOccurrence {
-  readonly correlationId?: string;
-  readonly name: string;
-  readonly occurrence: number;
-  readonly stepPath: readonly string[];
-}
-
-const SuspensionOccurrenceKeySchema = z.union([
-  z.tuple([z.array(z.string()), z.string(), z.number().int().nonnegative()]),
-  z.tuple([
-    z.array(z.string()),
-    z.string(),
-    z.number().int().nonnegative(),
-    z.string(),
-  ]),
-]);
-
-export function parseSuspensionOccurrenceKey(
-  key: string
-): SuspensionOccurrence | undefined {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(key);
-  } catch {
-    return;
+function createLinkedAbortController(parentSignal: AbortSignal): {
+  readonly controller: AbortController;
+  readonly detach: () => void;
+} {
+  const controller = new AbortController();
+  if (parentSignal.aborted) {
+    controller.abort(parentSignal.reason);
+    return { controller, detach: () => undefined };
   }
-  const parsed = SuspensionOccurrenceKeySchema.safeParse(decoded);
-  if (!parsed.success) {
-    return;
-  }
-  const [stepPath, name, occurrence, correlationId] = parsed.data;
-  return {
-    ...(correlationId === undefined ? {} : { correlationId }),
-    name,
-    occurrence,
-    stepPath,
+  const propagateAbort = (): void => {
+    if (!controller.signal.aborted) {
+      controller.abort(parentSignal.reason);
+    }
   };
+  const detach = (): void => {
+    parentSignal.removeEventListener("abort", propagateAbort);
+  };
+  parentSignal.addEventListener("abort", propagateAbort, { once: true });
+  controller.signal.addEventListener("abort", detach, { once: true });
+  return { controller, detach };
+}
+
+function freezeJsonSnapshot<T extends JsonValue>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return Object.freeze(
+      value.map((item) => freezeJsonSnapshot(item))
+    ) as unknown as T;
+  }
+  const clone: Record<string, JsonValue> = {};
+  const source = value as Readonly<Record<string, JsonValue>>;
+  for (const key of Object.keys(source)) {
+    const entry = source[key];
+    if (entry !== undefined) {
+      defineOwnEntry(clone, key, freezeJsonSnapshot(entry));
+    }
+  }
+  return Object.freeze(clone) as unknown as T;
 }
 
 export interface Witness {
@@ -161,8 +169,12 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
 
   readonly config: ExecutableConfig;
   readonly #controller: AbortController;
+  readonly #detachParentAbort: () => void;
   readonly #disarmScopeAbort: () => void;
   readonly #now: ClockNow;
+  readonly #captureParentAttempt: (() => Set<string> | undefined) | undefined;
+  #activeAttemptChildren: Set<string> | undefined;
+  #activeAttemptSignal: AbortSignal | undefined;
   readonly #resolutions: Ref.Ref<HashMap.HashMap<string, unknown>>;
   readonly #turnHooks: { current: TurnHooks | undefined };
 
@@ -173,8 +185,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     context: X;
     config: ExecutableConfig;
     controller: AbortController;
+    detachParentAbort?: () => void;
     disarmScopeAbort: () => void;
     now: ClockNow;
+    captureParentAttempt?: () => Set<string> | undefined;
     resolutions: Ref.Ref<HashMap.HashMap<string, unknown>>;
     turnHooks: { current: TurnHooks | undefined };
   }) {
@@ -184,8 +198,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     this.context = args.context;
     this.config = args.config;
     this.#controller = args.controller;
+    this.#detachParentAbort = args.detachParentAbort ?? (() => undefined);
     this.#disarmScopeAbort = args.disarmScopeAbort;
     this.#now = args.now;
+    this.#captureParentAttempt = args.captureParentAttempt;
     this.#resolutions = args.resolutions;
     this.#turnHooks = args.turnHooks;
   }
@@ -247,20 +263,34 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     return afterStep === undefined ? Effect.void : afterStep(this.path);
   }
 
+  /** @internal */
+  detachParentAbort(): void {
+    this.#detachParentAbort();
+  }
+
   fork<NewI = unknown>(args: {
     name: string;
     input?: NewI;
     config?: Partial<ExecutableConfig>;
+    pathSegment?: string;
+    useAttemptSignal?: boolean;
   }): Executable<NewI, X> {
+    const parentSignal =
+      args.useAttemptSignal === true && this.#activeAttemptSignal !== undefined
+        ? this.#activeAttemptSignal
+        : this.#controller.signal;
+    const { controller, detach } = createLinkedAbortController(parentSignal);
     return new Executable({
+      captureParentAttempt: () => this.#activeAttemptChildren,
       config: { blocking: false, maxAttempts: 1, ...args.config },
       context: { ...this.context, name: args.name },
-      controller: this.#controller,
+      controller,
+      detachParentAbort: detach,
       disarmScopeAbort: this.#disarmScopeAbort,
       input: resolveInput(args.input, this.input as unknown as NewI),
       name: args.name,
       now: this.#now,
-      path: [...this.path, args.name],
+      path: [...this.path, args.pathSegment ?? args.name],
       resolutions: this.#resolutions,
       turnHooks: this.#turnHooks,
     });
@@ -330,32 +360,37 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     const ref = this.#resolutions;
     const readNow = this.#now;
     const originPath = [...this.path];
-    const key = suspensionOccurrenceKey(
-      originPath,
-      args.name,
-      occurrence,
-      args.correlationId
-    );
-    const request = args.request ?? args.meta ?? null;
-    if (!isJsonValue(request)) {
+    const rawRequest = args.request ?? args.meta ?? null;
+    if (!isJsonValue(rawRequest)) {
       return Effect.fail(
         new Error("Suspension request must be a finite, acyclic JSON value")
       );
     }
+    const request = freezeJsonSnapshot(rawRequest);
     const kind = args.kind ?? "external";
     return Effect.gen(function* () {
+      const key = yield* computeSuspensionKey({
+        ...(args.bindRequest === undefined
+          ? {}
+          : { bindRequest: args.bindRequest }),
+        ...(args.correlationId === undefined
+          ? {}
+          : { correlationId: args.correlationId }),
+        kind,
+        name: args.name,
+        occurrence,
+        request,
+        stepPath: originPath,
+      });
       const map = yield* Ref.get(ref);
       const exact = HashMap.get(map, key) as Option.Option<T>;
       if (Option.isSome(exact)) {
         return exact.value;
       }
-      if (kind !== "approval" && args.correlationId === undefined) {
-        const existing = HashMap.get(map, args.name) as Option.Option<T>;
-        if (Option.isSome(existing)) {
-          return existing.value;
-        }
-      }
       const suspension: SuspensionState = {
+        ...(args.bindRequest === undefined
+          ? {}
+          : { bindRequest: args.bindRequest }),
         ...(args.correlationId === undefined
           ? {}
           : { correlationId: args.correlationId }),
@@ -368,12 +403,21 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         stepPath: originPath,
         suspendedAt: isoTimestamp(readNow),
       };
-      return yield* Effect.fail(new SuspendSignal(suspension, originPath));
+      return yield* Effect.fail(new SuspendSignal(suspension, originPath, key));
     });
   }
 
-  resolve(name: string, value: unknown): Effect.Effect<void> {
-    return Ref.update(this.#resolutions, HashMap.set(name, value));
+  /** @internal */
+  resolveKey(key: string, value: unknown): Effect.Effect<void> {
+    return Ref.update(this.#resolutions, HashMap.set(key, value));
+  }
+
+  resolve(name: string, value: unknown): Effect.Effect<string> {
+    const key =
+      parseSuspensionOccurrenceKey(name) === undefined
+        ? suspensionOccurrenceKey(this.path, name, 0)
+        : name;
+    return this.resolveKey(key, value).pipe(Effect.as(key));
   }
 
   resolveOccurrence(
@@ -381,13 +425,20 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     name: string,
     occurrence: number,
     value: unknown,
-    correlationId?: string
-  ): Effect.Effect<void> {
-    return Ref.update(
-      this.#resolutions,
-      HashMap.set(
-        suspensionOccurrenceKey(stepPath, name, occurrence, correlationId),
-        value
+    correlationIdOrOptions?: string | SuspensionResolveOptions,
+    options?: SuspensionResolveOptions
+  ): Effect.Effect<string, Error> {
+    const resolutions = this.#resolutions;
+    return resolveOccurrenceIdentity(
+      stepPath,
+      name,
+      occurrence,
+      correlationIdOrOptions,
+      options
+    ).pipe(
+      Effect.flatMap(computeSuspensionKey),
+      Effect.flatMap((key) =>
+        Ref.update(resolutions, HashMap.set(key, value)).pipe(Effect.as(key))
       )
     );
   }
@@ -400,13 +451,50 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
     const self = this;
     const stepMode = opts?.stepMode ?? false;
     const effectiveInput: unknown = resolveInput(opts?.input, self.input);
+    const parentAttemptChildren = self.#captureParentAttempt?.();
 
-    const drainChildren = (propagate: boolean): Effect.Effect<void, Error> =>
+    const isChildSettledOrHandled = (
+      attemptChildren: ReadonlySet<string>,
+      key: string,
+      persistedChild: StepSnapshot | undefined,
+      childInput: unknown
+    ): boolean => {
+      if (attemptChildren.has(key)) {
+        return true;
+      }
+      if (persistedChild === undefined) {
+        return false;
+      }
+      if (persistedChild.status === "complete") {
+        if (!step.snapshot.canReplayComplete(key)) {
+          return false;
+        }
+        return matchesInputDigest(
+          persistedChild.inputDigest,
+          digestStepInput(childInput)
+        );
+      }
+      return (
+        persistedChild.status === "skipped" ||
+        persistedChild.status === "aborted"
+      );
+    };
+
+    const drainChildren = (
+      attemptChildren: ReadonlySet<string>
+    ): Effect.Effect<void, Error> =>
       Effect.gen(function* () {
         for (const child of step.children) {
           const stateNow = yield* step.snapshot.current;
-          const persistedChild = stateNow.steps[child.path.join(".")];
-          if (persistedChild && persistedChild.status !== "pending") {
+          const key = child.path.join(".");
+          if (
+            isChildSettledOrHandled(
+              attemptChildren,
+              key,
+              getOwnEntry(stateNow.steps, key),
+              child.input
+            )
+          ) {
             continue;
           }
           const runChild = child.executable.drive(
@@ -414,20 +502,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
             child,
             { stepMode: true }
           );
-          if (propagate) {
-            const childResult = yield* runChild;
-            if (isBail(childResult)) {
-              return yield* Effect.fail(
-                new StepBailError(child.name, childResult)
-              );
-            }
-          } else {
-            yield* runChild.pipe(
-              Effect.catchIf(
-                (err) =>
-                  !(isControlSignal(err) || isNonSerializableValueError(err)),
-                () => Effect.void
-              )
+          const childResult = yield* runChild;
+          if (isBail(childResult)) {
+            return yield* Effect.fail(
+              new StepBailError(child.name, childResult)
             );
           }
         }
@@ -435,7 +513,10 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
 
     const suspensionOccurrences = new Map<string, number>();
 
-    const buildCtx = (): StepContext<unknown, O> => {
+    const buildCtx = (
+      attemptSignal: AbortSignal,
+      attemptChildren: ReadonlySet<string>
+    ): StepContext<unknown, O> => {
       const base = {
         ...step.context,
         ...(opts?.ctxExtension ?? {}),
@@ -469,7 +550,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         resultOf: <T = unknown>(name: string): T | undefined => {
           const state = Effect.runSync(step.snapshot.current);
           for (const key of lookupKeys(step.path, name)) {
-            if (key in state.results) {
+            if (Object.hasOwn(state.results, key)) {
               return state.results[key] as T;
             }
           }
@@ -488,14 +569,14 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
             initialInput,
             name
           ),
-        signal: self.signal,
+        signal: attemptSignal,
         get state() {
           return Effect.runPromise(step.snapshot.current);
         },
         statusOf: (name: string) => {
           const state = Effect.runSync(step.snapshot.current);
           for (const key of lookupKeys(step.path, name)) {
-            const rec = state.steps[key];
+            const rec = getOwnEntry(state.steps, key);
             if (rec) {
               return rec.status;
             }
@@ -516,7 +597,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         write: step.write.bind(step),
         ...(stepMode
           ? {
-              next: () => runEffectPromise(drainChildren(true)),
+              next: () => runEffectPromise(drainChildren(attemptChildren)),
               pipe: <T>(source: ReadableStream<T> | AsyncIterable<T>) =>
                 step.pipe(source),
             }
@@ -527,6 +608,9 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
 
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: This sequential execution state machine preserves pause, retry, cancellation, and lifecycle-event ordering in one Effect scope.
     return Effect.gen(function* () {
+      const selfKey = self.path.join(".");
+      const currentInputDigest = digestStepInput(effectiveInput);
+
       if (stepMode) {
         if (step.status === "skipped") {
           return undefined as O;
@@ -535,15 +619,22 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
           return undefined as O;
         }
         const persistedState = yield* step.snapshot.current;
-        const persisted = persistedState.steps[step.path.join(".")];
-        if (persisted?.status === "complete") {
+        const persisted = getOwnEntry(persistedState.steps, selfKey);
+        if (
+          persisted?.status === "complete" &&
+          step.snapshot.canReplayComplete(selfKey) &&
+          matchesInputDigest(persisted.inputDigest, currentInputDigest)
+        ) {
+          parentAttemptChildren?.add(selfKey);
           return persisted.output as O;
         }
       } else {
-        const seeded = witness.channels.snapshot.consumeSeeded(
-          self.path.join(".")
-        );
-        if (seeded.found) {
+        const seeded = witness.channels.snapshot.seededEntry(selfKey);
+        if (
+          seeded.found &&
+          matchesInputDigest(seeded.inputDigest, currentInputDigest)
+        ) {
+          parentAttemptChildren?.add(selfKey);
           return seeded.output as O;
         }
       }
@@ -553,7 +644,6 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         yield* beforeStep(self.path);
       }
 
-      const ctx = buildCtx();
       const attemptRef = yield* Ref.make(0);
 
       const policy = {
@@ -571,11 +661,35 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         }
       }
 
+      const recordFailure = (err: Error, attempt: number): void => {
+        if (isControlSignal(err)) {
+          return;
+        }
+        parentAttemptChildren?.add(selfKey);
+        if (self.aborted) {
+          return;
+        }
+        witness.channels.failed(
+          self.path,
+          self.name,
+          attempt,
+          errorToShape(err)
+        );
+      };
+
       const oneAttempt: Effect.Effect<O | Bail<unknown>, Error> = Effect.gen(
         function* () {
           if (stepMode) {
             yield* Effect.promise(() => step.waitIfPaused());
+            step.beginAttempt();
           }
+          (witness.composer ?? step.composer).beginAttempt();
+          suspensionOccurrences.clear();
+          const attemptChildren = new Set<string>();
+          self.#activeAttemptChildren = attemptChildren;
+          const attemptAbort = createLinkedAbortController(self.signal);
+          self.#activeAttemptSignal = attemptAbort.controller.signal;
+          const ctx = buildCtx(attemptAbort.controller.signal, attemptChildren);
           const attempt = yield* Ref.updateAndGet(attemptRef, (n) => n + 1);
 
           witness.channels.started(self.path, self.name, attempt);
@@ -589,7 +703,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
                     step.invoke.bind(step),
                     effectiveInput,
                     ctx,
-                    self.signal,
+                    attemptAbort.controller.signal,
                     step.name
                   ),
               });
@@ -600,16 +714,43 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
               : baseExec.pipe(
                   Effect.timeoutOrElse({
                     duration: timeoutMs,
-                    orElse: () =>
-                      Effect.fail(
+                    orElse: () => {
+                      attemptAbort.controller.abort("timeout");
+                      return Effect.fail(
                         new Error(
                           `Step "${step.name}" timed out after ${String(policy.timeout)}`
                         )
-                      ),
+                      );
+                    },
                   })
                 );
 
-          return yield* withTimeout;
+          return yield* Effect.gen(function* () {
+            const attemptResult = yield* withTimeout.pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  attemptAbort.controller.abort("interrupted");
+                })
+              )
+            );
+            if (isBail(attemptResult) || self.aborted) {
+              return attemptResult;
+            }
+            opts?.assertResult?.(attemptResult);
+            yield* drainChildren(attemptChildren);
+            return attemptResult;
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (
+                  self.#activeAttemptSignal === attemptAbort.controller.signal
+                ) {
+                  self.#activeAttemptSignal = undefined;
+                }
+                attemptAbort.detach();
+              })
+            )
+          );
         }
       );
 
@@ -626,6 +767,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
                 !(
                   isControlSignal(error) ||
                   isNonSerializableValueError(error) ||
+                  isStepBailError(error) ||
                   self.aborted
                 ),
             })
@@ -650,21 +792,14 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
               }
               return;
             }
-            if (isControlSignal(err) || self.aborted) {
-              return;
-            }
-            witness.channels.failed(
-              self.path,
-              self.name,
-              attempt,
-              errorToShape(err)
-            );
+            recordFailure(err, attempt);
           })
         )
       );
 
       const finalAttempt = yield* Ref.get(attemptRef);
       if (isBail(result)) {
+        parentAttemptChildren?.add(selfKey);
         witness.channels.bailed(
           self.path,
           self.name,
@@ -678,15 +813,18 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         return result;
       }
 
-      opts?.assertResult?.(result);
-
-      yield* drainChildren(false);
-
       if (stepMode) {
         step.progress = 100;
       }
 
-      witness.channels.complete(self.path, self.name, finalAttempt, result);
+      parentAttemptChildren?.add(selfKey);
+      witness.channels.complete(
+        self.path,
+        self.name,
+        finalAttempt,
+        result,
+        currentInputDigest
+      );
       yield* self.notifyStepSettled();
       return result;
     });

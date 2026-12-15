@@ -1,5 +1,8 @@
 import { and, asc, eq } from "drizzle-orm";
-import { recordResourceChanges } from "~/database/resource-changes";
+import {
+  recordResourceChanges,
+  withCommitEffects,
+} from "~/database/resource-changes";
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { nearestEnclosingWorkspace } from "~/lib/events/paths";
@@ -21,7 +24,7 @@ export class WorkspaceRegistry {
   readonly #database: StoreDatabase;
 
   constructor(options: WorkspaceRegistryOptions) {
-    this.#database = options.database;
+    this.#database = withCommitEffects(options.database);
     this.#accepts = options.acceptWorkspace ?? (() => true);
   }
 

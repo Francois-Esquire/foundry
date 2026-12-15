@@ -61,17 +61,28 @@ export const checkRetryPolicy = (
     : Effect.fail(new InvalidRetryPolicyError({ reason }));
 };
 
-const capped = (delay: number, maxDelayMs: number | undefined) =>
-  Math.round(Math.min(delay, maxDelayMs ?? Number.POSITIVE_INFINITY));
+const capped = (delay: number, maxDelayMs: number | undefined): number => {
+  if (Number.isNaN(delay) || delay <= 0) {
+    return 0;
+  }
+  const ceiling =
+    maxDelayMs !== undefined && Number.isFinite(maxDelayMs) && maxDelayMs >= 0
+      ? Math.min(maxDelayMs, Number.MAX_SAFE_INTEGER)
+      : Number.MAX_SAFE_INTEGER;
+  return Math.min(ceiling, Math.max(0, Math.round(Math.min(delay, ceiling))));
+};
 
 const growing = (
   backoff: Extract<Backoff, { kind: "exponential" | "jittered" }>,
   retry: number
-) =>
-  capped(
-    backoff.initialMs * (backoff.factor ?? DEFAULT_FACTOR) ** (retry - 1),
-    backoff.maxDelayMs
-  );
+): number => {
+  if (!Number.isFinite(backoff.initialMs) || backoff.initialMs <= 0) {
+    return 0;
+  }
+  const factor = backoff.factor ?? DEFAULT_FACTOR;
+  const exponent = Math.max(0, retry - 1);
+  return capped(backoff.initialMs * factor ** exponent, backoff.maxDelayMs);
+};
 
 const backoffDelay = (
   backoff: Backoff | undefined,
@@ -82,20 +93,23 @@ const backoffDelay = (
   }
   switch (backoff.kind) {
     case "fixed":
-      return Effect.succeed(backoff.delayMs);
-    case "linear":
+      return Effect.succeed(capped(backoff.delayMs, undefined));
+    case "linear": {
+      const step = Math.max(0, retry - 1);
       return Effect.succeed(
-        capped(
-          backoff.initialMs + backoff.stepMs * (retry - 1),
-          backoff.maxDelayMs
-        )
+        capped(backoff.initialMs + backoff.stepMs * step, backoff.maxDelayMs)
       );
+    }
     case "exponential":
       return Effect.succeed(growing(backoff, retry));
     case "jittered":
       return Effect.map(Random.next, (random) => {
         const ceiling = growing(backoff, retry);
-        return Math.round(ceiling / 2 + (random * ceiling) / 2);
+        const half = ceiling / 2;
+        return Math.min(
+          Number.MAX_SAFE_INTEGER,
+          Math.round(half + random * half)
+        );
       });
     default:
       return Effect.as(Effect.logWarning(unknownBackoff(backoff)), 0);
@@ -116,9 +130,13 @@ export const nextAttemptAt = (
     return Effect.succeed(undefined);
   }
   return Effect.map(backoffDelay(retry.backoff, attempt), (delay) => {
-    const at = now + delay;
+    if (!Number.isFinite(delay) || delay < 0) {
+      return;
+    }
+    const at = Math.min(Number.MAX_SAFE_INTEGER, now + delay);
     const elapsed = at - job.createdAt;
-    return retry.maxElapsedMs !== undefined && elapsed > retry.maxElapsedMs
+    return retry.maxElapsedMs !== undefined &&
+      (delay > retry.maxElapsedMs || elapsed > retry.maxElapsedMs)
       ? undefined
       : at;
   });

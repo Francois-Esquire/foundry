@@ -457,8 +457,11 @@ export class WorkspaceCoordinator {
     await Promise.all(
       [...this.#ticking.keys()].map((id) => this.#untick(id, cancel))
     );
+    const stopOptions = cancel
+      ? { cancel: true, graceMs: CANCEL_STOP_GRACE_MS }
+      : undefined;
     await Promise.allSettled(
-      (this.#hosted?.list() ?? []).map((each) => each.engine.stop())
+      (this.#hosted?.list() ?? []).map((each) => each.engine.stop(stopOptions))
     );
     await Promise.allSettled(this.#detaching.values());
     await this.#staged?.abandon().catch(() => undefined);
@@ -616,21 +619,33 @@ export class WorkspaceCoordinator {
         await this.#recoverHost(host);
       }
     };
-    const done = (async () => {
-      if (triggers) {
+    const updateStatus = async (): Promise<void> => {
+      try {
         host.setStatus(
           (await host.engine.schedules()).length === 0
             ? "Ready · no triggers configured"
             : "Watching triggers"
         );
-        await Promise.all([host.run(stop.signal, cancel.signal), recover()]);
-      } else {
-        host.setStatus("Ready · triggers disabled");
-        await recover();
+      } catch (error) {
+        this.#runtime.forwardLine(host.id, `[schedule] ${String(error)}`);
       }
-    })().catch((error: unknown) =>
-      this.#runtime.forwardLine(host.id, `[schedule] ${String(error)}`)
-    );
+    };
+    const runScheduler = async (): Promise<void> => {
+      try {
+        await host.run(stop.signal, cancel.signal);
+      } catch (error) {
+        this.#runtime.forwardLine(host.id, `[schedule] ${String(error)}`);
+      }
+    };
+    let done: Promise<void>;
+    if (triggers) {
+      done = Promise.all([updateStatus().then(runScheduler), recover()]).then(
+        () => undefined
+      );
+    } else {
+      host.setStatus("Ready · triggers disabled");
+      done = recover();
+    }
     const loop = { cancel, done, stop, triggers };
     this.#ticking.set(host.id, loop);
     done

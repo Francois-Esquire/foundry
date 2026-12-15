@@ -240,11 +240,20 @@ const sessionRefSchema: z.ZodType<SessionRef> = z.object({
 const runInfoStatusSchema = z.enum([
   "queued",
   "running",
+  "awaiting_approval",
   "suspended",
   "completed",
   "failed",
   "cancelled",
 ]);
+
+const pendingApprovalSchema = z.object({
+  agentId: z.string().optional(),
+  inputSummary: z.string().optional(),
+  requestId: z.string(),
+  sessionId: z.string(),
+  toolName: z.string(),
+});
 
 export const runListQuerySchema: z.ZodType<RunListQuery> = z.strictObject({
   cursor: pageCursorSchema.optional(),
@@ -260,6 +269,7 @@ export const runInfoSchema = z.object({
   kind: z.enum(["agent", "workflow"]),
   name: z.string(),
   output: z.unknown().optional(),
+  pendingApproval: pendingApprovalSchema.optional(),
   queuedAt: z.string().optional(),
   runId: z.string(),
   session: sessionRefSchema.optional(),
@@ -284,6 +294,7 @@ export const runListItemSchema = z.object({
   id: z.string(),
   kind: z.enum(["agent", "workflow"]),
   name: z.string(),
+  pendingApproval: pendingApprovalSchema.optional(),
   queuedAt: z.string(),
   record: RunRecordSchema.optional(),
   session: sessionRefSchema.optional(),

@@ -2,9 +2,11 @@ import type { ChannelMessage } from "@foundry/workflows/channels";
 import type { InputValues } from "~/lib/definitions/inputs";
 import type { DefinitionEntry } from "~/lib/definitions/registry";
 import type { SessionRef } from "~/lib/definitions/types";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { StepInput } from "~/lib/runs/step-work";
+import type { PendingApprovalSummary } from "~/lib/sandbox/interactions";
+
 import type { MonitorSpec } from "~/lib/schedule/monitor";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
@@ -53,7 +55,11 @@ interface RunControls {
 }
 
 export interface WorkspaceActions {
-  answer(entryId: string, answer: FeedAnswer): Promise<void>;
+  answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void>;
   launch(name: string, input: InputValues | undefined): Promise<string>;
   readonly runs: RunControls;
 }
@@ -97,7 +103,12 @@ export interface DispatchOptions {
   readonly timeoutMs?: number;
 }
 
-type RunInfoStatus = TerminalStatus | "queued" | "running" | "suspended";
+type RunInfoStatus =
+  | TerminalStatus
+  | "awaiting_approval"
+  | "queued"
+  | "running"
+  | "suspended";
 
 export interface RunInfo {
   endedAt?: string;
@@ -105,6 +116,7 @@ export interface RunInfo {
   readonly kind: "agent" | "workflow";
   readonly name: string;
   output?: unknown;
+  pendingApproval?: PendingApprovalSummary;
   queuedAt?: string;
   readonly runId: string;
   readonly session?: SessionRef;
@@ -119,6 +131,7 @@ export interface RunSummary {
   readonly id: string;
   readonly kind: "agent" | "workflow";
   readonly name: string;
+  readonly pendingApproval?: PendingApprovalSummary;
   readonly queuedAt: string;
   readonly session?: SessionRef;
   readonly startedAt?: string;

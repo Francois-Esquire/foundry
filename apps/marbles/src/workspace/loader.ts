@@ -6,6 +6,7 @@ import { withBunEvaluatingLoad } from "~/authoring/runtime";
 import { distUrl, isInDistSubdir } from "~/dist-layout";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { realPathOf } from "~/state/workspace";
+import { stripJsComments } from "~/workspace/strip-comments";
 
 const MARBLES_ROOT = realpathSync(
   fileURLToPath(
@@ -94,6 +95,7 @@ export interface LoadSession {
   dispose(): void;
   readonly files: ReadonlySet<string>;
   importModule(file: string): Promise<Readonly<Record<string, unknown>>>;
+  prepare?(files: readonly string[]): void;
 }
 
 export interface LoadSessionOptions {
@@ -244,7 +246,7 @@ function commonJsError(file: string): CommonJsModuleError {
   );
 }
 
-function assertEsmWorkspaceFile(file: string, sourceText?: string): void {
+function assertEsmWorkspaceFile(file: string, strippedText?: string): void {
   if (isInsideMarblesOrNodeModules(file)) {
     return;
   }
@@ -255,15 +257,15 @@ function assertEsmWorkspaceFile(file: string, sourceText?: string): void {
   if (ext !== ".js" && ext !== ".jsx") {
     return;
   }
-  let text = sourceText;
-  if (text === undefined) {
+  let stripped = strippedText;
+  if (stripped === undefined) {
     try {
-      text = readFileSync(file, "utf8");
+      stripped = stripJsComments(readFileSync(file, "utf8"));
     } catch {
       return;
     }
   }
-  if (CJS_SYNTAX.test(text) && !ESM_SYNTAX.test(text)) {
+  if (CJS_SYNTAX.test(stripped) && !ESM_SYNTAX.test(stripped)) {
     throw commonJsError(file);
   }
 }
@@ -301,11 +303,12 @@ function collectStaticDeps(
     visit(real);
     return;
   }
-  assertEsmWorkspaceFile(real, text);
+  const stripped = stripJsComments(text);
+  assertEsmWorkspaceFile(real, stripped);
   visit(real);
   const baseDir = dirname(real);
   STATIC_SPECIFIER.lastIndex = 0;
-  let match = STATIC_SPECIFIER.exec(text);
+  let match = STATIC_SPECIFIER.exec(stripped);
   while (match !== null) {
     const specifier = match[1] ?? match[2];
     if (specifier !== undefined && isRelativeOrFileSpecifier(specifier)) {
@@ -314,7 +317,7 @@ function collectStaticDeps(
         collectStaticDeps(resolved, visit, seen);
       }
     }
-    match = STATIC_SPECIFIER.exec(text);
+    match = STATIC_SPECIFIER.exec(stripped);
   }
 }
 
@@ -425,7 +428,7 @@ function recordBunResolved(args: {
   readonly importer: string;
   readonly path: string;
 }): undefined {
-  if (!args.importer) {
+  if (!args.importer || activeSessions.size === 0) {
     return;
   }
   const importerPath = realPathOf(
@@ -436,15 +439,22 @@ function recordBunResolved(args: {
   if (isInsideMarblesOrNodeModules(importerPath)) {
     return;
   }
+  const matchingSessions: SessionState[] = [];
+  for (const session of activeSessions.values()) {
+    if (!session.disposed && session.files.has(importerPath)) {
+      matchingSessions.push(session);
+    }
+  }
+  if (matchingSessions.length === 0) {
+    return;
+  }
   const resolved = resolveCandidateFile(args.path, dirname(importerPath));
   if (resolved === undefined) {
     return;
   }
   assertEsmWorkspaceFile(resolved);
-  for (const session of activeSessions.values()) {
-    if (!session.disposed && session.files.has(importerPath)) {
-      recordSessionFile(session, resolved);
-    }
+  for (const session of matchingSessions) {
+    recordSessionFile(session, resolved);
   }
 }
 
@@ -535,7 +545,20 @@ export async function openLoadSession(
     files: new Set<string>(),
     ...(options.read === undefined ? {} : { read: options.read }),
   };
+  const cleared = new Set<string>();
+  const importedDeps = new Set<string>();
   activeSessions.set(loadId, state);
+  const scanDeps = (entry: string): readonly string[] => {
+    const real = realPathOf(entry);
+    const deps: string[] = [];
+    collectStaticDeps(real, (dep) => {
+      deps.push(dep);
+      if (dep !== real) {
+        importedDeps.add(dep);
+      }
+    });
+    return deps;
+  };
   return {
     dispose(): void {
       state.disposed = true;
@@ -547,22 +570,29 @@ export async function openLoadSession(
     ): Promise<Readonly<Record<string, unknown>>> {
       const execute = async (): Promise<Readonly<Record<string, unknown>>> => {
         const real = realPathOf(file);
-        const deps: string[] = [];
-        collectStaticDeps(real, (dep) => {
-          recordSessionFile(state, dep);
-          deps.push(dep);
-        });
+        const deps = scanDeps(real);
         const req = nodeModule.createRequire(import.meta.url);
         for (const dep of deps) {
-          delete req.cache[dep];
+          recordSessionFile(state, dep);
+          if (!cleared.has(dep)) {
+            cleared.add(dep);
+            delete req.cache[dep];
+          }
         }
         const url = pathToFileURL(real);
-        url.searchParams.set(LOAD_PARAM, String(loadId));
+        if (adapter === "node" || !importedDeps.has(real)) {
+          url.searchParams.set(LOAD_PARAM, String(loadId));
+        }
         return (await import(url.href)) as Readonly<Record<string, unknown>>;
       };
       return adapter === "bun"
         ? await withBunEvaluatingLoad(execute)
         : await execute();
+    },
+    prepare(entries: readonly string[]): void {
+      for (const entry of entries) {
+        scanDeps(entry);
+      }
     },
   };
 }

@@ -93,6 +93,7 @@ export function claudeActivityHooks(
 }
 
 export interface ConsumeClaudeQueryOptions {
+  readonly cancel?: () => void;
   readonly closePrompt: () => void;
   readonly finish: () => Promise<void>;
   readonly freshTurn: boolean;
@@ -131,9 +132,50 @@ function* flushPendingOnDone(tracker: StreamTracker): Generator<StreamPart> {
   }
 }
 
-export async function* consume(
+export function consume(
   query: Query,
   options: ConsumeClaudeQueryOptions
+): AsyncIterable<StreamPart> {
+  const cancel = (): void => {
+    options.cancel?.();
+    options.closePrompt();
+    safeClose(query);
+  };
+  const cleanup = (): Promise<void> => {
+    options.closePrompt();
+    safeClose(query);
+    return options.finish();
+  };
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+      const generator = consumeStream(query, options, cleanup);
+      return {
+        next: () => generator.next(),
+        async return(value) {
+          cancel();
+          try {
+            return await generator.return(value);
+          } finally {
+            await cleanup();
+          }
+        },
+        async throw(error) {
+          cancel();
+          try {
+            return await generator.throw(error);
+          } finally {
+            await cleanup();
+          }
+        },
+      };
+    },
+  };
+}
+
+async function* consumeStream(
+  query: Query,
+  options: ConsumeClaudeQueryOptions,
+  cleanup: () => Promise<void>
 ): AsyncGenerator<StreamPart> {
   const iterator = query[Symbol.asyncIterator]();
   const tracker: StreamTracker = {
@@ -197,9 +239,7 @@ export async function* consume(
       }
     }
   } finally {
-    options.closePrompt();
-    safeClose(query);
-    await options.finish();
+    await cleanup();
   }
 }
 

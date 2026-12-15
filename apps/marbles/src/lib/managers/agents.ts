@@ -78,6 +78,11 @@ import {
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
 import {
+  profileModeOf,
+  requestedRuntimeModeOf,
+  resolvePermissionProfile,
+} from "~/lib/managers/permission-profiles";
+import {
   openDriverSession,
   PLAIN_API_SUPPORTED_RUNTIME_MODES,
   resolveSessionControls,
@@ -608,27 +613,27 @@ async function drillSessionOptions(
   options: SessionOptions,
   args?: ManagerArgs
 ): Promise<SessionOptions> {
-  if (options.sandbox === false) {
-    const { sandbox: _optedOut, ...rest } = options;
+  const env = activeEnvironmentOf(args);
+  const withProfile =
+    options.profile === undefined && env?.profile !== undefined
+      ? ({ ...options, profile: env.profile } as SessionOptions)
+      : options;
+  if (withProfile.sandbox === false) {
+    const { sandbox: _optedOut, ...rest } = withProfile;
     return rest;
   }
-  const env = activeEnvironmentOf(args);
-  if (options.sandbox) {
-    if (options.profile === undefined && env?.profile !== undefined) {
-      return { ...options, profile: env.profile };
-    }
-    return options;
+  if (withProfile.sandbox) {
+    return withProfile;
   }
   if (env === undefined || !env.sandboxConfigured) {
-    return options;
+    return withProfile;
   }
   const box = await env.sandbox();
   if (box === null) {
-    return options;
+    return withProfile;
   }
   return {
-    ...options,
-    ...(env.profile === undefined ? {} : { profile: env.profile }),
+    ...withProfile,
     sandbox: box,
   } as SessionOptions;
 }
@@ -694,7 +699,7 @@ function interactionOptions(
         interactions.question(
           source,
           request,
-          options.profile?.mode === "attended"
+          profileModeOf(options.profile, "scheduled") === "attended"
         )),
   };
 }
@@ -1009,6 +1014,34 @@ async function openUnentered<OUTPUT extends Output.Output>(
   }
 }
 
+async function openSessionHarness(
+  deps: AgentsDeps,
+  opening: Opening,
+  meter: CostMeter | undefined,
+  ensureSession: (() => Promise<void>) | undefined
+): Promise<SessionHarness | HarnessSession> {
+  const harness = opening.options.sandbox
+    ? await openSandboxSession(
+        deps,
+        {
+          ...opening,
+          ...(ensureSession === undefined ? {} : { ensureSession }),
+          options: opening.options,
+        },
+        await startedSandbox(opening.options.sandbox)
+      )
+    : await openLocalSession(deps, opening, meter);
+  if (ensureSession !== undefined) {
+    try {
+      await ensureSession();
+    } catch (error) {
+      await harness.close?.().catch(() => undefined);
+      throw error;
+    }
+  }
+  return harness;
+}
+
 async function openBuilt<OUTPUT extends Output.Output>(
   deps: AgentsDeps,
   site: SessionSite,
@@ -1025,9 +1058,6 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ? await keptRoute(deps, definition, pinned)
       : freshRoute(deps, definition);
   const id = pinned?.id ?? crypto.randomUUID();
-  if (pinned === undefined) {
-    await fileSession(deps.sessions, site.parent, id);
-  }
   const ran =
     pinned?.instance !== undefined && (await hasRun(deps.sessions, pinned.id));
   const resolution = resolveRoute(deps, route);
@@ -1085,13 +1115,11 @@ async function openBuilt<OUTPUT extends Output.Output>(
     resolution.reportedCallCost
       ? costMeter(resolution.reportedCallCost)
       : undefined;
-  const harness = options.sandbox
-    ? await openSandboxSession(
-        deps,
-        { ...opening, options },
-        await startedSandbox(options.sandbox)
-      )
-    : await openLocalSession(deps, opening, meter);
+  const ensureSession =
+    pinned === undefined
+      ? () => fileSession(deps.sessions, site.parent, id)
+      : undefined;
+  const harness = await openSessionHarness(deps, opening, meter, ensureSession);
   if (options.allowHandoff === true && pinned !== undefined) {
     await NativeSessionBindings.quarantineUnscoped(deps.sessions, {
       harness: executor.harness,
@@ -1181,6 +1209,7 @@ async function openSandboxSession(
   deps: AgentsDeps,
   {
     definition,
+    ensureSession,
     execution,
     executor,
     id,
@@ -1191,7 +1220,10 @@ async function openSandboxSession(
     resolution,
     site,
     skills,
-  }: Omit<Opening, "options"> & { readonly options: SandboxAgentOptions },
+  }: Omit<Opening, "options"> & {
+    readonly ensureSession?: () => Promise<void>;
+    readonly options: SandboxAgentOptions;
+  },
   sandbox: SandboxHandle
 ): Promise<HarnessSession> {
   const { source } = site;
@@ -1253,7 +1285,9 @@ async function openSandboxSession(
     ...(deps.sandboxGuest?.drivers
       ? { drivers: deps.sandboxGuest.drivers }
       : {}),
+    ...(ensureSession === undefined ? {} : { ensureSession }),
     ...(execution ? { execution } : {}),
+    ...(definition.skills === undefined ? {} : { explicitSkills: true }),
     ...(deps.sandboxGuest?.guests ? { guests: deps.sandboxGuest.guests } : {}),
     harness: executor.harness,
     hostCwd: workingDirectory(site.cwd),
@@ -1303,18 +1337,26 @@ async function openSandboxSession(
 function resolveLocalProfile(
   options: SessionOptions,
   limit: TurnLimit | undefined,
-  resolvedRuntimeMode: RuntimeMode | undefined
+  resolvedRuntimeMode: RuntimeMode | undefined,
+  harness?: string,
+  requestedRuntimeMode?: RuntimeMode
 ): HarnessPermissionProfile {
-  const maxStepsPatch =
-    limit?.kind === "native" ? { maxSteps: limit.turns } : {};
+  const maxSteps = limit?.kind === "native" ? limit.turns : undefined;
   if (options.profile !== undefined) {
     return withDefaultSkillTools(
-      { ...options.profile, ...maxStepsPatch },
+      resolvePermissionProfile(options.profile, {
+        ...(harness === undefined ? {} : { harness }),
+        ...(maxSteps === undefined ? {} : { maxSteps }),
+        ...(requestedRuntimeMode === undefined ? {} : { requestedRuntimeMode }),
+        ...(resolvedRuntimeMode === undefined
+          ? {}
+          : { runtimeMode: resolvedRuntimeMode }),
+      }),
       resolvedRuntimeMode
     );
   }
   return createDefaultHarnessProfile({
-    ...maxStepsPatch,
+    ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(resolvedRuntimeMode === undefined
       ? {}
       : { runtimeMode: resolvedRuntimeMode }),
@@ -1384,14 +1426,23 @@ function buildLocalControls(
   }
 ) {
   const local = resolveLocalAuthority(deps, site, id, options);
+  const requestedRuntimeMode =
+    options.runtimeMode ?? requestedRuntimeModeOf(options.profile);
   const { approvalHook, profile } = resolveSessionControls({
     autoApprovalHook: deps.autoApprovalHook,
     callerHook: local.callerApprovalHook,
     ceiling: deps.runtimeModeCeiling,
     interactiveHook: local.interactiveApprovalHook,
     nativeAutoReview: capabilities.nativeAutoReview,
-    profileForMode: (mode) => resolveLocalProfile(options, limit, mode),
-    requestedRuntimeMode: options.runtimeMode ?? options.profile?.runtimeMode,
+    profileForMode: (mode) =>
+      resolveLocalProfile(
+        options,
+        limit,
+        mode,
+        undefined,
+        requestedRuntimeMode
+      ),
+    requestedRuntimeMode,
     supportedRuntimeModes: capabilities.supportedRuntimeModes,
   });
   return {
@@ -1425,7 +1476,7 @@ async function openLocalDriverSession(
     skills,
   } = opening;
   const requestedRuntimeMode =
-    options.runtimeMode ?? options.profile?.runtimeMode;
+    options.runtimeMode ?? requestedRuntimeModeOf(options.profile);
   const signal = site.signal();
   const cwd = options.cwd ?? workingDirectory(site.cwd);
   const wireModelId = resolution.definition.modelId;
@@ -1466,6 +1517,7 @@ async function openLocalDriverSession(
           agentId: definition.id,
           cwd,
           env: execution.env,
+          ...(definition.skills === undefined ? {} : { explicitSkills: true }),
           instructions,
           modelId: wireModelId,
           sessionId: id,
@@ -1490,7 +1542,13 @@ async function openLocalDriverSession(
         ? {}
         : { principalAttributes: local.principalAttributes }),
       profileForMode: (resolvedRuntimeMode) =>
-        resolveLocalProfile(options, limit, resolvedRuntimeMode),
+        resolveLocalProfile(
+          options,
+          limit,
+          resolvedRuntimeMode,
+          executor.harness,
+          requestedRuntimeMode
+        ),
       ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
       questionForProfile: local.questionForProfile,
       ...(site.observe === undefined ? {} : { record: site.observe }),

@@ -419,7 +419,7 @@ describe("recovery and retirement", () => {
       })
     );
     expect(result.summary.interrupted).toHaveLength(2);
-    expect(result.summary.adopted).toHaveLength(2);
+    expect(result.summary.adopted).toHaveLength(1);
     expect(result.retriedRuns.map((each) => each.state.kind)).toEqual([
       "interrupted",
       "complete",

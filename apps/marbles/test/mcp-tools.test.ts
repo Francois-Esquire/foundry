@@ -746,6 +746,7 @@ it("lists tasks with updatedAt by default and projects nested subtasks", async (
     parentId: epic.id,
     title: "Child",
   });
+  const refreshedEpic = await tasks.get(epic.id);
   const listed = structured(
     await connected.call("list", { resource: "tasks" })
   );
@@ -754,11 +755,11 @@ it("lists tasks with updatedAt by default and projects nested subtasks", async (
       {
         id: epic.id,
         parentId: null,
-        revision: epic.revision,
+        revision: refreshedEpic?.revision,
         status: "open",
         tags: ["big"],
         title: "Epic",
-        updatedAt: epic.updatedAt,
+        updatedAt: refreshedEpic?.updatedAt,
       },
       {
         id: child.id,

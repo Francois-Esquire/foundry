@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -100,8 +101,8 @@ function openTestCli(
   );
 }
 
-test("first-run provider setup precedes workspace setup and can be skipped", async () => {
-  const dir = mkdtempSync("/tmp/mb-providers-");
+test("first-run setup hub shows detected providers, can be skipped, and re-surfaces newly detected providers", async () => {
+  const dir = realpathSync(mkdtempSync("/tmp/mb-providers-"));
   const home = testHome({ providers: false });
   home.env.PATH = "/usr/bin:/bin";
   const config = join(dir, ".foundry", "marbles");
@@ -110,20 +111,19 @@ test("first-run provider setup precedes workspace setup and can be skipped", asy
     (await providerStoreForState(state).read()).machine;
   const live = openTestCli(home, config, [], dir);
   try {
-    await live.see("Set up model providers");
+    await live.see("Setup Hub");
     await live.see("Codex");
     await live.see(dir);
-    expect(await live.emitted("Configure your first step")).toBe(false);
     await live.send("\x1b");
-    await live.see("Configure your first step", 0, STARTUP_MS);
+    await live.see("Press Enter to enter");
     expect(await machine()).toBeUndefined();
   } finally {
     await live.dispose();
   }
   const reopened = openTestCli(home, config, [], dir);
   try {
-    await reopened.see("Configure your first step");
-    expect(await reopened.emitted("Set up model providers")).toBe(false);
+    await reopened.see("Press Enter to enter");
+    expect(await reopened.emitted("Setup Hub")).toBe(false);
   } finally {
     await reopened.dispose();
   }
@@ -132,17 +132,18 @@ test("first-run provider setup precedes workspace setup and can be skipped", asy
   chmodSync(claude, 0o755);
   const newlyDetected = openTestCli(home, config, [], dir);
   try {
-    await newlyDetected.see("Set up model providers");
+    await newlyDetected.see("Setup Hub");
     await newlyDetected.see("Claude Code");
   } finally {
     await newlyDetected.dispose();
   }
-  await writeAsHost(state, (database) =>
+  const brokenHome = testHome({ providers: false });
+  await writeAsHost(brokenHome.layout.state, (database) =>
     database
       .insert(marblesProviderConfigurations)
       .values({ configuration: "{ broken", revision: 1, scope: "" })
   );
-  const broken = openTestCli(home, config, []);
+  const broken = openTestCli(brokenHome, config, []);
   try {
     await broken.see("provider configuration cannot be read");
     await broken.child.exited;
@@ -168,9 +169,7 @@ test("a corrupt settings file lets an unconfigured terminal continue and reopen"
   try {
     const first = openTestCli(home, config, [], dir, false);
     try {
-      await first.see("No machine-wide providers are available");
-      await first.send("\r");
-      await first.see("Open this workspace");
+      await first.see("No providers configured or detected");
       await first.send("\r");
       await first.see("Press Enter to enter", 0, STARTUP_MS);
       await first.send("\r");
@@ -187,7 +186,7 @@ test("a corrupt settings file lets an unconfigured terminal continue and reopen"
     const reopened = openTestCli(home, config, [], dir, false);
     try {
       await reopened.see("Press Enter to enter", 0, STARTUP_MS);
-      expect(await reopened.emitted("Set up model providers")).toBe(false);
+      expect(await reopened.emitted("Setup Hub")).toBe(false);
       expect(readFileSync(settings, "utf8")).toBe("{not json");
     } finally {
       await reopened.dispose();
@@ -197,18 +196,15 @@ test("a corrupt settings file lets an unconfigured terminal continue and reopen"
   }
 }, 75_000);
 
-test("an initialized machine welcomes a new workspace without re-running provider setup", async () => {
+test("an initialized machine with a configured workspace skips setup and enters directly", async () => {
   const dir = mkdtempSync("/tmp/mb-onboarding-");
   const config = join(dir, "marbles.config.ts");
   writeFileSync(config, "export {};");
   const home = testHome();
   const first = openTestCli(home, config, []);
   try {
-    await first.see("Open this workspace", 0, STARTUP_MS);
-    await first.see(config);
-    expect(await first.emitted("Set up model providers")).toBe(false);
-    await first.send("\r");
     await first.see("Press Enter to enter", 0, STARTUP_MS);
+    expect(await first.emitted("Setup Hub")).toBe(false);
   } finally {
     await first.dispose();
     rmSync(dir, { force: true, recursive: true });
@@ -222,19 +218,15 @@ test("a missing authoring folder onboards against the Marbles process, which pos
   const file = join(config, "hello.ts");
   const terminal = openTestCli(home, config, []);
   try {
-    await terminal.see("Configure your first step", 0, STARTUP_MS);
+    await terminal.see("Workspace source", 0, STARTUP_MS);
     expect(existsSync(config)).toBe(false);
-    await terminal.see("Step name");
-    await terminal.send("\t");
-    await terminal.send("\t");
-    await terminal.send("\r");
-    await terminal.see('step("hello")');
-    expect(existsSync(config)).toBe(false);
-    await terminal.send("\r");
-    await terminal.see("Press Enter to enter", 0, STARTUP_MS);
+    await terminal.send("c");
+    await terminal.see("Created starter step", 0, STARTUP_MS);
     expect(readFileSync(file, "utf8")).toContain(
       'import { agent, step } from "@foundry.sh/marbles";'
     );
+    await terminal.send("\r");
+    await terminal.see("Press Enter to enter", 0, STARTUP_MS);
     await terminal.send("\r");
     await terminal.see("Dashboard");
     await terminal.send("C");
@@ -257,7 +249,7 @@ test("setup skip leaves the config absent and opens the empty dashboard", async 
   const config = join(dir, "marbles.config.ts");
   const terminal = openTestCli(testHome(), config, []);
   try {
-    await terminal.see("Configure your first step", 0, STARTUP_MS);
+    await terminal.see("Workspace source", 0, STARTUP_MS);
     await terminal.send("\x1b");
     await terminal.see("setup skipped");
     await terminal.send("\r");
@@ -296,8 +288,6 @@ export const manual = workflow("manual").input(message).build((input) => echo({}
   );
   const terminal = openTestCli(testHome(), config, []);
   try {
-    await terminal.see("Open this workspace", 0, STARTUP_MS);
-    await terminal.send("\r");
     await terminal.see("Press Enter to enter", 0, STARTUP_MS);
     await terminal.send("\r");
     await until(() => existsSync(ticks), STARTUP_MS);
@@ -352,8 +342,6 @@ test("the dashboard attaches to the Marbles process, which keeps hosting after i
     existsSync(ticks) ? readFileSync(ticks, "utf8").length : 0;
   const terminal = openTestCli(home, config, []);
   try {
-    await terminal.see("Open this workspace", 0, STARTUP_MS);
-    await terminal.send("\r");
     await terminal.see("Press Enter to enter", 0, STARTUP_MS);
     expect(readProcess(state)?.host).toBe("daemon");
     await terminal.send("\r");

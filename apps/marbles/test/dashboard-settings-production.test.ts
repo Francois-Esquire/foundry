@@ -31,6 +31,8 @@ interface Captured {
   disconnect?: () => void;
   extraWorkspaces: WorkspaceSummary[];
   failSnapshot: boolean;
+  failures: unknown[];
+  failWorkspaces: boolean;
   readonly handlers: Map<string, Client.SubscriptionHandlers>;
   launch?: (name: string, input: undefined) => Promise<string>;
   noWorkspaces: boolean;
@@ -50,6 +52,8 @@ const captured = vi.hoisted(
     connectCalls: 0,
     extraWorkspaces: [],
     failSnapshot: false,
+    failures: [],
+    failWorkspaces: false,
     handlers: new Map(),
     noWorkspaces: false,
     offline: false,
@@ -74,7 +78,10 @@ vi.mock("~/tui/app", () => ({
         captured.rollSchedule = host.rollSchedule;
       },
       entry: Promise.resolve(true),
-      failure: () => Promise.resolve(),
+      failure: (error: unknown) => {
+        captured.failures.push(error);
+        return Promise.resolve();
+      },
       onboard: () => Promise.resolve(true),
       reviewProviders: async (
         _root: string,
@@ -84,6 +91,16 @@ vi.mock("~/tui/app", () => ({
         captured.providerReviews?.push(review.offered.length > 0);
         await proceed(false);
         return true;
+      },
+      setupHub: (options: {
+        readonly initialSnapshot: {
+          readonly providers: { readonly detected: readonly unknown[] };
+        };
+      }) => {
+        captured.providerReviews?.push(
+          options.initialSnapshot.providers.detected.length > 0
+        );
+        return Promise.resolve({ completed: true });
       },
       update: (snapshot: DashboardSnapshot) => {
         captured.updates.push(snapshot);
@@ -177,11 +194,13 @@ vi.mock("~/process/client", async (importOriginal) => {
             },
           }) as unknown as WorkspaceConnection,
         workspaces: () =>
-          Promise.resolve(
-            attached && !captured.noWorkspaces
-              ? [attached, ...captured.extraWorkspaces]
-              : []
-          ),
+          captured.failWorkspaces
+            ? Promise.reject(new Error("workspaces unavailable"))
+            : Promise.resolve(
+                attached && !captured.noWorkspaces
+                  ? [attached, ...captured.extraWorkspaces]
+                  : []
+              ),
       });
     },
   };
@@ -216,6 +235,8 @@ async function useHome(providers: boolean) {
   captured.rollResult = undefined;
   captured.extraWorkspaces = [];
   captured.failSnapshot = false;
+  captured.failWorkspaces = false;
+  captured.failures = [];
   captured.noWorkspaces = false;
   await mkdir(state, { recursive: true });
 }
@@ -462,4 +483,40 @@ it("preserves lastSnapshot during reload, refreshes promptly on changed notifica
   );
   expect(captured.attachOptions.at(-1)?.setup).toBeUndefined();
   await expect(captured.launch?.("greet", undefined)).resolves.toBe("rn-1");
+});
+
+it("keeps the reconnect loop alive when both snapshot and workspaces reject transiently", async () => {
+  await open();
+  captured.offline = true;
+  captured.disconnect?.();
+  await vi.waitFor(() => {
+    expect(shown()?.status).toBe("daemon offline — reconnecting...");
+  });
+
+  captured.failSnapshot = true;
+  captured.failWorkspaces = true;
+  captured.offline = false;
+  await vi.waitFor(
+    () => {
+      expect(captured.connectCalls).toBeGreaterThanOrEqual(2);
+      expect(shown()?.status).toBe("workspace unreachable");
+    },
+    { timeout: 4000 }
+  );
+  expect(
+    captured.failures,
+    "transient refreshList rejection never crashes TUI"
+  ).toEqual([]);
+
+  captured.failSnapshot = false;
+  captured.failWorkspaces = false;
+  captured.snapshotStatus = "recovered-after-transient";
+  captured.handlers.get("ws")?.changed?.();
+  await vi.waitFor(
+    () => {
+      expect(shown()?.status).toBe("recovered-after-transient");
+    },
+    { timeout: 4000 }
+  );
+  expect(captured.failures).toEqual([]);
 });

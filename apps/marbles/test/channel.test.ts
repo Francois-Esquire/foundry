@@ -140,6 +140,37 @@ describe("the channel", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("removes pending RPC entries on timeout and abort and ignores late replies", async () => {
+    const transport = memoryTransport();
+    const channel = new Channel(transport);
+
+    await expect(
+      channel.request("slow", undefined, { timeoutMs: 15 })
+    ).rejects.toThrow('request "slow" timed out');
+    expect(channel.pendingCount).toBe(0);
+
+    const sentId = (transport.sent[0] as { id: number }).id;
+    expect(() =>
+      transport.deliver({ id: sentId, result: { late: true } })
+    ).not.toThrow();
+
+    const controller = new AbortController();
+    const aborted = channel.request("cancellable", undefined, {
+      signal: controller.signal,
+    });
+    expect(channel.pendingCount).toBe(1);
+    controller.abort(new Error("caller cancelled"));
+    await expect(aborted).rejects.toThrow("caller cancelled");
+    expect(channel.pendingCount).toBe(0);
+
+    const next = channel.request("ping");
+    expect(channel.pendingCount).toBe(1);
+    const nextId = (transport.sent.at(-1) as { id: number }).id;
+    transport.deliver({ id: nextId, result: { ok: true } });
+    expect(await next).toEqual({ ok: true });
+    expect(channel.pendingCount).toBe(0);
+  });
 });
 
 describe("the socket transport's line limit", () => {

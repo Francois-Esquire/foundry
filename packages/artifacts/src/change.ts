@@ -2,6 +2,7 @@ import type { Page } from "@foundry/core/pagination";
 import { collectPages, pageFromRows, pageLimit } from "@foundry/lib/pagination";
 import type { Revision } from "@foundry/lib/revision";
 import { type Clock, systemClock, toIsoString } from "@foundry/lib/time";
+import { Turns } from "@foundry/lib/turns";
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor, ArtifactFilter } from "./listing";
 import {
@@ -48,6 +49,9 @@ interface ChangeState {
   readonly id: () => string;
   readonly readOnly: boolean;
   readonly store: ArtifactStore;
+  readonly storedArtifactContent: Map<ArtifactId, ContentId | null>;
+  readonly storedContentRevision: Map<ContentId, Revision>;
+  readonly turns: Turns;
 }
 
 export interface ArtifactChangeOptions {
@@ -85,19 +89,30 @@ export class ArtifactChange {
       id: options.id ?? (() => crypto.randomUUID()),
       readOnly: options.readOnly ?? false,
       store,
+      storedArtifactContent: new Map(),
+      storedContentRevision: new Map(),
+      turns: new Turns(
+        "[artifacts] Reentrant call inside an active ArtifactTransaction operation is not allowed"
+      ),
     });
   }
 
-  async operation<T>(work: (change: ArtifactChange) => Promise<T>): Promise<T> {
-    const scoped = new ArtifactChange(this.#state, this);
-    try {
-      return await work(scoped);
-    } catch (error) {
-      if (scoped.#writes > 0) {
-        this.fail(error);
+  operation<T>(work: (change: ArtifactChange) => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const scoped = new ArtifactChange(this.#state, this);
+      try {
+        return await work(scoped);
+      } catch (error) {
+        if (scoped.#writes > 0) {
+          this.fail(error);
+        }
+        throw error;
       }
-      throw error;
+    };
+    if (this.#parent !== undefined) {
+      return run();
     }
+    return this.#state.turns.run(run);
   }
 
   operationWrites(): number {
@@ -134,24 +149,30 @@ export class ArtifactChange {
     artifactId: ArtifactId,
     contentId: ContentId | null
   ): void {
-    if (
-      !(
-        this.#state.artifacts.has(artifactId) ||
-        this.#state.artifactContentPreconditions.has(artifactId)
-      )
-    ) {
+    if (this.#state.artifactContentPreconditions.has(artifactId)) {
+      return;
+    }
+    if (!this.#state.artifacts.has(artifactId)) {
       this.#state.artifactContentPreconditions.set(artifactId, contentId);
+      return;
+    }
+    const stored = this.#state.storedArtifactContent.get(artifactId);
+    if (stored !== undefined) {
+      this.#state.artifactContentPreconditions.set(artifactId, stored);
     }
   }
 
   expectContentRevision(contentId: ContentId, revision: Revision): void {
-    if (
-      !(
-        this.#state.contents.has(contentId) ||
-        this.#state.contentRevisionPreconditions.has(contentId)
-      )
-    ) {
+    if (this.#state.contentRevisionPreconditions.has(contentId)) {
+      return;
+    }
+    if (!this.#state.contents.has(contentId)) {
       this.#state.contentRevisionPreconditions.set(contentId, revision);
+      return;
+    }
+    const stored = this.#state.storedContentRevision.get(contentId);
+    if (stored !== undefined) {
+      this.#state.contentRevisionPreconditions.set(contentId, stored);
     }
   }
 
@@ -210,9 +231,11 @@ export class ArtifactChange {
   }
 
   getArtifact(id: ArtifactId): Promise<Artifact | null> {
-    return this.#get(this.#state.artifacts, id, () =>
-      this.#state.store.getArtifact(id)
-    );
+    return this.#get(this.#state.artifacts, id, async () => {
+      const row = await this.#state.store.getArtifact(id);
+      this.#rememberArtifact(row);
+      return row;
+    });
   }
 
   async listArtifacts(
@@ -235,6 +258,9 @@ export class ArtifactChange {
       ...(input.cursor === undefined ? {} : { after: input.cursor }),
       limit: limit + 1 + touched.length,
     });
+    for (const artifact of stored.artifacts) {
+      this.#rememberArtifact(artifact);
+    }
     if (touched.length === 0) {
       return pageFromRows(
         stored.artifacts,
@@ -291,9 +317,11 @@ export class ArtifactChange {
   }
 
   getContent(id: ContentId): Promise<Content | null> {
-    return this.#get(this.#state.contents, id, () =>
-      this.#state.store.getContent(id)
-    );
+    return this.#get(this.#state.contents, id, async () => {
+      const row = await this.#state.store.getContent(id);
+      this.#rememberContent(row);
+      return row;
+    });
   }
 
   async listContents(
@@ -325,12 +353,19 @@ export class ArtifactChange {
     if (paged !== undefined) {
       const baseQuery = buildContentPageQuery(query, limit);
       if (this.#state.contents.size === 0) {
-        return paged.call(this.#state.store, baseQuery);
+        const page = await paged.call(this.#state.store, baseQuery);
+        for (const row of page.items) {
+          this.#rememberContent(row);
+        }
+        return page;
       }
       const stored = await paged.call(this.#state.store, {
         ...baseQuery,
         limit: limit + 1 + this.#state.contents.size,
       });
+      for (const row of stored.items) {
+        this.#rememberContent(row);
+      }
       const rows = filterContentPageRows(
         merged(stored.items, this.#state.contents),
         query,
@@ -364,6 +399,7 @@ export class ArtifactChange {
       );
     }
     const stored = await lookup.call(this.#state.store, artifactId, by);
+    this.#rememberContent(stored);
     if (stored !== null && this.#state.contents.has(stored.id)) {
       return (
         [...(await this.listContents(artifactId))]
@@ -408,6 +444,7 @@ export class ArtifactChange {
     const lookup = this.#state.store.getContentByTag;
     if (lookup !== undefined) {
       const stored = await lookup.call(this.#state.store, artifactId, tag);
+      this.#rememberContent(stored);
       if (stored === null) {
         return null;
       }
@@ -508,22 +545,46 @@ export class ArtifactChange {
     );
   }
 
-  #storedContents(
+  async #storedContents(
     artifactId: ArtifactId | undefined,
     input: ListContentsInput
   ): Promise<readonly Content[]> {
     const paged = this.#state.store.listContentsPage;
-    if (paged === undefined) {
-      return this.#state.store.listContents(artifactId);
+    const rows =
+      paged === undefined
+        ? await this.#state.store.listContents(artifactId)
+        : await collectPages<Content, ContentId>((cursor) =>
+            paged.call(this.#state.store, {
+              ...(artifactId === undefined ? {} : { artifactId }),
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(input.state === undefined ? {} : { state: input.state }),
+              ...(input.tagged === undefined ? {} : { tagged: input.tagged }),
+            })
+          );
+    for (const row of rows) {
+      this.#rememberContent(row);
     }
-    return collectPages<Content, ContentId>((cursor) =>
-      paged.call(this.#state.store, {
-        ...(artifactId === undefined ? {} : { artifactId }),
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(input.state === undefined ? {} : { state: input.state }),
-        ...(input.tagged === undefined ? {} : { tagged: input.tagged }),
-      })
-    );
+    return rows;
+  }
+
+  #rememberArtifact(row: Artifact | null): void {
+    if (
+      row !== null &&
+      !this.#state.artifacts.has(row.id) &&
+      !this.#state.storedArtifactContent.has(row.id)
+    ) {
+      this.#state.storedArtifactContent.set(row.id, row.contentId);
+    }
+  }
+
+  #rememberContent(row: Content | null): void {
+    if (
+      row !== null &&
+      !this.#state.contents.has(row.id) &&
+      !this.#state.storedContentRevision.has(row.id)
+    ) {
+      this.#state.storedContentRevision.set(row.id, row.revision);
+    }
   }
 
   async isBlobReferenced(

@@ -99,6 +99,7 @@ function moduleText(
   {
     asking = false,
     broken = false,
+    defaultLimit = 1,
     holding = false,
     suspending = false,
     strict = false,
@@ -113,7 +114,7 @@ function moduleText(
     .join("\n");
   return [
     'import { appendFileSync, existsSync } from "node:fs";',
-    "export default { pools: { default: 1 } };",
+    `export default { pools: { default: ${String(defaultLimit)} } };`,
     'import { observe, run, schedule, step, tasks } from "@foundry.sh/marbles";',
     `import { z } from ${JSON.stringify(zodPath)};`,
     broken ? 'throw new Error("boom in revision");' : "",
@@ -162,15 +163,17 @@ function trackSpawnPrint(
 
 function setUp({
   daemon = {},
+  defaultLimit = 1,
   ticking = false,
 }: {
   readonly daemon?: Partial<DaemonOptions>;
+  readonly defaultLimit?: number;
   readonly ticking?: boolean;
 } = {}) {
   const fixture = generationFiles(testHome({ providers: false }));
   return startSwitchingWorkspace(
     fixture,
-    moduleText(fixture, 0, { ticking }),
+    moduleText(fixture, 0, { defaultLimit, ticking }),
     { ...daemon, print: trackSpawnPrint(fixture.machine.state, daemon.print) },
     (started) => daemons.push(started)
   );
@@ -401,14 +404,13 @@ describe("engine generations", () => {
     expect(logged(fixture)).not.toContain(`where ${String(first)}`);
 
     const second = await switchFrom(fixture, first, 1);
-    await whenLogged(fixture, `where ${String(second)}`);
-    expect(logged(fixture)).not.toContain(`where ${String(first)}`);
     expect(processAlive(first)).toBe(true);
-    expect((await workspace.roll("where")).value).toBe(second);
-
     open(1, fixture);
     expect((await holding).value).toBe(first);
     await gone(first);
+    await whenLogged(fixture, `where ${String(second)}`);
+    expect(logged(fixture)).not.toContain(`where ${String(first)}`);
+    expect((await workspace.roll("where")).value).toBe(second);
   }, 120_000);
 
   it("hands a suspended run to the new generation, which resumes it when answered", async () => {
@@ -474,15 +476,15 @@ describe("engine generations", () => {
   }, 150_000);
 
   it("keeps several generations alive through two switches in a row, each finishing its own run", async () => {
-    const fixture = await setUp();
+    const fixture = await setUp({ defaultLimit: 3 });
     const first = fixture.summary.pid ?? 0;
     const workspace = fixture.client.workspace(fixture.summary);
     const one = workspace.roll("hold1");
     await whenLogged(fixture, `hold1 ${String(first)}`);
-    const second = await switchFrom(fixture, first, 1);
+    const second = await switchFrom(fixture, first, 1, { defaultLimit: 3 });
     const two = workspace.roll("hold2");
     await whenLogged(fixture, `hold2 ${String(second)}`);
-    const third = await switchFrom(fixture, second, 2);
+    const third = await switchFrom(fixture, second, 2, { defaultLimit: 3 });
     expect([first, second, third].every((pid) => processAlive(pid))).toBe(true);
     expect((await workspace.roll("where")).value).toBe(third);
 
@@ -572,14 +574,14 @@ describe("engine generations", () => {
   }, 120_000);
 
   it("answers a question the new generation adopted while the old one still runs", async () => {
-    const fixture = await setUp();
+    const fixture = await setUp({ defaultLimit: 2 });
     const first = fixture.summary.pid ?? 0;
     const workspace = fixture.client.workspace(fixture.summary);
     await workspace.actions.launch("asking", {});
     const entry = await openEntry(workspace);
     const holding = workspace.roll("hold1");
     await whenLogged(fixture, `hold1 ${String(first)}`);
-    const second = await switchFrom(fixture, first, 1);
+    const second = await switchFrom(fixture, first, 1, { defaultLimit: 2 });
     expect(processAlive(first)).toBe(true);
 
     await workspace.actions.answer(entry, "yes");
@@ -1039,11 +1041,11 @@ describe("engine generations", () => {
     await whenLogged(fixture, `hold1 ${String(first)}`);
     await workspace.actions.launch("where", {});
     const second = await switchFrom(fixture, first, 1);
-    await whenLogged(fixture, `where ${String(second)}`);
-    expect(logged(fixture)).not.toContain(`where ${String(first)}`);
     open(1, fixture);
     expect((await holding).value).toBe(first);
     await gone(first);
+    await whenLogged(fixture, `where ${String(second)}`);
+    expect(logged(fixture)).not.toContain(`where ${String(first)}`);
   }, 150_000);
 
   it("launches again on the current generation a launch a generation refused as retiring, recording it once", async () => {

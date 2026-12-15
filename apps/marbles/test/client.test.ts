@@ -157,6 +157,7 @@ describe("connecting to the Marbles process", () => {
     await expect(refused).rejects.toThrow(ProcessMismatchError);
     await expect(refused).rejects.toMatchObject({ code: "daemon_outdated" });
     await expect(refused).rejects.toThrow("runs version 0.0.0-old");
+    await expect(refused).rejects.toThrow("upgrade it with `marbles start`");
     await expect(refused).rejects.toThrow("marbles stop");
     expect(asked).toEqual(["hello"]);
 

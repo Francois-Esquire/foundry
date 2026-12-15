@@ -149,12 +149,14 @@ describe("claims and dispatch failures", () => {
     expect(submitted).toEqual(["sync:1000"]);
   });
 
-  it("leaves a foreign owner's claim alone under the portable defaults", async () => {
-    const submitted = await inTestContext(
+  it("leaves a foreign owner's claim alone under the portable defaults until the default TTL expires", async () => {
+    const result = await inTestContext(
       Effect.gen(function* () {
         const store = yield* makeMemoryScheduleStore;
         const dispatch = yield* fakeDispatch;
-        const scheduler = yield* startScheduler(store, dispatch.layer);
+        const scheduler = yield* startScheduler(store, dispatch.layer, {
+          settlePollMs: 5000,
+        });
         yield* scheduler.register({
           cadence: once(1000),
           id: "launch",
@@ -164,10 +166,16 @@ describe("claims and dispatch failures", () => {
           claimedBy({ pid: 999_999, started: "foreign" }, "launch", 1000)
         );
         yield* TestClock.adjust(1000);
-        return yield* Ref.get(dispatch.submitted);
+        const beforeExpiry = keys(yield* Ref.get(dispatch.submitted));
+        yield* TestClock.adjust(60_000);
+        const afterExpiry = keys(yield* Ref.get(dispatch.submitted));
+        return { afterExpiry, beforeExpiry };
       })
     );
-    expect(submitted).toEqual([]);
+    expect(result.beforeExpiry, "held before TTL").toEqual([]);
+    expect(result.afterExpiry, "recovered after default TTL").toEqual([
+      "launch:1000",
+    ]);
   });
 
   it("keeps a live peer's claim on a once schedule retryable and takes it over when the peer dies", async () => {
@@ -330,6 +338,63 @@ describe("the scheduler loop", () => {
       })
     );
     expect(submitted).toEqual(["sync:2000"]);
+  });
+
+  it("survives a malformed persisted cron expression and keeps dispatching healthy schedules", async () => {
+    const result = await inTestContext(
+      Effect.gen(function* () {
+        const store = yield* makeMemoryScheduleStore;
+        const dispatch = yield* fakeDispatch;
+        yield* store.commit({
+          cursors: [
+            { nextDueAt: 1000, scheduleId: "corrupt" },
+            { nextDueAt: 1000, scheduleId: "healthy" },
+          ],
+          schedules: [
+            {
+              cadence: {
+                expression: "not a valid cron",
+                kind: "cron",
+                timezone: "UTC",
+              },
+              createdAt: 0,
+              id: "corrupt",
+              misfire: "run-once",
+              overlap: "skip",
+              state: "active",
+              target,
+            },
+            {
+              cadence: every(1000),
+              createdAt: 0,
+              id: "healthy",
+              misfire: "run-once",
+              overlap: "allow",
+              state: "active",
+              target,
+            },
+          ],
+        });
+        const stateless = yield* evaluateDueSchedules({
+          dispatch: dispatch.service,
+          now: 1000,
+          store,
+        });
+        yield* startScheduler(store, dispatch.layer, { retryDelayMs: 60_000 });
+        yield* TestClock.adjust(2000);
+        return {
+          statelessErrors: stateless.errors.map((e) => [
+            e.scheduleId,
+            e.error._tag,
+          ]),
+          submitted: keys(yield* Ref.get(dispatch.submitted)),
+        };
+      })
+    );
+    expect(result.statelessErrors).toEqual([
+      ["corrupt", "InvalidCadenceError"],
+    ]);
+    expect(result.submitted).toEqual(["healthy:1000", "healthy:2000"]);
   });
 
   it("notices a schedule another writer stored when it has a sync interval", async () => {

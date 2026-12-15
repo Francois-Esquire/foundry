@@ -539,7 +539,6 @@ describe.each(stores)("workspaces on the %s store", (_, open) => {
       ).toEqual([[cut.root, "feature"]]);
       const feature = await hub.load({ path: cut.root });
       expect(paths(await feature.files()), "worktree catalog").toEqual([
-        ".git",
         "README.md",
         "pkg/lib/index.ts",
         "pkg/lib/next.ts",

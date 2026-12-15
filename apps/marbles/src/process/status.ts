@@ -30,7 +30,7 @@ import {
   type StewardGeneration,
   stewardStatusSchema,
 } from "~/process/protocol";
-import { dialSocket, withTimeout } from "~/process/transport";
+import { dialSocket } from "~/process/transport";
 import { isRecord } from "~/state/json";
 import { insideState } from "~/state/workspace";
 
@@ -143,14 +143,17 @@ async function fetchReadyWorkspaces(
   const ready = new Map<string, number>();
   let cursor: number | undefined;
   for (;;) {
-    const listed = await withTimeout(
-      channel.request("workspaces.list", {
+    const listed = await channel.request(
+      "workspaces.list",
+      {
         ...(cursor === undefined ? {} : { cursor }),
         hostedOnly: true,
         limit: MAX_LIST_LIMIT,
-      }),
-      STATUS_TIMEOUT_MS,
-      "status query"
+      },
+      {
+        makeTimeoutError: () => new Error("status query timed out"),
+        timeoutMs: STATUS_TIMEOUT_MS,
+      }
     );
     const page = parseReadyWorkspaces(listed);
     if (page === undefined) {
@@ -188,11 +191,10 @@ async function queryLiveSteward(
     channel = new Channel(socketTransport(rawSocket));
     rawSocket = undefined;
     const status = stewardStatusSchema.parse(
-      await withTimeout(
-        channel.request(DAEMON_METHODS.status),
-        STATUS_TIMEOUT_MS,
-        "status query"
-      )
+      await channel.request(DAEMON_METHODS.status, undefined, {
+        makeTimeoutError: () => new Error("status query timed out"),
+        timeoutMs: STATUS_TIMEOUT_MS,
+      })
     );
     const hasCurrent = status.generations.some(
       (generation) => generation.role === "current"

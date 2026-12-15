@@ -565,14 +565,52 @@ export const check = step("check").do(async () => \`\${await privateHelper.run()
 
       const cjsFile = join(root, "bad.cjs");
       writeFileSync(cjsFile, "module.exports = {};\n");
+      const commentedEntry = join(root, "commented.ts");
+      writeFileSync(
+        commentedEntry,
+        `// import bad from "./bad.cjs";
+/* import "./bad.cjs";
+   import("./bad.cjs"); */
+export const ok = "commented-cjs-ignored";
+`
+      );
+      const regexEsmEntry = join(root, "regex-esm.js");
+      writeFileSync(
+        regexEsmEntry,
+        `const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+if (true) /[/*]/.test("x");
+import { createRequire } from "node:module";
+export const ok = Boolean(fs);
+`
+      );
       const session = await openLoadSession();
       try {
         await expect(session.importModule(cjsFile)).rejects.toThrow(
           CommonJsModuleError
         );
+        const loaded = await session.importModule(commentedEntry);
+        expect(loaded.ok).toBe("commented-cjs-ignored");
+        const regexLoaded = await session.importModule(regexEsmEntry);
+        expect(regexLoaded.ok).toBe(true);
       } finally {
         session.dispose();
       }
+
+      const unrelatedImporter = join(root, "unrelated-importer.mjs");
+      const unrelatedTarget = join(root, "unrelated-target.cjs");
+      writeFileSync(
+        unrelatedTarget,
+        'module.exports = { source: "unrelated-cjs" };\n'
+      );
+      writeFileSync(
+        unrelatedImporter,
+        'import target from "./unrelated-target.cjs"; export const source = target.source;\n'
+      );
+      const unrelated = (await import(
+        `${unrelatedImporter}?t=${String(Date.now())}`
+      )) as { readonly source: string };
+      expect(unrelated.source).toBe("unrelated-cjs");
 
       const printed: string[] = [];
       const home = testHome({ providers: false });

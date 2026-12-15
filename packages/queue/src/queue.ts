@@ -3,6 +3,7 @@ import { portableProcess } from "@foundry/lib/process-identity";
 import {
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -11,7 +12,7 @@ import {
   PubSub,
   Stream,
 } from "effect";
-import { Capacity } from "./capacity";
+import { Capacity, type Slot } from "./capacity";
 import { makeDispatcher } from "./dispatcher";
 import {
   type ConcurrencyPool,
@@ -31,9 +32,14 @@ import {
   type RunId,
   type StoreError,
   type Suspension,
+  WriteConflictError,
 } from "./domain";
-import { makeLedger, newId } from "./ledger";
-import { makeRecovery } from "./recovery";
+import { makeLedger, newId, retryOnConflict } from "./ledger";
+import {
+  makeRecovery,
+  markQueueInstanceClosed,
+  markQueueInstanceOpen,
+} from "./recovery";
 import { checkRetryPolicy } from "./retry";
 import type {
   QueueOptions,
@@ -47,17 +53,115 @@ import {
   deleteJobOn,
   resolveSuspensionOn,
 } from "./stateless";
-import { QueueStore } from "./store/index";
+import { QueueStore, type QueueStoreService } from "./store/index";
 import { MemoryQueueStore } from "./store/memory";
-import { availableAt, cancellation, delayOf, submission } from "./transitions";
+import {
+  availableAt,
+  DEFAULT_POOL_LIMIT,
+  delayOf,
+  leaseExpiry,
+  submission,
+  validPoolLimit,
+} from "./transitions";
 import { awaitingJob, JobWaiters, watchStore } from "./watermark";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
 
-const validLimit = (limit: number) =>
-  limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit >= 1);
-
 const DEFAULT_SYNC_INTERVAL_MS = 500;
+
+const awaitSlots = (slots: readonly Slot[]) =>
+  Effect.forEach(slots, (slot) => Deferred.await(slot.done), {
+    concurrency: "unbounded",
+    discard: true,
+  });
+
+const checkPool = (pool: ConcurrencyPool) =>
+  validPoolLimit(pool.limit)
+    ? Effect.succeed(pool)
+    : Effect.fail(
+        new InvalidPoolLimitError({ limit: pool.limit, pool: pool.name })
+      );
+
+const reconcileInitialPools = (
+  storedPools: readonly ConcurrencyPool[],
+  startupPools: readonly ConcurrencyPool[],
+  persisted: Map<string, ConcurrencyPool>,
+  preExisting: Set<string>,
+  capacityPools: Map<string, ConcurrencyPool>,
+  isFirstAttempt: boolean
+): readonly ConcurrencyPool[] => {
+  persisted.clear();
+  for (const pool of storedPools) {
+    persisted.set(pool.name, pool);
+    if (isFirstAttempt) {
+      preExisting.add(pool.name);
+    }
+    if (isFirstAttempt || !preExisting.has(pool.name)) {
+      capacityPools.set(pool.name, pool);
+    }
+  }
+  const unpersisted: ConcurrencyPool[] = [];
+  for (const pool of startupPools) {
+    if (isFirstAttempt || preExisting.has(pool.name)) {
+      capacityPools.set(pool.name, pool);
+    }
+    if (!persisted.has(pool.name)) {
+      unpersisted.push(pool);
+    }
+  }
+  return unpersisted;
+};
+
+const loadInitialPools = (
+  store: QueueStoreService,
+  commit: ReturnType<typeof makeLedger>["commit"],
+  capacity: Capacity,
+  pools: readonly ConcurrencyPool[] | undefined
+) =>
+  Effect.gen(function* () {
+    const startupPools = yield* Effect.forEach(pools ?? [], checkPool);
+    const persisted = new Map<string, ConcurrencyPool>();
+    const preExisting = new Set<string>();
+    let isFirstAttempt = true;
+
+    const syncOnce = Effect.gen(function* () {
+      const storedPools = yield* Effect.forEach(
+        yield* store.listPools,
+        checkPool
+      );
+      const unpersisted = reconcileInitialPools(
+        storedPools,
+        startupPools,
+        persisted,
+        preExisting,
+        capacity.pools,
+        isFirstAttempt
+      );
+      isFirstAttempt = false;
+      if (unpersisted.length === 0) {
+        return;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      yield* commit(now, {
+        facts: [],
+        write: {
+          expected: { poolsAbsent: unpersisted.map((pool) => pool.name) },
+          pools: unpersisted,
+        },
+      });
+      for (const pool of unpersisted) {
+        persisted.set(pool.name, pool);
+      }
+    });
+
+    yield* retryOnConflict(syncOnce).pipe(
+      Effect.catchIf(
+        (error) => error instanceof WriteConflictError,
+        () => Effect.void
+      )
+    );
+    return persisted;
+  });
 
 const makeQueue = (options: QueueOptions) =>
   Effect.gen(function* () {
@@ -68,22 +172,29 @@ const makeQueue = (options: QueueOptions) =>
     );
     const waiters = new JobWaiters();
     const self = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        openInstance(options.identity ?? portableProcess(), options.instanceId)
-      ),
-      (instance) => Effect.sync(() => closeInstance(instance))
+      Effect.sync(() => {
+        const instance = openInstance(
+          options.identity ?? portableProcess(),
+          options.instanceId
+        );
+        markQueueInstanceOpen(instance.instanceId);
+        return instance;
+      }),
+      (instance) =>
+        Effect.gen(function* () {
+          closeInstance(instance);
+          const now = yield* Clock.currentTimeMillis;
+          const pruneAfter = leaseExpiry(now, options.leaseTtlMs);
+          if (pruneAfter !== undefined) {
+            markQueueInstanceClosed(instance.instanceId, pruneAfter, now);
+          }
+        })
     );
     const ledger = makeLedger(store, hub, waiters);
     const { commit, requireJob, requireRun } = ledger;
-    const checkPool = (pool: ConcurrencyPool) =>
-      validLimit(pool.limit)
-        ? Effect.succeed(pool)
-        : Effect.fail(
-            new InvalidPoolLimitError({ limit: pool.limit, pool: pool.name })
-          );
 
     const defaultPool = yield* checkPool({
-      limit: options.defaultLimit ?? 1,
+      limit: options.defaultLimit ?? DEFAULT_POOL_LIMIT,
       name: DEFAULT_POOL,
       state: "active",
     });
@@ -98,19 +209,16 @@ const makeQueue = (options: QueueOptions) =>
       options.isOwnerGone
     );
 
-    const persistedPools = new Map<string, ConcurrencyPool>();
-    for (const pool of yield* store.listPools) {
-      const valid = yield* checkPool(pool);
-      persistedPools.set(valid.name, valid);
-      capacity.pools.set(valid.name, valid);
-    }
-    for (const pool of options.pools ?? []) {
-      capacity.pools.set(pool.name, yield* checkPool(pool));
-    }
+    const persistedPools = yield* loadInitialPools(
+      store,
+      commit,
+      capacity,
+      options.pools
+    );
 
     const syncPersistedPools = Effect.map(store.listPools, (pools) => {
       for (const pool of pools) {
-        if (!validLimit(pool.limit)) {
+        if (!validPoolLimit(pool.limit)) {
           continue;
         }
         const known = persistedPools.get(pool.name);
@@ -182,24 +290,9 @@ const makeQueue = (options: QueueOptions) =>
       reason: string | undefined,
       suspension?: Suspension
     ) =>
-      Effect.gen(function* () {
-        const job = yield* requireJob(run.jobId);
-        const now = yield* Clock.currentTimeMillis;
-        const blocking =
-          suspension ??
-          (run.state.kind === "suspended"
-            ? yield* store.getSuspension(run.state.suspensionId)
-            : undefined);
-        const cancelled = cancellation({
-          job,
-          now,
-          reason,
-          run,
-          suspension: blocking,
-        });
-        yield* commit(now, cancelled.change);
-        return cancelled.suspension;
-      });
+      Effect.flatMap(requireJob(run.jobId), (job) =>
+        settlement.cancel(job, run, reason, suspension)
+      );
 
     const openRunOf = (id: JobId | RunId) =>
       Effect.gen(function* () {
@@ -215,45 +308,125 @@ const makeQueue = (options: QueueOptions) =>
         return runs.find((run) => isOpenRun(run.state));
       });
 
-    const cancelRunning = (runId: RunId, reason: string | undefined) =>
+    const beginCancel = (id: JobId | RunId, reason: string | undefined) =>
       mutate(
         Effect.gen(function* () {
-          const run = yield* store.getRun(runId);
-          if (run?.state.kind === "running") {
-            capacity.slots.delete(runId);
-            yield* cancelOpen(run, reason);
+          const run = yield* openRunOf(id);
+          if (run === undefined) {
+            return;
+          }
+          const slot =
+            run.state.kind === "running"
+              ? capacity.slots.get(run.id)
+              : undefined;
+          if (slot !== undefined) {
+            slot.cancelling ??= { reason };
+            slot.cancelWaiters += 1;
+            return { fiber: slot.fiber, runId: run.id };
+          }
+          yield* cancelOpen(run, reason);
+        })
+      );
+
+    const releaseCancelWaiter = (
+      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      requireSettled: boolean
+    ) => {
+      const slot = capacity.slots.get(target.runId);
+      if (slot === undefined || slot.fiber !== target.fiber) {
+        return;
+      }
+      slot.cancelWaiters = Math.max(0, slot.cancelWaiters - 1);
+      if (
+        slot.cancelWaiters === 0 &&
+        (!requireSettled || slot.settled === true)
+      ) {
+        capacity.releaseSlot(target.runId, target.fiber);
+      }
+    };
+
+    const finishCancel = (
+      id: JobId | RunId,
+      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      reason: string | undefined
+    ) =>
+      mutate(
+        Effect.gen(function* () {
+          const current = yield* store.getRun(target.runId);
+          if (current !== undefined && isOpenRun(current.state)) {
+            yield* cancelOpen(current, reason);
+          }
+          return (yield* openRunOf(id)) === undefined;
+        })
+      );
+
+    const cancelActive = (
+      id: JobId | RunId,
+      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      reason: string | undefined,
+      restore: <A, E, R>(
+        effect: Effect.Effect<A, E, R>
+      ) => Effect.Effect<A, E, R>
+    ) => {
+      let waiterReleased = false;
+      const releaseWaiter = (requireSettled: boolean) => {
+        if (waiterReleased) {
+          return;
+        }
+        waiterReleased = true;
+        releaseCancelWaiter(target, requireSettled);
+      };
+      return Effect.gen(function* () {
+        yield* restore(Fiber.interrupt(target.fiber)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.andThen(
+              Effect.forkDetach(Fiber.interrupt(target.fiber)),
+              Effect.sync(() => {
+                releaseWaiter(true);
+              })
+            )
+          )
+        );
+        const done = yield* finishCancel(id, target, reason).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              releaseWaiter(false);
+            })
+          )
+        );
+        yield* Effect.sync(() => {
+          releaseWaiter(false);
+        });
+        return done;
+      });
+    };
+
+    const cancel = (id: JobId | RunId, reason?: string) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          for (;;) {
+            const target = yield* beginCancel(id, reason);
+            if (target === undefined) {
+              return;
+            }
+            if (yield* cancelActive(id, target, reason, restore)) {
+              return;
+            }
           }
         })
       );
 
-    const cancel = (id: JobId | RunId, reason?: string) =>
-      Effect.gen(function* () {
-        const running = yield* mutate(
-          Effect.gen(function* () {
-            const run = yield* openRunOf(id);
-            if (run === undefined || run.state.kind === "running") {
-              return run?.id;
-            }
-            yield* cancelOpen(run, reason);
-          })
-        );
-        if (running === undefined) {
-          return;
-        }
-        const slot = capacity.slots.get(running);
-        if (slot !== undefined) {
-          yield* Fiber.interrupt(slot.fiber);
-        }
-        yield* cancelRunning(running, reason);
-      });
-
     const admit = (input: SubmitJobInput) => {
       const parent = input.links?.parentRunId;
       const { name } = input.handler;
-      if (
-        capacity.admission.retiring &&
-        (parent === undefined || !capacity.slots.has(parent))
-      ) {
+      const parentSlot =
+        parent === undefined ? undefined : capacity.slots.get(parent);
+      const parentRunning =
+        parentSlot !== undefined &&
+        parentSlot.cancelling === undefined &&
+        parentSlot.releasing !== true &&
+        parentSlot.settled !== true;
+      if (capacity.admission.retiring && !parentRunning) {
         return Effect.fail(new QueueRetiringError({ handler: name }));
       }
       return handlers.has(name)
@@ -326,9 +499,9 @@ const makeQueue = (options: QueueOptions) =>
       );
       yield* Fiber.interruptAll(remaining.map(([, slot]) => slot.fiber));
       yield* mutate(
-        Effect.forEach(remaining, ([runId]) =>
+        Effect.forEach(remaining, ([runId, slot]) =>
           Effect.gen(function* () {
-            capacity.slots.delete(runId);
+            capacity.releaseSlot(runId, slot.fiber);
             const run = yield* requireRun(runId);
             if (run.state.kind === "running") {
               yield* settlement.interrupt(
@@ -347,10 +520,10 @@ const makeQueue = (options: QueueOptions) =>
         const running = yield* locked(
           Effect.sync(() => {
             capacity.admission.paused = true;
-            return [...capacity.slots.values()].map((slot) => slot.fiber);
+            return [...capacity.slots.values()];
           })
         );
-        const all = Fiber.awaitAll(running);
+        const all = awaitSlots(running);
         if (graceMs === undefined) {
           yield* all;
           return;
@@ -409,12 +582,10 @@ const makeQueue = (options: QueueOptions) =>
     const waitUntilIdle = Effect.gen(function* () {
       for (;;) {
         const running = yield* locked(
-          Effect.sync(() =>
-            [...capacity.slots.values()].map((slot) => slot.fiber)
-          )
+          Effect.sync(() => [...capacity.slots.values()])
         );
         if (running.length > 0) {
-          yield* Fiber.awaitAll(running);
+          yield* awaitSlots(running);
           continue;
         }
         const nextAt = yield* nextQueuedAt;

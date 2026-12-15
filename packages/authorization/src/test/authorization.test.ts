@@ -1226,7 +1226,10 @@ describe.each(stores)("an authority tree on the %s store", (_, open) => {
       requestedBy: HOST,
       scope: reversedScope,
     });
-    expect(await pick("inv-early"), "direct after broad, by holder").toBe(
+    expect(await pick("inv-early"), "invocation-bound before reusable").toBe(
+      early.id
+    );
+    expect(await pick("inv-other"), "direct after broad, by holder").toBe(
       narrow.id
     );
   });

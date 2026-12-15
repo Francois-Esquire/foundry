@@ -31,6 +31,7 @@ type GetResource = (typeof GET_RESOURCES)[number];
 const RUN_STATUSES = [
   "queued",
   "running",
+  "awaiting_approval",
   "suspended",
   "completed",
   "failed",
@@ -82,6 +83,7 @@ const RUN_FIELDS = [
   "kind",
   "name",
   "status",
+  "pendingApproval",
   "queuedAt",
   "startedAt",
   "endedAt",
@@ -156,13 +158,14 @@ const LISTS: Readonly<Record<ListResource, ListSpec>> = {
     workspace: true,
   },
   runs: {
-    defaults: ["id", "kind", "name", "status", "queuedAt"],
+    defaults: ["id", "kind", "name", "status", "pendingApproval", "queuedAt"],
     depth: false,
     fields: [
       "id",
       "kind",
       "name",
       "status",
+      "pendingApproval",
       "queuedAt",
       "startedAt",
       "endedAt",

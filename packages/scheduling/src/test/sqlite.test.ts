@@ -106,6 +106,58 @@ describe("a SQLite schedule store", () => {
     ).toMatchObject({ lease: { owner: { pid: wins[0] ? 1 : 2 } } });
   });
 
+  it("opens write transactions with immediate behavior and serializes exclusive claims", async () => {
+    const behaviors: (string | undefined)[] = [];
+    const base = await memory.open();
+    const instrumented = new Proxy(base, {
+      get(targetDb, prop, receiver) {
+        if (prop === "transaction") {
+          return (
+            work: Parameters<typeof base.transaction>[0],
+            config?: Parameters<typeof base.transaction>[1]
+          ) => {
+            behaviors.push(config?.behavior);
+            return base.transaction(work, config);
+          };
+        }
+        return Reflect.get(targetDb, prop, receiver);
+      },
+    });
+    const store = makeSqliteScheduleStore({
+      database: instrumented,
+      scope: "alpha",
+    });
+    await run(store.commit({ schedules: [schedule] }));
+    const second: Occurrence = {
+      ...claimed(2),
+      id: "nightly:2000",
+      scheduledFor: 2000,
+    };
+    const wins = await run(
+      Effect.all(
+        [
+          store.claim(claimed(1), undefined, true),
+          store.claim(second, undefined, true),
+        ],
+        { concurrency: "unbounded" }
+      )
+    );
+    expect(wins.filter(Boolean), "single exclusive claim").toHaveLength(1);
+    const winner = wins[0] ? claimed(1) : second;
+    await run(
+      store.releaseClaim(
+        winner.id,
+        winner.state.kind === "claimed"
+          ? winner.state.lease.owner
+          : { pid: 1, started: null }
+      )
+    );
+    expect(behaviors.length, "recorded transactions").toBeGreaterThanOrEqual(4);
+    expect(behaviors, "all write transactions use immediate").toEqual(
+      behaviors.map(() => "immediate")
+    );
+  });
+
   it("keeps stores in different scopes on one database apart", async () => {
     const database = await memory.open();
     const alpha = makeSqliteScheduleStore({ database, scope: "alpha" });
@@ -141,6 +193,35 @@ describe("a SQLite schedule store", () => {
     );
     expect((await run(store.listSchedules)).length, "all written").toBe(40);
     expect((await run(dueSchedules(store, 1000))).length, "all due").toBe(40);
+    const expectedOccurrences = Array.from({ length: 20 }, (_, index) => ({
+      id: `s-00:${(index + 1) * 1000}` as const,
+      occurrence: null,
+    }));
+    const newOccurrences: Occurrence[] = expectedOccurrences.map(
+      ({ id }, index) => ({
+        id,
+        scheduledFor: (index + 1) * 1000,
+        scheduleId: "s-00",
+        state: { at: 20_000, kind: "skipped", reason: "misfire" },
+      })
+    );
+    await run(
+      store.commit({
+        expectedOccurrences,
+        occurrences: newOccurrences,
+      })
+    );
+    const conflict = await run(
+      Effect.flip(
+        store.commit({
+          expectedOccurrences,
+          occurrences: newOccurrences,
+        })
+      )
+    );
+    expect(conflict._tag, "batched expectedOccurrences detects conflict").toBe(
+      "CursorConflictError"
+    );
     await run(store.commit({ removed: many.map((s) => s.id) }));
     expect(await run(store.listSchedules), "all removed").toEqual([]);
   });

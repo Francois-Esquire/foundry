@@ -13,8 +13,8 @@ import {
   type TextGenerationResult,
   type TextGenerator,
 } from "../../text-generator";
-import { environmentOverlay } from "../environment-overlay";
 import { runCliOneShot } from "../harness/cli-one-shot";
+import { resolveSafeProcessEnv } from "../harness/node-cli-process";
 import { openCodexAppServer } from "./account";
 import { sanitizeCodexOutputSchema } from "./driver";
 
@@ -77,13 +77,7 @@ const definedEnv = (
 function subscriptionEnv(
   baseEnv: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
-  const cleaned = definedEnv(baseEnv, ["CODEX_API_KEY", "OPENAI_API_KEY"]);
-  return {
-    ...environmentOverlay(cleaned, ""),
-    ...cleaned,
-    CODEX_API_KEY: "",
-    OPENAI_API_KEY: "",
-  };
+  return definedEnv(baseEnv, ["CODEX_API_KEY", "OPENAI_API_KEY"]);
 }
 
 function prepareCodexExecEnv(
@@ -162,7 +156,14 @@ export function createCodexTextGenerator(
     const schemaPath =
       schema === undefined ? undefined : join(scratchDir, "schema.json");
     const cwd = config.cwd ?? scratchDir;
-    const baseEnv = config.env ?? process.env;
+    const baseEnv = resolveSafeProcessEnv(config.env, [
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_BASE_URL",
+      "OPENAI_ORG_ID",
+      "OPENAI_PROJECT_ID",
+      "CODEX_HOME",
+    ]);
     const modelId = request.modelId ?? config.modelId;
 
     try {

@@ -25,7 +25,11 @@ import {
   readResourceView,
   writeAsHost,
 } from "~/database/open";
-import { DuplicateResourceIdError } from "~/database/resource-changes";
+import {
+  DuplicateResourceIdError,
+  onResourceChange,
+  recordResourceChanges,
+} from "~/database/resource-changes";
 import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
@@ -915,5 +919,113 @@ describe("the resource views", () => {
     const rerun = spawnSync("bun", [script, state], { encoding: "utf8" });
     expect(rerun.status, rerun.stderr).toBe(0);
     expect(rerun.stdout).toContain("Moved 0 run transcript(s)");
+  });
+
+  it("defers resource-change notifications until commit and suppresses them on rollback or savepoint rollback", async () => {
+    const state = temporaryDirectory("marbles-commit-effects-");
+    const opened = await initializeDatabase(stateDatabase(state));
+    const events: string[] = [];
+    const seenInsideListener: number[] = [];
+    const unsubscribe = onResourceChange((workspaceId) => {
+      events.push(workspaceId);
+      seenInsideListener.push(events.length);
+    });
+    try {
+      const { database } = opened;
+
+      await expect(
+        database.transaction(async (tx) => {
+          await recordResourceChanges(tx, [
+            { id: "task-rollback", kind: "task", workspaceId: "ws-rollback" },
+          ]);
+          expect(events, "pre-commit inside tx").toEqual([]);
+          throw new Error("rollback now");
+        })
+      ).rejects.toThrow("rollback now");
+      expect(events, "after rollback").toEqual([]);
+
+      await database.transaction(async (tx) => {
+        await recordResourceChanges(tx, [
+          { id: "task-outer", kind: "task", workspaceId: "ws-outer" },
+        ]);
+        await expect(
+          tx.transaction(async (nested) => {
+            await recordResourceChanges(nested, [
+              { id: "task-inner", kind: "task", workspaceId: "ws-inner" },
+            ]);
+            expect(events, "pre-commit inside savepoint").toEqual([]);
+            throw new Error("savepoint abort");
+          })
+        ).rejects.toThrow("savepoint abort");
+        expect(events, "still pre-commit before outer commit").toEqual([]);
+      });
+      expect(events, "after outer commit").toEqual(["ws-outer"]);
+      expect(seenInsideListener).toEqual([1]);
+
+      const outerTxProj = join(state, "outer-tx-proj");
+      mkdirSync(outerTxProj, { recursive: true });
+      const outerTxWs = workspaceState(state, outerTxProj);
+      await expect(
+        database.transaction(async (tx) => {
+          await new WorkspaceRegistry({ database: tx }).touch(outerTxWs, null, {
+            hosted: true,
+          });
+          expect(
+            events,
+            "nested store on outer tx does not flush on savepoint release"
+          ).toEqual(["ws-outer"]);
+          throw new Error("outer tx rollback");
+        })
+      ).rejects.toThrow("outer tx rollback");
+      expect(
+        events,
+        "outer tx rollback suppresses nested store notification"
+      ).toEqual(["ws-outer"]);
+
+      const { runAfterCommit } = await import("@foundry/core/storage");
+      const deferred: (() => Promise<void>)[] = [];
+      await database.transaction(async (tx) => {
+        await recordResourceChanges(
+          tx,
+          [{ id: "task-explicit", kind: "task", workspaceId: "ws-explicit" }],
+          { afterCommit: (op) => deferred.push(op) }
+        );
+      });
+      expect(events, "still buffered in explicit CommitEffects").toEqual([
+        "ws-outer",
+      ]);
+      await runAfterCommit(deferred);
+      expect(events, "flushed via runAfterCommit").toEqual([
+        "ws-outer",
+        "ws-explicit",
+      ]);
+
+      const registry = new WorkspaceRegistry({ database });
+      const proj = join(state, "proj");
+      mkdirSync(proj, { recursive: true });
+      const ws = workspaceState(state, proj);
+      let readVisible = false;
+      const checkRead = onResourceChange((workspaceId) => {
+        if (workspaceId === ws.id) {
+          registry
+            .read(ws.id)
+            .then((row) => {
+              readVisible = row?.id === ws.id;
+            })
+            .catch(() => undefined);
+        }
+      });
+      try {
+        await registry.touch(ws, null, { hosted: true });
+        await vi.waitFor(() => expect(readVisible).toBe(true), {
+          timeout: 2000,
+        });
+      } finally {
+        checkRead();
+      }
+    } finally {
+      unsubscribe();
+      opened.close();
+    }
   });
 });

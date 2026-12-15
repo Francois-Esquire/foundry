@@ -8,26 +8,36 @@ import type {
 
 import type { ShippedMigration } from "~/database/migrate-core";
 import { APPLIED, IncompatibleDatabaseError } from "~/database/migrate-core";
-
-const READ_ONLY = /^\s*(select|explain)\b/i;
+import { isReadOnlySql } from "~/database/read-only-sql";
 
 export function guardedClient(
   client: Client,
   file: string,
   shipped: readonly ShippedMigration[]
 ): Client {
+  const last = shipped.at(-1);
   const expected = {
     applied: shipped.length,
-    newest: shipped.at(-1)?.when ?? 0,
+    hash: last?.hash ?? null,
+    when: last?.when ?? null,
   };
   async function check(transaction: Transaction): Promise<void> {
     const { rows } = await transaction.execute(
-      `SELECT count(*), max(created_at) FROM "${APPLIED}"`
+      `SELECT count(*), (SELECT hash FROM "${APPLIED}" ORDER BY rowid DESC LIMIT 1), (SELECT created_at FROM "${APPLIED}" ORDER BY rowid DESC LIMIT 1) FROM "${APPLIED}"`
     );
     const [row] = rows;
     const applied = Number(row?.[0] ?? 0);
-    const newest = Number(row?.[1] ?? 0);
-    if (applied !== expected.applied || newest !== expected.newest) {
+    const rawHash = row?.[1];
+    const rawWhen = row?.[2];
+    const hash =
+      rawHash === null || rawHash === undefined ? null : String(rawHash);
+    const when =
+      rawWhen === null || rawWhen === undefined ? null : Number(rawWhen);
+    if (
+      applied !== expected.applied ||
+      hash !== expected.hash ||
+      when !== expected.when
+    ) {
       throw new IncompatibleDatabaseError(
         `the Marbles database at ${file} was migrated by another Marbles while this process had it open (it has ${String(applied)} migration(s), this Marbles ships ${String(expected.applied)}); restart this process with the Marbles that migrated it`
       );
@@ -79,7 +89,7 @@ export function guardedClient(
         typeof stmtOrSql === "string"
           ? { args: args ?? [], sql: stmtOrSql }
           : stmtOrSql;
-      return READ_ONLY.test(typeof stmt === "string" ? stmt : stmt.sql)
+      return isReadOnlySql(typeof stmt === "string" ? stmt : stmt.sql)
         ? client.execute(stmt)
         : alone((transaction) => transaction.execute(stmt));
     }) as Client["execute"],

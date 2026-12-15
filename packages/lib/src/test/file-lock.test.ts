@@ -137,6 +137,32 @@ it("breaks a stale lock only when asked, and only one whose holder is proved gon
       false,
     ],
     [
+      "a lock whose breaker's turn file was left abandoned for over 30s",
+      async () => {
+        await writeFile(lock, String(exitedPid()));
+        await writeFile(`${lock}.break`, "");
+        await utimes(`${lock}.break`, old(), old());
+      },
+      true,
+    ],
+    [
+      "a lock whose breaker died holding .break",
+      async () => {
+        await writeFile(lock, String(exitedPid()));
+        await writeFile(`${lock}.break`, String(exitedPid()));
+      },
+      true,
+    ],
+    [
+      "a lock whose live breaker paused over 30s holding .break",
+      async () => {
+        await writeFile(lock, String(exitedPid()));
+        await writeFile(`${lock}.break`, String(process.pid));
+        await utimes(`${lock}.break`, old(), old());
+      },
+      false,
+    ],
+    [
       "a lock whose breaker's turn file was left",
       async () => {
         await writeFile(lock, String(exitedPid()));

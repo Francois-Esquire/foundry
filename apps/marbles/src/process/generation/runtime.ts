@@ -82,6 +82,7 @@ export class GenerationRuntime {
   readonly #inFlight = new Set<Promise<unknown>>();
   #peers: readonly StewardPeer[] = [];
   #phase: Phase = "idle";
+  #retireHanding: Promise<unknown> | undefined;
   #retiring: Promise<void> | undefined;
   #stewardStopping: boolean;
   #stopChanges: (() => void) | undefined;
@@ -253,9 +254,11 @@ export class GenerationRuntime {
     this.#deps.watcher.stop();
     this.stopChanges();
     const handing = this.#deps.coordinator.retireHosts(successor);
+    const handingSettled = Promise.allSettled(handing);
+    this.#retireHanding = handingSettled;
     this.#retiring = this.#settle(
       (async () => {
-        const retired = await Promise.allSettled(handing);
+        const retired = await handingSettled;
         await Promise.all(
           retired.map((r) =>
             r.status === "fulfilled" ? r.value.ended : undefined
@@ -278,7 +281,14 @@ export class GenerationRuntime {
     this.#subscriptions.clear();
     if (this.#phase === "orphaned") {
       this.#deps.coordinator.escalateOrphanStop();
-    } else if (this.#phase !== "retiring") {
+    } else if (this.#phase === "retiring") {
+      const handing = this.#retireHanding ?? Promise.resolve();
+      handing
+        .then(() => {
+          this.#deps.coordinator.escalateOrphanStop();
+        })
+        .catch(() => undefined);
+    } else {
       this.#phase = "stopping";
     }
     this.#stopping ??= this.#retiring ?? this.#deps.coordinator.leave(true);
@@ -331,11 +341,11 @@ export class GenerationRuntime {
       throw new Error("this generation has nothing loaded to start");
     }
     const result = await this.#deps.coordinator.start(parsed.params);
-    if (this.#phase === "staged") {
+    if (result.ok && this.#phase === "staged") {
       this.#phase = "active";
+      this.notifySteward("*", CLIENT_NOTIFICATIONS.generation, {});
+      this.#deps.watcher.start();
     }
-    this.notifySteward("*", CLIENT_NOTIFICATIONS.generation, {});
-    this.#deps.watcher.start();
     return result;
   }
 

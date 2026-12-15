@@ -237,6 +237,7 @@ export function createLocalAntigravityDriver(
       cwd: input.cwd,
       env: launch.env,
       geminiHome: launch.geminiHome,
+      ...(input.explicitSkills ? { includeDefaultCustomizations: false } : {}),
       instructions: input.instructions,
       mcpTransport: "http",
       modelId: input.modelId,

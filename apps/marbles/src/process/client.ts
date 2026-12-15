@@ -512,8 +512,11 @@ function incompatible(
   hello: HelloResult,
   layout: Layout
 ): ProcessMismatchError {
+  const action = isDaemonOlder(hello)
+    ? "upgrade it with `marbles start` (or stop it with `marbles stop`)"
+    : "stop it with `marbles stop` first";
   return new ProcessMismatchError(
-    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; stop it with \`marbles stop\` first`
+    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; ${action}`
   );
 }
 
@@ -875,8 +878,18 @@ function remoteWorkspace(
   };
   return {
     actions: {
-      answer: (entryId, answer) =>
-        send("feed.answer", { answer, entryId, workspace: id }),
+      answer: (entryId, answer, options) =>
+        send("feed.answer", {
+          answer,
+          entryId,
+          ...(options?.expectedRevision === undefined
+            ? {}
+            : { expectedRevision: options.expectedRevision }),
+          ...(options?.suspensionId === undefined
+            ? {}
+            : { suspensionId: options.suspensionId }),
+          workspace: id,
+        }),
       launch: async (name, input) =>
         (
           await command("runs.launch", {

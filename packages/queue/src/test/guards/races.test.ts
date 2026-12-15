@@ -5,9 +5,11 @@ import {
   type QueueEvent,
   type RunOutcome,
   StoreError,
+  settleRun,
 } from "@foundry/queue";
 import { createQueueClient } from "@foundry/queue/client";
 import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
+import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { Deferred, Effect, Exit, Fiber, Layer, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
@@ -19,6 +21,19 @@ import {
   until,
   withQueue,
 } from "../helpers/queue";
+import { libsqlDatabases } from "../helpers/sqlite";
+
+const sqlite = libsqlDatabases("memory");
+
+const stores: readonly (readonly [string, () => Promise<QueueStoreService>])[] =
+  [
+    ["memory", memoryStore],
+    [
+      "sqlite",
+      async () =>
+        makeSqliteQueueStore({ database: await sqlite.open(), scope: "queue" }),
+    ],
+  ];
 
 const work = { name: "work" } as const;
 
@@ -251,6 +266,314 @@ describe("races between queues", () => {
       })
     );
     expect(result).toEqual({ afterResume: 1, localLimit: 1, whilePaused: 0 });
+  });
+
+  it.each(stores)(
+    "two queues sharing the %s store enforce a limit-1 pool even when racing on commit",
+    async (_, open) => {
+      const store = await open();
+      const gate = await Effect.runPromise(Deferred.make<void>());
+      let active = 0;
+      let peak = 0;
+      let started = 0;
+      let armed = false;
+      const bothRead = await Effect.runPromise(Deferred.make<void>());
+      const reads = await Effect.runPromise(Ref.make(0));
+      const racing: QueueStoreService = {
+        ...store,
+        getJob: (id) =>
+          Effect.suspend(() => {
+            if (!armed) {
+              return store.getJob(id);
+            }
+            return Effect.andThen(
+              Effect.flatMap(
+                Ref.updateAndGet(reads, (n) => n + 1),
+                (n) =>
+                  n >= 2 ? Deferred.succeed(bothRead, undefined) : Effect.void
+              ),
+              Effect.andThen(Deferred.await(bothRead), store.getJob(id))
+            );
+          }),
+      };
+      const result = await run(
+        withQueue(
+          racing,
+          { pools: [{ limit: 1, name: "solo", state: "active" }] },
+          (first) =>
+            withQueue(
+              racing,
+              { pools: [{ limit: 1, name: "solo", state: "active" }] },
+              (second) =>
+                Effect.gen(function* () {
+                  yield* first.configurePool({
+                    limit: 1,
+                    name: "solo",
+                    state: "active",
+                  });
+                  for (const queue of [first, second]) {
+                    yield* queue.register("work", () =>
+                      Effect.gen(function* () {
+                        started += 1;
+                        active += 1;
+                        peak = Math.max(peak, active);
+                        yield* Deferred.await(gate);
+                        active -= 1;
+                        return complete("ok");
+                      })
+                    );
+                  }
+                  armed = true;
+                  const [jobA, jobB] = yield* Effect.all(
+                    [
+                      first.submit({ handler: work, pool: "solo" }),
+                      second.submit({ handler: work, pool: "solo" }),
+                    ],
+                    { concurrency: "unbounded" }
+                  );
+                  yield* until(
+                    Effect.sync(() => started >= 1),
+                    "first job starts"
+                  );
+                  armed = false;
+                  const runningBeforeRelease = (yield* store.listRuns({
+                    pool: "solo",
+                    state: "running",
+                  })).length;
+                  yield* Deferred.succeed(gate, undefined);
+                  yield* first.awaitJob(jobA.id);
+                  yield* TestClock.adjust(500);
+                  yield* second.awaitJob(jobB.id);
+                  return { peak, runningBeforeRelease };
+                })
+            )
+        )
+      );
+      expect(result).toEqual({ peak: 1, runningBeforeRelease: 1 });
+    }
+  );
+
+  it.each(stores)(
+    "stateless workers racing on limit-1, unconfigured, and wide pools on the %s store uphold capacity without spurious misses",
+    async (_, open) => {
+      const store = await open();
+      await run(
+        Effect.gen(function* () {
+          yield* store.commit({
+            pools: [
+              { limit: 1, name: "solo", state: "active" },
+              { limit: 8, name: "wide", state: "active" },
+            ],
+          });
+          yield* enqueueJob(store, { handler: work, pool: "solo" });
+          yield* enqueueJob(store, { handler: work, pool: "solo" });
+
+          const makeGated = (parties: number) =>
+            Effect.gen(function* () {
+              const barrier = yield* Deferred.make<void>();
+              const count = yield* Ref.make(0);
+              const wrapped: QueueStoreService = {
+                ...store,
+                getJob: (id) =>
+                  Effect.andThen(
+                    Effect.flatMap(
+                      Ref.updateAndGet(count, (n) => n + 1),
+                      (n) =>
+                        n >= parties
+                          ? Deferred.succeed(barrier, undefined)
+                          : Effect.void
+                    ),
+                    Effect.andThen(Deferred.await(barrier), store.getJob(id))
+                  ),
+              };
+              return wrapped;
+            });
+
+          const gatedSolo = yield* makeGated(2);
+          const soloClaims = yield* Effect.all(
+            [
+              claimRun(gatedSolo, { pool: "solo" }),
+              claimRun(gatedSolo, { pool: "solo" }),
+            ],
+            { concurrency: "unbounded" }
+          );
+          expect(
+            soloClaims.filter((claim) => claim !== undefined),
+            "at most one claim succeeds in configured limit-1 pool"
+          ).toHaveLength(1);
+          expect(
+            yield* store.listRuns({ pool: "solo", state: "running" }),
+            "one running run in solo pool"
+          ).toHaveLength(1);
+
+          yield* enqueueJob(store, { handler: work, pool: "unconfigured" });
+          yield* enqueueJob(store, { handler: work, pool: "unconfigured" });
+          const gatedUnconfigured = yield* makeGated(2);
+          const unconfiguredClaims = yield* Effect.all(
+            [
+              claimRun(gatedUnconfigured, { pool: "unconfigured" }),
+              claimRun(gatedUnconfigured, { pool: "unconfigured" }),
+            ],
+            { concurrency: "unbounded" }
+          );
+          const wonUnconfigured = unconfiguredClaims.filter(
+            (claim) => claim !== undefined
+          );
+          expect(
+            wonUnconfigured,
+            "racing unconfigured pool honors default limit 1"
+          ).toHaveLength(1);
+          if (wonUnconfigured[0] !== undefined) {
+            yield* settleRun(
+              store,
+              wonUnconfigured[0].run.id,
+              wonUnconfigured[0].lease,
+              Exit.succeed(complete("done"))
+            );
+          }
+          expect(
+            yield* claimRun(store, { pool: "unconfigured" }),
+            "next unconfigured claim succeeds once slot frees"
+          ).toBeDefined();
+
+          for (let index = 0; index < 8; index += 1) {
+            yield* enqueueJob(store, { handler: work, pool: "wide" });
+          }
+          const gatedWide = yield* makeGated(8);
+          const wideClaims = yield* Effect.all(
+            Array.from({ length: 8 }, () =>
+              claimRun(gatedWide, { pool: "wide" })
+            ),
+            { concurrency: "unbounded" }
+          );
+          const wideRunIds = new Set(
+            wideClaims.flatMap((claim) => (claim ? [claim.run.id] : []))
+          );
+          expect(
+            wideRunIds.size,
+            "all 8 concurrent workers claim distinct runs without exhausting conflict retries"
+          ).toBe(8);
+        })
+      );
+    }
+  );
+
+  it("cancelling a running job interrupts its fiber before starting the next queued job in a limit-1 pool", async () => {
+    const store = await memoryStore();
+    const order: string[] = [];
+    await run(
+      withQueue(store, { defaultLimit: 1 }, (queue) =>
+        Effect.gen(function* () {
+          const started = yield* Deferred.make<void>();
+          yield* queue.register("work", ({ job, signal }) =>
+            job.input === "first"
+              ? Effect.callback<RunOutcome>(() => {
+                  signal.addEventListener("abort", () => {
+                    order.push("first-aborted");
+                  });
+                  Deferred.doneUnsafe(started, Exit.void);
+                })
+              : Effect.sync(() => {
+                  order.push("second-started");
+                  return complete("second");
+                })
+          );
+          const first = yield* queue.submit({ handler: work, input: "first" });
+          const second = yield* queue.submit({
+            handler: work,
+            input: "second",
+          });
+          yield* Deferred.await(started);
+          yield* queue.cancel(first.id, "stop");
+          yield* queue.awaitJob(second.id);
+        })
+      )
+    );
+    expect(order, "cancelled fiber aborts before next run starts").toEqual([
+      "first-aborted",
+      "second-started",
+    ]);
+  });
+
+  it("cancel racing a retryable failure leaves the job cancelled with no resurrected retry run", async () => {
+    const store = await memoryStore();
+    const result = await run(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        let injectedRetry = false;
+        const racing: QueueStoreService = {
+          ...store,
+          listRuns: (filter) =>
+            Effect.gen(function* () {
+              const runs = yield* store.listRuns(filter);
+              if (
+                !injectedRetry &&
+                filter?.jobId !== undefined &&
+                runs.some((each) => each.state.kind === "running")
+              ) {
+                injectedRetry = true;
+                const running = runs.find(
+                  (each) => each.state.kind === "running"
+                );
+                if (running?.state.kind === "running") {
+                  yield* Effect.orDie(
+                    settleRun(
+                      store,
+                      running.id,
+                      running.state.lease,
+                      Exit.fail({ message: "raced failure", name: "Error" })
+                    )
+                  );
+                }
+              }
+              return runs;
+            }),
+        };
+
+        return yield* withQueue(racing, { syncIntervalMs: 0 }, (queue) =>
+          Effect.gen(function* () {
+            yield* queue.register("work", ({ run: attempt }) =>
+              attempt.attempt === 1
+                ? Effect.andThen(
+                    Deferred.succeed(started, undefined),
+                    Effect.never
+                  )
+                : Effect.succeed(complete("resurrected"))
+            );
+            const job = yield* queue.submit({
+              handler: work,
+              policy: {
+                retry: {
+                  backoff: { delayMs: 100, kind: "fixed" },
+                  maxAttempts: 3,
+                },
+              },
+            });
+            yield* Deferred.await(started);
+            yield* queue.cancel(job.id, "stop");
+            yield* TestClock.adjust(500);
+            return {
+              job: yield* store.getJob(job.id),
+              runs: yield* runsOf(store, job.id),
+            };
+          })
+        );
+      })
+    );
+
+    expect(result.job?.state, "job ends cancelled").toMatchObject({
+      kind: "cancelled",
+      reason: "stop",
+    });
+    expect(
+      result.runs.some(
+        (each) =>
+          each.state.kind === "queued" ||
+          each.state.kind === "running" ||
+          each.state.kind === "complete"
+      ),
+      "no retry run left open or completed"
+    ).toBe(false);
   });
 });
 

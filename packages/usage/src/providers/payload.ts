@@ -22,5 +22,9 @@ export const dateFrom = (value: unknown): Date | undefined => {
   } else if (finite(value) && value > 0) {
     ms = value >= EPOCH_MS_FLOOR ? value : value * MS_PER_SECOND;
   }
-  return ms !== undefined && Number.isFinite(ms) ? new Date(ms) : undefined;
+  if (ms === undefined || !Number.isFinite(ms)) {
+    return undefined;
+  }
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date : undefined;
 };

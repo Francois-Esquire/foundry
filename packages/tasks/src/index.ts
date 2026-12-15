@@ -8,6 +8,8 @@ export { deriveAvailability, isSettled } from "./availability";
 export {
   TASK_ERROR_CODES,
   TaskConflictError,
+  type TaskConflictErrorOptions,
+  type TaskConflictKind,
   TaskError,
   type TaskErrorCode,
   TaskNotFoundError,
@@ -58,6 +60,7 @@ export type {
 } from "./schema";
 export {
   depthOfPath,
+  MAX_TASK_DEPTH,
   MAX_TASK_PATH_SEGMENT,
   TASK_PATH_SEGMENT_WIDTH,
   TASK_STATUSES,

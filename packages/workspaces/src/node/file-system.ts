@@ -12,13 +12,27 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type {
   EntryStats,
   Storage,
   StorageFileCreator,
   SymlinkStorageReader,
 } from "@foundry/core/storage";
+import { StorageConflictError } from "@foundry/core/storage";
+import { sha256Hex } from "@foundry/lib/digest";
+import { KeyedQueue } from "@foundry/lib/keyed-queue";
+
+const replaceQueue = new KeyedQueue<string>();
+
+async function canonicalReplaceKey(path: string): Promise<string> {
+  const resolved = resolve(path);
+  try {
+    return join(await realpath(dirname(resolved)), basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
 
 function entryStats(stats: {
   isFile(): boolean;
@@ -109,20 +123,37 @@ export const nodeFileSystem: Storage &
   },
   readLink: (path) => readlink(path),
   realpath: (path) => realpath(path),
-  async replaceFile(path, bytes) {
-    const stats = await lstat(path);
-    if (!stats.isFile()) {
-      throw new Error(`Cannot replace a non-regular file: ${path}`);
-    }
-    // biome-ignore lint/suspicious/noBitwiseOperators: Filesystem permissions are a bit mask.
-    const mode = stats.mode & 0o7777;
-    const temp = await writeSibling(path, bytes, mode);
-    try {
-      await rename(temp, path);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
-    }
+  async replaceFile(path, bytes, expectedDigest) {
+    const key = await canonicalReplaceKey(path);
+    await replaceQueue.run(key, async () => {
+      const stats = await lstat(path);
+      if (!stats.isFile()) {
+        throw new Error(`Cannot replace a non-regular file: ${path}`);
+      }
+      // biome-ignore lint/suspicious/noBitwiseOperators: Preserve standard POSIX rwx permission bits without SUID/SGID/sticky bits.
+      const mode = stats.mode & 0o777;
+      const temp = await writeSibling(path, bytes, mode);
+      try {
+        if (expectedDigest !== undefined) {
+          const currentStats = await lstat(path);
+          if (!currentStats.isFile()) {
+            throw new StorageConflictError();
+          }
+          const currentBytes = new Uint8Array(await readFile(path));
+          const currentDigest = await sha256Hex(currentBytes);
+          if (currentDigest !== expectedDigest) {
+            throw new StorageConflictError({
+              current: currentBytes,
+              currentDigest,
+            });
+          }
+        }
+        await rename(temp, path);
+      } catch (error) {
+        await unlink(temp).catch(() => undefined);
+        throw error;
+      }
+    });
   },
   separator: sep,
   async writeFile(path, content) {

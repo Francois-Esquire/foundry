@@ -27,6 +27,7 @@ const ELLIPSIS = "...";
 const SUMMARY_BUDGET_RATIO = 0.6;
 const WHITESPACE_PATTERN = /\s+/g;
 const CLOSING_TRANSCRIPT_TAG = /<\/transcript>/gi;
+const LINE_BREAK_PATTERN = /\r\n?|\n/gu;
 
 export interface HarnessHandoffOptions {
   readonly afterMessageId?: string;
@@ -53,6 +54,10 @@ function collapseWhitespace(text: string): string {
 
 function escapeTranscriptFence(text: string): string {
   return text.replace(CLOSING_TRANSCRIPT_TAG, "<\\/transcript>");
+}
+
+function escapeTranscriptBody(text: string): string {
+  return escapeTranscriptFence(text).replace(LINE_BREAK_PATTERN, "\n  ");
 }
 
 function maxSourceScanChars(maxBytes: number): number {
@@ -190,7 +195,7 @@ function renderMessage(
   if (chunks.length === 0) {
     return undefined;
   }
-  return escapeTranscriptFence(`${label}: ${chunks.join("\n")}`);
+  return `${label}: ${escapeTranscriptBody(chunks.join("\n"))}`;
 }
 
 function collectToolNames(
@@ -429,7 +434,7 @@ function renderSummaryLine(
   if (chunks.length === 0) {
     return undefined;
   }
-  return escapeTranscriptFence(`Summary: ${chunks.join("\n")}`);
+  return `Summary: ${escapeTranscriptBody(chunks.join("\n"))}`;
 }
 
 export function buildHarnessHandoff(

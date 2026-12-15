@@ -29,6 +29,8 @@ import {
 } from "./helpers/queue";
 import { loose } from "./helpers/steps";
 
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+
 interface Release {
   readonly stable: boolean;
   readonly targets: readonly string[];
@@ -371,25 +373,29 @@ describe.each(queueStores)("a release hosted on the %s queue", (_, open) => {
         expect(suspended.state.kind, "while awaiting approval").toBe(
           "suspended"
         );
+        const parsedKey = parseSuspensionOccurrenceKey(suspension.key);
+        expect(parsedKey, "approval key decoded").toEqual({
+          correlationId: "grant-1",
+          kind: "approval",
+          name: "release-approval",
+          occurrence: 0,
+          requestDigest: expect.stringMatching(SHA256_HEX_PATTERN),
+          stepPath: ["release", "approve"],
+        });
         expect(suspension, "approval request").toMatchObject({
           key: suspensionOccurrenceKey(
             ["release", "approve"],
             "release-approval",
             0,
-            "grant-1"
+            "grant-1",
+            {
+              kind: "approval",
+              requestDigest: parsedKey?.requestDigest ?? "missing",
+            }
           ),
           kind: "approval",
           reason: "ship it?",
           request: { channel: `stable ${version}` },
-        });
-        expect(
-          parseSuspensionOccurrenceKey(suspension.key),
-          "approval key decoded"
-        ).toEqual({
-          correlationId: "grant-1",
-          name: "release-approval",
-          occurrence: 0,
-          stepPath: ["release", "approve"],
         });
 
         yield* queue.resolveSuspension(suspension.id, { approved: true });
@@ -1046,7 +1052,9 @@ describe("a reviewer resuming workflows in process", () => {
       },
     });
     await review.resume("approval", { approved: true });
-    expect(review.status, "bare-name resume requeues").toBe("queued");
+    expect(review.status, "unmatched bare-name resume does not requeue").toBe(
+      "suspended"
+    );
     expect(
       (await suspendedAt()).suspension?.stepPath,
       "bare name ignored"
@@ -1056,7 +1064,11 @@ describe("a reviewer resuming workflows in process", () => {
       "approval",
       0,
       { approved: true },
-      "grant-wrong"
+      {
+        correlationId: "grant-wrong",
+        kind: "approval",
+        request: { name: "stepA" },
+      }
     );
     expect(
       (await suspendedAt()).suspension?.stepPath,
@@ -1067,7 +1079,11 @@ describe("a reviewer resuming workflows in process", () => {
       "approval",
       0,
       { approved: true },
-      "grant-a"
+      {
+        correlationId: "grant-a",
+        kind: "approval",
+        request: { name: "stepA" },
+      }
     );
     expect(await suspendedAt(), "second step waits").toMatchObject({
       suspension: { correlationId: "grant-b", stepPath: ["wf", "stepB"] },
@@ -1077,7 +1093,11 @@ describe("a reviewer resuming workflows in process", () => {
       "approval",
       0,
       { approved: false },
-      "grant-b"
+      {
+        correlationId: "grant-b",
+        kind: "approval",
+        request: { name: "stepB" },
+      }
     );
     expect(await review.run(), "both approvals").toEqual({ a: true, b: false });
     expect(review.state.attempt, "same attempt").toBe(1);

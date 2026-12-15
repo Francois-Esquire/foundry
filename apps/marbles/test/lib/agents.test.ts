@@ -573,4 +573,49 @@ describe("pinned sessions", () => {
       "all turns share one durable session"
     ).toHaveLength(2);
   });
+
+  it("does not leave orphaned session rows when route or sandbox validation fails", async () => {
+    const base = deps();
+    const createdSessions: string[] = [];
+    const trackedStore: typeof base.sessions = {
+      commit: async (write) => {
+        for (const row of write.putSessions ?? []) {
+          createdSessions.push(row.id);
+        }
+        return await base.sessions.commit(write);
+      },
+      getMessage: (id) => base.sessions.getMessage(id),
+      getSession: (id) => base.sessions.getSession(id),
+      listMessages: (id) => base.sessions.listMessages(id),
+    };
+    const d: AgentsDeps = { ...base, sessions: trackedStore };
+    const a = args();
+    const agents = new AgentsManager(d).scoped(a);
+
+    await expect(
+      agents.session({ ...reviewer, provider: "missing-provider" })
+    ).rejects.toThrow();
+    expect(
+      createdSessions,
+      "route resolution failure writes no session rows"
+    ).toEqual([]);
+    expect(await d.sessions.getSession(a.scope.session.id)).toBeNull();
+
+    await expect(agents.session(reviewer, { maxTurns: 0 })).rejects.toThrow();
+    expect(createdSessions, "invalid maxTurns writes no session rows").toEqual(
+      []
+    );
+
+    const failingSandbox = {
+      [Symbol.for("marbles.sandbox.handle")]: () =>
+        Promise.reject(new Error("sandbox boot failed")),
+    } as unknown as SandboxHandle;
+    await expect(
+      agents.session(reviewer, { sandbox: failingSandbox })
+    ).rejects.toThrow("sandbox boot failed");
+    expect(
+      createdSessions,
+      "sandbox startup failure writes no session rows"
+    ).toEqual([]);
+  });
 });

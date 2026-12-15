@@ -319,12 +319,26 @@ function createMcpOverAcpSession(
         throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is closed.");
       }
       currentContext = nextContext;
-      for (const entry of connections.values()) {
+      for (const [connectionId, entry] of [...connections.entries()]) {
         const previousServer = entry.server;
         const previousTransport = entry.transport;
         const nextTransport = new InProcessMcpTransport();
         const nextServer = buildMcpServer(nextContext);
-        await nextServer.connect(nextTransport);
+        try {
+          await nextServer.connect(nextTransport);
+        } catch (error) {
+          await nextTransport.close().catch(() => undefined);
+          await nextServer.close().catch(() => undefined);
+          throw error;
+        }
+        if (closed || connections.get(connectionId) !== entry) {
+          await nextTransport.close().catch(() => undefined);
+          await nextServer.close().catch(() => undefined);
+          if (closed) {
+            throw new JsonRpcError(SERVER_ERROR_CODE, "MCP bridge is closed.");
+          }
+          continue;
+        }
         entry.server = nextServer;
         entry.transport = nextTransport;
         await previousTransport.close().catch(() => undefined);

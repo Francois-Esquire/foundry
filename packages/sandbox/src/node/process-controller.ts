@@ -40,7 +40,7 @@ export class ProcessController
     }
     for (const stream of [this.stdout, this.stderr]) {
       stream.once("close", () => {
-        if (!this.settled) {
+        if (!(this.settled || stream.readableEnded)) {
           this.fail(
             new SandboxError(
               "provider_failed",
@@ -64,17 +64,32 @@ export class ProcessController
     return true;
   }
 
-  complete(exitCode: number): void {
+  complete(
+    exitCode: number,
+    options?: { readonly endOutputs?: boolean }
+  ): void {
     if (this.settled) {
       return;
     }
     this.settled = true;
     this.exitCode = exitCode;
     this.stdin.destroy();
-    this.stdout.end();
-    this.stderr.end();
+    if (options?.endOutputs !== false) {
+      this.stdout.end();
+      this.stderr.end();
+    }
     this.resolveExit({ exitCode });
     this.emit("exit", exitCode, null);
+  }
+
+  failOutput(stream: PassThrough, error: Error): void {
+    if (!this.settled) {
+      this.fail(error);
+      return;
+    }
+    if (!stream.destroyed) {
+      stream.destroy(error);
+    }
   }
 
   fail(error: Error): void {

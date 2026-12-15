@@ -18,6 +18,7 @@ import {
 import { DaemonCommandError } from "~/process/contract";
 import { ProcessHeldError } from "~/process/instance";
 import { RemoteError } from "~/process/protocol";
+import { McpConfigError } from "~/setup/mcp";
 import { LaunchInputError } from "~/workspace/host";
 
 export class UsageError extends Error {
@@ -33,6 +34,7 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof DuplicateResourceIdError ||
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
+    error instanceof McpConfigError ||
     error instanceof NoProcessError ||
     error instanceof ProcessMismatchError ||
     error instanceof ProcessTimeoutError ||

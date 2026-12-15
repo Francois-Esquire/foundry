@@ -8,6 +8,7 @@ import {
   isSource,
   notation,
   Parser,
+  PromptError,
   prompt,
   ref,
   referenceOf,
@@ -139,6 +140,80 @@ describe("authoring", () => {
       "variable",
       "shell",
     ]);
+  });
+
+  it("clones and freezes caller-owned reference objects so later mutations cannot alter the prompt or its fingerprint", () => {
+    const skill = { kind: "skill", name: "review" };
+    const arg = {
+      kind: "argument",
+      selector: { by: "name", name: "files" },
+    };
+    const built = prompt`Run ${skill as never} on ${arg as never}`;
+    const expected = prompt`Run ${ref.skill("review")} on ${ref.argument("files")}`;
+    skill.name = "tampered";
+    arg.selector.name = "tampered";
+    expect(built.fingerprint, "fingerprint unaffected").toBe(
+      expected.fingerprint
+    );
+    expect(built.references, "references unaffected").toEqual([
+      { kind: "skill", name: "review" },
+      { kind: "argument", selector: { by: "name", name: "files" } },
+    ]);
+    expect(built.render(claudeCode).text, "rendered unaffected").toBe(
+      "Run /review on $files"
+    );
+    expect(Object.isFrozen(built.references[0]), "reference frozen").toBe(true);
+    expect(
+      Object.isFrozen(
+        (built.references[1] as { readonly selector: object }).selector
+      ),
+      "selector frozen"
+    ).toBe(true);
+  });
+
+  it("reports merged references as misread-reference errors and throws under strict mode", () => {
+    const mergedSkill = prompt`${ref.skill("foo")}bar`;
+    const rendered = mergedSkill.render();
+    expect(rendered.ok, "merged skill is an error").toBe(false);
+    expect(rendered.diagnostics, "misread-reference error").toEqual([
+      expect.objectContaining({
+        code: "misread-reference",
+        severity: "error",
+      }),
+    ]);
+    expect(
+      () => mergedSkill.render(undefined, { strict: true }),
+      "strict mode throws PromptError"
+    ).toThrow(PromptError);
+
+    const claudeMerged = mergedSkill.render(claudeCode);
+    expect(claudeMerged.diagnostics, "claude merged skill").toEqual([
+      expect.objectContaining({
+        code: "misread-reference",
+        severity: "error",
+      }),
+    ]);
+  });
+
+  it("distinguishes argument selectors in read-back comparison", () => {
+    const cases = [
+      ["positional merged into another index", prompt`${ref.argument(1)}2`],
+      ["named merged into another name", prompt`${ref.argument("foo")}bar`],
+      [
+        "named ARGUMENTS read back as all-arguments",
+        prompt`${ref.argument("ARGUMENTS")}`,
+      ],
+    ] as const;
+    for (const [label, candidate] of cases) {
+      const rendered = candidate.render(undefined, { surface: "template" });
+      expect(rendered.ok, label).toBe(false);
+      expect(rendered.diagnostics, label).toEqual([
+        expect.objectContaining({
+          code: "misread-reference",
+          severity: "error",
+        }),
+      ]);
+    }
   });
 });
 
@@ -375,6 +450,15 @@ describe("cookedToRaw", () => {
     const far = cookedToRaw("\\u{41 then }z");
     expect(far(1)).toBe(12);
     expect(far(2)).toBe(13);
+  });
+
+  it("maps cooked offsets across unescaped CRLF template newlines", () => {
+    const raw = "line1\r\n$review\r\nend";
+    const toRaw = cookedToRaw(raw);
+    // Cooked is "line1\n$review\nend": "$review" sits at [6, 13), "end" at [14, 17).
+    expect(raw.slice(toRaw(6), toRaw(13)), "second line slice").toBe("$review");
+    expect(raw.slice(toRaw(14), toRaw(17)), "third line slice").toBe("end");
+    expect(toRaw(17), "end of cooked reaches end of raw").toBe(raw.length);
   });
 });
 
