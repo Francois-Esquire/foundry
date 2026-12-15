@@ -11,6 +11,11 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./grammar": {
+      "types": "./src/grammar.ts",
+      "import": "./src/grammar.ts",
+      "default": "./src/grammar.ts"
+    },
     "./providers/claude-code": {
       "types": "./src/providers/claude-code.ts",
       "import": "./src/providers/claude-code.ts",

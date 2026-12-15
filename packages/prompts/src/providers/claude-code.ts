@@ -1,37 +1,8 @@
+import { COMMANDS } from "../commands";
 import { Dialect } from "../dialect";
 import { notation } from "../notation";
 
-export const CLAUDE_CODE_COMMANDS: readonly string[] = [
-  "add-dir",
-  "agents",
-  "clear",
-  "compact",
-  "config",
-  "context",
-  "cost",
-  "doctor",
-  "exit",
-  "export",
-  "fast",
-  "help",
-  "hooks",
-  "init",
-  "login",
-  "logout",
-  "mcp",
-  "memory",
-  "model",
-  "permissions",
-  "plugin",
-  "pr-comments",
-  "resume",
-  "review",
-  "rewind",
-  "status",
-  "terminal-setup",
-  "usage",
-  "vim",
-];
+export const CLAUDE_CODE_COMMANDS: readonly string[] = COMMANDS["claude-code"];
 
 export const CLAUDE_CODE_VARIABLES: readonly string[] = [
   "CLAUDE_PLUGIN_ROOT",

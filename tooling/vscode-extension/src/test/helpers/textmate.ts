@@ -39,9 +39,11 @@ export function contributedGrammars(): LanguageRegistration[] {
     readFileSync(new URL("package.json", root), "utf8")
   ) as Manifest;
   return manifest.contributes.grammars.map((contribution) => ({
+    name: contribution.scopeName,
+    repository: {},
     ...JSON.parse(readFileSync(new URL(contribution.path, root), "utf8")),
     injectTo: contribution.injectTo,
-    name: contribution.scopeName,
+    scopeName: contribution.scopeName,
   }));
 }
 

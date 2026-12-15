@@ -6,6 +6,11 @@ import {
   HIGHLIGHT_SCOPES,
   Parser,
 } from "@foundry/prompts";
+import {
+  markdownInjection,
+  promptGrammar,
+  typescriptInjection,
+} from "@foundry/prompts/grammar";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
 import { pi } from "@foundry/prompts/providers/pi";
@@ -274,6 +279,14 @@ describe("inline shell", () => {
 });
 
 describe("the manifest", () => {
+  it("registers the same languages and injection targets as the shared grammars", () => {
+    expect(contributedGrammars()).toEqual([
+      promptGrammar,
+      typescriptInjection,
+      markdownInjection,
+    ]);
+  });
+
   it("contributes the grammars as src/grammar.ts builds them", () => {
     for (const [file, grammar] of Object.entries(grammars())) {
       const written = readFileSync(

@@ -1,5 +1,8 @@
 ---
 import { Code } from "astro:components";
+import { HIGHLIGHT_SCOPES } from "@foundry/prompts";
+import { promptGrammar, typescriptInjection } from "@foundry/prompts/grammar";
+import { promptInk } from "./prompt-ink";
 
 interface Props {
   code: string;
@@ -32,7 +35,15 @@ const ink = {
       scope: ["punctuation", "keyword.operator"],
       settings: { fontStyle: "", foreground: "#655d52" },
     },
+    ...Array.from(promptInk, ([kind, { bold, color }]) => ({
+      scope: [HIGHLIGHT_SCOPES[kind]],
+      settings: { fontStyle: bold ? "bold" : "", foreground: color },
+    })),
+    {
+      scope: ["meta.prompt meta.embedded.line.ts"],
+      settings: { fontStyle: "", foreground: "#25211e" },
+    },
   ],
 };
 ---
-<Code code={code} lang={lang} theme={ink} />
+<Code code={code} lang={lang} embeddedLangs={["ts", "tsx", promptGrammar, typescriptInjection]} theme={ink} />

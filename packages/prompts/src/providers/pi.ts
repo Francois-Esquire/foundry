@@ -1,28 +1,8 @@
+import { COMMANDS } from "../commands";
 import { Dialect } from "../dialect";
 import { notation } from "../notation";
 
-export const PI_COMMANDS: readonly string[] = [
-  "changelog",
-  "clear",
-  "compact",
-  "copy",
-  "exit",
-  "export",
-  "fork",
-  "hotkeys",
-  "login",
-  "logout",
-  "model",
-  "name",
-  "new",
-  "quit",
-  "reload",
-  "resume",
-  "session",
-  "settings",
-  "share",
-  "tree",
-];
+export const PI_COMMANDS: readonly string[] = COMMANDS.pi;
 
 export const pi = new Dialect({
   id: "pi",

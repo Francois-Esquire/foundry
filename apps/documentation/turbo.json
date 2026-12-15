@@ -3,7 +3,12 @@
   "tasks": {
     "docs:build": {
       "dependsOn": ["@foundry.sh/spyglass#build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/assets/**",
+        "$TURBO_ROOT$/packages/prompts/package.json",
+        "$TURBO_ROOT$/packages/prompts/src/**"
+      ]
     },
     "docs:dev": {
       "cache": false,
@@ -12,10 +17,20 @@
     },
     "typecheck": {
       "dependsOn": [],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/assets/**",
+        "$TURBO_ROOT$/packages/prompts/package.json",
+        "$TURBO_ROOT$/packages/prompts/src/**"
+      ]
     },
     "docs:check": {
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/assets/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/assets/**",
+        "$TURBO_ROOT$/packages/prompts/package.json",
+        "$TURBO_ROOT$/packages/prompts/src/**"
+      ]
     }
   }
 }

@@ -1,5 +1,10 @@
 import { assetPath, assetsIn } from "@foundry/assets/node";
+import { promptGrammar, typescriptInjection } from "@foundry/prompts/grammar";
 import { defineConfig } from "blume";
+import javascript from "shiki/langs/javascript.mjs";
+import jsx from "shiki/langs/jsx.mjs";
+import tsx from "shiki/langs/tsx.mjs";
+import typescript from "shiki/langs/typescript.mjs";
 
 const inter = {
   name: "Inter",
@@ -76,6 +81,23 @@ export default defineConfig({
   integrations: [
     {
       hooks: {
+        "astro:config:setup": ({ updateConfig }) => {
+          updateConfig({
+            markdown: {
+              shikiConfig: {
+                // Shiki needs the host grammars when it registers an injection.
+                langs: [
+                  ...typescript,
+                  ...tsx,
+                  ...javascript,
+                  ...jsx,
+                  promptGrammar,
+                  typescriptInjection,
+                ],
+              },
+            },
+          });
+        },
         "astro:server:setup": async ({ server, logger }) => {
           const { prepareAssets, sources } = await import(
             "./scripts/prepare-brand"
