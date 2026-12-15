@@ -124,6 +124,10 @@ export interface Occurrence {
   readonly state: OccurrenceState;
 }
 
+export type DispatchedOccurrence = Occurrence & {
+  readonly state: Extract<OccurrenceState, { readonly kind: "dispatched" }>;
+};
+
 export interface ScheduleCursor {
   readonly activeJobId?: string;
   readonly lastScheduledFor?: Instant;

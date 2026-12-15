@@ -1,4 +1,4 @@
-import { fetchJson, type UsageFetch } from "../http";
+import { bearer, fetchJson, type UsageFetch } from "../http";
 import { record, text } from "../payload";
 
 export const DEFAULT_CURSOR_API_ENDPOINT = "https://api2.cursor.sh";
@@ -55,10 +55,7 @@ export function isDefaultCursorApiEndpoint(endpoint: string): boolean {
 export async function exchangeCursorApiKey(
   options: ExchangeCursorApiKeyOptions
 ): Promise<string> {
-  const apiKey = options.apiKey.trim();
-  if (!apiKey) {
-    throw new Error("Cursor API key must be non-empty.");
-  }
+  const authorization = bearer(options.apiKey, "Cursor API key");
   const endpoint = normalizeCursorApiEndpoint(options.endpoint);
   if (!isDefaultCursorApiEndpoint(endpoint)) {
     throw new Error(
@@ -71,7 +68,7 @@ export async function exchangeCursorApiKey(
       fetch: options.fetch,
       headers: {
         accept: "application/json",
-        authorization: `Bearer ${apiKey}`,
+        authorization,
         "content-type": "application/json",
       },
       method: "POST",

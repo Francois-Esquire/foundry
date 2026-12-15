@@ -1,5 +1,6 @@
 import { covers, type Grant } from "@foundry/authorization";
 import type { DomainErrorOptions } from "@foundry/core/errors";
+import type { CommitEffects } from "@foundry/core/storage";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import type { Installation, InstallationId, ModuleVersion } from "./domain";
 import { ModuleError, ModuleStoreConflictError } from "./errors";
@@ -19,7 +20,31 @@ import {
   moduleCapabilityScope,
   moduleInstallationPrincipal,
 } from "./grants";
-import type { InstallationGrant, ModuleUnit } from "./modules";
+import type { InstallationGrant, Modules, ModuleUnit } from "./modules";
+
+export type TransactionalCarryOver = (input: {
+  readonly effects: CommitEffects;
+  readonly expectedGeneration: number;
+  readonly installationId: InstallationId;
+  readonly registry: Pick<Modules, "authorization" | "getGatewayContext">;
+  readonly requests: readonly ModuleAccessRequest[];
+}) => Promise<readonly InstallationGrant[]>;
+
+const TRANSACTIONAL_CARRY_OVER = new WeakMap<
+  Pick<ModuleAccess, "requests" | "carryOver">,
+  {
+    readonly carryOver: TransactionalCarryOver;
+    readonly store: AccessRegistry;
+  }
+>();
+
+export function transactionalCarryOver(
+  access: Pick<ModuleAccess, "requests" | "carryOver">,
+  store: AccessRegistry
+): TransactionalCarryOver | undefined {
+  const entry = TRANSACTIONAL_CARRY_OVER.get(access);
+  return entry?.store === store ? entry.carryOver : undefined;
+}
 
 export class ModuleAccessError extends ModuleError {
   constructor(message: string, options?: DomainErrorOptions) {
@@ -106,7 +131,46 @@ export function createModuleAccess(
     return Promise.resolve();
   }
 
-  return Object.freeze({
+  const carryOverInTransaction: TransactionalCarryOver = async ({
+    effects,
+    expectedGeneration,
+    installationId,
+    registry,
+    requests: wanted,
+  }) => {
+    const principal = moduleInstallationPrincipal(installationId);
+    const context = await registry.getGatewayContext(installationId);
+    if (!context) {
+      throw new ModuleAccessError(`Installation ${installationId} is missing`);
+    }
+    if (context.installation.generation !== expectedGeneration) {
+      throw new ModuleStoreConflictError(
+        `Installation ${installationId} changed while carrying over Grants`
+      );
+    }
+    const active = await registry.authorization.listGrants({
+      action: MODULE_CAPABILITY_ACTION,
+      principal,
+      state: "active",
+    });
+    const { dropped, kept } = partitionCarryOverGrants(
+      active,
+      wanted,
+      installationId
+    );
+    for (const item of dropped) {
+      await registry.authorization.revoke(
+        { grantId: item.grant.id, kind: "grant" },
+        { effects, reason: "The Grant was revoked" }
+      );
+      if (options.invocations !== undefined) {
+        effects.afterCommit(() => cancel(installationId, item.capability));
+      }
+    }
+    return installationGrantsFrom(kept);
+  };
+
+  const access: ModuleAccess = Object.freeze({
     async approve({
       installation,
       version,
@@ -173,45 +237,10 @@ export function createModuleAccess(
       });
       return { grants, request };
     },
-    async carryOver({
-      installationId,
-      expectedGeneration,
-      requests: wanted,
-    }: Parameters<ModuleAccess["carryOver"]>[0]) {
-      const principal = moduleInstallationPrincipal(installationId);
-      return await store.transaction(async (registry, effects) => {
-        const context = await registry.getGatewayContext(installationId);
-        if (!context) {
-          throw new ModuleAccessError(
-            `Installation ${installationId} is missing`
-          );
-        }
-        if (context.installation.generation !== expectedGeneration) {
-          throw new ModuleStoreConflictError(
-            `Installation ${installationId} changed while carrying over Grants`
-          );
-        }
-        const active = await registry.authorization.listGrants({
-          action: MODULE_CAPABILITY_ACTION,
-          principal,
-          state: "active",
-        });
-        const { dropped, kept } = partitionCarryOverGrants(
-          active,
-          wanted,
-          installationId
-        );
-        for (const item of dropped) {
-          await registry.authorization.revoke(
-            { grantId: item.grant.id, kind: "grant" },
-            { effects, reason: "The Grant was revoked" }
-          );
-          if (options.invocations !== undefined) {
-            effects.afterCommit(() => cancel(installationId, item.capability));
-          }
-        }
-        return installationGrantsFrom(kept);
-      });
+    async carryOver(input: Parameters<ModuleAccess["carryOver"]>[0]) {
+      return await store.transaction((registry, effects) =>
+        carryOverInTransaction({ ...input, effects, registry })
+      );
     },
     requests,
     async revoke({
@@ -259,6 +288,11 @@ export function createModuleAccess(
       });
     },
   });
+  TRANSACTIONAL_CARRY_OVER.set(access, {
+    carryOver: carryOverInTransaction,
+    store,
+  });
+  return access;
 }
 
 function partitionCarryOverGrants(

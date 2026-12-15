@@ -216,7 +216,11 @@ function describeRevisions(open: Open): void {
       })
     );
 
-    expect(error).toMatchObject({ _tag: "WriteConflictError", id: stored.id });
+    expect(error).toMatchObject({
+      _tag: "WriteConflictError",
+      id: stored.id,
+      reason: "revision",
+    });
     expect(await read(store.getRun(stored.id))).toEqual(stored);
     expect(await read(store.getJob("jb-new"))).toBeUndefined();
   });
@@ -240,7 +244,11 @@ function describeRevisions(open: Open): void {
       })
     );
 
-    expect(error).toMatchObject({ _tag: "WriteConflictError", id: stored.id });
+    expect(error).toMatchObject({
+      _tag: "WriteConflictError",
+      id: stored.id,
+      reason: "revision",
+    });
     expect(await read(store.getSuspension(stored.id))).toEqual(stored);
     expect(await read(store.getRun("rn-new"))).toBeUndefined();
   });
@@ -257,8 +265,119 @@ function describeRevisions(open: Open): void {
       })
     );
 
-    expect(error).toMatchObject({ _tag: "WriteConflictError", id: stored.id });
+    expect(error).toMatchObject({
+      _tag: "WriteConflictError",
+      id: stored.id,
+      reason: "revision",
+    });
     expect(await read(store.getSuspension(stored.id))).toEqual(stored);
+  });
+
+  test("a commit with expected.poolCapacity refuses exceeding the pool limit or starting in a paused pool", async () => {
+    const store = await open();
+    const lease = {
+      claimedAt: 0,
+      owner: { instanceId: "w-1", pid: 1, started: "s" },
+    };
+    const first = run("rn-cap-1", "jb-cap-1", {
+      pool: "solo",
+      revision: 1,
+      state: { kind: "running", lease },
+    });
+    const second = run("rn-cap-2", "jb-cap-2", {
+      pool: "solo",
+      revision: 1,
+      state: { kind: "running", lease },
+    });
+    await read(
+      store.commit({
+        expected: { poolCapacity: [{ limit: 1, pool: "solo" }] },
+        runs: [first],
+      })
+    );
+    const overLimit = await refusal(
+      store.commit({
+        expected: { poolCapacity: [{ limit: 1, pool: "solo" }] },
+        runs: [second],
+      })
+    );
+    expect(overLimit).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "solo",
+      reason: "pool_capacity",
+    });
+    expect(await read(store.getRun(second.id))).toBeUndefined();
+
+    await read(
+      store.commit({
+        pools: [{ limit: 5, name: "paused-pool", state: "paused" }],
+      })
+    );
+    const pausedRun = run("rn-paused", "jb-paused", {
+      pool: "paused-pool",
+      revision: 1,
+      state: { kind: "running", lease },
+    });
+    const paused = await refusal(
+      store.commit({
+        expected: { poolCapacity: [{ limit: 5, pool: "paused-pool" }] },
+        runs: [pausedRun],
+      })
+    );
+    expect(paused).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "paused-pool",
+    });
+    expect(await read(store.getRun(pausedRun.id))).toBeUndefined();
+
+    const pausedInSameWrite = await refusal(
+      store.commit({
+        expected: { poolCapacity: [{ limit: 5, pool: "same-commit" }] },
+        pools: [{ limit: 5, name: "same-commit", state: "paused" }],
+        runs: [
+          run("rn-same-paused", "jb-same-paused", {
+            pool: "same-commit",
+            revision: 1,
+            state: { kind: "running", lease },
+          }),
+        ],
+      })
+    );
+    expect(pausedInSameWrite).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "same-commit",
+    });
+
+    const invalidLimit = await refusal(
+      store.commit({
+        expected: {
+          poolCapacity: [{ limit: Number.NaN, pool: "invalid-limit" }],
+        },
+        runs: [
+          run("rn-nan", "jb-nan", {
+            pool: "invalid-limit",
+            revision: 1,
+            state: { kind: "running", lease },
+          }),
+        ],
+      })
+    );
+    expect(invalidLimit).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "invalid-limit",
+    });
+
+    const existingPoolConflict = await refusal(
+      store.commit({
+        expected: { poolsAbsent: ["paused-pool"] },
+        pools: [{ limit: 2, name: "paused-pool", state: "active" }],
+      })
+    );
+    expect(existingPoolConflict).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "paused-pool",
+      reason: "revision",
+    });
   });
 }
 
@@ -275,7 +394,11 @@ function describeIdempotency(open: Open): void {
       })
     );
 
-    expect(error).toMatchObject({ _tag: "WriteConflictError", id: "jb-2" });
+    expect(error).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "jb-2",
+      reason: "idempotency",
+    });
     expect(ids(await read(store.listJobs()))).toEqual([holder.id]);
     expect(await read(store.listRuns())).toEqual([]);
   });

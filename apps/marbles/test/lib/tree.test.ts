@@ -1,4 +1,6 @@
+import { isJsonValue } from "@foundry/workflows";
 import type { ChannelMessage } from "@foundry/workflows/channels";
+import { isSuspendSignal } from "@foundry/workflows/executable";
 import { bail as bailWith } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
 import { afterEach, describe, expect, it } from "vitest";
@@ -200,11 +202,32 @@ describe("trees", () => {
     const flow = workflow("flow", approve({ notes: gather({}) }));
     const { wf } = await launch(flow);
 
-    await wf.run().catch(() => undefined);
+    const signal = await wf.run().then(
+      () => undefined,
+      (error: unknown) => (isSuspendSignal(error) ? error : undefined)
+    );
     expect(wf.status).toBe("suspended");
+    expect(signal).toBeDefined();
     expect(ran).toEqual(["gather", "approve"]);
 
-    await wf.resume("marbles.ask#0", "approve");
+    if (!signal) {
+      throw new Error("Expected approval suspension");
+    }
+    const { suspension } = signal;
+    if (!isJsonValue(suspension.request)) {
+      throw new Error("Expected JSON approval request");
+    }
+    await wf.resumeOccurrence(
+      suspension.stepPath ?? signal.originPath,
+      suspension.name,
+      suspension.occurrence ?? 0,
+      "approve",
+      {
+        bindRequest: true,
+        kind: suspension.kind,
+        request: suspension.request,
+      }
+    );
     await expect(wf.run()).resolves.toBe(true);
     expect(ran).toEqual(["gather", "approve", "approve"]);
   });
@@ -379,6 +402,53 @@ describe("trees", () => {
       ["fails.a", "failed"],
       ["fails.b", "failed"],
     ]);
+  });
+
+  it("aborts only the parallel frame when a step catches a failed parallel sub-workflow", async () => {
+    const seen: string[] = [];
+    const hang = step("hang").do(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      seen.push(run.signal?.aborted ? "sibling-aborted" : "sibling-ran");
+      return "late";
+    });
+    const bail = step("bail").do((): string => {
+      throw new Error("sub-parallel boom");
+    });
+    const both = step("both")
+      .input(z.object({ a: z.string(), b: z.string() }))
+      .do((input) => input);
+    const subWf = workflow(
+      "sub-parallel",
+      both.parallel({ a: hang({}), b: bail({}) })
+    );
+    const followUp = step("follow-up").do(() => ({
+      aborted: run.signal?.aborted ?? true,
+      value: "recovered",
+    }));
+    const caller = step("caller").do(async () => {
+      let caught = "";
+      try {
+        await subWf.run({});
+      } catch (error) {
+        caught = error instanceof Error ? error.message : String(error);
+      }
+      const after = (await followUp.run({})) as {
+        readonly aborted: boolean;
+        readonly value: string;
+      };
+      return {
+        after,
+        callerAborted: run.signal?.aborted ?? true,
+        caught,
+      };
+    });
+    const { wf } = await launch(caller);
+    await expect(wf.run()).resolves.toEqual({
+      after: { aborted: false, value: "recovered" },
+      callerAborted: false,
+      caught: "sub-parallel boom",
+    });
+    expect(seen).toEqual(["sibling-aborted"]);
   });
 
   it("a rejected launch registers no run scope", async () => {

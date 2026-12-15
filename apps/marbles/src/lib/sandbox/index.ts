@@ -28,6 +28,10 @@ import {
   isCliHarness,
 } from "~/lib/managers/cli-harnesses";
 import {
+  requestedRuntimeModeOf,
+  resolvePermissionProfile,
+} from "~/lib/managers/permission-profiles";
+import {
   openDriverSession,
   PLAIN_API_SUPPORTED_RUNTIME_MODES,
   resolveSessionControls,
@@ -111,7 +115,9 @@ export interface SandboxSessionSettings {
   container: Container;
   delegation?: DelegationScope;
   drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
+  ensureSession?: () => Promise<void>;
   execution?: Execution;
+  explicitSkills?: boolean;
   guests?: Partial<Readonly<Record<string, GuestDescriptor<unknown>>>>;
   harness: string;
   hostCwd: string;
@@ -133,6 +139,9 @@ export interface SandboxSessionSettings {
   provider: string;
   providerInstanceId?: string;
   record?: RecordObservation;
+  resolvedProfile?:
+    | HarnessPermissionProfile
+    | (() => HarnessPermissionProfile | undefined);
   runtimeModeCeiling?: RuntimeMode;
   sessionId: string;
   signal: AbortSignal;
@@ -181,7 +190,6 @@ export async function createSandboxSession(
     },
     hostTools: {
       ...settings.hostToolsForSession?.(settings.sessionId),
-      delegate: delegationTool(settings, createSandboxSession),
     },
   };
   const guestDriver = settings.execution?.driver ?? settings.drivers?.[harness];
@@ -202,6 +210,8 @@ function builtinSession(
       "A registered network model is required for built-in coding."
     );
   }
+  const requestedRuntimeMode =
+    options.runtimeMode ?? requestedRuntimeModeOf(options.profile);
   const { approvalHook, profile } = resolveSessionControls({
     autoApprovalHook: settings.autoApprovalHook,
     callerHook: approvals.approvalHook,
@@ -209,8 +219,20 @@ function builtinSession(
     interactiveHook: settings.interactiveApprovalHook,
     nativeAutoReview: false,
     profileForMode: (mode) =>
-      withDefaultSkillTools(options.profile ?? BUILTIN_SCHEDULED_PROFILE, mode),
-    requestedRuntimeMode: options.runtimeMode ?? options.profile?.runtimeMode,
+      withDefaultSkillTools(
+        options.profile === undefined
+          ? BUILTIN_SCHEDULED_PROFILE
+          : resolvePermissionProfile(options.profile, {
+              base: BUILTIN_SCHEDULED_PROFILE,
+              harness: "builtin",
+              ...(requestedRuntimeMode === undefined
+                ? {}
+                : { requestedRuntimeMode }),
+              ...(mode === undefined ? {} : { runtimeMode: mode }),
+            }),
+        mode
+      ),
+    requestedRuntimeMode,
     supportedRuntimeModes: PLAIN_API_SUPPORTED_RUNTIME_MODES,
   });
   const { authorization, principalAttributes } = options.authority;
@@ -246,6 +268,10 @@ function builtinSession(
           question: options.question,
           sessionId: settings.sessionId,
         }),
+        delegate: delegationTool(
+          { ...settings, resolvedProfile: profile },
+          createSandboxSession
+        ),
       },
     },
     { sessionId: settings.sessionId }
@@ -344,14 +370,15 @@ async function cliSession(
 ): Promise<HarnessSession> {
   const { container, options } = settings;
   const requestedRuntimeMode =
-    options.runtimeMode ?? options.profile?.runtimeMode;
+    options.runtimeMode ?? requestedRuntimeModeOf(options.profile);
   const usesHostCodingTools =
     (isCliHarness(harness)
       ? CLI_HARNESSES[harness].usesHostCodingTools
       : descriptor?.usesHostCodingTools) ?? false;
   const nativeId = container.row?.nativeId;
+  let resolvedProfile: HarnessPermissionProfile | undefined;
 
-  return await openDriverSession({
+  const session = await openDriverSession({
     agentId: settings.agentId,
     ...(settings.authoritySessionId === undefined
       ? {}
@@ -363,6 +390,10 @@ async function cliSession(
     baseTools: {
       ...hostTools,
       ...(usesHostCodingTools ? createCodingTools(container) : {}),
+      delegate: delegationTool(
+        { ...settings, resolvedProfile: () => resolvedProfile },
+        createSandboxSession
+      ),
     },
     ...(approvals.approvalHook === undefined
       ? {}
@@ -388,7 +419,8 @@ async function cliSession(
         settings.store,
         settings.sessionId,
         harness,
-        nativeId
+        nativeId,
+        { dryRun: true }
       );
       if (createDriver === undefined) {
         throw new Error(
@@ -428,11 +460,25 @@ async function cliSession(
     ...(options.authority.principalAttributes === undefined
       ? {}
       : { principalAttributes: options.authority.principalAttributes }),
-    profileForMode: (resolvedRuntimeMode) =>
-      withDefaultSkillTools(
-        options.profile ?? SCHEDULED_PROFILE,
+    profileForMode: (resolvedRuntimeMode) => {
+      const profile = withDefaultSkillTools(
+        options.profile === undefined
+          ? SCHEDULED_PROFILE
+          : resolvePermissionProfile(options.profile, {
+              base: SCHEDULED_PROFILE,
+              harness,
+              ...(requestedRuntimeMode === undefined
+                ? {}
+                : { requestedRuntimeMode }),
+              ...(resolvedRuntimeMode === undefined
+                ? {}
+                : { runtimeMode: resolvedRuntimeMode }),
+            }),
         resolvedRuntimeMode
-      ),
+      );
+      resolvedProfile = profile;
+      return profile;
+    },
     ...(nativeId === undefined
       ? {}
       : {
@@ -453,4 +499,17 @@ async function cliSession(
     skipProfileGrants: (settings.delegation?.depth ?? 0) > 0,
     store: settings.store,
   });
+  try {
+    await settings.ensureSession?.();
+    await assertGuestSessionState(
+      settings.store,
+      settings.sessionId,
+      harness,
+      nativeId as string
+    );
+  } catch (error) {
+    await session.close?.().catch(() => undefined);
+    throw error;
+  }
+  return session;
 }

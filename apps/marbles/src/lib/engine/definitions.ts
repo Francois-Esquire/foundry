@@ -124,7 +124,7 @@ export class EngineDefinitions {
     const name = registered ?? `direct-${crypto.randomUUID()}`;
     if (registered === undefined) {
       const register = (target: QueuedWorkflows) =>
-        target.register(name, this.#factory(definition, name));
+        target.register(name, this.#factory(definition, name, true));
       this.#extra.set(name, register);
       register(running);
       this.#direct.set(name, definition);
@@ -133,11 +133,17 @@ export class EngineDefinitions {
     return name;
   }
 
-  #factory(definition: AnyDefinition, name?: string) {
+  #factory(definition: AnyDefinition, name?: string, anonymous = false) {
     const { bindings, scopes } = this.#options;
     return name === undefined
       ? factoryFor(definition, bindings, scopes)
-      : factoryFor(definition, bindings, scopes, name);
+      : factoryFor(
+          definition,
+          bindings,
+          scopes,
+          name,
+          anonymous ? { anonymous: true } : undefined
+        );
   }
 
   #registerOnQueue(name: string): void {

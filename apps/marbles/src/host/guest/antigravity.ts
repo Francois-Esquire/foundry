@@ -132,6 +132,9 @@ export function createAntigravityGuestDriver(options?: {
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
       env: guest.environment,
       ...(geminiHome === undefined ? {} : { geminiHome }),
+      ...(settings.explicitSkills
+        ? { includeDefaultCustomizations: false }
+        : {}),
       instructions: settings.instructions,
       mcpTransport: "acp",
       modelId: settings.modelId,

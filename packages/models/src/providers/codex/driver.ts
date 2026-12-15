@@ -22,6 +22,8 @@ import {
 import { createCodexEvents } from "./events";
 import { answerRequest, dynamicTools } from "./tools";
 
+const CODEX_INTERRUPT_TIMEOUT_MS = 1000;
+
 export interface CodexDriverOptions {
   agentId: string;
   apiKey?: string;
@@ -54,6 +56,7 @@ export function createCodexDriver(
   let connection: AppServerConnection | undefined;
   let events: ReturnType<typeof createCodexEvents> | undefined;
   let processAbort: AbortController | undefined;
+  let turnAbort: AbortController | undefined;
   let currentRun: DriverRun | undefined;
   let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
   let parentThreadId: string | undefined;
@@ -148,6 +151,8 @@ export function createCodexDriver(
     acceptingEvents = false;
     deferredInterrupt = false;
     turnToken += 1;
+    turnAbort?.abort(new Error("Codex turn ended."));
+    turnAbort = undefined;
     deferredToolCallIds.clear();
     turnId = undefined;
     permits.releaseAll();
@@ -163,6 +168,23 @@ export function createCodexDriver(
       finishedTurns.delete(turn.id);
       events?.setActiveTurnId(turn.id);
     }
+  };
+
+  const composeRequestSignal = (
+    processSignal: AbortSignal,
+    runSignal: AbortSignal,
+    activeTurnSignal: AbortSignal | undefined,
+    childTurnSignal: AbortSignal | undefined
+  ): AbortSignal => {
+    const signals = [
+      processSignal,
+      ...(running ? [runSignal] : []),
+      ...(activeTurnSignal ? [activeTurnSignal] : []),
+      ...(childTurnSignal ? [childTurnSignal] : []),
+    ];
+    return signals.length === 1 && signals[0]
+      ? signals[0]
+      : AbortSignal.any(signals);
   };
 
   const receive = async (
@@ -196,13 +218,25 @@ export function createCodexDriver(
     const childTurn = targetThreadId
       ? childTurns.get(targetThreadId)
       : undefined;
-    const signal = running
-      ? AbortSignal.any([run.signal, processAbort.signal])
-      : processAbort.signal;
-    const requestSignal = childTurn
-      ? AbortSignal.any([signal, childTurn.abort.signal])
-      : signal;
     const expectedToken = turnToken;
+    const activeTurnAbort = turnAbort;
+    const requestSignal = composeRequestSignal(
+      processAbort.signal,
+      run.signal,
+      activeTurnAbort?.signal,
+      childTurn?.abort.signal
+    );
+    const onDeferredInterrupt = (toolCallId: string) => {
+      if (turnToken !== expectedToken) {
+        return;
+      }
+      deferredInterrupt = true;
+      deferredToolCallIds.add(toolCallId);
+      if (targetThreadId && targetThreadId !== parentThreadId) {
+        interruptTurn(targetThreadId);
+      }
+      interruptTurn(parentThreadId);
+    };
     try {
       await answerRequest(
         liveConnection,
@@ -215,7 +249,11 @@ export function createCodexDriver(
           question: (request) => run.question({ ...request, activityId }),
           signal: requestSignal,
         },
-        (report) => liveEvents.report({ ...report, activityId }),
+        async (report) => {
+          if (turnToken === expectedToken) {
+            await liveEvents.report({ ...report, activityId });
+          }
+        },
         {
           activityId,
           agentId: options.agentId,
@@ -227,22 +265,23 @@ export function createCodexDriver(
               requestSignal,
               targetThreadId
             ),
-          onDeferredInterrupt: (toolCallId) => {
-            deferredInterrupt = true;
-            deferredToolCallIds.add(toolCallId);
-            if (targetThreadId && targetThreadId !== parentThreadId) {
-              interruptTurn(targetThreadId);
-            }
-            interruptTurn(parentThreadId);
-          },
-          recordStep: (call) => liveEvents.recordStep({ ...call, activityId }),
+          onDeferredInterrupt,
+          recordStep: (call) =>
+            turnToken === expectedToken
+              ? liveEvents.recordStep({ ...call, activityId })
+              : Promise.resolve(false),
         }
       );
     } catch (error) {
-      if (!childTurn?.abort.signal.aborted) {
-        throw error;
+      if (childTurn?.abort.signal.aborted) {
+        liveConnection.respondError(id, "Codex subagent turn interrupted.");
+        return;
       }
-      liveConnection.respondError(id, "Codex subagent turn interrupted.");
+      if (activeTurnAbort?.signal.aborted) {
+        liveConnection.respondError(id, "Codex turn interrupted.");
+        return;
+      }
+      throw error;
     }
   };
 
@@ -368,6 +407,37 @@ export function createCodexDriver(
     await authenticate(liveConnection, options);
   };
 
+  const interruptActiveTurn = async (
+    targetTurnToken: number,
+    reason: string
+  ): Promise<void> => {
+    if (!running || turnToken !== targetTurnToken) {
+      return;
+    }
+    const targetConnection = connection;
+    if (targetConnection && turnId && parentThreadId) {
+      await targetConnection
+        .request(
+          "turn/interrupt",
+          {
+            threadId: parentThreadId,
+            turnId,
+          },
+          { timeoutMs: CODEX_INTERRUPT_TIMEOUT_MS }
+        )
+        .catch(() => undefined);
+    }
+    if (
+      targetConnection &&
+      connection === targetConnection &&
+      turnToken === targetTurnToken
+    ) {
+      targetConnection.close(new Error(reason));
+    } else if (running && turnToken === targetTurnToken) {
+      finishTurn();
+    }
+  };
+
   return {
     assertPolicyEnforceable: assertCodexPolicyEnforceable,
     capabilities: {
@@ -400,24 +470,7 @@ export function createCodexDriver(
     },
     id: "codex",
     async interrupt() {
-      if (!running) {
-        return;
-      }
-      const targetConnection = connection;
-      const targetTurnToken = turnToken;
-      if (targetConnection && turnId && parentThreadId) {
-        await targetConnection.request("turn/interrupt", {
-          threadId: parentThreadId,
-          turnId,
-        });
-      }
-      if (
-        targetConnection &&
-        connection === targetConnection &&
-        turnToken === targetTurnToken
-      ) {
-        targetConnection.close(new Error("Codex turn interrupted."));
-      }
+      await interruptActiveTurn(turnToken, "Codex turn interrupted.");
     },
     async run(run) {
       validateHarnessProfile(run.profile);
@@ -434,6 +487,7 @@ export function createCodexDriver(
       running = true;
       deferredInterrupt = false;
       turnToken += 1;
+      turnAbort = new AbortController();
       deferredToolCallIds.clear();
       currentRun = run;
       queue = eventStream<StreamPart>();
@@ -493,7 +547,39 @@ export function createCodexDriver(
           })
         );
         updateTurn(turn);
-        return queue.stream;
+        const expectedToken = turnToken;
+        const turnQueue = queue;
+        const cancelIfActive = () =>
+          interruptActiveTurn(expectedToken, "Codex turn canceled.");
+        return {
+          [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+            const inner = turnQueue.stream[Symbol.asyncIterator]();
+            return {
+              next: () => inner.next(),
+              async return(value) {
+                try {
+                  await cancelIfActive();
+                  return (await inner.return?.(value)) ?? { done: true, value };
+                } finally {
+                  await cancelIfActive();
+                }
+              },
+              async throw(error) {
+                try {
+                  await cancelIfActive();
+                  return (
+                    (await inner.throw?.(error)) ?? {
+                      done: true,
+                      value: undefined,
+                    }
+                  );
+                } finally {
+                  await cancelIfActive();
+                }
+              },
+            };
+          },
+        };
       } catch (error) {
         const liveConnection = connection;
         trackSettling(liveConnection);

@@ -8,7 +8,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
+import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { lockOwner } from "@foundry/lib/node/file-lock";
 import {
   isGone,
   sameProcess,
@@ -35,6 +36,7 @@ import {
   type ShippedMigration,
 } from "~/database/migrate-core";
 import { DatabaseProviderStore } from "~/database/providers";
+import { withCommitEffects } from "~/database/resource-changes";
 import { ResourceView, type ViewScope } from "~/database/resources";
 import { marblesRecoveries } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
@@ -213,7 +215,7 @@ async function readOnce<T>(
 
 function writer(client: Client, path: string, folder: string): MarblesDatabase {
   const guarded = guardedClient(client, path, shippedMigrations(folder));
-  const database = drizzle({ client: guarded });
+  const database = withCommitEffects(drizzle({ client: guarded }));
   registerDatabaseWakeKey(database, fileIdentity(path));
   return {
     close: () => guarded.close(),
@@ -409,6 +411,40 @@ async function openExistingForDaemon(
   return undefined;
 }
 
+const hostInitQueue = new KeyedQueue<string>();
+
+type HostInitAttempt =
+  | { readonly database: MarblesDatabase; readonly kind: "opened" }
+  | { readonly holder: string; readonly kind: "locked" }
+  | { readonly kind: "retry" };
+
+async function runHostInitTurn(
+  root: string,
+  deadline: number,
+  work: () => Promise<HostInitAttempt>
+): Promise<HostInitAttempt> {
+  const controller = new AbortController();
+  const remaining = Math.max(0, deadline - Date.now());
+  const timer = setTimeout(() => controller.abort(), remaining);
+  try {
+    return await hostInitQueue.run(
+      root,
+      () => {
+        clearTimeout(timer);
+        return work();
+      },
+      { signal: controller.signal }
+    );
+  } catch (error) {
+    if (controller.signal.aborted) {
+      return { holder: "this process", kind: "locked" };
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function openHostDatabase(
   state: string,
   options: HostDatabaseOptions = {}
@@ -432,23 +468,32 @@ export async function openHostDatabase(
       await new Promise((settle) => setTimeout(settle, HOST_RETRY_MS));
       continue;
     }
-    const claim = acquireLock(root, DB_INIT_LOCK);
-    if ("release" in claim) {
+    const attempt = await runHostInitTurn(root, deadline, async () => {
+      const claim = acquireLock(root, DB_INIT_LOCK);
+      if (!("release" in claim)) {
+        return { holder: claim.holder, kind: "locked" };
+      }
       try {
         if (!daemonOwned && otherLiveDaemon(root) !== undefined) {
-          continue;
+          return { kind: "retry" };
         }
-        return await initializeDatabase(file, options);
+        return {
+          database: await initializeDatabase(file, options),
+          kind: "opened",
+        };
       } finally {
         claim.release();
       }
+    });
+    if (attempt.kind === "opened") {
+      return attempt.database;
     }
-    if (holdsLock(join(root, "locks", DB_INIT_LOCK))) {
-      return await initializeDatabase(file, options);
+    if (attempt.kind === "retry") {
+      continue;
     }
     if (Date.now() >= deadline) {
       throw new IncompatibleDatabaseError(
-        `could not initialize the Marbles database at ${file}: ${claim.holder} holds the database initialization lock; retry once it finishes`
+        `could not initialize the Marbles database at ${file}: ${attempt.holder} holds the database initialization lock; retry once it finishes`
       );
     }
     await new Promise((settle) => setTimeout(settle, HOST_RETRY_MS));

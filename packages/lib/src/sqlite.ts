@@ -1,4 +1,8 @@
-import type { ExtractTablesWithRelations, SQL } from "drizzle-orm";
+import type {
+  ExtractTablesWithRelations,
+  SQL,
+  TablesRelationalConfig,
+} from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import type {
   BaseSQLiteDatabase,
@@ -32,6 +36,68 @@ export type SqliteSyncTransaction = SQLiteTransaction<
   Record<string, unknown>,
   ExtractTablesWithRelations<Record<string, unknown>>
 >;
+
+const IMMEDIATE_TRANSACTION = { behavior: "immediate" } as const;
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { readonly then?: unknown }).then === "function"
+  );
+}
+
+export function writeTransaction<
+  T,
+  TRunResult,
+  TFullSchema extends Record<string, unknown>,
+  TSchema extends TablesRelationalConfig,
+>(
+  database: BaseSQLiteDatabase<"async", TRunResult, TFullSchema, TSchema>,
+  work: (
+    transaction: SQLiteTransaction<"async", TRunResult, TFullSchema, TSchema>
+  ) => Promise<T>
+): Promise<T>;
+export function writeTransaction<
+  T,
+  TRunResult,
+  TFullSchema extends Record<string, unknown>,
+  TSchema extends TablesRelationalConfig,
+>(
+  database: BaseSQLiteDatabase<"sync", TRunResult, TFullSchema, TSchema>,
+  work: (
+    transaction: SQLiteTransaction<"sync", TRunResult, TFullSchema, TSchema>
+  ) => T & (T extends PromiseLike<unknown> ? never : unknown)
+): T;
+export function writeTransaction<
+  TResultKind extends "async" | "sync",
+  TRunResult,
+  TFullSchema extends Record<string, unknown>,
+  TSchema extends TablesRelationalConfig,
+>(
+  database: BaseSQLiteDatabase<TResultKind, TRunResult, TFullSchema, TSchema>,
+  work: (
+    transaction: SQLiteTransaction<
+      TResultKind,
+      TRunResult,
+      TFullSchema,
+      TSchema
+    >
+  ) => unknown
+): unknown {
+  const isSync =
+    (database as unknown as { readonly resultKind?: unknown }).resultKind ===
+    "sync";
+  return database.transaction((tx) => {
+    const result = work(tx);
+    if (isSync && isPromiseLike(result)) {
+      throw new TypeError(
+        "writeTransaction callback for a synchronous SQLite database must not return a Promise"
+      );
+    }
+    return result as never;
+  }, IMMEDIATE_TRANSACTION);
+}
 
 export const SQLITE_MAX_PARAMETERS = 32_766;
 export const SQLITE_D1_MAX_PARAMETERS = 100;

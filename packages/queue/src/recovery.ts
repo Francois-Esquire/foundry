@@ -1,14 +1,71 @@
-import { instanceGone, sameInstance } from "@foundry/lib/instance-identity";
-import { neverGone, type ProcessIdentity } from "@foundry/lib/process-identity";
+import { instanceGone } from "@foundry/lib/instance-identity";
+import {
+  neverGone,
+  type ProcessIdentity,
+  sameProcess,
+} from "@foundry/lib/process-identity";
 import { Clock, Effect } from "effect";
 import type { Capacity } from "./capacity";
-import type { QueueOwner, RecoverySummary, Run, RunId } from "./domain";
-import type { Ledger } from "./ledger";
+import {
+  type Instant,
+  type QueueOwner,
+  type RecoverySummary,
+  type Run,
+  type RunId,
+  WriteConflictError,
+} from "./domain";
+import { type Ledger, retryOnConflict } from "./ledger";
 import type { RecoverOptions } from "./service";
 import type { Settlement } from "./settlement";
 import { bump, claimOf } from "./transitions";
 
 type Gone = (owner: QueueOwner) => boolean;
+
+const closedQueueInstances = new Map<string, Instant>();
+let soonestPruneAfter = Number.POSITIVE_INFINITY;
+
+const pruneClosedQueueInstances = (now: Instant): void => {
+  if (now < soonestPruneAfter) {
+    return;
+  }
+  let nextSoonest = Number.POSITIVE_INFINITY;
+  for (const [id, pruneAfter] of closedQueueInstances) {
+    if (pruneAfter <= now) {
+      closedQueueInstances.delete(id);
+    } else if (pruneAfter < nextSoonest) {
+      nextSoonest = pruneAfter;
+    }
+  }
+  soonestPruneAfter = nextSoonest;
+};
+
+const isClosedQueueInstance = (instanceId: string, now: Instant): boolean => {
+  const pruneAfter = closedQueueInstances.get(instanceId);
+  if (pruneAfter === undefined) {
+    return false;
+  }
+  if (pruneAfter <= now) {
+    closedQueueInstances.delete(instanceId);
+    return false;
+  }
+  return true;
+};
+
+export const markQueueInstanceOpen = (instanceId: string): void => {
+  closedQueueInstances.delete(instanceId);
+};
+
+export const markQueueInstanceClosed = (
+  instanceId: string,
+  pruneAfter: Instant,
+  now: Instant
+): void => {
+  pruneClosedQueueInstances(now);
+  closedQueueInstances.set(instanceId, pruneAfter);
+  if (pruneAfter < soonestPruneAfter) {
+    soonestPruneAfter = pruneAfter;
+  }
+};
 
 const unowned = (run: Run): Run => {
   if (run.state.kind !== "queued") {
@@ -29,7 +86,7 @@ export const makeRecovery = (
 
   const abandonmentReason = (
     run: Run & { readonly state: { readonly kind: "running" } },
-    now: number,
+    now: Instant,
     gone: Gone
   ) =>
     Effect.gen(function* () {
@@ -37,53 +94,106 @@ export const makeRecovery = (
       if (expiresAt !== undefined && expiresAt <= now) {
         return "lease expired";
       }
-      const lost = sameInstance(owner, self)
-        ? !capacity.slots.has(run.id)
-        : yield* Effect.sync(() => gone(owner));
+      if (owner.instanceId === self.instanceId && sameProcess(owner, self)) {
+        return capacity.slots.has(run.id) ? undefined : "owner gone";
+      }
+      if (
+        expiresAt !== undefined &&
+        expiresAt > now &&
+        sameProcess(owner, self) &&
+        (owner.instanceId === undefined ||
+          !isClosedQueueInstance(owner.instanceId, now))
+      ) {
+        return;
+      }
+      const lost = yield* Effect.sync(() => gone(owner));
       return lost ? "owner gone" : undefined;
     });
 
-  const interruptAbandoned = (gone: Gone) =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const interrupted: RunId[] = [];
-      for (const run of yield* store.listRuns({ state: "running" })) {
-        if (run.state.kind !== "running") {
-          continue;
+  const interruptRun = (initial: Run, now: Instant, gone: Gone) => {
+    let candidate: Run | undefined = initial;
+    return retryOnConflict(
+      Effect.gen(function* () {
+        const run = candidate ?? (yield* store.getRun(initial.id));
+        candidate = undefined;
+        if (run?.state.kind !== "running") {
+          return false;
         }
         const reason = yield* abandonmentReason(
           { ...run, state: run.state },
           now,
           gone
         );
-        if (reason !== undefined) {
-          yield* settlement.interrupt(
-            yield* requireJob(run.jobId),
-            run,
-            reason
-          );
+        if (reason === undefined) {
+          return false;
+        }
+        return yield* settlement.interrupt(
+          yield* requireJob(run.jobId),
+          run,
+          reason,
+          now
+        );
+      })
+    ).pipe(
+      Effect.catchIf(
+        (error) => error instanceof WriteConflictError,
+        () => Effect.succeed(false)
+      )
+    );
+  };
+
+  const interruptAbandoned = (gone: Gone) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      pruneClosedQueueInstances(now);
+      const interrupted: RunId[] = [];
+      for (const run of yield* store.listRuns({ state: "running" })) {
+        if (
+          run.state.kind === "running" &&
+          (yield* interruptRun(run, now, gone))
+        ) {
           interrupted.push(run.id);
         }
       }
       return interrupted;
     });
 
+  const adoptRun = (initial: Run, gone: Gone) => {
+    let candidate: Run | undefined = initial;
+    return retryOnConflict(
+      Effect.gen(function* () {
+        const run = candidate ?? (yield* store.getRun(initial.id));
+        candidate = undefined;
+        if (run?.state.kind !== "queued") {
+          return false;
+        }
+        const claim = yield* Effect.sync(() => claimOf(run, self, gone));
+        if (claim !== "adopt") {
+          return false;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        yield* commit(now, {
+          facts: [],
+          write: { runs: [bump(run, { ...run.state, owner: self })] },
+        });
+        return true;
+      })
+    ).pipe(
+      Effect.catchIf(
+        (error) => error instanceof WriteConflictError,
+        () => Effect.succeed(false)
+      )
+    );
+  };
+
   const adoptQueued = (gone: Gone) =>
     Effect.gen(function* () {
       const adopted: RunId[] = [];
-      const updated: Run[] = [];
       for (const run of yield* store.listRuns({ state: "queued" })) {
-        const claim = yield* Effect.sync(() => claimOf(run, self, gone));
-        if (claim === "skip" || run.state.kind !== "queued") {
-          continue;
-        }
-        adopted.push(run.id);
-        if (claim === "adopt") {
-          updated.push(bump(run, { ...run.state, owner: self }));
+        if (run.state.kind === "queued" && (yield* adoptRun(run, gone))) {
+          adopted.push(run.id);
         }
       }
-      const now = yield* Clock.currentTimeMillis;
-      yield* commit(now, { facts: [], write: { runs: updated } });
       return adopted;
     });
 

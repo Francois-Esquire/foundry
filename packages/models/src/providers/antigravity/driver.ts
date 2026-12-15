@@ -33,6 +33,7 @@ export function createAntigravityDriver(
   const {
     authMethodId = "oauth-personal",
     geminiHome,
+    includeDefaultCustomizations,
     stdioBridgeCommand,
     ...portableOptions
   } = options;
@@ -42,8 +43,17 @@ export function createAntigravityDriver(
   );
   return createPortableAntigravityDriver({
     ...portableOptions,
-    argv: portableOptions.argv ?? antigravityAcpArgv(resolvedGeminiHome),
+    argv:
+      portableOptions.argv ??
+      antigravityAcpArgv(resolvedGeminiHome, {
+        ...(includeDefaultCustomizations === undefined
+          ? {}
+          : { includeDefaultCustomizations }),
+      }),
     authMethodId,
+    ...(includeDefaultCustomizations === undefined
+      ? {}
+      : { includeDefaultCustomizations }),
     createMcpBridge:
       portableOptions.createMcpBridge ??
       createNodeAcpMcpBridge(

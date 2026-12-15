@@ -64,7 +64,10 @@ export function resolveWriteScope(
       !deleted.has(task.id) &&
       existing !== task.scope
     ) {
-      throw new TaskConflictError(`Task ${task.id} already exists`);
+      throw new TaskConflictError(`Task ${task.id} already exists`, {
+        conflict: "id",
+        taskId: task.id,
+      });
     }
     claim(task.scope);
   }

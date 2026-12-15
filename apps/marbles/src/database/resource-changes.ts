@@ -1,3 +1,4 @@
+import { type CommitEffects, runAfterCommit } from "@foundry/core/storage";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
 import { and, asc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { inList } from "~/database/lists";
@@ -57,6 +58,90 @@ export class DuplicateResourceIdError extends Error {
 }
 
 const listeners = new Set<(workspaceId: string) => void>();
+const txCommitEffects = new WeakMap<object, CommitEffects>();
+const wrappedDatabases = new WeakSet<StoreDatabase>();
+const databaseWrappers = new WeakMap<StoreDatabase, StoreDatabase>();
+
+function attachCommitEffects<Tx extends object>(
+  tx: Tx,
+  effects: CommitEffects
+): Tx {
+  const scoped = Object.create(tx) as Tx & {
+    transaction?: <R>(
+      work: (nested: Tx) => Promise<R>,
+      config?: unknown
+    ) => Promise<R>;
+  };
+  txCommitEffects.set(scoped, effects);
+  if (typeof scoped.transaction === "function") {
+    const baseTransaction = scoped.transaction.bind(tx);
+    scoped.transaction = async <R>(
+      work: (nested: Tx) => Promise<R>,
+      config?: unknown
+    ): Promise<R> => {
+      const nestedCallbacks: (() => Promise<void>)[] = [];
+      const nestedEffects: CommitEffects = {
+        afterCommit(operation) {
+          nestedCallbacks.push(operation);
+        },
+      };
+      const result = await baseTransaction(
+        (childTx) => work(attachCommitEffects(childTx, nestedEffects)),
+        config
+      );
+      for (const callback of nestedCallbacks) {
+        effects.afterCommit(callback);
+      }
+      return result;
+    };
+  }
+  return scoped;
+}
+
+export function withCommitEffects(database: StoreDatabase): StoreDatabase {
+  if (wrappedDatabases.has(database) || txCommitEffects.has(database)) {
+    return database;
+  }
+  const existing = databaseWrappers.get(database);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const baseTransaction = database.transaction.bind(database);
+  const wrapped = Object.create(database) as StoreDatabase;
+  wrapped.transaction = (async <T>(
+    work: (
+      tx: Parameters<Parameters<StoreDatabase["transaction"]>[0]>[0]
+    ) => Promise<T>,
+    config?: Parameters<StoreDatabase["transaction"]>[1]
+  ): Promise<T> => {
+    const callbacks: (() => Promise<void>)[] = [];
+    const effects: CommitEffects = {
+      afterCommit(operation) {
+        callbacks.push(operation);
+      },
+    };
+    const result = await baseTransaction(
+      (tx) => work(attachCommitEffects(tx, effects)),
+      config
+    );
+    await runAfterCommit(callbacks);
+    return result;
+  }) as StoreDatabase["transaction"];
+  wrappedDatabases.add(wrapped);
+  databaseWrappers.set(database, wrapped);
+  return wrapped;
+}
+
+function emitResourceChanges(ids: ReadonlySet<string>): void {
+  if (listeners.size === 0) {
+    return;
+  }
+  for (const id of ids) {
+    for (const listener of listeners) {
+      listener(id);
+    }
+  }
+}
 
 export function onResourceChange(
   listener: (workspaceId: string) => void
@@ -69,7 +154,8 @@ export function onResourceChange(
 
 export async function recordResourceChanges(
   tx: ResourceChangeTransaction,
-  changes: readonly ResourceChangeInput[]
+  changes: readonly ResourceChangeInput[],
+  effects?: CommitEffects
 ): Promise<void> {
   if (changes.length === 0) {
     return;
@@ -116,9 +202,6 @@ export async function recordResourceChanges(
       workspaceId: change.workspaceId,
     });
   }
-  if (listeners.size === 0) {
-    return;
-  }
   const ids = new Set(
     [...collapsed.values()]
       .map((change) =>
@@ -126,11 +209,18 @@ export async function recordResourceChanges(
       )
       .filter((id): id is string => id !== null)
   );
-  for (const id of ids) {
-    for (const listener of listeners) {
-      listener(id);
-    }
+  if (ids.size === 0) {
+    return;
   }
+  const commitEffects = effects ?? txCommitEffects.get(tx);
+  if (commitEffects !== undefined) {
+    commitEffects.afterCommit(() => {
+      emitResourceChanges(ids);
+      return Promise.resolve();
+    });
+    return;
+  }
+  emitResourceChanges(ids);
 }
 
 export async function trackedResourceIds(

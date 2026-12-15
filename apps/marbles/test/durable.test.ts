@@ -619,3 +619,226 @@ it("keeps successful cache lookups bounded after repeated failures", async () =>
     "successful reuse does not traverse prior failed jobs"
   ).toBeLessThanOrEqual(2);
 });
+
+it("registers one shared queue handler across unique keys and uses live bindings on retry", async () => {
+  const registeredNames: string[] = [];
+  const engine = regressionEngine({
+    createQueueClient: (options) => {
+      const client = createQueueClient(options);
+      return {
+        ...client,
+        register: (name, handler) => {
+          if (name.startsWith("marbles.durable")) {
+            registeredNames.push(name);
+          }
+          return client.register(name, handler);
+        },
+      };
+    },
+  });
+  const many = step("many-keys").do(async () => {
+    const out: number[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      out.push(await durable(() => i * 2, [i]));
+    }
+    return out;
+  });
+  engine.define(many);
+  await engine.start();
+  expect(await engine.execute(many, {})).toEqual([0, 2, 4, 6, 8, 10, 12, 14]);
+  expect(
+    registeredNames,
+    "single shared durable handler registered regardless of unique key count"
+  ).toHaveLength(1);
+
+  const client = createQueueClient();
+  const { DurableRuns } = await import("~/lib/runs/durable");
+  const { RunScopes } = await import("~/lib/runs/scope");
+  const durableRuns = new DurableRuns(client);
+  const scopesA = new RunScopes();
+  const scopesB = new RunScopes();
+  let seenRoot: string | undefined;
+  let shouldFail = true;
+  try {
+    const bindingsA = { ...engine.bindings, root: "/tmp/stale-root" };
+    const bindingsB = { ...engine.bindings, root: "/tmp/live-root" };
+    await expect(
+      durableRuns.run(
+        "retry-live-bindings",
+        () => {
+          if (shouldFail) {
+            throw new Error("first attempt fails");
+          }
+          return "ok";
+        },
+        bindingsA,
+        scopesA
+      )
+    ).rejects.toThrow("first attempt fails");
+
+    shouldFail = false;
+    const { current } = await import("~/lib/runs/scope");
+    const result = await durableRuns.run(
+      "retry-live-bindings",
+      () => {
+        seenRoot = current.getStore()?.bindings.root;
+        return seenRoot;
+      },
+      bindingsB,
+      scopesB
+    );
+    expect(result, "retry executes with live bindings, not stale closure").toBe(
+      "/tmp/live-root"
+    );
+  } finally {
+    await client.dispose();
+  }
+});
+
+it("migrates unfinished legacy durable jobs and suspends unattached recovered jobs until reattached", async () => {
+  const { QueueStore } = await import("@foundry/queue/store");
+  const { makeMemoryQueueStore } = await import("@foundry/queue/store/memory");
+  const { Effect, Layer } = await import("effect");
+  const { DurableRuns } = await import("~/lib/runs/durable");
+  const { RunScopes } = await import("~/lib/runs/scope");
+  const engine = regressionEngine();
+  await engine.start();
+
+  // 1. Pre-upgrade unfinished legacy job (`marbles.durable:<key>`) does not hang
+  const sharedStore = await Effect.runPromise(makeMemoryQueueStore);
+  const store = Layer.succeed(QueueStore, sharedStore);
+  const legacyClient = createQueueClient({ ownership: "shared", store });
+  const upgradedClient = createQueueClient({ ownership: "shared", store });
+  try {
+    await legacyClient.configurePool({
+      limit: Number.MAX_SAFE_INTEGER,
+      name: "marbles.durable",
+      state: "active",
+    });
+    await legacyClient.register("marbles.durable:legacy-done", () => ({
+      kind: "complete",
+      output: { value: "cached-legacy" },
+    }));
+    const doneJob = await legacyClient.submit({
+      handler: { name: "marbles.durable:legacy-done" },
+      input: null,
+      links: { source: "marbles.durable" },
+      policy: { idempotencyKey: "marbles.durable:legacy-done" },
+      pool: "marbles.durable",
+    });
+    await legacyClient.awaitJob(doneJob.id);
+
+    // Pause pool so unfinished legacy + recovered jobs remain queued across restart
+    await legacyClient.configurePool({
+      limit: Number.MAX_SAFE_INTEGER,
+      name: "marbles.durable",
+      state: "paused",
+    });
+    await legacyClient.register("marbles.durable:legacy-pending", () => ({
+      kind: "complete",
+      output: { value: "never-ran" },
+    }));
+    await legacyClient.submit({
+      handler: { name: "marbles.durable:legacy-pending" },
+      input: null,
+      links: { source: "marbles.durable" },
+      policy: { idempotencyKey: "marbles.durable:legacy-pending" },
+      pool: "marbles.durable",
+    });
+    await legacyClient.register("marbles.durable:run", () => ({
+      kind: "complete",
+      output: { value: "never-ran" },
+    }));
+    const jobA = await legacyClient.submit({
+      handler: { name: "marbles.durable:run" },
+      input: { key: "reattach-a" },
+      links: { source: "marbles.durable" },
+      policy: { idempotencyKey: "marbles.durable:reattach-a" },
+      pool: "marbles.durable",
+    });
+    const jobB = await legacyClient.submit({
+      handler: { name: "marbles.durable:run" },
+      input: { key: "reattach-b" },
+      links: { source: "marbles.durable" },
+      policy: { idempotencyKey: "marbles.durable:reattach-b" },
+      pool: "marbles.durable",
+    });
+    await legacyClient.dispose();
+    await upgradedClient.recover({ isOwnerGone: () => true });
+
+    const durableRuns = new DurableRuns(upgradedClient);
+    const scopes = new RunScopes();
+
+    // Unfinished legacy job migrates cleanly instead of hanging
+    let legacyCalls = 0;
+    const migrated = await durableRuns.run(
+      "legacy-pending",
+      () => {
+        legacyCalls += 1;
+        return "migrated-value";
+      },
+      engine.bindings,
+      scopes
+    );
+    expect(migrated, "unfinished legacy job migrates and completes").toBe(
+      "migrated-value"
+    );
+    expect(
+      await durableRuns.run(
+        "legacy-pending",
+        () => {
+          legacyCalls += 1;
+          return "should-not-rerun";
+        },
+        engine.bindings,
+        scopes
+      ),
+      "migrated durable value is reused on subsequent lookup"
+    ).toBe("migrated-value");
+    expect(legacyCalls).toBe(1);
+
+    // Completed legacy job is still reused directly
+    expect(
+      await durableRuns.run(
+        "legacy-done",
+        () => "should-not-rerun",
+        engine.bindings,
+        scopes
+      ),
+      "completed legacy job value is still reused"
+    ).toBe("cached-legacy");
+
+    // Reattaching key A must NOT fail recovered key B
+    expect(
+      await durableRuns.run(
+        "reattach-a",
+        () => "ran-a",
+        engine.bindings,
+        scopes
+      ),
+      "recovered key A completes once reattached"
+    ).toBe("ran-a");
+    expect((await upgradedClient.getJob(jobA.id))?.state.kind).toBe("complete");
+
+    const stateB = (await upgradedClient.getJob(jobB.id))?.state.kind;
+    expect(stateB, "unattached recovered key B is not marked failed").not.toBe(
+      "failed"
+    );
+
+    expect(
+      await durableRuns.run(
+        "reattach-b",
+        () => "ran-b",
+        engine.bindings,
+        scopes
+      ),
+      "recovered key B resumes and completes once reattached"
+    ).toBe("ran-b");
+    expect(
+      (await upgradedClient.getJob(jobB.id))?.state.kind,
+      "key B completed on its original job without forking a failed job"
+    ).toBe("complete");
+  } finally {
+    await upgradedClient.dispose();
+  }
+});

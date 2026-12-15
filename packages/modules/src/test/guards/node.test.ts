@@ -11,7 +11,11 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { EntryInputs } from "@foundry/artifacts";
-import { MODULE_CONTENT_MANIFEST_PATH, moduleIdSchema } from "@foundry/modules";
+import {
+  installationIdSchema,
+  MODULE_CONTENT_MANIFEST_PATH,
+  moduleIdSchema,
+} from "@foundry/modules";
 import {
   createModuleCheckouts,
   createModuleSelectedCheckouts,
@@ -557,5 +561,80 @@ describe("node", () => {
 
     await expect(restored).resolves.toBe(true);
     expect(await readFile(host.database, "utf8")).toBe("before");
+  });
+
+  it("recovers from chmod-locked dirs on delete and quota checks, handles directory-replaced databases, and blocks symlinked .backups before mkdir", async () => {
+    const host = await installationHost({ quotaBytes: 4096 });
+    await host.files.prepare({
+      installationId: filesInstallation,
+      persistence: "installation",
+    });
+    await writeFile(host.database, "good-db");
+    await host.files.backup(filesInstallation);
+
+    await rm(host.database);
+    await mkdir(path.join(host.database, "nested"), { recursive: true });
+    await writeFile(path.join(host.database, "nested", "x"), "sabotage");
+    expect(
+      await host.files.restoreBackup(filesInstallation),
+      "restoreBackup replaces directory-sabotaged database"
+    ).toBe(true);
+    expect(await readFile(host.database, "utf8"), "restored db content").toBe(
+      "good-db"
+    );
+
+    const locked = path.join(host.directory, "locked");
+    await mkdir(path.join(locked, "inner"), { recursive: true });
+    await writeFile(path.join(locked, "inner", "file.txt"), "12345");
+    await chmod(path.join(locked, "inner"), 0o000);
+    await chmod(locked, 0o000);
+
+    await expect(
+      host.files.release(filesInstallation),
+      "quota check recovers chmod-locked subdirectories"
+    ).resolves.toBeUndefined();
+
+    await chmod(path.join(locked, "inner"), 0o000);
+    await chmod(locked, 0o000);
+    await expect(
+      host.files.delete(filesInstallation),
+      "delete recovers chmod-locked subdirectories"
+    ).resolves.toBeUndefined();
+    expect(await missing(host.directory), "deleted locked installation").toBe(
+      true
+    );
+
+    const symHost = await installationHost();
+    const outside = path.join(symHost.base, "outside-backups");
+    await mkdir(outside, { recursive: true });
+    await symHost.files.prepare({
+      installationId: filesInstallation,
+      persistence: "installation",
+    });
+    await symlink(outside, path.join(symHost.root, ".backups"));
+    await expect(
+      symHost.files.backup(filesInstallation),
+      "symlinked .backups rejected before mkdir"
+    ).rejects.toThrow("not a real directory");
+    expect(
+      await readdir(outside),
+      "no directory created inside symlinked .backups target"
+    ).toEqual([]);
+
+    const raceHost = await installationHost();
+    const idA = installationIdSchema.parse("inst_backup_a");
+    const idB = installationIdSchema.parse("inst_backup_b");
+    await raceHost.files.prepare({
+      installationId: idA,
+      persistence: "installation",
+    });
+    await raceHost.files.prepare({
+      installationId: idB,
+      persistence: "installation",
+    });
+    await expect(
+      Promise.all([raceHost.files.backup(idA), raceHost.files.backup(idB)]),
+      "simultaneous first backups tolerate EEXIST on shared .backups dir"
+    ).resolves.toEqual([undefined, undefined]);
   });
 });

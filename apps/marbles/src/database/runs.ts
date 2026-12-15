@@ -14,6 +14,7 @@ import {
   DuplicateResourceIdError,
   recordResourceChanges,
   trackedResourceIds,
+  withCommitEffects,
 } from "~/database/resource-changes";
 import { marblesWorkflowRuns } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
@@ -65,7 +66,7 @@ export class DatabaseRunStore implements RunStore {
     recorded: (runId: string) => RecordedScope | undefined
   ): Promise<QueueStoreService> {
     const store = makeSqliteQueueStore({
-      database: this.#database,
+      database: withCommitEffects(this.#database),
       onCommit: async (transaction, write) => {
         const deleted = write.deleteRuns ?? [];
         const jobs = await this.#loadJobs(transaction, write);

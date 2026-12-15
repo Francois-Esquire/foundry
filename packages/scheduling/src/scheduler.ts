@@ -16,6 +16,12 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import {
+  DEFAULT_CLAIM_TTL_MS,
+  DEFAULT_MAX_OCCURRENCES,
+  DEFAULT_SETTLE_POLL_MS,
+  earliest,
+} from "./defaults";
 import { ScheduleDispatch } from "./dispatch";
 import {
   type Instant,
@@ -91,11 +97,6 @@ export interface SchedulerService {
 
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
-const DEFAULT_SETTLE_POLL_MS = 5000;
-const DEFAULT_MAX_OCCURRENCES = 100;
-
-const earliest = (one: Instant | undefined, other: Instant | null) =>
-  other === null ? one : Math.min(one ?? other, other);
 
 const makeScheduler = (options: SchedulerOptions) =>
   Effect.gen(function* () {
@@ -144,9 +145,7 @@ const makeScheduler = (options: SchedulerOptions) =>
       }).pipe(Effect.uninterruptible);
 
     const { evaluate, triggerNow: fireNow } = makeEvaluator({
-      ...(options.claimTtlMs === undefined
-        ? {}
-        : { claimTtlMs: options.claimTtlMs }),
+      claimTtlMs: options.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS,
       commit,
       dispatch,
       isOwnerGone: options.isOwnerGone ?? neverGone,

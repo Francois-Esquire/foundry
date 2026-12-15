@@ -10,3 +10,10 @@ export function defineOwnEntry<V>(
     writable: true,
   });
 }
+
+export function getOwnEntry<V>(
+  target: Readonly<Record<string, V>>,
+  key: string
+): V | undefined {
+  return Object.hasOwn(target, key) ? target[key] : undefined;
+}

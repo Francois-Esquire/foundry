@@ -232,16 +232,36 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
         cleanup: cleanupExtension,
         rpc: undefined as PiRpc | undefined,
         spawning: undefined as Promise<void> | undefined,
+        streamReturned: false as boolean,
       };
       active = state;
       const signal = AbortSignal.any([run.signal, state.abort.signal]);
       const queue = eventStream<StreamPart>();
       let finished = false;
+      let cleanupTask: Promise<void> | undefined;
       const reporter = toolReporter(options.agentId, "pi", () => ({
         ...run,
         signal,
       }));
       let events: ReturnType<typeof createPiEvents>;
+      const cleanupTurn = (): Promise<void> => {
+        cleanupTask ??= (async () => {
+          finished = true;
+          events.releaseAll();
+          queue.close();
+          state.rpc?.close();
+          state.abort.abort();
+          try {
+            await state.rpc?.settled.catch(() => undefined);
+          } finally {
+            if (active === state) {
+              active = undefined;
+            }
+            await cleanupExtension();
+          }
+        })();
+        return cleanupTask;
+      };
       const finish = (error?: Error) => {
         if (finished) {
           return;
@@ -256,6 +276,9 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           );
         }
         queue.close();
+        if (state.streamReturned) {
+          cleanupTurn().catch(() => undefined);
+        }
       };
       events = createPiEvents({
         abortTurn: () => {
@@ -315,37 +338,51 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
           startupPhase,
           stderrTail: state.rpc?.stderrTail ?? "",
         });
-        events.releaseAll();
-        state.rpc?.close();
-        state.abort.abort();
-        try {
-          await state.rpc?.settled.catch(() => undefined);
-        } finally {
-          if (active === state) {
-            active = undefined;
-          }
-          await cleanupExtension();
-        }
+        await cleanupTurn();
         throw normalized;
       }
+      state.streamReturned = true;
+      if (finished || signal.aborted) {
+        cleanupTurn().catch(() => undefined);
+      }
       return {
-        async *[Symbol.asyncIterator]() {
-          try {
-            yield* queue.stream;
-          } finally {
-            finished = true;
-            events.releaseAll();
-            state.rpc?.close();
-            state.abort.abort();
-            try {
-              await state.rpc?.settled.catch(() => undefined);
-            } finally {
-              if (active === state) {
-                active = undefined;
+        [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+          const inner = queue.stream[Symbol.asyncIterator]();
+          return {
+            async next() {
+              try {
+                const step = await inner.next();
+                if (step.done) {
+                  await cleanupTurn();
+                }
+                return step;
+              } catch (error) {
+                await cleanupTurn();
+                throw error;
               }
-              await cleanupExtension();
-            }
-          }
+            },
+            async return(value) {
+              await cleanupTurn();
+              try {
+                return (await inner.return?.(value)) ?? { done: true, value };
+              } finally {
+                await cleanupTurn();
+              }
+            },
+            async throw(error) {
+              await cleanupTurn();
+              try {
+                return (
+                  (await inner.throw?.(error)) ?? {
+                    done: true,
+                    value: undefined,
+                  }
+                );
+              } finally {
+                await cleanupTurn();
+              }
+            },
+          };
         },
       };
     },

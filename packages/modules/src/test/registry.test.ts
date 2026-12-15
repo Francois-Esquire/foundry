@@ -1,6 +1,7 @@
 import { Artifacts } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
+import { StorageApplicationError } from "@foundry/core/storage";
 import {
   defineModule,
   defineModuleVersion,
@@ -932,8 +933,8 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
     });
 
     const failure = new Error("effect failed");
-    await expect(
-      registry.transaction(async (bound, effects) => {
+    const effectError = await registry
+      .transaction(async (bound, effects) => {
         await bound.startInstallation({
           by: "user",
           expectedGeneration: 0,
@@ -967,9 +968,14 @@ describe.each(STORES)("the Module registry over the $name store", (kind) => {
             ? "reentry refused"
             : reentered
         );
-      }),
-      "an effect failing"
-    ).rejects.toBe(failure);
+      })
+      .catch((error: unknown) => error);
+    expect(effectError, "an effect failing").toBeInstanceOf(
+      StorageApplicationError
+    );
+    expect((effectError as Error).cause, "original effect failure").toBe(
+      failure
+    );
     expect(seen, "effects run after the commit, every one").toEqual([
       "nested refused",
       "reentry refused",

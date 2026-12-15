@@ -10,12 +10,18 @@ export class WorkflowControlSignal extends Error {
 export class SuspendSignal extends WorkflowControlSignal {
   readonly suspension: SuspensionState;
   readonly originPath: readonly string[];
+  readonly key: string;
 
-  constructor(suspension: SuspensionState, originPath: readonly string[]) {
+  constructor(
+    suspension: SuspensionState,
+    originPath: readonly string[],
+    key: string
+  ) {
     super(`Suspended: ${suspension.name}`);
     this.name = "SuspendSignal";
     this.suspension = suspension;
     this.originPath = originPath;
+    this.key = key;
   }
 }
 

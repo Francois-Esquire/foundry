@@ -53,6 +53,11 @@ export type FeedAnswer =
   | string
   | { readonly choice: string; readonly note?: string };
 
+export interface FeedAnswerOptions {
+  readonly expectedRevision?: number;
+  readonly suspensionId?: string;
+}
+
 export function readAnswer(answer: FeedAnswer): {
   readonly choice: string;
   readonly note?: string;

@@ -177,7 +177,7 @@ it("shows a running step and cancels it on shutdown without starting queued work
     expect(aborted).toBe(true);
     expect(calls).toBe(1);
     expect(
-      (await engine.runs()).every((entry) => entry.status === "cancelled")
+      engine.executions.list().every((entry) => entry.status === "cancelled")
     ).toBe(true);
     await expect(engine.run("wait", {})).rejects.toThrow("engine is stopping");
   } finally {

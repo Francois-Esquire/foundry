@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { HarnessPermissionProfile } from "@foundry/agents/harness";
+import { thisProcess } from "@foundry/lib/node/process-identity";
+import { Models } from "@foundry/models";
 import { createContainers } from "@foundry/sandbox/node";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
@@ -16,14 +20,18 @@ import {
   workspace,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
+import { simulateReadableStream } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { releaseEngine, setHost } from "~/authoring/runtime";
+import { nodeGitAt } from "~/host/workspaces";
 import type { Engine } from "~/lib/engine";
 import { SandboxesManager } from "~/lib/managers/sandboxes";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
 import { createRunEnvironment } from "~/lib/runs/environment";
 import { Ledger } from "~/lib/runs/ledger";
+import { RunScopes } from "~/lib/runs/scope";
 import { startEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -1465,5 +1473,769 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       durableFailedWt !== undefined && existsSync(durableFailedWt),
       "durable failure settled with failed outcome and preserved on-success worktree"
     ).toBe(true);
+  });
+
+  it("memoizes RunEnvironment.prepare across concurrent callers, retries after failure, and keeps ledger entries when worktree removal fails", async () => {
+    const root = temporaryDirectory("marbles-prepare-race-");
+    initGitRepo(root);
+
+    const driver = createFakeDriver({ connect: true });
+    const containers = createContainers({
+      driver,
+      instanceLabel: "prepare-race-test",
+      store: new MemoryContainerStore(),
+    });
+    const sandboxes = new SandboxesManager({
+      containers: () => Promise.resolve(containers),
+      root,
+    });
+    const workspaces = new WorkspacesManager({
+      gitAt: nodeGitAt({}),
+      root,
+    });
+    const baseGit = workspaces.gitAt(root);
+    if (baseGit === undefined) {
+      throw new Error("expected git repo");
+    }
+
+    let failFirstCut = true;
+    let cutCalls = 0;
+    let releaseCut: (() => void) | undefined;
+    const cutEntered = Promise.withResolvers<void>();
+    const wrappedGit = {
+      ...baseGit,
+      hasBranch: baseGit.hasBranch.bind(baseGit),
+      head: baseGit.head.bind(baseGit),
+      isDirty: baseGit.isDirty.bind(baseGit),
+      status: baseGit.status.bind(baseGit),
+      worktree: async (
+        opts?: Parameters<typeof baseGit.worktree>[0]
+      ): Promise<Awaited<ReturnType<typeof baseGit.worktree>>> => {
+        cutCalls += 1;
+        if (failFirstCut) {
+          failFirstCut = false;
+          throw new Error("transient worktree failure");
+        }
+        cutEntered.resolve();
+        await new Promise<void>((resolve) => {
+          releaseCut = resolve;
+        });
+        return baseGit.worktree(opts);
+      },
+      worktrees: baseGit.worktrees.bind(baseGit),
+    };
+    vi.spyOn(workspaces, "gitAt").mockReturnValue(wrappedGit);
+
+    const ledger = new Ledger();
+    const { signal } = new AbortController();
+    const persistentBox = sandbox({ image: "img:race-prep" }).persistent({
+      key: "race-prep-box",
+    });
+    const env = createRunEnvironment({
+      config: { worktree: true },
+      ledger,
+      name: "prep-race",
+      path: ["prep-race"],
+      root,
+      runId: "rn-prep-race",
+      sandboxes,
+      signal: () => signal,
+      workspaces,
+    });
+
+    await expect(
+      env.prepare(),
+      "initial prepare failure rejects"
+    ).rejects.toThrow("transient worktree failure");
+    expect(
+      env.worktree,
+      "worktree remains null after failed prepare"
+    ).toBeNull();
+
+    const p1 = env.prepare();
+    await cutEntered.promise;
+    const concurrentPersistent = env.sharedInstance(persistentBox);
+    let concurrentResolved = false;
+    concurrentPersistent.then(
+      () => {
+        concurrentResolved = true;
+      },
+      () => undefined
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      concurrentResolved,
+      "concurrent caller waits on in-flight prepare instead of mounting raw workspaceRoot"
+    ).toBe(false);
+
+    releaseCut?.();
+    await p1;
+    await expect(
+      concurrentPersistent,
+      "concurrent persistent sandbox sees prepared worktree and rejects"
+    ).rejects.toThrow(
+      "persistent sandbox cannot bind-mount an ephemeral per-run worktree"
+    );
+    expect(cutCalls, "retry cut worktree once after failure").toBe(2);
+    expect(
+      env.worktree,
+      "worktree active after concurrent prepare"
+    ).not.toBeNull();
+    expect(
+      driver.handles,
+      "no persistent container booted against raw workspaceRoot"
+    ).toHaveLength(0);
+
+    const createdWorktree = env.worktree;
+    if (createdWorktree === null) {
+      throw new Error("expected created worktree");
+    }
+    const origRemove = createdWorktree.remove.bind(createdWorktree);
+    let failRemove = true;
+    vi.spyOn(createdWorktree, "remove").mockImplementation(async () => {
+      if (failRemove) {
+        failRemove = false;
+        throw new Error("worktree directory busy");
+      }
+      await origRemove();
+    });
+
+    await expect(
+      env.dispose("complete"),
+      "worktree removal failure surfaces instead of being swallowed"
+    ).rejects.toThrow("worktree directory busy");
+    expect(
+      Object.keys(ledger.toJSON()).some((k) =>
+        k.startsWith("marbles:env-worktree:")
+      ),
+      "ledger keeps worktree entry when removal fails"
+    ).toBe(true);
+    expect(
+      existsSync(createdWorktree.root),
+      "worktree still on disk after failed removal"
+    ).toBe(true);
+
+    await env.dispose("complete");
+    expect(
+      Object.keys(ledger.toJSON()).some((k) =>
+        k.startsWith("marbles:env-worktree:")
+      ),
+      "ledger cleared only after worktree removal succeeds"
+    ).toBe(false);
+    expect(
+      existsSync(createdWorktree.root),
+      "worktree removed after retry succeeds"
+    ).toBe(false);
+
+    await expect(
+      env.prepare(),
+      "prepare() after dispose() rejects instead of recreating a worktree"
+    ).rejects.toThrow("has been disposed");
+
+    const legacyWt = await baseGit.worktree({ base: "HEAD" });
+    const legacyLedger = new Ledger({
+      "marbles:env-worktree:legacy-wf": {
+        branch: legacyWt.branch,
+        cleanup: "always",
+        repository: legacyWt.repository,
+        root: legacyWt.root,
+      },
+    });
+    const legacyEnv = createRunEnvironment({
+      config: { worktree: true },
+      kind: "workflow",
+      ledger: legacyLedger,
+      name: "legacy-wf",
+      path: ["legacy-wf"],
+      root,
+      runId: "rn-legacy",
+      sandboxes,
+      signal: () => signal,
+      workspaces: new WorkspacesManager({ gitAt: nodeGitAt({}), root }),
+    });
+    await legacyEnv.prepare();
+    expect(
+      legacyEnv.worktree?.root,
+      "legacy checkpoint worktree is reattached and migrated instead of cutting a fresh worktree"
+    ).toBe(legacyWt.root);
+    expect(
+      legacyLedger.has("marbles:env-worktree:legacy-wf"),
+      "legacy ledger key cleared after migration"
+    ).toBe(false);
+    expect(
+      legacyLedger.has('marbles:env-worktree:workflow:["legacy-wf"]'),
+      "migrated under namespaced workflow key"
+    ).toBe(true);
+
+    const cleanupErrors: unknown[] = [];
+    const scopes = new RunScopes(undefined, (_runId, error) =>
+      cleanupErrors.push(error)
+    );
+    const { Step } = await import("@foundry/workflows/step");
+    await scopes.open("rn-legacy", root, undefined, (scope) => {
+      scope.registerEnvironment(legacyEnv);
+      return Promise.resolve(
+        Step.create<unknown, unknown>({
+          execute: () => Promise.resolve("ok"),
+          input: {},
+          name: "legacy-wf",
+        })
+      );
+    });
+    const legacyActiveWt = legacyEnv.worktree;
+    if (legacyActiveWt === null) {
+      throw new Error("expected reattached legacy worktree");
+    }
+    const legacyOrigRemove = legacyWt.remove.bind(legacyWt);
+    let failLegacyRemove = true;
+    vi.spyOn(legacyActiveWt, "remove").mockImplementation(async () => {
+      if (failLegacyRemove) {
+        failLegacyRemove = false;
+        throw new Error("transient cleanup error");
+      }
+      await legacyOrigRemove();
+    });
+    await expect(
+      scopes.settle("rn-legacy", "complete"),
+      "RunScopes.settle reports cleanup failure without turning completed run into rejection"
+    ).resolves.toBeUndefined();
+    expect(cleanupErrors, "cleanup error reported via onError").toHaveLength(1);
+    expect(
+      existsSync(legacyWt.root),
+      "worktree remains on disk after transient cleanup failure"
+    ).toBe(true);
+    await scopes.flushPendingCleanup();
+    expect(
+      existsSync(legacyWt.root),
+      "flushPendingCleanup retries retained cleanup and removes worktree"
+    ).toBe(false);
+
+    await containers.shutdown();
+  });
+
+  it("preserves suspended run worktrees across engine retirement and disambiguates workflow vs root-step worktree ledger keys", async () => {
+    const parentDir = temporaryDirectory("marbles-retire-wt-");
+    const repoA = join(parentDir, "repo-a");
+    const repoB = join(parentDir, "repo-b");
+    const state = join(parentDir, "state");
+    const feedRoot = join(parentDir, "feed");
+    initGitRepo(repoA);
+    initGitRepo(repoB);
+
+    const wsB = workspace({ path: "../repo-b" });
+
+    const makeDefs = () => {
+      const rootStep = step("root-step")
+        .config({ sandbox: false, workspace: wsB, worktree: true })
+        .do(async () => {
+          const wfWt = workflow.worktree;
+          const stepWt = run.worktree;
+          if (wfWt === null || stepWt === null) {
+            throw new Error("expected both workflow and step worktrees");
+          }
+          const wfMarker = join(wfWt.root, "wf-marker.txt");
+          const stepMarker = join(stepWt.root, "step-marker.txt");
+          if (!existsSync(wfMarker)) {
+            writeFileSync(wfMarker, "wf-before-retire");
+          }
+          if (!existsSync(stepMarker)) {
+            writeFileSync(stepMarker, "step-before-retire");
+          }
+          await run.ask.approval({ title: "Resume after retire?" });
+          return {
+            stepMarker: readFileSync(stepMarker, "utf8"),
+            stepRepo: stepWt.repository,
+            stepRoot: stepWt.root,
+            wfMarker: readFileSync(wfMarker, "utf8"),
+            wfRepo: wfWt.repository,
+            wfRoot: wfWt.root,
+          };
+        });
+      const mainWf = workflow("retire-wt-wf")
+        .config({ sandbox: false, worktree: { cleanup: "always" } })
+        .build(() => rootStep());
+      return { mainWf, rootStep };
+    };
+
+    const defs1 = makeDefs();
+    const feed1 = openFeed(feedRoot, { id: "retire-wt", root: repoA });
+    const engine1 = await startEngine({
+      artifacts: feed1.artifacts,
+      askable: true,
+      collect: [wsB, defs1.rootStep, defs1.mainWf],
+      live: true,
+      print: () => undefined,
+      root: repoA,
+      state,
+      workspaceId: "retire-wt",
+    });
+    engines.push(engine1);
+
+    const launched = await engine1.launch("retire-wt-wf", {});
+    launched.result.catch(() => undefined);
+
+    await expect
+      .poll(
+        async () =>
+          (await feed1.read()).filter((e) => e.input?.status === "open").length,
+        { timeout: 5000 }
+      )
+      .toBe(1);
+
+    const scope1 = engine1.scopes.get(launched.id);
+    const ledgerEntries = Object.entries(scope1?.ledger.toJSON() ?? {}).filter(
+      ([k]) => k.startsWith("marbles:env-worktree:")
+    );
+    expect(
+      ledgerEntries,
+      "workflow and root-step overrides stored under distinct ledger keys"
+    ).toHaveLength(2);
+    const savedRoots = ledgerEntries.map(
+      ([, v]) => (v as { readonly root: string }).root
+    );
+    expect(new Set(savedRoots).size, "two distinct worktree roots").toBe(2);
+
+    const { ended } = await engine1.retire(thisProcess());
+    await ended;
+    await engine1.stop();
+    await engine1.dispose();
+    engines.splice(engines.indexOf(engine1), 1);
+
+    for (const wtRoot of savedRoots) {
+      expect(
+        existsSync(wtRoot),
+        `suspended run worktree ${wtRoot} preserved after retiring engine disposed`
+      ).toBe(true);
+    }
+
+    const defs2 = makeDefs();
+    const feed2 = openFeed(feedRoot, { id: "retire-wt", root: repoA });
+    const engine2 = await startEngine({
+      artifacts: feed2.artifacts,
+      askable: true,
+      collect: [wsB, defs2.rootStep, defs2.mainWf],
+      live: true,
+      print: () => undefined,
+      root: repoA,
+      state,
+      workspaceId: "retire-wt",
+    });
+    engines.push(engine2);
+
+    const open = (await feed2.read()).find((e) => e.input?.status === "open");
+    if (open === undefined) {
+      throw new Error("expected open approval on successor engine");
+    }
+    await engine2.answer(open.id, "approve");
+
+    await expect
+      .poll(
+        async () =>
+          (await engine2.runs()).find((r) => r.id === launched.id)?.status,
+        { timeout: 10_000 }
+      )
+      .toBe("complete");
+
+    const resumedRecord = (await engine2.runs()).find(
+      (r) => r.id === launched.id
+    );
+    const output = resumedRecord?.output as {
+      readonly stepMarker: string;
+      readonly stepRepo: string;
+      readonly stepRoot: string;
+      readonly wfMarker: string;
+      readonly wfRepo: string;
+      readonly wfRoot: string;
+    };
+    expect(output.wfRepo, "workflow worktree stayed in repoA").toBe(repoA);
+    expect(output.stepRepo, "step worktree stayed in repoB").toBe(repoB);
+    expect(output.wfRoot, "workflow reattached to original worktree").toBe(
+      savedRoots.find((r) => r === output.wfRoot)
+    );
+    expect(output.stepRoot, "step reattached to original worktree").toBe(
+      savedRoots.find((r) => r === output.stepRoot)
+    );
+    expect(output.wfRoot, "workflow and step worktrees distinct").not.toBe(
+      output.stepRoot
+    );
+    expect(output.wfMarker, "workflow worktree edits survived retire").toBe(
+      "wf-before-retire"
+    );
+    expect(output.stepMarker, "step worktree edits survived retire").toBe(
+      "step-before-retire"
+    );
+
+    await expect
+      .poll(() => savedRoots.every((wtRoot) => !existsSync(wtRoot)), {
+        timeout: 5000,
+      })
+      .toBe(true);
+  });
+
+  it("rejects persistent sandbox reuse on image/network/secrets/env mismatch and enforces worktree guard on sandbox.start()", async () => {
+    const root = temporaryDirectory("marbles-persistent-mismatch-");
+    initGitRepo(root);
+
+    const driver = createFakeDriver({
+      capabilities: {
+        network: ["none", "internet", "open", "allowlist"],
+        secrets: true,
+      },
+      connect: true,
+    });
+    const containers = createContainers({
+      driver,
+      instanceLabel: "persistent-mismatch",
+      store: new MemoryContainerStore(),
+    });
+    const manager = new SandboxesManager({
+      containers: () => Promise.resolve(containers),
+      root,
+    });
+
+    const base = sandbox({
+      image: "img:v1",
+      network: "none",
+      publicEnvironment: { NODE_ENV: "development" },
+      secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+    }).persistent({ key: "shared-key" });
+    const diffImage = sandbox({
+      image: "img:v2",
+      network: "none",
+      publicEnvironment: { NODE_ENV: "development" },
+      secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+    }).persistent({ key: "shared-key" });
+    const diffNetwork = sandbox({
+      image: "img:v1",
+      network: "internet",
+      publicEnvironment: { NODE_ENV: "development" },
+      secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+    }).persistent({ key: "shared-key" });
+    const diffSecrets = sandbox({
+      image: "img:v1",
+      network: "none",
+      publicEnvironment: { NODE_ENV: "development" },
+      secrets: [{ hosts: ["other.example.com"], name: "TOKEN" }],
+    }).persistent({ key: "shared-key" });
+    const diffEnv = sandbox({
+      image: "img:v1",
+      network: "none",
+      publicEnvironment: { NODE_ENV: "production" },
+      secrets: [{ hosts: ["api.example.com"], name: "TOKEN" }],
+    }).persistent({ key: "shared-key" });
+
+    const h1 = await manager.start(base);
+    const h1Same = await manager.start(base);
+    expect(h1Same.id, "identical persistent spec reuses container").toBe(h1.id);
+
+    const hImg = await manager.start(diffImage);
+    expect(hImg.id, "image mismatch boots fresh container").not.toBe(h1.id);
+
+    const hNet = await manager.start(diffNetwork);
+    expect(hNet.id, "network mismatch boots fresh container").not.toBe(h1.id);
+
+    const hSec = await manager.start(diffSecrets);
+    expect(hSec.id, "secrets mismatch boots fresh container").not.toBe(h1.id);
+
+    const hEnv = await manager.start(diffEnv);
+    expect(
+      hEnv.id,
+      "publicEnvironment mismatch boots fresh container"
+    ).not.toBe(h1.id);
+
+    const noneBase = sandbox({ image: "img:n1", mount: "none" }).persistent({
+      key: "none-key",
+    });
+    const noneDiff = sandbox({ image: "img:n2", mount: "none" }).persistent({
+      key: "none-key",
+    });
+    const hNone1 = await manager.start(noneBase);
+    const replayedNone = await manager.startShared(noneDiff, {
+      recordedId: hNone1.id,
+      signal: () => undefined,
+    });
+    expect(
+      replayedNone.containerId,
+      "mount: 'none' recordedId does not reuse persistent container with mismatched image"
+    ).not.toBe(hNone1.id);
+
+    await Promise.all([
+      h1.close(),
+      h1Same.close(),
+      hImg.close(),
+      hNet.close(),
+      hSec.close(),
+      hEnv.close(),
+      hNone1.close(),
+      replayedNone.handle.close(),
+    ]);
+
+    const badStartPersistent = sandbox({ image: "img:start-wt" }).persistent({
+      key: "start-wt-key",
+    });
+    const okStartPersistent = sandbox({
+      image: "img:start-wt",
+      mount: "none",
+    }).persistent({ key: "start-wt-none-key" });
+
+    const badStartStep = step("bad-start-step").do(async () => {
+      await sandbox.start(badStartPersistent);
+      return "unreachable";
+    });
+    const okStartStep = step("ok-start-step").do(async () => {
+      const box = await sandbox.start(okStartPersistent);
+      return box.id;
+    });
+    const badStartWf = workflow("bad-start-wf")
+      .config({ sandbox: false, worktree: true })
+      .build(() => badStartStep());
+    const okStartWf = workflow("ok-start-wf")
+      .config({ sandbox: false, worktree: true })
+      .build(() => okStartStep());
+
+    const engine = await startEngine({
+      collect: [badStartStep, okStartStep, badStartWf, okStartWf],
+      containers,
+      live: true,
+      print: () => undefined,
+      root,
+      workspaceId: "sandbox-start-wt-guard",
+    });
+    engines.push(engine);
+
+    await expect(
+      engine.run("bad-start-wf", {}),
+      "sandbox.start(persistentBox) rejected inside ephemeral worktree"
+    ).rejects.toThrow(
+      "persistent sandbox cannot bind-mount an ephemeral per-run worktree"
+    );
+    await expect(
+      engine.run("ok-start-wf", {}),
+      "sandbox.start(mount: 'none' persistentBox) allowed inside ephemeral worktree"
+    ).resolves.toBeTruthy();
+
+    const ancestorMountStep = step("ancestor-mount-step")
+      .config({ sandbox: false, worktree: false })
+      .do(async () => {
+        const wfRoot = workflow.worktree?.root;
+        if (wfRoot === undefined) {
+          throw new Error("expected ancestor workflow worktree");
+        }
+        const badAncestorBox = sandbox({
+          image: "img:ancestor",
+          mount: workspace({ path: wfRoot }),
+        }).persistent({ key: "ancestor-key" });
+        await sandbox.start(badAncestorBox);
+        return "unreachable";
+      });
+    const ancestorMountWf = workflow("ancestor-mount-wf")
+      .config({ sandbox: false, worktree: true })
+      .build(() => ancestorMountStep());
+    const ancestorEngine = await startEngine({
+      collect: [ancestorMountStep, ancestorMountWf],
+      containers,
+      live: true,
+      print: () => undefined,
+      root,
+      workspaceId: "ancestor-wt-guard",
+    });
+    engines.push(ancestorEngine);
+    await expect(
+      ancestorEngine.run("ancestor-mount-wf", {}),
+      "sandbox.start(persistentBox) rejects explicit mount of ancestor workflow worktree"
+    ).rejects.toThrow(
+      "persistent sandbox cannot bind-mount an ephemeral per-run worktree"
+    );
+
+    const replayStore = new MemoryContainerStore();
+    const replayContainers = createContainers({
+      driver: createFakeDriver({
+        capabilities: {
+          network: ["none", "internet", "open", "allowlist"],
+          secrets: true,
+        },
+        connect: true,
+      }),
+      instanceLabel: "scoped-replay-spec",
+      store: replayStore,
+    });
+    const replayManager = new SandboxesManager({
+      containers: () => Promise.resolve(replayContainers),
+      root,
+    });
+    const replayScope = (await import("~/lib/runs/scope")).RunScope;
+    const scope = new replayScope("rn-replay-spec", root);
+    const frame = scope.frame(["replay"]);
+    const scoped = replayManager.scoped({
+      frame,
+      scope,
+      write: () => undefined,
+    });
+    const v1 = sandbox({ image: "img:v1", mount: "none" }).persistent({
+      key: "replay-key",
+    });
+    const v2 = sandbox({ image: "img:v2", mount: "none" }).persistent({
+      key: "replay-key",
+    });
+    const firstHandle = await scoped.start(v1);
+    await scope.enter(frame);
+    const secondHandle = await scoped.start(v2);
+    expect(
+      secondHandle.id,
+      "scoped().start() replay rejects mismatched persistent image instead of reopening recorded id"
+    ).not.toBe(firstHandle.id);
+    await scope.settle("complete");
+    await replayContainers.shutdown();
+  });
+
+  it("preserves an explicit caller profile when drilling a workflow sandbox instead of overwriting it with the workflow profile", async () => {
+    const root = temporaryDirectory("marbles-profile-drill-");
+    initGitRepo(root);
+    const driver = createFakeDriver({ connect: true });
+    const containers = createContainers({
+      driver,
+      instanceLabel: "marbles-profile-drill-test",
+      store: new MemoryContainerStore(),
+    });
+
+    const usage = {
+      inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 0, total: 0 },
+      outputTokens: { reasoning: 0, text: 0, total: 0 },
+    };
+    const writeAttempts = new Map<string, number>();
+    const makeModel = () =>
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          const promptText = JSON.stringify(options.prompt);
+          const target = promptText.includes("strict-probe")
+            ? "/workspace/strict.txt"
+            : "/workspace/inherited.txt";
+          const count = writeAttempts.get(target) ?? 0;
+          writeAttempts.set(target, count + 1);
+          return {
+            stream: simulateReadableStream<LanguageModelV4StreamPart>({
+              chunks:
+                count === 0
+                  ? [
+                      {
+                        input: JSON.stringify({
+                          content: "written",
+                          file_path: target,
+                        }),
+                        toolCallId: `write-${target}`,
+                        toolName: "write",
+                        type: "tool-call",
+                      },
+                      {
+                        finishReason: { raw: undefined, unified: "tool-calls" },
+                        type: "finish",
+                        usage,
+                      },
+                    ]
+                  : [
+                      { id: "t1", type: "text-start" },
+                      { delta: "done", id: "t1", type: "text-delta" },
+                      { id: "t1", type: "text-end" },
+                      {
+                        finishReason: { raw: undefined, unified: "stop" },
+                        type: "finish",
+                        usage,
+                      },
+                    ],
+            }),
+          };
+        },
+      });
+
+    const models = new Models({
+      providers: [
+        {
+          available: true,
+          id: "fake",
+          languageModel: () => makeModel(),
+          models: [{ id: "m1", kind: "text", modelId: "m1" }],
+        },
+      ],
+    });
+
+    const permissive: HarnessPermissionProfile = {
+      allowedTools: ["read", "write"],
+      disallowedTools: [],
+      maxSteps: 5,
+      mode: "scheduled",
+      unresolved: "deny",
+    };
+    const strict: HarnessPermissionProfile = {
+      allowedTools: ["read"],
+      disallowedTools: ["write"],
+      maxSteps: 5,
+      mode: "scheduled",
+      unresolved: "deny",
+    };
+
+    const box = sandbox({ image: "img:profile" });
+    const coder = agent({ name: "profile-coder", prompt: "Work in sandbox." });
+
+    const runStep = step("profile-step").do(async () => {
+      const currentBox = await workflow.sandbox();
+      if (currentBox === null) {
+        throw new Error("expected workflow sandbox");
+      }
+      await currentBox.files.copyIn({
+        "/workspace/inherited.txt": "initial",
+        "/workspace/strict.txt": "initial",
+      });
+
+      const strictSession = await coder.session({ profile: strict });
+      await strictSession.generate("strict-probe");
+
+      const inheritedSession = await coder.session();
+      await inheritedSession.generate("inherited-probe");
+
+      const strictFile = await currentBox.files.readFile(
+        "/workspace/strict.txt"
+      );
+      const inheritedFile = await currentBox.files.readFile(
+        "/workspace/inherited.txt"
+      );
+      return {
+        inheritedWritten:
+          inheritedFile === null
+            ? null
+            : new TextDecoder().decode(inheritedFile),
+        strictWritten:
+          strictFile === null ? null : new TextDecoder().decode(strictFile),
+      };
+    });
+
+    const wf = workflow("profile-wf")
+      .config({ profile: permissive, sandbox: box, worktree: false })
+      .build(() => runStep());
+
+    const catalog = Catalog.collect([box, coder, runStep, wf]);
+    const engine = await startEngine({
+      catalog,
+      containers,
+      live: true,
+      models,
+      print: () => undefined,
+      root,
+      workspaceId: "profile-drill-test",
+    });
+    engines.push(engine);
+    setHost(engine, catalog);
+
+    const out = (await run.invoke(wf)) as {
+      readonly inheritedWritten: string | null;
+      readonly strictWritten: string | null;
+    };
+    expect(
+      out.strictWritten,
+      "explicit strict caller profile blocked write despite permissive workflow profile"
+    ).toBe("initial");
+    expect(
+      out.inheritedWritten,
+      "omitted caller profile still inherited workflow profile"
+    ).toBe("written");
   });
 });

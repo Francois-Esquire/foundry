@@ -1,6 +1,7 @@
 import { Effect, Exit, PubSub, Result, Scope, Stream } from "effect";
 import { type ClockNow, isoTimestamp } from "../clock";
 import type { JsonValue } from "../json-value";
+import { getOwnEntry } from "../own-entry";
 import type { ChannelEvent, ErrorShape, SuspensionState } from "../schema";
 import {
   CustomEvent,
@@ -23,6 +24,7 @@ import { Snapshot } from "./snapshot";
 export type { ChannelEvent, SuspensionState } from "../schema";
 
 export interface SuspensionRequest {
+  readonly bindRequest?: boolean;
   readonly correlationId?: string;
   readonly kind?: string;
   readonly meta?: Record<string, unknown>;
@@ -237,12 +239,14 @@ export class Channels<S = unknown> {
     path: readonly string[],
     name: string,
     attempt: number,
-    value: unknown
+    value: unknown,
+    inputDigest?: string
   ): void {
     this.events.push(
       StepCompleteEvent.parse({
         _tag: "step.complete",
         ...this.#base(path, name, attempt),
+        ...(inputDigest === undefined ? {} : { inputDigest }),
         value,
       })
     );
@@ -452,13 +456,15 @@ export class Channels<S = unknown> {
   ): Stream.Stream<StepStatus> {
     const key = path.join(".");
     const seed: SnapshotState = Effect.runSync(this.#snapshot.current);
-    const seedStatus: StepStatus = seed.steps[key]?.status ?? "pending";
+    const seedStatus: StepStatus =
+      getOwnEntry(seed.steps, key)?.status ?? "pending";
     return source.pipe(
       Stream.mapAccum(
         () => ({ state: seed, status: seedStatus }),
         (acc, event) => {
           const state = Snapshot.apply(acc.state, event);
-          const status: StepStatus = state.steps[key]?.status ?? "pending";
+          const status: StepStatus =
+            getOwnEntry(state.steps, key)?.status ?? "pending";
           const out = status === acc.status ? [] : [status];
           return [{ state, status }, out] as const;
         }

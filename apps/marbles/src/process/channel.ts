@@ -25,6 +25,12 @@ export interface ChannelHandlers {
   readonly request?: (method: string, params: unknown) => Promise<unknown>;
 }
 
+export interface RequestOptions {
+  readonly makeTimeoutError?: () => Error;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}
+
 class ConnectionClosedError extends Error {
   override readonly name = "ConnectionClosedError";
 
@@ -44,7 +50,11 @@ export class Channel {
   readonly #transport: Transport;
   readonly #pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+    {
+      readonly cleanup: () => void;
+      readonly reject: (error: Error) => void;
+      readonly resolve: (value: unknown) => void;
+    }
   >();
   #next = 0;
   readonly #state: { closed: boolean } = { closed: false };
@@ -56,10 +66,12 @@ export class Channel {
       transport.onClose((reason) => {
         this.#state.closed = true;
         const error = new ConnectionClosedError(reason);
-        for (const { reject } of this.#pending.values()) {
-          reject(error);
-        }
+        const pending = [...this.#pending.values()];
         this.#pending.clear();
+        for (const entry of pending) {
+          entry.cleanup();
+          entry.reject(error);
+        }
         resolve(reason);
       });
     });
@@ -70,6 +82,7 @@ export class Channel {
           return;
         }
         this.#pending.delete(message.id);
+        waiting.cleanup();
         if (message.error) {
           waiting.reject(new RemoteError(message.error));
         } else {
@@ -87,6 +100,10 @@ export class Channel {
 
   get open(): boolean {
     return !this.#state.closed;
+  }
+
+  get pendingCount(): number {
+    return this.#pending.size;
   }
 
   #answer(
@@ -141,20 +158,66 @@ export class Channel {
     this.#transport.send(message);
   }
 
-  request(method: string, params?: unknown): Promise<unknown> {
+  request(
+    method: string,
+    params?: unknown,
+    options?: RequestOptions
+  ): Promise<unknown> {
     if (this.#state.closed) {
       return Promise.reject(new ConnectionClosedError());
+    }
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error(String(signal.reason ?? `request "${method}" aborted`))
+      );
     }
     const id = this.#next;
     this.#next += 1;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { reject, resolve });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = (): void => {
+        if (!this.#pending.delete(id)) {
+          return;
+        }
+        cleanup();
+        reject(
+          signal?.reason instanceof Error
+            ? signal.reason
+            : new Error(String(signal?.reason ?? `request "${method}" aborted`))
+        );
+      };
+      const cleanup = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        signal?.removeEventListener("abort", onAbort);
+      };
+      if (options?.timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          if (!this.#pending.delete(id)) {
+            return;
+          }
+          cleanup();
+          reject(
+            options.makeTimeoutError?.() ??
+              new Error(`request "${method}" timed out`)
+          );
+        }, options.timeoutMs);
+        timer.unref();
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#pending.set(id, { cleanup, reject, resolve });
       try {
         this.#transport.send(
           params === undefined ? { id, method } : { id, method, params }
         );
       } catch (error) {
         this.#pending.delete(id);
+        cleanup();
         reject(error);
       }
     });
