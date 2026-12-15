@@ -94,6 +94,7 @@ export interface LoadSession {
   dispose(): void;
   readonly files: ReadonlySet<string>;
   importModule(file: string): Promise<Readonly<Record<string, unknown>>>;
+  prepare?(files: readonly string[]): void;
 }
 
 export interface LoadSessionOptions {
@@ -536,8 +537,19 @@ export async function openLoadSession(
     ...(options.read === undefined ? {} : { read: options.read }),
   };
   const cleared = new Set<string>();
-  const loadedDeps = new Set<string>();
+  const importedDeps = new Set<string>();
   activeSessions.set(loadId, state);
+  const scanDeps = (entry: string): readonly string[] => {
+    const real = realPathOf(entry);
+    const deps: string[] = [];
+    collectStaticDeps(real, (dep) => {
+      deps.push(dep);
+      if (dep !== real) {
+        importedDeps.add(dep);
+      }
+    });
+    return deps;
+  };
   return {
     dispose(): void {
       state.disposed = true;
@@ -549,23 +561,17 @@ export async function openLoadSession(
     ): Promise<Readonly<Record<string, unknown>>> {
       const execute = async (): Promise<Readonly<Record<string, unknown>>> => {
         const real = realPathOf(file);
-        const deps: string[] = [];
-        collectStaticDeps(real, (dep) => {
-          recordSessionFile(state, dep);
-          deps.push(dep);
-        });
+        const deps = scanDeps(real);
         const req = nodeModule.createRequire(import.meta.url);
         for (const dep of deps) {
+          recordSessionFile(state, dep);
           if (!cleared.has(dep)) {
             cleared.add(dep);
             delete req.cache[dep];
           }
-          if (dep !== real) {
-            loadedDeps.add(dep);
-          }
         }
         const url = pathToFileURL(real);
-        if (adapter === "node" || !loadedDeps.has(real)) {
+        if (adapter === "node" || !importedDeps.has(real)) {
           url.searchParams.set(LOAD_PARAM, String(loadId));
         }
         return (await import(url.href)) as Readonly<Record<string, unknown>>;
@@ -573,6 +579,11 @@ export async function openLoadSession(
       return adapter === "bun"
         ? await withBunEvaluatingLoad(execute)
         : await execute();
+    },
+    prepare(entries: readonly string[]): void {
+      for (const entry of entries) {
+        scanDeps(entry);
+      }
     },
   };
 }

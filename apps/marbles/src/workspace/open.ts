@@ -192,6 +192,7 @@ async function loadSource(
         ...(exclude === undefined ? {} : { exclude }),
         ...(include === undefined ? {} : { include }),
       });
+      session.prepare?.(selected);
 
       for (const file of selected) {
         const real = realPathOf(file);

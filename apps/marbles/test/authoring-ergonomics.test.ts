@@ -279,6 +279,11 @@ describe("authoring ergonomics", () => {
 
   it("deduplicates cross-file imports cleanly without false-positive or false-negative unexported warnings", async () => {
     const { config, root } = await makeWorkspace({
+      "a-shared.ts": `
+        import { step, workflow } from "@foundry.sh/marbles";
+        export const sharedStep = step("shared-step").do(() => "ok");
+        export const sharedUnnamed = workflow().next(sharedStep);
+      `,
       "consumer.ts": `
         import { schedule, workflow } from "@foundry.sh/marbles";
         import { pipeline, unnamedPipeline } from "./workflows";
@@ -295,6 +300,11 @@ describe("authoring ergonomics", () => {
         export const unnamedPipeline = workflow().next(greet);
         export const evening = schedule(unnamedPipeline).every("3h");
       `,
+      "z-consumer.ts": `
+        import { schedule } from "@foundry.sh/marbles";
+        import { sharedUnnamed } from "./a-shared";
+        export const reverseOrder = schedule(sharedUnnamed).every("6h");
+      `,
     });
 
     const cleanPrinted: string[] = [];
@@ -309,8 +319,9 @@ describe("authoring ergonomics", () => {
 
     expect(opened.catalog.definitions.has("pipeline")).toBe(true);
     expect(opened.catalog.definitions.has("unnamedPipeline")).toBe(true);
+    expect(opened.catalog.definitions.has("sharedUnnamed")).toBe(true);
     expect(opened.catalog.definitions.has("wrapper")).toBe(true);
-    expect(opened.catalog.schedules.size).toBe(4);
+    expect(opened.catalog.schedules.size).toBe(5);
     expect(
       cleanPrinted.filter((line) => line.includes("unexported")),
       "no false-positive unexported warnings for cross-file imports"

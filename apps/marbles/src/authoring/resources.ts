@@ -146,6 +146,9 @@ function safeJsonValue(value: unknown, seen: Set<object> = new Set()): unknown {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : null;
   }
+  if (typeof value === "function") {
+    return value.toString();
+  }
   if (typeof value !== "object") {
     return null;
   }
