@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import { link, mkdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isModulePath, sourceIndexFile } from "~/workspace/source";
 import {
   renderIndexConfig,
   renderModule,
+  renderTsconfig,
   type SetupDraft,
 } from "~/workspace/templates";
 
@@ -16,24 +18,47 @@ function starterFileName(name: string): string {
   return name.toLowerCase() === "index" ? "index-step.ts" : `${name}.ts`;
 }
 
-async function scaffoldIndexConfig(directory: string): Promise<void> {
-  if (sourceIndexFile(directory) !== undefined) {
-    return;
+async function scaffoldAtomicFile(
+  target: string,
+  content: string,
+  existsCheck: () => boolean
+): Promise<boolean> {
+  if (existsCheck()) {
+    return false;
   }
-  const target = join(directory, "index.ts");
-  const temp = join(directory, `.index.ts.${process.pid}.${randomUUID()}.tmp`);
-  await writeFile(temp, renderIndexConfig(), { flag: "wx" });
+  const temp = join(
+    dirname(target),
+    `.${resolve(target).split("/").at(-1) ?? "tmp"}.${process.pid}.${randomUUID()}.tmp`
+  );
+  await writeFile(temp, content, { flag: "wx" });
   try {
     await link(temp, target);
+    return true;
   } catch (error) {
-    if (
-      !(isAlreadyExistsError(error) && sourceIndexFile(directory) !== undefined)
-    ) {
-      throw error;
+    if (isAlreadyExistsError(error) && existsCheck()) {
+      return false;
     }
+    throw error;
   } finally {
     await unlink(temp).catch(() => undefined);
   }
+}
+
+function scaffoldIndexConfig(directory: string): Promise<boolean> {
+  return scaffoldAtomicFile(
+    join(directory, "index.ts"),
+    renderIndexConfig(),
+    () => sourceIndexFile(directory) !== undefined
+  );
+}
+
+function scaffoldTsconfig(directory: string): Promise<boolean> {
+  const target = join(directory, "tsconfig.json");
+  return scaffoldAtomicFile(
+    target,
+    renderTsconfig(),
+    () => existsSync(target) && statSync(target).isFile()
+  );
 }
 
 async function removeEmptyCreatedDirs(
@@ -80,9 +105,14 @@ export async function createStarter(
     throw error;
   }
   if (directorySource) {
+    let createdIndex = false;
     try {
-      await scaffoldIndexConfig(path);
+      createdIndex = await scaffoldIndexConfig(path);
+      await scaffoldTsconfig(path);
     } catch (error) {
+      if (createdIndex) {
+        await unlink(join(path, "index.ts")).catch(() => undefined);
+      }
       await unlink(file).catch(() => undefined);
       await removeEmptyCreatedDirs(path, createdDir);
       throw error;
