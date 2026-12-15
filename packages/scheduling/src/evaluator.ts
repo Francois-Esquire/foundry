@@ -218,6 +218,39 @@ export const makeEvaluator = ({
     );
   };
 
+  const supersededOpenJobs = (
+    schedule: Schedule,
+    checked: readonly {
+      readonly done: Occurrence | undefined;
+      readonly occurrence: Occurrence;
+    }[],
+    stillOpen: readonly DispatchedOccurrence[]
+  ): Effect.Effect<readonly string[], ScheduleError> => {
+    if (schedule.overlap !== "cancel-previous" || stillOpen.length === 0) {
+      return Effect.succeed([]);
+    }
+    return Effect.map(
+      store.listOccurrences({
+        scheduleId: schedule.id,
+        state: "settled",
+      }),
+      (alreadySettled) => {
+        const latestChecked = checked.at(-1)?.occurrence.scheduledFor;
+        const latestSettled = alreadySettled.at(-1)?.scheduledFor;
+        let newestDispatched = stillOpen.at(-1)?.scheduledFor ?? 0;
+        if (latestChecked !== undefined) {
+          newestDispatched = Math.max(newestDispatched, latestChecked);
+        }
+        if (latestSettled !== undefined) {
+          newestDispatched = Math.max(newestDispatched, latestSettled);
+        }
+        return stillOpen
+          .filter((occurrence) => occurrence.scheduledFor < newestDispatched)
+          .map((occurrence) => occurrence.state.jobId);
+      }
+    );
+  };
+
   const refresh = (schedule: Schedule, cursor: ScheduleCursor) =>
     Effect.gen(function* () {
       const open = yield* store.listOccurrences({
@@ -239,10 +272,11 @@ export const makeEvaluator = ({
       }
       const activeOccurrence = stillOpen.at(-1);
       const active = activeOccurrence?.state.jobId;
-      const supersededJobIds =
-        schedule.overlap === "cancel-previous" && stillOpen.length > 1
-          ? stillOpen.slice(0, -1).map((o) => o.state.jobId)
-          : [];
+      const supersededJobIds = yield* supersededOpenJobs(
+        schedule,
+        checked,
+        stillOpen
+      );
       const settledAt = latestSettle(settled);
       const expectedOccurrences: ExpectedOccurrence[] = checked.flatMap(
         ({ done, occurrence }) =>
@@ -322,13 +356,18 @@ export const makeEvaluator = ({
       : withActive(baseCursor, prior.jobId);
   };
 
-  const carriesJobId = (
-    occurrence: Occurrence | undefined,
+  const shouldCancelOrphan = (
+    existing: Occurrence | undefined,
     jobId: string
-  ): boolean =>
-    (occurrence?.state.kind === "dispatched" ||
-      occurrence?.state.kind === "settled") &&
-    occurrence.state.jobId === jobId;
+  ): boolean => {
+    if (existing === undefined || existing.state.kind === "skipped") {
+      return true;
+    }
+    if (existing.state.kind === "claimed") {
+      return false;
+    }
+    return existing.state.jobId !== jobId;
+  };
 
   const cancelOrphaned = (jobId: string) =>
     dispatch
@@ -352,7 +391,7 @@ export const makeEvaluator = ({
       const existing = yield* store.getOccurrence(prior.claimed.id);
       if (existing === undefined || !sameJson(existing, prior.claimed)) {
         callCache.dispatched.delete(prior.claimed.id);
-        if (!carriesJobId(existing, prior.jobId)) {
+        if (shouldCancelOrphan(existing, prior.jobId)) {
           yield* cancelOrphaned(prior.jobId);
         }
         return progress;

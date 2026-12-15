@@ -15,8 +15,13 @@ import { makeMemoryScheduleStore } from "@foundry/scheduling/store/memory";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { Deferred, Effect, Fiber, Ref } from "effect";
 import { describe, expect, it } from "vitest";
-import { fakeDispatch, inTestContext, keys, target } from "./helpers/scheduler";
-import { libsqlDatabases } from "./helpers/sqlite";
+import {
+  fakeDispatch,
+  inTestContext,
+  keys,
+  target,
+} from "../helpers/scheduler";
+import { libsqlDatabases } from "../helpers/sqlite";
 
 const sqlite = libsqlDatabases("memory");
 
@@ -388,6 +393,51 @@ describe.each(stores)("occurrence preconditions on the %s store", (_, open) => {
       "job:replace:1000",
       "job:replace:3000",
     ]);
+
+    const replaceFive = await run(
+      evaluateDueSchedules({ dispatch: failingCancel, now: 5000, store: inner })
+    );
+    expect(replaceFive.errors).toEqual([]);
+    await run(dispatch.settle("job:replace:5000", "complete", 5200));
+    const afterReplacementSettled = await run(
+      evaluateDueSchedules({
+        dispatch: dispatch.service,
+        now: 5500,
+        store: inner,
+      })
+    );
+    expect(afterReplacementSettled.errors).toEqual([]);
+    expect(await run(Ref.get(dispatch.cancelled))).toEqual([
+      "job:replace:1000",
+      "job:replace:3000",
+      "job:replace:4000",
+    ]);
+
+    const replaceSix = await run(
+      evaluateDueSchedules({ dispatch: failingCancel, now: 6000, store: inner })
+    );
+    expect(replaceSix.errors).toEqual([]);
+    const replaceSeven = await run(
+      evaluateDueSchedules({ dispatch: failingCancel, now: 7000, store: inner })
+    );
+    expect(replaceSeven.errors).toEqual([]);
+    await run(
+      recordSettlement(inner, "replace:7000", "complete", { settledAt: 7200 })
+    );
+    const afterRecordedSettlement = await run(
+      evaluateDueSchedules({
+        dispatch: dispatch.service,
+        now: 7500,
+        store: inner,
+      })
+    );
+    expect(afterRecordedSettlement.errors).toEqual([]);
+    expect(await run(Ref.get(dispatch.cancelled))).toEqual([
+      "job:replace:1000",
+      "job:replace:3000",
+      "job:replace:4000",
+      "job:replace:6000",
+    ]);
   });
 
   it("does not delete or misfire-skip a claim renewed under the same owner during stale misfire cleanup", async () => {
@@ -696,34 +746,71 @@ describe("concurrent evaluations sharing owner and claim takeovers", () => {
     expect(result.submitted).toEqual(["interrupted:1000000"]);
   });
 
-  it("does not overwrite a peer takeover claim during cached-dispatch retry reconciliation and cancels the orphaned job", async () => {
+  it("preserves a peer takeover claim during cached-dispatch retry without cancelling an active claim, and cancels orphans replaced by skipped or different jobs", async () => {
     const inner = await Effect.runPromise(makeMemoryScheduleStore);
     const dispatch = await run(fakeDispatch);
-    await run(
-      registerSchedule(
-        inner,
-        { cadence: every(1000), id: "stolen", target },
-        { now: 0 }
-      )
-    );
+    for (const id of ["stolen", "misfired", "replaced-job"]) {
+      await run(
+        registerSchedule(
+          inner,
+          { cadence: every(1000), id, target },
+          { now: 0 }
+        )
+      );
+    }
     const peerClaim = claimedBy(
       { instanceId: "peer-2", pid: 99, started: "peer" },
       "stolen",
       1000,
       1000
     );
-    let stole = false;
+    const misfiredRow: Occurrence = {
+      id: "misfired:1000",
+      scheduledFor: 1000,
+      scheduleId: "misfired",
+      state: { at: 1000, kind: "skipped", reason: "misfire" },
+    };
+    const otherJob = await run(
+      dispatch.service.submit({
+        idempotencyKey: "other:1000",
+        scheduledFor: 1000,
+        scheduleId: "replaced-job",
+        target,
+      })
+    );
+    const differentJobRow: Occurrence = {
+      id: "replaced-job:1000",
+      scheduledFor: 1000,
+      scheduleId: "replaced-job",
+      state: {
+        dispatchedAt: 1000,
+        jobId: otherJob.jobId,
+        kind: "dispatched",
+      },
+    };
+    const replacements = new Map<string, Occurrence>([
+      ["stolen:1000", peerClaim],
+      ["misfired:1000", misfiredRow],
+      ["replaced-job:1000", differentJobRow],
+    ]);
+    const intercepted = new Set<string>();
     const store: ScheduleStoreService = {
       ...inner,
       commit: (write) => {
-        if (
-          !stole &&
-          (write.occurrences ?? []).some((o) => o.state.kind === "dispatched")
-        ) {
-          stole = true;
+        const hit = (write.occurrences ?? []).find(
+          (o) =>
+            o.state.kind === "dispatched" &&
+            replacements.has(o.id) &&
+            !intercepted.has(o.id)
+        );
+        if (hit !== undefined) {
+          intercepted.add(hit.id);
+          const replacement = replacements.get(hit.id);
           return Effect.andThen(
-            inner.commit({ occurrences: [peerClaim] }),
-            Effect.fail(new CursorConflictError({ scheduleId: "stolen" }))
+            inner.commit({
+              occurrences: replacement === undefined ? [] : [replacement],
+            }),
+            Effect.fail(new CursorConflictError({ scheduleId: hit.scheduleId }))
           );
         }
         return inner.commit(write);
@@ -733,6 +820,15 @@ describe("concurrent evaluations sharing owner and claim takeovers", () => {
       evaluateDueSchedules({ dispatch: dispatch.service, now: 1000, store })
     );
     expect(await run(inner.getOccurrence("stolen:1000"))).toEqual(peerClaim);
-    expect(await run(Ref.get(dispatch.cancelled))).toEqual(["job:stolen:1000"]);
+    expect(await run(inner.getOccurrence("misfired:1000"))).toEqual(
+      misfiredRow
+    );
+    expect(await run(inner.getOccurrence("replaced-job:1000"))).toEqual(
+      differentJobRow
+    );
+    expect((await run(Ref.get(dispatch.cancelled))).slice().sort()).toEqual([
+      "job:misfired:1000",
+      "job:replaced-job:1000",
+    ]);
   });
 });
