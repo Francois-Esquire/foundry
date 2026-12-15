@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import ignore, { type Ignore } from "ignore";
 import { SandboxError } from "../errors";
@@ -9,7 +10,7 @@ import {
 } from "./safe-fs";
 
 const MAX_IGNORE_FILE_BYTES = 1024 * 1024;
-const SKIP_SCAN_DIRS: ReadonlySet<string> = new Set([".git", "node_modules"]);
+const SKIP_SCAN_DIRS: ReadonlySet<string> = new Set([".git"]);
 const utf8Decoder = new TextDecoder();
 
 export interface IgnoreScope {
@@ -76,16 +77,31 @@ async function readGitignoreAt(
   return content === undefined ? undefined : ignore().add(content);
 }
 
+async function readGitInfoExclude(
+  sourceRoot: string,
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  let gitStat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    gitStat = await lstat(join(sourceRoot, ".git"));
+  } catch (error: unknown) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+  if (gitStat.isFile()) {
+    return undefined;
+  }
+  return await readContainedIgnoreText(sourceRoot, ".git/info/exclude", signal);
+}
+
 export async function readRootIgnoreScopes(
   sourceRoot: string,
   signal?: AbortSignal
 ): Promise<readonly IgnoreScope[]> {
   const scopes: IgnoreScope[] = [];
-  const infoExclude = await readContainedIgnoreText(
-    sourceRoot,
-    ".git/info/exclude",
-    signal
-  );
+  const infoExclude = await readGitInfoExclude(sourceRoot, signal);
   if (infoExclude !== undefined) {
     scopes.push({ base: "", matcher: ignore().add(infoExclude) });
   }

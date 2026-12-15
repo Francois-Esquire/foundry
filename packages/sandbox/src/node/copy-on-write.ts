@@ -2,17 +2,15 @@ import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import {
   chmod,
-  copyFile,
   cp,
   lstat,
   mkdir,
   mkdtemp,
-  readlink,
+  open,
   realpath,
   rm,
   stat,
   symlink,
-  utimes,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -50,6 +48,7 @@ import {
   readContainedDirectory,
   readContainedLink,
   readHandleBounded,
+  writeHandleBytes,
 } from "./safe-fs";
 
 const execFileAsync = promisify(execFile);
@@ -163,56 +162,71 @@ async function cloneDirectory(
   return "copy";
 }
 
+const COPY_CHUNK_BYTES = 64 * 1024;
+
 async function cloneSingleFile(
-  source: string,
+  sourceRoot: string,
+  rel: string,
   destination: string,
+  isSymlink: boolean,
   signal?: AbortSignal
 ): Promise<CopyOnWriteStrategy | undefined> {
   assertNotAborted(signal, "copy-on-write staging was cancelled");
-  const stats = await lstat(source);
-  if (stats.isSymbolicLink()) {
-    const target = await readlink(source);
+  if (isSymlink) {
+    const target = await readContainedLink(sourceRoot, rel);
     await symlink(target, destination);
     return undefined;
   }
-  if (!stats.isFile()) {
-    return undefined;
-  }
-  const preferred = defaultCopyOnWriteStrategy();
-  let used: CopyOnWriteStrategy = "copy";
-  if (preferred === "copy") {
-    await copyFile(source, destination);
-  } else {
-    try {
-      await copyFile(source, destination, fsConstants.COPYFILE_FICLONE_FORCE);
-      used = preferred;
-    } catch {
+  const srcHandle = await openContainedFile(sourceRoot, rel);
+  let dstHandle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    const srcStat = await srcHandle.stat();
+    dstHandle = await open(
+      destination,
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require a bitmask to create a fresh regular file without following symlinks.
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        fsConstants.O_NOFOLLOW,
+      0o600
+    );
+    const buffer = new Uint8Array(COPY_CHUNK_BYTES);
+    let reading = true;
+    while (reading) {
       assertNotAborted(signal, "copy-on-write staging was cancelled");
-      await rm(destination, { force: true }).catch(() => undefined);
-      await copyFile(source, destination);
+      const { bytesRead } = await srcHandle.read(
+        buffer,
+        0,
+        buffer.byteLength,
+        null
+      );
+      if (bytesRead === 0) {
+        reading = false;
+      } else {
+        await writeHandleBytes(dstHandle, buffer.subarray(0, bytesRead), rel);
+      }
     }
+    if (process.platform !== "win32") {
+      // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode mask preserves source file permission bits.
+      await dstHandle.chmod(srcStat.mode & 0o777);
+    }
+    await dstHandle.utimes(srcStat.atime, srcStat.mtime).catch(() => undefined);
+    return "copy";
+  } catch (error: unknown) {
+    await dstHandle?.close().catch(() => undefined);
+    dstHandle = undefined;
+    await rm(destination, { force: true }).catch(() => undefined);
+    throw error;
+  } finally {
+    await dstHandle?.close().catch(() => undefined);
+    await srcHandle.close().catch(() => undefined);
   }
-  await utimes(destination, stats.atime, stats.mtime).catch(() => undefined);
-  return used;
-}
-
-function isSpecialFileEntry(entry: {
-  isBlockDevice(): boolean;
-  isCharacterDevice(): boolean;
-  isFIFO(): boolean;
-  isSocket(): boolean;
-}): boolean {
-  return (
-    entry.isFIFO() ||
-    entry.isSocket() ||
-    entry.isBlockDevice() ||
-    entry.isCharacterDevice()
-  );
 }
 
 interface PendingCopyTask {
   readonly dstPath: string;
-  readonly srcPath: string;
+  readonly isSymlink: boolean;
+  readonly rel: string;
 }
 
 async function cloneFiltered(
@@ -271,8 +285,10 @@ async function cloneFiltered(
         );
         continue;
       }
-      if (!isSpecialFileEntry(entry)) {
-        fileTasks.push({ dstPath, srcPath });
+      if (entry.isSymbolicLink()) {
+        fileTasks.push({ dstPath, isSymlink: true, rel });
+      } else if (entry.isFile()) {
+        fileTasks.push({ dstPath, isSymlink: false, rel });
       }
     }
   };
@@ -322,7 +338,13 @@ async function cloneFiltered(
     },
     async (task) => {
       recordStrategy(
-        await cloneSingleFile(task.srcPath, task.dstPath, options.signal)
+        await cloneSingleFile(
+          sourceRoot,
+          task.rel,
+          task.dstPath,
+          task.isSymlink,
+          options.signal
+        )
       );
     }
   );

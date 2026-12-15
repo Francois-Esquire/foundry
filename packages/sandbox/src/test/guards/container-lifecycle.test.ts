@@ -1,11 +1,15 @@
+import { PassThrough } from "node:stream";
 import {
   CONTAINER_STORE_LABEL,
   type ContainerSpecInput,
   createContainers,
+  type SandboxPipedProcess,
 } from "@foundry/sandbox";
+import { prepareSandboxProcess } from "@foundry/sandbox/node";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import {
+  createCloudFakeDriver,
   createFakeDriver,
   type FakeDriver,
   type FakeDriverOptions,
@@ -606,5 +610,260 @@ describe("services and watchers over time", () => {
     await quick?.terminate();
     await settling.shutdown();
     await containers.shutdown();
+  });
+
+  it("cleans up on failed pause races and preserves restart spec updates racing pause", async () => {
+    for (const trigger of ["close", "shutdown"] as const) {
+      const pauseGate = Promise.withResolvers<void>();
+      const pauseStarted = Promise.withResolvers<void>();
+      const baseDriver = createFakeDriver();
+      const raceDriver = {
+        ...baseDriver,
+        capabilities: { ...baseDriver.capabilities, pause: true },
+        async pauseResource() {
+          pauseStarted.resolve();
+          await pauseGate.promise;
+          throw new Error("pause failed");
+        },
+      };
+      const store = new MemoryContainerStore();
+      const raceContainers = createContainers({
+        driver: raceDriver,
+        instanceLabel: `pause-race-${trigger}`,
+        store,
+      });
+      const handle = await raceContainers.start({});
+      const pausing = raceContainers.pause(handle.id);
+      await pauseStarted.promise;
+      const concurrent =
+        trigger === "close" ? handle.close() : raceContainers.shutdown();
+      pauseGate.resolve();
+      await expect(pausing, `pause fails (${trigger})`).rejects.toThrow(
+        "pause failed"
+      );
+      await concurrent;
+      expect(
+        baseDriver.handles[0]?.removed,
+        `VM removed after failed pause + ${trigger}`
+      ).toBe(true);
+      expect(
+        (await store.get(handle.id))?.status,
+        `DB marked stopped after failed pause + ${trigger}`
+      ).toBe("stopped");
+      if (trigger === "close") {
+        await raceContainers.shutdown();
+      }
+    }
+
+    const restartPauseGate = Promise.withResolvers<void>();
+    const restartPauseStarted = Promise.withResolvers<void>();
+    const cloudDriver = createCloudFakeDriver();
+    const restartStore = new MemoryContainerStore();
+    const restartContainers = createContainers({
+      driver: cloudDriver,
+      instanceLabel: "pause-restart-race",
+      store: restartStore,
+    });
+    const live = await restartContainers.start({ image: SPEC.image });
+    const [fakeHandle] = cloudDriver.handles;
+    if (fakeHandle === undefined) {
+      throw new Error("expected fake handle");
+    }
+    const origPause = fakeHandle.pause?.bind(fakeHandle);
+    fakeHandle.pause = async () => {
+      restartPauseStarted.resolve();
+      await restartPauseGate.promise;
+      await origPause?.();
+    };
+    const pausing = restartContainers.pause(live.id);
+    await restartPauseStarted.promise;
+    const restarting = restartContainers.restart(live.id, { image: ALPINE });
+    restartPauseGate.resolve();
+    await Promise.all([pausing, restarting]);
+    const afterRow = await restartStore.get(live.id);
+    expect(
+      afterRow?.status,
+      "restart(id, newSpec) racing pause marks container restarting instead of being overwritten to paused"
+    ).toBe("restarting");
+    expect(
+      JSON.parse(afterRow?.spec ?? "{}"),
+      "restart(id, newSpec) saves requested image"
+    ).toMatchObject({ image: ALPINE });
+    await expect(
+      restartContainers.resume(live.id),
+      "resume refuses to reconnect stale container when replacement spec is pending"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    const reopened = await restartContainers.open(live.id);
+    expect(
+      reopened.row.nativeId,
+      "open replaces stale container with new generation"
+    ).not.toBe(live.row.nativeId);
+    await reopened.close();
+    await restartContainers.shutdown();
+  });
+
+  it("protects superseded generations, rejects open/resume racing shutdown, and propagates post-exit stdout failures", async () => {
+    const genStore = new MemoryContainerStore();
+    const genDriverA = createFakeDriver();
+    const genDriverB = createFakeDriver();
+    const genA = createContainers({
+      driver: genDriverA,
+      holder: "holder-a",
+      instanceLabel: "gen",
+      store: genStore,
+    });
+    const genB = createContainers({
+      driver: genDriverB,
+      holder: "holder-b",
+      instanceLabel: "gen",
+      store: genStore,
+    });
+    const oldHandle = await genA.start({});
+    const oldRow = await genStore.get(oldHandle.id);
+    if (oldRow === null) {
+      throw new Error("expected row");
+    }
+    await genStore.commit({
+      putContainers: [
+        Object.freeze({
+          ...oldRow,
+          holder: "holder-b",
+          status: "stopped",
+          updatedAt: oldRow.updatedAt + 1,
+        }),
+      ],
+    });
+    const newHandle = await genB.open(oldHandle.id);
+    const newerNativeId = (await genStore.get(oldHandle.id))?.nativeId;
+    expect(newerNativeId, "new generation assigned").not.toBe(oldRow.nativeId);
+    await oldHandle.close();
+    expect(
+      oldHandle.row.nativeId,
+      "superseded handle row not overwritten with newer generation nativeId"
+    ).toBe(oldRow.nativeId);
+    expect(
+      (await genStore.get(oldHandle.id))?.status,
+      "newer generation row stays running"
+    ).toBe("running");
+    expect(
+      (await genStore.get(oldHandle.id))?.nativeId,
+      "newer generation nativeId preserved"
+    ).toBe(newerNativeId);
+    expect(
+      genDriverB.handles[0]?.removed,
+      "newer generation VM untouched"
+    ).toBe(false);
+    await newHandle.close();
+    await genA.shutdown();
+    await genB.shutdown();
+
+    const openGate = Promise.withResolvers<void>();
+    const openEntered = Promise.withResolvers<void>();
+    const gatedDriver = createCloudFakeDriver();
+    const origOpenConnect = gatedDriver.connect?.bind(gatedDriver);
+    gatedDriver.connect = async (nativeId, spec, signal) => {
+      openEntered.resolve();
+      await openGate.promise;
+      return origOpenConnect?.(nativeId, spec, signal);
+    };
+    const shutStore = new MemoryContainerStore();
+    const shutContainers = createContainers({
+      driver: gatedDriver,
+      instanceLabel: "open-shutdown",
+      store: shutStore,
+    });
+    const seeded = await shutContainers.start({});
+    await shutContainers.pause(seeded.id);
+    const opening = shutContainers.open(seeded.id);
+    await openEntered.promise;
+    await expect(
+      shutContainers.resume(seeded.id),
+      "resume rejected while open is in flight"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    const shuttingDown = shutContainers.shutdown();
+    openGate.resolve();
+    await expect(
+      opening,
+      "open racing shutdown rejects instead of returning dead handle"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    await shuttingDown;
+    expect(
+      gatedDriver.handles.at(-1)?.removed,
+      "open racing shutdown cleans up reconnected VM"
+    ).toBe(true);
+
+    const resumeGate = Promise.withResolvers<void>();
+    const resumeEntered = Promise.withResolvers<void>();
+    const gatedResumeDriver = createCloudFakeDriver();
+    const origResumeConnect =
+      gatedResumeDriver.connect?.bind(gatedResumeDriver);
+    gatedResumeDriver.connect = async (nativeId, spec, signal) => {
+      resumeEntered.resolve();
+      await resumeGate.promise;
+      return origResumeConnect?.(nativeId, spec, signal);
+    };
+    const resumeContainers = createContainers({
+      driver: gatedResumeDriver,
+      instanceLabel: "resume-shutdown",
+    });
+    const toPause = await resumeContainers.start({});
+    await resumeContainers.pause(toPause.id);
+    const resuming = resumeContainers.resume(toPause.id);
+    await resumeEntered.promise;
+    const resumeShut = resumeContainers.shutdown();
+    resumeGate.resolve();
+    await expect(
+      resuming,
+      "resume racing shutdown rejects instead of returning dead handle"
+    ).rejects.toMatchObject({ code: "invalid_transition" });
+    await resumeShut;
+    expect(
+      gatedResumeDriver.handles.at(-1)?.removed,
+      "resume racing shutdown cleans up reconnected VM"
+    ).toBe(true);
+
+    for (const mode of ["error", "premature-close"] as const) {
+      const childStdout = new PassThrough();
+      const childStderr = new PassThrough();
+      const childStdin = new PassThrough();
+      const proc = prepareSandboxProcess(async () => {
+        const fakeChild: SandboxPipedProcess = {
+          exitCode: 0,
+          exited: Promise.resolve({ exitCode: 0 }),
+          kill: () => false,
+          killed: false,
+          off: () => fakeChild,
+          on: () => fakeChild,
+          once: () => fakeChild,
+          removeListener: () => fakeChild,
+          stderr: childStderr,
+          stdin: childStdin,
+          stdout: childStdout,
+        };
+        return fakeChild;
+      });
+      expect((await proc.exited).exitCode, `exited (${mode})`).toBe(0);
+      const reading = (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of proc.stdout) {
+          chunks.push(Buffer.from(chunk));
+        }
+        return Buffer.concat(chunks).toString("utf8");
+      })();
+      if (mode === "error") {
+        childStdout.destroy(new Error("late stdout failure"));
+        await expect(
+          reading,
+          "post-exit stdout error rejects reader instead of hanging"
+        ).rejects.toThrow("late stdout failure");
+      } else {
+        childStdout.destroy();
+        await expect(
+          reading,
+          "post-exit premature stdout close rejects reader instead of hanging"
+        ).rejects.toThrow("closed before completion");
+      }
+      childStderr.end();
+    }
   });
 });

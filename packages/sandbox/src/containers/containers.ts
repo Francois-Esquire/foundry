@@ -578,22 +578,33 @@ export function createContainers(options: CreateContainersOptions): Containers {
       const entry = live.get(id);
       if (entry === undefined) {
         assertNotRemoving(id);
-        const row = await rowOrThrow(id);
-        assertNotClaimedElsewhere(row);
-        if (spec !== undefined) {
-          const recorded = JSON.stringify(parseContainerSpecInput(spec));
-          await update({ row }, (current) => {
-            assertNotClaimedElsewhere(current);
-            const changed = recorded !== current.spec;
-            const needsReplacement =
-              changed &&
-              (current.status === "running" || current.status === "paused");
-            return {
-              spec: recorded,
-              ...(needsReplacement ? { status: "restarting" as const } : {}),
-            };
-          });
-        }
+        const given =
+          spec === undefined ? undefined : parseContainerSpecInput(spec);
+        const recorded =
+          given === undefined ? undefined : JSON.stringify(given);
+        await releases.turn(id, async () => {
+          assertNotAborted(signal, "container restart was cancelled");
+          const liveNow = live.get(id);
+          if (liveNow !== undefined) {
+            await lifecycle.restartLiveEntry(id, liveNow, given, signal);
+            return;
+          }
+          const row = await rowOrThrow(id);
+          assertNotClaimedElsewhere(row);
+          if (recorded !== undefined) {
+            await update({ row }, (current) => {
+              assertNotClaimedElsewhere(current);
+              const changed = recorded !== current.spec;
+              const needsReplacement =
+                changed &&
+                (current.status === "running" || current.status === "paused");
+              return {
+                spec: recorded,
+                ...(needsReplacement ? { status: "restarting" as const } : {}),
+              };
+            });
+          }
+        });
         return;
       }
       const given =

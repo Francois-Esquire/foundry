@@ -510,5 +510,95 @@ describe("copy-on-write staging", () => {
       lstat(staged.path),
       "concurrent dispose completes removal"
     ).rejects.toThrow();
+
+    const worktreeRepo = join(root, "linked-worktree");
+    await mkdir(worktreeRepo, { recursive: true });
+    await writeFile(
+      join(worktreeRepo, ".git"),
+      "gitdir: /tmp/main/.git/worktrees/feature\n"
+    );
+    await writeFile(join(worktreeRepo, ".gitignore"), "*.ignored\n");
+    await writeFile(join(worktreeRepo, "keep.txt"), "kept\n");
+    await writeFile(join(worktreeRepo, "skip.ignored"), "ignored\n");
+    const outsideTarget = join(root, "outside-secret.txt");
+    await writeFile(outsideTarget, "host-secret");
+    await symlink(outsideTarget, join(worktreeRepo, "escape-link"));
+    if (process.platform !== "win32") {
+      await writeFile(join(worktreeRepo, "readonly.txt"), "immutable");
+      await chmod(join(worktreeRepo, "readonly.txt"), 0o444);
+    }
+
+    const worktreeStaged = await stageCopyOnWrite(worktreeRepo, {
+      stagingRoot: join(root, "stg-worktree"),
+    });
+    onTestFinished(async () => {
+      if (process.platform !== "win32") {
+        await chmod(join(worktreeRepo, "readonly.txt"), 0o644).catch(
+          () => undefined
+        );
+        await chmod(join(worktreeStaged.path, "readonly.txt"), 0o644).catch(
+          () => undefined
+        );
+      }
+      await worktreeStaged.dispose();
+    });
+    expect(
+      await readFile(join(worktreeStaged.path, ".git"), "utf8"),
+      "linked worktree .git pointer file is staged without throwing"
+    ).toBe("gitdir: /tmp/main/.git/worktrees/feature\n");
+    expect(
+      (await lstat(join(worktreeStaged.path, "escape-link"))).isSymbolicLink(),
+      "filtered staging preserves symlinks verbatim instead of copying target bytes"
+    ).toBe(true);
+    expect(
+      await readlink(join(worktreeStaged.path, "escape-link")),
+      "filtered staging keeps original symlink target"
+    ).toBe(outsideTarget);
+    await expect(
+      lstat(join(worktreeStaged.path, "skip.ignored")),
+      "linked worktree .gitignore honored"
+    ).rejects.toThrow();
+
+    const symlinkGitRepo = join(root, "symlink-git-repo");
+    await mkdir(symlinkGitRepo, { recursive: true });
+    await symlink(outsideTarget, join(symlinkGitRepo, ".git"));
+    await expect(
+      stageCopyOnWrite(symlinkGitRepo, {
+        stagingRoot: join(root, "stg-sym-git"),
+      }),
+      "symlinked .git is still rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const nestedIgnoreRepo = join(root, "nested-nm-ignore");
+    await mkdir(join(nestedIgnoreRepo, "node_modules", "pkg"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(nestedIgnoreRepo, "node_modules", "pkg", ".gitignore"),
+      "*.cache\n"
+    );
+    await writeFile(
+      join(nestedIgnoreRepo, "node_modules", "pkg", "drop.cache"),
+      "ignored"
+    );
+    await writeFile(
+      join(nestedIgnoreRepo, "node_modules", "pkg", "index.js"),
+      "export {};\n"
+    );
+    const nestedStaged = await stageCopyOnWrite(nestedIgnoreRepo, {
+      stagingRoot: join(root, "stg-nm-ignore"),
+    });
+    onTestFinished(() => nestedStaged.dispose());
+    await expect(
+      lstat(join(nestedStaged.path, "node_modules", "pkg", "drop.cache")),
+      "nested .gitignore inside node_modules is discovered and applied"
+    ).rejects.toThrow();
+    expect(
+      await readFile(
+        join(nestedStaged.path, "node_modules", "pkg", "index.js"),
+        "utf8"
+      ),
+      "non-ignored file inside node_modules is kept"
+    ).toBe("export {};\n");
   });
 });
