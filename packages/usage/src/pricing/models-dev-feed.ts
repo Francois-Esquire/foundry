@@ -1,3 +1,4 @@
+import { fetchJson, type UsageFetch } from "../providers/http";
 import type { ModelsDevCatalog } from "./models-dev";
 import { modelsDevCatalog } from "./models-dev";
 
@@ -5,6 +6,7 @@ const DEFAULT_SOURCE = "https://models.dev/catalog.json";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_RETRY_FIRST_MS = 30_000;
 const DEFAULT_RETRY_MAX_MS = 600_000;
+const MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 
 export interface ModelsDevFeedOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -52,12 +54,27 @@ export function createModelsDevFeed(
   const fetchOnce = async (
     signal: AbortSignal
   ): Promise<ModelsDevCatalog | undefined> => {
-    const response = await fetchImpl(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    }).catch(() => undefined);
-    const catalog = response?.ok
-      ? modelsDevCatalog(await response.json().catch(() => undefined))
-      : undefined;
+    let payload: unknown;
+    try {
+      payload = await fetchJson({
+        fetch: fetchImpl as UsageFetch,
+        maxBytes: MAX_CATALOG_BYTES,
+        method: "GET",
+        onResponse: (response) => {
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+        },
+        oversizedMessage: "models.dev catalog exceeded maximum allowed size.",
+        redirectMessage: "models.dev catalog refused an HTTP redirect.",
+        signal,
+        timeoutMs,
+        url,
+      });
+    } catch {
+      return undefined;
+    }
+    const catalog = modelsDevCatalog(payload);
     if (signal.aborted || disposed) {
       return undefined;
     }
@@ -67,26 +84,29 @@ export function createModelsDevFeed(
     return catalog;
   };
 
-  const start = (): Promise<ModelsDevCatalog | undefined> => {
+  const scheduleRetry = (): void => {
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (!disposed) {
+        start().catch(() => undefined);
+      }
+    }, retryMs);
+    unrefTimer(retry);
+    retryMs = Math.min(retryMs * 2, retryMaxMs);
+  };
+
+  const start = async (): Promise<ModelsDevCatalog | undefined> => {
     cancelRetry();
     const next = new AbortController();
     controller = next;
-    return fetchOnce(next.signal).then((catalog) => {
-      if (controller === next) {
-        controller = undefined;
-      }
-      if (!(catalog || disposed)) {
-        retry = setTimeout(() => {
-          retry = undefined;
-          if (!disposed) {
-            start();
-          }
-        }, retryMs);
-        unrefTimer(retry);
-        retryMs = Math.min(retryMs * 2, retryMaxMs);
-      }
-      return catalog;
-    });
+    const catalog = await fetchOnce(next.signal);
+    if (controller === next) {
+      controller = undefined;
+    }
+    if (!(catalog || disposed)) {
+      scheduleRetry();
+    }
+    return catalog;
   };
 
   const loaded = url ? start() : Promise.resolve(undefined);

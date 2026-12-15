@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import {
   chmod,
@@ -124,15 +125,26 @@ export function createModuleInstallationFiles(
     return path.join(backupsRoot, directoryName(installationId));
   }
 
+  async function ensureRealDirectory(directoryPath: string): Promise<void> {
+    if ((await lstat(directoryPath).catch(missingOnly)) === undefined) {
+      await mkdir(directoryPath, { mode: 0o700 }).catch((error: unknown) => {
+        if (!hasErrorCode(error, "EEXIST")) {
+          throw error;
+        }
+      });
+    }
+    await assertRealDirectory(directoryPath);
+    await chmod(directoryPath, 0o700);
+  }
+
   async function ensureBackupDirectory(
     installationId: InstallationId
   ): Promise<string> {
+    await mkdir(root, { mode: 0o700, recursive: true });
+    await chmod(root, 0o700);
+    await ensureRealDirectory(backupsRoot);
     const directory = backupDirectoryOf(installationId);
-    await mkdir(directory, { mode: 0o700, recursive: true });
-    await assertRealDirectory(backupsRoot);
-    await assertRealDirectory(directory);
-    await chmod(backupsRoot, 0o700);
-    await chmod(directory, 0o700);
+    await ensureRealDirectory(directory);
     return directory;
   }
 
@@ -247,11 +259,11 @@ export function createModuleInstallationFiles(
               "Installation files deletion target is not a real directory"
             );
           }
-          await rm(directory, { force: false, recursive: true });
+          await removeProgramTree(directory);
         }
         const backups = await existingBackupDirectory(installationId);
         if (backups !== undefined) {
-          await rm(backups, { force: false, recursive: true });
+          await removeProgramTree(backups);
         }
         await removeEphemeralDirectory(installationId);
         if (legacyRoot !== undefined) {
@@ -339,6 +351,10 @@ export function createModuleInstallationFiles(
             await backup.close();
           }
           await removeDatabaseSidecars(database);
+          const existingDatabase = await lstat(database).catch(missingOnly);
+          if (existingDatabase?.isDirectory()) {
+            await removeProgramTree(database);
+          }
           await rename(temporary, database);
         } finally {
           await rm(temporary, { force: true }).catch(() => undefined);
@@ -532,15 +548,27 @@ async function restoreOwnerAccess(directory: string): Promise<void> {
   }
 }
 
+async function removePathForce(target: string): Promise<void> {
+  try {
+    await rm(target, { force: true, recursive: true });
+  } catch (error) {
+    if (!(hasErrorCode(error, "EACCES") || hasErrorCode(error, "EPERM"))) {
+      throw error;
+    }
+    await restoreOwnerAccess(target);
+    await rm(target, { force: true, recursive: true });
+  }
+}
+
 async function removeDatabaseSidecars(database: string): Promise<void> {
   for (const suffix of DATABASE_SIDECARS) {
-    await rm(`${database}${suffix}`, { force: true });
+    await removePathForce(`${database}${suffix}`);
   }
 }
 
 async function removeDatabase(database: string): Promise<void> {
   await removeDatabaseSidecars(database);
-  await rm(database, { force: true });
+  await removePathForce(database);
 }
 
 async function moveEntry(source: string, target: string): Promise<void> {
@@ -588,10 +616,29 @@ async function enforceQuota(
 }
 
 async function directoryBytes(directory: string): Promise<number> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (!(hasErrorCode(error, "EACCES") || hasErrorCode(error, "EPERM"))) {
+      throw error;
+    }
+    await restoreOwnerAccess(directory);
+    entries = await readdir(directory, { withFileTypes: true });
+  }
   let total = 0;
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
+  for (const entry of entries) {
     const target = path.join(directory, entry.name);
-    const metadata = await lstat(target);
+    let metadata: Awaited<ReturnType<typeof lstat>>;
+    try {
+      metadata = await lstat(target);
+    } catch (error) {
+      if (!(hasErrorCode(error, "EACCES") || hasErrorCode(error, "EPERM"))) {
+        throw error;
+      }
+      await restoreOwnerAccess(directory);
+      metadata = await lstat(target);
+    }
     if (metadata.isDirectory()) {
       total += await directoryBytes(target);
     } else {

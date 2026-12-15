@@ -22,6 +22,10 @@ function scopedEdgeKey(scope: string, edge: TaskDependency): string {
   return `${scope.length}:${scope}:${edgeKey(edge)}`;
 }
 
+function scopePathKey(scope: string, path: string): string {
+  return `${scope.length}:${scope}:${path}`;
+}
+
 interface StoredEdge {
   readonly edge: TaskDependency;
   readonly scope: string;
@@ -57,6 +61,7 @@ export function scopedTaskStore(
 export class MemoryTaskStore implements TaskStore {
   readonly scope = DEFAULT_TASK_SCOPE;
   private readonly tasks = new Map<TaskId, Task>();
+  private readonly taskByScopePath = new Map<string, TaskId>();
   private readonly dependencies = new Map<string, StoredEdge>();
   private readonly turns = new Turns(REENTRY);
 
@@ -183,12 +188,14 @@ export class MemoryTaskStore implements TaskStore {
   private draft(): MemoryTaskStore {
     const draft = new MemoryTaskStore();
     replaceEntries(draft.tasks, this.tasks);
+    replaceEntries(draft.taskByScopePath, this.taskByScopePath);
     replaceEntries(draft.dependencies, this.dependencies);
     return draft;
   }
 
   private adopt(draft: MemoryTaskStore): void {
     replaceEntries(this.tasks, draft.tasks);
+    replaceEntries(this.taskByScopePath, draft.taskByScopePath);
     replaceEntries(this.dependencies, draft.dependencies);
   }
 
@@ -202,7 +209,10 @@ export class MemoryTaskStore implements TaskStore {
       (id) => this.tasks.get(id)?.revision,
       ({ actual, expected, id }) =>
         expected === null
-          ? new TaskConflictError(`Task ${id} already exists`)
+          ? new TaskConflictError(`Task ${id} already exists`, {
+              conflict: "id",
+              taskId: id,
+            })
           : new TaskRevisionConflictError(id, expected, actual)
     );
     const writeScope = resolveWriteScope(
@@ -210,15 +220,35 @@ export class MemoryTaskStore implements TaskStore {
       (id) => this.tasks.get(id)?.scope,
       defaultScope
     );
+    const deleted = new Set(write.deleteTasks ?? []);
+    const finalPuts = this.validateUniqueScopePaths(
+      write.putTasks ?? [],
+      deleted
+    );
     onCommit?.(write, writeScope);
-    for (const id of write.deleteTasks ?? []) {
-      this.tasks.delete(id);
+    for (const id of deleted) {
+      const existing = this.tasks.get(id);
+      if (existing !== undefined) {
+        this.taskByScopePath.delete(
+          scopePathKey(existing.scope, existing.path)
+        );
+        this.tasks.delete(id);
+      }
     }
     for (const edge of write.deleteDependencies ?? []) {
       this.dependencies.delete(scopedEdgeKey(writeScope, edge));
     }
-    for (const task of write.putTasks ?? []) {
+    for (const id of finalPuts.keys()) {
+      const previous = this.tasks.get(id);
+      if (previous !== undefined) {
+        this.taskByScopePath.delete(
+          scopePathKey(previous.scope, previous.path)
+        );
+      }
+    }
+    for (const task of finalPuts.values()) {
       this.tasks.set(task.id, task);
+      this.taskByScopePath.set(scopePathKey(task.scope, task.path), task.id);
     }
     for (const edge of write.putDependencies ?? []) {
       this.dependencies.set(scopedEdgeKey(writeScope, edge), {
@@ -226,6 +256,39 @@ export class MemoryTaskStore implements TaskStore {
         scope: writeScope,
       });
     }
+  }
+
+  private validateUniqueScopePaths(
+    puts: readonly Task[],
+    deleted: ReadonlySet<TaskId>
+  ): Map<TaskId, Task> {
+    const finalPuts = new Map<TaskId, Task>();
+    for (const task of puts) {
+      finalPuts.set(task.id, task);
+    }
+    const seenInWrite = new Set<string>();
+    for (const task of finalPuts.values()) {
+      const key = scopePathKey(task.scope, task.path);
+      if (seenInWrite.has(key)) {
+        throw new TaskConflictError(
+          `Task path ${task.path} already exists in scope ${task.scope}`,
+          { conflict: "path", details: { path: task.path, scope: task.scope } }
+        );
+      }
+      seenInWrite.add(key);
+      const occupant = this.taskByScopePath.get(key);
+      if (
+        occupant !== undefined &&
+        !deleted.has(occupant) &&
+        !finalPuts.has(occupant)
+      ) {
+        throw new TaskConflictError(
+          `Task path ${task.path} already exists in scope ${task.scope}`,
+          { conflict: "path", details: { path: task.path, scope: task.scope } }
+        );
+      }
+    }
+    return finalPuts;
   }
 }
 

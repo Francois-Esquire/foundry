@@ -8,11 +8,12 @@ import {
   applyCreateBatch,
   removeTask as applyRemoveTask,
   applyUpdateBatch,
+  assertRemovable,
   buildCommitWrite,
   createTaskGraph,
   type TransitionContext,
 } from "./change";
-import { TaskError, TaskNotFoundError } from "./errors";
+import { TaskConflictError, TaskError, TaskNotFoundError } from "./errors";
 import {
   loadAvailabilitySnapshot,
   loadReadySnapshot,
@@ -51,6 +52,13 @@ import type { Task, TaskId, TaskSnapshot, TaskStatus } from "./schema";
 import { DEFAULT_TASK_SCOPE, taskId } from "./schema";
 import type { TaskStore } from "./store/index";
 import { MemoryTaskStore } from "./store/memory";
+import {
+  type ParsedUpdateEntry,
+  parseCreateBatch,
+  parseDeleteArgs,
+  parseSingleUpdate,
+  parseUpdateBatch,
+} from "./validate";
 
 export interface TasksOptions {
   readonly clock?: Clock;
@@ -218,10 +226,10 @@ export class Tasks {
     patch?: TaskUpdatePatch
   ): Promise<Task | readonly Task[]> {
     if (Array.isArray(idOrUpdates)) {
-      return this.#updateBatch(idOrUpdates);
+      return this.#updateBatch(parseUpdateBatch(idOrUpdates));
     }
     const [updated] = await this.#updateBatch([
-      { ...(patch ?? {}), id: idOrUpdates as string },
+      parseSingleUpdate(idOrUpdates, patch),
     ]);
     if (updated === undefined) {
       throw new TaskNotFoundError(String(idOrUpdates));
@@ -230,6 +238,14 @@ export class Tasks {
   }
 
   move(id: string, parentId: string | null, token?: TaskToken): Promise<Task> {
+    if (parentId === undefined) {
+      return Promise.reject(
+        new TaskError(
+          "invalid_operation",
+          "parentId must be a non-empty string or null"
+        )
+      );
+    }
     return this.update(id, {
       ...expectation(token),
       parentId,
@@ -267,14 +283,14 @@ export class Tasks {
   }
 
   async delete(id: string, token?: TaskToken): Promise<void> {
+    const { expectedRevision, id: targetId } = parseDeleteArgs(id, token);
     await this.#serialized(async () => {
-      const targetId = taskId(id);
       if (this.#inUse !== undefined) {
         const snapshot = await loadSnapshotForRemove(this.#store, targetId);
-        const { value: checked } = applyRemoveTask(
+        const { value: checked } = assertRemovable(
           createTaskGraph(snapshot),
           targetId,
-          token?.expectedRevision
+          expectedRevision
         );
         if (await this.#inUse(checked.id)) {
           throw new TaskError(
@@ -288,8 +304,9 @@ export class Tasks {
         (snapshot, ctx) => {
           const removed = applyRemoveTask(
             createTaskGraph(snapshot),
+            ctx,
             targetId,
-            token?.expectedRevision
+            expectedRevision
           );
           return {
             value: undefined,
@@ -300,14 +317,45 @@ export class Tasks {
     });
   }
 
-  #createBatch(inputs: readonly CreateTaskInput[]): Promise<readonly Task[]> {
-    return this.#commit(
-      (store) => loadSnapshotForCreate(store, inputs),
-      (snapshot, ctx) => applyCreateBatch(snapshot, inputs, ctx)
-    );
+  async #createBatch(
+    inputs: readonly CreateTaskInput[]
+  ): Promise<readonly Task[]> {
+    const parsed = parseCreateBatch(inputs);
+    const explicitIds = new Set<TaskId>();
+    for (const input of parsed) {
+      if (input.id !== undefined) {
+        explicitIds.add(input.id);
+      }
+    }
+    const canRetryPath = this.#store.transaction === undefined;
+    return this.#serialized(async () => {
+      const excludedIds = new Set<TaskId>(explicitIds);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await this.#commitInTransaction(
+            (store) => loadSnapshotForCreate(store, parsed),
+            (snapshot, ctx) =>
+              applyCreateBatch(snapshot, parsed, ctx, excludedIds)
+          );
+        } catch (error) {
+          const retry =
+            attempt < MAX_CREATE_CONFLICT_RETRIES
+              ? classifyCreateRetry(error, explicitIds, canRetryPath)
+              : null;
+          if (retry === null) {
+            throw error;
+          }
+          if (retry.excludeId !== undefined) {
+            excludedIds.add(retry.excludeId);
+          }
+        }
+      }
+    });
   }
 
-  #updateBatch(updates: readonly TaskUpdateEntry[]): Promise<readonly Task[]> {
+  #updateBatch(
+    updates: readonly ParsedUpdateEntry[]
+  ): Promise<readonly Task[]> {
     return this.#commit(
       (store) => loadSnapshotForUpdate(store, updates, this.#parentGate),
       (snapshot, ctx) => applyUpdateBatch(snapshot, updates, ctx)
@@ -364,6 +412,28 @@ export class Tasks {
     );
     return run;
   }
+}
+
+const MAX_CREATE_CONFLICT_RETRIES = 8;
+
+function classifyCreateRetry(
+  error: unknown,
+  explicitIds: ReadonlySet<TaskId>,
+  canRetryPath: boolean
+): { readonly excludeId?: TaskId } | null {
+  if (!(error instanceof TaskConflictError)) {
+    return null;
+  }
+  if (error.conflict === "path" && canRetryPath) {
+    return {};
+  }
+  if (error.conflict === "id" && error.taskId !== undefined) {
+    const collidedId = taskId(error.taskId);
+    if (!explicitIds.has(collidedId)) {
+      return { excludeId: collidedId };
+    }
+  }
+  return null;
 }
 
 function expectation(token: TaskToken | undefined): TaskToken {

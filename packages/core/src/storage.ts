@@ -239,7 +239,15 @@ export async function runAfterCommit(
     }
   }
   if (failures.length === 1) {
-    throw failures[0];
+    const [failure] = failures;
+    throw failure instanceof StorageApplicationError
+      ? failure
+      : new StorageApplicationError(
+          "Committed transaction application failed",
+          {
+            cause: failure,
+          }
+        );
   }
   if (failures.length > 1) {
     throw new StorageApplicationError(

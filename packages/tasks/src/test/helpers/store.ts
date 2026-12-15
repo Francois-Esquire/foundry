@@ -11,6 +11,7 @@ import {
 } from "@foundry/tasks";
 import type { TaskStore } from "@foundry/tasks/store";
 import { describe, expect, test } from "vitest";
+import { fixturePath } from "./paths";
 
 export type ScopedTaskStores = (scope: string) => TaskStore;
 
@@ -677,6 +678,84 @@ export function describeTaskStore(
         orphan,
       ]);
     });
+
+    test("refuses duplicate (scope, path) for distinct tasks while allowing same path across scopes or after delete", async () => {
+      const scoped = await open();
+      const scopeA = scoped("scope-a");
+      const scopeB = scoped("scope-b");
+      const first = task("path-first", { path: "000001", scope: "scope-a" });
+      const duplicate = task("path-dup", { path: "000001", scope: "scope-a" });
+      const otherScope = task("path-other-scope", {
+        path: "000001",
+        scope: "scope-b",
+      });
+
+      await scopeA.commit({ putTasks: [first] });
+      await expect(
+        scopeA.commit({ putTasks: [duplicate] }),
+        "duplicate (scope, path) against existing task"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      await expect(
+        scopeA.commit({
+          putTasks: [
+            task("batch-a", { path: "000002", scope: "scope-a" }),
+            task("batch-b", { path: "000002", scope: "scope-a" }),
+          ],
+        }),
+        "duplicate (scope, path) within one write"
+      ).rejects.toBeInstanceOf(TaskConflictError);
+      expect(await scopeA.list(), "store unchanged after conflict").toEqual([
+        first,
+      ]);
+
+      await scopeB.commit({ putTasks: [otherScope] });
+      expect(
+        await scopeB.get(otherScope.id),
+        "same path in another scope allowed"
+      ).toEqual(otherScope);
+
+      await scopeA.commit({
+        deleteTasks: [first.id],
+        putTasks: [duplicate],
+      });
+      expect(
+        await scopeA.list(),
+        "reusing path of deleted task in same commit allowed"
+      ).toEqual([duplicate]);
+
+      const swapA = task("swap-a", { path: "000003", scope: "scope-a" });
+      const swapB = task("swap-b", { path: "000004", scope: "scope-a" });
+      await scopeA.commit({ putTasks: [swapA, swapB] });
+      await scopeA.commit({
+        putTasks: [
+          { ...swapA, path: swapB.path },
+          { ...swapB, path: swapA.path },
+        ],
+      });
+      expect(
+        (await scopeA.get(swapA.id))?.path,
+        "same-commit path swap updates first task"
+      ).toBe("000004");
+      expect(
+        (await scopeA.get(swapB.id))?.path,
+        "same-commit path swap updates second task"
+      ).toBe("000003");
+
+      await scopeA.commit({
+        putTasks: [
+          { ...swapA, path: "000005" },
+          { ...swapB, path: "000005" },
+          { ...swapA, path: "000006" },
+        ],
+      });
+      expect(
+        [
+          (await scopeA.get(swapA.id))?.path,
+          (await scopeA.get(swapB.id))?.path,
+        ],
+        "duplicate id in putTasks applies last entry"
+      ).toEqual(["000006", "000005"]);
+    });
   });
 }
 
@@ -705,7 +784,7 @@ function id(value: string): TaskId {
 const BASE_TIME = 1_793_491_200_000;
 
 function task(name: string, overrides: Partial<Task> = {}): Task {
-  const path = overrides.path ?? "000001";
+  const path = overrides.path ?? fixturePath(name);
   return {
     createdAt: BASE_TIME,
     depth: overrides.depth ?? path.length / 6 - 1,

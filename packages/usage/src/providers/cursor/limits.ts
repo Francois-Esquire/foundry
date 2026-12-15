@@ -1,6 +1,6 @@
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { fetchJson } from "../http";
+import { bearer, fetchJson } from "../http";
 import { dateFrom, finite, record, text } from "../payload";
 import {
   CURSOR_OVERSIZED_MESSAGE,
@@ -118,13 +118,14 @@ export async function readCursorLimits(
         "Grok Build usage requires CURSOR_AUTH_TOKEN or CURSOR_API_KEY.",
     };
   }
+  const authorization = bearer(token, "Cursor auth token");
   return decodeCursorUsageReading(
     await fetchJson({
       body: "{}",
       fetch: options.fetch,
       headers: {
         accept: "application/json",
-        authorization: `Bearer ${token}`,
+        authorization,
         "connect-protocol-version": "1",
         "content-type": "application/json",
         "x-cursor-client-type": "cli",

@@ -67,10 +67,17 @@ export function createNodeCursorDriver(
 ): HarnessTurnDriver {
   const fallback =
     options.executable === undefined ? defaultCursorWorkerCommand() : undefined;
+  const executable =
+    options.executable ?? fallback?.executable ?? process.execPath;
+  const env =
+    executable === process.execPath
+      ? { ELECTRON_RUN_AS_NODE: "1", ...options.env }
+      : options.env;
   return createCursorDriver({
     ...options,
     argv: options.argv ?? fallback?.argv ?? [],
-    executable: options.executable ?? fallback?.executable ?? process.execPath,
+    ...(env === undefined ? {} : { env }),
+    executable,
     spawn: options.spawn ?? defaultCursorWorkerSpawn(),
   });
 }

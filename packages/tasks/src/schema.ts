@@ -15,6 +15,7 @@ const taskIdSchema = z.string().min(1) as unknown as z.ZodType<TaskId, string>;
 
 export const TASK_PATH_SEGMENT_WIDTH = 6;
 export const MAX_TASK_PATH_SEGMENT = 36 ** TASK_PATH_SEGMENT_WIDTH - 1;
+export const MAX_TASK_DEPTH = 64;
 
 const TASK_PATH_PATTERN =
   /^(?:00000[1-9a-z]|0000[1-9a-z][0-9a-z]|000[1-9a-z][0-9a-z]{2}|00[1-9a-z][0-9a-z]{3}|0[1-9a-z][0-9a-z]{4}|[1-9a-z][0-9a-z]{5})+$/;

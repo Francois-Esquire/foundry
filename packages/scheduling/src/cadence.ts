@@ -20,12 +20,15 @@ const WEEKDAYS: readonly Weekday[] = [
 ];
 
 const MAX_RECORDED_MISSES = 100;
-
-const SEARCH_SPAN_MS = 60_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, ms: 1, s: 1000 };
 
 const EVERY = /^(\d+)\s*(ms|s|m|h|d)$/;
+const WHITESPACE = /\s+/;
+
+const validDateMs = (ms: Instant) =>
+  Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS;
 
 const isUnit = (unit: string): unit is keyof typeof UNIT_MS =>
   Object.hasOwn(UNIT_MS, unit);
@@ -52,8 +55,20 @@ const inRange = (value: number, max: number) =>
   Number.isInteger(value) && value >= 0 && value <= max;
 
 const cronProblem = (cadence: CronCadence): string | undefined => {
+  if (cadence.kind === "cron") {
+    const trimmed = cadence.expression.trim();
+    if (trimmed.includes(":")) {
+      return "cron expression must be a recurring cron pattern, not a timestamp";
+    }
+    const parts = trimmed.split(WHITESPACE);
+    if (parts.length > 5) {
+      return "cron expression must use the standard 5-field format (seconds field is not supported)";
+    }
+  }
   try {
-    cronOf(cadence).nextRun(new Date(0));
+    return cronOf(cadence).nextRun(new Date(0)) === null
+      ? "cron expression never matches any date"
+      : undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -174,7 +189,9 @@ export const parseEvery = (
 };
 
 const runAfter = (cron: Cron, after: Instant): Instant | null =>
-  cron.nextRun(new Date(after))?.getTime() ?? null;
+  validDateMs(after)
+    ? (cron.nextRun(new Date(after))?.getTime() ?? null)
+    : null;
 
 export const nextDue = (cadence: Cadence, after: Instant): Instant | null => {
   switch (cadence.kind) {
@@ -209,27 +226,27 @@ interface DueTimes {
   readonly next: Instant | null;
 }
 
-const runsFrom = (cron: Cron, from: Instant, first: Instant, now: Instant) => {
-  const times = from === first ? [first] : [];
-  let next = runAfter(cron, from === first ? first : from - 1);
-  while (next !== null && next <= now) {
-    times.push(next);
-    if (times.length > MAX_RECORDED_MISSES + 1) {
-      times.shift();
-    }
-    next = runAfter(cron, next);
-  }
-  return { next, times };
-};
-
 const recentRuns = (cron: Cron, first: Instant, now: Instant) => {
-  for (let span = SEARCH_SPAN_MS; ; span *= 2) {
-    const from = Math.max(first, now - span);
-    const found = runsFrom(cron, from, first, now);
-    if (from === first || found.times.length > MAX_RECORDED_MISSES) {
-      return found;
-    }
+  if (!(validDateMs(first) && validDateMs(now))) {
+    return { next: null, times: [] };
   }
+  const times: Instant[] = [];
+  let cursor = now < MAX_DATE_MS ? now + 1 : MAX_DATE_MS;
+  while (times.length <= MAX_RECORDED_MISSES) {
+    const prev = cron.previousRuns(1, new Date(cursor))[0]?.getTime();
+    if (prev === undefined || prev <= first || prev > now || prev >= cursor) {
+      break;
+    }
+    times.push(prev);
+    cursor = prev;
+  }
+  if (times.length <= MAX_RECORDED_MISSES) {
+    times.push(first);
+  }
+  times.reverse();
+  const afterNow = runAfter(cron, now);
+  const next = afterNow !== null && afterNow > now ? afterNow : null;
+  return { next, times };
 };
 
 const dueTimes = (

@@ -48,16 +48,33 @@ export function parseYamlBlock(block: string): Record<string, string> {
     }
     const value = (match?.[2] ?? "").trim();
     if (!isMultilineValue(value)) {
-      data[key] = unquote(value);
+      if (key !== "__proto__") {
+        setFrontmatterField(data, key, unquote(value));
+      }
       continue;
     }
 
     const multiline = collectMultilineValue(lines, i, value);
-    data[key] = multiline.value;
+    if (key !== "__proto__") {
+      setFrontmatterField(data, key, multiline.value);
+    }
     i = multiline.lastLine;
   }
 
   return data;
+}
+
+function setFrontmatterField(
+  data: Record<string, string>,
+  key: string,
+  value: string
+): void {
+  Object.defineProperty(data, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  });
 }
 
 function isMultilineValue(value: string): boolean {

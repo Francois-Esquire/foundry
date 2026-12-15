@@ -30,7 +30,6 @@ import type { ResolvedSource, WorkspaceFileSystem } from "./file-system";
 import {
   canonicalizeRoot,
   isConfinedFileSystem,
-  resolveStoredPath,
   type ScanLimits,
   scanSource,
   verifyRoot,
@@ -42,6 +41,7 @@ import type {
   WorkspaceSourceAdapter,
   WriteOutcome,
 } from "./source-adapter";
+import { isReservedWorkspacePath } from "./traverse";
 
 export const DIRECTORY_SOURCE = "host";
 
@@ -78,6 +78,12 @@ export function directorySource<Ref extends object = DirectoryRef>(
       if (!isStoragePath(path)) {
         return { kind: "failed", reason: "Invalid relative storage path" };
       }
+      if (isReservedWorkspacePath(path)) {
+        return {
+          kind: "failed",
+          reason: `Refusing access to reserved workspace metadata path: ${path}`,
+        };
+      }
       if (!filesystem.createFile) {
         return {
           kind: "failed",
@@ -107,10 +113,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
       );
       try {
         signal?.throwIfAborted();
-        await awaitWithSignal(
-          filesystem.createFile(destination, bytes),
-          signal
-        );
+        await filesystem.createFile(destination, bytes);
       } catch (error) {
         if (isSignalAbort(error, signal)) {
           throw error;
@@ -132,7 +135,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
     ): Promise<Uint8Array | null> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      if (!isStoragePath(path)) {
+      if (!isStoragePath(path) || isReservedWorkspacePath(path)) {
         throw new InvalidWorkspaceInputError(
           `Invalid relative workspace path: ${path}`
         );
@@ -200,7 +203,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
     ): Promise<void> {
       const signal = opOptions?.signal;
       signal?.throwIfAborted();
-      if (!isStoragePath(path)) {
+      if (!isStoragePath(path) || isReservedWorkspacePath(path)) {
         throw new InvalidWorkspaceInputError(
           `Invalid relative workspace path: ${path}`
         );
@@ -250,10 +253,7 @@ export function directorySource<Ref extends object = DirectoryRef>(
 
       try {
         signal?.throwIfAborted();
-        await awaitWithSignal(
-          filesystem.replaceFile(read.resolved, bytes, expectedDigest),
-          signal
-        );
+        await filesystem.replaceFile(read.resolved, bytes, expectedDigest);
       } catch (error) {
         return replaceFailureOutcome(file.path, error, signal);
       }
@@ -473,7 +473,7 @@ function validateIntermediateSegment(
 ): ResolveFailure | undefined {
   if (stats.type === "symlink") {
     return failure(
-      "symlink",
+      "escape",
       `Refusing to follow a symlink at ${prefixRelative}`
     );
   }
@@ -606,7 +606,10 @@ async function locateConfined(
 ): Promise<ConfinedLocation> {
   signal?.throwIfAborted();
   const target = expect.expectedType === "directory" ? "directory" : "File";
-  if (relativePath !== "" && !isStoragePath(relativePath)) {
+  if (
+    relativePath !== "" &&
+    (!isStoragePath(relativePath) || isReservedWorkspacePath(relativePath))
+  ) {
     return failure(
       "escape",
       `Refusing a ${target} path that escapes its Workspace root: ${relativePath}`
@@ -622,52 +625,23 @@ async function locateConfined(
     return rootFailure;
   }
 
-  if (filesystem.realpath === undefined) {
-    return locateWithoutRealpath(
-      filesystem,
-      root,
-      relativePath,
-      expect,
-      signal
-    );
-  }
-
-  let absolute: string | null;
-  try {
-    absolute =
-      relativePath === ""
-        ? root
-        : await resolveStoredPath(filesystem, root, relativePath, signal);
-  } catch (error) {
-    if (isSignalAbort(error, signal)) {
-      throw error;
-    }
-    return failure(
-      "read-error",
-      `Could not inspect ${relativePath} (${errorCode(error)})`
-    );
-  }
-  if (absolute === null) {
-    return failure("missing", expect.missingReason);
-  }
-
-  let stats: EntryStats;
-  try {
-    stats = await awaitWithSignal(filesystem.lstat(absolute), signal);
-  } catch (error) {
-    if (isSignalAbort(error, signal)) {
-      throw error;
-    }
-    return inspectFailure(error, relativePath, expect.missingReason);
-  }
-  const invalid = validateEntryStats(stats, relativePath, expect);
-  if (invalid !== undefined) {
-    return invalid;
+  const located = await locateWithoutRealpath(
+    filesystem,
+    root,
+    relativePath,
+    expect,
+    signal
+  );
+  if (located.kind === "failure" || filesystem.realpath === undefined) {
+    return located;
   }
 
   let resolved: string;
   try {
-    resolved = await awaitWithSignal(filesystem.realpath(absolute), signal);
+    resolved = await awaitWithSignal(
+      filesystem.realpath(located.resolved),
+      signal
+    );
   } catch (error) {
     if (isSignalAbort(error, signal)) {
       throw error;
@@ -784,7 +758,7 @@ async function runWriteOp(
 ): Promise<void> {
   try {
     signal?.throwIfAborted();
-    await awaitWithSignal(operation(), signal);
+    await operation();
   } catch (error) {
     if (isSignalAbort(error, signal)) {
       throw error;

@@ -35,11 +35,13 @@ export interface ActiveProgramRecord {
   stopRenewal?: () => void;
 }
 
-export function startLeaseRenewal(input: {
-  readonly active: ActiveProgramRecord;
+export function startHeldLeaseRenewal(input: {
+  readonly generation: number;
   readonly installationId: InstallationId;
+  readonly leaseExpiresAt: Timestamp | null;
   readonly now: Clock;
-  readonly onLeaseLost: (active: ActiveProgramRecord) => void;
+  readonly onLeaseLost: () => void;
+  readonly onRenewed?: (leaseExpiresAt: Timestamp | null) => void;
   readonly ownership: ResolvedModuleOwnership;
   readonly store: Pick<ModuleCommands, "renewInstallationLease">;
 }): () => void {
@@ -48,6 +50,7 @@ export function startLeaseRenewal(input: {
     return () => undefined;
   }
   const { holder, renewIntervalMs } = ownership;
+  let currentLeaseExpiresAt = input.leaseExpiresAt;
   let stopped = false;
   let inFlight = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,11 +82,11 @@ export function startLeaseRenewal(input: {
     }
     stopped = true;
     clearTimers();
-    input.onLeaseLost(input.active);
+    input.onLeaseLost();
   };
 
   const isExpiredAt = (now: Timestamp): boolean => {
-    const expiresAt = input.active.leaseExpiresAt;
+    const expiresAt = currentLeaseExpiresAt;
     if (expiresAt === null) {
       return false;
     }
@@ -96,7 +99,7 @@ export function startLeaseRenewal(input: {
       clearTimeout(expiryTimer);
       expiryTimer = undefined;
     }
-    const expiresAt = input.active.leaseExpiresAt;
+    const expiresAt = currentLeaseExpiresAt;
     if (stopped || expiresAt === null) {
       return;
     }
@@ -131,7 +134,7 @@ export function startLeaseRenewal(input: {
     const nextLeaseExpiresAt = ownership.leaseExpiry(nextNow);
     input.store
       .renewInstallationLease({
-        expectedGeneration: input.active.runtime.generation,
+        expectedGeneration: input.generation,
         holder,
         installationId: input.installationId,
         leaseExpiresAt: nextLeaseExpiresAt,
@@ -140,7 +143,8 @@ export function startLeaseRenewal(input: {
       .then(
         () => {
           if (!stopped) {
-            input.active.leaseExpiresAt = nextLeaseExpiresAt;
+            currentLeaseExpiresAt = nextLeaseExpiresAt;
+            input.onRenewed?.(nextLeaseExpiresAt);
             armExpiryTimer();
           }
         },
@@ -169,6 +173,30 @@ export function startLeaseRenewal(input: {
     stopped = true;
     clearTimers();
   };
+}
+
+export function startLeaseRenewal(input: {
+  readonly active: ActiveProgramRecord;
+  readonly installationId: InstallationId;
+  readonly now: Clock;
+  readonly onLeaseLost: (active: ActiveProgramRecord) => void;
+  readonly ownership: ResolvedModuleOwnership;
+  readonly store: Pick<ModuleCommands, "renewInstallationLease">;
+}): () => void {
+  return startHeldLeaseRenewal({
+    generation: input.active.runtime.generation,
+    installationId: input.installationId,
+    leaseExpiresAt: input.active.leaseExpiresAt,
+    now: input.now,
+    onLeaseLost: () => {
+      input.onLeaseLost(input.active);
+    },
+    onRenewed: (leaseExpiresAt) => {
+      input.active.leaseExpiresAt = leaseExpiresAt;
+    },
+    ownership: input.ownership,
+    store: input.store,
+  });
 }
 
 type AttachStore = Pick<

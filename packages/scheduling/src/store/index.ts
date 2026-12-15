@@ -14,10 +14,16 @@ import type {
   StoreError,
 } from "../domain";
 
+export interface ExpectedOccurrence {
+  readonly id: OccurrenceId;
+  readonly occurrence: Occurrence | null;
+}
+
 export interface ScheduleWrite {
   readonly cursors?: readonly ScheduleCursor[];
   readonly events?: readonly ScheduleEvent[];
   readonly expectedCursors?: readonly ScheduleCursor[];
+  readonly expectedOccurrences?: readonly ExpectedOccurrence[];
   readonly expectedSchedules?: readonly Schedule[];
   readonly maxOccurrencesPerSchedule?: number;
   readonly occurrences?: readonly Occurrence[];
@@ -61,7 +67,8 @@ export interface ScheduleStoreService {
   ) => Effect.Effect<Instant | undefined, StoreError>;
   readonly releaseClaim: (
     id: OccurrenceId,
-    owner: SchedulerOwner
+    owner: SchedulerOwner,
+    expected?: Occurrence
   ) => Effect.Effect<void, StoreError>;
 }
 

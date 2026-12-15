@@ -1,5 +1,7 @@
 import {
+  isReferenceable,
   metaOf,
+  REFERENCE,
   RUNTIME_MODES,
   type RuntimeMode,
   resolveRuntimeMode,
@@ -7,6 +9,7 @@ import {
   tagTool,
   tagTools,
   toolPermissionMeta,
+  withReference,
 } from "@foundry/core/agents";
 import type { Tool } from "ai";
 import { describe, expect, it } from "vitest";
@@ -199,5 +202,36 @@ describe("tool metadata", () => {
         input: { path: "b.txt" },
       },
     ]);
+  });
+
+  it("preserves non-enumerable and inherited REFERENCE symbols across tagTool", () => {
+    const referenced = withReference(
+      { description: "ref-tool" } as unknown as Tool,
+      () => ({ kind: "skill", name: "review" })
+    );
+    const tagged = tagTool(referenced, { source: "declared" });
+    expect(isReferenceable(tagged), "remains referenceable").toBe(true);
+    expect(
+      (tagged as typeof referenced)[REFERENCE](),
+      "same reference"
+    ).toEqual({ kind: "skill", name: "review" });
+    expect(
+      Object.getOwnPropertyDescriptor(tagged, REFERENCE)?.enumerable,
+      "stays non-enumerable"
+    ).toBe(false);
+
+    class InheritedReferenceTool {
+      readonly description = "inherited";
+      [REFERENCE]() {
+        return { kind: "agent" as const, name: "reviewer" };
+      }
+    }
+    const inherited = new InheritedReferenceTool() as unknown as Tool;
+    const taggedInherited = tagTool(inherited, { source: "mcp" });
+    expect(isReferenceable(taggedInherited), "inherited preserved").toBe(true);
+    expect(
+      (taggedInherited as unknown as InheritedReferenceTool)[REFERENCE](),
+      "inherited reference value"
+    ).toEqual({ kind: "agent", name: "reviewer" });
   });
 });

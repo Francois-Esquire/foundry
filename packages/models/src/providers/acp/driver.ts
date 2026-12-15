@@ -119,6 +119,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     deferredApprovals: true,
     deferredQuestions: false,
     detach: false,
+    enforcesApprovalHook: false,
     interruption: true,
     nativeAutoReview: false,
     nativeCodingTools: true,
@@ -152,9 +153,11 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
   let cancelRequested = false;
   let deferredInterrupt = false;
   let promptSettling = false;
+  let promptResponseDecoded = false;
   let promptResponseWatermark: number | undefined;
   let turnToken = 0;
   let activePromptDone: Promise<void> | undefined;
+  let activePromptSettlement: Promise<void> | undefined;
   let resolvePromptDone: (() => void) | undefined;
   let removeRunAbort: (() => void) | undefined;
   const instructionsSentSessions = new Set<string>();
@@ -290,11 +293,13 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     const done = resolvePromptDone;
     resolvePromptDone = undefined;
     activePromptDone = undefined;
+    activePromptSettlement = undefined;
     running = false;
     acceptingEvents = false;
     cancelRequested = false;
     deferredInterrupt = false;
     promptSettling = false;
+    promptResponseDecoded = false;
     promptResponseWatermark = undefined;
     turnToken += 1;
     session?.cancelQuietWindow();
@@ -626,9 +631,15 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         label: driverId,
         onClose: (error, closedSession) => {
           trackSettling(closedSession);
+          const pendingSettlement =
+            running && session === closedSession && promptResponseDecoded
+              ? activePromptSettlement
+              : undefined;
           if (session === closedSession) {
             session = undefined;
-            events = undefined;
+            if (pendingSettlement === undefined) {
+              events = undefined;
+            }
             resetSessionBinding();
             instructionsSentSessions.clear();
             deferClosingOwnedBridges(closedSession.settled);
@@ -637,17 +648,34 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             initAbort.abort(error);
             processAbort = undefined;
           }
-          if (running) {
-            if (!deferredInterrupt) {
-              queue?.push(
-                cancelRequested || currentRun?.signal.aborted
-                  ? { reason: `${driverId} turn interrupted.`, type: "abort" }
-                  : { error, type: "error" }
-              );
+          const finishClosedTurn = (expectedCloseToken?: number) => {
+            if (
+              running &&
+              (expectedCloseToken === undefined ||
+                turnToken === expectedCloseToken)
+            ) {
+              if (!deferredInterrupt) {
+                queue?.push(
+                  cancelRequested || currentRun?.signal.aborted
+                    ? { reason: `${driverId} turn interrupted.`, type: "abort" }
+                    : { error, type: "error" }
+                );
+              }
+              finishTurn(expectedCloseToken, undefined, true);
             }
-            finishTurn(undefined, undefined, true);
+            liveEvents.close().catch(() => undefined);
+          };
+          if (pendingSettlement !== undefined) {
+            const expectedCloseToken = turnToken;
+            pendingSettlement.finally(() => {
+              if (events === liveEvents) {
+                events = undefined;
+              }
+              finishClosedTurn(expectedCloseToken);
+            });
+            return;
           }
-          liveEvents.close().catch(() => undefined);
+          finishClosedTurn();
         },
         onMessage: receive,
         protocolVersion: options.protocolVersion,
@@ -1016,6 +1044,26 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           }
         };
 
+        const releaseTurnBridgeForSettlement = async (
+          bridge: AcpMcpBridgeSession | undefined,
+          alsoCloseReusable = false
+        ): Promise<boolean> => {
+          const deferBridgeClose =
+            session !== liveSession || liveSession.closed;
+          if (deferBridgeClose) {
+            if (alsoCloseReusable) {
+              suspendAllBridges();
+            }
+            bridge?.suspend?.();
+            return true;
+          }
+          if (alsoCloseReusable) {
+            await closeBridge(reusableAcpBridge);
+          }
+          await teardownTurnBridge(bridge, expectedToken);
+          return false;
+        };
+
         const settlePromptSuccess = async (rawResponse: unknown) => {
           if (turnToken === expectedToken) {
             promptSettling = true;
@@ -1043,7 +1091,8 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
             return;
           }
           acceptingEvents = false;
-          await teardownTurnBridge(turnBridge, expectedToken);
+          const deferBridgeClose =
+            await releaseTurnBridgeForSettlement(turnBridge);
           const terminalPart = promptResultStreamPart(
             rawResponse,
             driverId,
@@ -1054,7 +1103,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           if (terminalPart !== undefined) {
             liveQueue.push(terminalPart);
           }
-          finishTurn(expectedToken, turnBridge);
+          finishTurn(expectedToken, turnBridge, deferBridgeClose);
         };
 
         const settlePromptFailure = async (error: unknown) => {
@@ -1068,16 +1117,19 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
           ) {
             const expiredSessionId = activeSessionId;
             resetSessionBinding();
-            await closeBridge(reusableAcpBridge);
-            await teardownTurnBridge(turnBridge, expectedToken);
+            const deferBridgeClose = await releaseTurnBridgeForSettlement(
+              turnBridge,
+              true
+            );
             liveQueue.push({
               error: new SessionExpiredError(expiredSessionId),
               type: "error",
             });
-            finishTurn(expectedToken, turnBridge);
+            finishTurn(expectedToken, turnBridge, deferBridgeClose);
             return;
           }
-          await teardownTurnBridge(turnBridge, expectedToken);
+          const deferBridgeClose =
+            await releaseTurnBridgeForSettlement(turnBridge);
           if (!deferredInterrupt) {
             liveQueue.push(
               cancelRequested || run.signal.aborted
@@ -1088,7 +1140,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                   }
             );
           }
-          finishTurn(expectedToken, turnBridge);
+          finishTurn(expectedToken, turnBridge, deferBridgeClose);
         };
 
         const prepared = await prepareTurnBridge();
@@ -1129,38 +1181,81 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
         assertTurnCurrent(liveSession);
         acceptingEvents = true;
         promptSettling = false;
+        promptResponseDecoded = false;
         promptResponseWatermark = undefined;
 
-        liveSession
+        activePromptSettlement = liveSession
           .prompt(sessionId, promptText, {
             onResponseDecoded: (watermark) => {
               if (turnToken === expectedToken) {
+                promptResponseDecoded = true;
                 promptResponseWatermark = watermark;
                 promptSettling = true;
                 cancelAllPendingPermissions(liveSession);
               }
             },
           })
-          .then(settlePromptSuccess, settlePromptFailure);
+          .then(settlePromptSuccess, settlePromptFailure)
+          .catch(() => undefined);
+
+        let teardownTask: Promise<void> | undefined;
+        const teardownStream = (): Promise<void> => {
+          teardownTask ??= (async () => {
+            if (running && turnToken === expectedToken) {
+              await requestCancel(
+                expectedToken,
+                `${driverId} turn canceled.`,
+                true
+              );
+            }
+            liveQueue.close();
+            if (session !== liveSession || liveSession.closed) {
+              turnBridge?.suspend?.();
+              await liveSession.settled.catch(() => undefined);
+            }
+            await teardownTurnBridge(turnBridge, expectedToken);
+          })();
+          return teardownTask;
+        };
 
         return {
-          async *[Symbol.asyncIterator]() {
-            try {
-              yield* liveQueue.stream;
-            } finally {
-              if (running && turnToken === expectedToken) {
-                await requestCancel(
-                  expectedToken,
-                  `${driverId} turn canceled.`,
-                  true
-                );
-              }
-              if (session !== liveSession || liveSession.closed) {
-                turnBridge?.suspend?.();
-                await liveSession.settled.catch(() => undefined);
-              }
-              await teardownTurnBridge(turnBridge, expectedToken);
-            }
+          [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+            const inner = liveQueue.stream[Symbol.asyncIterator]();
+            return {
+              async next() {
+                try {
+                  const step = await inner.next();
+                  if (step.done) {
+                    await teardownStream();
+                  }
+                  return step;
+                } catch (error) {
+                  await teardownStream();
+                  throw error;
+                }
+              },
+              async return(value) {
+                await teardownStream();
+                try {
+                  return (await inner.return?.(value)) ?? { done: true, value };
+                } finally {
+                  await teardownStream();
+                }
+              },
+              async throw(error) {
+                await teardownStream();
+                try {
+                  return (
+                    (await inner.throw?.(error)) ?? {
+                      done: true,
+                      value: undefined,
+                    }
+                  );
+                } finally {
+                  await teardownStream();
+                }
+              },
+            };
           },
         };
       } catch (error) {

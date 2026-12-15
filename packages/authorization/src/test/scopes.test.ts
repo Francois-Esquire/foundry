@@ -1,5 +1,7 @@
 import {
   type AccessRequest,
+  Authorization,
+  AuthorizationValidationError,
   type ConstraintBound,
   covers,
   type JsonPrimitive,
@@ -9,7 +11,9 @@ import {
   type PrincipalMatcher,
   type Scope,
   type ScopeMatcher,
+  scopesOverlap,
 } from "@foundry/authorization";
+import { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
 import type { JsonValue } from "@foundry/lib/json";
 import { describe, expect, it } from "vitest";
 
@@ -244,6 +248,41 @@ describe("a caller checking scopes without an engine", () => {
         false,
         true,
       ],
+      [
+        "host with query",
+        domain("example.com"),
+        "evil.com?x=.example.com",
+        false,
+        true,
+      ],
+      [
+        "host with fragment",
+        domain("example.com"),
+        "evil.com#.example.com",
+        false,
+        true,
+      ],
+      [
+        "host with backslash",
+        domain("example.com"),
+        "evil.com\\.example.com",
+        false,
+        true,
+      ],
+      [
+        "host with percent encoding",
+        domain("example.com"),
+        "evil%2eexample.com",
+        false,
+        true,
+      ],
+      [
+        "host with control char",
+        domain("example.com"),
+        "api\u0000.example.com",
+        false,
+        true,
+      ],
       ["host list", domain("internal.corp"), ["db.internal.corp"], false, true],
       ["host with a leading dot", domain("corp"), ".corp", false, true],
       ["malformed suffix", domain("a..b"), "x.a..b", false, true],
@@ -299,12 +338,24 @@ describe("a caller checking scopes without an engine", () => {
       "git  status",
       "git\tstatus",
       "git status ",
+      "git status =(whoami)",
+      "git status *(e:'touch /tmp/pwn':)",
+      "git status *(+evil)",
+      "git\u00a0status",
+      "git\u0000status",
+      "git\u007fstatus",
     ];
     expect(
       unsafe.filter((value) =>
         covers(on(command("git status")), asking(value))
       ),
       "covers: unsafe commands"
+    ).toEqual([]);
+    expect(
+      ["ls *(e:'touch /tmp/pwn':)", "ls *(+evil)"].filter((value) =>
+        covers(on(command("ls")), asking(value))
+      ),
+      "covers: zsh glob qualifiers rejected in allow mode"
     ).toEqual([]);
 
     const narrowBounds: [string, ConstraintBound, ConstraintBound, boolean][] =
@@ -424,5 +475,96 @@ describe("a caller checking scopes without an engine", () => {
       }),
       "narrows: digest proven narrower"
     ).toBe(true);
+
+    const protoKey = ["__", "proto", "__"].join("");
+    const protoConstraints = Object.create(null) as Record<
+      string,
+      { readonly op: "eq"; readonly value: string }
+    >;
+    Object.defineProperty(protoConstraints, protoKey, {
+      configurable: true,
+      enumerable: true,
+      value: { op: "eq", value: "safe" },
+      writable: true,
+    });
+    expect(
+      scopesOverlap(
+        {
+          action: "proto.test",
+          constraints: protoConstraints,
+          target: { kind: "any" },
+        },
+        {
+          action: "proto.test",
+          constraints: protoConstraints,
+          target: { kind: "any" },
+        }
+      ),
+      "__proto__ constraint key overlaps without mutating Object.prototype"
+    ).toBe(true);
+    expect(Object.getPrototypeOf({})).toBe(Object.prototype);
+  });
+
+  it("rejects malformed scope bounds and non-finite request attributes", async () => {
+    const auth = new Authorization({ store: new MemoryAuthorizationStore() });
+    const user: Principal = { id: "user-1", kind: "user" };
+    expect(
+      await auth.authorize(
+        {
+          action: "tool.calc",
+          attributes: { amount: Number.NaN },
+          principal: AGENT,
+          target: "calc",
+        },
+        "inv-nan"
+      ),
+      "NaN attribute requires digest"
+    ).toEqual({
+      kind: "denied",
+      reason: "Non-primitive request attributes require a constraintsDigest",
+    });
+
+    const malformedScopes: readonly [string, Scope][] = [
+      [
+        "inverted range",
+        {
+          action: "tool.call",
+          constraints: { amount: { max: 1, min: 5, op: "range" } },
+          target: { kind: "any" },
+        },
+      ],
+      [
+        "invalid domainSuffix",
+        {
+          action: "web.fetch",
+          constraints: { host: { op: "domainSuffix", value: "a?b.com" } },
+          target: { kind: "any" },
+        },
+      ],
+      [
+        "unsafe commandPrefix in allow grant",
+        {
+          action: "tool.call",
+          constraints: { command: { op: "commandPrefix", value: "git =(id)" } },
+          target: { kind: "any" },
+        },
+      ],
+      [
+        "zsh glob qualifier commandPrefix in allow grant",
+        {
+          action: "tool.call",
+          constraints: {
+            command: { op: "commandPrefix", value: "ls *(+evil)" },
+          },
+          target: { kind: "any" },
+        },
+      ],
+    ];
+    for (const [label, scope] of malformedScopes) {
+      await expect(
+        auth.grant({ holder: exact(AGENT), requestedBy: user, scope }),
+        label
+      ).rejects.toBeInstanceOf(AuthorizationValidationError);
+    }
   });
 });
