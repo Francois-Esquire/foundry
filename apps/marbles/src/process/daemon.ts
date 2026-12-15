@@ -6,7 +6,11 @@ import { holdsLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 import { distUrl } from "~/dist-layout";
 import type { Layout } from "~/layout";
-import { Channel, socketTransport } from "~/process/channel";
+import {
+  Channel,
+  type RequestOptions,
+  socketTransport,
+} from "~/process/channel";
 import {
   type GenerationProcess,
   identityOf,
@@ -87,6 +91,7 @@ const REPLACE_MAX_MS = 30_000;
 const STABLE_MS = 30_000;
 const CLAIM_CHECK_MS = 5000;
 const MAX_RETIRING_RETRIES = 3;
+const MAX_START_RETRIES = 5;
 const MAX_CLIENT_BUFFER_BYTES = 2 * MAX_LINE_BYTES;
 const STOPPING_MSG =
   "the Marbles process is stopping; retry once it has exited";
@@ -162,6 +167,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let swapRunning = false;
   let replaceTimer: unknown;
   let replaceDelay = REPLACE_MIN_MS;
+  let startRetryCount = 0;
   let turn: Promise<unknown> = Promise.resolve();
   let ensuring: Promise<GenerationProcess> | undefined;
   const lockPath = join(layout.state, "locks", "process");
@@ -246,7 +252,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   };
 
-  const ask = (gen: GenerationProcess, method: string, params?: unknown) => {
+  const ask = (
+    gen: GenerationProcess,
+    method: string,
+    params?: unknown,
+    requestOptions?: RequestOptions
+  ) => {
     if (gen.exit !== undefined || !gen.channel?.open) {
       return Promise.reject(
         new Error(
@@ -254,14 +265,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         )
       );
     }
-    return gen.channel.request(method, params).catch((error: unknown) => {
-      if (gen.exit !== undefined) {
-        throw new Error(`engine generation ${gen.id} exited: ${gen.exit.why}`, {
-          cause: error,
-        });
-      }
-      throw error;
-    });
+    return gen.channel
+      .request(method, params, requestOptions)
+      .catch((error: unknown) => {
+        if (gen.exit !== undefined) {
+          throw new Error(
+            `engine generation ${gen.id} exited: ${gen.exit.why}`,
+            {
+              cause: error,
+            }
+          );
+        }
+        throw error;
+      });
   };
 
   function scheduleReplace(reason: string, died?: GenerationProcess): void {
@@ -349,10 +365,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         "starting the engine generation"
       );
       const loaded = loadResultSchema.parse(
-        await withTimeout(
-          ask(candidate, GENERATION_METHODS.load, { replacing: previousAlive }),
-          READY_MS,
-          "loading the workspaces"
+        await ask(
+          candidate,
+          GENERATION_METHODS.load,
+          { replacing: previousAlive },
+          {
+            makeTimeoutError: () =>
+              new Error("loading the workspaces timed out"),
+            timeoutMs: READY_MS,
+          }
         )
       );
       if (loaded.identity !== undefined) {
@@ -377,15 +398,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   ): Promise<void> {
     previous.role = "retiring";
     syncStatus();
+    if (!previous.channel?.open) {
+      return;
+    }
     try {
-      await withTimeout(
-        ask(previous, GENERATION_METHODS.retire, { successor }),
-        STOP_MS,
-        `retiring engine generation ${previous.id}`
+      await ask(
+        previous,
+        GENERATION_METHODS.retire,
+        { successor },
+        {
+          makeTimeoutError: () =>
+            new Error(`retiring engine generation ${previous.id} timed out`),
+          timeoutMs: STOP_MS,
+        }
       );
     } catch (error) {
-      safePrint(`[marbles] ${errorMessage(error)}; stopping it`);
-      await stopGenerationProcess(previous, safePrint);
+      safePrint(
+        `[marbles] ${errorMessage(error)}; leaving engine generation ${previous.id} to finish retiring`
+      );
     }
   }
 
@@ -418,13 +448,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let outcome: ReturnType<typeof startResultSchema.parse>;
     try {
       outcome = startResultSchema.parse(
-        await withTimeout(
-          ask(candidate, GENERATION_METHODS.start, {
+        await ask(
+          candidate,
+          GENERATION_METHODS.start,
+          {
             ...(params === undefined ? {} : { params }),
             peers: retiringPeers(candidate),
-          }),
-          READY_MS,
-          "starting the workspaces"
+          },
+          {
+            makeTimeoutError: () =>
+              new Error("starting the workspaces timed out"),
+            timeoutMs: READY_MS,
+          }
         )
       );
     } catch (error) {
@@ -438,15 +473,29 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     candidate.since = Date.now();
-    lastFailure = undefined;
+    clock.clearTimeout(replaceTimer);
+    replaceTimer = undefined;
     candidate.started.resolve();
     syncStatus();
     notifyPeers();
     safePrint(`[marbles] engine generation ${candidate.id} is current`);
     if (outcome.retry === true) {
-      scheduleReplace(
-        outcome.error ?? "the engine generation requested a retry"
-      );
+      startRetryCount += 1;
+      const reason = outcome.error ?? "the engine generation requested a retry";
+      lastFailure = reason;
+      if (startRetryCount <= MAX_START_RETRIES) {
+        scheduleReplace(reason);
+      } else {
+        safePrint(
+          `[marbles] ${reason}; stopping automatic replacement retries after ${String(MAX_START_RETRIES)} attempts`
+        );
+      }
+    } else {
+      lastFailure = undefined;
+      if (startRetryCount > 0) {
+        startRetryCount = 0;
+        replaceDelay = REPLACE_MIN_MS;
+      }
     }
     return {
       ...(outcome.details === undefined ? {} : { details: outcome.details }),
@@ -459,7 +508,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   async function swapOnce(request: SwapRequest): Promise<StewardReloadResult> {
     const previous = current;
-    const previousAlive = previous !== undefined && previous.exit === undefined;
+    const previousAlive =
+      previous !== undefined &&
+      previous.exit === undefined &&
+      previous.channel?.open === true;
     const candidate = spawnGeneration();
     safePrint(
       `[marbles] engine generation ${candidate.id} starting: ${request.reason}`
@@ -486,6 +538,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (previousAlive && previous !== undefined) {
       await retirePrevious(previous, peer);
     } else {
+      if (previous !== undefined && previous.exit === undefined) {
+        previous.role = "retiring";
+      }
       syncStatus();
     }
     return await startCandidate(candidate, request.params);
@@ -505,6 +560,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (request.sender !== undefined && request.sender !== current) {
         return { ok: false, superseded: true };
       }
+      if (request.sender !== undefined) {
+        startRetryCount = 0;
+      }
       swapRunning = true;
       try {
         return await swapOnce(request);
@@ -516,7 +574,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   async function readyCurrent(): Promise<GenerationProcess | undefined> {
     const target = current;
-    if (target === undefined || target.exit !== undefined) {
+    if (
+      target === undefined ||
+      target.exit !== undefined ||
+      !target.channel?.open
+    ) {
       return undefined;
     }
     try {
@@ -524,7 +586,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     } catch {
       return undefined;
     }
-    return current === target && target.exit === undefined ? target : undefined;
+    return current === target &&
+      target.exit === undefined &&
+      target.channel?.open
+      ? target
+      : undefined;
   }
 
   async function recoverCurrent(): Promise<GenerationProcess> {
@@ -634,14 +700,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     }
     try {
-      return await withTimeout(
-        peer.channel.request(GENERATION_METHODS.peerRequest, {
+      return await peer.channel.request(
+        GENERATION_METHODS.peerRequest,
+        {
           method: parsed.method,
           ...(parsed.params === undefined ? {} : { params: parsed.params }),
-        }),
-        parsed.timeoutMs ?? READY_MS,
-        `peer call ${parsed.method} to generation ${parsed.genId}`,
-        (message) => codedError(PEER_TIMEOUT_CODE, message)
+        },
+        {
+          makeTimeoutError: () =>
+            codedError(
+              PEER_TIMEOUT_CODE,
+              `peer call ${parsed.method} to generation ${parsed.genId} timed out`
+            ),
+          timeoutMs: parsed.timeoutMs ?? READY_MS,
+        }
       );
     } catch (error) {
       if (peer.exit !== undefined || !peer.channel?.open) {
@@ -747,6 +819,56 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return found;
   }
 
+  function onGenerationDisconnected(
+    gen: GenerationProcess,
+    channel: Channel
+  ): void {
+    if (gen.channel === channel) {
+      gen.channel = undefined;
+    }
+    if (
+      stopping ||
+      closing !== undefined ||
+      gen !== current ||
+      gen.role !== "current" ||
+      gen.since === undefined ||
+      gen.exit !== undefined
+    ) {
+      return;
+    }
+    gen.role = "retiring";
+    current = undefined;
+    syncStatus();
+    safePrint(
+      `[marbles] engine generation ${gen.id} disconnected; retiring it and starting a replacement`
+    );
+    scheduleReplace(`engine generation ${gen.id} disconnected`, gen);
+  }
+
+  function onChannelClosed(
+    client: Client,
+    gen: GenerationProcess | undefined,
+    reason: Error | undefined
+  ): void {
+    if (clients.delete(client.id)) {
+      for (const live of liveList()) {
+        live.channel?.notify(STEWARD_NOTIFICATIONS.clientClosed, {
+          clientId: client.id,
+        });
+      }
+    }
+    if (reason !== undefined) {
+      safePrint(
+        gen === undefined
+          ? `[marbles] a client's connection failed: ${reason.message}`
+          : `[generation ${gen.id}] its connection failed: ${reason.message}`
+      );
+    }
+    if (gen !== undefined) {
+      onGenerationDisconnected(gen, client.channel);
+    }
+  }
+
   function onConnection(socket: Socket): void {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -780,22 +902,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
     clients.set(client.id, client);
     client.channel.closed
-      .then((reason) => {
-        if (clients.delete(client.id)) {
-          for (const live of liveList()) {
-            live.channel?.notify(STEWARD_NOTIFICATIONS.clientClosed, {
-              clientId: client.id,
-            });
-          }
-        }
-        if (reason !== undefined) {
-          safePrint(
-            gen === undefined
-              ? `[marbles] a client's connection failed: ${reason.message}`
-              : `[generation ${gen.id}] its connection failed: ${reason.message}`
-          );
-        }
-      })
+      .then((reason) => onChannelClosed(client, gen, reason))
       .catch(() => undefined);
   }
 

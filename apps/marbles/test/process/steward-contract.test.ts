@@ -45,6 +45,7 @@ import {
 } from "~/process/protocol";
 import { hostCommands } from "~/process/routes/host";
 import { dialSocket } from "~/process/transport";
+import { HostedWorkspaces } from "~/workspace/hosted";
 import { handClock } from "../helpers/clock";
 import { testHome } from "../helpers/home";
 
@@ -136,7 +137,13 @@ const registered = Promise.withResolvers<void>();
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 const socket = connect(args.get("socket") ?? "");
 socket.setEncoding("utf8");
-for (const ev of ["close", "error"] as const) socket.once(ev, () => process.exit(ev === "error" ? 1 : 0));
+for (const ev of ["close", "error"] as const) socket.once(ev, () => {
+  if (existsSync(join(controlDir, "hold-disconnect-" + genId))) {
+    waitRemoved(join(controlDir, "hold-disconnect-" + genId)).then(() => process.exit(0));
+    return;
+  }
+  process.exit(ev === "error" ? 1 : 0);
+});
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => process.exit(0));
 
 const send = (msg: unknown) => { if (!socket.destroyed) socket.write(JSON.stringify(msg) + "\\n"); };
@@ -158,6 +165,10 @@ async function handleClient(method: string, params: unknown, clientId?: string):
   if (method === "mock.peers") return { genId, peers, pid: process.pid };
   if (method === "mock.closedClients") return { closedClients };
   if (method === "mock.crash") { setTimeout(() => process.exit(1), 10); return { crashing: true, genId, pid: process.pid }; }
+  if (method === "mock.disconnect") {
+    setTimeout(() => socket.destroy(), 10);
+    return { disconnecting: true, genId, pid: process.pid };
+  }
   if (method === "mock.notify") { send({ method: "steward.notify", params }); return { sent: true }; }
   if (method === "mock.log") { send({ method: "steward.log", params }); return { logged: true }; }
   if (method === "mock.retryOnce") {
@@ -189,11 +200,18 @@ async function handleRequest(method: string, params: unknown): Promise<unknown> 
   }
   if (method === "start") {
     peers = ((params ?? {}) as { peers?: typeof peers }).peers ?? [];
+    const retryMsg = readControl("retry-start");
+    if (retryMsg !== undefined) {
+      return { error: retryMsg, ok: true, retry: true };
+    }
     return { ok: true };
   }
   if (method === "retire") {
     retiring = true;
     waitRemoved(join(controlDir, "hold-retire-" + genId)).then(() => setTimeout(() => process.exit(0), 20));
+    if (existsSync(join(controlDir, "fail-retire-" + genId))) {
+      throw new Error("retire timed out");
+    }
     return null;
   }
   if (method === "stop") { setTimeout(() => process.exit(0), 10); return null; }
@@ -729,6 +747,94 @@ describe("stateless steward black-box contract", () => {
 
     expect(violations).toEqual([]);
   });
+
+  it("recovers from a disconnected generation without wedging routing or killing the draining orphan, leaves slow retire alive, and bounds start-retry loops", async () => {
+    const home = testHome({ providers: false });
+    const mockEntry = writeMockGeneration(home.path);
+    const controlDir = join(home.path, "control");
+    const clock = handClock();
+    const lines: string[] = [];
+    const daemon = await startDaemon({
+      clock,
+      generationEntry: mockEntry,
+      layout: home.layout,
+      print: (line) => lines.push(line),
+    });
+    daemons.push(daemon);
+
+    const wire = await openWire(home.layout.socket);
+    const first = (await wire.request("opaque.ping")) as {
+      readonly genId: string;
+      readonly pid: number;
+    };
+    expect(first.genId).toBe("1");
+
+    const holdDisconnect = join(controlDir, "hold-disconnect-1");
+    writeFileSync(holdDisconnect, "1");
+    await wire.request("mock.disconnect");
+    await vi.waitFor(async () => {
+      const status = stewardStatusSchema.parse(
+        await wire.request(DAEMON_METHODS.status)
+      );
+      expect(
+        status.generations.find((g) => g.id === "1")?.role,
+        "disconnected gen demoted to retiring"
+      ).toBe("retiring");
+      expect((await daemon.idle()).scheduled).toBe(true);
+    });
+
+    clock.advance(1000);
+    await daemon.idle();
+    const second = (await wire.request("opaque.ping")) as {
+      readonly genId: string;
+      readonly pid: number;
+    };
+    expect(second.genId).toBe("2");
+    expect(second.pid).not.toBe(first.pid);
+    expect(processAlive(first.pid), "orphaned gen 1 left alive to drain").toBe(
+      true
+    );
+    rmSync(holdDisconnect, { force: true });
+
+    const holdRetire2 = join(controlDir, "hold-retire-2");
+    writeFileSync(holdRetire2, "1");
+    writeFileSync(join(controlDir, "fail-retire-2"), "1");
+    const promoted = (await wire.request("mock.triggerReload", {
+      force: true,
+      reason: "slow retire test",
+    })) as { readonly id: string; readonly ok: boolean; readonly pid: number };
+    expect(promoted.ok).toBe(true);
+    expect(promoted.id).toBe("3");
+    expect(processAlive(second.pid), "retiring gen 2 not SIGKILLed").toBe(true);
+    const statusAfterRetire = stewardStatusSchema.parse(
+      await wire.request(DAEMON_METHODS.status)
+    );
+    expect(statusAfterRetire.generations.find((g) => g.id === "2")?.role).toBe(
+      "retiring"
+    );
+    expect(statusAfterRetire.generations.find((g) => g.id === "3")?.role).toBe(
+      "current"
+    );
+    rmSync(holdRetire2, { force: true });
+
+    writeFileSync(join(controlDir, "retry-start"), "broken workspace");
+    await wire.request("mock.triggerReload", {
+      force: true,
+      reason: "permanent start failure",
+    });
+    let swaps = 0;
+    while ((await daemon.idle()).scheduled && swaps < 10) {
+      clock.advance(30_000);
+      await daemon.idle();
+      swaps += 1;
+    }
+    expect(swaps).toBe(5);
+    expect((await daemon.idle()).scheduled).toBe(false);
+    expect(lines.join("\n")).toContain(
+      "stopping automatic replacement retries"
+    );
+    rmSync(join(controlDir, "retry-start"), { force: true });
+  }, 30_000);
 });
 
 describe("generation runtime and source watcher in-process", () => {
@@ -1068,4 +1174,262 @@ describe("generation runtime and source watcher in-process", () => {
       await coordinator.leave(true);
     }
   });
+
+  it("keeps failed #start() out of active phase, passes cancel options in leave(true), isolates schedules() errors, and clears dirtyRoots on refused reload", async () => {
+    const sent: Message[] = [];
+    const watcherStart = vi.fn();
+    const runtime = new GenerationRuntime(() => () => undefined);
+    runtime.bind({
+      coordinator: {
+        escalateOrphanStop: () => undefined,
+        leave: async () => undefined,
+        load: async () => ({ ok: true }),
+        recoverRuns: async () => undefined,
+        retireHosts: () => [],
+        start: async () => ({ error: "start failed", ok: false }),
+      },
+      router: {
+        handlePeerRequest: async () => null,
+        routeClientCommand: async () => null,
+      },
+      watcher: { start: watcherStart, stop: () => undefined },
+    });
+    let onMsg: ((m: Message) => void) | undefined;
+    await runtime.connect(
+      {
+        close: () => undefined,
+        onClose: () => undefined,
+        onMessage: (h) => {
+          onMsg = h;
+        },
+        send: (m) => {
+          sent.push(m);
+          if (
+            "id" in m &&
+            "method" in m &&
+            m.method === DAEMON_METHODS.register
+          ) {
+            onMsg?.({ id: m.id, result: { id: "9" } });
+          }
+        },
+      },
+      "tok"
+    );
+    await runtime.handleRequest(GENERATION_METHODS.load, {});
+    expect(runtime.phase).toBe("staged");
+    const startResult = await runtime.handleRequest(
+      GENERATION_METHODS.start,
+      {}
+    );
+    expect(startResult).toEqual({ error: "start failed", ok: false });
+    expect(runtime.phase).toBe("staged");
+    expect(watcherStart).not.toHaveBeenCalled();
+    expect(
+      sent.some(
+        (m) =>
+          "method" in m &&
+          m.method === STEWARD_NOTIFICATIONS.notify &&
+          (m.params as { method?: string } | undefined)?.method ===
+            CLIENT_NOTIFICATIONS.generation
+      )
+    ).toBe(false);
+
+    const home = testHome({ providers: false });
+    const proj = join(home.path, "proj");
+    mkdirSync(proj, { recursive: true });
+    const config = join(proj, "marbles.config.ts");
+    writeFileSync(config, "export const x = 1;\n");
+
+    const stopCalls: unknown[] = [];
+    const watcher = new SourceWatcher({
+      debounceMs: 10,
+      ignoredRoots: [home.layout.state],
+      runtime: {
+        acceptingWork: true,
+        forwardLine: () => undefined,
+        phase: "active",
+        requestSteward: async () => ({
+          details: { loads: [{ error: "bad syntax", id: "ws-1", root: proj }] },
+          error: "bad syntax",
+          ok: false,
+        }),
+      },
+      selfScript: resolvePath(
+        import.meta.dirname,
+        "..",
+        "..",
+        "src",
+        "process",
+        "generation.ts"
+      ),
+      version: "0.0.0-test",
+    });
+    const coordinator = new WorkspaceCoordinator({
+      machine: home.layout,
+      runtime,
+      watcher,
+    });
+    watcher.bind(coordinator);
+
+    const hosted = await coordinator.open();
+    const summary = await coordinator.attach(config);
+    const live = hosted.find(summary.id);
+    if (live === undefined) {
+      throw new Error("expected hosted workspace");
+    }
+
+    const originalStop = live.engine.stop.bind(live.engine);
+    vi.spyOn(live.engine, "stop").mockImplementation((opts) => {
+      stopCalls.push(opts);
+      return originalStop(opts);
+    });
+    await coordinator.leave(true);
+    expect(stopCalls[0]).toEqual({ cancel: true, graceMs: 5000 });
+
+    const runtime2 = new GenerationRuntime(() => () => undefined);
+    const watcher2 = new SourceWatcher({
+      debounceMs: 10,
+      ignoredRoots: [home.layout.state],
+      runtime: {
+        acceptingWork: true,
+        forwardLine: () => undefined,
+        phase: "active",
+        requestSteward: async () => ({
+          details: { loads: [{ error: "broken", id: summary.id, root: proj }] },
+          error: "broken",
+          ok: false,
+        }),
+      },
+      selfScript: resolvePath(
+        import.meta.dirname,
+        "..",
+        "..",
+        "src",
+        "process",
+        "generation.ts"
+      ),
+      version: "0.0.0-test",
+    });
+    const coordinator2 = new WorkspaceCoordinator({
+      machine: home.layout,
+      runtime: runtime2,
+      watcher: watcher2,
+    });
+    runtime2.bind({
+      coordinator: coordinator2,
+      router: {
+        handlePeerRequest: async () => null,
+        routeClientCommand: async () => null,
+      },
+      watcher: { start: () => undefined, stop: () => undefined },
+    });
+    watcher2.bind(coordinator2);
+    const origStage = HostedWorkspaces.prototype.stageRegistered;
+    const schedSpy = vi.fn().mockRejectedValueOnce(new Error("transient busy"));
+    const runStarted2 = Promise.withResolvers<void>();
+    const runSpy = vi.fn(async (signal: AbortSignal) => {
+      runStarted2.resolve();
+      if (!signal.aborted) {
+        await new Promise<void>((r) =>
+          signal.addEventListener("abort", () => r(), { once: true })
+        );
+      }
+    });
+    vi.spyOn(HostedWorkspaces.prototype, "stageRegistered").mockImplementation(
+      async function (this: HostedWorkspaces) {
+        const staged = await origStage.call(this);
+        return {
+          ...staged,
+          start: async (ids?: ReadonlySet<string>) => {
+            const loaded = await staged.start(ids);
+            const h = this.find(summary.id);
+            if (h !== undefined) {
+              h.engine.schedules = schedSpy as typeof h.engine.schedules;
+              h.run = runSpy;
+            }
+            return loaded;
+          },
+        };
+      }
+    );
+    try {
+      await runtime2.handleRequest(GENERATION_METHODS.load, {});
+      await runtime2.handleRequest(GENERATION_METHODS.start, {});
+      await runStarted2.promise;
+      expect(schedSpy).toHaveBeenCalledTimes(1);
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      await coordinator2.leave(true);
+    }
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const record = { config, hosted: true, id: "ws-dirty", root: proj };
+    const printCount = vi.spyOn(FileDigests.prototype, "of");
+    let reloadCalls = 0;
+    let refuse = true;
+    const dirtyWatcher = new SourceWatcher({
+      debounceMs: 10,
+      ignoredRoots: [home.layout.state],
+      installationPollMs: 60_000,
+      runtime: {
+        acceptingWork: true,
+        forwardLine: () => undefined,
+        phase: "active",
+        requestSteward: async () => {
+          reloadCalls += 1;
+          return refuse
+            ? {
+                details: {
+                  loads: [
+                    { error: "syntax error", id: "ws-dirty", root: proj },
+                  ],
+                },
+                error: "syntax error",
+                ok: false,
+              }
+            : { id: "2", ok: true };
+        },
+      },
+      selfScript: resolvePath(
+        import.meta.dirname,
+        "..",
+        "..",
+        "src",
+        "process",
+        "generation.ts"
+      ),
+      version: "0.0.0-test",
+    });
+    let refusedCount = 0;
+    dirtyWatcher.bind({
+      announceSourceChanged: () => undefined,
+      applyRefusedLoad: () => {
+        refusedCount += 1;
+      },
+      listHostedRecords: async () => [record],
+    });
+    dirtyWatcher.snapshotHosted([record]);
+    dirtyWatcher.start();
+    try {
+      writeFileSync(config, "export const x = (\n");
+      await vi.waitFor(() => expect(refusedCount).toBe(1), { timeout: 3000 });
+      await new Promise((r) => setTimeout(r, 150));
+      printCount.mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(
+        printCount,
+        "refused reload does not keep re-hashing on every 5s poll"
+      ).not.toHaveBeenCalled();
+
+      refuse = false;
+      writeFileSync(config, "export const x = 2;\n");
+      await vi.waitFor(() => expect(reloadCalls).toBe(2), { timeout: 3000 });
+    } finally {
+      dirtyWatcher.stop();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  }, 30_000);
 });
