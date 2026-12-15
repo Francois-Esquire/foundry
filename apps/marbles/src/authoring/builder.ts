@@ -631,8 +631,9 @@ function finishPipeline<I, O, R>(
     parallel: {
       configurable: true,
       enumerable: true,
-      value: (arg?: unknown, literal?: Record<string, unknown>) => {
-        if (isParallelPipelineArg(arg, literal !== undefined)) {
+      value: (...args: unknown[]) => {
+        const [arg, literal] = args;
+        if (isParallelPipelineArg(arg, args.length > 1)) {
           trackLockedDeclaration(definition);
           return finishPipeline(fields, [...stages, toParallelStage(arg)]);
         }
@@ -641,7 +642,10 @@ function finishPipeline<I, O, R>(
             children?: Children,
             lit?: Record<string, unknown>
           ) => LockedNode
-        )(arg as Children | undefined, literal);
+        )(
+          arg as Children | undefined,
+          literal as Record<string, unknown> | undefined
+        );
       },
     },
   });

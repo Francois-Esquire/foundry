@@ -2,7 +2,7 @@ import { trackLockedDeclaration } from "~/authoring/runtime";
 import type { AnyDefinition, LockedNode, StepRecord } from "~/lib/definitions";
 import { jsonSchemaOf } from "~/lib/definitions/schema";
 import { isRecord } from "~/lib/shared/json-data";
-import { parsedSlotValuesOf } from "./pipeline-schema";
+import { parsedSlotValuesOf, rawPipelineInputOf } from "./pipeline-schema";
 import {
   isBoundDefinition,
   type PipelineStage,
@@ -75,10 +75,11 @@ async function resolveTargetLiteral(
   prevRecord?: Readonly<Record<string, unknown>>
 ): Promise<Record<string, unknown>> {
   const definition = unwrapTarget(target);
+  const rawWorkflowInput = rawPipelineInputOf(workflowInput);
   const available =
     prevRecord === undefined
-      ? workflowInput
-      : { ...workflowInput, ...prevRecord };
+      ? rawWorkflowInput
+      : { ...rawWorkflowInput, ...prevRecord };
   if (isBoundDefinition(target)) {
     if (target.binding.kind === "literal") {
       return {

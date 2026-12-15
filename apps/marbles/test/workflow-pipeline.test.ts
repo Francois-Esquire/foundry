@@ -1169,8 +1169,35 @@ describe("workflow pipeline composition", () => {
       .next(loosePrev)
       .next(expectsNumCount);
 
+    const parseStrFirst = step("parse-str-first")
+      .input(z.object({ x: z.string().transform((v) => Number(v)) }))
+      .do(({ x }) => ({ doubled: x * 2 }));
+    const parseStrSecond = step("parse-str-second")
+      .input(
+        z.object({
+          doubled: z.number(),
+          x: z.string().transform((v) => Number(v)),
+        })
+      )
+      .do(({ doubled, x }) => doubled + x);
+    const sharedTransformFlow = workflow("shared-transform-flow")
+      .next(parseStrFirst)
+      .next(parseStrSecond);
+
+    const noInputFlow = workflow("no-input-lock-flow").do(() => "ok");
+    expect(
+      noInputFlow.parallel({}, undefined).kind,
+      "two-arg .parallel({}, undefined) preserves lock behavior"
+    ).toBe("node");
+
     const engine = await startEngine({
-      collect: [catchallFlow, renameFlow, nestedIncOuter, loosePrevFlow],
+      collect: [
+        catchallFlow,
+        renameFlow,
+        nestedIncOuter,
+        loosePrevFlow,
+        sharedTransformFlow,
+      ],
       print: () => undefined,
       root,
     });
@@ -1199,5 +1226,10 @@ describe("workflow pipeline composition", () => {
       engine.run("loose-prev-flow", { count: 5 }),
       "downstream step still validates when loose predecessor injects an unvalidated key"
     ).rejects.toThrow(EXPECTED_NUMBER);
+
+    await expect(
+      engine.run("shared-transform-flow", { x: "21" }),
+      "later non-preparsed stage receives raw workflow input instead of earlier slot's transformed value"
+    ).resolves.toBe(63);
   });
 });

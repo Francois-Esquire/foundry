@@ -29,10 +29,21 @@ const PARSED_SLOT_VALUES = new WeakMap<
   ReadonlyMap<string, Readonly<Record<string, unknown>>>
 >();
 
+const RAW_PIPELINE_INPUT = new WeakMap<
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, unknown>>
+>();
+
 export function parsedSlotValuesOf(
   workflowInput: Readonly<Record<string, unknown>>
 ): ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined {
   return PARSED_SLOT_VALUES.get(workflowInput);
+}
+
+export function rawPipelineInputOf(
+  workflowInput: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+  return RAW_PIPELINE_INPUT.get(workflowInput) ?? workflowInput;
 }
 
 function outputSchemaInfoOf(definition: AnyDefinition):
@@ -646,6 +657,7 @@ async function validateCompositeInput(
     new Set(explicitKeys ?? [])
   );
   PARSED_SLOT_VALUES.set(merged, parsedSlotValues);
+  RAW_PIPELINE_INPUT.set(merged, base);
   return { value: merged };
 }
 
