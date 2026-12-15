@@ -106,25 +106,14 @@ export async function compact(
   }
 
   const text = await summarizer.summarize(fold);
-  const commit = async (
-    view: SessionStore
-  ): Promise<SummarizeResult | null> => {
-    const current = foldSet(
-      await listFoldHistory(view, sessionId, messageId),
-      messageId
-    );
-    if (!isDeepStrictEqual(current, fold)) {
-      return null;
-    }
-    return await new Sessions({ store: view }).summarize({
+  return await new Sessions({ store }).summarize(
+    {
       messageId,
       sessionId,
       summary: { parts: [{ text, type: "text" }] },
-    });
-  };
-  return store.transaction === undefined
-    ? commit(store)
-    : store.transaction(commit);
+    },
+    (current) => isDeepStrictEqual(current, fold)
+  );
 }
 
 export interface CompactionOptions {
@@ -159,7 +148,14 @@ function contextTokens(
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const usage = messages[i]?.metadata?.usage;
     if (usage) {
-      return usage.inputTokens + usage.outputTokens;
+      let total = usage.inputTokens + usage.outputTokens;
+      for (let j = i + 1; j < messages.length; j += 1) {
+        const message = messages[j];
+        if (message !== undefined) {
+          total += counter.count(message);
+        }
+      }
+      return total;
     }
   }
   let total = 0;

@@ -1,5 +1,9 @@
 import type { CliProcess } from "../harness/cli-process";
-import { JsonRpcError, JsonRpcPeer } from "../harness/json-rpc";
+import {
+  JsonRpcError,
+  JsonRpcPeer,
+  type JsonRpcRequestOptions,
+} from "../harness/json-rpc";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const UNSUPPORTED_METHOD_CODE = -32_601;
@@ -41,19 +45,25 @@ export class AppServerConnection {
     return this.peer.settled;
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
-    return this.peer.request(method, params).catch((error: unknown) => {
-      if (error instanceof JsonRpcError) {
-        if (
-          method === "thread/resume" &&
-          THREAD_NOT_FOUND_PATTERN.test(error.message)
-        ) {
-          throw new CodexThreadNotFoundError();
+  request(
+    method: string,
+    params: unknown,
+    options?: JsonRpcRequestOptions
+  ): Promise<unknown> {
+    return this.peer
+      .request(method, params, options)
+      .catch((error: unknown) => {
+        if (error instanceof JsonRpcError) {
+          if (
+            method === "thread/resume" &&
+            THREAD_NOT_FOUND_PATTERN.test(error.message)
+          ) {
+            throw new CodexThreadNotFoundError();
+          }
+          throw new Error("Codex app-server rejected a request.");
         }
-        throw new Error("Codex app-server rejected a request.");
-      }
-      throw error;
-    });
+        throw error;
+      });
   }
 
   notify(method: string, params?: unknown): void {

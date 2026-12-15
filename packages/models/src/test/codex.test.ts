@@ -18,11 +18,13 @@ import {
   processAlive,
 } from "@foundry/lib/node/process-identity";
 import { Models } from "@foundry/models";
+import { createClaudeCodeTextGenerator } from "@foundry/models/providers/claude-code";
 import {
   type CodexDriverOptions,
   codexModels,
   codexProvider,
   createCodexDriver,
+  createCodexTextGenerator,
 } from "@foundry/models/providers/codex";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -351,6 +353,7 @@ describe("the Codex native driver", () => {
     codex.request("approve-edit", "item/fileChange/requestApproval", {
       itemId: "edit-1",
     });
+    await codex.reply("approve-edit");
     codex.request("approve-perm", "item/permissions/requestApproval", {
       itemId: "perm-1",
       permissions: { network: true },
@@ -392,15 +395,18 @@ describe("the Codex native driver", () => {
         callId,
         tool: name,
       });
+      await codex.reply(callId);
     }
     codex.request("no-call-id", "item/tool/call", {
       arguments: {},
       tool: "host_json",
     });
+    await codex.reply("no-call-id");
     codex.request("ask", "item/tool/requestUserInput", {
       itemId: "ask-1",
       questions: [{ id: "db", question: "Which database?" }],
     });
+    await codex.reply("ask");
     codex.request("elicit", "mcpServer/elicitation/request", {});
     codex.request("other", "something/unknown", {});
     codex.notify("turn/started", {
@@ -996,6 +1002,7 @@ describe("the Codex native driver", () => {
               { itemId: id, permissions: { network: true } }
             );
       send("step-1");
+      await codex.reply("step-1");
       send("step-2");
       const parts = await collect(stream);
       outcomes.push([
@@ -2202,5 +2209,159 @@ process.stdin.on("data", (chunk) => {
       id: "work",
     });
     await provider.dispose?.();
+  });
+
+  it("authenticates with CODEX_API_KEY, bounds hanging interrupt(), and enforces env hygiene without empty-string overlays", async () => {
+    // 1. CODEX_API_KEY authenticates via account/login/start when OPENAI_API_KEY is absent
+    const authServer = new FakeAppServer();
+    const authDriver = createCodexDriver({
+      agentId: "agent-codex-key",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      env: { CODEX_API_KEY: "sk-codex-only" },
+      modelId: "gpt-5.5",
+      spawn: async () => authServer,
+    });
+    const authStream = await authDriver.run(runOptions({ profile: PROFILE }));
+    expect(
+      authServer.messages.find((msg) => msg.method === "account/login/start")
+        ?.params,
+      "CODEX_API_KEY authenticates when OPENAI_API_KEY is absent"
+    ).toEqual({ apiKey: "sk-codex-only", type: "apiKey" });
+    await authStream[Symbol.asyncIterator]().return?.();
+    await authDriver.close?.();
+
+    // 2. interrupt() bounds a hanging turn/interrupt request and frees driver
+    vi.useFakeTimers();
+    try {
+      const children: FakeAppServer[] = [];
+      const hangDriver = createCodexDriver({
+        agentId: "agent-codex-hang-interrupt",
+        binPath: "/opt/codex",
+        cwd: "/workspace",
+        modelId: "gpt-5.5",
+        spawn: async () => {
+          const child = new FakeAppServer();
+          child.holdNextInterrupt().catch(() => undefined);
+          children.push(child);
+          return child;
+        },
+      });
+      const stream = await hangDriver.run(runOptions({ profile: PROFILE }));
+      const partsPromise = collect(stream);
+      const interruptPromise = hangDriver.interrupt?.();
+      await vi.advanceTimersByTimeAsync(1100);
+      await interruptPromise;
+      await partsPromise;
+      expect(
+        children[0]?.killed,
+        "hanging turn/interrupt closes connection after timeout"
+      ).toBe(true);
+      await hangDriver.close?.();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 3. Env hygiene: codexModels does not inject VAR="" for ambient process.env keys,
+    //    and Claude/Codex text generators strip ambient NODE_OPTIONS/secrets when env is omitted
+    vi.stubEnv("FOUNDRY_AMBIENT_SECRET", "must-not-leak");
+    vi.stubEnv("NODE_OPTIONS", "--require=/nonexistent/preload.js");
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIA-TEST");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-proj");
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/gcp.json");
+    vi.stubEnv("ANTHROPIC_FOUNDRY_API_KEY", "foundry-key");
+    try {
+      const capturedAccountEnv: Record<string, string>[] = [];
+      await codexModels({
+        binPath: "/opt/codex",
+        env: { HOME: "/tmp/codex-home" },
+        spawn: async (_argv, opts) => {
+          capturedAccountEnv.push({ ...opts.env });
+          const server = new FakeAppServer();
+          server.onModelList = (message) => {
+            server.send({ id: message.id, result: { data: [] } });
+          };
+          return server;
+        },
+      });
+      expect(
+        Object.hasOwn(capturedAccountEnv[0] ?? {}, "FOUNDRY_AMBIENT_SECRET"),
+        "openCodexAppServer does not inject empty-string ambient env vars"
+      ).toBe(false);
+      expect(
+        Object.hasOwn(capturedAccountEnv[0] ?? {}, "NODE_OPTIONS"),
+        "openCodexAppServer does not inject empty-string NODE_OPTIONS"
+      ).toBe(false);
+
+      const claudeProbe = createManagedCliScript({
+        name: "claude-env-hygiene",
+        script: `
+process.stdout.write(JSON.stringify({
+  result: JSON.stringify({
+    awsKey: process.env.AWS_ACCESS_KEY_ID ?? null,
+    awsRegion: process.env.AWS_REGION ?? null,
+    foundryKey: process.env.ANTHROPIC_FOUNDRY_API_KEY ?? null,
+    gcpCreds: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null,
+    hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"),
+    hasSecret: Object.hasOwn(process.env, "FOUNDRY_AMBIENT_SECRET"),
+    vertexProject: process.env.ANTHROPIC_VERTEX_PROJECT_ID ?? null,
+  }),
+  type: "result",
+}));
+`,
+      });
+      const codexProbe = createManagedCliScript({
+        name: "codex-env-hygiene",
+        script: `
+import { writeFileSync } from "node:fs";
+const outIdx = process.argv.indexOf("--output-last-message");
+const payload = JSON.stringify({
+  hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"),
+  hasSecret: Object.hasOwn(process.env, "FOUNDRY_AMBIENT_SECRET"),
+});
+if (outIdx >= 0 && process.argv[outIdx + 1]) writeFileSync(process.argv[outIdx + 1], payload, "utf8");
+else process.stdout.write(payload);
+`,
+      });
+      try {
+        const claudeOut = JSON.parse(
+          (
+            await createClaudeCodeTextGenerator({
+              binPath: claudeProbe.bin,
+            }).generate({ prompt: "check" })
+          ).text
+        );
+        expect(
+          claudeOut,
+          "Claude text generator preserves cloud credentials while omitting NODE_OPTIONS and unrelated secrets"
+        ).toEqual({
+          awsKey: "AKIA-TEST",
+          awsRegion: "us-east-1",
+          foundryKey: "foundry-key",
+          gcpCreds: "/tmp/gcp.json",
+          hasNodeOptions: false,
+          hasSecret: false,
+          vertexProject: "vertex-proj",
+        });
+
+        const codexOut = JSON.parse(
+          (
+            await createCodexTextGenerator({
+              binPath: codexProbe.bin,
+            }).generate({ prompt: "check" })
+          ).text
+        );
+        expect(
+          codexOut,
+          "Codex text generator omits ambient NODE_OPTIONS and secrets"
+        ).toEqual({ hasNodeOptions: false, hasSecret: false });
+      } finally {
+        await claudeProbe.remove();
+        await codexProbe.remove();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

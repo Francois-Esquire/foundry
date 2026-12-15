@@ -61,13 +61,16 @@ export interface NarrowOptions {
   ) => boolean;
 }
 
-const SHELL_METACHARACTERS = /[;&|<>`\r\n$\\]/u;
+const SHELL_METACHARACTERS = /[;&|<>`()\r\n$\\]/u;
 const LEADING_WHITESPACE = /^\s/u;
 const TRAILING_WHITESPACE = /\s$/u;
 const DISALLOWED_COMMAND_SPACING = /[ \t]{2,}|\t/u;
+const NON_SPACE_WHITESPACE = /[^\S ]/u;
 const COLLAPSIBLE_WHITESPACE = /[ \t]+/gu;
 const SHELL_SEGMENT_SEPARATOR = /[;&|\r\n]+/u;
-const INVALID_DOMAIN_CHARACTERS = /[\s/@:]/u;
+const DNS_HOSTNAME_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/u;
+const MAX_DNS_HOSTNAME_LENGTH = 253;
 
 export function matchesPrincipal(
   matcher: PrincipalMatcher,
@@ -206,7 +209,7 @@ export function scopesOverlap(
   ) {
     return true;
   }
-  const queryAttributes: Record<string, JsonValue> = {};
+  const queryAttributes = Object.create(null) as Record<string, JsonValue>;
   for (const [key, bound] of Object.entries(queryScope.constraints)) {
     if (bound.op === "eq") {
       queryAttributes[key] = bound.value;
@@ -316,12 +319,24 @@ function primitiveKind(value: JsonPrimitive): string {
   return value === null ? "null" : typeof value;
 }
 
-function isValidCommandPrefix(value: string): boolean {
+function hasAsciiControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isValidCommandPrefix(value: string): boolean {
   return (
     value.length > 0 &&
     !LEADING_WHITESPACE.test(value) &&
     !TRAILING_WHITESPACE.test(value) &&
     !DISALLOWED_COMMAND_SPACING.test(value) &&
+    !NON_SPACE_WHITESPACE.test(value) &&
+    !hasAsciiControlCharacter(value) &&
     !SHELL_METACHARACTERS.test(value)
   );
 }
@@ -519,12 +534,17 @@ function narrowsRangeBounds(
   return true;
 }
 
-function normalizeDomain(value: string): string | null {
-  if (value.length === 0 || INVALID_DOMAIN_CHARACTERS.test(value)) {
+export function normalizeDomain(value: string): string | null {
+  if (value.length === 0) {
     return null;
   }
   const lowered = value.toLowerCase();
-  if (lowered.includes("..") || lowered.endsWith(".")) {
+  const body = lowered.startsWith(".") ? lowered.slice(1) : lowered;
+  if (
+    body.length === 0 ||
+    body.length > MAX_DNS_HOSTNAME_LENGTH ||
+    !DNS_HOSTNAME_PATTERN.test(body)
+  ) {
     return null;
   }
   return lowered;

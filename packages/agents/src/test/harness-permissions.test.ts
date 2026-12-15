@@ -1987,4 +1987,271 @@ describe("harness activity persistence and ordering", () => {
       "durable schedule untouched by background snapshot"
     ).toMatchObject({ actions: [], lifetime: "sandbox", status: "waiting" });
   });
+
+  it("rejects wildcard bash rules and isolates colon/percent-encoded profile keys across sessions", async () => {
+    for (const bad of ["Bash(*)", "Bash(:*)", "Bash(  :*)", "Bash(git*:*)"]) {
+      expect(() => compileHarnessRule(bad), `rejects ${bad}`).toThrow();
+    }
+
+    const authColon = createMemoryAuthorization();
+    await applyHarnessProfile(
+      authColon,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    await applyHarnessProfile(
+      authColon,
+      profile({ allowedTools: ["Grep"], disallowedTools: ["Bash"] }),
+      { agentId: "b:c", sessionId: "a" }
+    );
+    expect(
+      await authColon.listRestrictions(),
+      "colon-separated session/agent restrictions remain independent"
+    ).toHaveLength(2);
+
+    const upgradeAuth = createMemoryAuthorization();
+    await upgradeAuth.restrict({
+      holder: {
+        attributes: {
+          agentId: { op: "eq", value: "c" },
+          sessionId: { op: "eq", value: "a:b" },
+        },
+        kind: "match",
+        principalKind: "agent",
+      },
+      id: "harness-profile:a:b:c::deny:0:Write" as never,
+      kind: "deny",
+      reason: "Denied by harness profile.",
+      scope: { action: "tool.call", target: { kind: "exact", value: "write" } },
+    });
+    await upgradeAuth.restrict({
+      holder: {
+        attributes: {
+          agentId: { op: "eq", value: "b:c" },
+          sessionId: { op: "eq", value: "a" },
+        },
+        kind: "match",
+        principalKind: "agent",
+      },
+      id: "harness-profile:a:b:c::deny:0:Bash" as never,
+      kind: "deny",
+      reason: "Denied by harness profile.",
+      scope: { action: "tool.call", target: { kind: "exact", value: "bash" } },
+    });
+    await upgradeAuth.restrict({
+      holder: {
+        attributes: {
+          agentId: { op: "eq", value: "c" },
+          sessionId: { op: "eq", value: "a%3Ab" },
+        },
+        kind: "match",
+        principalKind: "agent",
+      },
+      id: "harness-profile:a%3Ab:c::deny:0:Write" as never,
+      kind: "deny",
+      reason: "Denied by harness profile.",
+      scope: { action: "tool.call", target: { kind: "exact", value: "write" } },
+    });
+    await upgradeAuth.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: { id: "c", kind: "agent" } },
+      issuanceKey: "harness-profile:a:b:c::allow:0:Read",
+      requestedBy: { id: "c", kind: "agent" },
+      scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
+      sessionId: "a:b",
+    });
+    await upgradeAuth.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: { id: "b:c", kind: "agent" } },
+      issuanceKey: "harness-profile:a:b:c::allow:0:Grep",
+      requestedBy: { id: "b:c", kind: "agent" },
+      scope: { action: "tool.call", target: { kind: "exact", value: "grep" } },
+      sessionId: "a",
+    });
+    await upgradeAuth.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: { id: "c", kind: "agent" } },
+      issuanceKey: "harness-profile:a%3Ab:c::allow:0:Read",
+      requestedBy: { id: "c", kind: "agent" },
+      scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
+      sessionId: "a%3Ab",
+    });
+    await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: [], disallowedTools: [] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      (await upgradeAuth.listRestrictions()).map((r) => r.id).sort(),
+      "empty profile for a:b lifts only its own legacy restriction and keeps both a/b:c and a%3Ab untouched"
+    ).toEqual([
+      "harness-profile:a%3Ab:c::deny:0:Write",
+      "harness-profile:a:b:c::deny:0:Bash",
+    ]);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a:b", state: "active" }),
+      "legacy unencoded grant for own colon session is revoked on profile update"
+    ).toHaveLength(0);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a", state: "active" }),
+      "colliding colon session legacy grant remains untouched"
+    ).toHaveLength(1);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a%3Ab", state: "active" }),
+      "percent-encoded session legacy grant remains untouched"
+    ).toHaveLength(1);
+
+    const applied = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      applied.restrictionIds,
+      "occupied legacy restriction ID for a%3Ab is disambiguated instead of skipped"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    const appliedAgain = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      appliedAgain.restrictionIds,
+      "reapplying profile reuses disambiguated restriction ID idempotently"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    await upgradeAuth.liftRestriction(
+      "harness-profile:a%3Ab:c::deny:0:Write" as never
+    );
+    const afterForeignLift = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      afterForeignLift.restrictionIds,
+      "retains equivalent disambiguated deny after foreign collision clears instead of lifting and re-adding"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write#1"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    const remainingOwned = (await upgradeAuth.listRestrictions()).filter(
+      (r) =>
+        r.holder?.kind === "match" &&
+        r.holder.attributes?.sessionId?.op === "eq" &&
+        r.holder.attributes.sessionId.value === "a:b"
+    );
+    expect(
+      remainingOwned.map((r) => r.scope),
+      "editing Write to Write#1 installs the new Write#1 deny and lifts the old Write deny"
+    ).toEqual([
+      { action: "tool.call", target: { kind: "exact", value: "write#1" } },
+    ]);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a:b", state: "active" }),
+      "occupied legacy issuanceKey for a%3Ab does not block a:b grant issuance"
+    ).toHaveLength(1);
+  });
+
+  it("enforces MCP profile rules including server IDs containing double underscores", async () => {
+    const mcpAuth = await authority("attended", {
+      profile: profile({
+        allowedTools: ["gh__list"],
+        disallowedTools: [
+          "gh__search",
+          "team__github__search",
+          "team___search",
+        ],
+      }),
+    });
+    const mcpPerm = createHarnessPermission(mcpAuth.config);
+    expect(
+      await mcpPerm(
+        toolReq("gh__search", "mcp-deny-1", {
+          capability: { kind: "mcp.tool", serverId: "gh", tool: "search" },
+          source: "mcp",
+        })
+      ),
+      "disallowedTools denies matching MCP tool"
+    ).toEqual({ behavior: "deny", message: "Denied by harness profile." });
+    expect(
+      await mcpPerm(
+        toolReq("team__github__search", "mcp-deny-2", {
+          capability: {
+            kind: "mcp.tool",
+            serverId: "team__github",
+            tool: "search",
+          },
+          source: "mcp",
+        })
+      ),
+      "disallowedTools denies MCP tool when serverId contains __"
+    ).toEqual({ behavior: "deny", message: "Denied by harness profile." });
+    expect(
+      await mcpPerm(
+        toolReq("team___search", "mcp-deny-3", {
+          capability: {
+            kind: "mcp.tool",
+            serverId: "team_",
+            tool: "search",
+          },
+          source: "mcp",
+        })
+      ),
+      "disallowedTools denies MCP tool when serverId ends in _"
+    ).toEqual({ behavior: "deny", message: "Denied by harness profile." });
+    expect(
+      releasePermit(
+        await mcpPerm(
+          toolReq("gh__list", "mcp-allow-1", {
+            capability: { kind: "mcp.tool", serverId: "gh", tool: "list" },
+            source: "mcp",
+          })
+        )
+      ),
+      "allowedTools permits matching MCP tool"
+    ).toMatchObject({ behavior: "allow" });
+  });
+
+  it("fails closed on undefined approval hook results and binds requests to the configured session", async () => {
+    const undefAuth = await authority("attended", {
+      approvalHook: (() => undefined) as never,
+    });
+    expect(
+      await createHarnessPermission(undefAuth.config)(bash("echo u", "u-1")),
+      "undefined hook result fails closed"
+    ).toEqual({ behavior: "deny", message: "Approval hook failed." });
+    expect(
+      await undefAuth.authorization.listGrants({ state: "pending" }),
+      "pending grant revoked after undefined hook result"
+    ).toHaveLength(0);
+
+    const boundAuth = await authority("attended", {
+      profile: profile({ allowedTools: ["Read"] }),
+    });
+    await new Sessions({ store: boundAuth.store }).createSession({
+      id: "spoofed-session",
+    });
+    const boundPerm = createHarnessPermission({
+      ...boundAuth.config,
+      sessionId: "session",
+    });
+    expect(
+      await boundPerm(
+        bash("echo hi", "spoof-1", { sessionId: "spoofed-session" })
+      ),
+      "request uses bound session"
+    ).toMatchObject({ behavior: "deny", deferred: true });
+    expect(
+      await partsOf(boundAuth.store, "spoofed-session"),
+      "spoofed session receives no approval records"
+    ).toEqual([]);
+    expect(
+      (await partsOf(boundAuth.store, "session")).some(
+        (p) => p.type === "tool_approval_request"
+      ),
+      "bound session receives the approval record"
+    ).toBe(true);
+  });
 });

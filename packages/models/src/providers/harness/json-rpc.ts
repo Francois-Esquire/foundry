@@ -504,16 +504,22 @@ export class JsonRpcPeer {
     }
     if (incoming.kind === "message") {
       const { id, method, params } = incoming;
-      this.delivery = this.delivery
-        .then(() => this.options.onMessage?.(method, params, id))
-        .catch(() =>
-          this.fail(
-            new Error(
-              this.options.receiveErrorMessage ??
-                `${this.options.label} message handling failed.`
-            )
+      const onError = () =>
+        this.fail(
+          new Error(
+            this.options.receiveErrorMessage ??
+              `${this.options.label} message handling failed.`
           )
         );
+      if (id !== undefined) {
+        this.delivery
+          .then(() => this.options.onMessage?.(method, params, id))
+          .catch(onError);
+        return;
+      }
+      this.delivery = this.delivery
+        .then(() => this.options.onMessage?.(method, params, id))
+        .catch(onError);
       return;
     }
     if (incoming.kind === "response") {

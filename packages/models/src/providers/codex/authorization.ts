@@ -139,7 +139,11 @@ export async function authenticate(
     });
     return;
   }
-  const apiKey = options.apiKey ?? options.env?.OPENAI_API_KEY;
+  const apiKey =
+    options.apiKey?.trim() ||
+    options.env?.OPENAI_API_KEY?.trim() ||
+    options.env?.CODEX_API_KEY?.trim() ||
+    undefined;
   if (apiKey) {
     await connection.request("account/login/start", { apiKey, type: "apiKey" });
     return;

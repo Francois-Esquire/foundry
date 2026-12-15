@@ -1,12 +1,18 @@
 import { spawn } from "node:child_process";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { HarnessPermissionRequest } from "@foundry/core/agents";
-import { Models, ModelsEventEmitter } from "@foundry/models";
+import type {
+  HarnessPermissionRequest,
+  HarnessToolEvent,
+} from "@foundry/core/agents";
+import { fromSdk, Models, ModelsEventEmitter } from "@foundry/models";
 import { createAcpDriver } from "@foundry/models/drivers/acp";
+import { createNodeAcpMcpBridge } from "@foundry/models/providers/acp";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { createCodexDriver } from "@foundry/models/providers/codex";
 import { createPiDriver } from "@foundry/models/providers/pi";
+import { tool } from "ai";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   CliLineChannel,
   type CliLineChannelCloseReason,
@@ -1086,5 +1092,281 @@ describe("CLI line transport", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("resolves catalog aliases in a single pass across open() and textGenerator()", async () => {
+    const opened: string[] = [];
+    const provider = fromSdk(
+      {
+        available: true,
+        id: "aliased",
+        models: [
+          { id: "a", kind: "text", modelId: "b" },
+          { id: "b", kind: "text", modelId: "c" },
+        ],
+      },
+      {
+        embeddingModel: () => {
+          throw new Error("unused");
+        },
+        imageModel: () => {
+          throw new Error("unused");
+        },
+        languageModel: (modelId) => {
+          opened.push(modelId);
+          return {
+            doGenerate: async () => ({
+              content: [{ text: `served:${modelId}`, type: "text" }],
+              finishReason: { raw: "stop", unified: "stop" },
+              usage: {
+                inputTokens: {
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                  noCache: 1,
+                  total: 1,
+                },
+                outputTokens: {
+                  reasoning: undefined,
+                  text: 1,
+                  total: 1,
+                },
+              },
+              warnings: [],
+            }),
+            doStream: () => {
+              throw new Error("unused");
+            },
+            modelId,
+            provider: "aliased",
+            specificationVersion: "v4",
+            supportedUrls: {},
+          };
+        },
+        specificationVersion: "v4",
+      }
+    );
+
+    const models = new Models({ providers: [provider] });
+    using resolved = models.resolve("text", "aliased/a");
+    expect(resolved.open().modelId, "open resolves a -> b").toBe("b");
+    const generated = await resolved.textGenerator?.generate({ prompt: "hi" });
+    expect(generated?.text, "textGenerator resolves a -> b once").toBe(
+      "served:b"
+    );
+    const explicit = await resolved.textGenerator?.generate({
+      modelId: "b",
+      prompt: "hi",
+    });
+    expect(explicit?.text, "explicit modelId b resolves b -> c once").toBe(
+      "served:c"
+    );
+    expect(
+      opened,
+      "opened model IDs match single-pass alias semantics"
+    ).toEqual(["b", "b", "c"]);
+  });
+
+  it("emits started -> failed (never ran) when host tool output formatting throws", async () => {
+    const child = new FakeAppServer();
+    const driver = createCodexDriver({
+      agentId: "agent-bigint",
+      binPath: "/opt/codex",
+      cwd: "/workspace",
+      modelId: "gpt-5.5",
+      spawn: async () => child,
+    });
+    const events: HarnessToolEvent[] = [];
+    const stream = await driver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          events.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: PROFILE,
+        tools: {
+          bad_json: tool({
+            execute: async () => ({ value: 42n }),
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const partsPromise = collect(stream);
+
+    child.send({
+      id: "call-bigint",
+      method: "item/tool/call",
+      params: { arguments: {}, callId: "call-bigint", tool: "bad_json" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        child.messages.some(
+          (entry) => entry.id === "call-bigint" && !("method" in entry)
+        )
+      ).toBe(true)
+    );
+    child.send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "completed" },
+      },
+    });
+    await partsPromise;
+    await driver.close?.();
+
+    expect(
+      events.map((event) => event.outcome),
+      "formatting failure reports started -> failed without ran"
+    ).toEqual(["started", "failed"]);
+  });
+
+  it("merges caller mcpServers with foundry in Claude Code and strips FOUNDRY_PI_API_KEY in Pi extension", async () => {
+    let seenMcpServers: Record<string, unknown> | undefined;
+    const claude = createClaudeCodeDriver({
+      agentId: "agent-merge",
+      createQuery: ({ options }) => {
+        seenMcpServers = options?.mcpServers as
+          | Record<string, unknown>
+          | undefined;
+        return createScriptedClaudeQuery(async () => undefined).query;
+      },
+      cwd: "/workspace",
+      modelId: "sonnet",
+      settings: {
+        mcpServers: {
+          caller: { command: "/usr/bin/caller-mcp", type: "stdio" },
+        },
+      },
+      spawnClaudeCodeProcess: () => {
+        throw new Error("unused");
+      },
+    });
+    const claudeAbort = new AbortController();
+    const claudeStream = await claude.run(
+      runOptions({
+        profile: PROFILE,
+        signal: claudeAbort.signal,
+        tools: {
+          ping: tool({
+            execute: async () => "pong",
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    expect(
+      Object.keys(seenMcpServers ?? {}).sort(),
+      "preserves caller mcpServers alongside injected foundry server"
+    ).toEqual(["caller", "foundry"]);
+
+    // Abort before calling next() — driver must free itself without needing iteration
+    claudeAbort.abort(new Error("aborted before iteration"));
+    await vi.waitFor(async () => {
+      const next = await claude.run(runOptions({ profile: PROFILE }));
+      await collect(next);
+    });
+    await claudeStream[Symbol.asyncIterator]().return?.();
+    await claude.close?.();
+
+    let extensionSource = "";
+    let cleanupRuns = 0;
+    const piDriver = createPiDriver({
+      agentId: "agent-pi-env",
+      binPath: "/opt/pi",
+      cwd: "/workspace",
+      env: { FOUNDRY_PI_API_KEY: "secret-pi-key" },
+      modelId: "anthropic/test",
+      spawn: async () => new FakePi(),
+      writeExtension: async (source) => {
+        extensionSource = source;
+        return {
+          cleanup: () => {
+            cleanupRuns += 1;
+          },
+          path: "/tmp/pi-env-ext.mjs",
+        };
+      },
+    });
+    const piAbort = new AbortController();
+    const piStream = await piDriver.run(
+      runOptions({ profile: PROFILE, signal: piAbort.signal })
+    );
+    vi.stubEnv("FOUNDRY_PI_API_KEY", "secret-pi-key");
+    const registeredProviders: unknown[] = [];
+    try {
+      const factory = new Function(
+        extensionSource.replace("export default ", "return ")
+      )() as (pi: unknown) => void;
+      factory({
+        on: () => undefined,
+        registerProvider: (...args: unknown[]) =>
+          registeredProviders.push(args),
+        registerTool: () => undefined,
+      });
+      expect(
+        process.env.FOUNDRY_PI_API_KEY,
+        "FOUNDRY_PI_API_KEY removed from process.env after registration"
+      ).toBeUndefined();
+      expect(registeredProviders).toEqual([
+        ["anthropic", { apiKey: "secret-pi-key" }],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    piAbort.abort(new Error("pi abort before iteration"));
+    await vi.waitFor(() =>
+      expect(cleanupRuns, "extension cleaned up on abort before next()").toBe(1)
+    );
+    await piStream[Symbol.asyncIterator]().return?.();
+    await piDriver.close?.();
+  });
+
+  it("cleans up newly connected ACP MCP-over-ACP servers if close() races with rebind()", async () => {
+    const bridgeFactory = createNodeAcpMcpBridge();
+    const baseContext = {
+      agentId: "agent-rebind",
+      capabilities: {
+        loadSession: true,
+        mcpAcp: true,
+        mcpHttp: false,
+        mcpSse: false,
+        mcpStdio: false,
+        promptAudio: false,
+        promptEmbeddedContext: false,
+        promptImage: false,
+        protocolVersion: 1,
+        resumeSession: false,
+      },
+      mcpTransport: "acp" as const,
+      onDeferredInterrupt: () => undefined,
+      recordStep: async () => true,
+      report: async () => undefined,
+      run: runOptions({
+        profile: PROFILE,
+        tools: {
+          ping: tool({
+            execute: async () => "pong",
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      serverName: "foundry",
+      signal: new AbortController().signal,
+    };
+    const session = await bridgeFactory(baseContext);
+    const connected = (await session.handleConnect?.({
+      serverId: "foundry",
+    })) as { connectionId: string };
+    expect(connected.connectionId.length).toBeGreaterThan(0);
+
+    const rebindPromise = session.rebind?.(baseContext);
+    const closePromise = session.close();
+    await closePromise;
+    await expect(
+      rebindPromise,
+      "rebind racing with close rejects cleanly instead of leaking"
+    ).rejects.toThrow("MCP bridge is closed.");
   });
 });
