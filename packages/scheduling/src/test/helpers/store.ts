@@ -234,6 +234,64 @@ function describeConflicts(open: Open): void {
     });
     expect(result.stored).toBeUndefined();
   });
+
+  test("a commit expecting an occurrence that already exists or changed fails with CursorConflictError and writes nothing", async () => {
+    const dispatched = at(1000, {
+      dispatchedAt: 1000,
+      jobId: "jb-1",
+      kind: "dispatched",
+    });
+    const settled = at(1000, {
+      jobId: "jb-1",
+      kind: "settled",
+      outcome: "complete",
+      settledAt: 1100,
+    });
+    const result = await run(open, (store) =>
+      Effect.gen(function* () {
+        yield* store.commit({ occurrences: [dispatched] });
+        const existsConflict = yield* Effect.flip(
+          store.commit({
+            expectedOccurrences: [{ id: dispatched.id, occurrence: null }],
+            occurrences: [skipped(1000)],
+          })
+        );
+        yield* store.commit({
+          expectedOccurrences: [{ id: dispatched.id, occurrence: dispatched }],
+          occurrences: [settled],
+        });
+        const staleConflict = yield* Effect.flip(
+          store.commit({
+            expectedOccurrences: [
+              { id: dispatched.id, occurrence: dispatched },
+            ],
+            occurrences: [
+              at(1000, {
+                jobId: "jb-1",
+                kind: "settled",
+                outcome: "failed",
+                settledAt: 1200,
+              }),
+            ],
+          })
+        );
+        return {
+          existsConflict,
+          staleConflict,
+          stored: yield* store.getOccurrence(dispatched.id),
+        };
+      })
+    );
+    expect(result.existsConflict).toMatchObject({
+      _tag: "CursorConflictError",
+      scheduleId: "nightly",
+    });
+    expect(result.staleConflict).toMatchObject({
+      _tag: "CursorConflictError",
+      scheduleId: "nightly",
+    });
+    expect(result.stored).toEqual(settled);
+  });
 }
 
 function describeClaims(open: Open): void {
@@ -345,6 +403,29 @@ function describeClaims(open: Open): void {
     );
     expect(result.wins.filter(Boolean)).toHaveLength(1);
     expect(result.stored).toEqual(claimed(result.wins[0] ? 1 : 2));
+  });
+
+  test("two exclusive claims on different occurrences of one schedule produce exactly one winner", async () => {
+    const result = await run(open, (store) =>
+      Effect.gen(function* () {
+        const wins = yield* Effect.all(
+          [
+            store.claim(claimed(1, 1000), undefined, true),
+            store.claim(claimed(2, 2000), undefined, true),
+          ],
+          { concurrency: "unbounded" }
+        );
+        return {
+          claimed: yield* store.listOccurrences({
+            scheduleId: "nightly",
+            state: "claimed",
+          }),
+          wins,
+        };
+      })
+    );
+    expect(result.wins.filter(Boolean)).toHaveLength(1);
+    expect(result.claimed).toHaveLength(1);
   });
 }
 

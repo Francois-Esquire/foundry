@@ -301,6 +301,60 @@ describe("calendar edges", () => {
       Date.parse("2026-05-31T12:00:00.000Z")
     );
   });
+
+  it("rejects impossible dates, 6-field crons, and timestamps, while handling @daily and out-of-range dates safely", async () => {
+    const store = await memoryStore();
+    for (const expression of [
+      "0 0 31 2 *",
+      "0 0 31 4 *",
+      "* * * * * *",
+      "0 * * * * *",
+      "2030-01-01T00:00:00Z",
+    ]) {
+      const failure = await run(
+        Effect.flip(
+          registerSchedule(
+            store,
+            {
+              cadence: { expression, kind: "cron", timezone: "UTC" },
+              id: `bad-${expression}`,
+              target,
+            },
+            { now: 0 }
+          )
+        )
+      );
+      expect(failure._tag, expression).toBe("InvalidCadenceError");
+    }
+    const daily = await run(
+      registerSchedule(
+        store,
+        {
+          cadence: { expression: "@daily", kind: "cron", timezone: "UTC" },
+          id: "daily-nickname",
+          target,
+        },
+        { now: 0 }
+      )
+    );
+    expect(daily.id).toBe("daily-nickname");
+    expect(
+      nextDue({ expression: "0 9 * * *", kind: "cron", timezone: "UTC" }, 1e16)
+    ).toBeNull();
+  });
+
+  it("computes exact latest due time in O(101) steps for a dense persisted 6-field cron over a long outage", () => {
+    const due = dueOccurrences(
+      { expression: "* * * 1-10 1 *", kind: "cron", timezone: "UTC" },
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      Date.parse("2025-12-31T00:00:00.000Z"),
+      "run-once"
+    );
+    expect(due.toDispatch).toBe(Date.parse("2025-01-10T23:59:59.000Z"));
+    expect(due.skipped).toHaveLength(100);
+    expect(due.skipped.at(-1)).toBe(Date.parse("2025-01-10T23:59:58.000Z"));
+    expect(due.nextDueAt).toBe(Date.parse("2026-01-01T00:00:00.000Z"));
+  });
 });
 
 describe("stateless evaluation", () => {
@@ -648,6 +702,7 @@ describe("a write that conflicts mid-evaluation", () => {
     expect((await run(inner.getCursor("accepted")))?.activeJobId).toBe(
       "job:accepted:1000"
     );
+    expect((await run(inner.getCursor("accepted")))?.nextDueAt).toBe(2000);
     expect(
       (await run(dueSchedules(inner, 1500)))?.map((schedule) => schedule.id)
     ).toEqual(["accepted"]);

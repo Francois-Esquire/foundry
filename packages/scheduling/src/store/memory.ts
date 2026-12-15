@@ -41,10 +41,10 @@ const retained = (
   occurrences: ReadonlyMap<string, Occurrence>,
   write: ScheduleWrite
 ): ReadonlyMap<string, Occurrence> => {
-  const keep = write.maxOccurrencesPerSchedule;
-  if (keep === undefined) {
+  if (write.maxOccurrencesPerSchedule === undefined) {
     return occurrences;
   }
+  const keep = Math.max(0, write.maxOccurrencesPerSchedule);
   const touched = new Set((write.occurrences ?? []).map((o) => o.scheduleId));
   const dropped = new Set<string>(
     [...touched].flatMap((scheduleId) =>
@@ -104,9 +104,21 @@ const conflictIn = (
       canonicalizeJson(current.cursors.get(expected.scheduleId) ?? null) !==
       canonicalizeJson(expected)
   );
-  return cursor === undefined
-    ? undefined
-    : new CursorConflictError({ scheduleId: cursor.scheduleId });
+  if (cursor !== undefined) {
+    return new CursorConflictError({ scheduleId: cursor.scheduleId });
+  }
+  const occurrence = (write.expectedOccurrences ?? []).find(
+    (expected) =>
+      canonicalizeJson(current.occurrences.get(expected.id) ?? null) !==
+      canonicalizeJson(expected.occurrence)
+  );
+  if (occurrence !== undefined) {
+    const stored = current.occurrences.get(occurrence.id);
+    return new CursorConflictError({
+      scheduleId: stored?.scheduleId ?? occurrence.occurrence?.scheduleId ?? "",
+    });
+  }
+  return undefined;
 };
 
 const applied = (current: Records, write: ScheduleWrite): Records => {
@@ -208,11 +220,18 @@ export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
                   openSchedules.has(cursor.scheduleId)
                 );
               })
-              .sort(
-                (one, other) =>
-                  (one.nextDueAt ?? Number.POSITIVE_INFINITY) -
-                  (other.nextDueAt ?? Number.POSITIVE_INFINITY)
-              )
+              .sort((one, other) => {
+                if (one.nextDueAt === other.nextDueAt) {
+                  return 0;
+                }
+                if (one.nextDueAt === null) {
+                  return 1;
+                }
+                if (other.nextDueAt === null) {
+                  return -1;
+                }
+                return one.nextDueAt - other.nextDueAt;
+              })
               .flatMap((cursor) => {
                 const schedule = current.schedules.get(cursor.scheduleId);
                 return schedule === undefined ? [] : [schedule];
@@ -248,11 +267,13 @@ export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
             }
             return soonest;
           }),
-        releaseClaim: (id, owner) =>
+        releaseClaim: (id, owner, expected) =>
           Ref.update(records, (current) => {
             const stored = current.occurrences.get(id);
             return stored?.state.kind === "claimed" &&
-              sameInstance(stored.state.lease.owner, owner)
+              sameInstance(stored.state.lease.owner, owner) &&
+              (expected === undefined ||
+                canonicalizeJson(stored) === canonicalizeJson(expected))
               ? {
                   ...current,
                   occurrences: without(
