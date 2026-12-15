@@ -249,6 +249,9 @@ export function bindingsOf(
           ? {}
           : { defaults: options.defaults }),
         ...(request.kind === undefined ? {} : { kind: request.kind }),
+        ...(request.legacyPath === undefined
+          ? {}
+          : { legacyPath: request.legacyPath }),
         ledger: request.scope.ledger,
         name: request.name,
         ...(request.parent === undefined ? {} : { parent: request.parent }),

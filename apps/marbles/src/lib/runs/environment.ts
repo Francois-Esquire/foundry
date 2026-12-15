@@ -99,6 +99,7 @@ export interface RunEnvironmentDeps {
   readonly defaults?: ExecutionDefaults;
   readonly kind?: "step" | "workflow";
   readonly ledger: Ledger;
+  readonly legacyPath?: readonly string[];
   readonly name: string;
   readonly parent?: RunEnvironment;
   readonly path: readonly string[];
@@ -266,6 +267,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const {
     config,
     kind = "step",
+    legacyPath,
     ledger,
     name,
     parent,
@@ -277,7 +279,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     workspaces,
   } = deps;
   const pathKey = `${kind}:${JSON.stringify(path)}`;
-  const legacyPathKey = path.join(".");
+  const legacyPathKey = (legacyPath ?? path).join(".");
   const worktreeLedgerKey = `marbles:env-worktree:${pathKey}`;
   const legacyWorktreeLedgerKey = `marbles:env-worktree:${legacyPathKey}`;
   const sandboxLedgerKey = `marbles:env-sandbox:${pathKey}`;

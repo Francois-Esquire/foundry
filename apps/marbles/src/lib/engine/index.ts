@@ -916,20 +916,27 @@ export class Engine {
         ) ?? Promise.resolve()
       );
     }
+    const cancel = options?.cancel ?? false;
+    if (this.#stopping !== undefined) {
+      this.#phase = "stopping";
+      this.#launcher.close(
+        new Error("engine is stopping"),
+        cancel ? undefined : { externalOnly: true }
+      );
+      if (cancel || options?.graceMs !== undefined) {
+        this.#escalateStop?.(cancel, options?.graceMs);
+      }
+      return this.#stopping;
+    }
     if (!this.#running) {
       return Promise.resolve();
     }
     this.#phase = "stopping";
-    const cancel = options?.cancel ?? false;
     this.#launcher.close(
       new Error("engine is stopping"),
       cancel ? undefined : { externalOnly: true }
     );
-    if (this.#stopping === undefined) {
-      this.#stopping = this.#stop(this.#running, cancel, options?.graceMs);
-    } else if (cancel || options?.graceMs !== undefined) {
-      this.#escalateStop?.(cancel, options?.graceMs);
-    }
+    this.#stopping = this.#stop(this.#running, cancel, options?.graceMs);
     return this.#stopping;
   }
 

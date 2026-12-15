@@ -372,7 +372,8 @@ async function runNested(
     ctx.path,
     parentWorkflow,
     inheritedEnv,
-    [...ctx.path, NESTED]
+    [...ctx.path, NESTED],
+    ctx.path
   );
   return await ctx
     .fork(
@@ -690,7 +691,8 @@ async function setupTree(
   path: readonly string[],
   parentWorkflow?: WorkflowScope,
   inheritedEnv?: RunEnvironment,
-  envPath: readonly string[] = path
+  envPath: readonly string[] = path,
+  legacyEnvPath?: readonly string[]
 ): Promise<{
   readonly tree: LockedNode;
   readonly workflowScope: WorkflowScope;
@@ -700,6 +702,7 @@ async function setupTree(
   const environment = bindings.environment?.({
     ...(definition.config === undefined ? {} : { config: definition.config }),
     kind: "workflow",
+    ...(legacyEnvPath === undefined ? {} : { legacyPath: legacyEnvPath }),
     name: definition.name ?? name,
     ...(parentEnv === undefined ? {} : { parent: parentEnv }),
     path: envPath,

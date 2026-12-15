@@ -8,6 +8,7 @@ import { feed, run, step } from "@foundry.sh/marbles";
 import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
+import { MemoryExecutionStore } from "~/lib/executions/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -508,5 +509,68 @@ it("clears internal running state on stop so post-stop calls reject cleanly inst
     await expect(retired.ended).resolves.toBeUndefined();
   } finally {
     await engine.dispose();
+  }
+});
+
+it("keeps concurrent stop() and dispose() waiting until in-flight execution flush finishes", async () => {
+  const store = new MemoryExecutionStore();
+  const flushEntered = deferred();
+  const releaseFlush = deferred();
+  let storeClosed = false;
+  const gatedStore: typeof store = {
+    close: async () => {
+      storeClosed = true;
+      await store.close();
+    },
+    gaps: () => store.gaps(),
+    get: (id) => store.get(id),
+    list: () => store.list(),
+    observe: (id, observation, updatedAt) =>
+      store.observe(id, observation, updatedAt),
+    progress: async (id, progress, updatedAt) => {
+      flushEntered.resolve();
+      await releaseFlush.promise;
+      await store.progress(id, progress, updatedAt);
+    },
+    remove: (ids, removals, updatedAt) =>
+      store.remove(ids, removals, updatedAt),
+  };
+  const engine = testEngine({ executionStore: gatedStore });
+  engine.define({ fn: () => "ok", kind: "step", name: "quick" });
+  await engine.start();
+  try {
+    const launched = await engine.launch<string>("quick", {});
+    expect(await launched.result).toBe("ok");
+    engine.executions.progress(launched.id, "tick");
+    await flushEntered.promise;
+
+    let firstStopped = false;
+    let secondStopped = false;
+    const first = engine.stop().then(() => {
+      firstStopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = engine.stop().then(() => {
+      secondStopped = true;
+    });
+    const disposing = engine.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(firstStopped, "first stop waits for execution flush").toBe(false);
+    expect(
+      secondStopped,
+      "second stop joins in-flight #stopping even after #running is cleared"
+    ).toBe(false);
+    expect(storeClosed, "dispose waits before closing execution store").toBe(
+      false
+    );
+
+    releaseFlush.resolve();
+    await Promise.all([first, second, disposing]);
+    expect(secondStopped).toBe(true);
+    expect(storeClosed).toBe(true);
+  } finally {
+    releaseFlush.resolve();
+    await engine.dispose().catch(() => undefined);
   }
 });
