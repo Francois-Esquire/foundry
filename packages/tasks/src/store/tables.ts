@@ -6,6 +6,7 @@ import {
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import type { JsonObject, TaskId } from "../schema";
 import { TASK_STATUSES } from "../schema";
@@ -32,7 +33,7 @@ export const tasks = sqliteTable(
     primaryKey({ columns: [table.id] }),
     index("tasks_scope_position").on(table.scope, table.position),
     index("tasks_scope_parent").on(table.scope, table.parentId),
-    index("tasks_scope_path").on(table.scope, table.path),
+    uniqueIndex("tasks_scope_path").on(table.scope, table.path),
     index("tasks_scope_status").on(table.scope, table.status),
     index("tasks_parent").on(table.parentId),
   ]
