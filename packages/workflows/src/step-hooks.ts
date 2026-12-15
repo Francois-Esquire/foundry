@@ -1,3 +1,5 @@
+import { isControlSignal } from "./control-signals";
+import { getOwnEntry } from "./own-entry";
 import type { SuspensionState } from "./slices/channels";
 import type { BaseContext, ExecutableConfig } from "./slices/executable";
 import { isSuspendSignal } from "./slices/executable";
@@ -210,7 +212,7 @@ async function runHookBranch<RootI, RootO, I, X extends BaseContext>(
     if (cause && error === cause) {
       return;
     }
-    if (cause && error instanceof Error) {
+    if (cause && error instanceof Error && !isControlSignal(error)) {
       throw attachCause(error, cause);
     }
     throw error;
@@ -266,7 +268,7 @@ export function withStepHooks<I, O, X extends BaseContext = BaseContext>(
 
       const body = requiredChild(ctx.children, bodyPhaseName);
       const bodyKey = [...ctx.path, bodyPhaseName].join(".");
-      const persistedBody = (await ctx.steps)[bodyKey];
+      const persistedBody = getOwnEntry(await ctx.steps, bodyKey);
       let output: O;
 
       try {
@@ -292,6 +294,10 @@ export function withStepHooks<I, O, X extends BaseContext = BaseContext>(
             suspensionHooks,
             error
           );
+          throw error;
+        }
+
+        if (isControlSignal(error)) {
           throw error;
         }
 

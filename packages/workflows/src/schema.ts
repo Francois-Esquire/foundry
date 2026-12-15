@@ -112,6 +112,7 @@ export const WorkflowSnapshotSchema = z.object({
 export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 
 export const SuspensionStateSchema = z.object({
+  bindRequest: z.boolean().optional(),
   correlationId: z.string().optional(),
   kind: z.string().optional(),
   meta: unknownRecord.optional(),
@@ -130,6 +131,7 @@ export const StepSnapshotSchema = z.object({
   completedAt: z.string().optional(),
   durationMs: anyNumber.optional(),
   error: ErrorShapeSchema.optional(),
+  inputDigest: z.string().optional(),
   name: z.string(),
   namespace: z.string(),
   output: z.unknown().optional(),
@@ -163,6 +165,7 @@ export const StepStartedEvent = z.object({
 export const StepCompleteEvent = z.object({
   _tag: z.literal("step.complete"),
   ...lifecycleFields,
+  inputDigest: z.string().optional(),
   value: anyValue,
 });
 export const StepFailedEvent = z.object({

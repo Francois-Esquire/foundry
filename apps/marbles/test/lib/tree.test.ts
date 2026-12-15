@@ -1,4 +1,6 @@
+import { isJsonValue } from "@foundry/workflows";
 import type { ChannelMessage } from "@foundry/workflows/channels";
+import { isSuspendSignal } from "@foundry/workflows/executable";
 import { bail as bailWith } from "@foundry/workflows/types";
 import { Workflow } from "@foundry/workflows/workflow";
 import { afterEach, describe, expect, it } from "vitest";
@@ -200,11 +202,32 @@ describe("trees", () => {
     const flow = workflow("flow", approve({ notes: gather({}) }));
     const { wf } = await launch(flow);
 
-    await wf.run().catch(() => undefined);
+    const signal = await wf.run().then(
+      () => undefined,
+      (error: unknown) => (isSuspendSignal(error) ? error : undefined)
+    );
     expect(wf.status).toBe("suspended");
+    expect(signal).toBeDefined();
     expect(ran).toEqual(["gather", "approve"]);
 
-    await wf.resume("marbles.ask#0", "approve");
+    if (!signal) {
+      throw new Error("Expected approval suspension");
+    }
+    const { suspension } = signal;
+    if (!isJsonValue(suspension.request)) {
+      throw new Error("Expected JSON approval request");
+    }
+    await wf.resumeOccurrence(
+      suspension.stepPath ?? signal.originPath,
+      suspension.name,
+      suspension.occurrence ?? 0,
+      "approve",
+      {
+        bindRequest: true,
+        kind: suspension.kind,
+        request: suspension.request,
+      }
+    );
     await expect(wf.run()).resolves.toBe(true);
     expect(ran).toEqual(["gather", "approve", "approve"]);
   });
