@@ -131,10 +131,10 @@ const pruneOccurrences = async (
   scope: string,
   write: ScheduleWrite
 ) => {
-  const keep = write.maxOccurrencesPerSchedule;
-  if (keep === undefined) {
+  if (write.maxOccurrencesPerSchedule === undefined) {
     return;
   }
+  const keep = Math.max(0, write.maxOccurrencesPerSchedule);
   const touched = new Set((write.occurrences ?? []).map((o) => o.scheduleId));
   for (const scheduleId of touched) {
     const terminal = and(
@@ -154,44 +154,64 @@ const pruneOccurrences = async (
   }
 };
 
-const requireExpectedSchedules = async (
+interface ExpectedCheck<Expected, Body> {
+  readonly bodyOf: (item: Expected) => Body | null;
+  readonly conflictOf: (item: Expected, stored: Body | undefined) => Error;
+  readonly idColumn: SQLiteColumn;
+  readonly idOf: (item: Expected) => string;
+  readonly items: readonly Expected[] | undefined;
+  readonly table:
+    | typeof schedulingSchedules
+    | typeof schedulingCursors
+    | typeof schedulingOccurrences;
+}
+
+const fetchBodiesById = async <Body>(
   transaction: ScheduleTransaction,
+  spec: Pick<ExpectedCheck<unknown, Body>, "idColumn" | "table">,
   scope: string,
-  write: ScheduleWrite
-) => {
-  for (const expected of write.expectedSchedules ?? []) {
-    const [stored] = await transaction
-      .select({ body: schedulingSchedules.body })
-      .from(schedulingSchedules)
-      .where(
-        and(
-          eq(schedulingSchedules.scope, scope),
-          eq(schedulingSchedules.id, expected.id)
-        )
-      );
-    if (canonicalizeJson(stored?.body ?? null) !== canonicalizeJson(expected)) {
-      throw new ScheduleConflictError({ scheduleId: expected.id });
+  ids: readonly string[],
+  maxParameters: number
+): Promise<Map<string, Body>> => {
+  const found = new Map<string, Body>();
+  const uniqueIds = [...new Set(ids)];
+  for (const batch of rowBatches(uniqueIds, 1, maxParameters, 1)) {
+    const rows = await transaction
+      .select({ body: spec.table.body, id: spec.idColumn })
+      .from(spec.table)
+      .where(and(eq(spec.table.scope, scope), inArray(spec.idColumn, batch)));
+    for (const row of rows) {
+      if (typeof row.id === "string") {
+        found.set(row.id, row.body as Body);
+      }
     }
   }
+  return found;
 };
 
-const requireExpectedCursors = async (
+const checkExpected = async <Expected, Body>(
   transaction: ScheduleTransaction,
   scope: string,
-  write: ScheduleWrite
+  maxParameters: number,
+  spec: ExpectedCheck<Expected, Body>
 ) => {
-  for (const expected of write.expectedCursors ?? []) {
-    const [stored] = await transaction
-      .select({ body: schedulingCursors.body })
-      .from(schedulingCursors)
-      .where(
-        and(
-          eq(schedulingCursors.scope, scope),
-          eq(schedulingCursors.scheduleId, expected.scheduleId)
-        )
-      );
-    if (canonicalizeJson(stored?.body ?? null) !== canonicalizeJson(expected)) {
-      throw new CursorConflictError({ scheduleId: expected.scheduleId });
+  if (spec.items === undefined || spec.items.length === 0) {
+    return;
+  }
+  const storedById = await fetchBodiesById<Body>(
+    transaction,
+    spec,
+    scope,
+    spec.items.map(spec.idOf),
+    maxParameters
+  );
+  for (const expected of spec.items) {
+    const stored = storedById.get(spec.idOf(expected));
+    if (
+      canonicalizeJson(stored ?? null) !==
+      canonicalizeJson(spec.bodyOf(expected))
+    ) {
+      throw spec.conflictOf(expected, stored);
     }
   }
 };
@@ -202,8 +222,40 @@ const writeRecords = async (
   write: ScheduleWrite,
   maxParameters: number
 ) => {
-  await requireExpectedSchedules(transaction, scope, write);
-  await requireExpectedCursors(transaction, scope, write);
+  await checkExpected<Schedule, Schedule>(transaction, scope, maxParameters, {
+    bodyOf: (expected) => expected,
+    conflictOf: (expected) =>
+      new ScheduleConflictError({ scheduleId: expected.id }),
+    idColumn: schedulingSchedules.id,
+    idOf: (expected) => expected.id,
+    items: write.expectedSchedules,
+    table: schedulingSchedules,
+  });
+  await checkExpected<ScheduleCursor, ScheduleCursor>(
+    transaction,
+    scope,
+    maxParameters,
+    {
+      bodyOf: (expected) => expected,
+      conflictOf: (expected) =>
+        new CursorConflictError({ scheduleId: expected.scheduleId }),
+      idColumn: schedulingCursors.scheduleId,
+      idOf: (expected) => expected.scheduleId,
+      items: write.expectedCursors,
+      table: schedulingCursors,
+    }
+  );
+  await checkExpected(transaction, scope, maxParameters, {
+    bodyOf: (expected) => expected.occurrence,
+    conflictOf: (expected, stored: Occurrence | undefined) =>
+      new CursorConflictError({
+        scheduleId: stored?.scheduleId ?? expected.occurrence?.scheduleId ?? "",
+      }),
+    idColumn: schedulingOccurrences.id,
+    idOf: (expected) => expected.id,
+    items: write.expectedOccurrences,
+    table: schedulingOccurrences,
+  });
   await removeSchedules(transaction, scope, write.removed ?? [], maxParameters);
   await upsert(
     transaction,
@@ -294,59 +346,65 @@ export const makeSqliteScheduleStore = (
             .returning({ id: schedulingOccurrences.id });
           return inserted.length > 0;
         }
-        return await database.transaction(async (transaction) => {
-          if (exclusive) {
-            const [other] = await transaction
-              .select({ id: schedulingOccurrences.id })
-              .from(schedulingOccurrences)
-              .where(
-                and(
-                  eq(schedulingOccurrences.scope, scope),
-                  eq(schedulingOccurrences.scheduleId, occurrence.scheduleId),
-                  eq(schedulingOccurrences.state, "claimed"),
-                  ne(schedulingOccurrences.id, occurrence.id)
+        return await database.transaction(
+          async (transaction) => {
+            if (exclusive) {
+              const [other] = await transaction
+                .select({ id: schedulingOccurrences.id })
+                .from(schedulingOccurrences)
+                .where(
+                  and(
+                    eq(schedulingOccurrences.scope, scope),
+                    eq(schedulingOccurrences.scheduleId, occurrence.scheduleId),
+                    eq(schedulingOccurrences.state, "claimed"),
+                    ne(schedulingOccurrences.id, occurrence.id)
+                  )
                 )
-              )
-              .limit(1);
-            if (other !== undefined) {
+                .limit(1);
+              if (other !== undefined) {
+                return false;
+              }
+            }
+            if (replacing === undefined) {
+              const inserted = await transaction
+                .insert(schedulingOccurrences)
+                .values(occurrenceRow(scope, occurrence))
+                .onConflictDoNothing()
+                .returning({ id: schedulingOccurrences.id });
+              return inserted.length > 0;
+            }
+            const where = and(
+              eq(schedulingOccurrences.scope, scope),
+              eq(schedulingOccurrences.id, occurrence.id)
+            );
+            const [stored] = await transaction
+              .select({ body: schedulingOccurrences.body })
+              .from(schedulingOccurrences)
+              .where(where);
+            if (
+              stored === undefined ||
+              canonicalizeJson(stored.body) !== canonicalizeJson(replacing)
+            ) {
               return false;
             }
-          }
-          if (replacing === undefined) {
-            const inserted = await transaction
-              .insert(schedulingOccurrences)
-              .values(occurrenceRow(scope, occurrence))
-              .onConflictDoNothing()
-              .returning({ id: schedulingOccurrences.id });
-            return inserted.length > 0;
-          }
-          const where = and(
-            eq(schedulingOccurrences.scope, scope),
-            eq(schedulingOccurrences.id, occurrence.id)
-          );
-          const [stored] = await transaction
-            .select({ body: schedulingOccurrences.body })
-            .from(schedulingOccurrences)
-            .where(where);
-          if (
-            stored === undefined ||
-            canonicalizeJson(stored.body) !== canonicalizeJson(replacing)
-          ) {
-            return false;
-          }
-          await transaction
-            .update(schedulingOccurrences)
-            .set({ body: occurrence, state: occurrence.state.kind })
-            .where(where);
-          return true;
-        });
+            await transaction
+              .update(schedulingOccurrences)
+              .set({ body: occurrence, state: occurrence.state.kind })
+              .where(where);
+            return true;
+          },
+          { behavior: "immediate" }
+        );
       }),
     commit: (write) =>
       guarded(() =>
-        database.transaction(async (transaction) => {
-          await writeRecords(transaction, scope, write, maxParameters);
-          await options.onCommit?.(transaction, write);
-        })
+        database.transaction(
+          async (transaction) => {
+            await writeRecords(transaction, scope, write, maxParameters);
+            await options.onCommit?.(transaction, write);
+          },
+          { behavior: "immediate" }
+        )
       ),
     getCursor: (id) =>
       first(
@@ -453,25 +511,31 @@ export const makeSqliteScheduleStore = (
           );
         return row?.soonest ?? undefined;
       }),
-    releaseClaim: (id, owner) =>
+    releaseClaim: (id, owner, expected) =>
       run(() =>
-        database.transaction(async (transaction) => {
-          const where = and(
-            eq(schedulingOccurrences.scope, scope),
-            eq(schedulingOccurrences.id, id)
-          );
-          const [stored] = await transaction
-            .select({ body: schedulingOccurrences.body })
-            .from(schedulingOccurrences)
-            .where(where);
-          const state = stored?.body.state;
-          if (
-            state?.kind === "claimed" &&
-            sameInstance(state.lease.owner, owner)
-          ) {
-            await transaction.delete(schedulingOccurrences).where(where);
-          }
-        })
+        database.transaction(
+          async (transaction) => {
+            const where = and(
+              eq(schedulingOccurrences.scope, scope),
+              eq(schedulingOccurrences.id, id)
+            );
+            const [stored] = await transaction
+              .select({ body: schedulingOccurrences.body })
+              .from(schedulingOccurrences)
+              .where(where);
+            const state = stored?.body.state;
+            if (
+              stored !== undefined &&
+              state?.kind === "claimed" &&
+              sameInstance(state.lease.owner, owner) &&
+              (expected === undefined ||
+                canonicalizeJson(stored.body) === canonicalizeJson(expected))
+            ) {
+              await transaction.delete(schedulingOccurrences).where(where);
+            }
+          },
+          { behavior: "immediate" }
+        )
       ),
   };
 };
