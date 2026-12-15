@@ -1,6 +1,16 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  rm,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { hasErrorCode, writeFileAtomic } from "@foundry/lib/node/atomic-file";
 
 import { defineProvider } from "../provider";
 import type { Reading } from "../snapshot";
@@ -108,12 +118,64 @@ const usageEnvOf = (
   return result;
 };
 
+const TEMP_DIR_PREFIX = "foundry-agy-usage-";
+const STALE_TEMP_DIR_MS = 15 * 60 * 1000;
+
+const OPEN_READ_NOFOLLOW_FLAGS =
+  // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require bitwise OR.
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+
 const copyPrivateFile = async (
   source: string,
   destination: string
 ): Promise<void> => {
-  await copyFile(source, destination);
-  await chmod(destination, 0o600);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(source, OPEN_READ_NOFOLLOW_FLAGS);
+  } catch (error) {
+    if (hasErrorCode(error, "ELOOP")) {
+      throw new Error(
+        `Refusing to copy non-regular Antigravity credential file: ${source}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw new Error(
+        `Refusing to copy non-regular Antigravity credential file: ${source}`
+      );
+    }
+    const content = await handle.readFile();
+    await writeFileAtomic(destination, content, { mode: 0o600 });
+  } finally {
+    await handle.close();
+  }
+};
+
+const sweepStaleTempDirs = async (): Promise<void> => {
+  const root = tmpdir();
+  const entries = await readdir(root).catch(() => []);
+  const cutoff = Date.now() - STALE_TEMP_DIR_MS;
+  await Promise.all(
+    entries
+      .filter((name) => name.startsWith(TEMP_DIR_PREFIX))
+      .map(async (name) => {
+        const candidate = join(root, name);
+        const info = await lstat(candidate).catch(() => undefined);
+        if (
+          info?.isDirectory() &&
+          !info.isSymbolicLink() &&
+          info.mtimeMs <= cutoff
+        ) {
+          await rm(candidate, { force: true, recursive: true }).catch(
+            () => undefined
+          );
+        }
+      })
+  );
 };
 
 const readScopedAntigravityLimits = async (params: {
@@ -124,6 +186,7 @@ const readScopedAntigravityLimits = async (params: {
   readonly spawn: SpawnAntigravity;
   readonly timeoutMs: number;
 }): Promise<Reading> => {
+  await sweepStaleTempDirs();
   const acpOAuthToken = join(
     params.configDir,
     "antigravity-acp",
@@ -149,7 +212,7 @@ const readScopedAntigravityLimits = async (params: {
     return { limits: [], unsupported: SIGN_IN_REQUIRED_MESSAGE };
   }
 
-  const tempHome = await mkdtemp(join(tmpdir(), "foundry-agy-usage-"));
+  const tempHome = await mkdtemp(join(tmpdir(), TEMP_DIR_PREFIX));
   try {
     await chmod(tempHome, 0o700);
     const isolatedGemini = join(tempHome, ".gemini");

@@ -225,10 +225,19 @@ function approvedApproval(
   };
 }
 
+export type InvalidApprovalResponseReason =
+  | "already_executed"
+  | "already_responded"
+  | "duplicate_in_turn"
+  | "no_pending_request";
+
 export class InvalidApprovalResponseError extends Error {
-  constructor(message: string) {
+  readonly reason?: InvalidApprovalResponseReason;
+
+  constructor(message: string, reason?: InvalidApprovalResponseReason) {
     super(message);
     this.name = "InvalidApprovalResponseError";
+    this.reason = reason;
   }
 }
 
@@ -257,12 +266,14 @@ export function validateApprovalResponse(
 
   if (!request) {
     throw new InvalidApprovalResponseError(
-      `No pending approval request for approvalId "${response.approvalId}"`
+      `No pending approval request for approvalId "${response.approvalId}"`,
+      "no_pending_request"
     );
   }
   if (hasExistingResponse) {
     throw new InvalidApprovalResponseError(
-      `Approval "${response.approvalId}" already has a response`
+      `Approval "${response.approvalId}" already has a response`,
+      "already_responded"
     );
   }
 
@@ -273,7 +284,8 @@ export function validateApprovalResponse(
   );
   if (alreadyExecuted) {
     throw new InvalidApprovalResponseError(
-      `Tool call "${request.toolCallId}" already executed`
+      `Tool call "${request.toolCallId}" already executed`,
+      "already_executed"
     );
   }
 }

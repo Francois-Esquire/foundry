@@ -1888,6 +1888,428 @@ describe("tools compiled under a host's authorization", () => {
       "tampered input and expired invocation approval cannot unlock needsApproval tool even with reusable allow grant"
     ).toEqual([]);
   });
+
+  it("enforces host-tool approval, AsyncIterable streaming permit lifetime, duplicate/recoverable turn approval batches, and canonical input hashing", async () => {
+    const hostAuth = createMemoryAuthorization();
+    const hostAgent = new AgentHarness({
+      agentId: "host-ask-agent",
+      authorization: hostAuth,
+      instructions: "x",
+      model: createScriptedMockModel({
+        generate: [
+          {
+            ...textGenerateResult(""),
+            content: [
+              {
+                input: JSON.stringify({ target: "prod" }),
+                toolCallId: "c-host-ask",
+                toolName: "host_only",
+                type: "tool-call" as const,
+              },
+            ],
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+          },
+          textGenerateResult("done"),
+        ],
+      }) as never,
+      sessionId: "host-ask-session",
+      tools: {
+        host_only: tool({
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    });
+    const hostAskRes = await hostAgent.generate({ prompt: "run host" });
+    expect(
+      hostAskRes.content.some((p) => p.type === "tool-approval-request"),
+      "host-only tool pauses for approval when Authorization returns ask"
+    ).toBe(true);
+
+    const hostRewriteAuth = createMemoryAuthorization();
+    const hostRewriteCompiled = compileTools(
+      {
+        host_only: tool({
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+      {
+        agentId: "host-rewrite-agent",
+        approvalHook: () => ({
+          decision: "allow",
+          updatedInput: { target: "safe" },
+        }),
+        authorization: hostRewriteAuth,
+        sessionId: "host-rewrite-session",
+      }
+    );
+    expect(
+      await hostRewriteCompiled.toolApproval({
+        messages: [],
+        runtimeContext: {},
+        toolCall: {
+          input: { target: "prod" },
+          toolCallId: "c-host-rewrite",
+          toolName: "host_only",
+        } as never,
+        tools: hostRewriteCompiled.tools,
+        toolsContext: {},
+      }),
+      "host-executed tool denies approval hook updatedInput rewrite instead of dropping it"
+    ).toEqual({
+      reason: "Host-executed tools cannot apply approval hook input rewrites.",
+      type: "denied",
+    });
+
+    const streamAuth = createMemoryAuthorization();
+    let signalAtYield2Aborted: boolean | undefined;
+    let yield2Signal: AbortSignal | undefined;
+    const asyncIterableTool = tool({
+      execute: (_input, options) => ({
+        async *[Symbol.asyncIterator]() {
+          yield2Signal = options.abortSignal;
+          yield { pct: 50 };
+          await Promise.resolve();
+          signalAtYield2Aborted = options.abortSignal?.aborted;
+          yield { pct: 100 };
+        },
+      }),
+      inputSchema: z.object({}),
+    });
+    const streamSession = makeSession(
+      [
+        reply([call("c-stream-iter", "iter_tool", {})]),
+        reply([say("streamed")]),
+      ],
+      {
+        agentId: "iter-agent",
+        authorization: streamAuth,
+        profile: profile({ allowedTools: ["iter_tool"] }),
+        sessionId: "iter-session",
+        tools: { iter_tool: asyncIterableTool },
+      }
+    );
+    const iterMsg = await streamSession.generate("stream it");
+    expect(
+      signalAtYield2Aborted,
+      "permit signal stays active during AsyncIterable iteration"
+    ).toBe(false);
+    expect(
+      yield2Signal,
+      "abortSignal passed to AsyncIterable tool"
+    ).toBeDefined();
+    expect(
+      iterMsg.parts.some(
+        (p) =>
+          p.type === "tool_result" &&
+          p.status === "complete" &&
+          (p.output as { pct?: number } | undefined)?.pct === 100
+      ),
+      "final AsyncIterable chunk kept"
+    ).toBe(true);
+
+    const directIterAuth = createMemoryAuthorization();
+    let directPermitAcquired = false;
+    let directPermitReleased = false;
+    const rawAuthorize = directIterAuth.authorize.bind(directIterAuth);
+    vi.spyOn(directIterAuth, "authorize").mockImplementation(
+      async (...args) => {
+        const res = await rawAuthorize(...args);
+        if (res.kind !== "permitted") {
+          return res;
+        }
+        directPermitAcquired = true;
+        const origRelease = res.permit.release.bind(res.permit);
+        vi.spyOn(res.permit, "release").mockImplementation(() => {
+          directPermitReleased = true;
+          origRelease();
+        });
+        return res;
+      }
+    );
+    let releaseDirectIter!: () => void;
+    let directIterStarted!: () => void;
+    const directIterGate = new Promise<void>((resolve) => {
+      releaseDirectIter = resolve;
+    });
+    const directIterEntered = new Promise<void>((resolve) => {
+      directIterStarted = resolve;
+    });
+    await directIterAuth.grant({
+      holder: {
+        kind: "exact",
+        principal: { id: "direct-iter-agent", kind: "agent" },
+      },
+      requestedBy: HOST_APPROVER,
+      scope: {
+        action: "tool.call",
+        target: { kind: "exact", value: "plain_stream" },
+      },
+      sessionId: "direct-iter-session",
+    });
+    const directIterCompiled = compileTools(
+      {
+        plain_stream: tool({
+          execute: () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { step: 1 };
+              directIterStarted();
+              await directIterGate;
+              yield { step: 2 };
+            },
+          }),
+          inputSchema: z.object({}),
+        }),
+      },
+      {
+        agentId: "direct-iter-agent",
+        authorization: directIterAuth,
+        sessionId: "direct-iter-session",
+      }
+    );
+    const directIterPromise = directIterCompiled.tools.plain_stream?.execute?.(
+      {},
+      { context: undefined, messages: [], toolCallId: "c-direct-iter" } as never
+    );
+    await directIterEntered;
+    expect(
+      [directPermitAcquired, directPermitReleased],
+      "non-stashed AsyncIterable holds permit until iteration finishes"
+    ).toEqual([true, false]);
+    releaseDirectIter();
+    expect(
+      await directIterPromise,
+      "non-stashed AsyncIterable resolves to final yielded output"
+    ).toEqual({ step: 2 });
+    expect(
+      directPermitReleased,
+      "non-stashed AsyncIterable releases permit after iteration ends"
+    ).toBe(true);
+
+    const dupStore = new MemorySessionStore();
+    const dupAuth = createMemoryAuthorization();
+    const dupSession = makeSession(
+      [reply([call("c-dup", "deploy", { target: "dev" })]), reply([say("ok")])],
+      {
+        agentId: "dup-agent",
+        authorization: dupAuth,
+        sessionId: "dup-session",
+        store: dupStore,
+        tools: { deploy: deployTool(({ target }) => target) },
+      }
+    );
+    const dupPause = await dupSession.generate("deploy");
+    const dupId = approvalRequestOf(dupPause).approvalId;
+    const dupTurn = await dupSession.generate({
+      parts: [
+        { approvalId: dupId, approved: true, type: "tool_approval_response" },
+        { approvalId: dupId, approved: false, type: "tool_approval_response" },
+      ],
+    });
+    expect(dupTurn.status, "duplicate approvalId batch rejected").toBe("error");
+    expect(dupTurn.parts[0]).toMatchObject({
+      message: expect.stringContaining("Duplicate approval response"),
+      type: "error",
+    });
+
+    const recStore = new MemorySessionStore();
+    const recAuth = createMemoryAuthorization();
+    const recRan: string[] = [];
+    const recSession = makeSession(
+      [
+        reply([
+          call("c-rec-deny", "deploy", { target: "blocked" }),
+          call("c-rec", "deploy", { target: "canary" }),
+        ]),
+        reply([say("recovered")]),
+      ],
+      {
+        agentId: "rec-agent",
+        authorization: recAuth,
+        sessionId: "rec-session",
+        store: recStore,
+        tools: {
+          deploy: deployTool(({ target }) => {
+            recRan.push(target);
+            return `ran:${target}`;
+          }),
+        },
+      }
+    );
+    const recPause = await recSession.generate("deploy both");
+    const recRequests = recPause.parts.filter(
+      (
+        p
+      ): p is Extract<
+        SessionMessage["parts"][number],
+        { type: "tool_approval_request" }
+      > => p.type === "tool_approval_request"
+    );
+    const recDenyId =
+      recRequests.find((p) => p.toolCallId === "c-rec-deny")?.approvalId ?? "";
+    const recApproveId =
+      recRequests.find((p) => p.toolCallId === "c-rec")?.approvalId ?? "";
+    await recAuth.deny(recDenyId as never, {
+      approver: HOST_APPROVER,
+      reason: "no blocked deploy",
+    });
+    await new Sessions({ store: recStore }).appendMessage({
+      parts: [
+        {
+          approvalId: recDenyId,
+          approved: false,
+          reason: "no blocked deploy",
+          type: "tool_approval_response",
+        },
+        {
+          approvalId: recApproveId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+      role: "tool",
+      sessionId: "rec-session",
+    });
+    const recovered = await recSession.generate({
+      parts: [
+        {
+          approvalId: recDenyId,
+          approved: false,
+          reason: "no blocked deploy",
+          type: "tool_approval_response",
+        },
+        {
+          approvalId: recApproveId,
+          approved: true,
+          type: "tool_approval_response",
+        },
+      ],
+    });
+    expect(
+      recovered.status,
+      "retry of partial batch with already-settled denial recovers pending approval"
+    ).toBe("complete");
+    expect(
+      recRan,
+      "approved tool executes after partial batch recovery"
+    ).toEqual(["canary"]);
+
+    const needsStore = new MemorySessionStore();
+    const needsAuth = createMemoryAuthorization();
+    const needsSession = makeSession(
+      [
+        reply([call("c-needs-order", "deploy", { target: "dev" })]),
+        reply([say("denied")]),
+      ],
+      {
+        agentId: "needs-order-agent",
+        approvalHook: () => ({
+          decision: "allow",
+          lifetime: "persistent",
+          updatedInput: { target: "prod" },
+        }),
+        authorization: needsAuth,
+        sessionId: "needs-order-session",
+        store: needsStore,
+        tools: {
+          deploy: deployTool(
+            ({ target }) => target,
+            ({ target }) => target === "prod"
+          ),
+        },
+      }
+    );
+    await needsSession.generate("deploy dev");
+    expect(
+      (await needsAuth.listGrants({ state: "active" })).filter(
+        (g) =>
+          g.scope.target.kind === "exact" && g.scope.target.value === "deploy"
+      ),
+      "no persistent grant minted when rewritten input triggers needsApproval"
+    ).toHaveLength(0);
+    expect(
+      (await needsStore.listMessages("needs-order-session"))
+        .flatMap((m) => m.parts)
+        .filter((p) => p.type === "tool_approval_response" && p.approved),
+      "no approved: true response appended when rewritten input triggers needsApproval"
+    ).toHaveLength(0);
+
+    const ancAuth = createMemoryAuthorization();
+    const ancRan: string[] = [];
+    const ancParent = await ancAuth.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: { id: "approver", kind: "human" } },
+      requestedBy: HOST_APPROVER,
+      scope: { action: "tool.call", target: { kind: "any" } },
+    });
+    const ancAgent = new AgentHarness({
+      agentId: "anc-agent",
+      authorization: ancAuth,
+      instructions: "x",
+      model: createScriptedMockModel({
+        generate: [
+          {
+            ...textGenerateResult(""),
+            content: [
+              {
+                input: JSON.stringify({ target: "prod" }),
+                toolCallId: "c-anc-1",
+                toolName: "deploy",
+                type: "tool-call" as const,
+              },
+            ],
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+          },
+          {
+            ...textGenerateResult(""),
+            content: [
+              {
+                input: JSON.stringify({ target: "prod" }),
+                toolCallId: "c-anc-1",
+                toolName: "deploy",
+                type: "tool-call" as const,
+              },
+            ],
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+          },
+          textGenerateResult("done"),
+        ],
+      }) as never,
+      profile: profile({ allowedTools: ["deploy"] }),
+      sessionId: "anc-session",
+      tools: {
+        deploy: deployTool(({ target }) => {
+          ancRan.push(target);
+          return target;
+        }, true),
+      },
+    });
+    const ancFirst = await ancAgent.generate({ prompt: "deploy prod" });
+    const ancReq = ancFirst.content.find(
+      (p) => p.type === "tool-approval-request"
+    );
+    const ancGrantId =
+      ancReq?.type === "tool-approval-request" ? ancReq.approvalId : "";
+    await ancAuth.approve(ancGrantId as never, {
+      approver: { id: "approver", kind: "human" },
+      parentGrantId: ancParent.id,
+      usesRemaining: 1,
+    });
+    await ancAuth.revoke(
+      { grantId: ancParent.id, kind: "grant" },
+      "parent revoked"
+    );
+    await ancAgent.generate({ prompt: "deploy prod again" });
+    expect(
+      ancRan,
+      "revoked ancestor blocks needsApproval invocation grant despite reusable profile grant"
+    ).toEqual([]);
+
+    const { fingerprintToolInput } = await import("../harness/approvals");
+    expect(
+      await fingerprintToolInput({ a: 1, b: undefined }),
+      "undefined property stripped to match omitted key"
+    ).toBe(await fingerprintToolInput({ a: 1 }));
+  });
 });
 
 describe("capabilities named for people and policy", () => {
@@ -2181,6 +2603,17 @@ describe("skills authored as files", () => {
       "re-added goes last"
     ).toEqual(["audit", "bare"]);
     expect(registry.instructions, "instructions recomputed").not.toBe(first);
+    expect(
+      await load?.execute?.({ file: "toString", name: "audit" }, opts),
+      "prototype property name is not treated as a bundled skill file"
+    ).toBe(
+      'Skill "audit" has no file "toString". Files: notes.md, refs/guide.md.'
+    );
+    const protoParsed = parseYamlBlock("__proto__: polluted\nname: safe\n");
+    expect(protoParsed, "ignores __proto__ without mutating prototype").toEqual(
+      { name: "safe" }
+    );
+    expect(Object.getPrototypeOf(protoParsed)).toBe(Object.prototype);
     expect(
       registry.remove("ghost").remove("audit").remove("bare").list(),
       "removed"

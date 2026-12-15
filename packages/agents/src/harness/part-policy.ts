@@ -136,7 +136,7 @@ export async function applyPartPolicy<P extends SessionPart>(
     const finalBytes = serializedPartBytes(externalized);
     if (finalBytes > maxPartBytes) {
       throw new RangeError(
-        `externalizePart returned a part of ${finalBytes} bytes, exceeding maxPartBytes (${maxPartBytes}).`
+        `maxPartBytes (${maxPartBytes}) exceeded by externalizePart (${finalBytes} bytes).`
       );
     }
     return externalized as P;
@@ -145,7 +145,7 @@ export async function applyPartPolicy<P extends SessionPart>(
   const finalBytes = serializedPartBytes(truncated);
   if (finalBytes > maxPartBytes) {
     throw new RangeError(
-      `Part of type "${current.type}" cannot fit within maxPartBytes (${maxPartBytes}); minimum serialized size is ${finalBytes} bytes.`
+      `maxPartBytes (${maxPartBytes}) cannot fit "${current.type}" part; minimum serialized size is ${finalBytes} bytes.`
     );
   }
   return truncated as P;
@@ -175,7 +175,7 @@ function assertPreservedPartIdentity(
     replacement.toolCallId !== original.toolCallId
   ) {
     throw new TypeError(
-      `${source} must preserve toolCallId "${original.toolCallId}".`
+      `toolCallId "${original.toolCallId}" must be preserved by ${source}.`
     );
   }
   if (
@@ -184,7 +184,7 @@ function assertPreservedPartIdentity(
     replacement.approvalId !== original.approvalId
   ) {
     throw new TypeError(
-      `${source} must preserve approvalId "${original.approvalId}".`
+      `approvalId "${original.approvalId}" must be preserved by ${source}.`
     );
   }
   if (
@@ -193,7 +193,7 @@ function assertPreservedPartIdentity(
     toolResultStatus(replacement) !== toolResultStatus(original)
   ) {
     throw new TypeError(
-      `${source} must preserve tool_result status "${toolResultStatus(original)}".`
+      `Must preserve tool_result status "${toolResultStatus(original)}".`
     );
   }
 }

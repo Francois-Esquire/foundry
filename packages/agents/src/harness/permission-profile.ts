@@ -2,9 +2,11 @@ import type {
   AddRestrictionInput,
   Authorization,
   ConstraintBound,
+  Grant,
   IssueGrantInput,
   Principal,
   PrincipalMatcher,
+  Restriction,
   RestrictionId,
   Scope,
 } from "@foundry/authorization";
@@ -14,6 +16,7 @@ import {
 } from "@foundry/authorization";
 import type { HarnessPermissionProfile } from "@foundry/core/agents";
 import { validateHarnessProfile } from "@foundry/core/agents";
+import { canonicalizeJson } from "@foundry/lib/json";
 import {
   AGENT_SUBJECT_NAMESPACE,
   agentPrincipal,
@@ -104,16 +107,29 @@ export function compileHarnessRule(rule: string): Scope {
   const pattern = rule.slice(opening + 1, -1);
   let bound: ConstraintBound;
   if (pattern.endsWith(":*")) {
-    bound = { op: "commandPrefix", value: pattern.slice(0, -2) };
+    const prefix = pattern.slice(0, -2).trimEnd();
+    if (prefix.includes("*")) {
+      throw new Error(
+        "Harness command rules support only a trailing wildcard."
+      );
+    }
+    if (prefix.trim().length === 0) {
+      throw new Error(`Invalid harness permission rule: ${rule}`);
+    }
+    bound = { op: "commandPrefix", value: prefix };
   } else if (pattern.endsWith("*")) {
     if (pattern.slice(0, -1).includes("*")) {
       throw new Error(
         "Harness command rules support only a trailing wildcard."
       );
     }
+    const prefix = pattern.replace(WILDCARD, "").trimEnd();
+    if (prefix.trim().length === 0) {
+      throw new Error(`Invalid harness permission rule: ${rule}`);
+    }
     bound = {
       op: "commandPrefix",
-      value: pattern.replace(WILDCARD, "").trimEnd(),
+      value: prefix,
     };
   } else {
     bound = { op: "eq", value: pattern };
@@ -121,18 +137,143 @@ export function compileHarnessRule(rule: string): Scope {
   return { action: "tool.call", constraints: { command: bound }, target };
 }
 
-const keyPrefixOf = (o: {
+function appendMcpSplitScopes(
+  candidate: string,
+  seen: Set<string>,
+  scopes: Scope[]
+): void {
+  let sep = candidate.indexOf("__");
+  while (sep !== -1) {
+    if (sep > 0 && sep + 2 < candidate.length) {
+      const serverId = candidate.slice(0, sep);
+      const tool = candidate.slice(sep + 2);
+      const key = `${serverId}\0${tool}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        scopes.push({
+          action: "mcp.tool",
+          constraints: { tool: { op: "eq", value: tool } },
+          target: { kind: "exact", value: serverId },
+        });
+      }
+    }
+    sep = candidate.indexOf("__", sep + 2);
+  }
+}
+
+function compileHarnessRuleScopes(rule: string): readonly Scope[] {
+  const baseScope = compileHarnessRule(rule);
+  const trimmed = rule.trim();
+  if (trimmed.includes("(") || !trimmed.includes("__")) {
+    return [baseScope];
+  }
+  const scopes: Scope[] = [baseScope];
+  const seen = new Set<string>();
+  appendMcpSplitScopes(trimmed, seen, scopes);
+  if (trimmed.startsWith("mcp__")) {
+    appendMcpSplitScopes(trimmed.slice(5), seen, scopes);
+  }
+  return scopes;
+}
+
+interface ProfileKeyOptions {
   readonly agentGeneration?: number;
   readonly agentId: string;
   readonly sessionId: string;
-}): string =>
+}
+
+const keyPrefixOf = (o: ProfileKeyOptions): string =>
+  `harness-profile:${encodeURIComponent(o.sessionId)}:${encodeURIComponent(o.agentId)}:${o.agentGeneration ?? ""}`;
+
+const legacyKeyPrefixOf = (o: ProfileKeyOptions): string =>
   `harness-profile:${o.sessionId}:${o.agentId}:${o.agentGeneration ?? ""}`;
 
-export const harnessProfileDenyPrefix = (options: {
-  readonly agentGeneration?: number;
-  readonly agentId: string;
-  readonly sessionId: string;
-}): string => `${keyPrefixOf(options)}:deny:`;
+function eqBoundMatches(
+  bound: ConstraintBound | undefined,
+  expected: string | number
+): boolean {
+  return bound?.op === "eq" && bound.value === expected;
+}
+
+function restrictionBelongsToProfile(
+  restriction: Pick<Restriction, "holder">,
+  options: ProfileKeyOptions
+): boolean {
+  const { holder } = restriction;
+  if (
+    holder?.kind !== "match" ||
+    holder.principalKind !== AGENT_SUBJECT_NAMESPACE
+  ) {
+    return false;
+  }
+  const attrs = holder.attributes;
+  if (
+    !(
+      eqBoundMatches(attrs?.sessionId, options.sessionId) &&
+      eqBoundMatches(attrs?.agentId, options.agentId)
+    )
+  ) {
+    return false;
+  }
+  return options.agentGeneration === undefined
+    ? attrs?.agentGeneration === undefined
+    : eqBoundMatches(attrs?.agentGeneration, options.agentGeneration);
+}
+
+const harnessProfileDenyPrefix = (options: ProfileKeyOptions): string =>
+  `${keyPrefixOf(options)}:deny:`;
+
+export function isOwnedHarnessProfileRestriction(
+  restriction: Pick<Restriction, "holder" | "id">,
+  options: ProfileKeyOptions
+): boolean {
+  const encodedPrefix = harnessProfileDenyPrefix(options);
+  if (restriction.id.startsWith(encodedPrefix)) {
+    return true;
+  }
+  const legacyPrefix = `${legacyKeyPrefixOf(options)}:deny:`;
+  return (
+    legacyPrefix !== encodedPrefix &&
+    restriction.id.startsWith(legacyPrefix) &&
+    restrictionBelongsToProfile(restriction, options)
+  );
+}
+
+function grantBelongsToProfile(
+  grant: Pick<Grant, "holder" | "sessionId">,
+  options: ProfileKeyOptions
+): boolean {
+  const expectedVersion =
+    options.agentGeneration === undefined
+      ? undefined
+      : String(options.agentGeneration);
+  return (
+    grant.sessionId === options.sessionId &&
+    grant.holder.kind === "exact" &&
+    grant.holder.principal.kind === AGENT_SUBJECT_NAMESPACE &&
+    grant.holder.principal.id === options.agentId &&
+    grant.holder.principal.version === expectedVersion
+  );
+}
+
+function isOwnedProfileGrant(
+  grant: Pick<Grant, "holder" | "issuanceKey" | "sessionId">,
+  options: ProfileKeyOptions
+): boolean {
+  if (grant.issuanceKey === undefined) {
+    return false;
+  }
+  const encodedPrefix = `${keyPrefixOf(options)}:allow:`;
+  if (grant.issuanceKey.startsWith(encodedPrefix)) {
+    return true;
+  }
+  const legacyPrefix = `${legacyKeyPrefixOf(options)}:allow:`;
+  return (
+    legacyPrefix !== encodedPrefix &&
+    grant.issuanceKey.startsWith(legacyPrefix) &&
+    grantBelongsToProfile(grant, options)
+  );
+}
 
 export function compileHarnessProfile(
   profile: HarnessPermissionProfile,
@@ -158,44 +299,53 @@ export function compileHarnessProfile(
     principalKind: AGENT_SUBJECT_NAMESPACE,
   };
   const keyPrefix = keyPrefixOf(options);
-  const restrictions: AddRestrictionInput[] = profile.disallowedTools.map(
-    (rule, index) => ({
-      holder: restrictionHolder,
-      id: restrictionId(`${keyPrefix}:deny:${index}:${rule}`),
-      kind: "deny",
-      reason: "Denied by harness profile.",
-      scope: compileHarnessRule(rule),
-    })
+  const restrictions: AddRestrictionInput[] = profile.disallowedTools.flatMap(
+    (rule, index) =>
+      compileHarnessRuleScopes(rule).map((scope, scopeIndex) => ({
+        holder: restrictionHolder,
+        id: restrictionId(
+          scopeIndex === 0
+            ? `${keyPrefix}:deny:${index}:${rule}`
+            : `${keyPrefix}:deny:${index}:${scopeIndex}:${rule}`
+        ),
+        kind: "deny" as const,
+        reason: "Denied by harness profile.",
+        scope,
+      }))
   );
   const scopedSkillDefaults = defaultSkillToolLists.has(profile.allowedTools);
-  const grants: IssueGrantInput[] = profile.allowedTools.map((rule, index) => {
-    const baseScope = compileHarnessRule(rule);
-    return {
-      canDelegate: true,
-      holder,
-      issuanceKey: `${keyPrefix}:allow:${scopedSkillDefaults ? "skill:" : ""}${index}:${rule}`,
-      issuer: HOST_APPROVER,
-      reason: `Allowed by harness profile rule "${rule}".`,
-      requestedBy,
-      scope: scopedSkillDefaults
-        ? {
-            ...baseScope,
-            constraints: {
-              ...baseScope.constraints,
-              source: { op: "eq", value: "skill" },
-            },
-          }
-        : baseScope,
-      sessionId: options.sessionId,
-    };
-  });
+  const grants: IssueGrantInput[] = profile.allowedTools.flatMap(
+    (rule, index) =>
+      compileHarnessRuleScopes(rule).map((baseScope, scopeIndex) => ({
+        canDelegate: true,
+        holder,
+        issuanceKey:
+          scopeIndex === 0
+            ? `${keyPrefix}:allow:${scopedSkillDefaults ? "skill:" : ""}${index}:${rule}`
+            : `${keyPrefix}:allow:${scopedSkillDefaults ? "skill:" : ""}${index}:${scopeIndex}:${rule}`,
+        issuer: HOST_APPROVER,
+        reason: `Allowed by harness profile rule "${rule}".`,
+        requestedBy,
+        scope:
+          scopedSkillDefaults && baseScope.action === "tool.call"
+            ? {
+                ...baseScope,
+                constraints: {
+                  ...baseScope.constraints,
+                  source: { op: "eq", value: "skill" },
+                },
+              }
+            : baseScope,
+        sessionId: options.sessionId,
+      }))
+  );
   return { grants, restrictions };
 }
 
 async function reconcileProfileRestrictions(
   authorization: Authorization,
   restrictions: readonly AddRestrictionInput[],
-  denyPrefix: string
+  options: ProfileKeyOptions
 ): Promise<readonly RestrictionId[]> {
   const desired = new Set(
     restrictions.flatMap((r) => (r.id === undefined ? [] : [r.id]))
@@ -203,7 +353,7 @@ async function reconcileProfileRestrictions(
   const existing = await authorization.listRestrictions();
   const existingIds = new Set(existing.map((r) => r.id));
   for (const r of existing) {
-    if (r.id.startsWith(denyPrefix) && !desired.has(r.id)) {
+    if (isOwnedHarnessProfileRestriction(r, options) && !desired.has(r.id)) {
       await authorization.liftRestriction(r.id);
     }
   }
@@ -242,8 +392,7 @@ function recordLatestScopeState(
 
 async function pruneStaleProfileGrants(
   authorization: Authorization,
-  sessionId: string,
-  allowPrefix: string,
+  options: ProfileKeyOptions,
   desiredByScope: ReadonlyMap<string, IssueGrantInput>
 ): Promise<{
   readonly externallyRevoked: Set<string>;
@@ -253,14 +402,16 @@ async function pruneStaleProfileGrants(
   const usedKeys = new Set<string>();
   const kept = new Set<string>();
   const latestByScope = new Map<string, ScopeGrantStatus>();
-  for (const grant of await authorization.listGrants({ sessionId })) {
+  for (const grant of await authorization.listGrants({
+    sessionId: options.sessionId,
+  })) {
     if (grant.issuanceKey !== undefined) {
       usedKeys.add(grant.issuanceKey);
     }
-    if (!grant.issuanceKey?.startsWith(allowPrefix)) {
+    if (!isOwnedProfileGrant(grant, options)) {
       continue;
     }
-    const key = JSON.stringify(grant.scope);
+    const key = canonicalizeJson(grant.scope);
     if (grant.state !== "active") {
       if (grant.revokedReason !== PROFILE_DUPLICATE_REVOKE_REASON) {
         recordLatestScopeState(latestByScope, key, {
@@ -306,14 +457,13 @@ async function pruneStaleProfileGrants(
 async function reconcileProfileGrants(
   authorization: Authorization,
   grants: readonly IssueGrantInput[],
-  sessionId: string,
-  allowPrefix: string,
+  options: ProfileKeyOptions,
   includeGrants: boolean
 ): Promise<void> {
   const desiredByScope = new Map<string, IssueGrantInput>();
   if (includeGrants) {
     for (const input of grants) {
-      const key = JSON.stringify(input.scope);
+      const key = canonicalizeJson(input.scope);
       if (!desiredByScope.has(key)) {
         desiredByScope.set(key, input);
       }
@@ -321,8 +471,7 @@ async function reconcileProfileGrants(
   }
   const { externallyRevoked, kept, usedKeys } = await pruneStaleProfileGrants(
     authorization,
-    sessionId,
-    allowPrefix,
+    options,
     desiredByScope
   );
   for (const [key, input] of desiredByScope) {
@@ -357,13 +506,12 @@ export function applyHarnessProfile(
     const restrictionIds = await reconcileProfileRestrictions(
       authorization,
       compiled.restrictions,
-      harnessProfileDenyPrefix(options)
+      options
     );
     await reconcileProfileGrants(
       authorization,
       compiled.grants,
-      options.sessionId,
-      `${keyPrefix}:allow:`,
+      options,
       options.includeGrants !== false
     );
     return { restrictionIds };

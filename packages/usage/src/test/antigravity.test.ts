@@ -1,6 +1,15 @@
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { nodeStartedAt } from "@foundry/lib/node/process-identity";
@@ -427,5 +436,33 @@ describe("Antigravity usage provider", () => {
       await new Promise((done) => setTimeout(done, 20));
     }
     expect(gone, "grandchild process torn down with process group").toBe(true);
+  });
+
+  it("rejects symlinked scoped credentials and sweeps stale foundry-agy-usage temp dirs", async () => {
+    const home = await tempHome();
+    const scopedDir = join(home, "scoped-gemini");
+    const acpDir = join(scopedDir, "antigravity-acp");
+    await mkdir(acpDir, { recursive: true });
+    const target = join(home, "outside.txt");
+    await writeFile(target, "outside-secret");
+    await symlink(target, join(acpDir, "antigravity-oauth-token"));
+
+    const staleDir = await mkdtemp(join(tmpdir(), "foundry-agy-usage-stale-"));
+    const oldTime = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(staleDir, oldTime, oldTime);
+
+    const provider = createAntigravity({
+      env: { HOME: home },
+      home,
+      spawn: () => fakeProcess({ stdout: "{}" }),
+    });
+    await expect(
+      provider({ configDir: scopedDir, name: "symlinked" }).limits(),
+      "symlinked credential refused"
+    ).rejects.toThrow("non-regular Antigravity credential file");
+    await expect(
+      lstat(staleDir),
+      "stale temp dir swept on entry"
+    ).rejects.toThrow();
   });
 });

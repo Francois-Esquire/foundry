@@ -804,5 +804,16 @@ describe("Codex history", () => {
       metered.history(SINCE, { signal: AbortSignal.abort(new Error("stop")) }),
       "aborted"
     ).rejects.toThrow("stop");
+
+    const { childEnv } = await import("../providers/machine");
+    const { dateFrom } = await import("../providers/payload");
+    expect(
+      childEnv({ api_key: "secret", KEEP: "1" }, ["API_KEY"]),
+      "case-insensitive env strip"
+    ).toEqual({ KEEP: "1" });
+    expect(
+      dateFrom(1e20),
+      "out-of-range numeric timestamp discarded instead of Invalid Date"
+    ).toBeUndefined();
   });
 });

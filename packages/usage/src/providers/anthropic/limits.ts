@@ -60,6 +60,13 @@ export interface ClaudeProbe {
 }
 
 const MINOR_UNITS_BASE = 10;
+const MAX_DECIMAL_EXPONENT = 12;
+
+const isValidDecimalExponent = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= 0 &&
+  value <= MAX_DECIMAL_EXPONENT;
 
 const QUIET_ENV = {
   CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
@@ -222,11 +229,13 @@ const dollars = (value: unknown): number | undefined => {
   if (
     text(money.currency) !== "USD" ||
     !finite(money.amount_minor) ||
-    !finite(money.exponent)
+    money.amount_minor < 0 ||
+    !isValidDecimalExponent(money.exponent)
   ) {
     return;
   }
-  return money.amount_minor / MINOR_UNITS_BASE ** money.exponent;
+  const amount = money.amount_minor / MINOR_UNITS_BASE ** money.exponent;
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
 };
 
 export const capOf = (
@@ -239,9 +248,15 @@ export const capOf = (
     return spendCap({ cap, used });
   }
   const extra = record(limits.extra_usage);
-  const scale =
-    MINOR_UNITS_BASE **
-    (finite(extra.decimal_places) ? extra.decimal_places : 2);
+  const rawDecimals = extra.decimal_places;
+  let decimalPlaces = 2;
+  if (rawDecimals !== undefined && rawDecimals !== null) {
+    if (!isValidDecimalExponent(rawDecimals)) {
+      return;
+    }
+    decimalPlaces = rawDecimals;
+  }
+  const scale = MINOR_UNITS_BASE ** decimalPlaces;
   const extraCurrency = extra.currency;
   if (
     extra.is_enabled === true &&
@@ -249,12 +264,23 @@ export const capOf = (
       extraCurrency === null ||
       text(extraCurrency) === "USD") &&
     finite(extra.used_credits) &&
-    finite(extra.monthly_limit)
+    extra.used_credits >= 0 &&
+    finite(extra.monthly_limit) &&
+    extra.monthly_limit >= 0
   ) {
-    return spendCap({
-      cap: extra.monthly_limit / scale,
-      used: extra.used_credits / scale,
-    });
+    const extraCap = extra.monthly_limit / scale;
+    const extraUsed = extra.used_credits / scale;
+    if (
+      Number.isFinite(extraCap) &&
+      extraCap >= 0 &&
+      Number.isFinite(extraUsed) &&
+      extraUsed >= 0
+    ) {
+      return spendCap({
+        cap: extraCap,
+        used: extraUsed,
+      });
+    }
   }
 };
 

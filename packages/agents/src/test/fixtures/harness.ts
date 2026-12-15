@@ -26,7 +26,11 @@ export function nativeDriver(
 ) {
   const received: RunOptions[] = [];
   const driver: HarnessTurnDriver = {
-    capabilities: { interruption: true, steering: false },
+    capabilities: {
+      enforcesApprovalHook: true,
+      interruption: true,
+      steering: false,
+    },
     id: "native",
     async run(options) {
       received.push(options);

@@ -14,7 +14,7 @@ import { capabilityToAccessRequest } from "../authorization/authorization";
 import type { HarnessAuthoritySettings } from "./harness-session";
 import {
   compileHarnessProfile,
-  harnessProfileDenyPrefix,
+  isOwnedHarnessProfileRestriction,
 } from "./permission-profile";
 
 export interface DriverPolicyCheckOptions {
@@ -29,6 +29,13 @@ export interface DriverPolicyCheckOptions {
   readonly sessionId: string;
 }
 
+const NATIVE_CAPABILITY_ACTIONS = [
+  "*",
+  "fs.read",
+  "web.fetch",
+  "mcp.tool",
+] as const;
+
 export async function assertDriverEnforceable(
   driver: HarnessTurnDriver,
   options: DriverPolicyCheckOptions
@@ -38,8 +45,8 @@ export async function assertDriverEnforceable(
     | undefined;
   const generic =
     driver.assertPolicyEnforceable === undefined &&
-    capabilities?.enforcesApprovalHook === false &&
-    capabilities.nativeCodingTools !== false;
+    capabilities?.enforcesApprovalHook !== true &&
+    capabilities?.nativeCodingTools !== false;
   if (driver.assertPolicyEnforceable === undefined && !generic) {
     return;
   }
@@ -59,7 +66,6 @@ export async function assertDriverEnforceable(
       ? {}
       : { principalAttributes: options.principalAttributes }),
   });
-  const denyPrefix = harnessProfileDenyPrefix(profileContext);
   const compiledRestrictions = compileHarnessProfile(
     options.profile,
     profileContext
@@ -82,19 +88,30 @@ export async function assertDriverEnforceable(
       await options.authorization.restrictionsAffecting(principal, authScopes, {
         sessionId: authoritySessionId,
       })
-    ).filter((r) => !r.id.startsWith(denyPrefix));
+    ).filter((r) => !isOwnedHarnessProfileRestriction(r, profileContext));
     const compiled = compiledRestrictions.filter(
       (r) =>
         (r.holder === undefined ||
           matchesPrincipal(r.holder, principal, "restrictive")) &&
         authScopes.some((s) => scopesOverlap(r.scope, s))
     );
-    return [...persisted, ...compiled].map(({ id, kind, reason, scope }) => ({
-      ...(id === undefined ? {} : { id }),
-      kind,
-      reason,
-      scope: { action: scope.action, target: scope.target },
-    }));
+    return [...persisted, ...compiled].map(({ id, kind, reason, scope }) => {
+      const toolBound = scope.constraints?.tool;
+      const tool =
+        toolBound?.op === "eq" && typeof toolBound.value === "string"
+          ? toolBound.value
+          : undefined;
+      return {
+        ...(id === undefined ? {} : { id }),
+        kind,
+        reason,
+        scope: {
+          action: scope.action,
+          target: scope.target,
+          ...(tool === undefined ? {} : { tool }),
+        },
+      };
+    });
   };
 
   if (driver.assertPolicyEnforceable !== undefined) {
@@ -115,15 +132,21 @@ export async function assertDriverEnforceable(
     );
   }
   const nativeTools = capabilities?.nativeTools;
-  const [blocked] = await restrictionsAffecting(
+  const toolScopes: HarnessPolicyScope[] =
     nativeTools !== undefined && nativeTools.length > 0
       ? nativeTools.map((tool) => ({
           action: "tool.call",
           source: "harness",
           target: { kind: "exact", value: tool.toLowerCase() },
         }))
-      : [{ action: "tool.call", source: "harness", target: { kind: "any" } }]
-  );
+      : [{ action: "tool.call", source: "harness", target: { kind: "any" } }];
+  const [blocked] = await restrictionsAffecting([
+    ...toolScopes,
+    ...NATIVE_CAPABILITY_ACTIONS.map((action) => ({
+      action,
+      target: { kind: "any" as const },
+    })),
+  ]);
   if (blocked !== undefined) {
     throw new Error(
       `${driver.id} cannot enforce Authorization ${blocked.kind} restriction (${blocked.reason}) on built-in coding tools. Remove this restriction or use Claude Code.`
