@@ -5,6 +5,7 @@ import {
   type CommandNeeds,
   defineCommand,
   isFlag,
+  noPositionals,
   type UsageEntry,
 } from "~/cli/command";
 import { dashboardCommand } from "~/cli/commands/dashboard";
@@ -35,6 +36,7 @@ import { isActionableError, UsageError } from "~/cli/errors";
 import { layout } from "~/layout";
 import { setupProviders } from "~/workspace/provider-setup";
 import { DEFAULT_SOURCE } from "~/workspace/source";
+import { version } from "../../package.json";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous command registry preserves per-command arg types via COMMANDS
 type AnyCommand = CommandDefinition<string, any, CommandNeeds>;
@@ -52,12 +54,25 @@ const helpCommand = defineCommand({
   usage: "help, --help, -h",
 });
 
+const versionCommand = defineCommand({
+  group: "core",
+  name: "version",
+  needs: "none",
+  parse: noPositionals("version"),
+  run(ctx) {
+    ctx.output({ version }, () => version);
+  },
+  summary: "show the Marbles version",
+  usage: "version, --version, -v",
+});
+
 export const COMMAND_LIST = [
   dashboardCommand,
   listCommand,
   triggerCommand,
   watchCommand,
   helpCommand,
+  versionCommand,
   workspacesCommand,
   tasksCommand,
   runsCommand,
@@ -86,6 +101,7 @@ export const COMMANDS = {
   stop: stopCommand,
   tasks: tasksCommand,
   trigger: triggerCommand,
+  version: versionCommand,
   watch: watchCommand,
   workspaces: workspacesCommand,
 } as const;
@@ -122,6 +138,7 @@ const GLOBAL_FLAGS_HELP: readonly UsageEntry[] = [
     command: "--json",
     summary: "print structured JSON output instead of formatted text",
   },
+  { command: "--version, -v", summary: "show the Marbles version" },
   { command: "--help, -h", summary: "show this help" },
 ];
 
@@ -239,6 +256,7 @@ interface ScannedArgs {
   readonly flags: GlobalFlags;
   readonly help: boolean;
   readonly positional: readonly string[];
+  readonly showVersion: boolean;
 }
 
 function consumeCommandFlag(
@@ -276,6 +294,7 @@ function scanArgv(argv: readonly string[]): ScannedArgs {
   let config: string | undefined;
   let help = false;
   let json = false;
+  let showVersion = false;
 
   const words = argv.values();
   for (const word of words) {
@@ -289,6 +308,11 @@ function scanArgv(argv: readonly string[]): ScannedArgs {
     }
     if (word === "--help" || word === "-h") {
       help = true;
+    } else if (
+      command === undefined &&
+      (word === "--version" || word === "-v")
+    ) {
+      showVersion = true;
     } else if (word === "--json") {
       json = true;
     } else if (word === "--source") {
@@ -307,13 +331,16 @@ function scanArgv(argv: readonly string[]): ScannedArgs {
     ...(config === undefined ? {} : { sourceExplicit: true }),
     state,
   };
-  return { command, flags, help, positional };
+  return { command, flags, help, positional, showVersion };
 }
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
-  const { command, flags, help, positional } = scanArgv(argv);
+  const { command, flags, help, positional, showVersion } = scanArgv(argv);
   if (help) {
     return { ...flags, command: "help" };
+  }
+  if (showVersion) {
+    return { ...flags, command: "version" };
   }
   const name = command === undefined ? "dashboard" : knownCommand(command);
   const definition: AnyCommand = COMMANDS[name];

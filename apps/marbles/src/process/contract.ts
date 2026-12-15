@@ -94,6 +94,7 @@ const resourceGetParamsSchema = z.strictObject({
 });
 
 const attachParamsSchema = z.strictObject({
+  exactSource: z.boolean().optional(),
   root: z.string().min(1).optional(),
   setup: setupDraftSchema.optional(),
   source: z.string().min(1),

@@ -116,14 +116,19 @@ function ensureHostedWorkspace(
     (method, input) => client.command(method, input),
     {
       ...resolveBase(flags, workspace),
-      attach: async ({ config, root }) => {
+      attach: async ({ config, exactSource, root }) => {
         const source =
           config ??
           resolveSource(
             workspace === undefined ? flags.config : DEFAULT_SOURCE,
             root
           );
-        const attached = await client.attach(source, { root });
+        const attached = await client.attach(source, {
+          ...(exactSource || (workspace === undefined && flags.sourceExplicit)
+            ? { exactSource: true }
+            : {}),
+          root,
+        });
         return attached.id;
       },
       mode: "write",

@@ -122,6 +122,13 @@ for (let i = 2; i < process.argv.length; i += 2) {
   const key = process.argv[i], val = process.argv[i + 1];
   if (key?.startsWith("--") && val !== undefined) args.set(key.slice(2), val);
 }
+const tokenPromise = (async () => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8").trim();
+})();
 const controlDir = ${JSON.stringify(controlDir)};
 let genId = "0", peers: { id: string; pid: number; started: string | null }[] = [], retiring = false, nextReqId = 1;
 const closedClients: string[] = [];
@@ -242,7 +249,8 @@ socket.on("data", (chunk: string) => {
   }
 });
 socket.once("connect", async () => {
-  const reply = (await request("register", { token: args.get("token") ?? "" })) as { id?: string } | undefined;
+  const token = await tokenPromise;
+  const reply = (await request("register", { token })) as { id?: string } | undefined;
   if (reply?.id) genId = reply.id;
   registered.resolve();
 });

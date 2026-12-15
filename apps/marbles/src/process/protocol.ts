@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 export const STEWARD_RETRY_RETIRING_CODE = "steward_retry_retiring";
 export const PEER_GONE_CODE = "peer_gone";

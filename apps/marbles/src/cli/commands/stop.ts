@@ -30,7 +30,10 @@ async function detachWorkspace(ctx: CliContext): Promise<void> {
   const placed = canonicalWorkspacePlacement(
     ctx.flags.config,
     ctx.flags.directory,
-    { stateRoot: ctx.layout.state }
+    {
+      ...(ctx.flags.sourceExplicit ? { exactSource: true } : {}),
+      stateRoot: ctx.layout.state,
+    }
   );
   const workspace = workspaceState(ctx.layout.state, placed.root);
   const where = `${workspace.root} (${workspace.id})`;

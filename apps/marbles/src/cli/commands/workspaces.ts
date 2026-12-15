@@ -105,7 +105,10 @@ export const workspacesCommand = defineCommand({
     const placed = canonicalWorkspacePlacement(
       ctx.flags.config,
       ctx.flags.directory,
-      { stateRoot }
+      {
+        ...(ctx.flags.sourceExplicit ? { exactSource: true } : {}),
+        stateRoot,
+      }
     );
     const here = workspaceState(stateRoot, placed.root).id;
     if (ctx.interactive && !ctx.flags.json) {
