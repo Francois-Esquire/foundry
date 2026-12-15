@@ -31,9 +31,14 @@ import {
   type RunId,
   type StoreError,
   type Suspension,
+  WriteConflictError,
 } from "./domain";
 import { makeLedger, newId } from "./ledger";
-import { makeRecovery } from "./recovery";
+import {
+  makeRecovery,
+  markQueueInstanceClosed,
+  markQueueInstanceOpen,
+} from "./recovery";
 import { checkRetryPolicy } from "./retry";
 import type {
   QueueOptions,
@@ -49,13 +54,17 @@ import {
 } from "./stateless";
 import { QueueStore } from "./store/index";
 import { MemoryQueueStore } from "./store/memory";
-import { availableAt, cancellation, delayOf, submission } from "./transitions";
+import {
+  availableAt,
+  DEFAULT_POOL_LIMIT,
+  delayOf,
+  leaseExpiry,
+  submission,
+  validPoolLimit,
+} from "./transitions";
 import { awaitingJob, JobWaiters, watchStore } from "./watermark";
 
 const isJobId = (id: JobId | RunId): id is JobId => id.startsWith("jb-");
-
-const validLimit = (limit: number) =>
-  limit === Number.POSITIVE_INFINITY || (Number.isInteger(limit) && limit >= 1);
 
 const DEFAULT_SYNC_INTERVAL_MS = 500;
 
@@ -68,22 +77,35 @@ const makeQueue = (options: QueueOptions) =>
     );
     const waiters = new JobWaiters();
     const self = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        openInstance(options.identity ?? portableProcess(), options.instanceId)
-      ),
-      (instance) => Effect.sync(() => closeInstance(instance))
+      Effect.sync(() => {
+        const instance = openInstance(
+          options.identity ?? portableProcess(),
+          options.instanceId
+        );
+        markQueueInstanceOpen(instance.instanceId);
+        return instance;
+      }),
+      (instance) =>
+        Effect.gen(function* () {
+          closeInstance(instance);
+          const now = yield* Clock.currentTimeMillis;
+          const pruneAfter = leaseExpiry(now, options.leaseTtlMs);
+          if (pruneAfter !== undefined) {
+            markQueueInstanceClosed(instance.instanceId, pruneAfter, now);
+          }
+        })
     );
     const ledger = makeLedger(store, hub, waiters);
     const { commit, requireJob, requireRun } = ledger;
     const checkPool = (pool: ConcurrencyPool) =>
-      validLimit(pool.limit)
+      validPoolLimit(pool.limit)
         ? Effect.succeed(pool)
         : Effect.fail(
             new InvalidPoolLimitError({ limit: pool.limit, pool: pool.name })
           );
 
     const defaultPool = yield* checkPool({
-      limit: options.defaultLimit ?? 1,
+      limit: options.defaultLimit ?? DEFAULT_POOL_LIMIT,
       name: DEFAULT_POOL,
       state: "active",
     });
@@ -98,19 +120,44 @@ const makeQueue = (options: QueueOptions) =>
       options.isOwnerGone
     );
 
-    const persistedPools = new Map<string, ConcurrencyPool>();
-    for (const pool of yield* store.listPools) {
-      const valid = yield* checkPool(pool);
-      persistedPools.set(valid.name, valid);
-      capacity.pools.set(valid.name, valid);
-    }
-    for (const pool of options.pools ?? []) {
-      capacity.pools.set(pool.name, yield* checkPool(pool));
-    }
+    const loadInitialPools = Effect.gen(function* () {
+      const persisted = new Map<string, ConcurrencyPool>();
+      for (const pool of yield* store.listPools) {
+        const valid = yield* checkPool(pool);
+        persisted.set(valid.name, valid);
+        capacity.pools.set(valid.name, valid);
+      }
+      const unpersisted: ConcurrencyPool[] = [];
+      for (const pool of options.pools ?? []) {
+        const valid = yield* checkPool(pool);
+        capacity.pools.set(valid.name, valid);
+        if (!persisted.has(valid.name)) {
+          unpersisted.push(valid);
+        }
+      }
+      if (unpersisted.length > 0) {
+        const now = yield* Clock.currentTimeMillis;
+        yield* commit(now, {
+          facts: [],
+          write: { pools: unpersisted },
+        }).pipe(
+          Effect.catchIf(
+            (error) => error instanceof WriteConflictError,
+            () => Effect.void
+          )
+        );
+        for (const pool of unpersisted) {
+          persisted.set(pool.name, pool);
+        }
+      }
+      return persisted;
+    });
+
+    const persistedPools = yield* loadInitialPools;
 
     const syncPersistedPools = Effect.map(store.listPools, (pools) => {
       for (const pool of pools) {
-        if (!validLimit(pool.limit)) {
+        if (!validPoolLimit(pool.limit)) {
           continue;
         }
         const known = persistedPools.get(pool.name);
@@ -182,24 +229,9 @@ const makeQueue = (options: QueueOptions) =>
       reason: string | undefined,
       suspension?: Suspension
     ) =>
-      Effect.gen(function* () {
-        const job = yield* requireJob(run.jobId);
-        const now = yield* Clock.currentTimeMillis;
-        const blocking =
-          suspension ??
-          (run.state.kind === "suspended"
-            ? yield* store.getSuspension(run.state.suspensionId)
-            : undefined);
-        const cancelled = cancellation({
-          job,
-          now,
-          reason,
-          run,
-          suspension: blocking,
-        });
-        yield* commit(now, cancelled.change);
-        return cancelled.suspension;
-      });
+      Effect.flatMap(requireJob(run.jobId), (job) =>
+        settlement.cancel(job, run, reason, suspension)
+      );
 
     const openRunOf = (id: JobId | RunId) =>
       Effect.gen(function* () {
@@ -215,37 +247,62 @@ const makeQueue = (options: QueueOptions) =>
         return runs.find((run) => isOpenRun(run.state));
       });
 
-    const cancelRunning = (runId: RunId, reason: string | undefined) =>
+    const beginCancel = (id: JobId | RunId, reason: string | undefined) =>
       mutate(
         Effect.gen(function* () {
-          const run = yield* store.getRun(runId);
-          if (run?.state.kind === "running") {
-            capacity.slots.delete(runId);
-            yield* cancelOpen(run, reason);
+          const run = yield* openRunOf(id);
+          if (run === undefined) {
+            return;
           }
+          const slot =
+            run.state.kind === "running"
+              ? capacity.slots.get(run.id)
+              : undefined;
+          if (slot !== undefined) {
+            slot.cancelling ??= { reason };
+            return { fiber: slot.fiber, runId: run.id };
+          }
+          yield* cancelOpen(run, reason);
+        })
+      );
+
+    const finishCancel = (
+      id: JobId | RunId,
+      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      reason: string | undefined
+    ) =>
+      mutate(
+        Effect.gen(function* () {
+          const current = yield* store.getRun(target.runId);
+          if (current !== undefined && isOpenRun(current.state)) {
+            yield* cancelOpen(current, reason);
+          }
+          if (capacity.slots.get(target.runId)?.fiber === target.fiber) {
+            capacity.slots.delete(target.runId);
+          }
+          return (yield* openRunOf(id)) === undefined;
         })
       );
 
     const cancel = (id: JobId | RunId, reason?: string) =>
-      Effect.gen(function* () {
-        const running = yield* mutate(
-          Effect.gen(function* () {
-            const run = yield* openRunOf(id);
-            if (run === undefined || run.state.kind === "running") {
-              return run?.id;
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          for (;;) {
+            const target = yield* beginCancel(id, reason);
+            if (target === undefined) {
+              return;
             }
-            yield* cancelOpen(run, reason);
-          })
-        );
-        if (running === undefined) {
-          return;
-        }
-        const slot = capacity.slots.get(running);
-        if (slot !== undefined) {
-          yield* Fiber.interrupt(slot.fiber);
-        }
-        yield* cancelRunning(running, reason);
-      });
+            yield* restore(Fiber.interrupt(target.fiber)).pipe(
+              Effect.onInterrupt(() =>
+                Effect.asVoid(Effect.forkDetach(Fiber.interrupt(target.fiber)))
+              )
+            );
+            if (yield* finishCancel(id, target, reason)) {
+              return;
+            }
+          }
+        })
+      );
 
     const admit = (input: SubmitJobInput) => {
       const parent = input.links?.parentRunId;

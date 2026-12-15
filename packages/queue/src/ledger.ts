@@ -71,6 +71,7 @@ export const makeLedger = (
         ...change.write,
         events,
         expected: {
+          ...change.write.expected,
           runs: [
             ...(change.write.expected?.runs ?? []),
             ...(change.write.runs ?? []).map(previousRevision),

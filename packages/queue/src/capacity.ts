@@ -10,10 +10,12 @@ import type {
   RunId,
 } from "./domain";
 
-interface Slot {
+export interface Slot {
+  cancelling?: { readonly reason: string | undefined };
   readonly fiber: Fiber.Fiber<void>;
   readonly lease: Lease;
   readonly pool: PoolName;
+  releasing?: boolean;
 }
 
 interface Admission {
@@ -48,13 +50,18 @@ export class Capacity {
     return [...this.slots.values()].filter((slot) => slot.pool === name).length;
   }
 
-  hasRoom(name: PoolName): boolean {
+  hasRoom(name: PoolName, storeActiveIds?: ReadonlySet<RunId>): boolean {
     const pool = this.poolOf(name);
-    return (
-      !this.admission.paused &&
-      pool.state === "active" &&
-      this.activeIn(pool.name) < pool.limit
-    );
+    if (this.admission.paused || pool.state !== "active") {
+      return false;
+    }
+    const active = new Set<RunId>(storeActiveIds);
+    for (const [runId, slot] of this.slots) {
+      if (slot.pool === pool.name) {
+        active.add(runId);
+      }
+    }
+    return active.size < pool.limit;
   }
 
   owns(run: Run): boolean {
