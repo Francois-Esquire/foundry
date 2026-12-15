@@ -2119,6 +2119,35 @@ describe("harness activity persistence and ordering", () => {
       appliedAgain.restrictionIds,
       "reapplying profile reuses disambiguated restriction ID idempotently"
     ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    await upgradeAuth.liftRestriction(
+      "harness-profile:a%3Ab:c::deny:0:Write" as never
+    );
+    const afterForeignLift = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      afterForeignLift.restrictionIds,
+      "retains equivalent disambiguated deny after foreign collision clears instead of lifting and re-adding"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write#1"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    const remainingOwned = (await upgradeAuth.listRestrictions()).filter(
+      (r) =>
+        r.holder?.kind === "match" &&
+        r.holder.attributes?.sessionId?.op === "eq" &&
+        r.holder.attributes.sessionId.value === "a:b"
+    );
+    expect(
+      remainingOwned.map((r) => r.scope),
+      "editing Write to Write#1 installs the new Write#1 deny and lifts the old Write deny"
+    ).toEqual([
+      { action: "tool.call", target: { kind: "exact", value: "write#1" } },
+    ]);
     expect(
       await upgradeAuth.listGrants({ sessionId: "a:b", state: "active" }),
       "occupied legacy issuanceKey for a%3Ab does not block a:b grant issuance"

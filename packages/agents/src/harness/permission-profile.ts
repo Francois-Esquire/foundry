@@ -338,23 +338,37 @@ export function compileHarnessProfile(
   return { grants, restrictions };
 }
 
-function resolveRestrictionId(
+function pickFreeRestrictionId(
   id: RestrictionId,
-  existingById: ReadonlyMap<RestrictionId, Restriction>,
-  options: ProfileKeyOptions
+  occupiedIds: ReadonlySet<RestrictionId>
 ): RestrictionId {
   let candidate = id;
   let suffix = 1;
-  let existing = existingById.get(candidate);
-  while (
-    existing !== undefined &&
-    !isOwnedHarnessProfileRestriction(existing, options)
-  ) {
+  while (occupiedIds.has(candidate)) {
     candidate = restrictionId(`${id}#${suffix}`);
     suffix += 1;
-    existing = existingById.get(candidate);
   }
   return candidate;
+}
+
+function indexOwnedDenyRestrictions(
+  existing: readonly Restriction[],
+  options: ProfileKeyOptions
+): Map<string, Restriction[]> {
+  const ownedByScope = new Map<string, Restriction[]>();
+  for (const r of existing) {
+    if (r.kind !== "deny" || !isOwnedHarnessProfileRestriction(r, options)) {
+      continue;
+    }
+    const key = canonicalizeJson(r.scope);
+    const list = ownedByScope.get(key);
+    if (list === undefined) {
+      ownedByScope.set(key, [r]);
+    } else {
+      list.push(r);
+    }
+  }
+  return ownedByScope;
 }
 
 async function reconcileProfileRestrictions(
@@ -363,32 +377,38 @@ async function reconcileProfileRestrictions(
   options: ProfileKeyOptions
 ): Promise<readonly RestrictionId[]> {
   const existing = await authorization.listRestrictions();
-  const existingById = new Map(existing.map((r) => [r.id, r]));
-  const resolved = restrictions.map((input) =>
-    input.id === undefined
-      ? input
-      : {
-          ...input,
-          id: resolveRestrictionId(input.id, existingById, options),
-        }
-  );
-  const desired = new Set(
-    resolved.flatMap((r) => (r.id === undefined ? [] : [r.id]))
-  );
+  const occupiedIds = new Set(existing.map((r) => r.id));
+  const ownedByScope = indexOwnedDenyRestrictions(existing, options);
+  const desired = new Set<RestrictionId>();
+  const toInstall: AddRestrictionInput[] = [];
+  const restrictionIds: RestrictionId[] = [];
+  for (const input of restrictions) {
+    const reused = ownedByScope.get(canonicalizeJson(input.scope))?.shift();
+    if (reused !== undefined) {
+      desired.add(reused.id);
+      restrictionIds.push(reused.id);
+      continue;
+    }
+    const resolvedId =
+      input.id === undefined
+        ? undefined
+        : pickFreeRestrictionId(input.id, occupiedIds);
+    if (resolvedId !== undefined) {
+      occupiedIds.add(resolvedId);
+      desired.add(resolvedId);
+      restrictionIds.push(resolvedId);
+    }
+    toInstall.push(
+      resolvedId === undefined ? input : { ...input, id: resolvedId }
+    );
+  }
+  for (const input of toInstall) {
+    await authorization.restrict(input);
+  }
   for (const r of existing) {
     if (isOwnedHarnessProfileRestriction(r, options) && !desired.has(r.id)) {
       await authorization.liftRestriction(r.id);
     }
-  }
-  const restrictionIds: RestrictionId[] = [];
-  for (const input of resolved) {
-    if (input.id !== undefined) {
-      restrictionIds.push(input.id);
-      if (existingById.has(input.id)) {
-        continue;
-      }
-    }
-    await authorization.restrict(input);
   }
   return restrictionIds;
 }
