@@ -457,6 +457,16 @@ export const makeDispatcher = ({
           lease: running.state.lease,
           pool: run.pool,
         });
+        fiber.addObserver(() => {
+          const slot = capacity.slots.get(run.id);
+          if (slot?.fiber !== fiber) {
+            return;
+          }
+          slot.settled = true;
+          if (slot.cancelWaiters === 0) {
+            capacity.releaseSlot(run.id, fiber);
+          }
+        });
       }).pipe(Effect.uninterruptible);
 
     const tryStart = (run: Run, now: Instant) =>

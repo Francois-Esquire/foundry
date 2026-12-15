@@ -72,13 +72,17 @@ export class Capacity {
     if (this.admission.paused || pool.state !== "active") {
       return false;
     }
-    const active = new Set<RunId>(storeActiveIds);
+    let count = storeActiveIds?.size ?? 0;
     for (const [runId, slot] of this.slots) {
-      if (slot.pool === pool.name && slot.settled !== true) {
-        active.add(runId);
+      if (
+        slot.pool === pool.name &&
+        slot.settled !== true &&
+        !storeActiveIds?.has(runId)
+      ) {
+        count += 1;
       }
     }
-    return active.size < pool.limit;
+    return count < pool.limit;
   }
 
   owns(run: Run): boolean {
