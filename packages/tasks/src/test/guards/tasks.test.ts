@@ -18,6 +18,7 @@ import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { describe, expect, it } from "vitest";
 import { steppingClock } from "../helpers/clock";
 import { ids } from "../helpers/ids";
+import { fixturePath } from "../helpers/paths";
 import { libsqlDatabases } from "../helpers/sqlite";
 
 const sqlite = libsqlDatabases("memory");
@@ -36,7 +37,8 @@ const AT = Date.parse("2026-10-29T00:00:00.000Z");
 function row(
   id: string,
   status: TaskStatus = "open",
-  parentId: string | null = null
+  parentId: string | null = null,
+  path: string = fixturePath(id)
 ): Task {
   return {
     createdAt: AT,
@@ -45,7 +47,7 @@ function row(
     id: taskId(id),
     metadata: {},
     parentId: parentId === null ? null : taskId(parentId),
-    path: "000001",
+    path,
     revision: INITIAL_REVISION,
     scope: "default",
     settledAt: null,
@@ -153,7 +155,12 @@ describe("availability of data written outside the engine", () => {
         {
           dependencies: [],
           tasks: Array.from({ length: depth }, (_, index) =>
-            row(`t${index}`, "open", index === 0 ? null : `t${index - 1}`)
+            row(
+              `t${index}`,
+              "open",
+              index === 0 ? null : `t${index - 1}`,
+              (index + 1).toString(36).padStart(6, "0")
+            )
           ),
         },
         true

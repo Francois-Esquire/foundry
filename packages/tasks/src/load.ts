@@ -150,11 +150,9 @@ export async function loadSnapshotForUpdate(
       return { dependencies: [...edgeByKey.values()], tasks: targeted };
     }
     const [scope] = scopes;
-    const [tasks, dependencies] = await Promise.all([
-      store.list({ scope }),
-      store.listDependencies(scope),
-    ]);
-    return { dependencies, tasks: tasks.map(normalizeTask) };
+    const tasks = (await store.list({ scope })).map(normalizeTask);
+    const dependencies = await store.listDependencies(scope);
+    return { dependencies, tasks };
   }
   const byId = new Map<TaskId, Task>();
   for (const task of await fetchTasksByIds(store, [...plan.targetedIds])) {
@@ -181,9 +179,25 @@ export async function loadSnapshotForRemove(
   const normalized = normalizeTask(task);
   const childRows = (await store.children(normalized.id)).map(normalizeTask);
   const dependencies = await store.dependenciesOf([normalized.id]);
+  const byId = new Map<TaskId, Task>([[normalized.id, normalized]]);
+  for (const child of childRows) {
+    byId.set(child.id, child);
+  }
+  const relatedIds: TaskId[] = [];
+  if (normalized.parentId !== null && !byId.has(normalized.parentId)) {
+    relatedIds.push(normalized.parentId);
+  }
+  for (const edge of dependencies) {
+    if (edge.dependsOnId === normalized.id && !byId.has(edge.taskId)) {
+      relatedIds.push(edge.taskId);
+    }
+  }
+  for (const related of await fetchTasksByIds(store, relatedIds)) {
+    byId.set(related.id, normalizeTask(related));
+  }
   return {
     dependencies,
-    tasks: [normalized, ...childRows],
+    tasks: [...byId.values()],
   };
 }
 
@@ -338,6 +352,48 @@ function planUpdateLoad(updates: readonly TaskUpdateEntry[]): UpdateLoadPlan {
   };
 }
 
+function planMoveContext(
+  byId: ReadonlyMap<TaskId, Task>,
+  moveTargets: readonly MoveTarget[]
+): {
+  readonly missingOldParents: readonly TaskId[];
+  readonly movedSubtreePaths: ReadonlySet<string>;
+  readonly scope: string;
+  readonly siblingParents: ReadonlySet<TaskId | null>;
+} | null {
+  let scope: string | undefined;
+  const siblingParents = new Set<TaskId | null>();
+  const movedSubtreePaths = new Set<string>();
+  const missingOldParents = new Set<TaskId>();
+  for (const move of moveTargets) {
+    const current = byId.get(move.id);
+    if (current === undefined) {
+      continue;
+    }
+    if (scope !== undefined && current.scope !== scope) {
+      return null;
+    }
+    scope ??= current.scope;
+    if (moveTargets.length === 1 && current.parentId === move.parentId) {
+      continue;
+    }
+    if (current.parentId !== null && !byId.has(current.parentId)) {
+      missingOldParents.add(current.parentId);
+    }
+    siblingParents.add(move.parentId);
+    movedSubtreePaths.add(current.path);
+  }
+  if (scope === undefined) {
+    return null;
+  }
+  return {
+    missingOldParents: [...missingOldParents],
+    movedSubtreePaths,
+    scope,
+    siblingParents,
+  };
+}
+
 async function loadMoveContext(
   store: TaskStore,
   byId: Map<TaskId, Task>,
@@ -346,34 +402,29 @@ async function loadMoveContext(
   if (moveTargets.length === 0) {
     return;
   }
-  let scope: string | undefined;
-  const siblingParents = new Set<TaskId | null>();
-  const movedSubtreePaths = new Set<string>();
-  for (const move of moveTargets) {
-    const current = byId.get(move.id);
-    if (current === undefined) {
-      continue;
-    }
-    if (scope !== undefined && current.scope !== scope) {
-      return;
-    }
-    scope ??= current.scope;
-    if (moveTargets.length === 1 && current.parentId === move.parentId) {
-      continue;
-    }
-    siblingParents.add(move.parentId);
-    movedSubtreePaths.add(current.path);
-  }
-  if (scope === undefined) {
+  const planned = planMoveContext(byId, moveTargets);
+  if (planned === null) {
     return;
   }
-  for (const parentId of siblingParents) {
-    for (const sibling of await store.list({ parentId, scope })) {
+  for (const parent of await fetchTasksByIds(
+    store,
+    planned.missingOldParents
+  )) {
+    byId.set(parent.id, normalizeTask(parent));
+  }
+  for (const parentId of planned.siblingParents) {
+    for (const sibling of await store.list({
+      parentId,
+      scope: planned.scope,
+    })) {
       byId.set(sibling.id, normalizeTask(sibling));
     }
   }
-  for (const prefix of movedSubtreePaths) {
-    for (const descendant of await store.list({ pathPrefix: prefix, scope })) {
+  for (const prefix of planned.movedSubtreePaths) {
+    for (const descendant of await store.list({
+      pathPrefix: prefix,
+      scope: planned.scope,
+    })) {
       byId.set(descendant.id, normalizeTask(descendant));
     }
   }
