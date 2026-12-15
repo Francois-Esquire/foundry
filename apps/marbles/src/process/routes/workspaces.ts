@@ -1,4 +1,7 @@
+import { DatabaseProviderStore } from "~/database/providers";
+import type { StoreDatabase } from "~/database/types";
 import type { WorkspaceRegistry } from "~/database/workspaces";
+import type { ProviderStore } from "~/lib/providers/store";
 import type { WorkspaceSummary } from "~/model/connection";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import {
@@ -17,7 +20,8 @@ interface WorkspaceLifecycleCommandDeps {
     source: string,
     setup?: SetupDraftParams,
     root?: string,
-    exactSource?: boolean
+    exactSource?: boolean,
+    triggers?: boolean
   ): Promise<WorkspaceSummary>;
   detach(id: string): Promise<void>;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
@@ -26,6 +30,7 @@ interface WorkspaceLifecycleCommandDeps {
 }
 
 interface WorkspaceReadCommandDeps {
+  readonly database: StoreDatabase;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
   readonly stateRoot: string;
@@ -91,8 +96,8 @@ export function workspaceLifecycleCommands(
   deps: WorkspaceLifecycleCommandDeps
 ): WorkspaceLifecycleCommandHandlers {
   return {
-    async "workspaces.attach"({ exactSource, root, setup, source }) {
-      return await deps.attach(source, setup, root, exactSource);
+    async "workspaces.attach"({ exactSource, root, setup, source, triggers }) {
+      return await deps.attach(source, setup, root, exactSource, triggers);
     },
     async "workspaces.detach"({ id }) {
       if (!deps.hosted.has(id)) {
@@ -110,6 +115,48 @@ export function workspaceLifecycleCommands(
   };
 }
 
+type KeptProviders = Awaited<ReturnType<ProviderStore["read"]>>;
+
+async function readProviderConfigurations(
+  database: StoreDatabase
+): Promise<KeptProviders | undefined> {
+  try {
+    return await new DatabaseProviderStore({ database }).read();
+  } catch {
+    return undefined;
+  }
+}
+
+function warningsForWorkspace(
+  kept: KeptProviders | undefined,
+  workspaceId: string
+): readonly string[] {
+  if (kept === undefined) {
+    return [];
+  }
+  const hasEnabledMachine = (kept.machine?.providers ?? []).some(
+    (entry) => entry.enabled
+  );
+  if (hasEnabledMachine) {
+    return [];
+  }
+  const hasEnabledWorkspace = (
+    kept.workspace(workspaceId)?.providers ?? []
+  ).some((entry) => entry.enabled);
+  return hasEnabledWorkspace ? [] : ["no_providers_configured"];
+}
+
+function attachWarnings(
+  summary: WorkspaceSummary,
+  kept: KeptProviders | undefined
+): WorkspaceSummary {
+  const warnings = warningsForWorkspace(kept, summary.id);
+  if (warnings.length === 0) {
+    return summary;
+  }
+  return { ...summary, warnings };
+}
+
 export function workspaceReadCommands(
   deps: WorkspaceReadCommandDeps
 ): WorkspaceReadCommandHandlers {
@@ -117,11 +164,21 @@ export function workspaceReadCommands(
     async "workspaces.get"({ id }) {
       const live = deps.hosted.get(id);
       if (live !== undefined) {
-        return { item: live };
+        return {
+          item: attachWarnings(
+            live,
+            await readProviderConfigurations(deps.database)
+          ),
+        };
       }
       const recorded = await deps.registry.read(id);
       if (recorded !== undefined) {
-        return { item: recordedSummary(recorded) };
+        return {
+          item: attachWarnings(
+            recordedSummary(recorded),
+            await readProviderConfigurations(deps.database)
+          ),
+        };
       }
       throw new DaemonCommandError(
         "not_found",
@@ -141,8 +198,13 @@ export function workspaceReadCommands(
       const all = [...entries.values()].sort(compareWorkspaceSummaries);
       const pageSize = Math.min(limit ?? DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
       const end = cursor + pageSize;
+      const page = all.slice(cursor, end);
+      const kept =
+        page.length === 0
+          ? undefined
+          : await readProviderConfigurations(deps.database);
       return {
-        items: all.slice(cursor, end),
+        items: page.map((item) => attachWarnings(item, kept)),
         ...(end < all.length ? { nextCursor: end } : {}),
         total: all.length,
       };

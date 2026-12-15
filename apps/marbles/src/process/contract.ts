@@ -98,6 +98,7 @@ const attachParamsSchema = z.strictObject({
   root: z.string().min(1).optional(),
   setup: setupDraftSchema.optional(),
   source: z.string().min(1),
+  triggers: z.boolean().optional(),
 });
 
 const resolveWorkspaceParamsSchema = z.strictObject({

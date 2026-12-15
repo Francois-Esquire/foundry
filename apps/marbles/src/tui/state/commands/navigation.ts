@@ -103,8 +103,8 @@ export const NAVIGATION_COMMANDS: readonly Command[] = [
     when: inBreakdown,
   },
   {
-    help: "Close the usage breakdown",
-    key: "u in usage",
+    help: "Close the run usage breakdown",
+    key: "u in run usage",
     keys: ["u"],
     label: "u close",
     run: (dashboard) => dashboard.send({ type: "room-back" }),
@@ -239,8 +239,8 @@ export const NAVIGATION_COMMANDS: readonly Command[] = [
       context.providerUsage?.subTab === "accounts",
   },
   {
-    help: "Switch between Accounts & Limits and Model Prices in Usage",
-    key: "Tab / [ / ] in usage",
+    help: "Switch between Accounts & Limits and Model Prices in Providers",
+    key: "Tab / [ / ] in providers",
     keys: ["tab", "[", "]"],
     label: "Tab prices",
     run: (dashboard) => dashboard.providerUsage?.toggleSubTab(),
@@ -252,8 +252,8 @@ export const NAVIGATION_COMMANDS: readonly Command[] = [
       !capturesKeys(context),
   },
   {
-    help: "Query fresh limits from configured providers in Usage",
-    key: "r in usage",
+    help: "Query fresh limits from configured providers in Providers",
+    key: "r in providers",
     keys: ["r"],
     label: "r refresh",
     run: (dashboard) => dashboard.providerUsage?.refresh(true),

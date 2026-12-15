@@ -94,7 +94,7 @@ export const PAGE_ORDER: readonly Page[] = [
 
 export const PAGES: Readonly<Record<Page, PageSpec>> = {
   accounts: {
-    label: "Accounts & limits",
+    label: "Provider accounts & limits",
     surface: { kind: "view", view: "providers" },
   },
   activity: {
@@ -134,7 +134,7 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     title: ({ workspace }) => `Artifacts   /   ${workspace}`,
   },
   breakdown: {
-    label: "Usage breakdown",
+    label: "Run usage breakdown",
     listShortcut: "u",
     surface: { kind: "breakdown" },
   },
@@ -272,7 +272,7 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { drawer: "settings", kind: "drawer" },
   },
   usage: {
-    label: "Usage",
+    label: "Run Usage",
     project: ({ snapshot }) => {
       const { usage } = snapshot;
       return {
@@ -288,7 +288,8 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     related: "costs",
     shortcut: "u",
     surface: { kind: "room" },
-    title: ({ workspace }) => `Usage   /   ${workspace}`,
+    title: ({ workspace }) =>
+      `Run Usage   /   per-run token history · ${workspace}`,
   },
   work: {
     clearFiltersOnEnter: true,

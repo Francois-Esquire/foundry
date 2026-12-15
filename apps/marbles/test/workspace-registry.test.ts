@@ -45,6 +45,7 @@ describe("WorkspaceRegistry", () => {
       id: workspace.id,
       lastSeen: "2026-11-01T00:00:00.000Z",
       root: workspace.root,
+      triggers: true,
     });
 
     vi.setSystemTime(Date.parse("2026-11-02T00:00:00.000Z"));

@@ -15,6 +15,7 @@ export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
   id: text().primaryKey(),
   lastSeen: text("last_seen").notNull(),
   root: text().notNull(),
+  triggers: integer({ mode: "boolean" }).notNull().default(true),
 });
 
 export const marblesDeliveries = sqliteTable(

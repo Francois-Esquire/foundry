@@ -56,8 +56,12 @@ function paged(
   };
 }
 
-function summaryItem({ config, ...summary }: WorkspaceSummary): Item {
-  return { ...summary, source: config };
+function summaryItem({ config, warnings, ...summary }: WorkspaceSummary): Item {
+  return {
+    ...summary,
+    source: config,
+    ...(warnings && warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 export function runItem({

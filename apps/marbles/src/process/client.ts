@@ -14,6 +14,7 @@ import {
   TaskError,
   type TaskErrorCode,
 } from "@foundry/tasks";
+import { z } from "zod";
 import { distUrl } from "~/dist-layout";
 import type { Layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
@@ -55,7 +56,7 @@ import { version } from "../../package.json";
 export interface ConnectOptions {
   readonly daemonEntry?: string;
   readonly layout: Layout;
-  readonly replace?: boolean;
+  readonly replace?: boolean | "idle";
   readonly start?: boolean;
   readonly timeoutMs?: number;
 }
@@ -64,6 +65,7 @@ export interface AttachOptions {
   readonly exactSource?: boolean;
   readonly root?: string;
   readonly setup?: SetupDraftParams;
+  readonly triggers?: boolean;
 }
 
 export interface SubscriptionHandlers {
@@ -345,6 +347,49 @@ async function open(layout: Layout, timeoutMs: number): Promise<Opened> {
   }
 }
 
+async function shouldUpgradeOpened(
+  opened: Opened,
+  layout: Layout,
+  replace: boolean | "idle",
+  timeoutMs: number
+): Promise<boolean> {
+  const protocolMismatch = opened.hello.protocol !== PROTOCOL;
+  const olderDaemon =
+    isDaemonOlder(opened.hello) &&
+    (protocolMismatch || opened.hello.version !== version);
+  if (!olderDaemon || replace === false) {
+    return false;
+  }
+  if (replace === true) {
+    return true;
+  }
+  const active = await activeRunsCount(opened, timeoutMs);
+  if (active === 0) {
+    return true;
+  }
+  opened.channel.close();
+  throw incompatibleBusy(opened.hello, layout, active);
+}
+
+async function replaceOpened(
+  opened: Opened,
+  options: ConnectOptions,
+  timeoutMs: number
+): Promise<Opened> {
+  try {
+    await stopOpened(
+      opened,
+      options.layout,
+      options.timeoutMs ?? STOP_PROCESS_TIMEOUT_MS
+    );
+  } catch (error) {
+    if (!(error instanceof Error && error.name === "ConnectionClosedError")) {
+      throw error;
+    }
+  }
+  return sameStore(await dialUntil(options, timeoutMs), options.layout);
+}
+
 export async function connect(options: ConnectOptions): Promise<MarblesClient> {
   const {
     layout,
@@ -367,18 +412,8 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
     found ?? (await dialUntil(options, timeoutMs)),
     layout
   );
-  const protocolMismatch = opened.hello.protocol !== PROTOCOL;
-  const shouldUpgrade =
-    replace &&
-    isDaemonOlder(opened.hello) &&
-    (protocolMismatch || opened.hello.version !== version);
-  if (shouldUpgrade) {
-    await stopOpened(
-      opened,
-      layout,
-      options.timeoutMs ?? STOP_PROCESS_TIMEOUT_MS
-    );
-    opened = sameStore(await dialUntil(options, timeoutMs), layout);
+  if (await shouldUpgradeOpened(opened, layout, replace, timeoutMs)) {
+    opened = await replaceOpened(opened, options, timeoutMs);
   }
   if (opened.hello.protocol !== PROTOCOL) {
     opened.channel.close();
@@ -482,6 +517,47 @@ function incompatible(
     : "stop it with `marbles stop` first";
   return new ProcessMismatchError(
     `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; ${action}`
+  );
+}
+
+const activeRunsPageSchema = z.object({
+  items: z.array(z.unknown()),
+  total: z.int().nonnegative(),
+});
+
+async function activeRunsCount(
+  opened: Opened,
+  timeoutMs: number
+): Promise<number | undefined> {
+  try {
+    const raw = await within(
+      opened.channel.request("runs.list", {
+        query: {
+          limit: 1,
+          status: ["running"],
+        },
+      }),
+      Math.min(timeoutMs, ANSWER_TIMEOUT_MS),
+      "checking active runs on the Marbles process"
+    );
+    const parsed = activeRunsPageSchema.safeParse(raw);
+    return parsed.success ? parsed.data.total : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function incompatibleBusy(
+  hello: HelloResult,
+  layout: Layout,
+  activeRuns: number | undefined
+): ProcessMismatchError {
+  const activity =
+    activeRuns === undefined
+      ? "could not be verified as idle"
+      : `has ${String(activeRuns)} active ${activeRuns === 1 ? "run" : "runs"}`;
+  return new ProcessMismatchError(
+    `the Marbles process for ${layout.state} runs older version ${hello.version} (protocol ${hello.protocol}) and ${activity}; this client (${version}, protocol ${PROTOCOL}) did not replace it to avoid interrupting work; wait for active runs to finish or stop it with \`marbles stop\` first`
   );
 }
 
@@ -628,6 +704,9 @@ function clientOver(
       command("workspaces.attach", {
         ...(options.exactSource ? { exactSource: true } : {}),
         ...(options.setup === undefined ? {} : { setup: options.setup }),
+        ...(options.triggers === undefined
+          ? {}
+          : { triggers: options.triggers }),
         root: options.root ?? process.cwd(),
         source,
       }),

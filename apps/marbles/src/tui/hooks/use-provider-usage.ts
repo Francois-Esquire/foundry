@@ -7,6 +7,7 @@ export type ProviderUsageLoader = (options?: {
 }) => Promise<ProviderUsageReport>;
 
 export interface ProviderUsageState {
+  readonly available: boolean;
   readonly error?: string;
   readonly loading: boolean;
   readonly move: (by: number) => void;
@@ -96,6 +97,7 @@ export function useProviderUsage(
   }, []);
 
   return {
+    available: loader !== undefined,
     error,
     loading,
     move,

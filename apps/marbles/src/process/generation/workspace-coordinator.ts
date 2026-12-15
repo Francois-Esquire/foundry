@@ -55,6 +55,7 @@ interface Ticking {
   readonly cancel: AbortController;
   readonly done: Promise<void>;
   readonly stop: AbortController;
+  readonly triggers: boolean;
 }
 
 const CANCEL_STOP_GRACE_MS = 5000;
@@ -301,7 +302,11 @@ export class WorkspaceCoordinator {
       .filter((each) => !each.loaded)
       .map((each) => this.#entryOf(each))
       .filter((e) => e.id === undefined || unchangedIds.has(e.id));
-    this.#publishStarted([...startedEntries, ...failedStaged], setups);
+    this.#publishStarted(
+      [...startedEntries, ...failedStaged],
+      setups,
+      currentHosted
+    );
     const notStarted = startedEntries.filter((e) => e.error !== undefined);
     return notStarted.length === 0
       ? { ok: true }
@@ -321,7 +326,8 @@ export class WorkspaceCoordinator {
     source: string,
     setup?: SetupDraftParams,
     root?: string,
-    exactSource?: boolean
+    exactSource?: boolean,
+    triggers?: boolean
   ): Promise<WorkspaceSummary> => {
     if (!isAbsolute(source)) {
       return Promise.reject(
@@ -338,15 +344,21 @@ export class WorkspaceCoordinator {
       const existing = this.summaries.get(workspace.id);
       if (existing !== undefined && existing.state !== "stopped") {
         const all = await this.open();
-        if ((await all.registry.read(workspace.id))?.hosted !== true) {
+        const recorded = await all.registry.read(workspace.id);
+        if (
+          recorded?.hosted !== true ||
+          (triggers !== undefined && recorded.triggers !== triggers)
+        ) {
           await all.registry.touch(workspace, placement.config, {
             hosted: true,
+            ...(triggers === undefined ? {} : { triggers }),
           });
         }
         const again = await this.#attachAgain(
           existing,
           placement.configPath,
-          setup
+          setup,
+          triggers
         );
         if (again !== undefined) {
           return again;
@@ -358,7 +370,7 @@ export class WorkspaceCoordinator {
         )
       );
       this.#assertCanAttach(workspace);
-      return await this.#hostNew(workspace, placement.config, setup);
+      return await this.#hostNew(workspace, placement.config, setup, triggers);
     });
   };
 
@@ -513,7 +525,8 @@ export class WorkspaceCoordinator {
 
   #publishStarted(
     loads: readonly WorkspaceLoadEntry[],
-    setups: Readonly<Record<string, SetupDraftParams>>
+    setups: Readonly<Record<string, SetupDraftParams>>,
+    hostedRecords: ReadonlyMap<string, WorkspaceRecord>
   ): void {
     for (const load of loads) {
       const summary =
@@ -529,7 +542,8 @@ export class WorkspaceCoordinator {
       }
     }
     for (const host of this.#hosted?.list() ?? []) {
-      this.#tick(host);
+      const triggers = hostedRecords.get(host.id)?.triggers ?? true;
+      this.#tick(host, triggers);
       const draft = setups[host.id];
       if (draft !== undefined) {
         this.#runSetup(host, draft);
@@ -593,7 +607,7 @@ export class WorkspaceCoordinator {
     }
   }
 
-  #tick(host: WorkspaceHost): void {
+  #tick(host: WorkspaceHost, triggers: boolean): void {
     const stop = new AbortController();
     const cancel = new AbortController();
     const recover = async (): Promise<void> => {
@@ -623,11 +637,16 @@ export class WorkspaceCoordinator {
         this.#runtime.forwardLine(host.id, `[schedule] ${String(error)}`);
       }
     };
-    const done = Promise.all([
-      updateStatus().then(runScheduler),
-      recover(),
-    ]).then(() => undefined);
-    const loop = { cancel, done, stop };
+    let done: Promise<void>;
+    if (triggers) {
+      done = Promise.all([updateStatus().then(runScheduler), recover()]).then(
+        () => undefined
+      );
+    } else {
+      host.setStatus("Ready · triggers disabled");
+      done = recover();
+    }
+    const loop = { cancel, done, stop, triggers };
     this.#ticking.set(host.id, loop);
     done
       .finally(() => {
@@ -714,7 +733,8 @@ export class WorkspaceCoordinator {
   async #attachAgain(
     existing: WorkspaceSummary,
     configPath: string,
-    setup: SetupDraftParams | undefined
+    setup: SetupDraftParams | undefined,
+    triggers: boolean | undefined
   ): Promise<WorkspaceSummary | undefined> {
     const hostedSource = sourcePathOf(existing);
     if (hostedSource !== configPath) {
@@ -723,6 +743,14 @@ export class WorkspaceCoordinator {
       );
     }
     if (setup === undefined && existing.state !== "failed") {
+      if (triggers !== undefined) {
+        const host = (await this.open()).find(existing.id);
+        const currentLoop = this.#ticking.get(existing.id);
+        if (host !== undefined && currentLoop?.triggers !== triggers) {
+          await this.#untick(existing.id, false);
+          this.#tick(host, triggers);
+        }
+      }
       return existing;
     }
     if (
@@ -743,10 +771,12 @@ export class WorkspaceCoordinator {
   async #hostNew(
     workspace: Workspace,
     config: string | null,
-    setup: SetupDraftParams | undefined
+    setup: SetupDraftParams | undefined,
+    triggers: boolean | undefined
   ): Promise<WorkspaceSummary> {
     const all = await this.open();
     const before = await all.registry.read(workspace.id);
+    const triggersEnabled = triggers ?? before?.triggers ?? true;
     const initial: WorkspaceSummary = {
       config,
       id: workspace.id,
@@ -771,14 +801,17 @@ export class WorkspaceCoordinator {
       this.#runtime.assertActiveForCommit(
         "this generation began to retire or stop as it loaded"
       );
-      await all.registry.touch(workspace, config, { hosted: true });
+      await all.registry.touch(workspace, config, {
+        hosted: true,
+        triggers: triggersEnabled,
+      });
       this.#runtime.assertActiveForCommit(
         "this generation began to retire or stop while committing attachment"
       );
       committed = true;
       this.#watcher.endPending(workspace.id, true);
       if (!this.#ticking.has(loadedHost.id)) {
-        this.#tick(loadedHost);
+        this.#tick(loadedHost, triggersEnabled);
       }
       if (setup !== undefined) {
         this.#runSetup(loadedHost, setup);

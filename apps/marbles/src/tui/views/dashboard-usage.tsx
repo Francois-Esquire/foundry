@@ -6,9 +6,9 @@ import {
   type ProviderAccountDetailView,
   type ProviderAccountRowView,
   ProviderAccountsPanel,
+  type ProviderUsageStatus,
   ProviderUsageToolbar,
 } from "~/components/blocks/provider-usage";
-import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import type { ProviderUsageState } from "~/tui/hooks/use-provider-usage";
 import {
@@ -22,40 +22,32 @@ function ProviderUsageBody({
   width,
   active,
   detail,
-  loading,
   onSelect,
   prices,
-  ready,
   rows,
   selectedId,
+  status,
   subTab,
   wide,
 }: {
   readonly active: boolean;
   readonly detail?: ProviderAccountDetailView;
-  readonly loading: boolean;
   readonly onSelect: (name: string) => void;
   readonly prices: readonly ModelPriceRowView[];
-  readonly ready: boolean;
   readonly rows: readonly ProviderAccountRowView[];
   readonly selectedId?: string;
+  readonly status: ProviderUsageStatus;
   readonly subTab: ProviderUsageState["subTab"];
   readonly wide: boolean;
   readonly width: number;
 }) {
-  if (!ready && loading) {
-    return (
-      <box paddingLeft={1}>
-        <Text>Querying provider accounts and list prices…</Text>
-      </box>
-    );
-  }
   if (subTab === "prices") {
     return (
       <ModelPricesPanel
         active={active}
         compact={width < 52}
         rows={prices}
+        status={status}
         wide={wide}
       />
     );
@@ -70,6 +62,7 @@ function ProviderUsageBody({
             onSelect={onSelect}
             rows={rows}
             selectedId={selectedId}
+            status={status}
             wide={width >= 146}
           />
         </box>
@@ -95,6 +88,7 @@ function ProviderUsageBody({
           onSelect={onSelect}
           rows={rows}
           selectedId={selectedId}
+          status={status}
           wide={wide}
         />
       </box>
@@ -116,7 +110,15 @@ export function DashboardProviderUsage({
   readonly wide: boolean;
   readonly width: number;
 }) {
-  const { error, loading, refresh, report, selectedAccount, subTab } = usage;
+  const {
+    available,
+    error,
+    loading,
+    refresh,
+    report,
+    selectedAccount,
+    subTab,
+  } = usage;
   const handleRefresh = useCallback(() => {
     refresh(true);
   }, [refresh]);
@@ -127,6 +129,16 @@ export function DashboardProviderUsage({
   const detail = chosen ? providerAccountDetail(chosen) : undefined;
   const prices = modelPriceRows(report?.prices ?? []);
   const age = report ? formatAge(report.fetchedAt) : undefined;
+  let status: ProviderUsageStatus;
+  if (!available) {
+    status = "disconnected";
+  } else if (report !== undefined) {
+    status = "ready";
+  } else if (error === undefined) {
+    status = "loading";
+  } else {
+    status = "error";
+  }
 
   return (
     <box flexDirection="column" flexGrow={1} gap={1} minHeight={0}>
@@ -135,6 +147,7 @@ export function DashboardProviderUsage({
         loading={loading}
         onRefresh={handleRefresh}
         onSubTab={usage.setSubTab}
+        status={status}
         subTab={subTab}
       />
       {error && (
@@ -147,12 +160,11 @@ export function DashboardProviderUsage({
       <ProviderUsageBody
         active={active}
         detail={detail}
-        loading={loading}
         onSelect={usage.selectAccount}
         prices={prices}
-        ready={report !== undefined}
         rows={rows}
         selectedId={chosen?.name}
+        status={status}
         subTab={subTab}
         wide={wide}
         width={width}

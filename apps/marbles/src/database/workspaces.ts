@@ -11,6 +11,7 @@ import type { Workspace, WorkspaceRecord } from "~/state/workspace";
 export interface TouchOptions {
   readonly cwd?: string;
   readonly hosted?: boolean;
+  readonly triggers?: boolean;
 }
 
 export interface WorkspaceRegistryOptions {
@@ -33,7 +34,7 @@ export class WorkspaceRegistry {
     options: TouchOptions = {}
   ): Promise<void> {
     const now = new Date().toISOString();
-    const { hosted } = options;
+    const { hosted, triggers } = options;
     const cwd =
       options.cwd === undefined || options.cwd === workspace.root
         ? null
@@ -50,6 +51,7 @@ export class WorkspaceRegistry {
         );
       }
       const nextHosted = hosted ?? existing?.hosted ?? false;
+      const nextTriggers = triggers ?? existing?.triggers ?? true;
       const nextCwd = options.cwd === undefined ? (existing?.cwd ?? null) : cwd;
       const [record] = await tx
         .insert(marblesWorkspaces)
@@ -61,6 +63,7 @@ export class WorkspaceRegistry {
           id: workspace.id,
           lastSeen: now,
           root: workspace.root,
+          triggers: triggers ?? true,
         })
         .onConflictDoUpdate({
           set: {
@@ -68,6 +71,7 @@ export class WorkspaceRegistry {
             lastSeen: now,
             ...registersCwd,
             ...(hosted === undefined ? {} : { hosted }),
+            ...(triggers === undefined ? {} : { triggers }),
           },
           setWhere: eq(marblesWorkspaces.root, workspace.root),
           target: marblesWorkspaces.id,
@@ -82,7 +86,8 @@ export class WorkspaceRegistry {
         existing === undefined ||
         existing.config !== config ||
         existing.cwd !== nextCwd ||
-        existing.hosted !== nextHosted;
+        existing.hosted !== nextHosted ||
+        existing.triggers !== nextTriggers;
       if (meaningful) {
         await recordResourceChanges(tx, [
           {
@@ -100,7 +105,7 @@ export class WorkspaceRegistry {
     return this.#database.transaction(async (tx) => {
       const cleared = await tx
         .update(marblesWorkspaces)
-        .set({ hosted: false })
+        .set({ hosted: false, triggers: true })
         .where(
           and(eq(marblesWorkspaces.id, id), eq(marblesWorkspaces.hosted, true))
         )

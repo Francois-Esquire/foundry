@@ -19,12 +19,17 @@ export type Hosted =
       readonly workspace: WorkspaceConnection;
     };
 
+export interface AttachToProcessOptions {
+  readonly triggers?: boolean;
+}
+
 export async function attachToProcess(
   args: HostOptions & {
     readonly directory: string;
     readonly sourceExplicit?: boolean;
   },
-  run: (hosted: Hosted) => Promise<void>
+  run: (hosted: Hosted) => Promise<void>,
+  options: AttachToProcessOptions = {}
 ): Promise<void> {
   const client = await connect({ layout: layout() });
   try {
@@ -32,6 +37,9 @@ export async function attachToProcess(
       resolveSource(args.config, args.directory),
       {
         ...(args.sourceExplicit ? { exactSource: true } : {}),
+        ...(options.triggers === undefined
+          ? {}
+          : { triggers: options.triggers }),
         root: args.directory,
       }
     );

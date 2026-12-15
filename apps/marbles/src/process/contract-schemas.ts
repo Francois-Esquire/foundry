@@ -77,6 +77,7 @@ export const workspaceSummarySchema = z.object({
   pid: z.int().optional(),
   root: z.string(),
   state: workspaceStateSchema,
+  warnings: z.array(z.string()).readonly().optional(),
 });
 
 const matchKindSchema = z.enum([

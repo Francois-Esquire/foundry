@@ -96,7 +96,7 @@ export function UsageBreakdown({
       active={active}
       id="panel:usage-breakdown"
       scrollable={active}
-      title="Usage · every workflow and agent · ~ estimate"
+      title="Run Usage · every workflow and agent · ~ estimate"
     >
       {usage ? (
         <box flexDirection="column" gap={1}>
