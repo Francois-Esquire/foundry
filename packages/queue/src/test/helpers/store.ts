@@ -366,6 +366,18 @@ function describeRevisions(open: Open): void {
       _tag: "WriteConflictError",
       id: "invalid-limit",
     });
+
+    const existingPoolConflict = await refusal(
+      store.commit({
+        expected: { poolsAbsent: ["paused-pool"] },
+        pools: [{ limit: 2, name: "paused-pool", state: "active" }],
+      })
+    );
+    expect(existingPoolConflict).toMatchObject({
+      _tag: "WriteConflictError",
+      id: "paused-pool",
+      reason: "revision",
+    });
   });
 }
 

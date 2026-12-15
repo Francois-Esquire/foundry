@@ -26,6 +26,7 @@ export interface ExpectedPoolCapacity {
 
 export interface ExpectedRevisions {
   readonly poolCapacity?: readonly ExpectedPoolCapacity[];
+  readonly poolsAbsent?: readonly PoolName[];
   readonly runs?: readonly ExpectedRevision<RunId>[];
   readonly suspensions?: readonly ExpectedRevision<SuspensionId>[];
 }

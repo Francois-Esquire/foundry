@@ -381,14 +381,24 @@ const storedRevisions = async (
     ),
     maxParameters
   );
-  const poolNames = [...new Set(poolChecks.map(({ pool }) => pool))];
+  const poolNames = [
+    ...new Set([
+      ...poolChecks.map(({ pool }) => pool),
+      ...(write.expected?.poolsAbsent ?? []),
+    ]),
+  ];
   const pools =
     poolNames.length > 0
       ? await poolsIn(transaction, scope, poolNames, maxParameters)
       : new Map<string, ConcurrencyPool>();
   const runningCounts =
-    poolNames.length > 0
-      ? await runningCountsIn(transaction, scope, poolNames, maxParameters)
+    poolChecks.length > 0
+      ? await runningCountsIn(
+          transaction,
+          scope,
+          [...new Set(poolChecks.map(({ pool }) => pool))],
+          maxParameters
+        )
       : new Map<string, number>();
   return {
     holderOf: (key) => holders.get(key),

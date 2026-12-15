@@ -1,6 +1,7 @@
 import type { JsonValue } from "@foundry/lib/json";
 import {
   Clock,
+  Deferred,
   Duration,
   Effect,
   type Exit,
@@ -172,6 +173,17 @@ export const makeDispatcher = ({
         }
       });
 
+    const markSlotSettled = (runId: RunId, lease: Lease) => {
+      const slot = capacity.slots.get(runId);
+      if (slot === undefined || slot.lease !== lease) {
+        return;
+      }
+      slot.settled = true;
+      if (slot.cancelWaiters === 0) {
+        capacity.releaseSlot(runId, slot.fiber);
+      }
+    };
+
     const settle = (
       runId: RunId,
       lease: Lease,
@@ -183,7 +195,7 @@ export const makeDispatcher = ({
         const run = yield* store.getRun(runId);
         if (cancelling !== undefined) {
           yield* settleCancelled(run, cancelling.reason);
-          capacity.slots.delete(runId);
+          markSlotSettled(runId, lease);
           return;
         }
         const job = heldBy(run, lease, now)
@@ -192,7 +204,7 @@ export const makeDispatcher = ({
         if (run !== undefined && job !== undefined) {
           yield* settlement.conclude(job, run, exit);
         }
-        capacity.slots.delete(runId);
+        markSlotSettled(runId, lease);
       });
 
     const loadActiveIdsByPool = Effect.map(
@@ -324,18 +336,44 @@ export const makeDispatcher = ({
       Effect.gen(function* () {
         for (;;) {
           yield* Effect.sleep(Duration.millis(intervalMs));
-          if (capacity.slots.get(runId)?.cancelling !== undefined) {
-            return;
-          }
           if ((yield* tryRenewBeat(runId, lease, ttlMs)) === "lost") {
-            yield* Effect.sync(() => {
-              controller.abort(new Error(`lease lost for run ${runId}`));
-            });
-            yield* Effect.forkDetach(Fiber.interrupt(handlerFiber));
+            if (capacity.slots.get(runId)?.cancelling === undefined) {
+              yield* Effect.sync(() => {
+                controller.abort(new Error(`lease lost for run ${runId}`));
+              });
+              yield* Effect.forkDetach(Fiber.interrupt(handlerFiber));
+            }
             return;
           }
         }
       }).pipe(Effect.interruptible);
+
+    const finishExecution = (
+      runId: RunId,
+      lease: Lease,
+      exit: Exit.Exit<RunOutcome, ErrorShape>
+    ) =>
+      mutate(settle(runId, lease, exit)).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("settle failed; retrying", error)
+        ),
+        Effect.retry(settleRetries),
+        Effect.catchCause((cause) =>
+          Effect.andThen(
+            Effect.logWarning(
+              "settle abandoned; the run is left to recovery",
+              cause
+            ),
+            Effect.ignore(
+              mutate(
+                Effect.sync(() => {
+                  markSlotSettled(runId, lease);
+                })
+              )
+            )
+          )
+        )
+      );
 
     const execute = (job: Job, run: Run, lease: Lease, handler: RunHandler) =>
       Effect.uninterruptibleMask((restore) =>
@@ -362,49 +400,32 @@ export const makeDispatcher = ({
             withTimeout(job.policy.timeoutMs),
             Effect.interruptible
           );
-          const driven =
-            heartbeatIntervalMs === undefined || leaseTtlMs === undefined
-              ? runHandler
-              : Effect.acquireUseRelease(
-                  Effect.forkChild(runHandler),
-                  (handlerFiber) =>
-                    Effect.acquireUseRelease(
-                      Effect.forkChild(
-                        runHeartbeat(
-                          run.id,
-                          lease,
-                          leaseTtlMs,
-                          heartbeatIntervalMs,
-                          controller,
-                          handlerFiber
-                        )
-                      ),
-                      () => Fiber.join(handlerFiber),
-                      (heartbeatFiber) => Fiber.interrupt(heartbeatFiber)
-                    ),
-                  (handlerFiber) => Fiber.interrupt(handlerFiber)
-                );
-          const exit = yield* Effect.exit(restore(driven));
-          yield* mutate(settle(run.id, lease, exit)).pipe(
-            Effect.tapError((error) =>
-              Effect.logWarning("settle failed; retrying", error)
-            ),
-            Effect.retry(settleRetries),
-            Effect.catchCause((cause) =>
-              Effect.andThen(
-                Effect.logWarning(
-                  "settle abandoned; the run is left to recovery",
-                  cause
-                ),
-                Effect.ignore(
-                  mutate(
-                    Effect.sync(() => {
-                      capacity.slots.delete(run.id);
-                    })
-                  )
-                )
-              )
+          if (heartbeatIntervalMs === undefined || leaseTtlMs === undefined) {
+            const exit = yield* Effect.exit(restore(runHandler));
+            yield* finishExecution(run.id, lease, exit);
+            return;
+          }
+          const handlerFiber = yield* Effect.forkChild(runHandler);
+          const heartbeatFiber = yield* Effect.forkChild(
+            runHeartbeat(
+              run.id,
+              lease,
+              leaseTtlMs,
+              heartbeatIntervalMs,
+              controller,
+              handlerFiber
             )
+          );
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const exit = yield* Effect.exit(
+                restore(Fiber.join(handlerFiber)).pipe(
+                  Effect.onInterrupt(() => Fiber.interrupt(handlerFiber))
+                )
+              );
+              yield* finishExecution(run.id, lease, exit);
+            }),
+            Fiber.interrupt(heartbeatFiber)
           );
         })
       );
@@ -424,11 +445,14 @@ export const makeDispatcher = ({
         if (running.state.kind !== "running") {
           return;
         }
+        const done = yield* Deferred.make<void>();
         const fiber = yield* Effect.forkIn(
           execute(active, running, running.state.lease, handler),
           runScope
         );
         capacity.slots.set(run.id, {
+          cancelWaiters: 0,
+          done,
           fiber,
           lease: running.state.lease,
           pool: run.pool,
@@ -465,7 +489,11 @@ export const makeDispatcher = ({
       const now = yield* Clock.currentTimeMillis;
       const stale: Fiber.Fiber<void>[] = [];
       for (const [runId, slot] of [...capacity.slots]) {
-        if (slot.cancelling !== undefined || slot.releasing === true) {
+        if (
+          slot.cancelling !== undefined ||
+          slot.releasing === true ||
+          slot.settled === true
+        ) {
           continue;
         }
         if (!heldBy(yield* store.getRun(runId), slot.lease, now)) {

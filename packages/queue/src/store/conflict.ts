@@ -121,11 +121,20 @@ const poolCapacityConflict = (
   return undefined;
 };
 
+const existingPool = (
+  poolsAbsent: readonly PoolName[] | undefined,
+  stored: StoredRevisions
+): Conflict | undefined => {
+  const found = poolsAbsent?.find((name) => stored.poolOf(name) !== undefined);
+  return found === undefined ? undefined : { id: found, reason: "revision" };
+};
+
 export const conflictOf = (
   write: QueueWrite,
   stored: StoredRevisions
 ): Conflict | undefined =>
   mismatched(write.expected?.runs, stored.runRevision) ??
   mismatched(write.expected?.suspensions, stored.suspensionRevision) ??
+  existingPool(write.expected?.poolsAbsent, stored) ??
   duplicateJob(write.jobs, stored) ??
   poolCapacityConflict(write, stored);

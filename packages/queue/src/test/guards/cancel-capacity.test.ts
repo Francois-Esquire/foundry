@@ -3,9 +3,13 @@ import {
   claimRun,
   enqueueJob,
   type RunOutcome,
+  recoverExpiredLeases,
 } from "@foundry/queue";
+import { createQueueClient } from "@foundry/queue/client";
 import { nodeQueueOptions } from "@foundry/queue/node";
-import { Deferred, Effect, Fiber } from "effect";
+import { QueueStore, type QueueStoreService } from "@foundry/queue/store";
+import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -15,6 +19,19 @@ import {
   until,
   withQueue,
 } from "../helpers/queue";
+import { libsqlDatabases } from "../helpers/sqlite";
+
+const sqlite = libsqlDatabases("memory");
+
+const stores: readonly (readonly [string, () => Promise<QueueStoreService>])[] =
+  [
+    ["memory", memoryStore],
+    [
+      "sqlite",
+      async () =>
+        makeSqliteQueueStore({ database: await sqlite.open(), scope: "queue" }),
+    ],
+  ];
 
 const work = { name: "work" } as const;
 
@@ -154,6 +171,7 @@ describe("cancellation finalizers, union capacity, startup pools, and lossless t
             ),
             "slot released after background cancellation completes"
           );
+          yield* queue.drain();
           return settled;
         })
       )
@@ -288,6 +306,178 @@ describe("cancellation finalizers, union capacity, startup pools, and lossless t
     );
   });
 
+  it.each(stores)(
+    "startup pool persistence on the %s store does not overwrite a pool saved concurrently between read and commit",
+    async (_, open) => {
+      const store = await open();
+      let injected = false;
+      const racing: QueueStoreService = {
+        ...store,
+        commit: (write) =>
+          Effect.gen(function* () {
+            if (
+              !injected &&
+              write.pools?.some((pool) => pool.name === "raced-pool")
+            ) {
+              injected = true;
+              yield* store.commit({
+                pools: [{ limit: 1, name: "raced-pool", state: "paused" }],
+              });
+            }
+            return yield* store.commit(write);
+          }),
+      };
+
+      const outcome = await run(
+        withQueue(
+          racing,
+          {
+            pools: [
+              { limit: 4, name: "raced-pool", state: "active" },
+              { limit: 2, name: "still-new", state: "active" },
+            ],
+            syncIntervalMs: 0,
+          },
+          (queue) =>
+            Effect.gen(function* () {
+              yield* queue.register("work", () =>
+                Effect.succeed(complete("ok"))
+              );
+              const pausedJob = yield* queue.submit({
+                handler: work,
+                pool: "raced-pool",
+              });
+              const storedPools = new Map(
+                (yield* store.listPools).map((pool) => [pool.name, pool])
+              );
+              return {
+                pausedJobState: (yield* queue.getJob(pausedJob.id))?.state.kind,
+                racedPool: storedPools.get("raced-pool"),
+                stillNewPool: storedPools.get("still-new"),
+              };
+            })
+        )
+      );
+
+      expect(
+        outcome.racedPool,
+        "concurrently saved paused pool is not clobbered by startup"
+      ).toEqual({ limit: 1, name: "raced-pool", state: "paused" });
+      expect(
+        outcome.stillNewPool,
+        "non-conflicting startup pool is still persisted on retry"
+      ).toEqual({ limit: 2, name: "still-new", state: "active" });
+      expect(
+        outcome.pausedJobState,
+        "queue respects concurrently paused pool"
+      ).toBe("pending");
+    }
+  );
+
+  it("lease heartbeat keeps renewing during a slow cancellation finalizer so recoverExpiredLeases cannot reclaim the run early", async () => {
+    const store = await memoryStore();
+    const events: string[] = [];
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const cleanupEntered = await Effect.runPromise(Deferred.make<void>());
+    const releaseCleanup = await Effect.runPromise(Deferred.make<void>());
+
+    const result = await run(
+      withQueue(
+        store,
+        {
+          defaultLimit: 1,
+          leaseHeartbeatMs: 30,
+          leaseTtlMs: 90,
+          syncIntervalMs: 0,
+        },
+        (queue) =>
+          Effect.gen(function* () {
+            yield* queue.register("work", ({ job }) =>
+              job.input === "first"
+                ? Effect.andThen(
+                    Deferred.succeed(started, undefined),
+                    Effect.never
+                  ).pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.gen(function* () {
+                        events.push("cleanup-entered");
+                        yield* Deferred.succeed(cleanupEntered, undefined);
+                        yield* Deferred.await(releaseCleanup);
+                        events.push("cleanup-finished");
+                      })
+                    )
+                  )
+                : Effect.sync(() => {
+                    events.push("second-started");
+                    return complete("second");
+                  })
+            );
+
+            const first = yield* queue.submit({
+              handler: work,
+              input: "first",
+            });
+            const second = yield* queue.submit({
+              handler: work,
+              input: "second",
+            });
+            yield* Deferred.await(started);
+
+            const cancelling = yield* Effect.forkChild(
+              queue.cancel(first.id, "stop")
+            );
+            yield* Deferred.await(cleanupEntered);
+
+            // Advance well past the 90ms lease TTL in 30ms heartbeat ticks while cleanup is blocked.
+            const recoveredDuringCleanup: string[] = [];
+            for (let tick = 0; tick < 6; tick += 1) {
+              yield* TestClock.adjust(30);
+              recoveredDuringCleanup.push(
+                ...(yield* recoverExpiredLeases(store))
+              );
+              expect(
+                yield* claimRun(store),
+                `no stateless worker admitted at tick ${tick}`
+              ).toBeUndefined();
+            }
+
+            expect(
+              events,
+              "second job has not started while cleanup is still running"
+            ).toEqual(["cleanup-entered"]);
+
+            yield* Deferred.succeed(releaseCleanup, undefined);
+            yield* Fiber.join(cancelling);
+            const secondDone = yield* queue.awaitJob(second.id);
+            const firstDone = yield* queue.getJob(first.id);
+            return {
+              firstDone,
+              recoveredDuringCleanup,
+              secondDone,
+            };
+          })
+      )
+    );
+
+    expect(
+      result.recoveredDuringCleanup,
+      "lease stayed renewed across the entire slow finalizer"
+    ).toEqual([]);
+    expect(result.firstDone?.state).toMatchObject({
+      kind: "cancelled",
+      reason: "stop",
+    });
+    expect(result.secondDone.state).toMatchObject({
+      kind: "complete",
+      output: "second",
+    });
+    expect(events).toEqual([
+      "cleanup-entered",
+      "cleanup-finished",
+      "second-started",
+    ]);
+  });
+
   it("closed queue tombstones survive 5,000 subsequent queue closures so orphaned active leases still recover promptly", async () => {
     const store = await memoryStore();
     const result = await run(
@@ -332,4 +522,52 @@ describe("cancellation finalizers, union capacity, startup pools, and lossless t
 
     expect(result.summary.interrupted).toEqual([result.orphanRunId]);
   });
+
+  it.each(["drain", "drainUntilIdle"] as const)(
+    "%s waits for in-flight cancel callers before resolving so immediate runtime disposal does not interrupt cancel",
+    async (mode) => {
+      const inner = await makeSqliteQueueStore({
+        database: await sqlite.open(),
+        scope: `queue-${mode}`,
+      });
+      const delayedStore: QueueStoreService = {
+        ...inner,
+        getRun: (id) =>
+          Effect.flatMap(inner.getRun(id), (found) =>
+            found?.state.kind === "cancelled"
+              ? Effect.andThen(
+                  Effect.promise(
+                    () =>
+                      new Promise<void>((resolve) => setTimeout(resolve, 15))
+                  ),
+                  Effect.succeed(found)
+                )
+              : Effect.succeed(found)
+          ),
+      };
+
+      const queue = createQueueClient({
+        ...nodeQueueOptions({ syncIntervalMs: 0 }),
+        store: Layer.succeed(QueueStore, delayedStore),
+      });
+
+      const started = await Effect.runPromise(Deferred.make<void>());
+      await queue.register("work", () =>
+        Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
+      );
+      const job = await queue.submit({ handler: work });
+      await Effect.runPromise(Deferred.await(started));
+      const runId = await Effect.runPromise(openRunOf(inner, job.id));
+
+      const draining = queue[mode]().then(() => queue.dispose());
+      await queue.cancel(runId, "stop");
+      await draining;
+
+      const finalJob = await Effect.runPromise(inner.getJob(job.id));
+      expect(finalJob?.state).toMatchObject({
+        kind: "cancelled",
+        reason: "stop",
+      });
+    }
+  );
 });
