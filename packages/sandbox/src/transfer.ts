@@ -1,3 +1,4 @@
+import { globToRegExp as compileLinearGlob } from "@foundry/lib/glob";
 import { SandboxError } from "./errors";
 import { assertNotAborted } from "./sandbox-adapter";
 
@@ -57,7 +58,9 @@ export interface StagedCopyOnWrite {
   readonly strategy: CopyOnWriteStrategy;
 }
 
-const GLOB_TOKEN = /\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g;
+const MULTI_STARS = /\*{3,}/g;
+const MULTI_GLOBSTAR_SLASH = /(?:\*\*\/)+/g;
+const DUPLICATE_GLOBSTAR = /\*\*\/\*\*/g;
 const LEADING_SLASHES = /^\/+/;
 const TRAILING_SLASHES = /\/+$/;
 
@@ -119,21 +122,11 @@ export function assertSafeRelativePath(relativePath: string): string {
 }
 
 function globToRegExp(pattern: string): RegExp {
-  const regexBody = pattern.replace(GLOB_TOKEN, (token) => {
-    switch (token) {
-      case "**/":
-        return "(?:.*/)?";
-      case "**":
-        return ".*";
-      case "*":
-        return "[^/]*";
-      case "?":
-        return "[^/]";
-      default:
-        return `\\${token}`;
-    }
-  });
-  return new RegExp(`^${regexBody}$`);
+  const collapsed = pattern
+    .replace(MULTI_STARS, "**")
+    .replace(MULTI_GLOBSTAR_SLASH, "**/")
+    .replace(DUPLICATE_GLOBSTAR, "**");
+  return compileLinearGlob(collapsed);
 }
 
 export function compileExclusions(
@@ -152,7 +145,8 @@ export function compileExclusions(
     .filter((pattern) => pattern.length > 0)
     .map((pattern) => {
       const hasSlash = pattern.includes("/");
-      const hasWildcard = pattern.includes("*") || pattern.includes("?");
+      const hasWildcard =
+        pattern.includes("*") || pattern.includes("?") || pattern.includes("{");
       if (!(hasSlash || hasWildcard)) {
         return (relativePath: string) =>
           relativePath.split("/").includes(pattern);

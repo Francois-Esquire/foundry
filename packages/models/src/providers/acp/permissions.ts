@@ -212,7 +212,7 @@ export async function handleAcpPermissionRequest(
     return;
   }
   if (evaluation.action === "allow-foundry-hop") {
-    await reply(pickOutcome(parsed.options, "allow_once", "allow_always"));
+    await reply(pickOutcome(parsed.options, "allow_once"));
     return;
   }
   await authorizeNativeToolCall(

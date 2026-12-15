@@ -14,11 +14,7 @@ import type {
 } from "ai";
 import { isDeepEqualData } from "ai";
 import { z } from "zod";
-import {
-  openApprovalGrant,
-  type ResumedApproval,
-  signToolApproval,
-} from "./approvals";
+import { type ResumedApproval, signToolApproval } from "./approvals";
 import {
   createDenialLog,
   createToolDenial,
@@ -176,6 +172,37 @@ async function resolveOriginalNeedsApproval(
     : await needsApproval(input, options);
 }
 
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as Record<PropertyKey, unknown>)[Symbol.asyncIterator] ===
+      "function"
+  );
+}
+
+async function* streamWrappedIterable(
+  iterable: AsyncIterable<unknown>,
+  release: () => void,
+  toolName: string,
+  toolCallId: string
+): AsyncGenerator<unknown, void, undefined> {
+  try {
+    let lastOutput: unknown;
+    let yielded = false;
+    for await (const output of iterable) {
+      lastOutput = output;
+      yielded = true;
+      yield output;
+    }
+    if (yielded) {
+      keepToolOutput(lastOutput, toolName, toolCallId);
+    }
+  } finally {
+    release();
+  }
+}
+
 function compileTool(
   registration: HarnessToolRegistration,
   deps: ToolCompilerDeps,
@@ -258,6 +285,30 @@ function compileTool(
     };
   };
 
+  const finalizeReady = (
+    stashed: StashedPermit,
+    input: unknown,
+    options: ToolExecutionOptions<unknown>
+  ): {
+    readonly abortSignal: AbortSignal;
+    readonly effectiveInput: unknown;
+    readonly release: () => void;
+  } => {
+    const abortSignal =
+      options.abortSignal === undefined
+        ? stashed.signal
+        : AbortSignal.any([options.abortSignal, stashed.signal]);
+    if (abortSignal.aborted) {
+      stashed.release();
+      throw abortSignal.reason;
+    }
+    return {
+      abortSignal,
+      effectiveInput: stashed.hasUpdatedInput ? stashed.updatedInput : input,
+      release: stashed.release,
+    };
+  };
+
   const prepareCall = async (
     input: unknown,
     options: ToolExecutionOptions<unknown>
@@ -277,39 +328,84 @@ function compileTool(
       }
       ({ stashed } = acquired);
     }
-    const abortSignal =
-      options.abortSignal === undefined
-        ? stashed.signal
-        : AbortSignal.any([options.abortSignal, stashed.signal]);
-    if (abortSignal.aborted) {
-      stashed.release();
-      throw abortSignal.reason;
-    }
-    return {
-      abortSignal,
-      effectiveInput: stashed.hasUpdatedInput ? stashed.updatedInput : input,
-      release: stashed.release,
-    };
+    return finalizeReady(stashed, input, options);
   };
 
-  const execute = async (
-    input: unknown,
-    options: ToolExecutionOptions<unknown>
-  ) => {
-    const ready = await prepareCall(input, options);
-    if ("denied" in ready) {
-      return ready.denied;
-    }
+  const finishOutput = async (
+    rawOutput: unknown,
+    release: () => void,
+    toolCallId: string
+  ): Promise<unknown> => {
     try {
-      const output = await originalExecute(ready.effectiveInput, {
-        ...options,
-        abortSignal: ready.abortSignal,
-      });
-      keepToolOutput(output, registration.name, options.toolCallId);
+      const output = await rawOutput;
+      if (isAsyncIterable(output)) {
+        let lastOutput: unknown;
+        let yielded = false;
+        for await (const chunk of output) {
+          lastOutput = chunk;
+          yielded = true;
+        }
+        if (yielded) {
+          keepToolOutput(lastOutput, registration.name, toolCallId);
+        }
+        return lastOutput;
+      }
+      keepToolOutput(output, registration.name, toolCallId);
       return output;
     } finally {
-      ready.release();
+      release();
     }
+  };
+
+  const execute = (
+    input: unknown,
+    options: ToolExecutionOptions<unknown>
+  ): Promise<unknown> | AsyncIterable<unknown> => {
+    const stashed = takeStashedPermit(options.toolCallId, input);
+    if (stashed !== undefined) {
+      let ready: ReturnType<typeof finalizeReady>;
+      try {
+        ready = finalizeReady(stashed, input, options);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      let rawOutput: unknown;
+      try {
+        rawOutput = originalExecute(ready.effectiveInput, {
+          ...options,
+          abortSignal: ready.abortSignal,
+        });
+      } catch (error) {
+        ready.release();
+        return Promise.reject(error);
+      }
+      if (isAsyncIterable(rawOutput)) {
+        return streamWrappedIterable(
+          rawOutput,
+          ready.release,
+          registration.name,
+          options.toolCallId
+        );
+      }
+      return finishOutput(rawOutput, ready.release, options.toolCallId);
+    }
+    return (async () => {
+      const ready = await prepareCall(input, options);
+      if ("denied" in ready) {
+        return ready.denied;
+      }
+      let rawOutput: unknown;
+      try {
+        rawOutput = originalExecute(ready.effectiveInput, {
+          ...options,
+          abortSignal: ready.abortSignal,
+        });
+      } catch (error) {
+        ready.release();
+        throw error;
+      }
+      return await finishOutput(rawOutput, ready.release, options.toolCallId);
+    })();
   };
 
   const streamingExecute = async function* (
@@ -321,23 +417,26 @@ function compileTool(
       yield ready.denied;
       return;
     }
+    let rawOutput: unknown;
     try {
-      let lastOutput: unknown;
-      let yielded = false;
-      for await (const output of originalExecute(ready.effectiveInput, {
+      rawOutput = originalExecute(ready.effectiveInput, {
         ...options,
         abortSignal: ready.abortSignal,
-      }) as AsyncIterable<unknown>) {
-        lastOutput = output;
-        yielded = true;
-        yield output;
-      }
-      if (yielded) {
-        keepToolOutput(lastOutput, registration.name, options.toolCallId);
-      }
-    } finally {
+      });
+    } catch (error) {
       ready.release();
+      throw error;
     }
+    if (isAsyncIterable(rawOutput)) {
+      yield* streamWrappedIterable(
+        rawOutput,
+        ready.release,
+        registration.name,
+        options.toolCallId
+      );
+      return;
+    }
+    yield await finishOutput(rawOutput, ready.release, options.toolCallId);
   };
 
   const { needsApproval: _needsApproval, ...toolRest } = original;
@@ -440,6 +539,7 @@ export function compileTools(
             })
         : undefined;
     return await acquireCheckpoint(checkpointSettings, {
+      allowInputRewrite: registration.tool.execute !== undefined,
       capability: call.capability,
       input: call.input,
       ...(needsApproval === undefined ? {} : { needsApproval }),
@@ -481,38 +581,6 @@ export function compileTools(
       turnState?.denials.record(toolCall.toolCallId, refusedReason);
       return { reason: refusedReason, type: "denied" };
     }
-    if (!registration.tool.execute) {
-      const call = registeredCallFor(registration, toolCall.input, deps, {
-        experimentalContext: toolContext,
-        messages,
-        toolCallId: toolCall.toolCallId,
-      });
-      const decision = await deps.authorization.check(requestFor(call, deps));
-      if (decision.kind === "deny") {
-        turnState?.denials.record(toolCall.toolCallId, decision.reason);
-        return { reason: decision.reason, type: "denied" };
-      }
-      if (
-        turnState?.approvedToolCalls.has(toolCall.toolCallId) ||
-        !(await resolveOriginalNeedsApproval(
-          registration.tool.needsApproval,
-          toolCall.input,
-          {
-            context: toolContext,
-            messages,
-            toolCallId: toolCall.toolCallId,
-          }
-        ))
-      ) {
-        return { type: "not-applicable" };
-      }
-      const { grant } = await openApprovalGrant(checkpointSettings, {
-        ...call,
-        activityId: checkpointSettings.parentActivityId,
-      });
-      turnState?.pendingApprovals.set(toolCall.toolCallId, grant.id);
-      return { type: "user-approval" };
-    }
     const outcome = await acquireOutcome(
       registration,
       toolCall,
@@ -520,17 +588,19 @@ export function compileTools(
       toolContext,
       turnState
     );
-    const settled = settleToolApprovalOutcome(
-      outcome,
-      toolCall,
-      registration.name,
-      turnState,
-      (permit) => {
-        stashedPermits.get(toolCall.toolCallId)?.release();
-        stashedPermits.set(toolCall.toolCallId, permit);
-        turnState?.toolCallIds.add(toolCall.toolCallId);
-      }
-    );
+    const settled = registration.tool.execute
+      ? settleToolApprovalOutcome(
+          outcome,
+          toolCall,
+          registration.name,
+          turnState,
+          (permit) => {
+            stashedPermits.get(toolCall.toolCallId)?.release();
+            stashedPermits.set(toolCall.toolCallId, permit);
+            turnState?.toolCallIds.add(toolCall.toolCallId);
+          }
+        )
+      : settleHostToolOutcome(outcome, toolCall, turnState);
     if (settled.type === "denied") {
       turnState?.denials.record(toolCall.toolCallId, settled.reason);
     }
@@ -548,6 +618,39 @@ export function compileTools(
     toolApproval,
     tools: compiledTools,
   };
+}
+
+function settleHostToolOutcome(
+  outcome: CheckpointOutcome,
+  toolCall: TypedToolCall<ToolSet>,
+  turnState: TurnPermitState | undefined
+):
+  | { readonly reason: string; readonly type: "denied" }
+  | { readonly reason?: string; readonly type: "user-approval" }
+  | { readonly type: "not-applicable" } {
+  if (outcome.kind === "deny") {
+    return { reason: outcome.reason, type: "denied" };
+  }
+  if (outcome.kind === "ask") {
+    turnState?.pendingApprovals.set(
+      toolCall.toolCallId,
+      outcome.pendingGrant.id
+    );
+    return outcome.reason === undefined
+      ? { type: "user-approval" }
+      : { reason: outcome.reason, type: "user-approval" };
+  }
+  outcome.permit.release();
+  if (outcome.hasUpdatedInput) {
+    return {
+      reason: "Host-executed tools cannot apply approval hook input rewrites.",
+      type: "denied",
+    };
+  }
+  if (turnState?.ended === true || turnState?.signal?.aborted === true) {
+    return { reason: "Turn ended before tool execution.", type: "denied" };
+  }
+  return { type: "not-applicable" };
 }
 
 function settleToolApprovalOutcome(

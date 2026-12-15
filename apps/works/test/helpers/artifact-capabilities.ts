@@ -309,9 +309,11 @@ export async function startComposedArtifactModule(
     contentId: version.contentId,
     generation: context.installation.generation,
     installationId,
-    runtimeInstanceId: runtimeInstanceIdSchema.parse(
-      options.runtimeInstanceId ?? `runtime-${mod.id}`
-    ),
+    runtimeInstanceId:
+      context.installation.runtimeInstanceId ??
+      runtimeInstanceIdSchema.parse(
+        options.runtimeInstanceId ?? `runtime-${mod.id}`
+      ),
   };
   const client = createArtifactClient(
     composed.programs.invocations,
@@ -422,7 +424,9 @@ export async function createBoundArtifactHarness(
       contentId: version.contentId,
       generation: context.installation.generation,
       installationId,
-      runtimeInstanceId: runtimeInstanceIdSchema.parse(`runtime-${mod.id}`),
+      runtimeInstanceId:
+        context.installation.runtimeInstanceId ??
+        runtimeInstanceIdSchema.parse(`runtime-${mod.id}`),
     };
     const client = createArtifactClient(
       env.invocations,

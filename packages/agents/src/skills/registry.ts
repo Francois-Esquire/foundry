@@ -50,7 +50,11 @@ export function createSkillRegistry(skills: Skill[] = []): SkillRegistry {
           const fileName = file?.trim();
           if (fileName) {
             const requestedFile = fileName;
-            const content = skill.files?.[requestedFile];
+            const content =
+              skill.files !== undefined &&
+              Object.hasOwn(skill.files, requestedFile)
+                ? skill.files[requestedFile]
+                : undefined;
             if (content === undefined) {
               const keys = Object.keys(skill.files ?? {});
               return `Skill "${name}" has no file "${requestedFile}". Files: ${

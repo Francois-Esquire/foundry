@@ -296,4 +296,172 @@ describe("a container's facets", () => {
     ).toBeUndefined();
     await containers.shutdown();
   });
+
+  it("reserves service ids synchronously, uses injected clock for timestamps, and rejects unsafe exec env", async () => {
+    let tick = 10_000;
+    const gate = Promise.withResolvers<void>();
+    const driver = createFakeDriver();
+    const origCreate = driver.create.bind(driver);
+    driver.create = async (input, signal) => {
+      const handle = await origCreate(input, signal);
+      const origStart = handle.startProcess?.bind(handle);
+      if (origStart !== undefined) {
+        let first = true;
+        handle.startProcess = async (command, options) => {
+          if (first) {
+            first = false;
+            await gate.promise;
+          }
+          return origStart(command, options);
+        };
+      }
+      return handle;
+    };
+    const containers = createContainers({
+      clock: () => {
+        tick += 100;
+        return tick;
+      },
+      driver,
+      instanceLabel: "facet-guards",
+    });
+    const container = await containers.start(SPEC);
+
+    const firstStart = container.services?.start({
+      argv: ["serve"],
+      id: "web",
+      readiness: { kind: "started" },
+    });
+    await expect(
+      container.services?.start({
+        argv: ["serve"],
+        id: "web",
+        readiness: { kind: "started" },
+      }),
+      "concurrent duplicate service id rejected immediately"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+    gate.resolve();
+    const service = await firstStart;
+    expect(service?.startedAt, "startedAt uses injected clock").toBeGreaterThan(
+      10_000
+    );
+    expect(service?.readyAt, "readyAt uses injected clock").toBeGreaterThan(
+      service?.startedAt ?? 0
+    );
+
+    const badEnvs: readonly Readonly<Record<string, string>>[] = [
+      { "BAD=KEY": "1" },
+      { "BAD\0KEY": "1" },
+      { "": "1" },
+      { OK: "bad\0val" },
+    ];
+    for (const badEnv of badEnvs) {
+      await expect(
+        container.commands.exec(["true"], { environment: badEnv }),
+        `reject unsafe env ${JSON.stringify(badEnv)}`
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+    }
+    await containers.shutdown();
+  });
+
+  it("hardens spec validation, container cancellation, resume, and pause races", async () => {
+    let driverResumeCalls = 0;
+    let handleResumeCalls = 0;
+    const driver = createCloudFakeDriver();
+    driver.resumeResource = () => {
+      driverResumeCalls += 1;
+      return Promise.resolve();
+    };
+    const origConnect = driver.connect?.bind(driver);
+    if (origConnect !== undefined) {
+      driver.connect = async (name, spec, signal) => {
+        const handle = await origConnect(name, spec, signal);
+        if (handle !== undefined) {
+          const origResume = handle.resume?.bind(handle);
+          handle.resume = async () => {
+            handleResumeCalls += 1;
+            await origResume?.();
+          };
+        }
+        return handle;
+      };
+    }
+
+    const containers = createContainers({
+      driver,
+      instanceLabel: "spec-and-races",
+      mountTargetRoot: "/workspace",
+    });
+
+    await expect(
+      containers.start({
+        mounts: [
+          {
+            access: "read-only",
+            id: "esc",
+            source: { kind: "volume", name: "v1" },
+            target: "/workspace/..\\etc",
+          },
+        ],
+      }),
+      "backslash in POSIX guest path rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    await expect(
+      containers.start({
+        mounts: [
+          {
+            access: "read-only",
+            id: "m1",
+            source: { kind: "volume", name: "v1" },
+            target: "/workspace/data",
+          },
+          {
+            access: "read-only",
+            id: "m2",
+            source: { kind: "volume", name: "v2" },
+            target: "/workspace/data/",
+          },
+        ],
+      }),
+      "duplicate mount target differing by trailing slash rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      containers.start({}, preAborted.signal),
+      "pre-aborted start rejects before writing row"
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(
+      await containers.list(),
+      "no dangling row on pre-aborted start"
+    ).toEqual([]);
+
+    const live = await containers.start({
+      labels: { "com.foundry.sandbox": "0" },
+    });
+    expect(
+      driver.handles.at(-1)?.spec.labels["com.foundry.sandbox"],
+      "caller cannot overwrite base sandbox label"
+    ).toBe("1");
+
+    await expect(
+      containers.restart(live.id, undefined, preAborted.signal),
+      "pre-aborted restart does not destroy live container"
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(
+      driver.handles.at(-1)?.removed,
+      "live container preserved after pre-aborted restart"
+    ).toBe(false);
+
+    await containers.pause(live.id);
+    const resumed = await containers.resume(live.id);
+    expect(
+      [driverResumeCalls, handleResumeCalls],
+      "resume invokes driver.resumeResource without double-calling handle.resume"
+    ).toEqual([1, 0]);
+    await resumed.close();
+    await containers.shutdown();
+  });
 });

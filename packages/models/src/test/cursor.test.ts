@@ -726,7 +726,7 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     ).toEqual([true, { id: "text", text: "hi", type: "text-delta" }]);
   });
 
-  it("fails closed on unsupported runtime modes, native tool deny restrictions, and caller approvalHook", () => {
+  it("fails closed on unsupported runtime modes, native tool deny restrictions, and caller approvalHook", async () => {
     const rejected: [
       string,
       HarnessPermissionProfile,
@@ -815,6 +815,61 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
         expected
       );
     }
+
+    const policyCursorDriver = createCursorDriver({
+      agentId: "cursor-policy",
+      apiKey: "test-key",
+      cwd: "/workspace",
+      executable: "fake-worker",
+      modelId: "composer-1",
+      spawn: async () => new FakeCursorWorker(),
+    });
+    await expect(
+      policyCursorDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["gh__search"],
+        hasCallerApprovalHook: false,
+        profile: { ...AUTO_PROFILE, disallowedTools: ["gh__search"] },
+        restrictionsAffecting: async () => [
+          {
+            kind: "deny",
+            reason: "Denied by harness profile.",
+            scope: {
+              action: "tool.call",
+              target: { kind: "exact", value: "gh__search" },
+            },
+          },
+          {
+            kind: "deny",
+            reason: "Denied by harness profile.",
+            scope: {
+              action: "mcp.tool",
+              target: { kind: "exact", value: "gh" },
+              tool: "search",
+            },
+          },
+        ],
+      }),
+      "Cursor preflight allows disallowedTools MCP restriction on attached host tool"
+    ).resolves.toBeUndefined();
+    await expect(
+      policyCursorDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["gh__search"],
+        hasCallerApprovalHook: false,
+        profile: AUTO_PROFILE,
+        restrictionsAffecting: async () => [
+          {
+            kind: "deny",
+            reason: "block other mcp tool",
+            scope: {
+              action: "mcp.tool",
+              target: { kind: "exact", value: "gh" },
+              tool: "delete",
+            },
+          },
+        ],
+      }),
+      "Cursor preflight rejects unattached mcp.tool restriction"
+    ).rejects.toThrow("block other mcp tool");
   });
 
   it("runs the real Cursor worker server with fake @cursor/sdk over stdio including host tools and sandbox fallback", async () => {
