@@ -130,7 +130,10 @@ function questionAnswer(
   return [...new Set(selections)];
 }
 
-function operationSummary(input: unknown): string {
+export function operationSummary(
+  input: unknown,
+  maxLength = Number.POSITIVE_INFINITY
+): string {
   if (!input || typeof input !== "object") {
     return "Review the requested tool before approving.";
   }
@@ -152,10 +155,11 @@ function operationSummary(input: unknown): string {
         "task",
       ].includes(key) && value !== undefined
   );
-  return fields
+  const formatted = fields
     .map(
       ([key, value]) =>
-        `${key}: ${redactHarnessSummary(typeof value === "string" ? value : JSON.stringify(value), Number.POSITIVE_INFINITY)}`
+        `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`
     )
     .join("\n");
+  return redactHarnessSummary(formatted, maxLength);
 }

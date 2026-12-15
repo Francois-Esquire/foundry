@@ -60,8 +60,12 @@ async function delegateParentGrants(
 ): Promise<readonly GrantId[]> {
   const { authorization } = settings.options.authority;
   const authoritySessionId = settings.authoritySessionId ?? settings.sessionId;
-  if (settings.options.profile && (settings.delegation?.depth ?? 0) === 0) {
-    await applyHarnessProfile(authorization, settings.options.profile, {
+  const resolvedProfile =
+    typeof settings.resolvedProfile === "function"
+      ? settings.resolvedProfile()
+      : settings.resolvedProfile;
+  if (resolvedProfile && (settings.delegation?.depth ?? 0) === 0) {
+    await applyHarnessProfile(authorization, resolvedProfile, {
       agentId: settings.agentId,
       sessionId: authoritySessionId,
     });

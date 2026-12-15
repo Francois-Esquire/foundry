@@ -1,8 +1,8 @@
-import type { HarnessPermissionProfile } from "@foundry/agents/harness";
 import type { WorkspaceGit, WorkspaceWorktree } from "@foundry/workspaces";
 import { ambient } from "~/lib/async-context";
 import type {
   ExecutionConfig,
+  PermissionProfile,
   SandboxDefinition,
   SandboxHandle,
   SandboxPolicy,
@@ -114,7 +114,7 @@ export interface RunEnvironment {
   readonly cwd: string;
   dispose(outcome: EnvironmentOutcome): Promise<void>;
   prepare(): Promise<void>;
-  readonly profile: HarnessPermissionProfile | undefined;
+  readonly profile: PermissionProfile | undefined;
   sandbox(): Promise<SandboxHandle | null>;
   readonly sandboxConfigured: boolean;
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
@@ -159,7 +159,7 @@ interface ResolvedPolicy {
   readonly inheritsWorktree: boolean;
   readonly ownSandboxSpec: SandboxDefinition | SandboxSpec | null;
   readonly ownWorktreePolicy: WorktreePolicy | null;
-  readonly profile: HarnessPermissionProfile | undefined;
+  readonly profile: PermissionProfile | undefined;
   readonly sandboxGloballyDisabled: boolean;
   readonly workspaceRoot: string;
 }

@@ -37,6 +37,7 @@ export interface LocalDriverInput {
   readonly agentId: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
+  readonly explicitSkills?: boolean;
   readonly instructions: string;
   readonly modelId: string;
   readonly sessionId: string;
