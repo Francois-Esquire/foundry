@@ -187,6 +187,14 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
   }
 
   config(config: StepConfig): StepBuilder<I, R, Ret, O> {
+    if (
+      config.pool !== undefined &&
+      (config.pool.length === 0 || config.pool.trim() !== config.pool)
+    ) {
+      throw new Error(
+        "step().config(): pool name must be non-blank with no leading or trailing whitespace"
+      );
+    }
     if (config.timeout !== undefined) {
       try {
         timeoutMs(config.timeout);
@@ -380,6 +388,14 @@ class WorkflowBuilder<I = Empty, R = Empty> {
   }
 
   config(config: WorkflowConfig): WorkflowBuilder<I, R> {
+    if (
+      config.pool !== undefined &&
+      (config.pool.length === 0 || config.pool.trim() !== config.pool)
+    ) {
+      throw new Error(
+        "workflow().config(): pool name must be non-blank with no leading or trailing whitespace"
+      );
+    }
     return new WorkflowBuilder({ ...this.#fields, config });
   }
 

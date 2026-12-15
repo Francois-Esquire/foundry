@@ -145,6 +145,10 @@ export interface AgentDefinition<OUTPUT extends Output.Output = never>
   readonly id: string;
   readonly kind: "agent";
   readonly mcp?: readonly AgentMcpServer[];
+  /**
+   * System instructions for the agent (not a user turn).
+   * Defaults to `""` when omitted from `agent({ ... })`.
+   */
   readonly prompt: string;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: SkillSet;
@@ -229,6 +233,7 @@ export interface WorktreePolicy {
 }
 
 export interface ExecutionConfig {
+  readonly pool?: string;
   readonly profile?: PermissionProfile;
   readonly sandbox?: SandboxPolicy;
   readonly workspace?: WorkspaceDefinition;

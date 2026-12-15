@@ -75,6 +75,7 @@ export class Catalog {
   readonly providers = new Map<string, ProviderPlugin>();
   readonly sandboxes = new Map<string, SandboxDefinition>();
   readonly schedules = new Map<string, Schedule>();
+  readonly warnings: string[] = [];
   readonly workspaces = new Set<string>();
   #defaults: Omit<ExecutionConfig, "workspace"> = {};
   #defaultsFile: string | undefined;
@@ -227,11 +228,44 @@ export class Catalog {
     this.#collectConfigWorkspaces(config);
   }
 
-  validateConfig(): void {
+  validateConfig(warn?: (message: string) => void): void {
     for (const [file, pool] of this.filePools) {
       if (pool !== DEFAULT_POOL && !this.pools.has(pool)) {
         throw new Error(`${file}: unknown pool "${pool}"`);
       }
+    }
+    for (const [name, definition] of this.definitions) {
+      const configPool = definition.config?.pool;
+      if (
+        configPool !== undefined &&
+        configPool !== DEFAULT_POOL &&
+        !this.pools.has(configPool)
+      ) {
+        throw new Error(
+          `${definition.kind} "${name}"${quoteOrigin(this.originOf(name))}: unknown pool "${configPool}"`
+        );
+      }
+    }
+    const filesWithDefinitions = new Set<string>();
+    for (const name of this.definitions.keys()) {
+      const origin = this.originOf(name);
+      if (origin !== undefined) {
+        filesWithDefinitions.add(
+          normalizedPath(origin.replace(ORIGIN_LINE, ""))
+        );
+      }
+    }
+    for (const [file, pool] of this.filePools) {
+      if (!filesWithDefinitions.has(file)) {
+        warn?.(
+          `${file}: defineConfig({ pool: "${pool}" }) has no effect because this file exports no steps or workflows; set pool on individual steps or workflows via .config({ pool: "${pool}" }) or move defineConfig({ pool }) into the file that exports them`
+        );
+      }
+    }
+    if (this.#defaultsFile !== undefined && this.definitions.size === 0) {
+      warn?.(
+        `${this.#defaultsFile}: defineConfig() execution defaults have no effect because no steps or workflows are registered`
+      );
     }
   }
 
@@ -245,9 +279,17 @@ export class Catalog {
     }
   }
 
-  validate(): void {
-    this.validateConfig();
+  validate(options?: {
+    readonly warn?: (message: string) => void;
+  }): readonly string[] {
+    this.warnings.length = 0;
+    const emit = (message: string): void => {
+      this.warnings.push(message);
+      options?.warn?.(message);
+    };
+    this.validateConfig(emit);
     this.validateSchedules();
+    return [...this.warnings];
   }
 
   poolRecords(): Readonly<Record<string, PoolConfig>> {
@@ -289,6 +331,11 @@ export class Catalog {
   }
 
   poolForDefinition(target: string | AnyDefinition): string | undefined {
+    const definition =
+      typeof target === "string" ? this.definitions.get(target) : target;
+    if (definition?.config?.pool !== undefined) {
+      return definition.config.pool;
+    }
     return this.poolFor(this.originOf(target));
   }
 
@@ -816,6 +863,7 @@ export class Catalog {
     this.budgets.clear();
     this.definitions.clear();
     this.schedules.clear();
+    this.warnings.length = 0;
     this.monitors.clear();
     this.observers.length = 0;
     this.providers.clear();
