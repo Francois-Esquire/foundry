@@ -20,6 +20,7 @@ import type { Step, StepContext } from "../step";
 import {
   computeSuspensionKey,
   digestStepInput,
+  matchesInputDigest,
   parseSuspensionOccurrenceKey,
   resolveOccurrenceIdentity,
   type SuspensionResolveOptions,
@@ -468,9 +469,9 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         if (!step.snapshot.canReplayComplete(key)) {
           return false;
         }
-        return (
-          persistedChild.inputDigest === undefined ||
-          digestStepInput(childInput) === persistedChild.inputDigest
+        return matchesInputDigest(
+          persistedChild.inputDigest,
+          digestStepInput(childInput)
         );
       }
       return (
@@ -622,18 +623,18 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         if (
           persisted?.status === "complete" &&
           step.snapshot.canReplayComplete(selfKey) &&
-          (persisted.inputDigest === undefined ||
-            persisted.inputDigest === currentInputDigest)
+          matchesInputDigest(persisted.inputDigest, currentInputDigest)
         ) {
+          parentAttemptChildren?.add(selfKey);
           return persisted.output as O;
         }
       } else {
         const seeded = witness.channels.snapshot.seededEntry(selfKey);
         if (
           seeded.found &&
-          (seeded.inputDigest === undefined ||
-            seeded.inputDigest === currentInputDigest)
+          matchesInputDigest(seeded.inputDigest, currentInputDigest)
         ) {
+          parentAttemptChildren?.add(selfKey);
           return seeded.output as O;
         }
       }
@@ -816,6 +817,7 @@ export class Executable<I = unknown, X extends BaseContext = BaseContext> {
         step.progress = 100;
       }
 
+      parentAttemptChildren?.add(selfKey);
       witness.channels.complete(
         self.path,
         self.name,

@@ -157,18 +157,29 @@ export function resolveOccurrenceIdentity(
 }
 
 /** @internal */
-export function digestStepInput(value: unknown): string | undefined {
+export const UNHASHABLE_INPUT_DIGEST = "non-json";
+
+/** @internal */
+export function digestStepInput(value: unknown): string {
   if (value === undefined) {
     return "undefined";
   }
   if (!isJsonValue(value)) {
-    return;
+    return UNHASHABLE_INPUT_DIGEST;
   }
   try {
     return sha256HexSync(canonicalizeJson(value));
   } catch {
-    // Non-JSON-serializable input: skip input digest
+    return UNHASHABLE_INPUT_DIGEST;
   }
+}
+
+/** @internal */
+export function matchesInputDigest(
+  stored: string | undefined,
+  current: string
+): boolean {
+  return stored === undefined || stored === current;
 }
 
 export function parseSuspensionOccurrenceKey(

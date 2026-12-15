@@ -76,19 +76,23 @@ export class Snapshot {
       ),
       Match.tag("step.complete", (e) => {
         const key = keyOf(e.path);
-        const stepped = withStep(state, e.path, (prev) => ({
-          ...(prev ?? blankStep(e.path)),
-          attempt: e.attempt,
-          completedAt: e.at,
-          durationMs: durationFrom(prev?.startedAt, e.at),
-          ...(e.inputDigest === undefined
-            ? {}
-            : { inputDigest: e.inputDigest }),
-          name: e.name,
-          namespace: namespaceOf(e.path),
-          output: e.value,
-          status: "complete",
-        }));
+        const stepped = withStep(state, e.path, (prev) => {
+          const { inputDigest: _prevInputDigest, ...base } =
+            prev ?? blankStep(e.path);
+          return {
+            ...base,
+            attempt: e.attempt,
+            completedAt: e.at,
+            durationMs: durationFrom(prev?.startedAt, e.at),
+            ...(e.inputDigest === undefined
+              ? {}
+              : { inputDigest: e.inputDigest }),
+            name: e.name,
+            namespace: namespaceOf(e.path),
+            output: e.value,
+            status: "complete",
+          };
+        });
         return clearCursorIf(
           { ...stepped, results: { ...stepped.results, [key]: e.value } },
           key

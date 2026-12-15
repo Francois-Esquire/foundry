@@ -618,4 +618,57 @@ describe("settlement, scoped aborts, hooks, bail, and prototype safety", () => {
     ).toBeLessThanOrEqual(2);
     await dynamicCycle.dispose();
   });
+
+  it("seedState with a terminal status resolves result() immediately", async () => {
+    const completed = Workflow.attach(
+      Step.create<null, string>({
+        execute: () => Promise.resolve("fresh"),
+        input: null,
+        name: "seeded-complete",
+      }),
+      null
+    );
+    await completed.seedState({ output: "restored", status: "complete" });
+    await expect(
+      completed.result(),
+      "seeded complete workflow resolves result() immediately"
+    ).resolves.toEqual({ status: "complete", value: "restored" });
+    await expect(completed.run()).rejects.toThrow("already complete");
+    await completed.dispose();
+
+    const failed = Workflow.attach(
+      Step.create<null, string>({
+        execute: () => Promise.resolve("fresh"),
+        input: null,
+        name: "seeded-failed",
+      }),
+      null
+    );
+    await failed.seedState({
+      error: { message: "boom", name: "SeededError" },
+      status: "failed",
+    });
+    const failedResult = await failed.result();
+    expect(failedResult.status, "seeded failed status").toBe("failed");
+    if (failedResult.status === "failed") {
+      expect(failedResult.error.name).toBe("SeededError");
+      expect(failedResult.error.message).toBe("boom");
+    }
+    await failed.dispose();
+
+    const cancelled = Workflow.attach(
+      Step.create<null, string>({
+        execute: () => Promise.resolve("fresh"),
+        input: null,
+        name: "seeded-cancelled",
+      }),
+      null
+    );
+    await cancelled.seedState({ status: "cancelled" });
+    await expect(
+      cancelled.result(),
+      "seeded cancelled workflow resolves result() immediately"
+    ).resolves.toEqual({ status: "cancelled" });
+    await cancelled.dispose();
+  });
 });

@@ -642,4 +642,72 @@ describe("step replay and checkpoint integrity", () => {
       output: { approved: false, env: "production" },
     });
   });
+
+  it("does not re-run awaited child with override input and does not replay non-JSON output for prior JSON input", async () => {
+    const workerInputs: string[] = [];
+    const parent = Step.create<null, string>({
+      execute: async (_input, ctx) => {
+        const [worker] = ctx.children;
+        if (worker === undefined) {
+          throw new Error("expected child step");
+        }
+        return (await worker.run("override")) as string;
+      },
+      input: null,
+      name: "override-parent",
+    }).step<string, string>({
+      execute: (value) => {
+        workerInputs.push(value);
+        return Promise.resolve(`ran:${value}`);
+      },
+      input: "default",
+      name: "worker",
+    });
+
+    const overrideWf = Workflow.attach(parent, null);
+    const overrideOutput = await overrideWf.run();
+    expect(overrideOutput, "parent returns override result").toBe(
+      "ran:override"
+    );
+    expect(workerInputs, "child runs once with override input only").toEqual([
+      "override",
+    ]);
+    expect(
+      overrideWf.state.steps["override-parent.worker"]?.output,
+      "snapshot preserves override output"
+    ).toBe("ran:override");
+    await overrideWf.dispose();
+
+    const dateCalls: string[] = [];
+    const target = Step.create<string | Date, string>({
+      execute: (input) => {
+        const label =
+          input instanceof Date
+            ? `date:${input.toISOString()}`
+            : `json:${input}`;
+        dateCalls.push(label);
+        return Promise.resolve(label);
+      },
+      input: "alpha",
+      name: "date-transition",
+    });
+
+    const first = await target.run("alpha");
+    const second = await target.run(new Date(1_700_000_000_000));
+    const third = await target.run("alpha");
+
+    expect(first, "first run uses JSON input").toBe("json:alpha");
+    expect(second, "second run executes with Date input").toBe(
+      "date:2023-11-14T22:13:20.000Z"
+    );
+    expect(
+      third,
+      "third run with prior JSON input does not replay Date output"
+    ).toBe("json:alpha");
+    expect(dateCalls, "all three distinct transitions executed").toEqual([
+      "json:alpha",
+      "date:2023-11-14T22:13:20.000Z",
+      "json:alpha",
+    ]);
+  });
 });

@@ -164,6 +164,25 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
   "cancelled",
 ]);
 
+function seededResult<O>(
+  persisted: Partial<WorkflowState> & { status: RunStatus },
+  name: string
+): WorkflowResult<O> {
+  if (persisted.status === "complete") {
+    return { status: "complete", value: persisted.output as O };
+  }
+  if (persisted.status === "cancelled") {
+    return { status: "cancelled" };
+  }
+  const error = new Error(
+    persisted.error?.message ?? `Workflow "${name}" failed`
+  );
+  if (persisted.error?.name !== undefined) {
+    error.name = persisted.error.name;
+  }
+  return { error, status: "failed" };
+}
+
 /** @internal */
 interface WorkflowRuntime<I, O, X extends BaseContext> {
   readonly clock: ClockSlot;
@@ -907,6 +926,10 @@ export abstract class Workflow<
       const runtime = self.#requireRuntime();
       if (TERMINAL_RUN_STATUSES.has(persisted.status)) {
         runtime.settledStatus = persisted.status;
+        yield* Deferred.succeed(
+          self.#result,
+          seededResult<O>(persisted, self.name)
+        );
       }
       yield* SubscriptionRef.set(self.#status, persisted.status);
       yield* SubscriptionRef.update(self.#state, (row) => ({

@@ -7,7 +7,11 @@ import {
 import { errorToShape, runEffectPromise } from "../effect-interop";
 import { getOwnEntry } from "../own-entry";
 import type { Step } from "../step";
-import { digestStepInput } from "../suspension-key";
+import {
+  digestStepInput,
+  matchesInputDigest,
+  UNHASHABLE_INPUT_DIGEST,
+} from "../suspension-key";
 import type { Bail } from "../types";
 import { isBail, isStepBailError, StepBailError } from "../types";
 import type { Channels } from "./channels";
@@ -25,6 +29,20 @@ export interface ParallelEntry<I = unknown, O = unknown> {
 export interface ParallelOptions {
   readonly concurrency?: number | "unbounded";
   readonly name?: string;
+}
+
+function digestParallelEntries(
+  entries: readonly [string, ParallelEntry][]
+): string {
+  const digests: Record<string, string> = {};
+  for (const [key, spec] of entries) {
+    const digest = digestStepInput(spec.input);
+    if (digest === UNHASHABLE_INPUT_DIGEST) {
+      return UNHASHABLE_INPUT_DIGEST;
+    }
+    digests[key] = digest;
+  }
+  return digestStepInput(digests);
 }
 
 function resolveParallelOptions(nameOrOptions?: string | ParallelOptions): {
@@ -256,14 +274,11 @@ export class Composer<S extends BaseScope = BaseScope> {
     }
     const { concurrency, name } = resolved;
     const entries = Object.entries(specs);
-    const wrapperInput = Object.fromEntries(
-      entries.map(([key, spec]) => [key, spec.input])
-    );
     return this.#wrap(
       name,
       (wrapper) =>
         this.#runParallelEntries<Specs>(wrapper, entries, concurrency),
-      wrapperInput
+      digestParallelEntries(entries)
     );
   }
 
@@ -350,9 +365,6 @@ export class Composer<S extends BaseScope = BaseScope> {
       keyof Specs & string,
       ParallelEntry,
     ][];
-    const wrapperInput = Object.fromEntries(
-      entries.map(([k, spec]) => [k, spec.input])
-    );
     return this.#wrap(
       name,
       (wrapper) =>
@@ -383,7 +395,7 @@ export class Composer<S extends BaseScope = BaseScope> {
           );
           return yield* Effect.raceFirst(raced, Deferred.await(controlFailure));
         }),
-      wrapperInput
+      digestParallelEntries(entries)
     );
   }
 
@@ -407,7 +419,7 @@ export class Composer<S extends BaseScope = BaseScope> {
           const child = wrapper.#forkAttemptChild(armKey, true, input);
           return yield* self.#driveChild(child, arm);
         }),
-      input
+      digestStepInput(input)
     );
   }
 
@@ -440,7 +452,7 @@ export class Composer<S extends BaseScope = BaseScope> {
           }
           return value as O;
         }),
-      initialInput
+      digestStepInput(initialInput)
     );
   }
 
@@ -503,18 +515,14 @@ export class Composer<S extends BaseScope = BaseScope> {
   #wrap<A>(
     name: string,
     body: (wrapper: Composer<S>) => Effect.Effect<A, Error>,
-    input?: unknown
+    inputDigest: string
   ): Effect.Effect<A, Error> {
     const wrapper = this.#forkAttemptChild(name, false);
     return Effect.gen(function* () {
-      const inputDigest = digestStepInput(input);
       const seeded = wrapper.scope.channels.snapshot.seededEntry(
         wrapper.path.join(".")
       );
-      if (
-        seeded.found &&
-        (seeded.inputDigest === undefined || seeded.inputDigest === inputDigest)
-      ) {
+      if (seeded.found && matchesInputDigest(seeded.inputDigest, inputDigest)) {
         return seeded.output as A;
       }
       wrapper.mount();
