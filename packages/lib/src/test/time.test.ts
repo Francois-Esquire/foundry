@@ -8,12 +8,16 @@ import {
 } from "@foundry/lib/time";
 import { expect, it } from "vitest";
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 const NOT_TIMESTAMPS: readonly unknown[] = [
   -1,
   -0,
   1.5,
   Number.NaN,
   Number.POSITIVE_INFINITY,
+  MAX_DATE_MS + 1,
+  Number.MAX_SAFE_INTEGER,
   Number.MAX_SAFE_INTEGER + 1,
   "1700000000000",
   new Date(0),
@@ -27,6 +31,10 @@ it("reads, converts, and refuses timestamps the way a store records them", () =>
 
   expect(isTimestamp(systemClock()), "system clock").toBe(true);
   expect(isTimestamp(0), "epoch").toBe(true);
+  expect(isTimestamp(MAX_DATE_MS), "max JS Date ms").toBe(true);
+  expect(toIsoString(MAX_DATE_MS), "max JS Date ISO").toBe(
+    new Date(MAX_DATE_MS).toISOString()
+  );
   expect(
     [toTimestamp(ms), toTimestamp(new Date(ms)), toTimestamp(iso)],
     "number, Date and ISO in"

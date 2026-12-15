@@ -598,4 +598,45 @@ describe("stopOrphans", () => {
     ]);
     expect(existsSync(recordPath(dir, leader))).toBe(true);
   });
+
+  it("rejects records with pid <= 1 or member pid <= 1 without signalling anything", async () => {
+    const dir = scratch();
+    record(dir, { group: false, owner: OWNER, pid: 0, started: MADE_UP });
+    record(dir, { group: false, owner: OWNER, pid: 1, started: MADE_UP });
+    record(dir, {
+      group: true,
+      members: [{ pid: 0, started: MADE_UP }],
+      owner: OWNER,
+      pid: 4_200_750,
+      started: MADE_UP,
+    });
+    const sent: unknown[] = [];
+    const table: ProcessTable = {
+      alive: () => true,
+      kill: (...args) => {
+        sent.push(args);
+        throw new Error("must never signal pid <= 1");
+      },
+      look: () => new Map(),
+      members: () => new Map(),
+      sleep: () => Promise.resolve(),
+    };
+    const stop = await stopOrphans(dir, {
+      graceMs: 0,
+      killMs: 0,
+      system: table,
+    });
+    expect(sent, "no signal sent").toEqual([]);
+    expect(stop.stopped, "nothing stopped").toEqual([]);
+    expect(
+      [...stop.problems].sort(),
+      "all three rejected as invalid records"
+    ).toEqual(
+      [
+        `${recordPath(dir, 0)} is not a process record`,
+        `${recordPath(dir, 1)} is not a process record`,
+        `${recordPath(dir, 4_200_750)} is not a process record`,
+      ].sort()
+    );
+  });
 });

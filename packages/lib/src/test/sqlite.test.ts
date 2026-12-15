@@ -11,11 +11,13 @@ import {
   rowBatches,
   SQLITE_D1_MAX_PARAMETERS,
   SQLITE_MAX_PARAMETERS,
+  type SqliteSyncDatabase,
   sqliteBytes,
   storableNumber,
   storableText,
   UNSTORABLE_TEXT,
   whyUnstorable,
+  writeTransaction,
 } from "@foundry/lib/sqlite";
 import {
   execInAnotherProcess,
@@ -54,6 +56,7 @@ const items = sqliteTable(
 );
 
 const COLUMNS = 5;
+const LOCKED_ERROR = /locked|busy/i;
 
 interface Item {
   readonly count: number;
@@ -273,6 +276,61 @@ describe("a file database other connections and processes share", () => {
         .execute("SELECT count(*) AS n FROM items"),
       "raw client"
     ).toMatchObject({ rows: [{ n: 2 }] });
+  });
+
+  it("runs writeTransaction with an immediate write lock, rollback, and nested savepoints", async () => {
+    const db = await databases.open();
+    const path = databases.path(db);
+
+    let externalAttempt: string | undefined;
+    const saved = await writeTransaction(db, async (tx) => {
+      // Even before any write runs, BEGIN IMMEDIATE already holds the write lock.
+      externalAttempt = execInAnotherProcess(path, [
+        "BEGIN IMMEDIATE",
+        "INSERT INTO items (scope, id, item_count, data, note) VALUES ('s', 'ext', 1, x'01', 'ext')",
+        "COMMIT",
+      ]);
+      await tx.insert(items).values(item("s", 1));
+      await expect(
+        writeTransaction(tx, async (nested) => {
+          await nested.insert(items).values(item("s", 2));
+          throw new Error("inner rollback");
+        }),
+        "nested savepoint rolls back"
+      ).rejects.toThrow("inner rollback");
+      return "ok";
+    });
+    expect(saved, "returned value").toBe("ok");
+    expect(externalAttempt, "external writer blocked immediately").toMatch(
+      LOCKED_ERROR
+    );
+    expect(
+      (await db.select().from(items)).map((row) => row.id),
+      "outer committed, inner rolled back"
+    ).toEqual(["item-001"]);
+
+    await expect(
+      writeTransaction(db, async (tx) => {
+        await tx.insert(items).values(item("s", 3));
+        throw new Error("outer rollback");
+      }),
+      "outer rolls back on error"
+    ).rejects.toThrow("outer rollback");
+    expect(
+      (await db.select().from(items)).map((row) => row.id),
+      "rolled back write absent"
+    ).toEqual(["item-001"]);
+
+    const inferredCount: number = await writeTransaction(db, async () => 42);
+    expect(inferredCount, "infers async callback return type").toBe(42);
+
+    const checkSyncTypes = (syncDb: SqliteSyncDatabase) => {
+      const value: number = writeTransaction(syncDb, () => 1);
+      // @ts-expect-error synchronous SQLite databases must reject async callbacks
+      writeTransaction(syncDb, async () => 1);
+      return value;
+    };
+    expect(typeof checkSyncTypes).toBe("function");
   });
 
   it("refuses to hand out a client, file, or reopen for a database it did not open", async () => {

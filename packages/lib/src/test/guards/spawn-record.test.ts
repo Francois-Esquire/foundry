@@ -608,4 +608,36 @@ describe("recordGroup", () => {
     expect(sent.filter(([, signal]) => signal !== 0)).toEqual([]);
     expect(reports).toEqual([expect.stringContaining("its leader is reaped")]);
   });
+
+  it("does not overwrite a recovery record whose started timestamp changed (PID reuse)", async () => {
+    const { child, dir, stop } = await realGroup("wait", (spawned, at) =>
+      recordGroup(spawned, {
+        env: { FOUNDRY_ROOT: at },
+        graceMs: 20,
+        killMs: 20,
+        system: {
+          kill: () => undefined,
+          members: groupMembers,
+          sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+        },
+      })
+    );
+    const path = recordPath(join(dir, "processes"), child.pid ?? 0);
+    const replacement: SpawnRecord = {
+      group: true,
+      owner: thisProcess(),
+      pid: child.pid ?? 0,
+      started: NEWER,
+    };
+    writePrivate(path, JSON.stringify(replacement));
+    const result = await stop();
+    expect(result.saved, "refused to overwrite another process's record").toBe(
+      false
+    );
+    expect(
+      JSON.parse(readFileSync(path, "utf8")),
+      "replacement record kept untouched"
+    ).toEqual(replacement);
+    signalOwn(-(child.pid ?? 0), "SIGKILL");
+  });
 });

@@ -36,18 +36,31 @@ const faults = vi.hoisted(() => ({
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
+  const runBeforeRead = (file: string) => {
+    const hook = faults.beforeRead;
+    if (hook && file === hook.path) {
+      hook.nth -= 1;
+      if (hook.nth === 0) {
+        faults.beforeRead = undefined;
+        hook.run();
+      }
+    }
+  };
   return {
     ...actual,
+    openSync: ((path: unknown, flags?: unknown, ...rest: unknown[]) => {
+      if (flags === "r") {
+        runBeforeRead(String(path));
+      }
+      return (actual.openSync as (...args: unknown[]) => number)(
+        path,
+        flags,
+        ...rest
+      );
+    }) as typeof actual.openSync,
     readFileSync: ((path: unknown, ...rest: unknown[]) => {
       const file = String(path);
-      const hook = faults.beforeRead;
-      if (hook && file === hook.path) {
-        hook.nth -= 1;
-        if (hook.nth === 0) {
-          faults.beforeRead = undefined;
-          hook.run();
-        }
-      }
+      runBeforeRead(file);
       const proc = PROC_STAT.exec(file);
       if (proc && faults.unread.has(Number(proc[1]))) {
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
