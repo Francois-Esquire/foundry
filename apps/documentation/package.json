@@ -15,10 +15,12 @@
   "devDependencies": {
     "@foundry.sh/spyglass": "workspace:*",
     "@foundry/assets": "workspace:*",
+    "@foundry/prompts": "workspace:*",
     "@foundry/tsconfig": "workspace:*",
     "@types/bun": "1.4.5",
     "blume": "2.2.7",
     "happy-dom": "^21.0.4",
+    "shiki": "^4.6.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   }

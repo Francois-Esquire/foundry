@@ -115,6 +115,27 @@ A closed set of codes:
 chunks (preserving zero-width `hole` tokens for interpolations) and returns
 sorted diagnostics without importing any stock dialects by default.
 
+## Syntax highlighting
+
+`@foundry/prompts/grammar` exports the grammars used by the Foundry Prompts
+extension. Load the host languages and both prompt grammars together when
+creating the highlighter. Loading a host later can leave its tagged templates
+highlighted as plain strings.
+
+```ts
+import { promptGrammar, typescriptInjection } from "@foundry/prompts/grammar";
+import { createHighlighter } from "shiki";
+
+const highlighter = await createHighlighter({
+  langs: ["ts", "tsx", "js", "jsx", promptGrammar, typescriptInjection],
+  themes: ["github-light"],
+});
+```
+
+Use `HIGHLIGHT_SCOPES` from `@foundry/prompts` to style each reference kind.
+For skill files, register `markdownInjection` with `promptGrammar` and a host
+grammar scoped to `text.html.markdown.prompt`. Ordinary Markdown stays unchanged.
+
 ## Local checks
 
 Tests live in `src/test/`. Run `bun run test` and `bun run typecheck` from

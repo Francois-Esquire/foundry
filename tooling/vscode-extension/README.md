@@ -112,10 +112,11 @@ Scopes" shows the scope under the cursor.
 
 ## Grammars
 
-`src/grammar.ts` builds the grammars and `bun run grammar` writes them to
-`syntaxes/`. Edit the module, never the JSON; a test fails when the two
-differ. Notations in `@foundry/prompts` match with code, not regex, so
-the grammar mirrors them by hand. The tests run each grammar through a
+The extension and both sites use `@foundry/prompts/grammar`. Edit the rules in
+`packages/prompts/src/grammar.ts` and run `bun run grammar` here to update
+`syntaxes/`. The extension manifest supplies the injection targets.
+The grammar mirrors the parser's notations with regular expressions.
+The tests run each grammar through a
 TextMate engine (Shiki's) and compare what it highlights with what
 `Parser` reads. They also paint the references with Dark+, Light+ and
 the GitHub themes VS Code's 2026 themes take their palette from, and fail
