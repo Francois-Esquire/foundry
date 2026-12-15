@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
 import ignore, { type Ignore } from "ignore";
 
 import type { WorkspaceRecord } from "~/state/workspace";
@@ -75,22 +83,10 @@ function isProtectedTarget(
   if (protectedTarget === undefined) {
     return false;
   }
-  if (candidate === protectedTarget) {
-    return true;
-  }
-  const toCandidate = relative(protectedTarget, candidate);
-  if (
-    toCandidate !== "" &&
-    !toCandidate.startsWith("..") &&
-    !toCandidate.startsWith(sep)
-  ) {
-    return true;
-  }
-  const toProtected = relative(candidate, protectedTarget);
   return (
-    toProtected !== "" &&
-    !toProtected.startsWith("..") &&
-    !toProtected.startsWith(sep)
+    candidate === protectedTarget ||
+    isUnder(protectedTarget, candidate) ||
+    isUnder(candidate, protectedTarget)
   );
 }
 
@@ -148,7 +144,12 @@ type Registration = Pick<WorkspaceRecord, "config" | "id" | "root">;
 
 function isUnder(root: string, file: string): boolean {
   const path = relative(root, file);
-  return path !== "" && !path.startsWith("..") && !path.startsWith(sep);
+  return (
+    path !== "" &&
+    path !== ".." &&
+    !path.startsWith(`..${sep}`) &&
+    !isAbsolute(path)
+  );
 }
 
 function importable(file: string): boolean {

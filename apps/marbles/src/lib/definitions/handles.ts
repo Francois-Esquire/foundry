@@ -6,6 +6,7 @@ export const AGENT_PROMPT = Symbol.for("marbles.agent.prompt");
 export const AGENT_META = Symbol.for("marbles.agent.meta");
 
 export const DEFINITION_IDENTITY = Symbol.for("marbles.definition.identity");
+export const DEFINITION_SOURCE = Symbol.for("marbles.definition.source");
 export const EXPLICIT_NAME = Symbol.for("marbles.definition.explicitName");
 export const STATIC_TREE = Symbol.for("marbles.workflow.staticTree");
 

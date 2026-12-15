@@ -13,7 +13,11 @@ export interface BoundDefinition<R = Empty, O = unknown> {
         readonly values: Readonly<Record<string, unknown>>;
       }
     | {
-        readonly fn: (input: never) => Readonly<Record<string, unknown>>;
+        readonly fn: (
+          input: never
+        ) =>
+          | Readonly<Record<string, unknown>>
+          | Promise<Readonly<Record<string, unknown>>>;
         readonly kind: "mapper";
       };
   readonly definition: AnyDefinition;
@@ -337,6 +341,7 @@ export type PipelineMapper = (
 export type PipelineStage =
   | {
       readonly kind: "do";
+      readonly sourceText: string;
       readonly step: StepRecord<Readonly<Record<string, unknown>>, unknown>;
       readonly takesResults: boolean;
     }

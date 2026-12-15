@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowDefinition, WorkflowPipeline } from "@foundry.sh/marbles";
-import { step, workflow } from "@foundry.sh/marbles";
+import { durable, step, workflow } from "@foundry.sh/marbles";
 import { Catalog, type Engine } from "@foundry.sh/marbles/lib";
 import {
   afterEach,
@@ -18,6 +18,8 @@ import { startEngine } from "./helpers/engine";
 const REQUIRED_DIR = /dir/;
 const EXPECTED_NUMBER = /Expected number|expected number/i;
 const EXPECTED_STRING = /Expected string/i;
+const EXPECTED_STRING_OR_NULL = /Expected string or null/i;
+const UNRECOGNIZED_KEY = /Unrecognized key/i;
 
 let root: string;
 const engines: Engine[] = [];
@@ -889,5 +891,345 @@ describe("workflow pipeline composition", () => {
       engine.run("built-flow", { env: "prod" }),
       "workflow().build() constructs and runs DAG as before"
     ).resolves.toBe("deployed:prod");
+  });
+
+  it("awaits async .with(fn) mappers, preserves defaults/transforms, validates nullable array types and extraneous keys, rejects empty pipeline.parallel({}), and isolates export-inferred pipeline durable caches", async () => {
+    const consumeText = step("consume-text")
+      .input(z.object({ text: z.string() }))
+      .do(({ text }) => text);
+
+    const asyncSingleWith = workflow("async-single-with").next(
+      consumeText.with(async (input: { raw: string }) => {
+        await Promise.resolve();
+        return { text: `single:${input.raw}` };
+      })
+    );
+
+    const asyncParallelWith = workflow("async-parallel-with").parallel({
+      a: consumeText.with(async (input: { raw: string }) => {
+        await Promise.resolve();
+        return { text: `a:${input.raw}` };
+      }),
+      b: consumeText.with(async (input: { raw: string }) => {
+        await Promise.resolve();
+        return { text: `b:${input.raw}` };
+      }),
+    });
+
+    const seedRaw = step("seed-raw").do(() => ({ raw: "from-prev" }));
+    const asyncStagedWith = workflow("async-staged-with")
+      .next(seedRaw)
+      .parallel([
+        consumeText.with(async (input: { raw: string }) => {
+          await Promise.resolve();
+          return { text: `staged:${input.raw}` };
+        }),
+      ]);
+
+    const asyncAfterParallelWith = workflow("async-after-parallel-with")
+      .parallel({ raw: step("raw-val").do(() => "joined") })
+      .next(
+        consumeText.with(async (input: { raw: string }) => {
+          await Promise.resolve();
+          return { text: `after:${input.raw}` };
+        })
+      );
+
+    const withDefaultsAndTransform = step("defaults-transform")
+      .input(
+        z.object({
+          count: z.string().transform(Number),
+          retries: z.number().default(3),
+          tag: z.string().trim().default("main"),
+        })
+      )
+      .do(({ count, retries, tag }) => ({ count, retries, tag }));
+
+    const defaultsTransformFlow = workflow("defaults-transform-flow")
+      .next(withDefaultsAndTransform)
+      .do((result, input) => ({ input, result }));
+
+    const nestedTransformOuter = workflow("nested-transform-outer").next(
+      workflow("nested-transform-inner").next(withDefaultsAndTransform)
+    );
+
+    const sharedRaw = step("shared-raw")
+      .input(z.object({ x: z.string() }))
+      .do(({ x }) => `raw:${x}`);
+    const sharedParsed = step("shared-parsed")
+      .input(z.object({ x: z.string().transform(Number) }))
+      .do(({ x }) => x + 1);
+    const sharedTransformFlow = workflow("shared-transform-flow").parallel([
+      sharedRaw,
+      sharedParsed,
+    ]);
+
+    const produceA = step("produce-a").do(() => ({ a: "ok" }));
+    const partialNullableAndDefault = step("partial-nullable-default")
+      .input(
+        z.object({
+          a: z.string(),
+          note: z.string().nullable(),
+          retries: z.number().default(5),
+        })
+      )
+      .do(({ a, note, retries }) => ({ a, note, retries }));
+
+    const partialFlow = workflow("partial-nullable-flow")
+      .next(produceA)
+      .next(partialNullableAndDefault);
+
+    const strictA = step("strict-extra-a")
+      .input(z.strictObject({ a: z.string() }))
+      .do(({ a }) => a);
+    const strictB = step("strict-extra-b")
+      .input(z.strictObject({ b: z.number() }))
+      .do(({ b }) => b);
+    const strictExtraFlow = workflow("strict-extra-flow").parallel([
+      strictA,
+      strictB,
+    ]);
+
+    const strippedStep = step("stripped-step")
+      .input(z.object({ keep: z.string() }))
+      .do(({ keep }) => keep);
+    const strippedFlow = workflow("stripped-flow")
+      .next(strippedStep)
+      .do((result, input) => ({ input, result }));
+
+    const chainedEmpty = workflow("chained-empty").next(seedRaw);
+    expect(() => chainedEmpty.parallel({})).toThrow(
+      "workflow.parallel(): expected at least one branch"
+    );
+    expect(chainedEmpty.parallel().kind, "zero-arg lock still works").toBe(
+      "node"
+    );
+    expect(
+      strippedFlow.parallel({}, { keep: "v" }).kind,
+      "two-arg lock with empty children still works"
+    ).toBe("node");
+
+    let sharedCalls = 0;
+    const sharedDurableStep = step("shared-durable-step").do(() =>
+      durable(() => {
+        sharedCalls += 1;
+        return sharedCalls;
+      })
+    );
+    const alpha = workflow().next(sharedDurableStep);
+    const beta = workflow().next(sharedDurableStep);
+
+    let doCalls = 0;
+    const anonA = workflow().do(() =>
+      durable(() => {
+        doCalls += 1;
+        return `a:${String(doCalls)}`;
+      })
+    );
+    const anonB = workflow().do(() =>
+      durable(() => {
+        doCalls += 1;
+        return `b:${String(doCalls)}`;
+      })
+    );
+
+    const catalog = Catalog.collect([
+      asyncSingleWith,
+      asyncParallelWith,
+      asyncStagedWith,
+      asyncAfterParallelWith,
+      defaultsTransformFlow,
+      nestedTransformOuter,
+      sharedTransformFlow,
+      partialFlow,
+      strictExtraFlow,
+      strippedFlow,
+    ]);
+    catalog.collect({ alpha, beta });
+
+    const engine = await startEngine({
+      catalog,
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    await expect(
+      engine.run("async-single-with", { raw: "one" }),
+      "async .with(fn) on first .next()"
+    ).resolves.toBe("single:one");
+    await expect(
+      engine.run("async-parallel-with", { raw: "two" }),
+      "async .with(fn) in .parallel()"
+    ).resolves.toEqual({ a: "a:two", b: "b:two" });
+    await expect(
+      engine.run("async-staged-with", {}),
+      "async .with(fn) in post-stage .parallel()"
+    ).resolves.toEqual(["staged:from-prev"]);
+    await expect(
+      engine.run("async-after-parallel-with", {}),
+      "async .with(fn) in fused parallel .next()"
+    ).resolves.toBe("after:joined");
+
+    const validatedDefaults = await defaultsTransformFlow.input?.[
+      "~standard"
+    ].validate({ count: "7", tag: "  beta  " });
+    expect(
+      validatedDefaults,
+      "synthesized schema preserves defaults/transforms"
+    ).toEqual({
+      value: { count: 7, retries: 3, tag: "beta" },
+    });
+    await expect(
+      engine.run("defaults-transform-flow", { count: "7", tag: "  beta  " }),
+      "defaults and transforms visible in workflow.input and leaf step"
+    ).resolves.toEqual({
+      input: { count: 7, retries: 3, tag: "beta" },
+      result: { count: 7, retries: 3, tag: "beta" },
+    });
+    await expect(
+      engine.run("nested-transform-outer", { count: "9" }),
+      "nested pipeline runs transform once without double-validation error"
+    ).resolves.toEqual({ count: 9, retries: 3, tag: "main" });
+    await expect(
+      engine.run("shared-transform-flow", { x: "5" }),
+      "conflicting transforms on a shared key isolate cleanly per branch"
+    ).resolves.toEqual(["raw:5", 6]);
+
+    await expect(
+      engine.run("partial-nullable-flow", { note: null }),
+      "nullable array type accepts null and applies partial default"
+    ).resolves.toEqual({ a: "ok", note: null, retries: 5 });
+    await expect(
+      engine.run("partial-nullable-flow", { note: "hi" }),
+      "nullable array type accepts string"
+    ).resolves.toEqual({ a: "ok", note: "hi", retries: 5 });
+    await expect(
+      engine.run("partial-nullable-flow", { note: 123 }),
+      "nullable array type rejects non-string non-null values"
+    ).rejects.toThrow(EXPECTED_STRING_OR_NULL);
+
+    await expect(
+      engine.run("strict-extra-flow", { a: "ok", b: 1, extra: "nope" }),
+      "strict inferred pipeline rejects extraneous keys"
+    ).rejects.toThrow(UNRECOGNIZED_KEY);
+    await expect(
+      engine.run("stripped-flow", { extra: "drop-me", keep: "yes" }),
+      "non-strict inferred pipeline strips extraneous keys"
+    ).resolves.toEqual({
+      input: { keep: "yes" },
+      result: "yes",
+    });
+
+    expect(await engine.run("alpha", {}), "export-inferred alpha").toBe(1);
+    expect(
+      await engine.run("beta", {}),
+      "export-inferred beta has its own durableOwner"
+    ).toBe(2);
+    expect(await engine.run("alpha", {}), "alpha reuses its own cache").toBe(1);
+
+    expect(await engine.execute(anonA, {}), "anonymous pipeline A").toBe("a:1");
+    expect(
+      await engine.execute(anonB, {}),
+      "distinct anonymous pipeline B does not collide with A"
+    ).toBe("b:2");
+  });
+
+  it("validates catchall fields, preserves object-level transforms, prevents double shared transforms in nested pipelines, and re-validates after open predecessor outputs", async () => {
+    const catchallStep = step("catchall-step")
+      .input(z.object({ x: z.string() }).catchall(z.number()))
+      .do((input) => input);
+    const catchallFlow = workflow("catchall-flow").next(catchallStep);
+
+    const renameStep = step("rename-step")
+      .input(
+        z
+          .object({ x: z.string() })
+          .transform(({ x }) => ({ renamed: `renamed:${x}` }))
+      )
+      .do(({ renamed }) => renamed);
+    const renameFlow = workflow("rename-flow").next(renameStep);
+
+    const incA = step("inc-a")
+      .input(z.object({ x: z.number().transform((n) => n + 1) }))
+      .do(({ x }) => x);
+    const incB = step("inc-b")
+      .input(z.object({ x: z.number().transform((n) => n + 1) }))
+      .do(({ x }) => x);
+    const nestedIncInner = workflow("nested-inc-inner").parallel([incA, incB]);
+    const nestedIncOuter = workflow("nested-inc-outer").next(nestedIncInner);
+
+    const loosePrev = step("loose-prev")
+      .output(z.looseObject({ a: z.string() }))
+      .do(() => ({ a: "ok", count: "not-a-number" }));
+    const expectsNumCount = step("expects-num-count")
+      .input(z.object({ count: z.number() }))
+      .do(({ count }) => count * 2);
+    const loosePrevFlow = workflow("loose-prev-flow")
+      .next(loosePrev)
+      .next(expectsNumCount);
+
+    const parseStrFirst = step("parse-str-first")
+      .input(z.object({ x: z.string().transform((v) => Number(v)) }))
+      .do(({ x }) => ({ doubled: x * 2 }));
+    const parseStrSecond = step("parse-str-second")
+      .input(
+        z.object({
+          doubled: z.number(),
+          x: z.string().transform((v) => Number(v)),
+        })
+      )
+      .do(({ doubled, x }) => doubled + x);
+    const sharedTransformFlow = workflow("shared-transform-flow")
+      .next(parseStrFirst)
+      .next(parseStrSecond);
+
+    const noInputFlow = workflow("no-input-lock-flow").do(() => "ok");
+    expect(
+      noInputFlow.parallel({}, undefined).kind,
+      "two-arg .parallel({}, undefined) preserves lock behavior"
+    ).toBe("node");
+
+    const engine = await startEngine({
+      collect: [
+        catchallFlow,
+        renameFlow,
+        nestedIncOuter,
+        loosePrevFlow,
+        sharedTransformFlow,
+      ],
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    await expect(
+      engine.run("catchall-flow", { extra: "bad", x: "ok" }),
+      "catchall rejects invalid extra field"
+    ).rejects.toThrow(EXPECTED_NUMBER);
+    await expect(
+      engine.run("catchall-flow", { extra: 42, x: "ok" }),
+      "catchall accepts valid extra field"
+    ).resolves.toEqual({ extra: 42, x: "ok" });
+
+    await expect(
+      engine.run("rename-flow", { x: "ok" }),
+      "object-level transform delivers renamed keys to leaf step"
+    ).resolves.toBe("renamed:ok");
+
+    await expect(
+      engine.run("nested-inc-outer", { x: 1 }),
+      "nested pipeline runs shared branch transforms exactly once"
+    ).resolves.toEqual([2, 2]);
+
+    await expect(
+      engine.run("loose-prev-flow", { count: 5 }),
+      "downstream step still validates when loose predecessor injects an unvalidated key"
+    ).rejects.toThrow(EXPECTED_NUMBER);
+
+    await expect(
+      engine.run("shared-transform-flow", { x: "21" }),
+      "later non-preparsed stage receives raw workflow input instead of earlier slot's transformed value"
+    ).resolves.toBe(63);
   });
 });

@@ -465,5 +465,9 @@ describe("marbles providers CLI", () => {
       "providers setup takes no positional arguments"
     );
     expect(() => parseArgs(["providers", "-x"])).toThrow("unknown option -x");
+    expect(() => parseArgs(["providers", "--source", "-y", "setup"])).toThrow(
+      "--source takes a value, not the flag -y"
+    );
+    expect(() => parseArgs(["list", "-y"])).toThrow("list: unknown option -y");
   });
 });

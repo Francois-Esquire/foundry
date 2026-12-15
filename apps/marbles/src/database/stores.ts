@@ -13,7 +13,10 @@ import { ChangeRecorder } from "~/database/changes";
 import { DatabaseExecutionStore } from "~/database/executions";
 import { DatabaseProviderStore } from "~/database/providers";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
-import { recordResourceChanges } from "~/database/resource-changes";
+import {
+  recordResourceChanges,
+  withCommitEffects,
+} from "~/database/resource-changes";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
@@ -44,6 +47,7 @@ export function workspaceStores(
   } = {}
 ): WorkspaceStores {
   const { location } = options;
+  const transactional = withCommitEffects(database);
   const changes = options.changes ?? new ChangeRecorder(scope);
   const recorded =
     (source: string) =>
@@ -55,7 +59,7 @@ export function workspaceStores(
   return {
     artifacts: surfacingBusy(
       new SqliteArtifactStore({
-        database,
+        database: transactional,
         onCommit: async (transaction, write) => {
           const deleted = new Set<string>(write.deleteArtifacts ?? []);
           const touched = new Set<string>();
@@ -97,7 +101,7 @@ export function workspaceStores(
     ),
     containers: surfacingBusy(
       new SqliteContainerStore({
-        database,
+        database: transactional,
         onCommit: async (transaction, write) => {
           await recordResourceChanges(transaction, [
             ...(write.deleteContainers ?? []).map((id) => ({

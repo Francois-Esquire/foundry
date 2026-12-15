@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { taskPathSchema } from "@foundry/tasks";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { count, sql } from "drizzle-orm";
@@ -22,6 +23,7 @@ import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { describe, expect, it } from "vitest";
 import { fileIdentity, queuedFiles, serialClient } from "~/database/client";
 import { MIGRATIONS, shippedMigrations } from "~/database/migrate";
+import { schemaState } from "~/database/migrate-core";
 import type { StoreDatabase } from "~/database/open";
 import {
   initializeDatabase,
@@ -798,4 +800,189 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       reopened.close();
     }
   }, 60_000);
+
+  it("applies newly shipped migrations with older timestamps in shipped order and keeps guarded writes working", async () => {
+    const dir = scratch();
+    const folder = join(dir, "migrations");
+    cpSync(MIGRATIONS, folder, {
+      filter: (src) => !src.endsWith("bundled.ts"),
+      recursive: true,
+    });
+    const journalPath = join(folder, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: {
+        breakpoints: boolean;
+        idx: number;
+        tag: string;
+        version: string;
+        when: number;
+      }[];
+    };
+    const [firstEntry] = journal.entries;
+    if (firstEntry === undefined) {
+      throw new Error("missing initial migration");
+    }
+    firstEntry.when = 5000;
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+    const file = join(dir, "older-ts.db");
+    (await initializeDatabase(file, { migrations: folder })).close();
+
+    writeFileSync(
+      join(folder, "0001_older_ts.sql"),
+      "CREATE TABLE `older_ts_probe` (`id` text PRIMARY KEY NOT NULL);\n"
+    );
+    journal.entries.push({
+      breakpoints: true,
+      idx: 1,
+      tag: "0001_older_ts",
+      version: "6",
+      when: 1000,
+    });
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+    const upgraded = await initializeDatabase(file, { migrations: folder });
+    try {
+      expect(await applied(upgraded.database)).toBe(2);
+      await upgraded.database.run(
+        sql`INSERT INTO older_ts_probe (id) VALUES ('ok')`
+      );
+      const state = await schemaState(
+        upgraded.database,
+        shippedMigrations(folder),
+        file
+      );
+      expect(state).toEqual({ kind: "current" });
+    } finally {
+      upgraded.close();
+    }
+
+    const reopened = await initializeDatabase(file, { migrations: folder });
+    try {
+      const [row] = await reopened.database.values<[string]>(
+        sql`SELECT id FROM older_ts_probe`
+      );
+      expect(row?.[0]).toBe("ok");
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("deterministically repairs duplicate (scope, path) task rows before creating a unique tasks_scope_path index", async () => {
+    const dir = scratch();
+    const folder = join(dir, "migrations");
+    cpSync(MIGRATIONS, folder, {
+      filter: (src) => !src.endsWith("bundled.ts"),
+      recursive: true,
+    });
+    const file = join(dir, "dup-tasks.db");
+    const opened = await initializeDatabase(file, { migrations: folder });
+    try {
+      const insertTask = (
+        id: string,
+        scope: string,
+        parentId: string | null,
+        path: string,
+        position: number
+      ) =>
+        opened.database.run(
+          sql`INSERT INTO tasks (id, scope, parent_id, path, position, revision, status, title, description, metadata, tags, created_at, updated_at, settled_at)
+              VALUES (${id}, ${scope}, ${parentId}, ${path}, ${position}, 1, 'open', ${id}, NULL, '{}', '[]', ${position * 10}, ${position * 10}, NULL)`
+        );
+
+      await insertTask("r1", "ws1", null, "000001", 1);
+      await insertTask("r2", "ws1", null, "000001", 2);
+      await insertTask("r3", "ws1", null, "000002", 3);
+      await insertTask("r1-c1", "ws1", "r1", "000001000001", 4);
+      await insertTask("r1-c2", "ws1", "r1", "000001000001", 5);
+      await insertTask("r2-c1", "ws1", "r2", "000001000001", 6);
+      await insertTask("r2-g1", "ws1", "r2-c1", "000001000001000001", 7);
+      await insertTask("other-r1", "ws2", null, "000001", 1);
+    } finally {
+      opened.close();
+    }
+
+    const journalPath = join(folder, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: {
+        breakpoints: boolean;
+        idx: number;
+        tag: string;
+        version: string;
+        when: number;
+      }[];
+    };
+    const nextIdx = journal.entries.length;
+    const nextWhen = (journal.entries.at(-1)?.when ?? 0) + 1;
+    const tag = `${String(nextIdx).padStart(4, "0")}_unique_tasks_scope_path`;
+    writeFileSync(
+      join(folder, `${tag}.sql`),
+      [
+        "DROP INDEX `tasks_scope_path`;",
+        "--> statement-breakpoint",
+        "CREATE UNIQUE INDEX `tasks_scope_path` ON `tasks` (`scope`,`path`);",
+      ].join("\n")
+    );
+    journal.entries.push({
+      breakpoints: true,
+      idx: nextIdx,
+      tag,
+      version: "6",
+      when: nextWhen,
+    });
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+    const upgraded = await initializeDatabase(file, { migrations: folder });
+    try {
+      const rowsAfter = await upgraded.database.values<
+        [string, string, string | null, string]
+      >(sql`SELECT id, scope, parent_id, path FROM tasks ORDER BY scope, id`);
+      const byId = new Map(
+        rowsAfter.map((row) => [
+          String(row[0]),
+          {
+            parentId: row[2] === null ? null : String(row[2]),
+            path: String(row[3]),
+            scope: String(row[1]),
+          },
+        ])
+      );
+
+      const seenPerScope = new Set<string>();
+      for (const [id, row] of byId) {
+        expect(
+          taskPathSchema.safeParse(row.path).success,
+          `${id} has valid path ${row.path}`
+        ).toBe(true);
+        const key = `${row.scope}\0${row.path}`;
+        expect(seenPerScope.has(key), `unique ${key}`).toBe(false);
+        seenPerScope.add(key);
+        if (row.parentId !== null) {
+          const parentPath = byId.get(row.parentId)?.path ?? "";
+          expect(
+            row.path.startsWith(parentPath),
+            `${id} (${row.path}) starts with parent ${row.parentId} (${parentPath})`
+          ).toBe(true);
+        }
+      }
+
+      expect(byId.get("r1")?.path).toBe("000001");
+      expect(byId.get("r3")?.path).toBe("000002");
+      expect(byId.get("other-r1")?.path).toBe("000001");
+      expect(byId.get("r2")?.path).toBe("000003");
+      expect(byId.get("r2-c1")?.path).toBe("000003000001");
+      expect(byId.get("r2-g1")?.path).toBe("000003000001000001");
+      expect(byId.get("r1-c1")?.path).toBe("000001000001");
+      expect(byId.get("r1-c2")?.path).toBe("000001000002");
+    } finally {
+      upgraded.close();
+    }
+
+    const reopened = await initializeDatabase(file, { migrations: folder });
+    try {
+      expect(await applied(reopened.database)).toBe(journal.entries.length);
+    } finally {
+      reopened.close();
+    }
+  });
 });
