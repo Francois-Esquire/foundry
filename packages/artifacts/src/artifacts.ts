@@ -2,11 +2,15 @@ import type { Page } from "@foundry/core/pagination";
 import type { CommitEffects } from "@foundry/core/storage";
 import { runAfterCommit } from "@foundry/core/storage";
 import { asyncScope } from "@foundry/lib/async-scope";
-import { collectPages } from "@foundry/lib/pagination";
 import type { Revision } from "@foundry/lib/revision";
 import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
-import { readBlob, requireBlob } from "./blob-repository";
+import {
+  loadRetainedBlobPaths,
+  readBlob,
+  removeUnownedBlobPath,
+  requireBlob,
+} from "./blob-repository";
 import type { BlobFiles } from "./blob-staging";
 import {
   abandonStaging,
@@ -20,11 +24,7 @@ import { ArtifactChange } from "./change";
 import { ArtifactApplicationError, TransactionRolledBackError } from "./errors";
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor } from "./listing";
-import type {
-  ArtifactStore,
-  ArtifactStoreDurability,
-  ArtifactStoreWrite,
-} from "./store";
+import type { ArtifactStore, ArtifactStoreDurability } from "./store";
 import { MemoryArtifactStore } from "./store/memory";
 import type {
   Artifact,
@@ -54,6 +54,7 @@ import {
   ArtifactTransaction,
   fileRange,
   operationEffects,
+  validateFileRange,
   validateMaxReadBytes,
 } from "./transaction";
 
@@ -90,28 +91,6 @@ function validateOrphanGraceMs(value: number): number {
 
 const REENTRY =
   "[artifacts] The Artifact store was called from inside its own transaction; use the operations passed to that transaction's work instead";
-
-async function loadRetainedBlobPaths(
-  store: ArtifactStore,
-  signal: AbortSignal | undefined
-): Promise<ReadonlySet<string>> {
-  const { listBlobsPage } = store;
-  const blobs =
-    listBlobsPage === undefined
-      ? await store.listBlobs()
-      : await collectPages<
-          Awaited<ReturnType<typeof store.listBlobs>>[number],
-          BlobId
-        >(
-          (blobCursor) =>
-            listBlobsPage.call(
-              store,
-              blobCursor === undefined ? {} : { cursor: blobCursor }
-            ),
-          signal ? { signal } : undefined
-        );
-  return new Set(blobs.flatMap((blob) => (blob.path ? [blob.path] : [])));
-}
 
 export class Artifacts implements ArtifactSubstrate {
   readonly durability: ArtifactStoreDurability;
@@ -193,7 +172,6 @@ export class Artifacts implements ArtifactSubstrate {
   ): Promise<T> {
     const effects = operationEffects();
     const callbacks: (() => Promise<void>)[] = [() => this.#settle(effects)];
-    let attempted: ArtifactStoreWrite | undefined;
     let result: T;
     try {
       try {
@@ -235,7 +213,7 @@ export class Artifacts implements ArtifactSubstrate {
               throw new TransactionRolledBackError({ cause: failed.error });
             }
             await transaction.reclaim();
-            attempted = change.write();
+            const attempted = change.write();
             if (attempted) {
               await store.commit(attempted);
             }
@@ -245,8 +223,8 @@ export class Artifacts implements ArtifactSubstrate {
           }
         }, prepare);
       } catch (error) {
-        if (!(await this.#mayHaveLanded(attempted))) {
-          await this.#removeFiles(effects.published);
+        if (effects.published.size > 0) {
+          await this.#removeUnowned(effects.published);
         }
         throw error;
       } finally {
@@ -415,6 +393,7 @@ export class Artifacts implements ArtifactSubstrate {
     path: string,
     range: { readonly start: number; readonly end?: number }
   ): Promise<FileRangeResolved | null> {
+    validateFileRange(range);
     const located = await this.#read((artifacts) =>
       artifacts.locateFile(id, path)
     );
@@ -586,24 +565,6 @@ export class Artifacts implements ArtifactSubstrate {
         change.settle();
       }
     });
-  }
-
-  async #mayHaveLanded(
-    write: ArtifactStoreWrite | undefined
-  ): Promise<boolean> {
-    const backed = (write?.putBlobs ?? []).filter(
-      (blob) => blob.path !== undefined
-    );
-    try {
-      for (const blob of backed) {
-        if ((await this.#store.getBlob(blob.id))?.path === blob.path) {
-          return true;
-        }
-      }
-      return false;
-    } catch {
-      return true;
-    }
   }
 
   #staged<T>(
@@ -851,7 +812,23 @@ export class Artifacts implements ArtifactSubstrate {
       throw failure;
     }
     if (!this.#held) {
-      await this.#removeFiles(effects.retired);
+      await this.#removeUnowned(effects.retired);
+    }
+  }
+
+  async #removeUnowned(paths: ReadonlySet<string>): Promise<void> {
+    const { files } = this.#limits;
+    if (!files || paths.size === 0) {
+      return;
+    }
+    for (const path of paths) {
+      try {
+        await this.#exclusive((store) =>
+          removeUnownedBlobPath(store, files, path)
+        );
+      } catch (error) {
+        console.error("Artifact file cleanup requires retry", error);
+      }
     }
   }
 
@@ -863,20 +840,6 @@ export class Artifacts implements ArtifactSubstrate {
         } catch (error) {
           console.error(`Artifact ${id} observer failed`, error);
         }
-      }
-    }
-  }
-
-  async #removeFiles(paths: ReadonlySet<string>): Promise<void> {
-    const { files } = this.#limits;
-    if (!files) {
-      return;
-    }
-    for (const path of paths) {
-      try {
-        await files.remove(path);
-      } catch (error) {
-        console.error("Artifact file cleanup requires retry", error);
       }
     }
   }

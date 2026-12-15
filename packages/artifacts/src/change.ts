@@ -2,6 +2,7 @@ import type { Page } from "@foundry/core/pagination";
 import { collectPages, pageFromRows, pageLimit } from "@foundry/lib/pagination";
 import type { Revision } from "@foundry/lib/revision";
 import { type Clock, systemClock, toIsoString } from "@foundry/lib/time";
+import { Turns } from "@foundry/lib/turns";
 import type { ArtifactId, BlobId, ContentId } from "./ids";
 import type { ArtifactCursor, ArtifactFilter } from "./listing";
 import {
@@ -48,6 +49,7 @@ interface ChangeState {
   readonly id: () => string;
   readonly readOnly: boolean;
   readonly store: ArtifactStore;
+  readonly turns: Turns;
 }
 
 export interface ArtifactChangeOptions {
@@ -85,19 +87,28 @@ export class ArtifactChange {
       id: options.id ?? (() => crypto.randomUUID()),
       readOnly: options.readOnly ?? false,
       store,
+      turns: new Turns(
+        "[artifacts] Reentrant call inside an active ArtifactTransaction operation is not allowed"
+      ),
     });
   }
 
-  async operation<T>(work: (change: ArtifactChange) => Promise<T>): Promise<T> {
-    const scoped = new ArtifactChange(this.#state, this);
-    try {
-      return await work(scoped);
-    } catch (error) {
-      if (scoped.#writes > 0) {
-        this.fail(error);
+  operation<T>(work: (change: ArtifactChange) => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const scoped = new ArtifactChange(this.#state, this);
+      try {
+        return await work(scoped);
+      } catch (error) {
+        if (scoped.#writes > 0) {
+          this.fail(error);
+        }
+        throw error;
       }
-      throw error;
+    };
+    if (this.#parent !== undefined) {
+      return run();
     }
+    return this.#state.turns.run(run);
   }
 
   operationWrites(): number {

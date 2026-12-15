@@ -13,6 +13,7 @@ import {
   FileTooLargeError,
   InvalidArtifactInputError,
   runArtifactTransaction,
+  StaleContentError,
   type StoredFile,
   TransactionRolledBackError,
 } from "@foundry/artifacts";
@@ -21,6 +22,7 @@ import { blobFiles, JsonArtifactStore } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
+import { interceptCommits } from "@foundry/artifacts/testing";
 import { ReentrantCallError } from "@foundry/lib/turns";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
@@ -871,7 +873,7 @@ describe("a store that offers only what every store must", () => {
     const base = new MemoryArtifactStore();
     const store: ArtifactStore = {
       commit: (write) => base.commit(write),
-      findBlobs: (digest) => base.findBlobs(digest),
+      findBlobs: (hash) => base.findBlobs(hash),
       findReferences: (id) => base.findReferences(id),
       getArtifact: (id) => base.getArtifact(id),
       getBlob: (id) => base.getBlob(id),
@@ -951,5 +953,344 @@ describe("a store that offers only what every store must", () => {
       decode((await artifacts.readFile(attached.id, "c.txt"))?.blob),
       "attached bytes kept"
     ).toBe("one");
+  });
+});
+
+describe("reliability regressions", () => {
+  it("cleans up published blobs when runArtifactTransaction commit fails, unless the write landed", async () => {
+    const blobs = await place();
+    const files = blobFiles(blobs);
+    const base = new MemoryArtifactStore();
+    const seeded = await new Artifacts({ files, store: base }).create({
+      entries: { "a.txt": { bytes: "seed" } },
+      name: "Seed",
+      type: "text/plain",
+    });
+    const before = await publishedFiles(blobs);
+    const rev = required(seeded.content).revision;
+
+    const staleStore: ArtifactStore = {
+      commit: async (write) => {
+        await base.commit(write);
+      },
+      findBlobs: (digest) => base.findBlobs(digest),
+      findReferences: (id) => base.findReferences(id),
+      getArtifact: (id) => base.getArtifact(id),
+      getBlob: (id) => base.getBlob(id),
+      getContent: (id) => base.getContent(id),
+      listArtifacts: (query) => base.listArtifacts(query),
+      listBlobs: () => base.listBlobs(),
+      listContents: (artifactId) => base.listContents(artifactId),
+    };
+    const racingStore = interceptCommits(staleStore, async (write, commit) => {
+      await new Artifacts({ files, store: base }).write({
+        artifactId: seeded.id,
+        changes: { put: { "a.txt": { bytes: "concurrent" } } },
+      });
+      await commit(write);
+    });
+    await expect(
+      runArtifactTransaction(
+        racingStore,
+        (ops) =>
+          ops.write({
+            artifactId: seeded.id,
+            changes: { put: { "b.txt": { bytes: "leaked candidate" } } },
+            expectedContentId: seeded.contentId,
+            expectedRevision: rev,
+          }),
+        { files }
+      ),
+      "stale commit rejects"
+    ).rejects.toBeInstanceOf(StaleContentError);
+    expect(
+      (await publishedFiles(blobs)).length,
+      "unpublished blob cleaned up on StaleContentError"
+    ).toBe(before.length);
+
+    class FailsAfterCommit extends MemoryArtifactStore {
+      override async commit(
+        write: Parameters<MemoryArtifactStore["commit"]>[0]
+      ): Promise<void> {
+        await super.commit(write);
+        throw new Error("transport dropped after commit");
+      }
+      override async transaction<T>(
+        work: (view: ArtifactStore) => Promise<T>
+      ): Promise<T> {
+        await super.transaction(work);
+        throw new Error("transport dropped after transaction");
+      }
+    }
+    const ambiguousBlobs = await place();
+    const ambiguousFiles = blobFiles(ambiguousBlobs);
+    const ambiguousStore = new FailsAfterCommit();
+    await expect(
+      runArtifactTransaction(
+        ambiguousStore,
+        (ops) =>
+          ops.create({
+            entries: { "kept.txt": { bytes: "landed bytes" } },
+            name: "Ambiguous",
+            type: "text/plain",
+          }),
+        { files: ambiguousFiles }
+      ),
+      "ambiguous failure rejects"
+    ).rejects.toThrow("transport dropped");
+    expect(
+      await publishedFiles(ambiguousBlobs),
+      "blob retained when commit actually landed"
+    ).toHaveLength(1);
+  });
+
+  it("serializes concurrent writes in one transaction so expectedRevision cannot be bypassed", async () => {
+    const store = new MemoryArtifactStore();
+    const artifacts = new Artifacts({ store });
+    const one = await created(artifacts, { "a.txt": "initial" });
+    const rev = required(one.content).revision;
+
+    const outcomes = await artifacts.transaction((scoped) =>
+      Promise.allSettled([
+        scoped.write({
+          artifactId: one.id,
+          changes: { put: { "a.txt": { bytes: "first" } } },
+          expectedContentId: one.contentId,
+          expectedRevision: rev,
+        }),
+        scoped.write({
+          artifactId: one.id,
+          changes: { put: { "a.txt": { bytes: "second" } } },
+          expectedContentId: one.contentId,
+          expectedRevision: rev,
+        }),
+      ])
+    );
+    expect(
+      outcomes.map((outcome) => outcome.status),
+      "only one fenced write succeeds inside one transaction"
+    ).toEqual(["fulfilled", "rejected"]);
+    expect(
+      (outcomes[1] as PromiseRejectedResult).reason,
+      "second write fails with StaleContentError"
+    ).toBeInstanceOf(StaleContentError);
+    expect(
+      decode(
+        (await artifacts.readFile(required(one.contentId), "a.txt"))?.blob
+      ),
+      "first write preserved"
+    ).toBe("first");
+  });
+
+  it("guards sweep against non-finite olderThan, concurrent select/freeze, and retired path re-attachment", async () => {
+    const base = new MemoryArtifactStore();
+    const nonTransactional: ArtifactStore = {
+      commit: (write) => base.commit(write),
+      findBlobs: (hash) => base.findBlobs(hash),
+      findReferences: (id) => base.findReferences(id),
+      getArtifact: (id) => base.getArtifact(id),
+      getBlob: (id) => base.getBlob(id),
+      getContent: (id) => base.getContent(id),
+      listArtifacts: (query) => base.listArtifacts(query),
+      listBlobs: () => base.listBlobs(),
+      listContents: (artifactId) => base.listContents(artifactId),
+    };
+    const clock = steppingClock();
+    const artifacts = new Artifacts({ clock, store: nonTransactional });
+    const one = await created(artifacts, { "a.txt": "v1" });
+    const first = required(one.contentId);
+    const second = await artifacts.revise({
+      artifactId: one.id,
+      changes: { put: { "a.txt": { bytes: "v2" } } },
+      contentId: first,
+      expectedRevision: required(one.content).revision,
+    });
+    await artifacts.select({ artifactId: one.id, contentId: first });
+
+    for (const olderThan of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      await expect(
+        artifacts.sweep({ olderThan }),
+        `rejects ${String(olderThan)}`
+      ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+    }
+    expect(
+      await artifacts.getContent(second.id),
+      "unselected content untouched by non-finite sweep"
+    ).not.toBeNull();
+
+    const selectRacing = new Artifacts({
+      clock,
+      store: interceptCommits(nonTransactional, async (write, commit) => {
+        await artifacts.select({ artifactId: one.id, contentId: second.id });
+        await commit(write);
+      }),
+    });
+    await expect(
+      selectRacing.sweep({ olderThan: clock() + 100 }),
+      "sweep refuses when concurrent select picks candidate"
+    ).rejects.toBeInstanceOf(StaleContentError);
+    expect(
+      await artifacts.getContent(second.id),
+      "concurrently selected content survived sweep"
+    ).not.toBeNull();
+
+    await artifacts.select({ artifactId: one.id, contentId: first });
+    const freezeRacing = new Artifacts({
+      clock,
+      store: interceptCommits(nonTransactional, async (write, commit) => {
+        await artifacts.freeze(second.id);
+        await commit(write);
+      }),
+    });
+    await expect(
+      freezeRacing.sweep({ olderThan: clock() + 100 }),
+      "sweep refuses when concurrent freeze modifies candidate"
+    ).rejects.toBeInstanceOf(StaleContentError);
+    expect(
+      (await artifacts.getContent(second.id))?.state,
+      "concurrently frozen content survived sweep"
+    ).toBe("frozen");
+
+    const { files, objects } = objectStorage();
+    const bindingStore = new MemoryArtifactStore();
+    const withBinding = new Artifacts({ files, store: bindingStore });
+    const payload = new TextEncoder().encode("reattached");
+    const digest = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", payload)),
+      (byte) => byte.toString(16).padStart(2, "0")
+    ).join("");
+    objects.set("uploads/reused", { bytes: payload, modifiedAt: new Date(0) });
+    const external = {
+      bytes: payload.byteLength,
+      digest,
+      path: "uploads/reused",
+    };
+    const holder = await withBinding.create({
+      entries: { "a.txt": external },
+      name: "Holder",
+      type: "text/plain",
+    });
+    const unbind = withBinding.bind(async (id) => {
+      if (id !== holder.id) {
+        return;
+      }
+      unbind();
+      await withBinding.create({
+        entries: { "reused.txt": external },
+        name: "Reattached",
+        type: "text/plain",
+      });
+    });
+    await withBinding.delete(holder.id);
+    expect(
+      objects.has("uploads/reused"),
+      "binding re-attaching retired external path keeps its backing file"
+    ).toBe(true);
+  });
+
+  it("preserves published status across archive/unarchive for epoch-0 publications", async () => {
+    const artifacts = new Artifacts({ clock: () => 0 });
+    const made = await artifacts.create({
+      entries: { "a.txt": { bytes: "epoch zero" } },
+      freeze: {},
+      name: "Epoch Zero",
+      type: "text/plain",
+    });
+    expect(made.publishedAt, "published at epoch 0").toBe(0);
+    expect(made.status, "published").toBe("published");
+    await artifacts.archive(made.id);
+    const restored = await artifacts.unarchive(made.id);
+    expect(restored.status, "unarchived back to published").toBe("published");
+    expect(restored.publishedAt, "publishedAt kept at 0").toBe(0);
+  });
+
+  it("rejects invalid readFileRange bounds and tampered external blob digests", async () => {
+    const { files, objects } = objectStorage();
+    const artifacts = new Artifacts({ files });
+    const good = new TextEncoder().encode("0123456789");
+    const goodDigest = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", good)),
+      (byte) => byte.toString(16).padStart(2, "0")
+    ).join("");
+    const tamperedExpected = new TextEncoder().encode("expected!!");
+    const tamperedExpectedDigest = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", tamperedExpected)),
+      (byte) => byte.toString(16).padStart(2, "0")
+    ).join("");
+    objects.set("uploads/good", { bytes: good, modifiedAt: new Date(0) });
+    objects.set("uploads/tampered", {
+      bytes: new TextEncoder().encode("XXXXXXXXXX"),
+      modifiedAt: new Date(0),
+    });
+    const createdArtifact = await artifacts.create({
+      entries: {
+        "good.txt": {
+          bytes: good.byteLength,
+          digest: goodDigest,
+          path: "uploads/good",
+        },
+        "tampered.txt": {
+          bytes: tamperedExpected.byteLength,
+          digest: tamperedExpectedDigest,
+          path: "uploads/tampered",
+        },
+      },
+      name: "Bounds and Digest",
+      type: "text/plain",
+    });
+    const contentId = required(createdArtifact.contentId);
+
+    for (const badRange of [
+      { start: -1 },
+      { start: Number.NaN },
+      { start: Number.POSITIVE_INFINITY },
+      { start: 1.5 },
+      { end: -1, start: 0 },
+      { end: Number.NaN, start: 0 },
+      { end: Number.POSITIVE_INFINITY, start: 0 },
+      { end: 2.5, start: 0 },
+      { end: 2, start: 5 },
+    ]) {
+      await expect(
+        artifacts.readFileRange(contentId, "good.txt", badRange),
+        `rejects ${JSON.stringify(badRange)}`
+      ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+    }
+
+    expect(
+      decode((await artifacts.readFile(contentId, "good.txt"))?.blob),
+      "matching external blob digest succeeds"
+    ).toBe("0123456789");
+
+    await expect(
+      artifacts.readFile(contentId, "tampered.txt"),
+      "readFile rejects tampered external blob"
+    ).rejects.toThrow("Blob digest mismatch");
+
+    const range = required(
+      await artifacts.readFileRange(contentId, "tampered.txt", { start: 0 })
+    );
+    await expect(
+      body(range.body),
+      "full readFileRange rejects tampered external blob"
+    ).rejects.toThrow("Blob digest mismatch");
+
+    await expect(
+      artifacts.transaction(async (ops) => {
+        async function* reentrantBytes() {
+          await ops.rename(createdArtifact.id, "Reenter");
+          yield new Uint8Array([1]);
+        }
+        await ops.write({
+          artifactId: createdArtifact.id,
+          changes: { put: { "reenter.txt": { source: reentrantBytes() } } },
+        });
+      }),
+      "reentrant write inside an active transaction operation rejects instead of deadlocking"
+    ).rejects.toThrow("Reentrant call");
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "@foundry/lib/revision";
 import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import type { BlobEffects } from "./blob-repository";
-import { BlobRepository } from "./blob-repository";
+import { BlobRepository, removeUnownedBlobPath } from "./blob-repository";
 import type { BlobFiles, ByteInput, Ownership } from "./blob-staging";
 import {
   BlobStaging,
@@ -117,6 +117,7 @@ export interface ArtifactTransactionResult<T> {
 }
 
 async function discardPublished(
+  store: ArtifactStore,
   files: BlobFiles | undefined,
   published: ReadonlySet<string>
 ): Promise<void> {
@@ -124,7 +125,15 @@ async function discardPublished(
     return;
   }
   for (const path of published) {
-    await files.remove(path).catch(() => undefined);
+    try {
+      await (store.transaction === undefined
+        ? removeUnownedBlobPath(store, files, path)
+        : store.transaction((view) =>
+            removeUnownedBlobPath(view, files, path)
+          ));
+    } catch {
+      // Leave unverified files for recovery.
+    }
   }
 }
 
@@ -170,7 +179,6 @@ export function runArtifactTransaction<T>(
   ): Promise<ArtifactTransactionResult<T>> => {
     const change = ArtifactChange.begin(target, changeOptions);
     const staging = new BlobStaging(limits);
-    let attempted = false;
     try {
       const transaction = new ArtifactTransaction(
         change,
@@ -184,26 +192,30 @@ export function runArtifactTransaction<T>(
       }
       if (!change.readOnly) {
         await transaction.reclaim();
-        const write = change.write();
-        if (write) {
-          attempted = true;
-          await target.commit(write);
+        const attempted = change.write();
+        if (attempted) {
+          await target.commit(attempted);
         }
       }
       return { effects, value };
-    } catch (error) {
-      if (!attempted) {
-        await discardPublished(options.files, effects.published);
-      }
-      throw error;
     } finally {
       change.settle();
       await staging.discard();
     }
   };
-  return store.transaction === undefined
-    ? execute(store)
-    : store.transaction(execute);
+  const run = async (): Promise<ArtifactTransactionResult<T>> => {
+    try {
+      return await (store.transaction === undefined
+        ? execute(store)
+        : store.transaction(execute));
+    } catch (error) {
+      if (options.files !== undefined && effects.published.size > 0) {
+        await discardPublished(store, options.files, effects.published);
+      }
+      throw error;
+    }
+  };
+  return run();
 }
 
 export interface LocatedFile {
@@ -468,7 +480,7 @@ export class ArtifactTransaction implements ArtifactOperations {
       id,
       (row) => ({
         archivedAt: null,
-        status: row.publishedAt ? "published" : "draft",
+        status: row.publishedAt === null ? "draft" : "published",
       }),
       () => ({ artifactId: id, type: "artifact.unarchived" })
     );
@@ -632,6 +644,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     const artifact = await this.#requireArtifact(input.artifactId);
     fence(artifact, input, this.#change);
     const target = await this.#requireOwnContent(artifact, input.contentId);
+    this.#change.expectContentRevision(target.id, target.revision);
     const displacesUsable =
       !isUsableContent(target) && isUsableContent(artifact.content);
     if (displacesUsable) {
@@ -778,6 +791,8 @@ export class ArtifactTransaction implements ArtifactOperations {
   }): Promise<void> {
     const row = await this.#requireContent(input.contentId);
     const artifact = await this.#requireArtifact(row.artifactId);
+    this.#change.expectArtifactContent(artifact.id, artifact.contentId);
+    this.#change.expectContentRevision(row.id, row.revision);
     if (artifact.contentId === row.id) {
       if (
         input.replacementContentId === undefined ||
@@ -819,6 +834,7 @@ export class ArtifactTransaction implements ArtifactOperations {
     path: string,
     range: { readonly start: number; readonly end?: number }
   ): Promise<FileRangeResolved | null> {
+    validateFileRange(range);
     const located = await this.locateFile(id, path);
     return (
       located &&
@@ -882,33 +898,14 @@ export class ArtifactTransaction implements ArtifactOperations {
     readonly contents: number;
     readonly nextCursor?: ContentId;
   }> {
-    const paged = input.limit !== undefined;
-    let batch: readonly Content[];
-    let nextCursor: ContentId | undefined;
-    if (paged) {
-      const page = await this.#change.listContentsPage({
-        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-        limit: input.limit,
-        state: ["ready", "failed"],
-      });
-      ({ items: batch, nextCursor } = page);
-    } else {
-      const allCandidates = [
-        ...(await this.#change.listContents(undefined, {
-          state: ["ready", "failed"],
-        })),
-      ].sort((a, b) => {
-        if (a.id < b.id) {
-          return -1;
-        }
-        return a.id > b.id ? 1 : 0;
-      });
-      const { cursor } = input;
-      batch =
-        cursor === undefined
-          ? allCandidates
-          : allCandidates.filter((content) => content.id > cursor);
+    if (!Number.isFinite(input.olderThan)) {
+      throw new InvalidArtifactInputError(
+        "olderThan",
+        "must be a finite timestamp"
+      );
     }
+    const paged = input.limit !== undefined;
+    const { batch, nextCursor } = await this.#loadSweepBatch(input);
     let contents = 0;
     for (const content of batch) {
       if (
@@ -921,12 +918,12 @@ export class ArtifactTransaction implements ArtifactOperations {
       if (artifact?.contentId === content.id) {
         continue;
       }
+      if (artifact !== null) {
+        this.#change.expectArtifactContent(artifact.id, artifact.contentId);
+      }
+      this.#change.expectContentRevision(content.id, content.revision);
       await this.#change.deleteContent(content.id);
-      this.#blobs.release(
-        Object.values(content.tree).flatMap((node) =>
-          node.type === "file" ? [node.blobId] : []
-        )
-      );
+      this.#releaseTree(content.tree);
       contents += 1;
       this.#effects.changed.add(content.artifactId);
       this.#change.record({
@@ -942,6 +939,40 @@ export class ArtifactTransaction implements ArtifactOperations {
       blobs,
       contents,
       ...(nextCursor === undefined ? {} : { nextCursor }),
+    };
+  }
+
+  async #loadSweepBatch(input: {
+    readonly cursor?: ContentId;
+    readonly limit?: number;
+  }): Promise<{
+    readonly batch: readonly Content[];
+    readonly nextCursor?: ContentId;
+  }> {
+    if (input.limit !== undefined) {
+      const page = await this.#change.listContentsPage({
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        limit: input.limit,
+        state: ["ready", "failed"],
+      });
+      return { batch: page.items, nextCursor: page.nextCursor };
+    }
+    const allCandidates = [
+      ...(await this.#change.listContents(undefined, {
+        state: ["ready", "failed"],
+      })),
+    ].sort((a, b) => {
+      if (a.id < b.id) {
+        return -1;
+      }
+      return a.id > b.id ? 1 : 0;
+    });
+    const { cursor } = input;
+    return {
+      batch:
+        cursor === undefined
+          ? allCandidates
+          : allCandidates.filter((content) => content.id > cursor),
     };
   }
 
@@ -1236,14 +1267,42 @@ export class ArtifactTransaction implements ArtifactOperations {
   }
 }
 
+export function validateFileRange(range: {
+  readonly start: number;
+  readonly end?: number;
+}): void {
+  if (!Number.isSafeInteger(range.start) || range.start < 0) {
+    throw new InvalidArtifactInputError(
+      "range.start",
+      "must be a non-negative safe integer"
+    );
+  }
+  if (
+    range.end !== undefined &&
+    (!Number.isSafeInteger(range.end) || range.end < 0)
+  ) {
+    throw new InvalidArtifactInputError(
+      "range.end",
+      "must be a non-negative safe integer"
+    );
+  }
+  if (range.end !== undefined && range.end < range.start) {
+    throw new InvalidArtifactInputError(
+      "range",
+      "range.end must be greater than or equal to range.start"
+    );
+  }
+}
+
 export function fileRange(
   located: LocatedFile,
   range: { readonly start: number; readonly end?: number },
   read: (blob: Blob, start: number, end: number) => AsyncIterable<Uint8Array>
 ): FileRangeResolved {
+  validateFileRange(range);
   const { blobId: _blobId, ...file } = located.entry;
   const end = Math.min(range.end ?? file.bytes, file.bytes);
-  const start = Math.max(0, Math.min(range.start, end));
+  const start = Math.min(range.start, end);
   return {
     ...file,
     body: read(located.blob, start, end),
