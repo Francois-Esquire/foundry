@@ -41,6 +41,7 @@ import {
   detachLiveProgram,
   fenceLostActiveProgram,
   resolveActiveViewEndpoint,
+  startHeldLeaseRenewal,
   startLeaseRenewal,
 } from "./program-attachment";
 import {
@@ -388,6 +389,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         input.selection || changing
           ? await this.#version(installation, input.contentId)
           : undefined;
+      let postCommitFailure: { readonly error: unknown } | undefined;
       const record = async () => {
         const requests =
           input.selection && version !== undefined
@@ -397,7 +399,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
               )
             : undefined;
         await this.#prepareVersionSelection(installation, changing, signal);
-        const selected = await this.#commitVersionSelection({
+        const outcome = await this.#commitVersionSelection({
           access: input.selection?.access,
           changing,
           installation,
@@ -405,11 +407,19 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           version,
         });
         this.#notifySettled(input.installationId);
-        return selected;
+        if (outcome.postCommitFailure !== undefined) {
+          ({ postCommitFailure } = outcome);
+        }
+        return outcome.selected;
       };
-      return input.selection?.checkouts?.select && version !== undefined
-        ? input.selection.checkouts.select(version, record, signal)
-        : record();
+      const selected =
+        input.selection?.checkouts?.select && version !== undefined
+          ? await input.selection.checkouts.select(version, record, signal)
+          : await record();
+      if (postCommitFailure !== undefined) {
+        throw postCommitFailure.error;
+      }
+      return selected;
     });
   }
 
@@ -455,27 +465,67 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           });
         }
       );
-      try {
-        if (reserved.containerId !== null) {
-          await this.options.removeContainer(reserved.containerId);
-        }
-        await this.options.files.delete(input.installationId);
-        await this.options.store.deleteInstallation({
-          expectedGeneration: reserved.generation,
-          holder: this.ownership.holder,
-          installationId: input.installationId,
-        });
-      } catch (error) {
+      await this.#deleteReserved(reserved);
+      this.#notifySettled(input.installationId);
+    });
+  }
+
+  async #deleteReserved(reserved: Installation): Promise<void> {
+    let leaseLost = false;
+    let { leaseExpiresAt } = reserved;
+    const assertLeaseHeld = () => {
+      if (
+        leaseLost ||
+        (leaseExpiresAt !== null && leaseExpiresAt <= this.#now())
+      ) {
+        leaseLost = true;
+        throw supervisorError(
+          "cleanup-pending",
+          `Installation ${reserved.id} delete lost its ownership lease`
+        );
+      }
+    };
+    const stopRenewal = startHeldLeaseRenewal({
+      generation: reserved.generation,
+      installationId: reserved.id,
+      leaseExpiresAt: reserved.leaseExpiresAt,
+      now: this.#now,
+      onLeaseLost: () => {
+        leaseLost = true;
+      },
+      onRenewed: (nextLeaseExpiresAt) => {
+        leaseExpiresAt = nextLeaseExpiresAt;
+      },
+      ownership: this.ownership,
+      store: this.options.store,
+    });
+    try {
+      assertLeaseHeld();
+      if (reserved.containerId !== null) {
+        await this.options.removeContainer(reserved.containerId);
+        assertLeaseHeld();
+      }
+      await this.options.files.delete(reserved.id);
+      assertLeaseHeld();
+      await this.options.store.deleteInstallation({
+        expectedGeneration: reserved.generation,
+        holder: this.ownership.holder,
+        installationId: reserved.id,
+      });
+    } catch (error) {
+      stopRenewal();
+      if (!leaseLost) {
         await this.options.store
           .settleInstallation({
-            ...this.#held(input.installationId, reserved.generation),
+            ...this.#held(reserved.id, reserved.generation),
             to: "stopped",
           })
           .catch(() => undefined);
-        throw error;
       }
-      this.#notifySettled(input.installationId);
-    });
+      throw error;
+    } finally {
+      stopRenewal();
+    }
   }
 
   active(
@@ -906,7 +956,10 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
     readonly installation: Installation;
     readonly requests: readonly ModuleAccessRequest[] | undefined;
     readonly version: ModuleVersion | undefined;
-  }): Promise<Installation> {
+  }): Promise<{
+    readonly postCommitFailure?: { readonly error: unknown };
+    readonly selected: Installation;
+  }> {
     const { access, changing, installation, requests, version } = input;
     const selectIn = (
       registry: Pick<Modules, "getGatewayContext" | "selectInstallationVersion">
@@ -920,21 +973,37 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
           })
         : installationAtIn(registry, installation.id, installation.generation);
     if (access === undefined || requests === undefined) {
-      return selectIn(this.options.store);
+      return { selected: await selectIn(this.options.store) };
     }
     const carryOverInTx = transactionalCarryOver(access, this.options.store);
     if (carryOverInTx !== undefined) {
-      return this.options.store.transaction(async (registry, effects) => {
-        const next = await selectIn(registry);
-        await carryOverInTx({
-          effects,
-          expectedGeneration: next.generation,
-          installationId: next.id,
-          registry,
-          requests,
-        });
-        return next;
-      });
+      let committed: Installation | undefined;
+      try {
+        const selected = await this.options.store.transaction(
+          async (registry, effects) => {
+            const next = await selectIn(registry);
+            // Mark commit before carry-over effects so a post-commit failure does not roll back the swapped checkout.
+            effects.afterCommit(() => {
+              committed = next;
+              return Promise.resolve();
+            });
+            await carryOverInTx({
+              effects,
+              expectedGeneration: next.generation,
+              installationId: next.id,
+              registry,
+              requests,
+            });
+            return next;
+          }
+        );
+        return { selected };
+      } catch (error) {
+        if (committed !== undefined) {
+          return { postCommitFailure: { error }, selected: committed };
+        }
+        throw error;
+      }
     }
     const priorVersion = changing
       ? await this.#version(installation, installation.contentId)
@@ -959,7 +1028,7 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
       }
       throw error;
     }
-    return selected;
+    return { selected };
   }
 
   async #selectProposedVersion(input: {

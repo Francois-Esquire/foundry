@@ -39,6 +39,7 @@ import {
   mapPageErrors,
   ownedInput,
   PAGE_SHAPE as PAGE,
+  TARGET_SHAPE as TARGET,
   TRANSITION_SHAPE as TRANSITION,
   VERSION_SHAPE as VERSION,
   withoutTransaction,
@@ -263,58 +264,12 @@ export class Modules {
     const txDurability = rollsBack ? "host" : this.durability;
     let result: T;
     try {
-      if (
-        this.#store.openAuthorizationStore === undefined &&
-        this.#authorizationStore?.transaction !== undefined
-      ) {
-        // Keep the separate auth tx outside the module store tx so a module store commit failure rolls auth back too.
-        result = await this.#authorizationStore.transaction((txAuthStore) =>
-          this.#exclusive((store) => {
-            const txAuth = this.authorization.within(txAuthStore, effects);
-            return work(
-              Modules.#boundTo(
-                store,
-                txDurability,
-                this.#artifactOfContent,
-                txAuth
-              ),
-              effects
-            );
-          })
-        );
-      } else {
-        result = await this.#exclusive(async (store) => {
-          if (store.openAuthorizationStore !== undefined) {
-            const txAuth = this.authorization.within(
-              store.openAuthorizationStore(),
-              effects
-            );
-            return await work(
-              Modules.#boundTo(
-                store,
-                txDurability,
-                this.#artifactOfContent,
-                txAuth
-              ),
-              effects
-            );
-          }
-          if (rollsBack) {
-            throw new TypeError(
-              "Modules.transaction() requires an authorizationStore (or store.openAuthorizationStore) to guarantee atomic rollback."
-            );
-          }
-          return await work(
-            Modules.#boundTo(
-              store,
-              txDurability,
-              this.#artifactOfContent,
-              this.authorization
-            ),
-            effects
-          );
-        });
-      }
+      result = await this.#runInTransaction(
+        txDurability,
+        rollsBack,
+        effects,
+        work
+      );
     } catch (error) {
       open = false;
       if (!rollsBack) {
@@ -806,6 +761,89 @@ export class Modules {
     });
   }
 
+  async #runInTransaction<T>(
+    txDurability: ModuleStoreDurability,
+    rollsBack: boolean,
+    effects: CommitEffects,
+    work: (registry: Modules, effects: CommitEffects) => Promise<T>
+  ): Promise<T> {
+    const authStore = this.#authorizationStore;
+    const authTransaction = authStore?.transaction?.bind(authStore);
+    if (
+      this.#store.openAuthorizationStore === undefined &&
+      authTransaction !== undefined
+    ) {
+      if (authStore instanceof MemoryAuthorizationStore) {
+        // MemoryAuthorizationStore commits infallibly, so keeping it outer rolls auth back if the module store fails at commit.
+        return await authTransaction((txAuthStore) =>
+          this.#exclusive((store) =>
+            work(
+              Modules.#boundTo(
+                store,
+                txDurability,
+                this.#artifactOfContent,
+                this.authorization.within(txAuthStore, effects)
+              ),
+              effects
+            )
+          )
+        );
+      }
+      if (this.#store instanceof MemoryModuleStore) {
+        // MemoryModuleStore commits infallibly, so keeping it outer rolls module state back if the auth store fails at commit.
+        return await this.#exclusive((store) =>
+          authTransaction((txAuthStore) =>
+            work(
+              Modules.#boundTo(
+                store,
+                txDurability,
+                this.#artifactOfContent,
+                this.authorization.within(txAuthStore, effects)
+              ),
+              effects
+            )
+          )
+        );
+      }
+      if (rollsBack) {
+        throw new TypeError(
+          "Modules.transaction() requires store.openAuthorizationStore to guarantee atomic rollback across separate transactional stores."
+        );
+      }
+    }
+    return await this.#exclusive(async (store) => {
+      if (store.openAuthorizationStore !== undefined) {
+        const txAuth = this.authorization.within(
+          store.openAuthorizationStore(),
+          effects
+        );
+        return await work(
+          Modules.#boundTo(
+            store,
+            txDurability,
+            this.#artifactOfContent,
+            txAuth
+          ),
+          effects
+        );
+      }
+      if (rollsBack) {
+        throw new TypeError(
+          "Modules.transaction() requires an authorizationStore (or store.openAuthorizationStore) to guarantee atomic rollback."
+        );
+      }
+      return await work(
+        Modules.#boundTo(
+          store,
+          txDurability,
+          this.#artifactOfContent,
+          this.authorization
+        ),
+        effects
+      );
+    });
+  }
+
   #exclusive<T>(work: (store: ModuleStore) => Promise<T>): Promise<T> {
     const store = this.#store;
     if (store.transaction === undefined) {
@@ -881,11 +919,7 @@ function atGeneration(
 }
 
 const HELD = { ...TRANSITION, holder: "value" } as const;
-const DELETE_TARGET = {
-  expectedGeneration: "value",
-  holder: "value",
-  installationId: "value",
-} as const;
+const DELETE_TARGET = { ...TARGET, holder: "value" } as const;
 const HELD_LEASE = { ...HELD, by: "value", leaseExpiresAt: "value" } as const;
 
 function notFrom(

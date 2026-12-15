@@ -3,6 +3,7 @@ import {
   installationIdSchema,
   runtimeInstanceIdSchema,
 } from "@foundry/modules";
+import { createModuleInstallations } from "@foundry/modules/platform";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   forecastInstallationId,
@@ -329,6 +330,39 @@ describe("platform", () => {
     expect(await grantsOf(h), "backup failure keeps Grants").toEqual([WEATHER]);
     expect(await h.checkedOutTag(), "backup failure restores checkout").toBe(
       tag("1.0.0")
+    );
+  });
+
+  it("keeps the swapped checkout when a post-commit carry-over effect throws after selection commits", async () => {
+    const h = await approved();
+    await h.checkouts.ensure({ version: h.v1 });
+    const v2 = await h.publish("2.0.0", [weatherRequest(["Rome"])]);
+    const failingAfterCommit = createModuleInstallations({
+      checkouts: h.checkouts,
+      invocations: {
+        revoke: () => {
+          throw new Error("post-commit cancel failed");
+        },
+      },
+      programs: h.platform.programs,
+      providers: [weatherProvider],
+      store: h.store.value,
+    });
+
+    await expect(
+      failingAfterCommit.selectVersion({
+        installation: h.installation,
+        version: v2,
+      }),
+      "post-commit error surfaces"
+    ).rejects.toThrow("post-commit cancel failed");
+
+    expect((await h.row())?.contentId, "selection committed").toBe(
+      v2.contentId
+    );
+    expect(await grantsOf(h), "dropped Grant committed").toEqual([]);
+    expect(await h.checkedOutTag(), "checkout stays on committed version").toBe(
+      tag("2.0.0")
     );
   });
 
