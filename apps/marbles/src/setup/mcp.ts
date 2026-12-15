@@ -13,7 +13,11 @@ import {
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { cli } from "~/providers/cli";
-import { hasCodexMarblesMcp, removeCodexMarblesMcp } from "~/setup/toml";
+import {
+  hasCodexInlineMcpServers,
+  hasCodexMarblesMcp,
+  removeCodexMarblesMcp,
+} from "~/setup/toml";
 import type {
   McpMutationResult,
   McpSetupState,
@@ -132,7 +136,26 @@ type ParsedJsonObject =
   | { readonly kind: "invalid"; readonly message: string }
   | { readonly kind: "ok"; readonly value: Record<string, unknown> };
 
-function readJsonObject(path: string): ParsedJsonObject {
+function readJsonObject(path: string, scope: SetupScope): ParsedJsonObject {
+  const linkStat = lstatSync(path, { throwIfNoEntry: false });
+  if (linkStat === undefined) {
+    return { kind: "missing" };
+  }
+  if (linkStat.isSymbolicLink() && scope === "local") {
+    return {
+      kind: "invalid",
+      message: `Refusing to read symlinked workspace MCP config at ${path}`,
+    };
+  }
+  const targetStat = linkStat.isSymbolicLink()
+    ? statSync(path, { throwIfNoEntry: false })
+    : linkStat;
+  if (targetStat === undefined || !targetStat.isFile()) {
+    return {
+      kind: "invalid",
+      message: `${path} is not a regular file`,
+    };
+  }
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -159,7 +182,7 @@ function readJsonObject(path: string): ParsedJsonObject {
 function inspectJsonMcpTarget(
   target: Omit<McpTargetState, "error" | "installed">
 ): McpTargetState {
-  const parsed = readJsonObject(target.path);
+  const parsed = readJsonObject(target.path, target.scope);
   if (parsed.kind === "missing") {
     return { ...target, installed: false };
   }
@@ -240,7 +263,7 @@ function installJsonMcp(
   targetId: string,
   scope: SetupScope
 ): McpMutationResult {
-  const parsed = readJsonObject(path);
+  const parsed = readJsonObject(path, scope);
   if (parsed.kind === "invalid") {
     throw new McpConfigError(
       `${parsed.message}; fix it before updating MCP configuration.`
@@ -282,7 +305,7 @@ function removeJsonMcp(
   targetId: string,
   scope: SetupScope
 ): McpMutationResult {
-  const parsed = readJsonObject(path);
+  const parsed = readJsonObject(path, scope);
   if (parsed.kind === "missing") {
     return {
       action: "unchanged",
@@ -330,6 +353,11 @@ function installCodexToml(
       path,
       targetId,
     };
+  }
+  if (hasCodexInlineMcpServers(existing)) {
+    throw new McpConfigError(
+      `${path} defines mcp_servers as an inline table; add marbles to it manually.`
+    );
   }
   const block = [
     "[mcp_servers.marbles]",

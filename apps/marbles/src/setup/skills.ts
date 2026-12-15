@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import type {
@@ -69,7 +69,8 @@ function defaultCommandRunner(
 }
 
 function hasMarblesSkillInLockfile(lockPath: string): boolean {
-  if (!existsSync(lockPath)) {
+  const stat = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
     return false;
   }
   try {

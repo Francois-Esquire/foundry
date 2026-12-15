@@ -685,6 +685,40 @@ describe("shared setup engine", () => {
     expect(JSON.parse(await readFile(outsideTarget, "utf8"))).toEqual({
       keep: true,
     });
+
+    // 8. Codex TOML inline mcp_servers table is refused without corruption,
+    // and multiline strings with '[' in dotted Marbles assignments don't delete later sections
+    const codexDir = join(homeDir, ".codex");
+    await mkdir(codexDir, { recursive: true });
+    const codexPath = join(codexDir, "config.toml");
+    const inlineTable = 'mcp_servers = { other = { command = "other" } }\n';
+    await writeFile(codexPath, inlineTable, "utf8");
+    expect(() =>
+      installMcpTarget({
+        homeDir,
+        root: workspaceDir,
+        targetId: "codex",
+      })
+    ).toThrow(McpConfigError);
+    expect(await readFile(codexPath, "utf8")).toBe(inlineTable);
+
+    const dottedMultiline = [
+      'mcp_servers.marbles.env.BANNER = """',
+      "hello [unclosed bracket",
+      '"""',
+      "",
+      "[profiles.keep]",
+      'model = "o3"',
+      "",
+    ].join("\n");
+    await writeFile(codexPath, dottedMultiline, "utf8");
+    const removedDotted = removeMcpTarget({
+      homeDir,
+      root: workspaceDir,
+      targetId: "codex",
+    });
+    expect(removedDotted.action).toBe("removed");
+    expect(await readFile(codexPath, "utf8")).toContain("[profiles.keep]");
   });
 
   it("respects dismissed provider setup when no providers are available", async () => {

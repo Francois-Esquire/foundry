@@ -337,24 +337,50 @@ function isCommentOrBlank(line: string): boolean {
   return trimmed === "" || trimmed.replace(TRAILING_COMMENT, "").trim() === "";
 }
 
-function countBracketDelta(line: string): number {
-  const stripped = stripCommentOutsideQuotes(line);
+function bracketValue(char: string | undefined): number {
+  if (char === "{" || char === "[") {
+    return 1;
+  }
+  if (char === "}" || char === "]") {
+    return -1;
+  }
+  return 0;
+}
+
+function countBracketDelta(
+  line: string,
+  startState: MultilineState
+): { readonly delta: number; readonly state: MultilineState } {
   let delta = 0;
+  let state = startState;
   let index = 0;
-  while (index < stripped.length) {
-    const char = stripped[index];
-    if (char === '"' || char === "'") {
-      index = skipQuotedString(stripped, index, char);
+  while (index < line.length) {
+    if (state !== undefined) {
+      const closedAt = findClosingDelimiter(line, index, state);
+      if (closedAt === -1) {
+        return { delta, state };
+      }
+      state = undefined;
+      index = closedAt;
       continue;
     }
-    if (char === "{" || char === "[") {
-      delta += 1;
-    } else if (char === "}" || char === "]") {
-      delta -= 1;
+    const char = line[index];
+    if (char === "#") {
+      break;
     }
+    if (line.startsWith('"""', index) || line.startsWith("'''", index)) {
+      state = line.slice(index, index + 3) as '"""' | "'''";
+      index += 3;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      index = skipQuotedString(line, index, char);
+      continue;
+    }
+    delta += bracketValue(char);
     index += 1;
   }
-  return delta;
+  return { delta, state };
 }
 
 function markMarblesSection(
@@ -395,14 +421,35 @@ function markMarblesAssignment(
   remove: boolean[]
 ): number {
   remove[start] = true;
-  let depth = countBracketDelta(lines[start]?.raw ?? "");
+  let { delta: depth, state } = countBracketDelta(
+    lines[start]?.raw ?? "",
+    undefined
+  );
   let next = start + 1;
-  while (next < lines.length && (lines[next]?.inMultilineStart || depth > 0)) {
+  while (
+    next < lines.length &&
+    (lines[next]?.inMultilineStart || state !== undefined || depth > 0)
+  ) {
     remove[next] = true;
-    depth += countBracketDelta(lines[next]?.raw ?? "");
+    const { delta, state: nextState } = countBracketDelta(
+      lines[next]?.raw ?? "",
+      state
+    );
+    depth += delta;
+    state = nextState;
     next += 1;
   }
   return next;
+}
+
+export function hasCodexInlineMcpServers(text: string): boolean {
+  const lines = scanTomlLines(text);
+  return lines.some(
+    (line) =>
+      line.assignment !== undefined &&
+      line.assignment.length === 1 &&
+      line.assignment[0] === "mcp_servers"
+  );
 }
 
 export function hasCodexMarblesMcp(text: string): boolean {
