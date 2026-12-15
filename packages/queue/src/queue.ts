@@ -419,10 +419,14 @@ const makeQueue = (options: QueueOptions) =>
     const admit = (input: SubmitJobInput) => {
       const parent = input.links?.parentRunId;
       const { name } = input.handler;
-      if (
-        capacity.admission.retiring &&
-        (parent === undefined || !capacity.slots.has(parent))
-      ) {
+      const parentSlot =
+        parent === undefined ? undefined : capacity.slots.get(parent);
+      const parentRunning =
+        parentSlot !== undefined &&
+        parentSlot.cancelling === undefined &&
+        parentSlot.releasing !== true &&
+        parentSlot.settled !== true;
+      if (capacity.admission.retiring && !parentRunning) {
         return Effect.fail(new QueueRetiringError({ handler: name }));
       }
       return handlers.has(name)
