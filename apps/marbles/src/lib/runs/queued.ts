@@ -40,6 +40,7 @@ export interface QueuedWorkflowsOptions {
   readonly pools: readonly ConcurrencyPool[];
   readonly print: (line: string) => void;
   readonly registered: (name: string) => boolean;
+  readonly retiring?: () => boolean;
   readonly scopes: RunScopes;
   readonly state: string | undefined;
   readonly store: QueueStoreService;
@@ -103,11 +104,13 @@ export class QueuedWorkflows {
       queue: this.queue,
     });
     this.#followed = new FollowedRuns({
+      durable,
       executions,
       ...(liveness === undefined ? {} : { liveness }),
       ...(outputSink === undefined ? {} : { outputSink }),
       print,
       queue: this.queue,
+      ...(options.retiring === undefined ? {} : { retiring: options.retiring }),
       router: this.#router,
       scopes,
       state,

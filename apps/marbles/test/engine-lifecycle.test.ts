@@ -475,3 +475,38 @@ it("joins a late cancelling escalation before the earlier graceful stop resolves
     await engine.dispose().catch(() => undefined);
   }
 });
+
+it("clears internal running state on stop so post-stop calls reject cleanly instead of hitting a torn-down queue", async () => {
+  const engine = testEngine();
+  engine.define({ fn: () => "ok", kind: "step", name: "quick" });
+  await engine.start();
+  try {
+    const launched = await engine.launch<string>("quick", {});
+    expect(await launched.result).toBe("ok");
+    await engine.stop();
+
+    expect(
+      engine.stream(launched.id),
+      "stream returns undefined after stop"
+    ).toBeUndefined();
+    expect(() => engine.runs(), "runs rejects after stop").toThrow(
+      "engine is stopping"
+    );
+    await expect(
+      engine.launch("quick", {}),
+      "launch rejects after stop"
+    ).rejects.toThrow("engine is stopping");
+    expect(
+      () => engine.resume(launched.id, "quick"),
+      "resume rejects after stop"
+    ).toThrow("engine is stopping");
+    await expect(
+      engine.answer("missing", "yes"),
+      "answer rejects after stop"
+    ).rejects.toThrow("engine is stopping");
+    const retired = await engine.retire(thisProcess());
+    await expect(retired.ended).resolves.toBeUndefined();
+  } finally {
+    await engine.dispose();
+  }
+});
