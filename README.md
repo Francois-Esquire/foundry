@@ -195,11 +195,11 @@ flowchart TB
 </details>
 
 <details>
-<summary><strong>Agentic engineering — 14 standalone skills, Chronicles plugin & machine-readable docs</strong></summary>
+<summary><strong>Agentic engineering — 15 standalone skills, Chronicles plugin & machine-readable docs</strong></summary>
 
 <br />
 
-- **Standalone Skills ([`skills/`](skills/README.md))** — 14 self-contained skills (`foundry`, `marbles`, `test-discipline`, `requirements`, `modeling`, `architecture`, `specification`, `plan`, `implementation`, `research`, `prototype`, `audit`, `visualization`, `documentation`), installable individually via `npx skills add Francois-Esquire/foundry --skill <name>`.
+- **Standalone Skills ([`skills/`](skills/README.md))** — 15 self-contained skills (`foundry`, `marbles`, `test-discipline`, `vibe-check`, `requirements`, `modeling`, `architecture`, `specification`, `plan`, `implementation`, `research`, `prototype`, `audit`, `visualization`, `documentation`), installable individually via `npx skills add Francois-Esquire/foundry --skill <name>`.
 - **Chronicles Plugin ([`plugins/chronicles/`](plugins/chronicles/README.md))** — Claude Code and Codex plugin composing the standalone engineering skills into a gated Charter → Orders → Requirements → Modeling → Architecture → Specification → Planning → Implementation workflow.
 - **Machine-Readable Docs** — the Blume site publishes [`llms.txt`](https://francois-esquire.github.io/foundry/llms.txt), [`llms-full.txt`](https://francois-esquire.github.io/foundry/llms-full.txt), [`skill.md`](https://francois-esquire.github.io/foundry/skill.md), raw `.md` mirrors for every page, [`agent-readability.json`](https://francois-esquire.github.io/foundry/agent-readability.json), and [`/.well-known/agent-skills/index.json`](https://francois-esquire.github.io/foundry/.well-known/agent-skills/index.json).
 - **Examples & Rust Crates** — [Foundry Agent Harness](examples/foundry-agent-harness/README.md) and the [Rust Cargo workspace](crates/README.md) (`foundry-paths`, `spyglass-*`).
@@ -219,7 +219,7 @@ apps/
 packages/          15 shared TypeScript libraries (Domains, Tools & Engines, Primitives)
 modules/           Works Modules: agentic-kit, documents, sheets
 crates/            Rust workspace: foundry-paths and Spyglass core/FS/SDK/TS crates
-skills/            14 standalone agent skills installable via `npx skills add`
+skills/            15 standalone agent skills installable via `npx skills add`
 plugins/           Chronicles Claude Code & Codex plugin
 examples/          Runnable examples using Foundry's published packages
 tooling/           Release tooling, shared tsconfig, prompt linting, and VS Code extension
