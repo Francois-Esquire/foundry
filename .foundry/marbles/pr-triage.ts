@@ -65,6 +65,7 @@ interface PrDetail {
     readonly createdAt?: string;
   }[];
   readonly headRefName: string;
+  readonly headRefOid: string;
   readonly mergeable: string;
   readonly number: number;
   readonly reviewDecision: string;
@@ -225,7 +226,7 @@ export const fetchPrFeedback = step("pr-feedback-fetch")
           "view",
           String(pr),
           "--json",
-          "number,title,url,headRefName,baseRefName,mergeable,reviewDecision,reviews,comments,statusCheckRollup",
+          "number,title,url,headRefName,headRefOid,baseRefName,mergeable,reviewDecision,reviews,comments,statusCheckRollup",
         ],
         { throwOnError: false }
       ),
@@ -282,6 +283,7 @@ export const fetchPrFeedback = step("pr-feedback-fetch")
         })),
         failingChecks,
         head: detail.headRefName,
+        headSha: detail.headRefOid,
         inlineComments: inlineComments.map((comment) => ({
           author: comment.user?.login ?? "unknown",
           body: (comment.body ?? "").slice(0, 1200),
@@ -303,6 +305,66 @@ export const fetchPrFeedback = step("pr-feedback-fetch")
       },
     };
   });
+
+async function dispatchPrImplementer(
+  prNumber: number,
+  head: string,
+  headSha: string,
+  mustFix: readonly z.infer<typeof feedbackItemSchema>[]
+): Promise<{
+  readonly patchArtifactVersion: string | null;
+  readonly worktreePath: string;
+}> {
+  const fetched = await run.exec(
+    ["git", "fetch", "origin", `pull/${String(prNumber)}/head`],
+    { throwOnError: false }
+  );
+  if (fetched.exitCode !== 0) {
+    throw new Error(
+      `Failed to fetch PR #${prNumber} head ref: ${fetched.stderr.trim() || fetched.stdout.trim()}`
+    );
+  }
+  const resolved = await run.exec(["git", "rev-parse", "FETCH_HEAD"], {
+    throwOnError: false,
+  });
+  const fetchedSha = resolved.stdout.trim();
+  if (resolved.exitCode !== 0 || fetchedSha !== headSha) {
+    throw new Error(
+      `PR #${prNumber} head changed since triage (expected ${headSha.slice(0, 8)}, fetched ${fetchedSha.slice(0, 8) || "unknown"}). Re-run pr-feedback before applying fixes.`
+    );
+  }
+
+  // Retain the worktree so uncommitted implementer edits remain reviewable.
+  const prWorktree = await worktree.create({ base: headSha });
+  const session = await implementer.session({
+    cwd: prWorktree.root,
+    profile: "edit",
+  });
+  await session.generate(
+    prompt`Address these approved must-fix items on PR #${String(prNumber)} (${head} @ ${headSha.slice(0, 8)}) inside ${prWorktree.root} following @AGENTS.md:\n${JSON.stringify(mustFix, null, 2)}`,
+    { signal: AbortSignal.timeout(300_000) }
+  );
+
+  const diff = await prWorktree.exec(["git", "diff", "HEAD"], {
+    throwOnError: false,
+  });
+  const patchText = diff.exitCode === 0 ? diff.stdout.trim() : "";
+  let patchArtifactVersion: string | null = null;
+  if (patchText !== "") {
+    const patchVersion = await artifact.write(
+      `pr-${prNumber}-fixes.patch`,
+      `${patchText}\n`
+    );
+    patchArtifactVersion = patchVersion.id;
+    await feed.post({
+      artifact: patchVersion,
+      caption: `Saved patch from retained worktree ${prWorktree.root} (base ${headSha.slice(0, 8)}).`,
+      title: `PR #${prNumber} implementer edits ready for review`,
+    });
+  }
+
+  return { patchArtifactVersion, worktreePath: prWorktree.root };
+}
 
 export const prFeedback = workflow("pr-feedback")
   .describe(
@@ -344,15 +406,17 @@ export const prFeedback = workflow("pr-feedback")
     }
 
     let implementerDispatched = false;
+    let patchArtifactVersion: string | null = null;
+    let worktreePath: string | null = null;
     if (mustFix.length > 0) {
       const approvalBody = [
-        `PR #${snapshot.number} (${snapshot.head}) has ${mustFix.length} must-fix item(s):`,
+        `PR #${snapshot.number} (${snapshot.head} @ ${snapshot.headSha.slice(0, 8)}) has ${mustFix.length} must-fix item(s):`,
         ...mustFix.map(
           (item, index) =>
             `${index + 1}. ${item.title}${item.location ? ` (${item.location})` : ""}\n   Summary: ${item.summary}\n   Action: ${item.action}`
         ),
         "",
-        "Approve to create an isolated worktree for this PR branch and dispatch implementer with these exact items.",
+        "Approve to create a retained worktree at this verified PR commit and dispatch implementer with these exact items.",
       ].join("\n");
 
       const approval = await run.ask.approval({
@@ -360,22 +424,12 @@ export const prFeedback = workflow("pr-feedback")
         title: `Dispatch implementer for PR #${snapshot.number} (${mustFix.length} must-fix)?`,
       });
       if (approval.approved) {
-        await run.exec(["git", "fetch", "origin", snapshot.head], {
-          throwOnError: false,
-        });
-        await using prWorktree = await worktree.create({
-          base: `origin/${snapshot.head}`,
-          branch: snapshot.head,
-          reuse: true,
-        });
-        const session = await implementer.session({
-          cwd: prWorktree.root,
-          profile: "edit",
-        });
-        await session.generate(
-          prompt`Address these approved must-fix items on PR #${String(snapshot.number)} (${snapshot.head}) inside ${prWorktree.root} following @AGENTS.md:\n${JSON.stringify(mustFix, null, 2)}`,
-          { signal: AbortSignal.timeout(300_000) }
-        );
+        ({ patchArtifactVersion, worktreePath } = await dispatchPrImplementer(
+          snapshot.number,
+          snapshot.head,
+          snapshot.headSha,
+          mustFix
+        ));
         implementerDispatched = true;
       }
     }
@@ -383,8 +437,10 @@ export const prFeedback = workflow("pr-feedback")
     return {
       implementerDispatched,
       mustFixCount: mustFix.length,
+      patchArtifactVersion,
       pr: snapshot.number,
       tasksCreated,
       totalItems: items.length,
+      worktreePath,
     };
   });
