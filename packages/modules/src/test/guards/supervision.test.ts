@@ -1226,4 +1226,170 @@ describe("supervision", () => {
       status: "active",
     });
   });
+
+  it("refuses to remove the container or persistent files when delete sees another host stopping the Installation", async () => {
+    const removeContainer = vi.fn(() => Promise.resolve());
+    const deleteFiles = vi.fn(() => Promise.resolve());
+    const fixture = await supervised({ ownership: LEASE_A });
+    const { h } = fixture;
+    const nowMs = Date.now();
+    const started = await startUnder(h.registry, {
+      holder: "replica-b",
+      installationId: forecastInstallationId,
+      leaseExpiresAt: nowMs + 60_000,
+      now: nowMs,
+    });
+    const retained = await h.registry.setInstallationContainerId({
+      containerId: "container-other-host",
+      expectedGeneration: started.generation,
+      installationId: forecastInstallationId,
+      now: nowMs,
+    });
+    const stopping = await h.registry.stopInstallation({
+      by: "release",
+      expectedGeneration: retained.generation,
+      holder: "replica-b",
+      installationId: forecastInstallationId,
+      leaseExpiresAt: nowMs + 60_000,
+      now: nowMs,
+    });
+    h.files.once("delete", deleteFiles);
+    const supervisor = fixture.supervisorFor(LEASE_A, { removeContainer });
+
+    await expect(
+      supervisor.delete({
+        expectedGeneration: stopping.generation,
+        installationId: forecastInstallationId,
+      }),
+      "delete while another host is stopping"
+    ).rejects.toMatchObject({ code: "cleanup-pending" });
+
+    expect(removeContainer, "container untouched").not.toHaveBeenCalled();
+    expect(deleteFiles, "files untouched").not.toHaveBeenCalled();
+    expect(await h.row(), "row still stopping under replica-b").toMatchObject({
+      containerId: "container-other-host",
+      enabled: false,
+      holder: "replica-b",
+      status: "stopping",
+    });
+  });
+
+  it("keeps the rollback backup until active commits, and fails closed if discarding it fails", async () => {
+    const failed = await supervised({ ownership: LEASE_A });
+    const fileCalls: string[] = [];
+    const baseFiles = failed.h.files.value;
+    const trackedSupervisor = failed.supervisorFor(LEASE_A, {
+      files: {
+        ...baseFiles,
+        discardBackup: async (id) => {
+          fileCalls.push("discardBackup");
+          await baseFiles.discardBackup(id);
+        },
+        restoreBackup: async (id) => {
+          fileCalls.push("restoreBackup");
+          return baseFiles.restoreBackup(id);
+        },
+      },
+    });
+    failed.h.store.once("settleInstallation", () =>
+      Promise.reject(new Error("store unavailable"))
+    );
+
+    await expect(
+      trackedSupervisor.start({
+        expectedGeneration: 0,
+        installationId: forecastInstallationId,
+        launch,
+      }),
+      "active commit failed"
+    ).rejects.toMatchObject({ code: "startup-failed" });
+
+    expect(fileCalls, "backup kept and restored on failed settle").toEqual([
+      "restoreBackup",
+      "restoreBackup",
+    ]);
+
+    const failingDiscard = await supervised({ ownership: LEASE_A });
+    failingDiscard.h.files.once("discardBackup", () =>
+      Promise.reject(new Error("disk busy"))
+    );
+    await expect(
+      failingDiscard.begin(),
+      "discardBackup failure tears down activation instead of running over stale backup"
+    ).rejects.toMatchObject({ code: "startup-failed" });
+    expect(
+      await failingDiscard.supervisor.active(forecastInstallationId),
+      "not activated when backup cannot be discarded"
+    ).toBeNull();
+  });
+
+  it("renews the delete lease while removing a container and halts before deleting files if the lease is lost", async () => {
+    const shortLease = {
+      holder: "replica-a",
+      kind: "lease",
+      renewIntervalMs: 10,
+      ttlMs: 40,
+    } as const satisfies ModuleOwnershipPolicy;
+
+    const renewed = await supervised({ ownership: shortLease });
+    const retained = await renewed.h.registry.setInstallationContainerId({
+      containerId: "slow-container",
+      expectedGeneration: 0,
+      installationId: forecastInstallationId,
+      now: Date.now(),
+    });
+    const renewingSupervisor = renewed.supervisorFor(shortLease, {
+      removeContainer: async () => {
+        await elapse(70);
+      },
+    });
+    await renewingSupervisor.delete({
+      expectedGeneration: retained.generation,
+      installationId: forecastInstallationId,
+    });
+    expect(
+      await renewed.h.row(),
+      "deleted after lease renewals"
+    ).toBeUndefined();
+
+    const lost = await supervised({ ownership: shortLease });
+    const retainedLost = await lost.h.registry.setInstallationContainerId({
+      containerId: "stalled-container",
+      expectedGeneration: 0,
+      installationId: forecastInstallationId,
+      now: Date.now(),
+    });
+    const deleteFiles = vi.fn(() => Promise.resolve());
+    lost.h.files.once("delete", deleteFiles);
+    const baseStore = lost.h.store.value;
+    const losingStore = new Proxy(baseStore, {
+      get(target, property) {
+        if (property === "renewInstallationLease") {
+          return () => Promise.reject(new Error("store unavailable"));
+        }
+        const member: unknown = Reflect.get(target, property, target);
+        return typeof member === "function" ? member.bind(target) : member;
+      },
+    });
+    const losingSupervisor = lost.supervisorFor(shortLease, {
+      removeContainer: async () => {
+        await elapse(60);
+      },
+      store: losingStore,
+    });
+
+    await expect(
+      losingSupervisor.delete({
+        expectedGeneration: retainedLost.generation,
+        installationId: forecastInstallationId,
+      }),
+      "delete halts once lease expires"
+    ).rejects.toMatchObject({ code: "cleanup-pending" });
+
+    expect(
+      deleteFiles,
+      "files untouched after lease lost"
+    ).not.toHaveBeenCalled();
+    expect(await lost.h.row(), "row remains until recovery").toBeDefined();
+  });
 });

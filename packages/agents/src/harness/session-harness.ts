@@ -213,15 +213,33 @@ export class SessionHarness {
       const validatedResponses = await validateTurnApprovalResponses(
         this.store,
         this.sessionId,
-        inputParts
+        inputParts,
+        this.authorization
       );
+      const persistedApprovalIds = new Set(
+        validatedResponses
+          .filter((entry) => entry.alreadyPersisted)
+          .map((entry) => entry.response.approvalId)
+      );
+      const partsToAppend =
+        persistedApprovalIds.size === 0
+          ? inputParts
+          : inputParts.filter(
+              (part) =>
+                !(
+                  part.type === "tool_approval_response" &&
+                  persistedApprovalIds.has(part.approvalId)
+                )
+            );
       await this.#ensureSession();
       lease.assertActive();
-      await this.#sessions.appendMessage({
-        parts: inputParts,
-        role: inputRole(inputParts),
-        sessionId: this.sessionId,
-      });
+      if (partsToAppend.length > 0) {
+        await this.#sessions.appendMessage({
+          parts: partsToAppend,
+          role: inputRole(partsToAppend),
+          sessionId: this.sessionId,
+        });
+      }
       appended = true;
       const settled = await settleValidatedTurnResponses(
         {

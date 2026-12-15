@@ -1,3 +1,4 @@
+import { type Clock, systemClock } from "@foundry/lib/time";
 import { SandboxError } from "../errors";
 import { normalizeSandboxPath } from "../path";
 import type {
@@ -50,6 +51,7 @@ export interface AttachedContainer {
 }
 
 interface AttachOptions {
+  readonly clock?: Clock;
   readonly fetch?: typeof globalThis.fetch;
 }
 
@@ -58,6 +60,7 @@ interface ContainerState {
     string,
     { readonly spec: ContainerMount; mounted: boolean }
   >;
+  readonly pendingServices: Set<string>;
   readonly services: Map<string, SandboxService>;
 }
 
@@ -67,19 +70,21 @@ export function attachContainer(
   options: AttachOptions = {}
 ): AttachedContainer {
   const lifetime = new AbortController();
+  let disconnected = false;
   let removed = false;
+  const clock = options.clock ?? systemClock;
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const guest = createGuestAdapter(handle, spec, lifetime.signal);
   return Object.freeze({
     async disconnect() {
-      if (removed) {
+      if (disconnected || removed) {
         return;
       }
       lifetime.abort(new SandboxError("cancelled", "Sandbox disconnected"));
       await handle.disconnect?.();
-      removed = true;
+      disconnected = true;
     },
-    facets: buildContainerFacets(guest, handle, spec.mounts, fetchImpl),
+    facets: buildContainerFacets(guest, handle, spec.mounts, fetchImpl, clock),
     handle,
     async remove() {
       if (removed) {
@@ -109,14 +114,15 @@ function createGuestAdapter(
     return handle;
   };
   const at = (path: string): string => normalizeSandboxPath(path, spec.workdir);
-  const execOptions = (
-    options: SandboxExecOptions = {}
-  ): DriverExecOptions => ({
-    cwd: options.cwd === undefined ? spec.workdir : at(options.cwd),
-    env: { ...spec.env, ...options.environment },
-    ...(options.user === undefined ? {} : { user: options.user }),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  });
+  const execOptions = (options: SandboxExecOptions = {}): DriverExecOptions => {
+    assertSafeExecEnvironment(options.environment);
+    return {
+      cwd: options.cwd === undefined ? spec.workdir : at(options.cwd),
+      env: { ...spec.env, ...options.environment },
+      ...(options.user === undefined ? {} : { user: options.user }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    };
+  };
 
   const list = async (
     path: string,
@@ -372,10 +378,12 @@ function buildContainerFacets(
   guest: GuestAdapter,
   handle: DriverHandle,
   mounts: readonly ContainerMount[],
-  fetchImpl: typeof globalThis.fetch
+  fetchImpl: typeof globalThis.fetch,
+  clock: Clock
 ): ContainerFacets {
   const state: ContainerState = {
     mounts: new Map(mounts.map((spec) => [spec.id, { mounted: true, spec }])),
+    pendingServices: new Set(),
     services: new Map(),
   };
   const base = sandboxFromAdapter({
@@ -398,6 +406,13 @@ function buildContainerFacets(
           async watch(_root: string, changed: () => void) {
             guest.assertActive("watch");
             const timer = setInterval(changed, GUEST_WATCH_INTERVAL_MS);
+            if (
+              typeof timer === "object" &&
+              timer !== null &&
+              "unref" in timer
+            ) {
+              (timer as { unref?: () => void }).unref?.();
+            }
             const stop = (): void => {
               clearInterval(timer);
               guest.lifetime.removeEventListener("abort", stop);
@@ -465,7 +480,7 @@ function buildContainerFacets(
   const services: SandboxServicesFacet | undefined =
     handle.startProcess === undefined
       ? undefined
-      : createServicesFacet(state, guest, fetchImpl);
+      : createServicesFacet(state, guest, fetchImpl, clock);
 
   const shell: SandboxShellFacet | undefined =
     handle.execStream === undefined
@@ -488,6 +503,27 @@ function buildContainerFacets(
     ...(guest.storage === undefined ? {} : { storage: guest.storage }),
     ...(volumes === undefined ? {} : { volumes }),
   });
+}
+
+function assertSafeExecEnvironment(
+  environment: Readonly<Record<string, string>> | undefined
+): void {
+  if (environment === undefined) {
+    return;
+  }
+  for (const [key, value] of Object.entries(environment)) {
+    if (
+      key.length === 0 ||
+      key.includes("=") ||
+      key.includes("\0") ||
+      value.includes("\0")
+    ) {
+      throw new SandboxError(
+        "invalid_contract",
+        `invalid environment variable ${JSON.stringify(key)}`
+      );
+    }
+  }
 }
 
 function toBytes(content: string | Uint8Array): Uint8Array {
@@ -536,7 +572,8 @@ function createVolumesFacet(
 function createServicesFacet(
   state: ContainerState,
   guest: GuestAdapter,
-  fetchImpl: typeof globalThis.fetch
+  fetchImpl: typeof globalThis.fetch,
+  clock: Clock
 ): SandboxServicesFacet {
   const forget = (service: SandboxService): void => {
     if (state.services.get(service.id) === service) {
@@ -551,77 +588,89 @@ function createServicesFacet(
     async start(input: SandboxStartServiceInput): Promise<SandboxService> {
       guest.assertActive("startService");
       validateServiceInput(input);
-      if (state.services.has(input.id)) {
+      if (state.services.has(input.id) || state.pendingServices.has(input.id)) {
         throw new SandboxError(
           "invalid_contract",
           `sandbox service "${input.id}" already exists`
         );
       }
-      const proc = await guest.startProcess([...input.argv], {
-        ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-        ...(input.environment === undefined
-          ? {}
-          : { environment: { ...input.environment } }),
-      });
-      const startedAt = Date.now();
-      let status: SandboxService["status"] = "starting";
-      let readyAt: number | undefined;
-      let terminationRequested = false;
-      const exit = proc.wait().then(
-        (result): SandboxServiceExit => {
-          status = terminationRequested ? "terminated" : "exited";
-          return Object.freeze({
-            ...result,
-            finishedAt: Date.now(),
-            terminationRequested,
-          });
-        },
-        (): SandboxServiceExit => {
-          status = terminationRequested ? "terminated" : "exited";
-          return Object.freeze({
-            exitCode: 137,
-            finishedAt: Date.now(),
-            stderr: "",
-            stdout: "",
-            terminationRequested,
-          });
-        }
-      );
-      const terminate = async (): Promise<SandboxServiceExit> => {
-        if (status === "exited" || status === "terminated") {
+      state.pendingServices.add(input.id);
+      let service: SandboxService;
+      let exit: Promise<SandboxServiceExit>;
+      let terminate: () => Promise<SandboxServiceExit>;
+      let setReady: () => void;
+      try {
+        const proc = await guest.startProcess([...input.argv], {
+          ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+          ...(input.environment === undefined
+            ? {}
+            : { environment: { ...input.environment } }),
+        });
+        const startedAt = clock();
+        let status: SandboxService["status"] = "starting";
+        let readyAt: number | undefined;
+        let terminationRequested = false;
+        exit = proc.wait().then(
+          (result): SandboxServiceExit => {
+            status = terminationRequested ? "terminated" : "exited";
+            return Object.freeze({
+              ...result,
+              finishedAt: clock(),
+              terminationRequested,
+            });
+          },
+          (): SandboxServiceExit => {
+            status = terminationRequested ? "terminated" : "exited";
+            return Object.freeze({
+              exitCode: 137,
+              finishedAt: clock(),
+              stderr: "",
+              stdout: "",
+              terminationRequested,
+            });
+          }
+        );
+        terminate = async (): Promise<SandboxServiceExit> => {
+          if (status === "exited" || status === "terminated") {
+            return exit;
+          }
+          terminationRequested = true;
+          await proc.terminate().catch(() => undefined);
+          const graceMs =
+            input.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
+          const graceful = await raceExit(exit, graceMs);
+          if (graceful !== undefined) {
+            return graceful;
+          }
+          await proc.kill().catch(() => undefined);
           return exit;
-        }
-        terminationRequested = true;
-        await proc.terminate().catch(() => undefined);
-        const graceMs =
-          input.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
-        const graceful = await raceExit(exit, graceMs);
-        if (graceful !== undefined) {
-          return graceful;
-        }
-        await proc.kill().catch(() => undefined);
-        return exit;
-      };
-      const service: SandboxService = Object.freeze({
-        id: input.id,
-        get readyAt() {
-          return readyAt;
-        },
-        startedAt,
-        get status() {
-          return status;
-        },
-        terminate,
-        wait: () => exit,
-      });
-      state.services.set(input.id, service);
+        };
+        setReady = (): void => {
+          if (status === "starting") {
+            readyAt = clock();
+            status = "ready";
+          }
+        };
+        service = Object.freeze({
+          id: input.id,
+          get readyAt() {
+            return readyAt;
+          },
+          startedAt,
+          get status() {
+            return status;
+          },
+          terminate,
+          wait: () => exit,
+        });
+        state.services.set(input.id, service);
+      } finally {
+        state.pendingServices.delete(input.id);
+      }
 
       try {
         await waitForServiceReadiness(guest, input, exit, fetchImpl);
-        if (service.status === "starting") {
-          readyAt = Date.now();
-          status = "ready";
-        }
+        setReady();
         return service;
       } catch (error: unknown) {
         await terminate().catch(() => undefined);
@@ -735,12 +784,13 @@ async function waitForServiceReadiness(
 
   while (Date.now() < deadline) {
     const remainingMs = Math.max(1, deadline - Date.now());
-    const outcome = await Promise.race([
+    const outcome = await raceWithTimeout(remainingMs, "timeout", [
       probe(Math.min(500, remainingMs)).then((ready) =>
-        ready && Date.now() <= deadline ? "ready" : "retry"
+        ready && Date.now() <= deadline
+          ? ("ready" as const)
+          : ("retry" as const)
       ),
       exit.then(() => "exited" as const),
-      delay(remainingMs).then(() => "timeout" as const),
     ]);
     if (outcome === "ready") {
       return;
@@ -754,7 +804,16 @@ async function waitForServiceReadiness(
     if (outcome === "timeout" || Date.now() >= deadline) {
       break;
     }
-    await delay(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+    const sleepMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
+    const duringSleep = await raceWithTimeout(sleepMs, "continue", [
+      exit.then(() => "exited" as const),
+    ]);
+    if (duringSleep === "exited") {
+      throw new SandboxError(
+        "provider_failed",
+        `sandbox service "${input.id}" exited before readiness`
+      );
+    }
   }
   throw new SandboxError(
     "provider_failed",
@@ -792,13 +851,27 @@ function isIntegerBetween(value: number, min: number, max: number): boolean {
   return Number.isInteger(value) && value >= min && value <= max;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+async function raceWithTimeout<T, TimeoutValue>(
+  timeoutMs: number,
+  timeoutValue: TimeoutValue,
+  contenders: readonly Promise<T>[]
+): Promise<T | TimeoutValue> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<TimeoutValue>((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout(timeoutValue), timeoutMs);
+  });
+  try {
+    return await Promise.race([...contenders, timeout]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 async function raceExit(
   exit: Promise<SandboxServiceExit>,
   timeoutMs: number
 ): Promise<SandboxServiceExit | undefined> {
-  return Promise.race([exit, delay(timeoutMs).then(() => undefined)]);
+  return raceWithTimeout(timeoutMs, undefined, [exit]);
 }

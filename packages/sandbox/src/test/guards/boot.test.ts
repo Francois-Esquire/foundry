@@ -296,7 +296,10 @@ describe("a first boot in flight", () => {
     await insert.caught;
     const stopped = containers.shutdown();
     insert.release();
-    await Promise.all([started, stopped]);
+    await expect(started, "rejected after shutdown").rejects.toMatchObject({
+      code: "invalid_transition",
+    });
+    await stopped;
     expect(
       runtime.handles.map((each) => each.removed),
       "stopped"

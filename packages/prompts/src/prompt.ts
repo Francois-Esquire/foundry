@@ -7,7 +7,11 @@ import { renderSegments } from "./interpolate";
 import type { Surface } from "./notation";
 import type { ReferenceToken, Token } from "./parser";
 import { Parser } from "./parser";
-import type { LocatedPromptReference, PromptReference } from "./reference";
+import type {
+  ArgumentSelector,
+  LocatedPromptReference,
+  PromptReference,
+} from "./reference";
 import { indefinite, nameOf, referenceOf } from "./reference";
 import type { PromptNames, PromptSource } from "./source";
 import { isSource, layered, namesSource } from "./source";
@@ -116,6 +120,47 @@ export class PromptError extends Error {
   }
 }
 
+function freezeSelector(selector: ArgumentSelector): ArgumentSelector {
+  if (selector.by === "all") {
+    return Object.freeze({ by: "all" });
+  }
+  if (selector.by === "name") {
+    return Object.freeze({ by: "name", name: selector.name });
+  }
+  return Object.freeze({ by: "position", index: selector.index });
+}
+
+function freezeReference(reference: PromptReference): PromptReference {
+  // biome-ignore lint/style/useDefaultSwitchClause: All members of the discriminated union are handled; keep TypeScript exhaustiveness checking.
+  switch (reference.kind) {
+    case "agent":
+    case "mcp":
+    case "variable":
+      return Object.freeze({ kind: reference.kind, name: reference.name });
+    case "command":
+    case "skill":
+    case "template":
+      return Object.freeze(
+        reference.arguments === undefined
+          ? { kind: reference.kind, name: reference.name }
+          : {
+              arguments: reference.arguments,
+              kind: reference.kind,
+              name: reference.name,
+            }
+      );
+    case "file":
+      return Object.freeze({ kind: "file", path: reference.path });
+    case "shell":
+      return Object.freeze({ command: reference.command, kind: "shell" });
+    case "argument":
+      return Object.freeze({
+        kind: "argument",
+        selector: freezeSelector(reference.selector),
+      });
+  }
+}
+
 function normalizeSegments(
   input: readonly PromptSegment[]
 ): readonly PromptSegment[] {
@@ -136,7 +181,10 @@ function normalizeSegments(
       }
     } else {
       normalized.push(
-        Object.freeze({ kind: "reference", reference: segment.reference })
+        Object.freeze({
+          kind: "reference",
+          reference: freezeReference(segment.reference),
+        })
       );
     }
   }
@@ -438,11 +486,33 @@ function resolveFallbacks(
   return found;
 }
 
+function sameSelector(a: ArgumentSelector, b: ArgumentSelector): boolean {
+  if (a.by !== b.by) {
+    return false;
+  }
+  if (a.by === "name" && b.by === "name") {
+    return a.name === b.name;
+  }
+  if (a.by === "position" && b.by === "position") {
+    return a.index === b.index;
+  }
+  return true;
+}
+
 function sameReference(
   read: PromptReference,
   written: PromptReference
 ): boolean {
-  return read.kind === written.kind && nameOf(read) === nameOf(written);
+  if (read.kind !== written.kind) {
+    return false;
+  }
+  if (read.kind === "argument" && written.kind === "argument") {
+    return sameSelector(read.selector, written.selector);
+  }
+  if (read.kind === "shell" && written.kind === "shell") {
+    return read.command === written.command;
+  }
+  return nameOf(read) === nameOf(written);
 }
 
 function describe(reference: PromptReference): string {
@@ -457,11 +527,14 @@ function referencesWithin(
   tokens: readonly Token[],
   span: Span
 ): ReferenceToken[] {
+  if (span.start >= span.end) {
+    return [];
+  }
   let low = 0;
   let high = tokens.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
-    if ((tokens[middle]?.span.start ?? 0) < span.start) {
+    if ((tokens[middle]?.span.end ?? 0) <= span.start) {
       low = middle + 1;
     } else {
       high = middle;
@@ -470,7 +543,7 @@ function referencesWithin(
   const found: ReferenceToken[] = [];
   for (let at = low; at < tokens.length; at += 1) {
     const token = tokens[at];
-    if (token === undefined || token.span.end > span.end) {
+    if (token === undefined || token.span.start >= span.end) {
       break;
     }
     if ("reference" in token) {

@@ -119,6 +119,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
     deferredApprovals: true,
     deferredQuestions: false,
     detach: false,
+    enforcesApprovalHook: false,
     interruption: true,
     nativeAutoReview: false,
     nativeCodingTools: true,

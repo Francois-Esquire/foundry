@@ -573,8 +573,12 @@ function isRecord(value: unknown): value is SpawnRecord {
     typeof group === "boolean" &&
     (owner === undefined || isProcessIdentity(owner)) &&
     (members === undefined ||
-      (Array.isArray(members) && members.every(isProcessIdentity))) &&
+      (Array.isArray(members) &&
+        members.every(
+          (member) => isProcessIdentity(member) && member.pid > 1
+        ))) &&
     isProcessIdentity(value) &&
+    value.pid > 1 &&
     value.started !== null
   );
 }

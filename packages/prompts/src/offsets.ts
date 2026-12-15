@@ -39,16 +39,17 @@ export function cookedToRaw(raw: string): (cooked: number) => number {
   const table: number[] = [];
   let at = 0;
   while (at < raw.length) {
-    if (raw.charAt(at) !== "\\") {
-      table.push(at);
-      at += 1;
+    const ch = raw.charAt(at);
+    if (ch === "\\") {
+      const sequence = escapeAt(raw, at);
+      for (let unit = 0; unit < sequence.cooked; unit += 1) {
+        table.push(at);
+      }
+      at += Math.max(sequence.width, 1);
       continue;
     }
-    const sequence = escapeAt(raw, at);
-    for (let unit = 0; unit < sequence.cooked; unit += 1) {
-      table.push(at);
-    }
-    at += Math.max(sequence.width, 1);
+    table.push(at);
+    at += ch === "\r" && raw.charAt(at + 1) === "\n" ? 2 : 1;
   }
   table.push(raw.length);
   const last = table.length - 1;

@@ -52,6 +52,37 @@ async function drainText(stream: AsyncIterable<Uint8Array>): Promise<string> {
 
 const EDGE_SLASHES = /^\/+|\/+$/g;
 const LEADING_SLASHES = /^\/+/;
+const KILL_ESCALATION_MS = 250;
+
+function createEscalatingKiller(
+  targets: readonly { kill(signal: "SIGTERM" | "SIGKILL"): unknown }[]
+): { readonly clear: () => void; readonly trigger: () => void } {
+  let triggered = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    clear() {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+    trigger() {
+      if (triggered) {
+        return;
+      }
+      triggered = true;
+      for (const target of targets) {
+        target.kill("SIGTERM");
+      }
+      timer = setTimeout(() => {
+        for (const target of targets) {
+          target.kill("SIGKILL");
+        }
+      }, KILL_ESCALATION_MS);
+      timer.unref?.();
+    },
+  };
+}
 
 function tarExcludeArgs(patterns: readonly string[] | undefined): string[] {
   if (patterns === undefined || patterns.length === 0) {
@@ -263,13 +294,16 @@ async function streamTarIn(
     ...(options?.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }),
   });
 
+  const killer = createEscalatingKiller([hostTar, guestTar]);
   const abortBoth = (): void => {
-    hostTar.kill("SIGTERM");
-    guestTar.kill("SIGTERM");
+    killer.trigger();
     gzip.destroy();
   };
   const signal = options?.signal;
   signal?.addEventListener("abort", abortBoth, { once: true });
+  if (signal?.aborted === true) {
+    abortBoth();
+  }
 
   let feedError: unknown;
   let streamError: unknown;
@@ -326,6 +360,7 @@ async function streamTarIn(
       guestStderrPromise,
       feedGzip,
     ]).finally(() => {
+      killer.clear();
       signal?.removeEventListener("abort", abortBoth);
     });
 
@@ -389,15 +424,20 @@ async function streamTarOut(
   );
   const guestStderrPromise = drainText(guestTar.stderr).catch(() => "");
 
+  const killer = createEscalatingKiller([guestTar]);
   const abortGuest = (): void => {
-    guestTar.kill("SIGTERM");
+    killer.trigger();
   };
   const signal = options?.signal;
   signal?.addEventListener("abort", abortGuest, { once: true });
+  if (signal?.aborted === true) {
+    abortGuest();
+  }
 
   let extractError: unknown;
   try {
     await extractGzipTarStream(guestTar.stdout, hostDir, {
+      ...(options?.exclude === undefined ? {} : { exclude: options.exclude }),
       ...(options?.maxBytes === undefined
         ? {}
         : { maxBytes: options.maxBytes }),
@@ -419,6 +459,7 @@ async function streamTarOut(
     ),
     guestStderrPromise,
   ]).finally(() => {
+    killer.clear();
     signal?.removeEventListener("abort", abortGuest);
   });
 

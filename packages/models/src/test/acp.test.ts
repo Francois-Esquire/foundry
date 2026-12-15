@@ -2247,6 +2247,30 @@ describe("the generic ACP turn driver", () => {
       "refuses native allow_always-only option"
     ).toEqual({ outcome: { optionId: "reject-1", outcome: "selected" } });
 
+    expect(
+      (
+        await acp.peer().requestPermission(
+          {
+            _meta: { serverName: "foundry" },
+            kind: "other",
+            name: "mcp__foundry__lookup",
+            toolCallId: "foundry-hop-always-only",
+          },
+          {
+            options: [
+              { kind: "allow_always", name: "Always", optionId: "always-only" },
+              { kind: "reject_once", name: "Reject", optionId: "reject-1" },
+            ],
+          }
+        )
+      ).result,
+      "allow-foundry-hop cancels instead of falling back to allow_always"
+    ).toEqual(CANCELLED);
+    expect(
+      acp.driver.capabilities.enforcesApprovalHook,
+      "createAcpDriver defaults enforcesApprovalHook to false"
+    ).toBe(false);
+
     const beforeConflicts = permissions.length;
     acp.peer().emitUpdate({
       kind: "execute",
