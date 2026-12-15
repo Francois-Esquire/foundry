@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.0.7](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.6...marbles-v0.0.7) (2026-12-15)
+
+
+### Features
+
+* **marbles,models:** portable permission profiles, MCP approval visibility, and Antigravity skill isolation ([#326](https://github.com/Francois-Esquire/foundry/issues/326)) ([c92e99b](https://github.com/Francois-Esquire/foundry/commit/c92e99bc7e11653132fee5d1215ba932d331ac4b))
+* **marbles:** add MCP idle auto-upgrade, workspace warnings, dashboard clarity, and --no-triggers ([#325](https://github.com/Francois-Esquire/foundry/issues/325)) ([938a6c5](https://github.com/Francois-Esquire/foundry/commit/938a6c5adafcc84e070683e34e1913c42a7fc1a3))
+* **marbles:** add pool to ExecutionConfig, make agent prompt optional, fix cross-file import warnings ([#324](https://github.com/Francois-Esquire/foundry/issues/324)) ([85bdf19](https://github.com/Francois-Esquire/foundry/commit/85bdf1985c0b032014e125f2f84be5a36816c879))
+* **marbles:** add scope-aware setup engine, marbles setup TUI/CLI, and beginner DX polish ([#319](https://github.com/Francois-Esquire/foundry/issues/319)) ([745a9cc](https://github.com/Francois-Esquire/foundry/commit/745a9cc0549298248e4e2f5d7743c06bbd7283b9))
+* **marbles:** unify feed.push and add ambient per-workflow artifact ([#309](https://github.com/Francois-Esquire/foundry/issues/309)) ([6dbf0d5](https://github.com/Francois-Esquire/foundry/commit/6dbf0d55b32a04162f51b86bd368a99b5cd98794))
+* **prompts:** share prompt highlighting across VS Code and both sites ([#333](https://github.com/Francois-Esquire/foundry/issues/333)) ([c0da4a5](https://github.com/Francois-Esquire/foundry/commit/c0da4a507f733ba43cd19a400858cafe7e688319))
+* **tasks:** index and query task metadata across memory and sqlite stores ([#307](https://github.com/Francois-Esquire/foundry/issues/307)) ([f8f39b8](https://github.com/Francois-Esquire/foundry/commit/f8f39b83370441de433f8409c2fd31227c4648e3))
+* **usage,marbles:** add enterprise gateway Budget primitive with auto-binding ([#308](https://github.com/Francois-Esquire/foundry/issues/308)) ([cbab394](https://github.com/Francois-Esquire/foundry/commit/cbab3941f26bd18ec131a88f0a26057a92a8473f))
+
+
+### Bug Fixes
+
+* **artifacts:** fix conflict backup slice, sweep/select races, blob cleanup, and digest checks ([#316](https://github.com/Francois-Esquire/foundry/issues/316)) ([2f8e4a9](https://github.com/Francois-Esquire/foundry/commit/2f8e4a9752a4a2a21d290603266dba9ffeac9b39))
+* **authorization,agents,models,usage:** harden permissions, preflight, streams, and token handling ([#313](https://github.com/Francois-Esquire/foundry/issues/313)) ([63762ae](https://github.com/Francois-Esquire/foundry/commit/63762aed741945a88b7d73622e6e5799705ca558))
+* **core,lib,prompts:** harden primitives, file locks, sqlite writeTransaction, and prompt refs ([#315](https://github.com/Francois-Esquire/foundry/issues/315)) ([eb86361](https://github.com/Francois-Esquire/foundry/commit/eb86361fc994a4c5d922e46a45ed908bf964f024))
+* **marbles,release:** commit Drizzle migrations per release via WorkspacePlugin ([#306](https://github.com/Francois-Esquire/foundry/issues/306)) ([57fa098](https://github.com/Francois-Esquire/foundry/commit/57fa098ac1cc33ae8d62393c43e222da911fe1e5))
+* **marbles:** harden database, daemon, and generation durability ([#330](https://github.com/Francois-Esquire/foundry/issues/330)) ([3f3834f](https://github.com/Francois-Esquire/foundry/commit/3f3834fc6672e73e5dd96933438da72d0ec5dec7))
+* **marbles:** harden pipeline schemas, durable handler lifecycle, thread sessionId, TUI reconnect, and CLI -y ([#329](https://github.com/Francois-Esquire/foundry/issues/329)) ([7b2b175](https://github.com/Francois-Esquire/foundry/commit/7b2b1756e55e7270189d078bbc99f986f330f343))
+* **marbles:** harden profile precedence, usageAccess gate, guest tar safety, and approval feed binding ([#327](https://github.com/Francois-Esquire/foundry/issues/327)) ([bea59de](https://github.com/Francois-Esquire/foundry/commit/bea59de16638ef7e683def94a396e78a20d17842))
+* **marbles:** harden run environment, worktree lifecycle, sandbox reuse, and engine retirement ([#328](https://github.com/Francois-Esquire/foundry/issues/328)) ([30fabd9](https://github.com/Francois-Esquire/foundry/commit/30fabd9637befdae946afe97e0124c0decc99ce6))
+* **marbles:** honor worktree --source, align protocol checks, move token to stdin, add --version ([#312](https://github.com/Francois-Esquire/foundry/issues/312)) ([91764e3](https://github.com/Francois-Esquire/foundry/commit/91764e3a2f94c2e036f0584467052eb9b42886f9))
+* **models:** fix driver turn cleanup, cancellation, RPC concurrency, env allowlists, and alias resolution ([#318](https://github.com/Francois-Esquire/foundry/issues/318)) ([456adb8](https://github.com/Francois-Esquire/foundry/commit/456adb8dcb8fee858084886116d1b47cf2121f7e))
+* **queue:** enforce store-wide pool limits, cancel finalizer ordering, lease guards, and lossless recovery ([#322](https://github.com/Francois-Esquire/foundry/issues/322)) ([4382e0b](https://github.com/Francois-Esquire/foundry/commit/4382e0b9269854e6e6f1021a0ca52701b19b4fcb))
+* **sandbox,workspaces,modules:** harden isolation, tar/cow safety, and container lifecycle ([#314](https://github.com/Francois-Esquire/foundry/issues/314)) ([dbb6f43](https://github.com/Francois-Esquire/foundry/commit/dbb6f43fed8c3a5d02e299354999ec09c4bc3b55))
+* **scheduling:** enforce occurrence CAS, fenced claims, durable cancel-previous, and O(101) cron bounds ([#321](https://github.com/Francois-Esquire/foundry/issues/321)) ([50e2996](https://github.com/Francois-Esquire/foundry/commit/50e29968f7e6a6c3efb510f2c4ae7e6a22d5dfd3))
+* **tasks:** enforce unique scope/path, CAS graph guards, depth cap, and input validation ([#320](https://github.com/Francois-Esquire/foundry/issues/320)) ([8ba3bbf](https://github.com/Francois-Esquire/foundry/commit/8ba3bbf63f3cb798394793bace17ae3efac77ad5))
+* **workflows:** harden approval digest binding, replay integrity, cancellation, and settlement ([#323](https://github.com/Francois-Esquire/foundry/issues/323)) ([496841b](https://github.com/Francois-Esquire/foundry/commit/496841b4a6be4d3860f1c8cfafad3d44ea6ac4dd))
+
 ## [0.0.6](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.5...marbles-v0.0.6) (2026-12-14)
 
 
