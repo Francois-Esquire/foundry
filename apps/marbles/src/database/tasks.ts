@@ -19,7 +19,10 @@ import {
   ownedHere,
   sameOwnerColumns,
 } from "~/database/owner";
-import { recordResourceChanges } from "~/database/resource-changes";
+import {
+  recordResourceChanges,
+  withCommitEffects,
+} from "~/database/resource-changes";
 import { marblesDeliveryClaims } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 
@@ -71,7 +74,7 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       (call) => this.#call(call)
     );
     const store = new SqliteTaskStore({
-      database,
+      database: withCommitEffects(database),
       onCommit: async (transaction, write, targetScope) => {
         const deleted = new Set<TaskId>(write.deleteTasks ?? []);
         const touched = new Set<string>();

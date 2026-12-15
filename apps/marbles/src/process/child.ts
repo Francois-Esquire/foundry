@@ -219,14 +219,14 @@ export async function stopGenerationProcess(
   }
   try {
     if (gen.channel?.open) {
-      await withTimeout(
-        Promise.race([
-          gen.channel.request(GENERATION_METHODS.stop),
-          gen.exited,
-        ]),
-        GENERATION_STOP_TIMEOUT_MS,
-        `stopping engine generation ${gen.id}`
-      );
+      await Promise.race([
+        gen.channel.request(GENERATION_METHODS.stop, undefined, {
+          makeTimeoutError: () =>
+            new Error(`stopping engine generation ${gen.id} timed out`),
+          timeoutMs: GENERATION_STOP_TIMEOUT_MS,
+        }),
+        gen.exited,
+      ]);
     } else if (!signalProven(gen, "SIGTERM", print)) {
       return;
     }

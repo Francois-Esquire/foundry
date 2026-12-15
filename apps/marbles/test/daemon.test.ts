@@ -544,6 +544,18 @@ export const hold = step("hold").do(async () => {
     );
     const daemon = await daemonFor(machine);
     const client = await connect({ layout: machine, start: false });
+    const stopGate = Promise.withResolvers<void>();
+    const { request } = Channel.prototype;
+    vi.spyOn(Channel.prototype, "request").mockImplementation(function (
+      this: Channel,
+      method,
+      ...rest
+    ) {
+      if (method === GENERATION_METHODS.stop) {
+        return stopGate.promise.then(() => request.call(this, method, ...rest));
+      }
+      return request.call(this, method, ...rest);
+    });
     try {
       const summary = await client.attach(source);
       const workspace = client.workspace(summary);
@@ -581,11 +593,13 @@ export const hold = step("hold").do(async () => {
         })
       ).rejects.toThrow("the Marbles process is stopping");
       expect(await storedTasks(machine, summary.id)).toEqual(before);
-      writeFileSync(release, "release");
-      expect(await running).not.toBeInstanceOf(Error);
+      stopGate.resolve();
       await daemon.closed;
+      expect(await running).toBeInstanceOf(Error);
       expect(await storedTasks(machine, summary.id)).toEqual(before);
     } finally {
+      stopGate.resolve();
+      vi.restoreAllMocks();
       writeFileSync(release, "release");
       client.close();
     }
