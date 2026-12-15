@@ -167,10 +167,22 @@ describe("directory starter scaffolding", () => {
       expect(await readFile(indexFile, "utf8")).toBe(
         'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({});\n'
       );
+      const tsconfigFile = join(sourceDir, "tsconfig.json");
+      expect(JSON.parse(await readFile(tsconfigFile, "utf8"))).toMatchObject({
+        compilerOptions: {
+          module: "ESNext",
+          moduleResolution: "bundler",
+          noEmit: true,
+          strict: true,
+        },
+        include: ["./**/*.ts"],
+      });
 
       const customIndex =
         'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({ sandbox: true });\n';
       await writeFile(indexFile, customIndex);
+      const customTsconfig = '{"compilerOptions":{"strict":false}}\n';
+      await writeFile(tsconfigFile, customTsconfig);
 
       const secondFile = await createStarter(sourceDir, {
         ...draft,
@@ -178,6 +190,7 @@ describe("directory starter scaffolding", () => {
       });
       expect(secondFile).toBe(join(sourceDir, "triage.ts"));
       expect(await readFile(indexFile, "utf8")).toBe(customIndex);
+      expect(await readFile(tsconfigFile, "utf8")).toBe(customTsconfig);
     } finally {
       await rm(dir, { force: true, recursive: true });
     }
@@ -220,6 +233,22 @@ describe("directory starter scaffolding", () => {
       expect(await readFile(join(sourceDir, "index.ts"), "utf8")).toContain(
         "export default defineConfig({});"
       );
+      expect(existsSync(join(sourceDir, "tsconfig.json"))).toBe(true);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  it("rolls back both starter file and newly created index.ts if tsconfig.json scaffolding fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "marbles-tsconfig-rollback-"));
+    try {
+      const sourceDir = join(dir, ".foundry", "marbles");
+      const blockingTsconfigDir = join(sourceDir, "tsconfig.json");
+      await mkdir(blockingTsconfigDir, { recursive: true });
+
+      await expect(createStarter(sourceDir, draft)).rejects.toThrow();
+      expect(existsSync(join(sourceDir, "summary.ts"))).toBe(false);
+      expect(existsSync(join(sourceDir, "index.ts"))).toBe(false);
     } finally {
       await rm(dir, { force: true, recursive: true });
     }

@@ -19,6 +19,7 @@ import {
   sessionsCommand,
 } from "~/cli/commands/resources";
 import { settingsCommand } from "~/cli/commands/settings";
+import { setupCommand } from "~/cli/commands/setup";
 import { startCommand } from "~/cli/commands/start";
 import { stopCommand } from "~/cli/commands/stop";
 import { tasksCommand } from "~/cli/commands/tasks";
@@ -34,6 +35,7 @@ import {
 } from "~/cli/context";
 import { isActionableError, UsageError } from "~/cli/errors";
 import { layout } from "~/layout";
+import { ConfigurationError } from "~/lib/providers/store";
 import { setupProviders } from "~/workspace/provider-setup";
 import { DEFAULT_SOURCE } from "~/workspace/source";
 import { version } from "../../package.json";
@@ -68,6 +70,7 @@ const versionCommand = defineCommand({
 
 export const COMMAND_LIST = [
   dashboardCommand,
+  setupCommand,
   listCommand,
   triggerCommand,
   watchCommand,
@@ -97,6 +100,7 @@ export const COMMANDS = {
   sandboxes: sandboxesCommand,
   sessions: sessionsCommand,
   settings: settingsCommand,
+  setup: setupCommand,
   start: startCommand,
   stop: stopCommand,
   tasks: tasksCommand,
@@ -174,7 +178,9 @@ function formatEntry(entry: UsageEntry, width: number): string {
 export function formatHelp(
   commands: readonly AnyCommand[] = COMMAND_LIST
 ): string {
-  const sections: string[] = ["marbles — programmable workspace automation"];
+  const sections: string[] = [
+    "marbles — programmable workspace automation\nGetting started: run `marbles setup` to configure providers, workspace starter, MCP, and skills.",
+  ];
   for (const { group, heading } of GROUP_HEADERS) {
     const entries = commands
       .filter((command) => command.group === group)
@@ -205,6 +211,7 @@ const MOVED: Readonly<Record<string, string>> = {
   daemon: "marbles start or marbles stop",
   detach: "marbles stop --workspace",
   enqueue: "marbles trigger <name> --async",
+  init: "marbles setup",
   roll: "marbles trigger <name>",
   run: "marbles trigger <name>",
   status: "marbles workspaces",
@@ -436,6 +443,14 @@ export async function runCli(
       throw error;
     }
     io.stderr(`marbles: ${error.message}\n`);
+    if (
+      error instanceof ConfigurationError &&
+      error.code === "PROVIDERS_NOT_CONFIGURED"
+    ) {
+      io.stderr(
+        'hint: run "marbles setup" to configure providers, workspace starter, MCP, and skills.\n'
+      );
+    }
     process.exitCode = 1;
   } finally {
     await disposeDefaultRuntime().catch((error: unknown) => {

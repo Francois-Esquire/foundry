@@ -8,6 +8,7 @@ import {
 } from "react";
 import { theme } from "~/components/ui/theme";
 import type { SettingsChange } from "~/model/settings";
+import type { SetupSnapshot } from "~/setup/types";
 import type { ProviderUsageLoader } from "~/tui/hooks/use-provider-usage";
 import type { DashboardSnapshot } from "~/tui/state/dashboard-model";
 import type { Launcher, RunActions } from "~/tui/state/run-actions";
@@ -21,6 +22,7 @@ import {
   ProviderOnboarding,
   WorkspaceWelcome,
 } from "~/tui/views/onboarding-intro";
+import { type SetupHubActions, SetupHubView } from "~/tui/views/setup";
 import { SplashView } from "~/tui/views/splash";
 import type { discoverProviderSetup } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
@@ -256,6 +258,31 @@ export async function openDashboard(
           workspace: root,
         })
       );
+    },
+    setupHub(options: {
+      readonly actions: SetupHubActions;
+      readonly initialSnapshot: SetupSnapshot;
+      readonly mode: "onboarding" | "standalone";
+    }): Promise<{
+      readonly completed: boolean;
+      readonly createdDraft?: SetupDraft;
+    }> {
+      let createdDraft: SetupDraft | undefined;
+      return showSetup((finishSetup) =>
+        createElement(SetupHubView, {
+          actions: options.actions,
+          initialSnapshot: options.initialSnapshot,
+          mode: options.mode,
+          onClose: actions.close,
+          onDone: (result: { readonly createdDraft?: SetupDraft }) => {
+            ({ createdDraft } = result);
+            finishSetup(true);
+          },
+        })
+      ).then((completed) => ({
+        completed,
+        ...(createdDraft === undefined ? {} : { createdDraft }),
+      }));
     },
     update(
       snapshot: DashboardSnapshot,

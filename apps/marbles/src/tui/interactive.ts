@@ -10,15 +10,25 @@ import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import { reconnectProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
+import {
+  inspectSetup,
+  needsAutoSetup,
+  recordProviderSetupDismissed,
+} from "~/setup/index";
+import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
+import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
+import { installMarblesSkill } from "~/setup/skills";
+import type { SetupSnapshot } from "~/setup/types";
+import { scaffoldWorkspace } from "~/setup/workspace";
+import { workspaceAt } from "~/state/workspace";
 import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
-import { createStarter } from "~/workspace/create";
+import type { SetupHubActions } from "~/tui/views/setup";
 import { Diagnostics } from "~/workspace/diagnostics";
-import { findWorkspace, recordedWorkspace } from "~/workspace/open";
+import { findWorkspace } from "~/workspace/open";
 import {
   applyProviderSettingAction,
-  discoverProviderSetup,
   loadProviderSettings,
 } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
@@ -31,16 +41,136 @@ const OFFLINE_STATUS = "daemon offline — reconnecting...";
 
 type Terminal = Awaited<ReturnType<typeof openDashboard>>;
 
-export async function runInteractive(args: GlobalFlags): Promise<void> {
+function setupHubActionsFor(
+  args: GlobalFlags,
+  signal: AbortSignal
+): SetupHubActions {
+  const currentWorkspace = () => {
+    const found = findWorkspace(args);
+    return {
+      configPath: found.configPath,
+      providerWorkspace: workspaceAt(
+        args.state,
+        found.workspace.id,
+        found.workspace.root
+      ),
+      root: found.workspace.root,
+    };
+  };
+  return {
+    async applyDetectedProviders(scope) {
+      const { providerWorkspace } = currentWorkspace();
+      const result = await applyDetectedProviders({
+        scope,
+        state: args.state,
+        workspace: providerWorkspace,
+      });
+      if (result.conflict) {
+        throw new Error(result.message);
+      }
+      return result.message;
+    },
+    installMcp(targetId) {
+      const { root } = currentWorkspace();
+      return Promise.resolve(installMcpTarget({ root, targetId }).message);
+    },
+    async installSkill(scope) {
+      const { root } = currentWorkspace();
+      const result = await installMarblesSkill({
+        root,
+        scope,
+        signal,
+      });
+      if (!result.installed) {
+        throw new Error(result.message);
+      }
+      return result.message;
+    },
+    refresh() {
+      return inspectSetup({
+        config: args.config,
+        directory: args.directory,
+        state: args.state,
+      });
+    },
+    removeMcp(targetId) {
+      const { root } = currentWorkspace();
+      return Promise.resolve(removeMcpTarget({ root, targetId }).message);
+    },
+    async scaffoldWorkspace(draft) {
+      const { configPath } = currentWorkspace();
+      const result = await scaffoldWorkspace({
+        configPath,
+        draft,
+      });
+      return result.message;
+    },
+    async toggleProvider(id, enabled, scope) {
+      const { providerWorkspace } = currentWorkspace();
+      const result = await toggleSetupProvider({
+        enabled,
+        id,
+        scope,
+        state: args.state,
+        workspace: providerWorkspace,
+      });
+      return result.message;
+    },
+  };
+}
+
+export async function runSetupHub(args: GlobalFlags): Promise<void> {
   const controller = new AbortController();
-  const local = localState(args);
-  const onboarding = await onboardingFor(args, local);
-  const terminal = await openDashboard(basename(onboarding.root), controller);
+  const loaded = loadSettings(settingsPath(args.state));
+  applyTheme(loaded.settings.theme);
+  const snapshot = await inspectSetup({
+    config: args.config,
+    directory: args.directory,
+    state: args.state,
+  });
+  const terminal = await openDashboard(
+    basename(snapshot.workspace.root),
+    controller
+  );
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   try {
-    await runRemote(terminal, controller, local, onboarding);
+    await terminal.setupHub({
+      actions: setupHubActionsFor(args, controller.signal),
+      initialSnapshot: snapshot,
+      mode: "standalone",
+    });
+  } catch (error) {
+    process.exitCode = 1;
+    if (!controller.signal.aborted) {
+      await terminal.failure(error);
+    }
+  } finally {
+    stop();
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    terminal.close();
+  }
+}
+
+export async function runInteractive(args: GlobalFlags): Promise<void> {
+  const controller = new AbortController();
+  const local = localState(args);
+  const snapshot = await inspectSetup({
+    config: args.config,
+    directory: args.directory,
+    state: args.state,
+  });
+  const terminal = await openDashboard(
+    basename(snapshot.workspace.root),
+    controller
+  );
+  const stop = () => controller.abort();
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  try {
+    await runRemote(terminal, controller, local, args, snapshot);
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
@@ -133,62 +263,54 @@ async function rollSchedule(
   }
 }
 
-async function onboardingFor(args: GlobalFlags, local: LocalState) {
-  const { configPath, workspace, config } = findWorkspace(args);
-  const path = settingsPath(args.state);
-  const { settings, problem } = loadSettings(path);
-  const [recorded, providers] = await Promise.all([
-    recordedWorkspace(args, workspace.id),
-    discoverProviderSetup({
-      recheck: true,
-      state: args.state,
-      workspace,
-    }),
-  ]);
-  const firstSetup =
-    providers.offered.some(
-      ({ id }) => !settings.dismissedProviderOffers?.includes(id)
-    ) || !(providers.configured || settings.providerSetupComplete);
-  const failedSettingsWithoutOffers =
-    problem !== undefined &&
-    recorded !== undefined &&
-    providers.offered.length === 0;
-  const reviewFirstSetup = firstSetup && !failedSettingsWithoutOffers;
+async function runAutoSetup(
+  terminal: Terminal,
+  controller: AbortController,
+  local: LocalState,
+  args: GlobalFlags,
+  initialSetup: SetupSnapshot
+): Promise<{
+  readonly aborted: boolean;
+  readonly draft?: SetupDraft;
+  readonly snapshot: SetupSnapshot;
+}> {
+  if (!needsAutoSetup(initialSetup)) {
+    return { aborted: false, snapshot: initialSetup };
+  }
+  const result = await terminal.setupHub({
+    actions: setupHubActionsFor(args, controller.signal),
+    initialSnapshot: initialSetup,
+    mode: "onboarding",
+  });
+  if (!result.completed || controller.signal.aborted) {
+    return { aborted: true, snapshot: initialSetup };
+  }
+  const after = await inspectSetup({
+    config: args.config,
+    directory: args.directory,
+    state: args.state,
+  });
+  if (!(after.providers.hasActiveProvider || after.providers.configured)) {
+    try {
+      recordProviderSetupDismissed(
+        args.state,
+        initialSetup.providers.detected
+          .filter((entry) => entry.taken === undefined)
+          .map((entry) => entry.id)
+      );
+    } catch (error) {
+      local.report(
+        `[settings] could not record provider setup: ${String(error)}`,
+        "warn"
+      );
+    }
+  }
   return {
-    async completeProviders(useDetected: boolean) {
-      if (useDetected) {
-        const result = await providers.save();
-        if (result.conflict) {
-          throw new Error(result.message);
-        }
-      } else {
-        try {
-          saveSettings(path, {
-            dismissedProviderOffers: [
-              ...new Set([
-                ...(settings.dismissedProviderOffers ?? []),
-                ...providers.offered.map(({ id }) => id),
-              ]),
-            ],
-            providerSetupComplete: true,
-          });
-        } catch (error) {
-          local.report(
-            `[settings] could not record provider setup: ${String(error)}`,
-            "warn"
-          );
-        }
-      }
-    },
-    configPath,
-    exactSource: args.sourceExplicit === true,
-    hasSource: config !== null,
-    providers: reviewFirstSetup ? providers : undefined,
-    root: workspace.root,
-    workspaceSetup:
-      reviewFirstSetup ||
-      recorded === undefined ||
-      (recorded.config !== null && config === null),
+    aborted: false,
+    ...(result.createdDraft === undefined
+      ? {}
+      : { draft: result.createdDraft }),
+    snapshot: after,
   };
 }
 
@@ -196,40 +318,22 @@ async function runRemote(
   terminal: Terminal,
   controller: AbortController,
   local: LocalState,
-  onboarding: Awaited<ReturnType<typeof onboardingFor>>
+  args: GlobalFlags,
+  initialSetup: SetupSnapshot
 ): Promise<void> {
-  const {
-    configPath,
-    exactSource,
-    root,
-    providers,
-    hasSource,
-    workspaceSetup,
-  } = onboarding;
-  if (
-    providers &&
-    !(await terminal.reviewProviders(
-      root,
-      providers,
-      onboarding.completeProviders
-    ))
-  ) {
+  const exactSource = args.sourceExplicit === true;
+  const autoSetup = await runAutoSetup(
+    terminal,
+    controller,
+    local,
+    args,
+    initialSetup
+  );
+  if (autoSetup.aborted || controller.signal.aborted) {
     return;
   }
-  let setup: SetupDraft | undefined;
-  if (workspaceSetup) {
-    if (hasSource) {
-      await terminal.welcome(configPath, root);
-    } else {
-      await terminal.onboard(configPath, root, async (draft) => {
-        await createStarter(configPath, draft);
-        setup = draft;
-      });
-    }
-  }
-  if (controller.signal.aborted) {
-    return;
-  }
+  const { configPath, root } = autoSetup.snapshot.workspace;
+  const setup = autoSetup.draft;
   let client = await connect({ layout: layout() });
   let session: ReturnType<typeof remoteSession> | undefined;
   try {

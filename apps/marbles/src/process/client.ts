@@ -477,8 +477,11 @@ function incompatible(
   hello: HelloResult,
   layout: Layout
 ): ProcessMismatchError {
+  const action = isDaemonOlder(hello)
+    ? "upgrade it with `marbles start` (or stop it with `marbles stop`)"
+    : "stop it with `marbles stop` first";
   return new ProcessMismatchError(
-    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; stop it with \`marbles stop\` first`
+    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; ${action}`
   );
 }
 

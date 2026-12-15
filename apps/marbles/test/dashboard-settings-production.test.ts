@@ -85,6 +85,16 @@ vi.mock("~/tui/app", () => ({
         await proceed(false);
         return true;
       },
+      setupHub: (options: {
+        readonly initialSnapshot: {
+          readonly providers: { readonly detected: readonly unknown[] };
+        };
+      }) => {
+        captured.providerReviews?.push(
+          options.initialSnapshot.providers.detected.length > 0
+        );
+        return Promise.resolve({ completed: true });
+      },
       update: (snapshot: DashboardSnapshot) => {
         captured.updates.push(snapshot);
       },

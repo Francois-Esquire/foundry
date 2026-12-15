@@ -120,3 +120,21 @@ export function renderIndexConfig(): string {
     "",
   ].join("\n");
 }
+
+export function renderTsconfig(): string {
+  return `${JSON.stringify(
+    {
+      compilerOptions: {
+        module: "ESNext",
+        moduleResolution: "bundler",
+        noEmit: true,
+        skipLibCheck: true,
+        strict: true,
+        target: "ESNext",
+      },
+      include: ["./**/*.ts"],
+    },
+    null,
+    2
+  )}\n`;
+}
