@@ -6,6 +6,7 @@
       "name": "foundry",
       "devDependencies": {
         "@biomejs/biome": "2.5.12",
+        "@foundry.sh/marbles": "workspace:*",
         "@foundry/tsconfig": "workspace:*",
         "@types/node": "^26.6.11",
         "husky": "9.1.7",
@@ -16,6 +17,7 @@
         "ultracite": "7.11.0",
         "varlock": "1.25.0",
         "vitest": "^5.1.2",
+        "zod": "^4.6.7",
       },
     },
     "apps/documentation": {
