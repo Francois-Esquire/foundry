@@ -4,6 +4,7 @@ import {
   FEED_INPUT_KIND,
   FEED_POST_EVENT,
   type FeedAnswer,
+  type FeedAnswerOptions,
   type FeedQuestionPayload,
   feedPostSchema,
   feedQuestionSchema,
@@ -18,12 +19,17 @@ type FeedQueue = Pick<
 
 interface OpenQuestion {
   readonly question: FeedQuestionPayload;
+  readonly revision: number;
   readonly source: FeedSource;
   readonly suspensionId: string;
 }
 
 export interface FeedRouter {
-  answer(entryId: string, answer: FeedAnswer): Promise<void>;
+  answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void>;
   cancelOpen(): Promise<void>;
   cancelReason(runId: string): string | undefined;
   cancelWith(
@@ -72,6 +78,7 @@ function questionOf(
   }
   return {
     question: question.data,
+    revision: suspension.revision,
     source: {
       definition,
       path: [definition, ...suspension.stepPath.slice(1)],
@@ -96,7 +103,9 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
       questions.map((question) =>
         feed
           .publishInput(question.question, question.source, {
+            revision: question.revision,
             status: "cancelled",
+            suspensionId: question.suspensionId,
           })
           .catch(warn(question.question.title))
       )
@@ -116,7 +125,9 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
       return Promise.all([
         feed
           .publishInput(question.question, question.source, {
+            revision: question.revision,
             status: "cancelled",
+            suspensionId: question.suspensionId,
           })
           .catch(warn(title)),
         queue
@@ -128,7 +139,11 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
       ? { ...question.question, delivery: "deferred" as const }
       : question.question;
     return feed
-      .publishInput(asked, question.source, { status: "open" })
+      .publishInput(asked, question.source, {
+        revision: question.revision,
+        status: "open",
+        suspensionId: question.suspensionId,
+      })
       .then((id) => {
         open.set(id, question);
       })
@@ -150,20 +165,24 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
 
   async function stored(entryId: string): Promise<OpenQuestion | undefined> {
     const saved = await entry(entryId);
-    if (saved?.kind !== "input") {
+    if (
+      saved?.kind !== "input" ||
+      saved.input?.status !== "open" ||
+      saved.input.suspensionId === undefined
+    ) {
       return;
     }
-    const pending = await queue.suspensions({
-      kind: FEED_INPUT_KIND,
-      runId: saved.run,
-    });
-    return pending
-      .map((suspension) => questionOf(saved.definition, suspension))
-      .find(
-        (question) =>
-          question?.question.key === saved.key &&
-          question.source.path.join(".") === saved.step
-      );
+    const suspension = await queue.suspension(saved.input.suspensionId);
+    if (suspension?.status !== "pending" || suspension.runId !== saved.run) {
+      return;
+    }
+    if (
+      saved.input.revision !== undefined &&
+      suspension.revision !== saved.input.revision
+    ) {
+      return;
+    }
+    return questionOf(saved.definition, suspension);
   }
 
   async function stillPending(question: OpenQuestion): Promise<boolean> {
@@ -174,18 +193,28 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
   }
 
   return {
-    async answer(entryId, answer) {
+    async answer(entryId, answer, target) {
       const question = open.get(entryId) ?? (await stored(entryId));
       if (!question) {
         throw new Error(NOT_WAITING);
       }
+      if (
+        target?.suspensionId !== undefined &&
+        question.suspensionId !== target.suspensionId
+      ) {
+        throw new Error(NOT_WAITING);
+      }
+      const expectedRevision = target?.expectedRevision ?? question.revision;
       const { choice, note } = readAnswer(answer);
       const { choices } = question.question;
       if (choices.length > 0 && !choices.includes(choice)) {
         throw new Error(`Choose one of: ${choices.join(", ")}`);
       }
       const suspension = await queue.suspension(question.suspensionId);
-      if (suspension?.status !== "pending") {
+      if (
+        suspension?.status !== "pending" ||
+        suspension.revision !== expectedRevision
+      ) {
         open.delete(entryId);
         throw new Error(NOT_WAITING);
       }
@@ -193,7 +222,7 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
         .resolve(
           suspension.id,
           note === undefined ? choice : { choice, note },
-          { expectedRevision: suspension.revision }
+          { expectedRevision }
         )
         .catch((error: unknown) => {
           throw refusalName(error) === "StaleSuspensionRevisionError"
@@ -205,7 +234,9 @@ export function feedRouter(options: FeedRouterOptions): FeedRouter {
         .publishInput(question.question, question.source, {
           answer: choice,
           ...(note === undefined ? {} : { note }),
+          revision: expectedRevision,
           status: "answered",
+          suspensionId: question.suspensionId,
         })
         .catch(warn(question.question.title));
     },

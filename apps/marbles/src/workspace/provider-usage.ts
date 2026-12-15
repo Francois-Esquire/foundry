@@ -1,22 +1,19 @@
 import type { Models } from "@foundry/models";
-import {
-  type Account,
-  type Balance,
-  type Consumption,
-  type CreditBalance,
-  type QueryAllOptions,
-  type QueryOptions,
-  type Snapshot,
-  type SpendCap,
-  type Usage,
-  UsageAccountNotFoundError,
-  type Window,
+import type {
+  Balance,
+  Consumption,
+  CreditBalance,
+  Snapshot,
+  SpendCap,
+  Usage,
+  Window,
 } from "@foundry/usage";
 import {
   type CatalogPriceLookup,
   createCatalogPricing,
   type PriceFeed,
 } from "@foundry/usage/pricing";
+import { USAGE_ACCESS_DISABLED_REASON } from "~/lib/usage/gate";
 import type {
   AccountBalanceSnapshot,
   AccountConsumptionSnapshot,
@@ -29,8 +26,9 @@ import type {
 } from "~/model/provider-usage";
 
 const DEFAULT_TTL_MS = 60_000;
-const USAGE_ACCESS_DISABLED_REASON =
-  "Local provider usage access is disabled in settings.";
+
+// biome-ignore lint/performance/noBarrelFile: Preserves existing gateUsage export from workspace/provider-usage after moving the implementation to lib/usage/gate.
+export { gateUsage } from "~/lib/usage/gate";
 
 export interface ProviderUsageReader {
   read(options?: { readonly force?: boolean }): Promise<ProviderUsageReport>;
@@ -266,147 +264,6 @@ function isUsageAccessAllowed(
   gate: ProviderUsageCacheOptions["usageAccess"]
 ): boolean {
   return typeof gate === "function" ? gate() : (gate ?? true);
-}
-
-function disabledSnapshotOf(account: Account, at: Date): Snapshot {
-  return {
-    at,
-    limits: [],
-    name: account.name,
-    ...(account.provider === undefined
-      ? {}
-      : { provider: account.provider.id }),
-    unsupported: USAGE_ACCESS_DISABLED_REASON,
-  };
-}
-
-function isAccountValue(value: unknown): value is Account {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as Account).limits === "function" &&
-    typeof (value as Account).history === "function"
-  );
-}
-
-function gateAccount(account: Account, isAllowed: () => boolean): Account {
-  return {
-    ...(account.billing === undefined ? {} : { billing: account.billing }),
-    async history(since, options) {
-      if (!isAllowed()) {
-        return;
-      }
-      const result = await account.history(since, options);
-      return isAllowed() ? result : undefined;
-    },
-    async limits(options) {
-      if (!isAllowed()) {
-        return { limits: [], unsupported: USAGE_ACCESS_DISABLED_REASON };
-      }
-      const reading = await account.limits(options);
-      return isAllowed()
-        ? reading
-        : { limits: [], unsupported: USAGE_ACCESS_DISABLED_REASON };
-    },
-    name: account.name,
-    ...(account.provider === undefined ? {} : { provider: account.provider }),
-  };
-}
-
-export function gateUsage(
-  usage: Usage,
-  isAllowed: () => boolean,
-  clock: () => Date = () => new Date()
-): Usage {
-  const gatedCache = new WeakMap<Account, Account>();
-  const wrapAccount = (account: Account): Account => {
-    const existing = gatedCache.get(account);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const wrapped = gateAccount(account, isAllowed);
-    gatedCache.set(account, wrapped);
-    gatedCache.set(wrapped, wrapped);
-    return wrapped;
-  };
-  const wrapInput = <T>(entry: T): T =>
-    isAccountValue(entry) ? (wrapAccount(entry) as T) : entry;
-  const requireAccount = (name: string): Account => {
-    const found = usage.list().find((account) => account.name === name);
-    if (found === undefined) {
-      throw new UsageAccountNotFoundError(
-        name,
-        usage.list().map((account) => account.name)
-      );
-    }
-    return found;
-  };
-  const disabledAll = (providerFilter?: string): readonly Snapshot[] => {
-    const at = clock();
-    const accounts =
-      providerFilter === undefined
-        ? usage.list()
-        : usage
-            .list()
-            .filter((account) => account.provider?.id === providerFilter);
-    return accounts.map((account) => disabledSnapshotOf(account, at));
-  };
-  const query = (async (
-    nameOrOptions?: string | QueryAllOptions,
-    options?: QueryOptions
-  ): Promise<Snapshot | readonly Snapshot[]> => {
-    if (typeof nameOrOptions === "string") {
-      if (!isAllowed()) {
-        return disabledSnapshotOf(requireAccount(nameOrOptions), clock());
-      }
-      const snapshot = await usage.query(nameOrOptions, options);
-      if (!isAllowed()) {
-        return disabledSnapshotOf(requireAccount(nameOrOptions), clock());
-      }
-      return snapshot;
-    }
-    if (!isAllowed()) {
-      return disabledAll(nameOrOptions?.provider);
-    }
-    const snapshots = await usage.query(nameOrOptions);
-    if (!isAllowed()) {
-      return disabledAll(nameOrOptions?.provider);
-    }
-    return snapshots;
-  }) as Usage["query"];
-
-  return {
-    add: (account) => usage.add(wrapInput(account)),
-    budget: async (name, options) => {
-      if (!isAllowed()) {
-        requireAccount(name);
-        return;
-      }
-      const result = await usage.budget(name, options);
-      return isAllowed() ? result : undefined;
-    },
-    has: (name) => usage.has(name),
-    initialize: async () => {
-      if (!isAllowed()) {
-        return [];
-      }
-      const accounts = await usage.initialize();
-      return isAllowed() ? accounts.map(wrapAccount) : [];
-    },
-    list: () => usage.list().map(wrapAccount),
-    query,
-    remove: (name) => usage.remove(name),
-    setAccounts: (accounts) => usage.setAccounts(accounts.map(wrapInput)),
-    share: async (name, span, options) => {
-      if (!isAllowed()) {
-        requireAccount(name);
-        return;
-      }
-      const result = await usage.share(name, span, options);
-      return isAllowed() ? result : undefined;
-    },
-    use: (provider) => usage.use(provider),
-  };
 }
 
 function disabledAccountSnapshots(

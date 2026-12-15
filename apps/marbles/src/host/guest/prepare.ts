@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type { Container } from "@foundry/sandbox";
 import { z } from "zod";
@@ -24,6 +32,7 @@ const SHA256_HEX_PATTERN = /^[0-9a-fA-F]{64}$/;
 const SHA512_HEX_PATTERN = /^[0-9a-fA-F]{128}$/;
 const SHA512_SRI_PATTERN = /^sha512-([A-Za-z0-9+/]{86}==)$/;
 const REGEX_META_PATTERN = /[.*+?^${}()|[\]\\]/g;
+const PACKAGE_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
 const manifestSchema = z.object({
   dist: z.object({
     integrity: z.string().startsWith("sha512-"),
@@ -47,30 +56,79 @@ export function guestArtifact(
   return descriptor.artifact(machine);
 }
 
+function assertValidArchiveMember(member: string): string {
+  if (
+    member.length === 0 ||
+    member.startsWith("-") ||
+    member.startsWith("/") ||
+    member.includes("\\") ||
+    member.includes("\0") ||
+    member.includes("\n") ||
+    member.includes("\r") ||
+    member
+      .split("/")
+      .some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    throw new Error(`Invalid CLI archive member: "${member}".`);
+  }
+  return member;
+}
+
+function assertValidPackageVersion(version: string): string {
+  if (!PACKAGE_VERSION_PATTERN.test(version) || version.includes("..")) {
+    throw new Error(`Invalid CLI package version: "${version}".`);
+  }
+  return version;
+}
+
+function isInsideDirectory(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
 async function downloadGuestCli(
   artifact: GuestArtifact,
   signal: AbortSignal,
   releaseBaseURL?: string
 ): Promise<Readonly<Record<string, Uint8Array>>> {
+  const members = artifact.files.map((file) =>
+    assertValidArchiveMember(file.member)
+  );
   const archive = await fetchGuestArchive(artifact, signal, releaseBaseURL);
+  if (artifact.files.length === 0) {
+    return {};
+  }
   const temporary = await mkdtemp(join(tmpdir(), "marbles-cli-"));
   try {
     const path = join(temporary, "cli.tgz");
+    const extractDir = join(temporary, "extract");
+    await mkdir(extractDir);
     await writeFile(path, archive);
-    await execute(
-      "tar",
-      [
-        "-xzf",
-        path,
-        "-C",
-        temporary,
-        ...artifact.files.map((file) => file.member),
-      ],
-      { signal }
-    );
+    await execute("tar", ["-xzf", path, "-C", extractDir, "--", ...members], {
+      signal,
+    });
+    const realExtractDir = await realpath(extractDir);
     const files: Record<string, Uint8Array> = {};
     for (const file of artifact.files) {
-      files[file.path] = await readFile(join(temporary, file.member));
+      const target = resolve(extractDir, file.member);
+      if (!isInsideDirectory(extractDir, target)) {
+        throw new Error(
+          `CLI archive member "${file.member}" escapes extraction directory.`
+        );
+      }
+      const info = await lstat(target);
+      if (!info.isFile()) {
+        throw new Error(
+          `CLI archive member "${file.member}" must be a regular file.`
+        );
+      }
+      const realTarget = await realpath(target);
+      if (!isInsideDirectory(realExtractDir, realTarget)) {
+        throw new Error(
+          `CLI archive member "${file.member}" escapes extraction directory.`
+        );
+      }
+      files[file.path] = await readFile(realTarget);
     }
     return files;
   } finally {
@@ -162,8 +220,9 @@ async function fetchGuestArchive(
       artifact.archive
     ));
   } else {
+    const version = assertValidPackageVersion(artifact.version);
     const response = await fetch(
-      `https://registry.npmjs.org/${encodeURIComponent(artifact.packageName)}/${artifact.version}`,
+      `https://registry.npmjs.org/${encodeURIComponent(artifact.packageName)}/${encodeURIComponent(version)}`,
       { signal }
     );
     if (!response.ok) {

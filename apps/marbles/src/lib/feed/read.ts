@@ -29,7 +29,9 @@ export interface FeedEntrySnapshot {
     readonly delivery?: InputDelivery;
     readonly mode?: AskMode;
     readonly note?: string;
+    readonly revision?: number;
     readonly status: InputStatus;
+    readonly suspensionId?: string;
   };
   readonly kind: "result" | "milestone" | "input";
   readonly media: readonly FeedMediaSnapshot[];

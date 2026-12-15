@@ -18,6 +18,7 @@ import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
+import { createGatedUsage } from "~/host/usage-access";
 import {
   ensureWorktreeDir,
   localWorkspaces,
@@ -49,6 +50,23 @@ function withNodeDefaults(
           defaultStateRoot(state, options.root, options.workspaceId)
         ));
   const worktrees = options.worktrees ?? Engine.worktreesFor(state);
+  const priceFeed =
+    options.priceFeed ??
+    createModelsDevFeed(
+      modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
+    );
+  const providerUsage =
+    options.providerUsage ??
+    (options.providers === undefined
+      ? createGatedUsage({
+          catalog: priceFeed.current,
+          environment,
+          home,
+          root: options.root,
+          ...(state === undefined ? {} : { stateDir: state }),
+          workspaceId: options.workspaceId,
+        })
+      : undefined);
   return {
     commandRunner,
     createMcpClient: createNodeMcpClient,
@@ -93,11 +111,8 @@ function withNodeDefaults(
     worktrees,
     ...options,
     ...(outputSink === undefined ? {} : { outputSink }),
-    priceFeed:
-      options.priceFeed ??
-      createModelsDevFeed(
-        modelsDevUrl === undefined ? {} : { url: modelsDevUrl }
-      ),
+    priceFeed,
+    ...(providerUsage === undefined ? {} : { providerUsage }),
   };
 }
 
