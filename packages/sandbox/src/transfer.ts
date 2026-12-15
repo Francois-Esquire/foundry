@@ -145,7 +145,8 @@ export function compileExclusions(
     .filter((pattern) => pattern.length > 0)
     .map((pattern) => {
       const hasSlash = pattern.includes("/");
-      const hasWildcard = pattern.includes("*") || pattern.includes("?");
+      const hasWildcard =
+        pattern.includes("*") || pattern.includes("?") || pattern.includes("{");
       if (!(hasSlash || hasWildcard)) {
         return (relativePath: string) =>
           relativePath.split("/").includes(pattern);

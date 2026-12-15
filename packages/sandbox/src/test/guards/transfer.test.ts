@@ -217,7 +217,7 @@ describe("transfer archive guards", () => {
         ])
       ),
       "host-exclude-mode",
-      { exclude: ["*.tmp"] }
+      { exclude: ["{leaked,other}.tmp"] }
     );
     await hostExcludeAndMode.run();
     expect(

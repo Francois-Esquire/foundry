@@ -5,13 +5,19 @@ import { join, relative, sep } from "node:path";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { errorCode } from "../errors";
 import type { WorkspaceExtension } from "../extension";
-import type { WorkspaceGit, WorkspaceWorktree, WorktreeOptions } from "../git";
+import type {
+  WorkspaceGit,
+  WorkspaceWorktree,
+  WorktreeOptions,
+  WorktreeRemoveOptions,
+} from "../git";
 import type { GitPathStatus, GitSnapshot } from "../source-adapter";
 
 export type {
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
+  WorktreeRemoveOptions,
 } from "../git";
 export type { GitPathStatus, GitSnapshot } from "../source-adapter";
 
@@ -368,11 +374,12 @@ export class Worktree extends Git implements WorkspaceWorktree {
     this.branch = branch;
   }
 
-  remove(): Promise<void> {
+  remove(options?: WorktreeRemoveOptions): Promise<void> {
     if (this.#removal !== undefined) {
       return this.#removal;
     }
-    const pending = this.#removeOnce().catch((error: unknown) => {
+    const force = options?.force ?? cut.has(this);
+    const pending = this.#removeOnce(force).catch((error: unknown) => {
       if (this.#removal === pending) {
         this.#removal = undefined;
       }
@@ -386,16 +393,15 @@ export class Worktree extends Git implements WorkspaceWorktree {
     return this.remove();
   }
 
-  async #removeOnce(): Promise<void> {
-    const managed = cut.has(this);
+  async #removeOnce(force: boolean): Promise<void> {
     await this.run(this.repository, [
       "worktree",
       "remove",
-      ...(managed ? ["--force"] : []),
+      ...(force ? ["--force"] : []),
       "--",
       this.root,
     ]);
-    if (managed) {
+    if (force) {
       await rm(this.root, { force: true, recursive: true });
     }
   }

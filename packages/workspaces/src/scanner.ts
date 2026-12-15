@@ -19,7 +19,7 @@ import {
 import type { WorkspaceFileSystem } from "./file-system";
 import type { ObservedFacts } from "./source-adapter";
 import type { WalkedEntry } from "./traverse";
-import { walkValidatedEntries } from "./traverse";
+import { isReservedWorkspacePath, walkValidatedEntries } from "./traverse";
 
 const DEFAULT_SCAN_CONCURRENCY = 16;
 const MULTIPLE_SLASHES = /\/+/g;
@@ -577,6 +577,7 @@ function factsOf(tree: StorageTree): ObservedFacts[] {
     throw new WorkspaceSourceUnavailableError("Invalid source tree", { cause });
   }
   return Object.entries(tree)
+    .filter(([path]) => !isReservedWorkspacePath(path))
     .sort(byCodeUnit(([path]) => path))
     .map(([path, node]): ObservedFacts => {
       if (node.type !== "file") {

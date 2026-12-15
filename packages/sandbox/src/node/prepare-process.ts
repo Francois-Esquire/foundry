@@ -71,6 +71,10 @@ export function prepareSandboxProcess(
           process.failOutput(target, processError(error))
         );
         source.once("close", failPrematureClose);
+        if (source.readableEnded) {
+          target.end();
+          return;
+        }
         if (source.destroyed) {
           failPrematureClose();
           return;

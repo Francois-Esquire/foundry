@@ -21,9 +21,13 @@ export interface WorkspaceGit {
   worktrees(): Promise<readonly WorkspaceWorktree[]>;
 }
 
+export interface WorktreeRemoveOptions {
+  readonly force?: boolean;
+}
+
 export interface WorkspaceWorktree extends WorkspaceGit, AsyncDisposable {
   readonly branch: string | null;
-  remove(): Promise<void>;
+  remove(options?: WorktreeRemoveOptions): Promise<void>;
   readonly repository: string;
   [Symbol.asyncDispose](): Promise<void>;
 }

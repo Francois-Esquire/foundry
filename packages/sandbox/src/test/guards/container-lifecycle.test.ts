@@ -822,10 +822,21 @@ describe("services and watchers over time", () => {
       "resume racing shutdown cleans up reconnected VM"
     ).toBe(true);
 
-    for (const mode of ["error", "premature-close"] as const) {
+    for (const mode of [
+      "error",
+      "premature-close",
+      "ended-destroyed",
+    ] as const) {
       const childStdout = new PassThrough();
       const childStderr = new PassThrough();
       const childStdin = new PassThrough();
+      if (mode === "ended-destroyed") {
+        childStdout.end();
+        childStdout.resume();
+        await new Promise<void>((resolveEnd) =>
+          childStdout.once("close", resolveEnd)
+        );
+      }
       const proc = prepareSandboxProcess(async () => {
         const fakeChild: SandboxPipedProcess = {
           exitCode: 0,
@@ -856,12 +867,17 @@ describe("services and watchers over time", () => {
           reading,
           "post-exit stdout error rejects reader instead of hanging"
         ).rejects.toThrow("late stdout failure");
-      } else {
+      } else if (mode === "premature-close") {
         childStdout.destroy();
         await expect(
           reading,
           "post-exit premature stdout close rejects reader instead of hanging"
         ).rejects.toThrow("closed before completion");
+      } else {
+        expect(
+          await reading,
+          "already-ended auto-destroyed stdout closes cleanly without hanging"
+        ).toBe("");
       }
       childStderr.end();
     }

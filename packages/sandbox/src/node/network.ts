@@ -58,7 +58,7 @@ function bindLoopbackProbe(): Promise<{
   readonly server: Server;
 }> {
   return new Promise((resolve, reject) => {
-    const server = createServer();
+    const server = createServer((socket) => socket.destroy());
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();

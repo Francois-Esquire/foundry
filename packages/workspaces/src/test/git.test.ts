@@ -650,14 +650,11 @@ describe("Git worktrees", () => {
       "unmanaged dirty file preserved"
     ).toContain("unsaved.txt");
 
-    await runGit(
-      repository,
-      "worktree",
-      "remove",
-      "--force",
-      "--",
-      unmanagedRoot
-    );
+    await listedUnmanaged?.remove({ force: true });
+    expect(
+      (await repo.worktrees()).map((wt) => wt.root),
+      "explicit force removes owned listed worktree"
+    ).not.toContain(resolvedUnmanaged);
 
     const runner = recordingRunner();
     const failRemoveRepo = Git.at(repository, {

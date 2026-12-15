@@ -182,7 +182,7 @@ export function createSandboxToolkit(
           return matches;
         }
         if (exitCode === 1 && stderr.trim() === "") {
-          return "No matches found.";
+          return matches;
         }
         throw grepError(stderr, exitCode);
       }
