@@ -1,3 +1,8 @@
 {
-  "mcpServers": {}
+  "mcpServers": {
+    "marbles": {
+      "command": "./node_modules/.bin/marbles",
+      "args": ["mcp"]
+    }
+  }
 }

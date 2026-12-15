@@ -821,24 +821,26 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
         when: number;
       }[];
     };
-    const [firstEntry] = journal.entries;
-    if (firstEntry === undefined) {
+    const lastEntry = journal.entries.at(-1);
+    if (lastEntry === undefined) {
       throw new Error("missing initial migration");
     }
-    firstEntry.when = 5000;
+    lastEntry.when = Math.max(lastEntry.when, 5000);
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
 
     const file = join(dir, "older-ts.db");
     (await initializeDatabase(file, { migrations: folder })).close();
 
+    const nextIdx = journal.entries.length;
+    const tag = `${String(nextIdx).padStart(4, "0")}_older_ts`;
     writeFileSync(
-      join(folder, "0001_older_ts.sql"),
+      join(folder, `${tag}.sql`),
       "CREATE TABLE `older_ts_probe` (`id` text PRIMARY KEY NOT NULL);\n"
     );
     journal.entries.push({
       breakpoints: true,
-      idx: 1,
-      tag: "0001_older_ts",
+      idx: nextIdx,
+      tag,
       version: "6",
       when: 1000,
     });
@@ -846,7 +848,7 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
 
     const upgraded = await initializeDatabase(file, { migrations: folder });
     try {
-      expect(await applied(upgraded.database)).toBe(2);
+      expect(await applied(upgraded.database)).toBe(journal.entries.length);
       await upgraded.database.run(
         sql`INSERT INTO older_ts_probe (id) VALUES ('ok')`
       );
@@ -878,6 +880,26 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       filter: (src) => !src.endsWith("bundled.ts"),
       recursive: true,
     });
+    // Start from the pinned 0000_init schema (where tasks_scope_path is non-unique)
+    // so duplicate (scope, path) rows can be seeded even after a later shipped
+    // migration makes tasks_scope_path unique.
+    const journalPath = join(folder, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: {
+        breakpoints: boolean;
+        idx: number;
+        tag: string;
+        version: string;
+        when: number;
+      }[];
+    };
+    const [initEntry] = journal.entries;
+    if (initEntry === undefined) {
+      throw new Error("missing initial migration");
+    }
+    journal.entries = [initEntry];
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
     const file = join(dir, "dup-tasks.db");
     const opened = await initializeDatabase(file, { migrations: folder });
     try {
@@ -905,16 +927,6 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       opened.close();
     }
 
-    const journalPath = join(folder, "meta", "_journal.json");
-    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
-      entries: {
-        breakpoints: boolean;
-        idx: number;
-        tag: string;
-        version: string;
-        when: number;
-      }[];
-    };
     const nextIdx = journal.entries.length;
     const nextWhen = (journal.entries.at(-1)?.when ?? 0) + 1;
     const tag = `${String(nextIdx).padStart(4, "0")}_unique_tasks_scope_path`;
