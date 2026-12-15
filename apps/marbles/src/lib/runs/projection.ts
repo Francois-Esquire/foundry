@@ -4,11 +4,13 @@ import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { RunRecord } from "~/lib/runs/records";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
+import type { PendingApprovalSummary } from "~/lib/sandbox/interactions";
 
 export const AGENT_DISPATCH = "agent-dispatch";
 
 export type ProjectedRunStatus =
   | TerminalStatus
+  | "awaiting_approval"
   | "queued"
   | "running"
   | "suspended";
@@ -24,6 +26,7 @@ export interface ProjectedRunDetails extends ProjectedRunIdentity {
   endedAt?: string;
   error?: string;
   output?: unknown;
+  pendingApproval?: PendingApprovalSummary;
   queuedAt?: string;
   startedAt?: string;
   text?: string;
@@ -242,9 +245,13 @@ export function matchesRunQuery(
   if (query === undefined) {
     return true;
   }
+  const statusMatches =
+    query.status === undefined ||
+    query.status.includes(item.status) ||
+    (item.status === "awaiting_approval" && query.status.includes("running"));
   return (
     (query.kind === undefined || item.kind === query.kind) &&
     (query.name === undefined || item.name === query.name) &&
-    (query.status === undefined || query.status.includes(item.status))
+    statusMatches
   );
 }

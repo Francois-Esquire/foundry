@@ -1,4 +1,7 @@
+import { collectPages } from "@foundry/lib/pagination";
 import { type Clock, systemClock } from "@foundry/lib/time";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type {
   BlobFiles,
   ByteInput,
@@ -13,6 +16,7 @@ import { InvalidArtifactInputError } from "./errors";
 import type { BlobId } from "./ids";
 import { blobIdSchema } from "./ids";
 import type { Blob, BlobSource } from "./schema";
+import type { ArtifactStore } from "./store";
 
 export type { ByteInput, ReferenceInput } from "./blob-staging";
 
@@ -46,6 +50,49 @@ export interface BlobEffects {
 export interface BlobReader {
   readonly files: BlobFiles | undefined;
   require(id: BlobId): Promise<Blob>;
+}
+
+export async function loadRetainedBlobPaths(
+  store: ArtifactStore,
+  signal: AbortSignal | undefined
+): Promise<ReadonlySet<string>> {
+  const { listBlobsPage } = store;
+  const blobs =
+    listBlobsPage === undefined
+      ? await store.listBlobs()
+      : await collectPages<
+          Awaited<ReturnType<typeof store.listBlobs>>[number],
+          BlobId
+        >(
+          (blobCursor) =>
+            listBlobsPage.call(
+              store,
+              blobCursor === undefined ? {} : { cursor: blobCursor }
+            ),
+          signal ? { signal } : undefined
+        );
+  return new Set(blobs.flatMap((blob) => (blob.path ? [blob.path] : [])));
+}
+
+async function isBlobPathOwned(
+  store: ArtifactStore,
+  path: string
+): Promise<boolean> {
+  if (store.getBlobByPath !== undefined) {
+    return (await store.getBlobByPath(path)) !== null;
+  }
+  return (await loadRetainedBlobPaths(store, undefined)).has(path);
+}
+
+export async function removeUnownedBlobPath(
+  store: ArtifactStore,
+  files: BlobFiles,
+  path: string
+): Promise<void> {
+  if (await isBlobPathOwned(store, path)) {
+    return;
+  }
+  await files.remove(path);
 }
 
 export async function requireBlob(
@@ -88,13 +135,23 @@ async function* readFileBlob(
   if (!reader.files) {
     throw new Error("Filesystem blob requires BlobFiles");
   }
+  const expected = end - start;
+  const hash =
+    start === 0 && end === blob.byteLength ? sha256.create() : undefined;
   let length = 0;
   for await (const bytes of reader.files.read(path, { end, start })) {
     length += bytes.byteLength;
+    if (length > expected) {
+      throw new Error(`Blob size mismatch: ${blob.id}`);
+    }
+    hash?.update(bytes);
     yield bytes;
   }
-  if (length !== end - start) {
+  if (length !== expected) {
     throw new Error(`Truncated blob: ${blob.id}`);
+  }
+  if (hash !== undefined && bytesToHex(hash.digest()) !== blob.digest) {
+    throw new Error(`Blob digest mismatch: ${blob.id}`);
   }
 }
 
@@ -135,6 +192,8 @@ async function* readChunkedBlob(
   if (start >= end) {
     return;
   }
+  const hash =
+    start === 0 && end === blob.byteLength ? sha256.create() : undefined;
   const { chunkSize, firstChunk } = await resolveChunkLayout(blob, reader);
   for (
     let index = Math.floor(start / chunkSize);
@@ -156,12 +215,18 @@ async function* readChunkedBlob(
     if (chunk.byteLength !== Math.min(chunkSize, blob.byteLength - offset)) {
       throw new Error(`Invalid manifest chunk size: ${id}`);
     }
-    yield* readBlob(
+    for await (const bytes of readBlob(
       chunk,
       Math.max(0, start - offset),
       Math.min(chunk.byteLength, end - offset),
       reader
-    );
+    )) {
+      hash?.update(bytes);
+      yield bytes;
+    }
+  }
+  if (hash !== undefined && bytesToHex(hash.digest()) !== blob.digest) {
+    throw new Error(`Blob digest mismatch: ${blob.id}`);
   }
 }
 

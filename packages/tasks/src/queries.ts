@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { JsonObject, Task, TaskId, TaskStatus } from "./schema";
 import {
   depthOfPath,
+  MAX_TASK_DEPTH,
   taskId,
   taskMetadataSchema,
   taskObjectSchema,
@@ -56,7 +57,7 @@ const pageInput = {
   limit: z.int().min(1).optional(),
 };
 
-const depth = { depth: z.int().min(0).optional() };
+const depth = { depth: z.int().min(0).max(MAX_TASK_DEPTH).optional() };
 
 export const depthOptionsSchema = z.strictObject(depth);
 
@@ -98,8 +99,6 @@ export const taskRelationsSchema = z.strictObject({
 });
 
 type ChildrenIndex = ReadonlyMap<TaskId, readonly Task[]>;
-
-const MAX_DEPTH = 64;
 
 function compareCreation(a: Task, b: Task): number {
   return a.createdAt - b.createdAt;
@@ -158,9 +157,9 @@ export function requireDepth(value: number | undefined): number {
   if (value === undefined) {
     return 0;
   }
-  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_DEPTH) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_TASK_DEPTH) {
     throw new RangeError(
-      `depth must be a non-negative integer at most ${MAX_DEPTH}`
+      `depth must be a non-negative integer at most ${MAX_TASK_DEPTH}`
     );
   }
   return value;

@@ -1,23 +1,18 @@
-import {
-  closeInstance,
-  instanceGone,
-  openInstance,
-  sameInstance,
-} from "@foundry/lib/instance-identity";
 import { canonicalizeJson } from "@foundry/lib/json";
-import {
-  neverGone,
-  type ProcessIdentity,
-  portableProcess,
-} from "@foundry/lib/process-identity";
-import { Clock, Effect } from "effect";
+import type { ProcessIdentity } from "@foundry/lib/process-identity";
+import { Effect } from "effect";
 import { dueOccurrences, nextDue } from "./cadence";
+import { type ClaimCache, makeClaimer } from "./claim";
+import { DEFAULT_CLAIM_TTL_MS } from "./defaults";
 import type { ScheduleDispatchService } from "./dispatch";
 import {
+  type DispatchedOccurrence,
   type Instant,
+  InvalidCadenceError,
   type Occurrence,
   occurrenceId,
   type Schedule,
+  ScheduleConflictError,
   type ScheduleCursor,
   type ScheduleError,
   type ScheduleEvent,
@@ -26,7 +21,11 @@ import {
   type SchedulerOwner,
   type SkipReason,
 } from "./domain";
-import type { ScheduleStoreService, ScheduleWrite } from "./store/index";
+import type {
+  ExpectedOccurrence,
+  ScheduleStoreService,
+  ScheduleWrite,
+} from "./store/index";
 
 export type Fact = ScheduleEvent extends infer Event
   ? Event extends ScheduleEvent
@@ -41,9 +40,11 @@ export type Commit = (
 ) => Effect.Effect<void, ScheduleError>;
 
 interface Progress {
+  readonly cancelJobIds: readonly string[];
   readonly contended?: boolean;
   readonly cursor: ScheduleCursor;
   readonly decided: readonly Occurrence[];
+  readonly expectedOccurrences: readonly ExpectedOccurrence[];
   readonly facts: readonly Fact[];
   readonly writes: readonly Occurrence[];
 }
@@ -65,13 +66,16 @@ export interface EvaluatorOptions {
 }
 
 const SUPERSEDED = "superseded by next schedule occurrence";
+const ORPHANED = "orphaned after claim loss";
 
 const CURSOR_CONFLICT_RETRIES = 3;
 
 const retryingConflicts = <A>(attempt: Effect.Effect<A, ScheduleError>) =>
   Effect.retry(attempt, {
     times: CURSOR_CONFLICT_RETRIES,
-    while: (error) => error._tag === "CursorConflictError",
+    while: (error) =>
+      error._tag === "CursorConflictError" ||
+      error._tag === "ScheduleConflictError",
   });
 
 export const sameJson = (one: unknown, other: unknown) =>
@@ -101,10 +105,20 @@ const record = (
   cursor: ScheduleCursor,
   occurrence: Occurrence,
   facts: readonly Fact[],
-  persist: boolean
+  persist: boolean,
+  expectedOccurrence?: ExpectedOccurrence,
+  cancelJobId?: string
 ): Progress => ({
+  cancelJobIds:
+    cancelJobId === undefined
+      ? progress.cancelJobIds
+      : [...progress.cancelJobIds, cancelJobId],
   cursor,
   decided: [...progress.decided, occurrence],
+  expectedOccurrences:
+    expectedOccurrence === undefined
+      ? progress.expectedOccurrences
+      : [...progress.expectedOccurrences, expectedOccurrence],
   facts: [...progress.facts, ...facts],
   writes: persist ? [...progress.writes, occurrence] : progress.writes,
 });
@@ -174,7 +188,7 @@ export const settleCursor = (
 };
 
 export const makeEvaluator = ({
-  claimTtlMs,
+  claimTtlMs = DEFAULT_CLAIM_TTL_MS,
   commit,
   dispatch,
   isOwnerGone,
@@ -204,6 +218,39 @@ export const makeEvaluator = ({
     );
   };
 
+  const supersededOpenJobs = (
+    schedule: Schedule,
+    checked: readonly {
+      readonly done: Occurrence | undefined;
+      readonly occurrence: Occurrence;
+    }[],
+    stillOpen: readonly DispatchedOccurrence[]
+  ): Effect.Effect<readonly string[], ScheduleError> => {
+    if (schedule.overlap !== "cancel-previous" || stillOpen.length === 0) {
+      return Effect.succeed([]);
+    }
+    return Effect.map(
+      store.listOccurrences({
+        scheduleId: schedule.id,
+        state: "settled",
+      }),
+      (alreadySettled) => {
+        const latestChecked = checked.at(-1)?.occurrence.scheduledFor;
+        const latestSettled = alreadySettled.at(-1)?.scheduledFor;
+        let newestDispatched = stillOpen.at(-1)?.scheduledFor ?? 0;
+        if (latestChecked !== undefined) {
+          newestDispatched = Math.max(newestDispatched, latestChecked);
+        }
+        if (latestSettled !== undefined) {
+          newestDispatched = Math.max(newestDispatched, latestSettled);
+        }
+        return stillOpen
+          .filter((occurrence) => occurrence.scheduledFor < newestDispatched)
+          .map((occurrence) => occurrence.state.jobId);
+      }
+    );
+  };
+
   const refresh = (schedule: Schedule, cursor: ScheduleCursor) =>
     Effect.gen(function* () {
       const open = yield* store.listOccurrences({
@@ -217,17 +264,35 @@ export const makeEvaluator = ({
         }))
       );
       const settled = checked.flatMap(({ done }) => (done ? [done] : []));
-      const active = checked
-        .flatMap(({ done, occurrence }) =>
-          done === undefined && occurrence.state.kind === "dispatched"
-            ? [occurrence.state.jobId]
-            : []
-        )
-        .at(-1);
+      const stillOpen: DispatchedOccurrence[] = [];
+      for (const { done, occurrence } of checked) {
+        if (done === undefined && occurrence.state.kind === "dispatched") {
+          stillOpen.push({ ...occurrence, state: occurrence.state });
+        }
+      }
+      const activeOccurrence = stillOpen.at(-1);
+      const active = activeOccurrence?.state.jobId;
+      const supersededJobIds = yield* supersededOpenJobs(
+        schedule,
+        checked,
+        stillOpen
+      );
       const settledAt = latestSettle(settled);
+      const expectedOccurrences: ExpectedOccurrence[] = checked.flatMap(
+        ({ done, occurrence }) =>
+          done === undefined ? [] : [{ id: occurrence.id, occurrence }]
+      );
+      if (activeOccurrence !== undefined && active !== cursor.activeJobId) {
+        expectedOccurrences.push({
+          id: activeOccurrence.id,
+          occurrence: activeOccurrence,
+        });
+      }
       return {
+        cancelJobIds: supersededJobIds,
         cursor: settleCursor(schedule, cursor, active, settledAt),
         decided: [],
+        expectedOccurrences,
         facts: settled.map((occurrence) => ({
           occurrence,
           type: "occurrence.settled" as const,
@@ -236,127 +301,106 @@ export const makeEvaluator = ({
       } satisfies Progress;
     });
 
-  type ClaimResult = "claimed" | "decided" | "held-by-peer";
-
-  const validClaimTtlMs =
-    claimTtlMs !== undefined && Number.isFinite(claimTtlMs) && claimTtlMs > 0
-      ? claimTtlMs
-      : undefined;
-
-  const claimExpired = (
-    lease: {
-      readonly claimedAt: Instant;
-      readonly expiresAt?: Instant;
-      readonly owner: SchedulerOwner;
-    },
-    now: Instant
-  ) =>
-    lease.expiresAt === undefined
-      ? validClaimTtlMs !== undefined &&
-        lease.claimedAt + validClaimTtlMs <= now
-      : lease.expiresAt <= now;
-
-  const claimStale = (
-    lease: {
-      readonly claimedAt: Instant;
-      readonly expiresAt?: Instant;
-      readonly owner: SchedulerOwner;
-    },
-    now: Instant
-  ) =>
-    Effect.sync(
-      () =>
-        claimExpired(lease, now) || instanceGone(lease.owner, self, isOwnerGone)
-    );
-
-  const claimExisting = (
-    occurrence: Occurrence,
-    existing: Occurrence,
-    exclusive: boolean,
-    now: Instant
-  ): Effect.Effect<ClaimResult, ScheduleError> =>
-    Effect.gen(function* () {
-      if (existing.state.kind !== "claimed") {
-        return "decided";
-      }
-      const { owner } = existing.state.lease;
-      if (sameInstance(owner, self)) {
-        return "claimed";
-      }
-      if (!(yield* claimStale(existing.state.lease, now))) {
-        return "held-by-peer";
-      }
-      return (yield* store.claim(occurrence, existing, exclusive))
-        ? "claimed"
-        : "held-by-peer";
-    });
-
-  const claimAroundPeer = (
-    occurrence: Occurrence,
-    now: Instant
-  ): Effect.Effect<ClaimResult, ScheduleError> =>
-    Effect.gen(function* () {
-      const claimed = yield* store.listOccurrences({
-        scheduleId: occurrence.scheduleId,
-        state: "claimed",
-      });
-      for (const other of claimed) {
-        if (other.id === occurrence.id || other.state.kind !== "claimed") {
-          continue;
-        }
-        const { owner } = other.state.lease;
-        if (!(yield* claimStale(other.state.lease, now))) {
-          return "held-by-peer";
-        }
-        yield* store.releaseClaim(other.id, owner);
-      }
-      return (yield* store.claim(occurrence, undefined, true))
-        ? "claimed"
-        : "held-by-peer";
-    });
-
-  const claim = (
-    occurrence: Occurrence,
-    exclusive: boolean,
-    now: Instant
-  ): Effect.Effect<ClaimResult, ScheduleError> =>
-    Effect.gen(function* () {
-      if (yield* store.claim(occurrence, undefined, exclusive)) {
-        return "claimed";
-      }
-      const existing = yield* store.getOccurrence(occurrence.id);
-      if (existing !== undefined) {
-        return yield* claimExisting(occurrence, existing, exclusive, now);
-      }
-      return exclusive
-        ? yield* claimAroundPeer(occurrence, now)
-        : "held-by-peer";
-    });
+  const {
+    claim,
+    claimedOccurrence,
+    claimStale,
+    clearInFlight,
+    isInFlight,
+    untrackClaim,
+  } = makeClaimer({
+    claimTtlMs,
+    isOwnerGone,
+    self,
+    store,
+  });
 
   interface CachedDispatch {
+    readonly cancelJobId?: string;
     readonly claimed: Occurrence;
     readonly dispatchedAt: Instant;
+    readonly fromNextDueAt?: Instant | null;
     readonly jobId: string;
+    readonly toNextDueAt?: Instant | null;
   }
 
-  interface CallDispatchCache {
-    readonly claimed: Set<Occurrence["id"]>;
+  interface CallDispatchCache extends ClaimCache {
     readonly dispatched: Map<Occurrence["id"], CachedDispatch>;
   }
 
-  const replayedDispatch = (
-    base: ReturnType<typeof occurrenceAt>,
+  const nextCursorForCached = (
     cursor: ScheduleCursor,
-    progress: Progress,
+    scheduledFor: Instant,
     prior: CachedDispatch
+  ): ScheduleCursor => {
+    const lastScheduledFor =
+      cursor.lastScheduledFor === undefined
+        ? scheduledFor
+        : Math.max(cursor.lastScheduledFor, scheduledFor);
+    const keepExistingActive =
+      cursor.activeJobId !== undefined &&
+      cursor.lastScheduledFor !== undefined &&
+      scheduledFor < cursor.lastScheduledFor;
+    const nextDueAt =
+      prior.fromNextDueAt !== undefined &&
+      cursor.nextDueAt === prior.fromNextDueAt
+        ? (prior.toNextDueAt ?? null)
+        : cursor.nextDueAt;
+    const baseCursor: ScheduleCursor = {
+      ...cursor,
+      lastScheduledFor,
+      nextDueAt,
+    };
+    return keepExistingActive
+      ? baseCursor
+      : withActive(baseCursor, prior.jobId);
+  };
+
+  const shouldCancelOrphan = (
+    existing: Occurrence | undefined,
+    jobId: string
+  ): boolean => {
+    if (existing === undefined || existing.state.kind === "skipped") {
+      return true;
+    }
+    if (existing.state.kind === "claimed") {
+      return false;
+    }
+    return existing.state.jobId !== jobId;
+  };
+
+  const cancelOrphaned = (jobId: string) =>
+    dispatch
+      .cancel(jobId, ORPHANED)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to cancel orphaned job", error)
+        )
+      );
+
+  const applyCachedDispatch = (
+    progress: Progress,
+    cursor: ScheduleCursor,
+    prior: CachedDispatch,
+    callCache: CallDispatchCache
   ): Effect.Effect<Progress, ScheduleError> =>
-    Effect.map(store.getOccurrence(base.id), (existing) => {
-      if (
-        (existing !== undefined && existing.state.kind !== "claimed") ||
-        progress.writes.some((write) => write.id === base.id)
-      ) {
+    Effect.gen(function* () {
+      if (progress.writes.some((write) => write.id === prior.claimed.id)) {
         return progress;
       }
+      const existing = yield* store.getOccurrence(prior.claimed.id);
+      if (existing === undefined || !sameJson(existing, prior.claimed)) {
+        callCache.dispatched.delete(prior.claimed.id);
+        if (shouldCancelOrphan(existing, prior.jobId)) {
+          yield* cancelOrphaned(prior.jobId);
+        }
+        return progress;
+      }
+      const base = {
+        id: prior.claimed.id,
+        scheduledFor: prior.claimed.scheduledFor,
+        scheduleId: prior.claimed.scheduleId,
+      };
       const dispatched: Occurrence = {
         ...base,
         state: {
@@ -367,13 +411,15 @@ export const makeEvaluator = ({
       };
       return record(
         progress,
-        withActive(cursor, prior.jobId),
+        nextCursorForCached(cursor, base.scheduledFor, prior),
         dispatched,
         [
           { occurrence: prior.claimed, type: "occurrence.claimed" },
           { occurrence: dispatched, type: "occurrence.dispatched" },
         ],
-        true
+        true,
+        { id: base.id, occurrence: prior.claimed },
+        prior.cancelJobId
       );
     });
 
@@ -382,44 +428,14 @@ export const makeEvaluator = ({
     callCache: CallDispatchCache
   ): Effect.Effect<Progress, ScheduleError> =>
     Effect.gen(function* () {
-      const written = new Set(progress.writes.map((o) => o.id));
       let current = progress;
-      for (const [id, prior] of callCache.dispatched) {
-        if (written.has(id)) {
-          continue;
-        }
-        const existing = yield* store.getOccurrence(id);
-        if (existing !== undefined && existing.state.kind !== "claimed") {
-          continue;
-        }
-        const base = {
-          id: prior.claimed.id,
-          scheduledFor: prior.claimed.scheduledFor,
-          scheduleId: prior.claimed.scheduleId,
-        };
-        const dispatched: Occurrence = {
-          ...base,
-          state: {
-            dispatchedAt: prior.dispatchedAt,
-            jobId: prior.jobId,
-            kind: "dispatched",
-          },
-        };
-        const lastScheduledFor =
-          current.cursor.lastScheduledFor === undefined
-            ? base.scheduledFor
-            : Math.max(current.cursor.lastScheduledFor, base.scheduledFor);
-        current = record(
+      for (const prior of [...callCache.dispatched.values()]) {
+        current = yield* applyCachedDispatch(
           current,
-          withActive({ ...current.cursor, lastScheduledFor }, prior.jobId),
-          dispatched,
-          [
-            { occurrence: prior.claimed, type: "occurrence.claimed" },
-            { occurrence: dispatched, type: "occurrence.dispatched" },
-          ],
-          true
+          current.cursor,
+          prior,
+          callCache
         );
-        written.add(id);
       }
       return current;
     });
@@ -443,56 +459,78 @@ export const makeEvaluator = ({
     return record(progress, cursor, taken, [skippedFact(taken)], false);
   };
 
-  const dispatchDue = (
+  const cancelSuperseded = (jobIds: readonly string[]) =>
+    Effect.forEach(
+      [...new Set(jobIds)],
+      (jobId) =>
+        dispatch
+          .cancel(jobId, SUPERSEDED)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to cancel superseded job", error)
+            )
+          ),
+      { discard: true }
+    );
+
+  const ensureActiveSchedule = (
     schedule: Schedule,
-    progress: Progress,
-    scheduledFor: Instant,
-    now: Instant,
-    contendedBase?: Progress,
-    callCache?: CallDispatchCache
+    claimed: Occurrence,
+    callCache: CallDispatchCache | undefined
   ) =>
     Effect.gen(function* () {
-      const base = occurrenceAt(schedule.id, scheduledFor);
-      const cursor = { ...progress.cursor, lastScheduledFor: scheduledFor };
-      const prior = callCache?.dispatched.get(base.id);
-      if (prior !== undefined) {
-        return yield* replayedDispatch(base, cursor, progress, prior);
+      const fresh = yield* store.getSchedule(schedule.id);
+      if (
+        fresh !== undefined &&
+        fresh.state === "active" &&
+        sameJson(fresh, schedule)
+      ) {
+        return;
       }
-      const claimed: Occurrence = {
-        ...base,
-        state: {
-          claimedAt: now,
-          kind: "claimed",
-          lease: {
-            claimedAt: now,
-            ...(validClaimTtlMs === undefined
-              ? {}
-              : { expiresAt: now + validClaimTtlMs }),
-            owner: self,
-          },
-        },
-      };
-      const exclusive: boolean = schedule.overlap !== "allow";
-      const outcome = yield* claim(claimed, exclusive, now);
-      if (outcome !== "claimed") {
-        return unclaimedProgress(
-          outcome,
-          base,
-          cursor,
-          progress,
-          now,
-          contendedBase
-        );
-      }
-      callCache?.claimed.add(base.id);
+      yield* Effect.ignore(store.releaseClaim(claimed.id, self, claimed));
+      untrackClaim(claimed.id, callCache);
+      return yield* Effect.fail(
+        new ScheduleConflictError({ scheduleId: schedule.id })
+      );
+    });
+
+  interface DueTransition {
+    readonly fromNextDueAt: Instant | null;
+    readonly toNextDueAt: Instant | null;
+  }
+
+  interface SubmitClaimedInput {
+    readonly active: string | undefined;
+    readonly base: ReturnType<typeof occurrenceAt>;
+    readonly callCache: CallDispatchCache | undefined;
+    readonly claimed: Occurrence;
+    readonly cursor: ScheduleCursor;
+    readonly dueTransition?: DueTransition;
+    readonly now: Instant;
+    readonly progress: Progress;
+    readonly schedule: Schedule;
+  }
+
+  const submitClaimed = ({
+    active,
+    base,
+    callCache,
+    claimed,
+    cursor,
+    dueTransition,
+    now,
+    progress,
+    schedule,
+  }: SubmitClaimedInput) =>
+    Effect.gen(function* () {
       const claimedFact: Fact = {
         occurrence: claimed,
         type: "occurrence.claimed",
       };
-      let active = progress.cursor.activeJobId;
-      if (exclusive && active === undefined) {
-        active = (yield* refresh(schedule, progress.cursor)).cursor.activeJobId;
-      }
+      const expectedClaim: ExpectedOccurrence = {
+        id: base.id,
+        occurrence: claimed,
+      };
       if (active !== undefined && schedule.overlap === "skip") {
         const overlapped = skipped(base, "overlap", now);
         return record(
@@ -500,24 +538,32 @@ export const makeEvaluator = ({
           cursor,
           overlapped,
           [claimedFact, skippedFact(overlapped)],
-          true
+          true,
+          expectedClaim
         );
       }
       const { jobId } = yield* Effect.tapError(
-        Effect.gen(function* () {
-          if (active !== undefined && schedule.overlap === "cancel-previous") {
-            yield* dispatch.cancel(active, SUPERSEDED);
-          }
-          return yield* dispatch.submit({
-            idempotencyKey: base.id,
-            scheduledFor,
-            scheduleId: schedule.id,
-            target: schedule.target,
-          });
+        dispatch.submit({
+          idempotencyKey: base.id,
+          scheduledFor: base.scheduledFor,
+          scheduleId: schedule.id,
+          target: schedule.target,
         }),
-        () => Effect.ignore(store.releaseClaim(base.id, self))
+        () => Effect.ignore(store.releaseClaim(base.id, self, claimed))
       );
-      callCache?.dispatched.set(base.id, { claimed, dispatchedAt: now, jobId });
+      const cancelJobId =
+        active !== undefined &&
+        active !== jobId &&
+        schedule.overlap === "cancel-previous"
+          ? active
+          : undefined;
+      callCache?.dispatched.set(base.id, {
+        ...(cancelJobId === undefined ? {} : { cancelJobId }),
+        claimed,
+        dispatchedAt: now,
+        ...(dueTransition ?? {}),
+        jobId,
+      });
       const dispatched: Occurrence = {
         ...base,
         state: { dispatchedAt: now, jobId, kind: "dispatched" },
@@ -530,11 +576,75 @@ export const makeEvaluator = ({
           claimedFact,
           { occurrence: dispatched, type: "occurrence.dispatched" },
         ],
-        true
+        true,
+        expectedClaim,
+        cancelJobId
       );
     });
 
+  interface DispatchDueInput {
+    readonly callCache?: CallDispatchCache;
+    readonly contendedBase?: Progress;
+    readonly dueTransition?: DueTransition;
+    readonly now: Instant;
+    readonly progress: Progress;
+    readonly requireActive: boolean;
+    readonly schedule: Schedule;
+    readonly scheduledFor: Instant;
+  }
+
+  const dispatchDue = ({
+    callCache,
+    contendedBase,
+    dueTransition,
+    now,
+    progress,
+    requireActive,
+    schedule,
+    scheduledFor,
+  }: DispatchDueInput) =>
+    Effect.gen(function* () {
+      const base = occurrenceAt(schedule.id, scheduledFor);
+      const cursor = { ...progress.cursor, lastScheduledFor: scheduledFor };
+      const prior = callCache?.dispatched.get(base.id);
+      if (prior !== undefined && callCache !== undefined) {
+        return yield* applyCachedDispatch(progress, cursor, prior, callCache);
+      }
+      const claimed = claimedOccurrence(base, now);
+      const exclusive = schedule.overlap !== "allow";
+      const outcome = yield* claim(claimed, exclusive, now, callCache);
+      if (outcome !== "claimed") {
+        return unclaimedProgress(
+          outcome,
+          base,
+          cursor,
+          progress,
+          now,
+          contendedBase
+        );
+      }
+      if (requireActive) {
+        yield* ensureActiveSchedule(schedule, claimed, callCache);
+      }
+      const active =
+        exclusive && progress.cursor.activeJobId === undefined
+          ? (yield* refresh(schedule, progress.cursor)).cursor.activeJobId
+          : progress.cursor.activeJobId;
+      return yield* submitClaimed({
+        active,
+        base,
+        callCache,
+        claimed,
+        cursor,
+        ...(dueTransition === undefined ? {} : { dueTransition }),
+        now,
+        progress,
+        schedule,
+      });
+    });
+
   const save = (
+    current: Schedule,
     stored: ScheduleCursor | undefined,
     before: ScheduleCursor,
     progress: Progress,
@@ -550,10 +660,89 @@ export const makeEvaluator = ({
           ...(cursorChanged && stored !== undefined
             ? { expectedCursors: [stored] }
             : {}),
+          ...(progress.expectedOccurrences.length > 0
+            ? { expectedOccurrences: progress.expectedOccurrences }
+            : {}),
+          expectedSchedules: [current],
           maxOccurrencesPerSchedule,
           occurrences: progress.writes,
         });
   };
+
+  const missedEntry = (
+    scheduleId: ScheduleId,
+    at: Instant,
+    now: Instant,
+    willClaimExclusive: boolean
+  ): Effect.Effect<
+    | { readonly expected: ExpectedOccurrence; readonly missed: Occurrence }
+    | undefined,
+    ScheduleError
+  > =>
+    Effect.gen(function* () {
+      const base = occurrenceAt(scheduleId, at);
+      const existing = yield* store.getOccurrence(base.id);
+      if (existing === undefined) {
+        return {
+          expected: { id: base.id, occurrence: null },
+          missed: skipped(base, "misfire", now),
+        };
+      }
+      if (
+        existing.state.kind !== "claimed" ||
+        isInFlight(existing.id, existing.state.lease.owner) ||
+        !(yield* claimStale(existing.state.lease, now))
+      ) {
+        return;
+      }
+      if (willClaimExclusive) {
+        yield* store.releaseClaim(
+          existing.id,
+          existing.state.lease.owner,
+          existing
+        );
+        if ((yield* store.getOccurrence(existing.id)) !== undefined) {
+          return;
+        }
+      }
+      return {
+        expected: {
+          id: base.id,
+          occurrence: willClaimExclusive ? null : existing,
+        },
+        missed: skipped(base, "misfire", now),
+      };
+    });
+
+  const synthesizeMissed = (
+    schedule: Schedule,
+    skippedTimes: readonly Instant[],
+    now: Instant,
+    willClaimExclusive: boolean
+  ): Effect.Effect<
+    {
+      readonly expected: readonly ExpectedOccurrence[];
+      readonly missed: readonly Occurrence[];
+    },
+    ScheduleError
+  > =>
+    Effect.gen(function* () {
+      const missed: Occurrence[] = [];
+      const expected: ExpectedOccurrence[] = [];
+      for (const at of skippedTimes) {
+        const entry = yield* missedEntry(
+          schedule.id,
+          at,
+          now,
+          willClaimExclusive
+        );
+        if (entry !== undefined) {
+          missed.push(entry.missed);
+          expected.push(entry.expected);
+        }
+      }
+      return { expected, missed };
+    });
 
   const advance = (
     schedule: Schedule,
@@ -565,36 +754,50 @@ export const makeEvaluator = ({
     if (nextDueAt === null || now < nextDueAt) {
       return Effect.succeed(progress);
     }
-    const due = dueOccurrences(
-      schedule.cadence,
-      nextDueAt,
-      now,
-      schedule.misfire
-    );
-    const missed = due.skipped.map((at) =>
-      skipped(occurrenceAt(schedule.id, at), "misfire", now)
-    );
-    const advanced: Progress = {
-      cursor: {
-        ...progress.cursor,
-        lastScheduledFor: due.toDispatch ?? due.skipped.at(-1),
-        nextDueAt: due.nextDueAt,
-      },
-      decided: [...progress.decided, ...missed],
-      facts: [...progress.facts, ...missed.map(skippedFact)],
-      writes: [...progress.writes, ...missed],
-    };
-    if (due.toDispatch === null) {
-      return Effect.succeed(advanced);
-    }
-    return dispatchDue(
-      schedule,
-      advanced,
-      due.toDispatch,
-      now,
-      progress,
-      callCache
-    );
+    return Effect.gen(function* () {
+      const due = yield* Effect.try({
+        catch: (error) =>
+          new InvalidCadenceError({
+            cadence: schedule.cadence,
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        try: () =>
+          dueOccurrences(schedule.cadence, nextDueAt, now, schedule.misfire),
+      });
+      const willClaimExclusive =
+        due.toDispatch !== null && schedule.overlap !== "allow";
+      const { expected, missed } = yield* synthesizeMissed(
+        schedule,
+        due.skipped,
+        now,
+        willClaimExclusive
+      );
+      const advanced: Progress = {
+        cancelJobIds: progress.cancelJobIds,
+        cursor: {
+          ...progress.cursor,
+          lastScheduledFor: due.toDispatch ?? due.skipped.at(-1),
+          nextDueAt: due.nextDueAt,
+        },
+        decided: [...progress.decided, ...missed],
+        expectedOccurrences: [...progress.expectedOccurrences, ...expected],
+        facts: [...progress.facts, ...missed.map(skippedFact)],
+        writes: [...progress.writes, ...missed],
+      };
+      if (due.toDispatch === null) {
+        return advanced;
+      }
+      return yield* dispatchDue({
+        callCache,
+        contendedBase: progress,
+        dueTransition: { fromNextDueAt: nextDueAt, toNextDueAt: due.nextDueAt },
+        now,
+        progress: advanced,
+        requireActive: true,
+        schedule,
+        scheduledFor: due.toDispatch,
+      });
+    });
   };
 
   const releaseUncommittedClaims = (
@@ -602,10 +805,10 @@ export const makeEvaluator = ({
     written: ReadonlySet<Occurrence["id"]> = new Set()
   ) =>
     Effect.forEach(
-      [...callCache.claimed].filter(
-        (id) => !(callCache.dispatched.has(id) || written.has(id))
+      [...callCache.claimed.entries()].filter(
+        ([id]) => !(callCache.dispatched.has(id) || written.has(id))
       ),
-      (id) => Effect.ignore(store.releaseClaim(id, self)),
+      ([id, claimed]) => Effect.ignore(store.releaseClaim(id, self, claimed)),
       { discard: true }
     );
 
@@ -618,11 +821,36 @@ export const makeEvaluator = ({
   const cleanupRetriedClaims = (
     callCache: CallDispatchCache,
     writes: readonly Occurrence[],
-    reloadSchedule: boolean
+    retrying: boolean
   ) =>
-    reloadSchedule && callCache.claimed.size > 0
+    retrying && callCache.claimed.size > 0
       ? releaseUncommittedClaims(callCache, new Set(writes.map((o) => o.id)))
       : Effect.void;
+
+  interface FinalizeCommitInput {
+    readonly before: ScheduleCursor;
+    readonly callCache: CallDispatchCache;
+    readonly current: Schedule;
+    readonly now: Instant;
+    readonly progress: Progress;
+    readonly retrying: boolean;
+    readonly stored: ScheduleCursor | undefined;
+  }
+
+  const finalizeCommit = ({
+    before,
+    callCache,
+    current,
+    now,
+    progress,
+    retrying,
+    stored,
+  }: FinalizeCommitInput) =>
+    Effect.gen(function* () {
+      yield* save(current, stored, before, progress, now);
+      yield* cancelSuperseded(progress.cancelJobIds);
+      yield* cleanupRetriedClaims(callCache, progress.writes, retrying);
+    });
 
   const evaluationResult = (
     current: Schedule,
@@ -643,12 +871,10 @@ export const makeEvaluator = ({
     schedule: Schedule,
     now: Instant,
     callCache: CallDispatchCache,
-    reloadSchedule: boolean
+    retrying: boolean
   ) =>
     Effect.gen(function* () {
-      const current = reloadSchedule
-        ? yield* store.getSchedule(schedule.id)
-        : schedule;
+      const current = yield* store.getSchedule(schedule.id);
       const cursor =
         current === undefined ? undefined : yield* store.getCursor(current.id);
       if (current === undefined || cursor === undefined) {
@@ -661,11 +887,18 @@ export const makeEvaluator = ({
           ? yield* advance(current, refreshed, now, callCache)
           : refreshed;
       const progress: Progress =
-        reloadSchedule && callCache.dispatched.size > 0
+        retrying && callCache.dispatched.size > 0
           ? yield* reconcileCachedDispatches(advanced, callCache)
           : advanced;
-      yield* save(cursor, cursor, progress, now);
-      yield* cleanupRetriedClaims(callCache, progress.writes, reloadSchedule);
+      yield* finalizeCommit({
+        before: cursor,
+        callCache,
+        current,
+        now,
+        progress,
+        retrying,
+        stored: cursor,
+      });
       return evaluationResult(current, progress);
     });
 
@@ -673,12 +906,10 @@ export const makeEvaluator = ({
     schedule: Schedule,
     now: Instant,
     callCache: CallDispatchCache,
-    reloadSchedule: boolean
+    retrying: boolean
   ) =>
     Effect.gen(function* () {
-      const current = reloadSchedule
-        ? yield* store.getSchedule(schedule.id)
-        : schedule;
+      const current = yield* store.getSchedule(schedule.id);
       if (current === undefined) {
         return yield* Effect.fail(
           new ScheduleNotFoundError({ id: schedule.id })
@@ -686,155 +917,63 @@ export const makeEvaluator = ({
       }
       const stored = yield* store.getCursor(current.id);
       const cursor = stored ?? { nextDueAt: null, scheduleId: current.id };
-      const progress = yield* dispatchDue(
+      const progress = yield* dispatchDue({
+        callCache,
+        now,
+        progress: yield* refresh(current, cursor),
+        requireActive: false,
+        schedule: current,
+        scheduledFor: now,
+      });
+      yield* finalizeCommit({
+        before: cursor,
+        callCache,
         current,
-        yield* refresh(current, cursor),
         now,
-        now,
-        undefined,
-        callCache
-      );
-      yield* save(stored, cursor, progress, now);
-      yield* cleanupRetriedClaims(callCache, progress.writes, reloadSchedule);
+        progress,
+        retrying,
+        stored,
+      });
       return (
         progress.decided.at(-1) ??
         (yield* store.getOccurrence(occurrenceId(current.id, now)))
       );
     });
 
-  const evaluate = (schedule: Schedule, now: Instant) =>
+  const runRetried = <A>(
+    attemptFn: (
+      callCache: CallDispatchCache,
+      retrying: boolean
+    ) => Effect.Effect<A, ScheduleError>
+  ) =>
     Effect.suspend(() => {
       const callCache: CallDispatchCache = {
-        claimed: new Set(),
+        claimed: new Map(),
         dispatched: new Map(),
+        inFlight: new Map(),
       };
       let attempt = 0;
       return retryingConflicts(
         Effect.suspend(() => {
-          const reloadSchedule = attempt > 0;
+          const retrying = attempt > 0;
           attempt += 1;
-          return evaluateOnce(schedule, now, callCache, reloadSchedule);
+          return attemptFn(callCache, retrying);
         })
-      ).pipe(Effect.tapError(() => releaseUncommittedClaims(callCache)));
+      ).pipe(
+        Effect.tapError(() => releaseUncommittedClaims(callCache)),
+        Effect.ensuring(clearInFlight(callCache))
+      );
     });
 
+  const evaluate = (schedule: Schedule, now: Instant) =>
+    runRetried((callCache, retrying) =>
+      evaluateOnce(schedule, now, callCache, retrying)
+    );
+
   const triggerNow = (schedule: Schedule, now: Instant) =>
-    Effect.suspend(() => {
-      const callCache: CallDispatchCache = {
-        claimed: new Set(),
-        dispatched: new Map(),
-      };
-      let attempt = 0;
-      return retryingConflicts(
-        Effect.suspend(() => {
-          const reloadSchedule = attempt > 0;
-          attempt += 1;
-          return triggerNowOnce(schedule, now, callCache, reloadSchedule);
-        })
-      ).pipe(Effect.tapError(() => releaseUncommittedClaims(callCache)));
-    });
+    runRetried((callCache, retrying) =>
+      triggerNowOnce(schedule, now, callCache, retrying)
+    );
 
   return { evaluate, triggerNow };
 };
-
-export const DEFAULT_CLAIM_TTL_MS = 60_000;
-const DEFAULT_MAX_OCCURRENCES = 100;
-const DEFAULT_SETTLE_POLL_MS = 5000;
-
-const earliest = (one: Instant | undefined, other: Instant | null) =>
-  other === null ? one : Math.min(one ?? other, other);
-
-const upcomingDueAfter = (store: ScheduleStoreService, after: Instant) =>
-  store.nextDueAt === undefined
-    ? Effect.succeed<Instant | null>(null)
-    : Effect.map(store.nextDueAt(after), (upcoming) =>
-        upcoming !== undefined && upcoming > after ? upcoming : null
-      );
-
-export interface EvaluateDueSchedulesOptions {
-  readonly claimTtlMs?: number;
-  readonly dispatch: ScheduleDispatchService;
-  readonly isOwnerGone?: (owner: ProcessIdentity) => boolean;
-  readonly maxOccurrencesPerSchedule?: number;
-  readonly nextEventId?: () => string;
-  readonly now?: Instant;
-  readonly owner?: SchedulerOwner;
-  readonly settlePollMs?: number;
-  readonly signal?: AbortSignal;
-  readonly store: ScheduleStoreService;
-}
-
-export interface ScheduleEvaluationFailure {
-  readonly error: ScheduleError;
-  readonly scheduleId: ScheduleId;
-}
-
-export interface EvaluateDueSchedulesResult {
-  readonly decided: readonly Occurrence[];
-  readonly errors: readonly ScheduleEvaluationFailure[];
-  readonly soonest: Instant | undefined;
-}
-
-export const evaluateDueSchedules = (
-  options: EvaluateDueSchedulesOptions
-): Effect.Effect<EvaluateDueSchedulesResult, ScheduleError> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const self: SchedulerOwner =
-        options.owner ??
-        (yield* Effect.acquireRelease(
-          Effect.sync(() => openInstance(portableProcess())),
-          (instance) => Effect.sync(() => closeInstance(instance))
-        ));
-      const settlePollMs = options.settlePollMs ?? DEFAULT_SETTLE_POLL_MS;
-      const commit = makeStoreCommit(options.store, options.nextEventId);
-      const { evaluate } = makeEvaluator({
-        claimTtlMs: options.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS,
-        commit,
-        dispatch: options.dispatch,
-        isOwnerGone: options.isOwnerGone ?? neverGone,
-        maxOccurrencesPerSchedule:
-          options.maxOccurrencesPerSchedule ?? DEFAULT_MAX_OCCURRENCES,
-        self,
-        store: options.store,
-      });
-      const now = options.now ?? (yield* Clock.currentTimeMillis);
-      const useIndexedDue =
-        options.store.listDueSchedules !== undefined &&
-        options.store.nextDueAt !== undefined;
-      const candidates =
-        useIndexedDue && options.store.listDueSchedules !== undefined
-          ? yield* options.store.listDueSchedules(now)
-          : yield* options.store.listSchedules;
-      const decided: Occurrence[] = [];
-      const errors: ScheduleEvaluationFailure[] = [];
-      let soonest: Instant | undefined;
-      for (const schedule of candidates) {
-        if (options.signal?.aborted) {
-          break;
-        }
-        const result = yield* evaluate(schedule, now).pipe(
-          Effect.catch((error) => {
-            errors.push({ error, scheduleId: schedule.id });
-            return Effect.succeed<Evaluation>({
-              decided: [],
-              nextDueAt: now + settlePollMs,
-              open: false,
-            });
-          })
-        );
-        decided.push(...result.decided);
-        soonest = earliest(soonest, result.nextDueAt);
-        if (result.open) {
-          soonest = earliest(soonest, now + settlePollMs);
-        }
-      }
-      if (useIndexedDue) {
-        soonest = earliest(
-          soonest,
-          yield* upcomingDueAfter(options.store, now)
-        );
-      }
-      return { decided, errors, soonest };
-    })
-  );

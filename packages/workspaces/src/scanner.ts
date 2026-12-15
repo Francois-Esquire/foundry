@@ -1,5 +1,4 @@
 import type {
-  DirectoryEntry,
   EntryStats,
   StorageNode,
   StorageReader,
@@ -9,11 +8,10 @@ import { validateStorageTree } from "@foundry/core/storage";
 import { sha256Hex } from "@foundry/lib/digest";
 import { classifyFile } from "@foundry/lib/file-classification";
 import { byCodeUnit } from "@foundry/lib/ordering";
-import { joinFilesystemPath, lastPathSegment } from "@foundry/lib/paths";
+import { lastPathSegment } from "@foundry/lib/paths";
 import { assertPositiveLimit, awaitWithSignal, isSignalAbort } from "./abort";
 import {
   InvalidWorkspaceInputError,
-  isPermissionError,
   rootIssueFor,
   sourceIssueFor,
   WorkspaceSourceUnavailableError,
@@ -21,7 +19,7 @@ import {
 import type { WorkspaceFileSystem } from "./file-system";
 import type { ObservedFacts } from "./source-adapter";
 import type { WalkedEntry } from "./traverse";
-import { walkValidatedEntries } from "./traverse";
+import { isReservedWorkspacePath, walkValidatedEntries } from "./traverse";
 
 const DEFAULT_SCAN_CONCURRENCY = 16;
 const MULTIPLE_SLASHES = /\/+/g;
@@ -289,60 +287,6 @@ export async function verifyRoot(
       "The Workspace source is no longer a directory",
       { issue: "unavailable" }
     );
-  }
-}
-
-export async function resolveStoredPath(
-  filesystem: Pick<StorageReader, "readDirectory" | "lstat" | "separator">,
-  canonicalRoot: string,
-  relativePath: string,
-  signal?: AbortSignal
-): Promise<string | null> {
-  let absolute = canonicalRoot;
-  for (const segment of relativePath.split("/")) {
-    signal?.throwIfAborted();
-    const direct = joinFilesystemPath(absolute, segment, filesystem.separator);
-    if (await exists(filesystem, direct, signal)) {
-      absolute = direct;
-      continue;
-    }
-
-    let entries: readonly DirectoryEntry[];
-    try {
-      entries = await awaitWithSignal(
-        filesystem.readDirectory(absolute),
-        signal
-      );
-    } catch (error) {
-      if (isSignalAbort(error, signal) || isPermissionError(error)) {
-        throw error;
-      }
-      return null;
-    }
-    const spelled = entries.find(
-      (entry) => entry.name.normalize("NFC") === segment
-    );
-    if (!spelled) {
-      return null;
-    }
-    absolute = joinFilesystemPath(absolute, spelled.name, filesystem.separator);
-  }
-  return absolute;
-}
-
-async function exists(
-  filesystem: Pick<StorageReader, "lstat">,
-  path: string,
-  signal?: AbortSignal
-): Promise<boolean> {
-  try {
-    await awaitWithSignal(filesystem.lstat(path), signal);
-    return true;
-  } catch (error) {
-    if (isSignalAbort(error, signal) || isPermissionError(error)) {
-      throw error;
-    }
-    return false;
   }
 }
 
@@ -633,6 +577,7 @@ function factsOf(tree: StorageTree): ObservedFacts[] {
     throw new WorkspaceSourceUnavailableError("Invalid source tree", { cause });
   }
   return Object.entries(tree)
+    .filter(([path]) => !isReservedWorkspacePath(path))
     .sort(byCodeUnit(([path]) => path))
     .map(([path, node]): ObservedFacts => {
       if (node.type !== "file") {

@@ -278,13 +278,18 @@ export class Sessions {
       return Promise.reject(error);
     }
     return this.#mutation(async (store) => {
-      const current = await store.getMessage(id);
-      if (!current) {
+      const initial = await store.getMessage(id);
+      if (!initial) {
         throw new MessageNotFoundError(id);
       }
-      const session = await store.getSession(current.sessionId);
+      const session = await store.getSession(initial.sessionId);
       if (!session) {
-        throw new SessionNotFoundError(current.sessionId);
+        throw new SessionNotFoundError(initial.sessionId);
+      }
+      const current =
+        store.transaction === undefined ? await store.getMessage(id) : initial;
+      if (!current) {
+        throw new MessageNotFoundError(id);
       }
       const next = keptMessage(
         patchSessionMessage(current, taken, this.#clock()),
@@ -303,7 +308,10 @@ export class Sessions {
     });
   }
 
-  summarize(input: SummarizeInput): Promise<SummarizeResult | null> {
+  summarize(
+    input: SummarizeInput,
+    verifyFold?: (fold: readonly SessionMessage[]) => boolean
+  ): Promise<SummarizeResult | null> {
     const { messageId, sessionId } = input;
     let summary: SessionMessage;
     try {
@@ -332,7 +340,10 @@ export class Sessions {
       }
       const messages = await listFoldHistory(store, sessionId, messageId);
       const fold = foldSet(messages, messageId);
-      if (fold.length === 0) {
+      if (
+        fold.length === 0 ||
+        (verifyFold !== undefined && !verifyFold(fold))
+      ) {
         return null;
       }
       const now = this.#clock();

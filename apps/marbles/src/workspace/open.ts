@@ -192,6 +192,7 @@ async function loadSource(
         ...(exclude === undefined ? {} : { exclude }),
         ...(include === undefined ? {} : { include }),
       });
+      session.prepare?.(selected);
 
       for (const file of selected) {
         const real = realPathOf(file);
@@ -208,7 +209,9 @@ async function loadSource(
       return loaded;
     });
     catalog.collect(modules);
-    catalog.validate();
+    for (const warning of catalog.validate()) {
+      print(`[source] warning: ${warning}`);
+    }
     warnUnexported(configPath, catalog, created, locked, print);
   } catch (error) {
     catalog.reset();

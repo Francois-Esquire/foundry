@@ -79,6 +79,9 @@ export async function applyMigrations(
         ? shipped
         : state.missing) {
         for (const statement of migration.sql) {
+          if (UNIQUE_TASKS_SCOPE_PATH.test(statement)) {
+            await repairDuplicateTaskPaths(tx);
+          }
           await tx.run(sql.raw(statement));
         }
         await tx.run(
@@ -121,9 +124,216 @@ async function appliedMigrations(
     return;
   }
   const rows = await database.values<[string, number]>(
-    sql`SELECT hash, created_at FROM ${sql.identifier(APPLIED)} ORDER BY created_at, rowid`
+    sql`SELECT hash, created_at FROM ${sql.identifier(APPLIED)} ORDER BY rowid`
   );
   return rows.map((row) => ({ hash: String(row[0]), when: Number(row[1]) }));
+}
+
+const UNIQUE_TASKS_SCOPE_PATH =
+  /create\s+unique\s+index\s+(?:if\s+not\s+exists\s+)?(?:[`"[\w]+[`"\]]?\s+)?on\s+[`"[]?tasks[`"\]]?\s*\(\s*[`"[]?scope[`"\]]?\s*,\s*[`"[]?path[`"\]]?\s*\)/i;
+const PATH_SEGMENT_WIDTH = 6;
+const MAX_PATH_SEGMENT = 36 ** PATH_SEGMENT_WIDTH - 1;
+const PATH_SEGMENT_RE = /^[0-9a-z]{6}$/;
+
+interface TaskPathRow {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly path: string;
+}
+
+function parseSegment(segment: string): number {
+  if (!PATH_SEGMENT_RE.test(segment)) {
+    return 0;
+  }
+  const value = Number.parseInt(segment, 36);
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_PATH_SEGMENT
+    ? value
+    : 0;
+}
+
+function formatSegment(value: number): string {
+  return value.toString(36).padStart(PATH_SEGMENT_WIDTH, "0");
+}
+
+function allocateNextPath(
+  prefix: string,
+  allocated: ReadonlySet<string>,
+  reserved: ReadonlySet<string>,
+  hint: number
+): { readonly nextHint: number; readonly path: string } {
+  const start = hint >= 1 && hint <= MAX_PATH_SEGMENT ? hint : 1;
+  for (let candidate = start; candidate <= MAX_PATH_SEGMENT; candidate += 1) {
+    const path = `${prefix}${formatSegment(candidate)}`;
+    if (!(allocated.has(path) || reserved.has(path))) {
+      return { nextHint: candidate + 1, path };
+    }
+  }
+  for (let candidate = 1; candidate < start; candidate += 1) {
+    const path = `${prefix}${formatSegment(candidate)}`;
+    if (!(allocated.has(path) || reserved.has(path))) {
+      return { nextHint: candidate + 1, path };
+    }
+  }
+  throw new Error(
+    `cannot repair duplicate task paths under prefix "${prefix}": segment space exhausted`
+  );
+}
+
+function desiredPathFor(
+  row: TaskPathRow,
+  parentOldPath: string | undefined,
+  parentNewPath: string
+): string {
+  if (parentNewPath === "") {
+    return row.path;
+  }
+  if (
+    parentOldPath !== undefined &&
+    row.path.startsWith(parentOldPath) &&
+    row.path.length > parentOldPath.length
+  ) {
+    return `${parentNewPath}${row.path.slice(parentOldPath.length)}`;
+  }
+  const suffix =
+    row.path.length >= PATH_SEGMENT_WIDTH
+      ? row.path.slice(-PATH_SEGMENT_WIDTH)
+      : formatSegment(1);
+  return `${parentNewPath}${suffix}`;
+}
+
+function repairScopeTaskPaths(
+  rows: readonly TaskPathRow[]
+): readonly { readonly id: string; readonly path: string }[] {
+  const byId = new Map(rows.map((row) => [row.id, row] as const));
+  const childrenByParent = new Map<string | null, TaskPathRow[]>();
+  for (const row of rows) {
+    const key =
+      row.parentId !== null && byId.has(row.parentId) ? row.parentId : null;
+    const list = childrenByParent.get(key) ?? [];
+    list.push(row);
+    childrenByParent.set(key, list);
+  }
+  const reserved = new Set(rows.map((row) => row.path));
+  const allocated = new Set<string>();
+  const finalPaths = new Map<string, string>();
+  const updates: { readonly id: string; readonly path: string }[] = [];
+  const nextHintByPrefix = new Map<string, number>();
+
+  const maxSegmentForPrefix = (
+    siblings: readonly TaskPathRow[],
+    prefix: string,
+    parentOldPath: string | undefined
+  ): number => {
+    const cached = nextHintByPrefix.get(prefix);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let max = 0;
+    for (const sibling of siblings) {
+      const candidate = desiredPathFor(sibling, parentOldPath, prefix);
+      if (
+        candidate.startsWith(prefix) &&
+        candidate.length === prefix.length + PATH_SEGMENT_WIDTH
+      ) {
+        max = Math.max(max, parseSegment(candidate.slice(prefix.length)));
+      }
+    }
+    return max + 1;
+  };
+
+  const assignGroup = (
+    siblings: readonly TaskPathRow[],
+    parentOldPath: string | undefined,
+    parentNewPath: string
+  ): void => {
+    for (const row of siblings) {
+      const desired = desiredPathFor(row, parentOldPath, parentNewPath);
+      let nextPath: string;
+      if (
+        desired.length > 0 &&
+        !allocated.has(desired) &&
+        (desired === row.path || !reserved.has(desired))
+      ) {
+        nextPath = desired;
+      } else {
+        const hint = maxSegmentForPrefix(
+          siblings,
+          parentNewPath,
+          parentOldPath
+        );
+        const picked = allocateNextPath(
+          parentNewPath,
+          allocated,
+          reserved,
+          hint
+        );
+        nextHintByPrefix.set(parentNewPath, picked.nextHint);
+        nextPath = picked.path;
+      }
+      allocated.add(nextPath);
+      reserved.add(nextPath);
+      finalPaths.set(row.id, nextPath);
+      if (nextPath !== row.path) {
+        updates.push({ id: row.id, path: nextPath });
+      }
+    }
+  };
+
+  const queue: (string | null)[] = [null];
+  for (const parentId of queue) {
+    const siblings = childrenByParent.get(parentId);
+    if (siblings === undefined || siblings.length === 0) {
+      continue;
+    }
+    const parentOldPath =
+      parentId === null ? undefined : byId.get(parentId)?.path;
+    const parentNewPath =
+      parentId === null ? "" : (finalPaths.get(parentId) ?? "");
+    assignGroup(siblings, parentOldPath, parentNewPath);
+    for (const child of siblings) {
+      queue.push(child.id);
+    }
+  }
+
+  const unvisited = rows.filter((row) => !finalPaths.has(row.id));
+  if (unvisited.length > 0) {
+    assignGroup(unvisited, undefined, "");
+  }
+
+  return updates;
+}
+
+async function repairDuplicateTaskPaths(
+  database: StoreDatabase
+): Promise<void> {
+  const [table] = await database.values(
+    sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'`
+  );
+  if (table === undefined) {
+    return;
+  }
+  const duplicateScopes = await database.values<[string]>(
+    sql`SELECT DISTINCT scope FROM tasks GROUP BY scope, path HAVING count(*) > 1 ORDER BY scope`
+  );
+  if (duplicateScopes.length === 0) {
+    return;
+  }
+  for (const scopeRow of duplicateScopes) {
+    const scope = String(scopeRow[0]);
+    const rawRows = await database.values<[string, string | null, string]>(
+      sql`SELECT id, parent_id, path FROM tasks WHERE scope = ${scope} ORDER BY position ASC, created_at ASC, id ASC`
+    );
+    const rows: TaskPathRow[] = rawRows.map((row) => ({
+      id: String(row[0]),
+      parentId: row[1] === null ? null : String(row[1]),
+      path: String(row[2]),
+    }));
+    for (const update of repairScopeTaskPaths(rows)) {
+      await database.run(
+        sql`UPDATE tasks SET path = ${update.path} WHERE id = ${update.id}`
+      );
+    }
+  }
 }
 
 function stamp(when: number): string {

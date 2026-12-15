@@ -7,73 +7,39 @@ import type {
   CopyOnWriteStageOptions,
   StagedCopyOnWrite,
 } from "@foundry/sandbox";
-import {
-  DEFAULT_SANDBOX_WORKING_DIRECTORY,
-  SandboxError,
-} from "@foundry/sandbox";
+import { SandboxError } from "@foundry/sandbox";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
-import { SANDBOX_PERSISTENT } from "~/lib/definitions/handles";
 import type {
-  ImageSandbox,
-  PersistentSandboxMeta,
   SandboxDefinition,
   Sandboxes,
   SandboxHandle,
   SandboxSpec,
 } from "~/lib/definitions/types";
 import { executionArgs } from "~/lib/durable/execution";
+import {
+  assertNotPersistentWorktreeMount,
+  assertValidCowSpec,
+  MOUNT_ACCESS_LABEL,
+  type MountDirs,
+  mountSource,
+  PERSISTENT_ACCESS_LABEL,
+  PERSISTENT_KEY_LABEL,
+  PERSISTENT_MOUNT_LABEL,
+  PERSISTENT_SPEC_LABEL,
+  parseRowSpec,
+  persistentMetaOf,
+  persistentRowMatchesSpec,
+  persistentSpecHash,
+  resolvedAccessFor,
+  resolveMountTag,
+  WORKSPACE_TARGET,
+} from "~/lib/managers/sandbox-policy";
 import { workingDirectory } from "~/lib/runs/scope";
 
-const MOUNT_ACCESS_LABEL = "marbles.mount.access";
-const PERSISTENT_ACCESS_LABEL = "marbles.persistent.access";
-const PERSISTENT_KEY_LABEL = "marbles.persistent";
-const PERSISTENT_MOUNT_LABEL = "marbles.persistent.mount";
 const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
   "running",
   "paused",
 ]);
-
-function resolvedAccessFor(
-  sandbox: SandboxDefinition | SandboxSpec
-): "none" | "read-write" | "read-only" | "copy-on-write" {
-  if ("files" in sandbox || sandbox.mount === "none") {
-    return "none";
-  }
-  return sandbox.access ?? "read-write";
-}
-
-function assertValidCowSpec(
-  sandbox: SandboxDefinition | SandboxSpec,
-  persistent: boolean
-): void {
-  if (resolvedAccessFor(sandbox) !== "copy-on-write") {
-    return;
-  }
-  if (persistent) {
-    throw new Error(
-      'persistent sandbox cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or a non-persistent sandbox template'
-    );
-  }
-  if (sandbox.lifetime?.whenReleased === "keep") {
-    throw new Error(
-      'sandbox with lifetime.whenReleased: "keep" cannot use access: "copy-on-write"; use access: "read-write" or "read-only", or lifetime.whenReleased: "stop"'
-    );
-  }
-}
-
-export function persistentMetaOf(
-  sandbox: SandboxDefinition | SandboxSpec
-): PersistentSandboxMeta | undefined {
-  const meta: unknown = Reflect.get(sandbox, SANDBOX_PERSISTENT);
-  if (
-    typeof meta === "object" &&
-    meta !== null &&
-    typeof (meta as PersistentSandboxMeta).key === "string"
-  ) {
-    return meta as PersistentSandboxMeta;
-  }
-  return undefined;
-}
 
 type WorkspaceMaterializer = (
   container: Container,
@@ -94,57 +60,7 @@ export interface SandboxesDeps {
   readonly workspaceMaterialization?: WorkspaceMaterialization;
 }
 
-const WORKSPACE_TARGET = DEFAULT_SANDBOX_WORKING_DIRECTORY;
 const KIND = "sandboxes.start";
-
-export interface MountDirs {
-  readonly cwd: string;
-  readonly root: string;
-}
-
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
-
-function normalizePosix(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push("..");
-      }
-    } else {
-      segments.push(segment);
-    }
-  }
-  const joined = segments.join("/");
-  if (absolute) {
-    return `/${joined}`;
-  }
-  return joined || ".";
-}
-
-function resolveMountPath(root: string, target: string): string {
-  const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
-  return normalizePosix(raw.replaceAll("\\", "/"));
-}
-
-function mountSource(spec: ImageSandbox, dirs: MountDirs): string {
-  if (spec.mount === undefined || spec.mount === "." || spec.mount === "none") {
-    return dirs.cwd;
-  }
-  return resolveMountPath(dirs.root, spec.mount.path);
-}
 
 export function guestFiles(
   files: Readonly<Record<string, string>>
@@ -359,33 +275,6 @@ export interface SharedSandboxOptions {
   readonly write?: () => ((value: unknown) => void) | undefined;
 }
 
-interface ParsedRowMount {
-  readonly access?: string;
-  readonly id?: string;
-}
-
-function parseRowSpec(specJson: string): {
-  readonly labels: Readonly<Record<string, string>>;
-  readonly mounts: readonly ParsedRowMount[];
-} {
-  try {
-    const parsed = JSON.parse(specJson) as {
-      readonly labels?: Readonly<Record<string, string>>;
-      readonly mounts?: readonly ParsedRowMount[];
-    };
-    return {
-      labels: parsed.labels ?? {},
-      mounts: Array.isArray(parsed.mounts) ? parsed.mounts : [],
-    };
-  } catch {
-    return { labels: {}, mounts: [] };
-  }
-}
-
-function labelsOfRow(specJson: string): Readonly<Record<string, string>> {
-  return parseRowSpec(specJson).labels;
-}
-
 interface StagedMountEntry {
   handles: number;
   readonly staged: StagedCopyOnWrite;
@@ -457,25 +346,45 @@ export class SandboxesManager implements Sandboxes {
     return containers.open(id, signal);
   }
 
+  #validateStart(
+    sandbox: SandboxDefinition | SandboxSpec,
+    overrideMountSource?: string
+  ) {
+    const { root } = this.#deps;
+    const dirs: MountDirs = {
+      cwd: overrideMountSource ?? workingDirectory(root),
+      root,
+    };
+    const persistent = persistentMetaOf(sandbox);
+    const resolvedMount = resolveMountTag(sandbox, dirs, overrideMountSource);
+    const resolvedAccess = resolvedAccessFor(sandbox);
+    assertValidCowSpec(sandbox, persistent !== undefined);
+    assertNotPersistentWorktreeMount(persistent !== undefined, resolvedMount);
+    return { dirs, persistent, resolvedAccess, resolvedMount };
+  }
+
   async #findPersistent(
     containers: Containers,
+    sandbox: SandboxDefinition | SandboxSpec,
     key: string,
     mountTag: string,
-    accessTag: string
+    accessTag: string,
+    specHash: string
   ): Promise<string | undefined> {
     const rows = await containers.list();
     for (const row of rows) {
       if (!REUSABLE_ROW_STATUSES.has(row.status)) {
         continue;
       }
-      const labels = labelsOfRow(row.spec);
-      const rowAccess =
-        labels[PERSISTENT_ACCESS_LABEL] ??
-        (mountTag === "none" ? "none" : "read-write");
       if (
-        labels[PERSISTENT_KEY_LABEL] === key &&
-        labels[PERSISTENT_MOUNT_LABEL] === mountTag &&
-        rowAccess === accessTag
+        persistentRowMatchesSpec(
+          parseRowSpec(row.spec),
+          sandbox,
+          key,
+          mountTag,
+          accessTag,
+          specHash
+        )
       ) {
         return row.id;
       }
@@ -492,14 +401,17 @@ export class SandboxesManager implements Sandboxes {
       readonly overrideMountSource?: string;
       readonly resolvedAccess: string;
       readonly resolvedMount: string;
+      readonly specHash: string;
       readonly workspaceMaterialization?: WorkspaceMaterialization;
     }
   ): Promise<Container> {
     const existingId = await this.#findPersistent(
       containers,
+      sandbox,
       options.key,
       options.resolvedMount,
-      options.resolvedAccess
+      options.resolvedAccess,
+      options.specHash
     );
     if (existingId !== undefined) {
       try {
@@ -515,6 +427,7 @@ export class SandboxesManager implements Sandboxes {
         [PERSISTENT_ACCESS_LABEL]: options.resolvedAccess,
         [PERSISTENT_KEY_LABEL]: options.key,
         [PERSISTENT_MOUNT_LABEL]: options.resolvedMount,
+        [PERSISTENT_SPEC_LABEL]: options.specHash,
       },
       ...(options.overrideMountSource === undefined
         ? {}
@@ -536,11 +449,12 @@ export class SandboxesManager implements Sandboxes {
       readonly resolvedAccess: string;
       readonly resolvedMount: string;
       readonly signal?: AbortSignal;
+      readonly specHash: string;
       readonly workspaceMaterialization?: WorkspaceMaterialization;
     }
   ): Promise<Container> {
     options.signal?.throwIfAborted();
-    const cacheKey = `${options.key}\0${options.resolvedMount}\0${options.resolvedAccess}`;
+    const cacheKey = `${options.key}\0${options.resolvedMount}\0${options.resolvedAccess}\0${options.specHash}`;
     let entry = this.#persistentPending.get(cacheKey);
     if (entry === undefined) {
       const created: PendingPersistentBoot = {
@@ -551,6 +465,7 @@ export class SandboxesManager implements Sandboxes {
             : { overrideMountSource: options.overrideMountSource }),
           resolvedAccess: options.resolvedAccess,
           resolvedMount: options.resolvedMount,
+          specHash: options.specHash,
           ...(options.workspaceMaterialization === undefined
             ? {}
             : { workspaceMaterialization: options.workspaceMaterialization }),
@@ -595,17 +510,10 @@ export class SandboxesManager implements Sandboxes {
     signal?: AbortSignal,
     overrideMountSource?: string
   ): Promise<Container> {
-    const { root, workspaceMaterialization } = this.#deps;
+    const { workspaceMaterialization } = this.#deps;
+    const { dirs, persistent, resolvedAccess, resolvedMount } =
+      this.#validateStart(sandbox, overrideMountSource);
     const containers = await this.containers();
-    const dirs = { cwd: overrideMountSource ?? workingDirectory(root), root };
-    const persistent = persistentMetaOf(sandbox);
-    const resolvedMount =
-      "files" in sandbox || sandbox.mount === "none"
-        ? "none"
-        : (overrideMountSource ?? mountSource(sandbox, dirs));
-    const resolvedAccess = resolvedAccessFor(sandbox);
-
-    assertValidCowSpec(sandbox, persistent !== undefined);
 
     if (persistent !== undefined) {
       return await this.#acquirePersistent(sandbox, containers, dirs, {
@@ -614,6 +522,7 @@ export class SandboxesManager implements Sandboxes {
         resolvedAccess,
         resolvedMount,
         ...(signal === undefined ? {} : { signal }),
+        specHash: persistentSpecHash(sandbox, resolvedMount, resolvedAccess),
         ...(workspaceMaterialization === undefined
           ? {}
           : { workspaceMaterialization }),
@@ -812,29 +721,39 @@ export class SandboxesManager implements Sandboxes {
     if (requestedAccess === "copy-on-write") {
       return this.#staged.has(rowId);
     }
-    const { labels, mounts } = parseRowSpec(specJson);
+    const parsed = parseRowSpec(specJson);
+    const { labels, mounts } = parsed;
     const logicalAccess =
       labels[MOUNT_ACCESS_LABEL] ?? labels[PERSISTENT_ACCESS_LABEL];
     if (logicalAccess !== undefined && logicalAccess !== requestedAccess) {
       return false;
     }
-    const workspaceMount = mounts.find((m) => m.id === "workspace");
-    if (requestedAccess === "none") {
-      return workspaceMount === undefined;
-    }
     const persistent = persistentMetaOf(sandbox);
     if (persistent !== undefined) {
       const { root } = this.#deps;
       const dirs = { cwd: overrideMountSource ?? workingDirectory(root), root };
-      const expectedMount = overrideMountSource ?? mountSource(sandbox, dirs);
-      const rowAccess = labels[PERSISTENT_ACCESS_LABEL] ?? "read-write";
+      const expectedMount = resolveMountTag(sandbox, dirs, overrideMountSource);
+      const expectedSpecHash = persistentSpecHash(
+        sandbox,
+        expectedMount,
+        requestedAccess
+      );
       if (
-        labels[PERSISTENT_KEY_LABEL] !== persistent.key ||
-        labels[PERSISTENT_MOUNT_LABEL] !== expectedMount ||
-        rowAccess !== requestedAccess
+        !persistentRowMatchesSpec(
+          parsed,
+          sandbox,
+          persistent.key,
+          expectedMount,
+          requestedAccess,
+          expectedSpecHash
+        )
       ) {
         return false;
       }
+    }
+    const workspaceMount = mounts.find((m) => m.id === "workspace");
+    if (requestedAccess === "none") {
+      return workspaceMount === undefined;
     }
     if (workspaceMount !== undefined) {
       return (workspaceMount.access ?? "read-write") === requestedAccess;
@@ -842,37 +761,49 @@ export class SandboxesManager implements Sandboxes {
     return requestedAccess === "read-write";
   }
 
+  async #tryReopenRecorded(
+    containers: Containers,
+    recordedId: string,
+    sandbox: SandboxDefinition | SandboxSpec,
+    signal?: AbortSignal,
+    overrideMountSource?: string
+  ): Promise<Container | undefined> {
+    const row = await containers.get(recordedId);
+    if (
+      row === null ||
+      !REUSABLE_ROW_STATUSES.has(row.status) ||
+      !this.#recordedRowMatches(row.id, row.spec, sandbox, overrideMountSource)
+    ) {
+      return undefined;
+    }
+    try {
+      const container = await containers.open(recordedId, signal);
+      this.#started.add(container.id);
+      return container;
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
   async startShared(
     sandbox: SandboxDefinition | SandboxSpec,
     options: SharedSandboxOptions
   ): Promise<{ readonly containerId: string; readonly handle: SandboxHandle }> {
     const signal = options.signal();
-    const persistent = persistentMetaOf(sandbox);
-    assertValidCowSpec(sandbox, persistent !== undefined);
+    this.#validateStart(sandbox, options.overrideMountSource);
     let container: Container | undefined;
     if (options.recordedId !== undefined) {
       const containers = await this.containers();
-      const row = await containers.get(options.recordedId);
-      if (
-        row !== null &&
-        REUSABLE_ROW_STATUSES.has(row.status) &&
-        this.#recordedRowMatches(
-          row.id,
-          row.spec,
-          sandbox,
-          options.overrideMountSource
-        )
-      ) {
-        try {
-          container = await containers.open(options.recordedId, signal);
-          this.#started.add(container.id);
-        } catch (error) {
-          if (signal?.aborted) {
-            throw error;
-          }
-          container = undefined;
-        }
-      }
+      container = await this.#tryReopenRecorded(
+        containers,
+        options.recordedId,
+        sandbox,
+        signal,
+        options.overrideMountSource
+      );
     }
     container ??= await this.#start(
       sandbox,
@@ -932,16 +863,21 @@ export class SandboxesManager implements Sandboxes {
         const args = executionArgs(fallback);
         const { frame, scope } = args;
         const { signal } = frame;
+        this.#validateStart(sandbox);
         const { key } = scope.claim(frame, KIND);
-        await this.containers();
+        const containers = await this.containers();
         const recorded = scope.ledger.get<string>(key);
         if (recorded !== undefined && this.#started.has(recorded)) {
-          const reopened = await this.#open(recorded, signal).catch(() => {
-            scope.ledger.set(key, undefined);
-          });
+          const reopened = await this.#tryReopenRecorded(
+            containers,
+            recorded,
+            sandbox,
+            signal
+          );
           if (reopened !== undefined) {
             return attach(reopened, args, signal);
           }
+          scope.ledger.set(key, undefined);
         }
         const container = await this.#start(sandbox, signal);
         const handle = await attach(container, args, signal);

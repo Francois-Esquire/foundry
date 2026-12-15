@@ -55,7 +55,10 @@ it("a retiring engine finishes its running run untouched, and the next engine an
     await linger.promise;
     return "lingered";
   });
-  const old = await generation({ collect: [release, lingerStep] });
+  const old = await generation({
+    collect: [release, lingerStep],
+    pools: { default: 2 },
+  });
   const suspended = await old.engine.launch<boolean>("release", {});
   suspended.result.catch(() => undefined);
   const running = await old.engine.launch<string>("linger", {});
@@ -64,7 +67,10 @@ it("a retiring engine finishes its running run untouched, and the next engine an
       expect((await storedRun(state, suspended.id))?.status).toBe("suspended"),
     ACROSS
   );
-  const next = await generation({ collect: [release, lingerStep] });
+  const next = await generation({
+    collect: [release, lingerStep],
+    pools: { default: 2 },
+  });
   const { ended } = await old.engine.retire(thisProcess());
 
   const question = (await next.engine.feed()).find(

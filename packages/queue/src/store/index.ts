@@ -5,6 +5,7 @@ import type {
   Job,
   JobFilter,
   JobId,
+  PoolName,
   QueueEvent,
   Run,
   RunFilter,
@@ -18,7 +19,14 @@ import type {
 
 export type ExpectedRevision<Id extends string> = ExpectedRevisionEntry<Id>;
 
+export interface ExpectedPoolCapacity {
+  readonly limit: number;
+  readonly pool: PoolName;
+}
+
 export interface ExpectedRevisions {
+  readonly poolCapacity?: readonly ExpectedPoolCapacity[];
+  readonly poolsAbsent?: readonly PoolName[];
   readonly runs?: readonly ExpectedRevision<RunId>[];
   readonly suspensions?: readonly ExpectedRevision<SuspensionId>[];
 }

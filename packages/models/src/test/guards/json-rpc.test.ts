@@ -623,4 +623,86 @@ describe("JsonRpcPeer guards", () => {
     ).rejects.toThrow("Pi stdin transport failed.");
     pi.close();
   });
+
+  it("detaches server-to-client request handlers from serial notification delivery without reordering notifications", async () => {
+    const fake = createFakePeerProcess();
+    const firstReqStarted = Promise.withResolvers<void>();
+    const releaseFirstReq = Promise.withResolvers<void>();
+    const releaseFirstNote = Promise.withResolvers<void>();
+    const events: string[] = [];
+
+    const peer = new JsonRpcPeer(fake.child, {
+      label: "Concurrent peer",
+      onMessage: async (method, params, id) => {
+        if (id === "req-slow") {
+          events.push("req-slow:start");
+          firstReqStarted.resolve();
+          await releaseFirstReq.promise;
+          events.push("req-slow:end");
+          await peer.respond(id, { ok: true });
+          return;
+        }
+        if (id === "req-fast") {
+          events.push("req-fast");
+          await peer.respond(id, { fast: true });
+          return;
+        }
+        const seq = String(params.seq ?? "");
+        events.push(`note:${method}:${seq}:start`);
+        if (seq === "1") {
+          await releaseFirstNote.promise;
+        }
+        events.push(`note:${method}:${seq}:end`);
+      },
+      signal: new AbortController().signal,
+    });
+
+    fake.emitStdout(
+      `${JSON.stringify({ id: "req-slow", method: "tool/call", params: {} })}\n`
+    );
+    await firstReqStarted.promise;
+
+    fake.emitStdout(
+      `${JSON.stringify({ method: "status", params: { seq: 1 } })}\n`
+    );
+    fake.emitStdout(
+      `${JSON.stringify({ method: "status", params: { seq: 2 } })}\n`
+    );
+    fake.emitStdout(
+      `${JSON.stringify({ id: "req-fast", method: "tool/call", params: {} })}\n`
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        events,
+        "first notification starts while slow request is blocked"
+      ).toContain("note:status:1:start");
+    });
+    expect(
+      events,
+      "second notification waits for first notification in serial order"
+    ).not.toContain("note:status:2:start");
+
+    releaseFirstNote.resolve();
+    await vi.waitFor(() => {
+      expect(
+        events,
+        "notifications complete in order and second request runs while first request is still blocked"
+      ).toEqual([
+        "req-slow:start",
+        "note:status:1:start",
+        "note:status:1:end",
+        "note:status:2:start",
+        "note:status:2:end",
+        "req-fast",
+      ]);
+    });
+
+    releaseFirstReq.resolve();
+    await vi.waitFor(() => {
+      expect(events).toContain("req-slow:end");
+    });
+    peer.close();
+    await peer.settled;
+  });
 });

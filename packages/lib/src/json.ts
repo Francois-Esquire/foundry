@@ -42,7 +42,14 @@ function canonicalize(value: unknown, seen: WeakSet<object>): string {
 
   try {
     if (Array.isArray(value)) {
-      return `[${value.map((item) => canonicalize(item, seen)).join(",")}]`;
+      const items = new Array<string>(value.length);
+      for (let index = 0; index < value.length; index += 1) {
+        items[index] =
+          !Object.hasOwn(value, index) || value[index] === undefined
+            ? "null"
+            : canonicalize(value[index], seen);
+      }
+      return `[${items.join(",")}]`;
     }
 
     const proto: unknown = Object.getPrototypeOf(value);

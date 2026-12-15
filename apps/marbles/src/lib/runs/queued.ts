@@ -6,7 +6,7 @@ import type { BaseContext } from "@foundry/workflows/executable";
 import type { Executions } from "~/lib/executions";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedEntry } from "~/lib/feed";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { FeedRouter } from "~/lib/feed/route";
 import { feedRouter } from "~/lib/feed/route";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -40,6 +40,7 @@ export interface QueuedWorkflowsOptions {
   readonly pools: readonly ConcurrencyPool[];
   readonly print: (line: string) => void;
   readonly registered: (name: string) => boolean;
+  readonly retiring?: () => boolean;
   readonly scopes: RunScopes;
   readonly state: string | undefined;
   readonly store: QueueStoreService;
@@ -103,11 +104,13 @@ export class QueuedWorkflows {
       queue: this.queue,
     });
     this.#followed = new FollowedRuns({
+      durable,
       executions,
       ...(liveness === undefined ? {} : { liveness }),
       ...(outputSink === undefined ? {} : { outputSink }),
       print,
       queue: this.queue,
+      ...(options.retiring === undefined ? {} : { retiring: options.retiring }),
       router: this.#router,
       scopes,
       state,
@@ -178,8 +181,12 @@ export class QueuedWorkflows {
     await this.#router.cancelWith(record.step, runId, cancelRun);
   }
 
-  answer(entryId: string, answer: FeedAnswer): Promise<void> {
-    return this.#router.answer(entryId, answer);
+  answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void> {
+    return this.#router.answer(entryId, answer, options);
   }
 
   following(runId: string): boolean {

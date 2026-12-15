@@ -324,6 +324,14 @@ describe("the toolkit on a virtual sandbox", () => {
       await run("glob", { path: "/", pattern: "workspace/README.md" }),
       "glob from the root"
     ).toBe("README.md");
+    expect(
+      await run("glob", { path: "link", pattern: "*.ts" }),
+      "glob computes prefix from resolvedBase after resolvePath rewrite"
+    ).toBe("src/a.ts");
+    expect(
+      await grep({ glob: "*.ts", pattern: "definitely_absent_token" }),
+      "grep with fileGlob and no matches returns No matches found."
+    ).toBe("No matches found.");
     expect(asked.slice(0, 2), "the path policy sees resolved paths").toEqual([
       ["/workspace/src/a.ts", false],
       ["/workspace/src/a.ts", false],

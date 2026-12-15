@@ -1,8 +1,8 @@
-import type { HarnessPermissionProfile } from "@foundry/agents/harness";
 import type { WorkspaceGit, WorkspaceWorktree } from "@foundry/workspaces";
 import { ambient } from "~/lib/async-context";
 import type {
   ExecutionConfig,
+  PermissionProfile,
   SandboxDefinition,
   SandboxHandle,
   SandboxPolicy,
@@ -11,8 +11,8 @@ import type {
   WorktreeCleanup,
   WorktreePolicy,
 } from "~/lib/definitions/types";
+import { persistentMetaOf } from "~/lib/managers/sandbox-policy";
 import type { SandboxesManager } from "~/lib/managers/sandboxes";
-import { persistentMetaOf } from "~/lib/managers/sandboxes";
 import type { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { Ledger } from "~/lib/runs/ledger";
 
@@ -97,7 +97,9 @@ function sandboxIdOf(
 export interface RunEnvironmentDeps {
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
+  readonly kind?: "step" | "workflow";
   readonly ledger: Ledger;
+  readonly legacyPath?: readonly string[];
   readonly name: string;
   readonly parent?: RunEnvironment;
   readonly path: readonly string[];
@@ -112,7 +114,7 @@ export interface RunEnvironment {
   readonly cwd: string;
   dispose(outcome: EnvironmentOutcome): Promise<void>;
   prepare(): Promise<void>;
-  readonly profile: HarnessPermissionProfile | undefined;
+  readonly profile: PermissionProfile | undefined;
   sandbox(): Promise<SandboxHandle | null>;
   readonly sandboxConfigured: boolean;
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
@@ -157,7 +159,7 @@ interface ResolvedPolicy {
   readonly inheritsWorktree: boolean;
   readonly ownSandboxSpec: SandboxDefinition | SandboxSpec | null;
   readonly ownWorktreePolicy: WorktreePolicy | null;
-  readonly profile: HarnessPermissionProfile | undefined;
+  readonly profile: PermissionProfile | undefined;
   readonly sandboxGloballyDisabled: boolean;
   readonly workspaceRoot: string;
 }
@@ -207,6 +209,7 @@ async function openOrCutWorktree(input: {
   readonly git: WorkspaceGit;
   readonly ledger: Ledger;
   readonly ledgerKey: string;
+  readonly legacyLedgerKey?: string;
   readonly name: string;
   readonly policy: WorktreePolicy;
   readonly runId: string;
@@ -214,17 +217,33 @@ async function openOrCutWorktree(input: {
   readonly cleanup: WorktreeCleanup;
   readonly worktree: WorkspaceWorktree;
 }> {
-  const { git, ledger, ledgerKey, name, policy, runId } = input;
-  const recorded = ledger.get<RecordedWorktree>(ledgerKey);
+  const { git, ledger, ledgerKey, legacyLedgerKey, name, policy, runId } =
+    input;
+  let recorded = ledger.get<RecordedWorktree>(ledgerKey);
+  let fromLegacy = false;
+  if (recorded === undefined && legacyLedgerKey !== undefined) {
+    const legacy = ledger.get<RecordedWorktree>(legacyLedgerKey);
+    if (legacy !== undefined && legacy.repository === git.root) {
+      recorded = legacy;
+      fromLegacy = true;
+    }
+  }
   if (recorded !== undefined) {
     const listed = await git.worktrees();
     const existing = listed.find(
       (candidate) => candidate.root === recorded.root
     );
     if (existing !== undefined) {
+      if (fromLegacy && legacyLedgerKey !== undefined) {
+        ledger.set(ledgerKey, recorded);
+        ledger.set(legacyLedgerKey, undefined);
+      }
       return { cleanup: recorded.cleanup, worktree: existing };
     }
-    ledger.set(ledgerKey, undefined);
+    ledger.set(
+      fromLegacy && legacyLedgerKey ? legacyLedgerKey : ledgerKey,
+      undefined
+    );
   }
   const branch =
     typeof policy.branch === "function"
@@ -247,6 +266,8 @@ async function openOrCutWorktree(input: {
 export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const {
     config,
+    kind = "step",
+    legacyPath,
     ledger,
     name,
     parent,
@@ -257,9 +278,12 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     signal,
     workspaces,
   } = deps;
-  const pathKey = path.join(".");
+  const pathKey = `${kind}:${JSON.stringify(path)}`;
+  const legacyPathKey = (legacyPath ?? path).join(".");
   const worktreeLedgerKey = `marbles:env-worktree:${pathKey}`;
+  const legacyWorktreeLedgerKey = `marbles:env-worktree:${legacyPathKey}`;
   const sandboxLedgerKey = `marbles:env-sandbox:${pathKey}`;
+  const legacySandboxLedgerKey = `marbles:env-sandbox:${legacyPathKey}`;
 
   const {
     inheritsSandbox,
@@ -280,7 +304,8 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   let activeWorktreeCleanup: WorktreeCleanup =
     ownWorktreePolicy?.cleanup ?? "always";
   let ownsWorktree = false;
-  let prepared = false;
+  let preparePromise: Promise<void> | undefined;
+  let removingWorktree: Promise<void> | undefined;
 
   let ownSandboxPromise: Promise<SandboxHandle | null> | undefined;
   let ownSandboxHandle: SandboxHandle | undefined;
@@ -312,6 +337,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const bootSharedSandbox = async (
     spec: SandboxDefinition | SandboxSpec,
     ledgerKey: string,
+    legacyLedgerKey: string | undefined,
     onReady: (handle: SandboxHandle) => void
   ): Promise<SandboxHandle> => {
     if (disposed) {
@@ -327,7 +353,11 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     )
       ? effectiveCwd
       : undefined;
-    const recordedId = ledger.get<string>(ledgerKey);
+    const recordedId =
+      ledger.get<string>(ledgerKey) ??
+      (legacyLedgerKey === undefined
+        ? undefined
+        : ledger.get<string>(legacyLedgerKey));
     const site = dynamicSite();
     const started = await sandboxes.startShared(spec, {
       ...(overrideMountSource === undefined ? {} : { overrideMountSource }),
@@ -342,15 +372,14 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       );
     }
     ledger.set(ledgerKey, started.containerId);
+    if (legacyLedgerKey !== undefined) {
+      ledger.set(legacyLedgerKey, undefined);
+    }
     onReady(started.handle);
     return started.handle;
   };
 
-  const prepare = async (): Promise<void> => {
-    if (prepared) {
-      return;
-    }
-    prepared = true;
+  const doPrepare = async (): Promise<void> => {
     if (inheritsWorktree) {
       if (parent !== undefined) {
         await parent.prepare();
@@ -377,6 +406,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       git,
       ledger,
       ledgerKey: worktreeLedgerKey,
+      legacyLedgerKey: legacyWorktreeLedgerKey,
       name,
       policy: ownWorktreePolicy,
       runId,
@@ -385,6 +415,24 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     activeWorktreeCleanup = opened.cleanup;
     effectiveCwd = opened.worktree.root;
     ownsWorktree = true;
+  };
+
+  const prepare = (): Promise<void> => {
+    if (disposed) {
+      return Promise.reject(
+        new Error(`environment "${name}" has been disposed`)
+      );
+    }
+    if (preparePromise === undefined) {
+      const pending = doPrepare().catch((error: unknown) => {
+        if (preparePromise === pending) {
+          preparePromise = undefined;
+        }
+        throw error;
+      });
+      preparePromise = pending;
+    }
+    return preparePromise;
   };
 
   const sandbox = (): Promise<SandboxHandle | null> => {
@@ -399,9 +447,14 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     }
     if (ownSandboxPromise === undefined) {
       const spec = ownSandboxSpec;
-      const boot = bootSharedSandbox(spec, sandboxLedgerKey, (handle) => {
-        ownSandboxHandle = handle;
-      });
+      const boot = bootSharedSandbox(
+        spec,
+        sandboxLedgerKey,
+        legacySandboxLedgerKey,
+        (handle) => {
+          ownSandboxHandle = handle;
+        }
+      );
       const tracked: Promise<SandboxHandle | null> = boot.catch(
         (error: unknown) => {
           if (ownSandboxPromise === tracked) {
@@ -440,9 +493,15 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return existing;
     }
     const instanceLedgerKey = `marbles:env-sandbox-instance:${pathKey}:${cacheKey}`;
-    const boot = bootSharedSandbox(definition, instanceLedgerKey, (handle) => {
-      extraHandles.add(handle);
-    });
+    const legacyInstanceLedgerKey = `marbles:env-sandbox-instance:${legacyPathKey}:${cacheKey}`;
+    const boot = bootSharedSandbox(
+      definition,
+      instanceLedgerKey,
+      legacyInstanceLedgerKey,
+      (handle) => {
+        extraHandles.add(handle);
+      }
+    );
     const tracked = boot.catch((error: unknown) => {
       if (extraInstances.get(cacheKey) === tracked) {
         extraInstances.delete(cacheKey);
@@ -468,16 +527,32 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     extraInstances.clear();
     await Promise.allSettled(handlesToClose.map((handle) => handle.close()));
 
+    if (preparePromise !== undefined) {
+      await preparePromise.catch(() => undefined);
+    }
+
     if (
       ownsWorktree &&
       activeWorktree !== null &&
       shouldCleanupWorktree(activeWorktreeCleanup, outcome)
     ) {
-      const toRemove = activeWorktree;
-      activeWorktree = null;
-      ownsWorktree = false;
-      ledger.set(worktreeLedgerKey, undefined);
-      await toRemove.remove().catch(() => undefined);
+      if (removingWorktree === undefined) {
+        const toRemove = activeWorktree;
+        const pending = toRemove
+          .remove({ force: true })
+          .then(() => {
+            activeWorktree = null;
+            ownsWorktree = false;
+            ledger.set(worktreeLedgerKey, undefined);
+          })
+          .finally(() => {
+            if (removingWorktree === pending) {
+              removingWorktree = undefined;
+            }
+          });
+        removingWorktree = pending;
+      }
+      await removingWorktree;
     }
   };
 

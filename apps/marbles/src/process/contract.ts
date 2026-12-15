@@ -135,6 +135,8 @@ const DAEMON_COMMANDS = {
     input: z.strictObject({
       answer: feedAnswerSchema,
       entryId: z.string().min(1),
+      expectedRevision: z.int().nonnegative().optional(),
+      suspensionId: z.string().min(1).optional(),
       workspace: z.string().min(1),
     }),
     result: z.null(),

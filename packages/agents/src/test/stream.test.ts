@@ -1137,5 +1137,110 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
         type: "error",
       })
     );
+
+    let commitCount = 0;
+    let seenTimestamp: Date | undefined;
+    const customOutput: Output.Output<string, string> = {
+      ...Output.text(),
+      parseCompleteOutput: (input, context) => {
+        seenTimestamp = context.response.timestamp;
+        return Promise.resolve(input.text);
+      },
+      parsePartialOutput: () => {
+        throw new Error("sync partial boom");
+      },
+    };
+    const throwingFinish = transformStream(
+      from([textDelta('{"ok":true}'), finish(flatUsage)]),
+      {
+        clock: () => 1_700_000_000_000,
+        commit: async (message) => {
+          commitCount += 1;
+          return message;
+        },
+        handlers: {
+          onFinish: () => {
+            throw new Error("observer boom");
+          },
+        },
+        output: customOutput,
+      }
+    );
+    await drain(throwingFinish);
+    expect(commitCount, "throwing onFinish never double-commits").toBe(1);
+    expect(
+      (await throwingFinish.message).status,
+      "committed message remains complete"
+    ).toBe("complete");
+    expect(seenTimestamp?.getTime(), "outputContext uses injected clock").toBe(
+      1_700_000_000_000
+    );
+
+    const longErrStream = transformStream(
+      {
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            Promise.reject(new Error(`secret-err-${"x".repeat(300)}`)),
+        }),
+      },
+      { partPolicy: { maxPartBytes: 80 } }
+    );
+    await drain(longErrStream);
+    const longErrMsg = await longErrStream.message;
+    expect(
+      encoder.encode(JSON.stringify(longErrMsg.parts[0])).byteLength,
+      "terminal error part bounded by maxPartBytes"
+    ).toBeLessThanOrEqual(80);
+
+    const policyBoomStream = transformStream(
+      from([textDelta("x".repeat(120)), finish(flatUsage)]),
+      {
+        output: Output.text(),
+        partPolicy: {
+          externalizePart: () =>
+            Promise.reject(new Error(`raw-secret-policy-${"z".repeat(120)}`)),
+          maxPartBytes: 64,
+        },
+      }
+    );
+    await drain(policyBoomStream);
+    const [policyBoomMsg, policyBoomOutcome, policyBoomText, policyBoomUsage] =
+      await Promise.all([
+        policyBoomStream.message,
+        policyBoomStream.outcome,
+        policyBoomStream.text,
+        policyBoomStream.usage,
+      ]);
+    await expect(
+      policyBoomStream.output,
+      "output rejects when final partPolicy fails"
+    ).rejects.toThrow("raw-secret-policy");
+    expect(
+      policyBoomMsg.status,
+      "final partPolicy throw settles message as error instead of hanging"
+    ).toBe("error");
+    expect(policyBoomOutcome, "outcome settles").toBe("complete");
+    expect(policyBoomText, "text settles").toBe("x".repeat(120));
+    expect(policyBoomUsage, "usage settles").toBeDefined();
+    expect(
+      encoder.encode(JSON.stringify(policyBoomMsg.parts[0])).byteLength,
+      "fallback terminal error stays bounded by maxPartBytes"
+    ).toBeLessThanOrEqual(64);
+
+    const invalidMaxStream = transformStream(
+      from([textDelta("oversized open text payload"), finish(flatUsage)]),
+      {
+        partPolicy: { maxPartBytes: 20 },
+      }
+    );
+    await drain(invalidMaxStream);
+    const invalidMaxMsg = await invalidMaxStream.message;
+    expect(
+      invalidMaxMsg.parts.some(
+        (part) =>
+          part.type === "error" && part.message === "Turn error (redacted)."
+      ),
+      "terminal error falls back to fixed redacted message when maxPartBytes itself fails"
+    ).toBe(true);
   });
 });

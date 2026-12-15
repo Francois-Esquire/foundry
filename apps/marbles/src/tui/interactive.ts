@@ -642,7 +642,7 @@ function remoteSession(
         ...(lastSnapshot ?? placeholderSnapshot(summary, [])),
         status: String(error instanceof Error ? error.message : error),
       });
-      await refreshList();
+      await refreshList().catch(() => undefined);
     }
   }
 

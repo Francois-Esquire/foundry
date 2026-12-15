@@ -64,6 +64,43 @@ const pruned = (value: unknown, seen = new Set<object>()): unknown => {
   return result;
 };
 
+export class CorruptCheckpointError extends Data.TaggedError(
+  "CorruptCheckpointError"
+)<{
+  readonly message: string;
+}> {}
+
+export const parseWorkflowCheckpoint = (
+  raw: JsonValue | undefined
+): Effect.Effect<WorkflowCheckpoint | undefined, CorruptCheckpointError> => {
+  if (raw === undefined) {
+    return Effect.succeed(undefined);
+  }
+  const parsed = WorkflowCheckpointSchema.safeParse(raw);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) =>
+        issue.path.length > 0
+          ? `${issue.path.join(".")}: ${issue.message}`
+          : issue.message
+      )
+      .join("; ");
+    return Effect.fail(
+      new CorruptCheckpointError({
+        message: `Invalid workflow checkpoint: ${details}`,
+      })
+    );
+  }
+  return Effect.succeed(parsed.data);
+};
+
+export const corruptCheckpoint = ({
+  message,
+}: CorruptCheckpointError): RunOutcome => ({
+  error: { message, name: "corrupt-checkpoint" },
+  kind: "bailed",
+});
+
 export class NotJsonError extends Data.TaggedError("NotJsonError")<{
   readonly what: string;
 }> {}

@@ -193,8 +193,37 @@ export function activeRunWorkspace(): WorkspaceHandle | null {
   return activeRunEnvironment()?.workspace ?? null;
 }
 
+const borrowedWorktrees = new WeakMap<WorkspaceWorktree, WorkspaceWorktree>();
+
+export function borrowedWorktree(target: WorkspaceWorktree): WorkspaceWorktree {
+  const existing = borrowedWorktrees.get(target);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const wrapped = new Proxy(target, {
+    get(inner, property) {
+      if (property === Symbol.asyncDispose) {
+        return () => Promise.resolve();
+      }
+      if (property === "remove") {
+        return () =>
+          Promise.reject(
+            new Error(
+              `cannot remove borrowed worktree at ${inner.root}; only worktrees created by worktree.create() can be removed directly`
+            )
+          );
+      }
+      const value: unknown = Reflect.get(inner, property, inner);
+      return typeof value === "function" ? value.bind(inner) : value;
+    },
+  });
+  borrowedWorktrees.set(target, wrapped);
+  return wrapped;
+}
+
 export function activeRunWorktree(): WorkspaceWorktree | null {
-  return activeRunEnvironment()?.worktree ?? null;
+  const worktree = activeRunEnvironment()?.worktree ?? null;
+  return worktree === null ? null : borrowedWorktree(worktree);
 }
 
 export function activeRunSandboxConfigured(): boolean {
@@ -326,6 +355,7 @@ async function suspendFor(
     key: parsed.data.key ?? `ask:${occurrence}`,
   };
   const resolution = await ctx.suspend<unknown>({
+    ...(raw.mode === "approval" ? { bindRequest: true } : {}),
     ...(correlationId === undefined ? {} : { correlationId }),
     kind: FEED_INPUT_KIND,
     name: parsed.data.key

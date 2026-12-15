@@ -12,6 +12,7 @@ import {
   makeSqliteQueueStore,
   SqliteQueueStore,
 } from "@foundry/queue/store/sqlite";
+import { sql } from "drizzle-orm";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, test } from "vitest";
@@ -381,5 +382,74 @@ describe("SqliteQueueStore", () => {
       loser?._tag === "Failure" ? loser.failure._tag : "nothing"
     );
     expect(claims.runs.map((each) => each.state.kind)).toEqual(["running"]);
+  });
+
+  test("two workers on separate connections racing for a limit-1 pool never exceed limit 1", async () => {
+    const database = await files.open();
+    const first = makeSqliteQueueStore({ database, scope: "pool-race" });
+    const second = makeSqliteQueueStore({
+      database: files.connect(database),
+      scope: "pool-race",
+    });
+    const outcome = await run(
+      Effect.gen(function* () {
+        yield* first.commit({
+          pools: [{ limit: 1, name: "solo", state: "active" }],
+        });
+        yield* enqueueJob(first, { handler: work, pool: "solo" });
+        yield* enqueueJob(first, { handler: work, pool: "solo" });
+        const results = yield* Effect.all(
+          [
+            claimRun(first, { pool: "solo" }),
+            claimRun(second, { pool: "solo" }),
+          ].map((claim) => Effect.result(claim)),
+          { concurrency: "unbounded" }
+        );
+        return {
+          results,
+          running: yield* first.listRuns({ pool: "solo", state: "running" }),
+        };
+      })
+    );
+    const claimed = outcome.results.filter(
+      (result) => result._tag === "Success" && result.success !== undefined
+    );
+    expect(claimed).toHaveLength(1);
+    const loser = outcome.results.find(
+      (result) => !(result._tag === "Success" && result.success !== undefined)
+    );
+    expect(["StoreError", "nothing"]).toContain(
+      loser?._tag === "Failure" ? loser.failure._tag : "nothing"
+    );
+    expect(outcome.running).toHaveLength(1);
+  });
+
+  test("SQLite UNIQUE constraint violations map to WriteConflictError while NOT NULL violations stay StoreError", async () => {
+    const database = await memory.open();
+    await database.run(
+      sql`CREATE UNIQUE INDEX queue_jobs_unique_state_test ON queue_jobs (scope, state)`
+    );
+    const store = makeSqliteQueueStore({ database, scope: "constraints" });
+    const uniqueConflict = await run(
+      Effect.gen(function* () {
+        yield* store.commit({ jobs: [job("jb-1")] });
+        return yield* Effect.flip(store.commit({ jobs: [job("jb-2")] }));
+      })
+    );
+    expect(uniqueConflict._tag).toBe("WriteConflictError");
+
+    const notNullFailure = await run(
+      Effect.flip(
+        store.commit({
+          jobs: [
+            {
+              ...job("jb-bad"),
+              state: { kind: undefined as never },
+            },
+          ],
+        })
+      )
+    );
+    expect(notNullFailure._tag).toBe("StoreError");
   });
 });

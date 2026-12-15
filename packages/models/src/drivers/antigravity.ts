@@ -101,6 +101,7 @@ export interface PortableAntigravityDriverOptions
   > {
   readonly authMethodId?: AntigravityAuthMethod;
   readonly geminiHome?: string;
+  readonly includeDefaultCustomizations?: boolean;
   readonly thoughtLevel?: string;
 }
 
@@ -110,11 +111,24 @@ export function isAntigravityOAuthMethod(
   return authMethod === "oauth-personal" || authMethod === "oauth-business";
 }
 
-export function antigravityAcpArgv(geminiHome?: string): readonly string[] {
+export function antigravityAcpArgv(
+  geminiHome?: string,
+  options?: { readonly includeDefaultCustomizations?: boolean }
+): readonly string[] {
   const dir = nonEmpty(geminiHome);
-  return dir === undefined
-    ? ["acp", "--app-data-dir", ANTIGRAVITY_APP_DATA_DIR]
-    : ["acp", "--gemini-dir", dir, "--app-data-dir", ANTIGRAVITY_APP_DATA_DIR];
+  const base =
+    dir === undefined
+      ? ["acp", "--app-data-dir", ANTIGRAVITY_APP_DATA_DIR]
+      : [
+          "acp",
+          "--gemini-dir",
+          dir,
+          "--app-data-dir",
+          ANTIGRAVITY_APP_DATA_DIR,
+        ];
+  return options?.includeDefaultCustomizations === false
+    ? [...base, "--include-default-customizations=false"]
+    : base;
 }
 
 function shouldStripForAuthMethod(
@@ -401,6 +415,7 @@ export function createAntigravityDriver(
     configOptions,
     env,
     geminiHome,
+    includeDefaultCustomizations,
     thoughtLevel,
     ...rest
   } = options;
@@ -412,7 +427,13 @@ export function createAntigravityDriver(
   return createAcpDriver({
     ...rest,
     acceptedProtocolVersions: ANTIGRAVITY_ACCEPTED_PROTOCOL_VERSIONS,
-    argv: rest.argv ?? antigravityAcpArgv(resolvedGeminiHome),
+    argv:
+      rest.argv ??
+      antigravityAcpArgv(resolvedGeminiHome, {
+        ...(includeDefaultCustomizations === undefined
+          ? {}
+          : { includeDefaultCustomizations }),
+      }),
     authenticateEagerly: true,
     authMethodId,
     capabilities: ANTIGRAVITY_CAPABILITIES,

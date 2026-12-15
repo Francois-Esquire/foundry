@@ -134,6 +134,7 @@ export class SourceWatcher {
   #polling: boolean;
   #refused: Fingerprint | undefined;
   #reloadsInFlight = 0;
+  readonly #rootEventSeq = new Map<string, number>();
   #watchTriggerTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(opts: SourceWatcherOptions) {
@@ -244,6 +245,7 @@ export class SourceWatcher {
     }
     this.#fsWatchers.clear();
     this.#dirtyRoots.clear();
+    this.#rootEventSeq.clear();
   }
 
   #triggerPoll(onlyDirty: boolean): void {
@@ -286,6 +288,7 @@ export class SourceWatcher {
         }
         this.#fsWatchers.delete(root);
         this.#dirtyRoots.delete(root);
+        this.#rootEventSeq.delete(root);
       }
     }
     for (const root of desired) {
@@ -300,7 +303,7 @@ export class SourceWatcher {
             if (isFastSkippedFilename(filename)) {
               return;
             }
-            this.#dirtyRoots.add(root);
+            this.#markRootDirty(root);
             this.#scheduleFsPoll();
           }
         );
@@ -311,11 +314,11 @@ export class SourceWatcher {
             // Ignore close errors.
           }
           this.#fsWatchers.delete(root);
-          this.#dirtyRoots.add(root);
+          this.#markRootDirty(root);
         });
         this.#fsWatchers.set(root, watcher);
         // Verify once after attaching in case a file changed during load before fs.watch started.
-        this.#dirtyRoots.add(root);
+        this.#markRootDirty(root);
         this.#scheduleFsPoll();
       } catch {
         // Platform or filesystem does not support recursive fs.watch; fallback polling covers this root.
@@ -328,6 +331,7 @@ export class SourceWatcher {
     readonly params?: unknown;
     readonly reason: string;
     readonly watched?: Fingerprint;
+    readonly watchedSeq?: ReadonlyMap<string, number>;
   }): Promise<StewardReloadResult> {
     this.#reloadsInFlight += 1;
     try {
@@ -339,7 +343,7 @@ export class SourceWatcher {
         })
       );
       if (!(result.ok || result.superseded)) {
-        this.#recordRefusal(result, options.watched);
+        this.#recordRefusal(result, options.watched, options.watchedSeq);
       }
       return result;
     } finally {
@@ -362,7 +366,7 @@ export class SourceWatcher {
     const now = await this.#fingerprintNow(against, onlyDirty);
     if (
       this.#stale(epoch, now) ||
-      (await this.#matchesRefused()) ||
+      this.#matchesRefused(now) ||
       this.#paused() ||
       epoch !== this.#epoch
     ) {
@@ -390,13 +394,32 @@ export class SourceWatcher {
     this.#installationAt = Date.now();
   }
 
-  #recordRefusal(result: StewardReloadResult, watched?: Fingerprint): void {
+  #markRootDirty(root: string): void {
+    this.#rootEventSeq.set(root, (this.#rootEventSeq.get(root) ?? 0) + 1);
+    this.#dirtyRoots.add(root);
+  }
+
+  #recordRefusal(
+    result: StewardReloadResult,
+    watched?: Fingerprint,
+    watchedSeq?: ReadonlyMap<string, number>
+  ): void {
     const parsed = refusalSchema.safeParse(result.details);
     if (watched !== undefined) {
       this.#refused = mergeOutside(
         watched,
         parsed.success ? parsed.data.outside : undefined
       );
+      if (watchedSeq !== undefined) {
+        for (const part of this.#refused.sources.values()) {
+          if (
+            this.#fsWatchers.has(part.root) &&
+            this.#rootEventSeq.get(part.root) === watchedSeq.get(part.root)
+          ) {
+            this.#dirtyRoots.delete(part.root);
+          }
+        }
+      }
     }
     this.#coordinator.applyRefusedLoad(
       result.error ?? "the workspace did not load",
@@ -439,20 +462,26 @@ export class SourceWatcher {
     for (const r of records) {
       const outsideKeys = against?.sources.get(r.id)?.outside.keys() ?? [];
       const existing = this.#current.sources.get(r.id);
+      const refused = this.#refused?.sources.get(r.id);
+      const baseline = refused ?? existing;
       const canReuseTree =
         onlyDirty &&
-        existing !== undefined &&
-        this.#fsWatchers.has(existing.root) &&
-        !this.#dirtyRoots.has(existing.root);
+        baseline !== undefined &&
+        this.#fsWatchers.has(baseline.root) &&
+        !this.#dirtyRoots.has(baseline.root);
       if (canReuseTree) {
         const read = new Map<string, string>();
         for (const file of outsideKeys) {
           read.set(file, this.#digests.of(file) ?? "missing");
         }
-        sources.set(r.id, { ...existing, outside: read });
+        sources.set(r.id, { ...baseline, outside: read });
       } else {
         const printed = this.#print(r, outsideKeys);
-        if (existing !== undefined && printed.tree === existing.tree) {
+        if (
+          this.#fsWatchers.has(printed.root) &&
+          ((existing !== undefined && printed.tree === existing.tree) ||
+            (refused !== undefined && printed.tree === refused.tree))
+        ) {
           this.#dirtyRoots.delete(printed.root);
         }
         sources.set(r.id, printed);
@@ -461,11 +490,26 @@ export class SourceWatcher {
     return fingerprintOf(this.#installation, sources);
   }
 
-  async #matchesRefused(): Promise<boolean> {
+  #matchesRefused(now: Fingerprint): boolean {
+    if (this.#refused === undefined) {
+      return false;
+    }
+    const sources = new Map<string, WorkspacePrint>();
+    for (const [id, part] of now.sources) {
+      const refusedOutside = this.#refused.sources.get(id)?.outside;
+      const outside = new Map<string, string>();
+      if (refusedOutside !== undefined) {
+        for (const file of refusedOutside.keys()) {
+          const digest = part.outside.get(file);
+          if (digest !== undefined) {
+            outside.set(file, digest);
+          }
+        }
+      }
+      sources.set(id, { ...part, outside });
+    }
     return (
-      this.#refused !== undefined &&
-      (await this.#fingerprintNow(this.#refused)).digest ===
-        this.#refused.digest
+      fingerprintOf(now.installation, sources).digest === this.#refused.digest
     );
   }
 
@@ -481,10 +525,11 @@ export class SourceWatcher {
       const against = this.#refused
         ? watching(this.#current, this.#refused)
         : this.#current;
+      const watchedSeq = new Map(this.#rootEventSeq);
       const watched = await this.#fingerprintNow(against);
       if (
         this.#stale(epoch, watched) ||
-        (await this.#matchesRefused()) ||
+        this.#matchesRefused(watched) ||
         epoch !== this.#epoch
       ) {
         return;
@@ -502,6 +547,7 @@ export class SourceWatcher {
       await this.requestReload({
         reason: "a source or the installation changed",
         watched,
+        watchedSeq,
       });
     } catch (error) {
       this.#opts.runtime.forwardLine(

@@ -700,6 +700,7 @@ describe("built-in sandbox session factory", () => {
       get capabilities() {
         return {
           deferredApprovals: true,
+          enforcesApprovalHook: true,
           interruption: true,
           nativeAutoReview: false,
           nativeCodingTools: true,

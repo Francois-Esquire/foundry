@@ -190,7 +190,7 @@ function assertOwnedDirectory(dir: string): void {
   }
   checkUid(stats, `Refusing to use directory "${dir}": owned by another user.`);
   // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bit check for group- or world-writable directory.
-  if ((stats.mode & 0o022) !== 0) {
+  if (process.platform !== "win32" && (stats.mode & 0o022) !== 0) {
     throw new Error(
       `Refusing to use group- or world-writable directory "${dir}".`
     );
@@ -214,13 +214,21 @@ export function ensureOwnedDirectory(
 
 export function ensurePrivateDirectory(dir: string): void {
   ensureOwnedDirectory(dir);
-  chmodSync(dir, 0o700);
+  if (process.platform !== "win32") {
+    chmodSync(dir, 0o700);
+  }
 }
 
-function assertSafeTargetFile(filePath: string): void {
+function assertSafeTargetFile(filePath: string, replaceSymlink = false): void {
   try {
     const stats = lstatSync(filePath);
-    if (stats.isSymbolicLink() || !stats.isFile()) {
+    if (stats.isSymbolicLink()) {
+      if (replaceSymlink) {
+        return;
+      }
+      throw new Error(`Refusing to overwrite unsafe file "${filePath}".`);
+    }
+    if (!stats.isFile()) {
       throw new Error(`Refusing to overwrite unsafe file "${filePath}".`);
     }
     checkUid(
@@ -241,10 +249,15 @@ const PRIVATE_CREATE_FLAGS =
   constants.O_EXCL |
   (constants.O_NOFOLLOW ?? 0);
 
+export interface WritePrivateFileOptions {
+  readonly replaceSymlink?: boolean;
+}
+
 export function writePrivateFileAtomic(
   dir: string,
   fileName: string,
-  content: string
+  content: string,
+  options: WritePrivateFileOptions = {}
 ): void {
   if (
     !fileName ||
@@ -254,8 +267,10 @@ export function writePrivateFileAtomic(
   ) {
     throw new Error(`Invalid private file name: "${fileName}".`);
   }
+  assertOwnedDirectory(dir);
+  const { replaceSymlink = false } = options;
   const targetPath = join(dir, fileName);
-  assertSafeTargetFile(targetPath);
+  assertSafeTargetFile(targetPath, replaceSymlink);
   const tmpPath = join(dir, `.${randomBytes(8).toString("hex")}.tmp`);
   let created = false;
   try {
@@ -263,11 +278,13 @@ export function writePrivateFileAtomic(
     created = true;
     try {
       writeFileSync(fd, content);
-      fchmodSync(fd, 0o600);
+      if (process.platform !== "win32") {
+        fchmodSync(fd, 0o600);
+      }
     } finally {
       closeSync(fd);
     }
-    assertSafeTargetFile(targetPath);
+    assertSafeTargetFile(targetPath, replaceSymlink);
     renameSync(tmpPath, targetPath);
     created = false;
   } finally {

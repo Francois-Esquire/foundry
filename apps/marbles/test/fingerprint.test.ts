@@ -94,6 +94,38 @@ describe("sourceDigests", () => {
     expect(digest()).toBe(later);
   });
 
+  it("treats valid ..* filenames under the workspace root and protected target as inside the tree", () => {
+    const dir = temporaryDirectory("marbles-fingerprint-dotdot-");
+    const root = join(dir, "project");
+    const marblesDir = join(root, ".foundry", "marbles");
+    mkdirSync(marblesDir, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".foundry/\n");
+    const dotdotRoot = join(root, "..foo.ts");
+    const dotdotProtected = join(marblesDir, "..bar.ts");
+    writeFileSync(dotdotRoot, "export const a = 1;\n");
+    writeFileSync(dotdotProtected, "export const b = 1;\n");
+
+    const registration = { config: null, id: "w", root };
+    const digests = new FileDigests();
+    const printed = printNow(registration, [], digests);
+    expect(printed.files.has("..foo.ts")).toBe(true);
+    expect(printed.files.has(join(".foundry", "marbles", "..bar.ts"))).toBe(
+      true
+    );
+
+    const updated = withRead(printed, dotdotRoot, Date.now() + 1000, digests);
+    expect(updated.outside.has(dotdotRoot)).toBe(false);
+
+    const before = sourceDigests([registration], new Map()).get("w");
+    writeFileSync(dotdotRoot, "export const a = 2;\n");
+    const afterRootEdit = sourceDigests([registration], new Map()).get("w");
+    expect(afterRootEdit).not.toBe(before);
+    writeFileSync(dotdotProtected, "export const b = 2;\n");
+    expect(sourceDigests([registration], new Map()).get("w")).not.toBe(
+      afterRootEdit
+    );
+  });
+
   it("leaves out what a run writes under the root that no load could read", () => {
     const root = join(temporaryDirectory("marbles-fingerprint-"), "project");
     mkdirSync(root);

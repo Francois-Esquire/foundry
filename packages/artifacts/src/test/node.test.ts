@@ -10,6 +10,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -21,6 +22,7 @@ import {
   ArtifactApplicationError,
   ArtifactNotFoundError,
   Artifacts,
+  type BlobFiles,
   type ContentResolved,
   type EntryInputs,
 } from "@foundry/artifacts";
@@ -1024,6 +1026,48 @@ describe("conflicting disk edits", () => {
     ).toBe("disk edit 3");
   });
 
+  it("keeps every conflict backup until the keptConflicts limit is exceeded", async () => {
+    vi.useFakeTimers({
+      now: Date.now(),
+      toFake: [...FAKED, "Date"],
+    });
+    const conflicts: ArtifactDiskConflict[] = [];
+    const { artifact, artifacts, filesystem } = await fixture(
+      { "notes.md": { bytes: "base" } },
+      false,
+      { conflicted: (kept) => conflicts.push(kept), keptConflicts: 5 }
+    );
+    const { path } = await filesystem.resolve({ artifactId: artifact.id });
+    for (const round of [1, 2, 3, 4]) {
+      await writeFile(join(path, "notes.md"), `disk edit ${round}`);
+      await artifacts.write({
+        artifactId: artifact.id,
+        changes: { put: { "notes.md": { bytes: `api edit ${round}` } } },
+      });
+      vi.setSystemTime(Date.now() + 1000);
+    }
+    const conflictsDir = dirname(required(conflicts[0]).directory);
+    expect(
+      (await readdir(conflictsDir)).sort(),
+      "all four backups retained when under keptConflicts=5"
+    ).toEqual(conflicts.map((conflict) => basename(conflict.directory)));
+
+    for (const round of [5, 6]) {
+      await writeFile(join(path, "notes.md"), `disk edit ${round}`);
+      await artifacts.write({
+        artifactId: artifact.id,
+        changes: { put: { "notes.md": { bytes: `api edit ${round}` } } },
+      });
+      vi.setSystemTime(Date.now() + 1000);
+    }
+    expect(
+      (await readdir(conflictsDir)).sort(),
+      "bounded to five newest once limit exceeded"
+    ).toEqual(
+      conflicts.slice(1).map((conflict) => basename(conflict.directory))
+    );
+  });
+
   it("are left in place by a commit that keeps the Content, and restored when removed", async () => {
     const conflicts: ArtifactDiskConflict[] = [];
     const { artifact, artifacts, filesystem } = await fixture(
@@ -1404,6 +1448,106 @@ describe("a Content projection", () => {
       stageProjection(projection, target),
       "existing directory"
     ).rejects.toMatchObject({ code: "EEXIST" });
+  });
+
+  it("does not follow symlinks when verifying a projection and fails closed on external blob digest mismatch", async () => {
+    const root = await temporary("artifact-projection-safety-");
+    const goodBytes = encoder.encode("<h1>Valid</h1>");
+    const tamperedExpectedBytes = encoder.encode("<h1>Other</h1>");
+    const tamperedBytes = encoder.encode("<h1>Evil!</h1>");
+    const goodDigest = await sha256Hex(goodBytes);
+    const tamperedExpectedDigest = await sha256Hex(tamperedExpectedBytes);
+    const objects = new Map<string, Uint8Array>([
+      ["uploads/valid", goodBytes],
+      ["uploads/tampered", tamperedBytes],
+    ]);
+    const files: BlobFiles = {
+      async *list() {
+        for (const key of objects.keys()) {
+          yield await Promise.resolve({ path: key });
+        }
+      },
+      publish: () => Promise.reject(new Error("unused")),
+      async *read(key, { start, end }) {
+        const data = objects.get(key);
+        if (data !== undefined) {
+          yield await Promise.resolve(data.slice(start, end));
+        }
+      },
+      remove: () => Promise.resolve(),
+    };
+    const artifacts = new Artifacts({
+      files,
+      store: await openStore("memory"),
+    });
+    const valid = await artifacts.create({
+      entries: {
+        outputs: { type: "directory" },
+        "outputs/index.html": {
+          bytes: goodBytes.byteLength,
+          digest: goodDigest,
+          path: "uploads/valid",
+        },
+      },
+      freeze: {},
+      name: "Valid External",
+      type: "text/html",
+    });
+    const projection = {
+      artifacts,
+      contentId: required(valid.contentId),
+      include: (path: string) =>
+        path === "outputs" || path.startsWith("outputs/"),
+    };
+    const projectedDir = join(root, "valid-projection");
+    await stageProjection(projection, projectedDir);
+    expect(
+      await projectionMatches(projection, projectedDir),
+      "valid external projection matches"
+    ).toBe(true);
+
+    const outsideFile = join(root, "outside.html");
+    await writeFile(outsideFile, goodBytes);
+    const projectedFile = join(projectedDir, "outputs", "index.html");
+    await chmod(join(projectedDir, "outputs"), 0o755);
+    await chmod(projectedFile, 0o644);
+    await rm(projectedFile);
+    await symlink(outsideFile, projectedFile);
+    expect(
+      await projectionMatches(projection, projectedDir),
+      "file swapped for symlink with identical bytes does not match"
+    ).toBe(false);
+
+    const tampered = await artifacts.create({
+      entries: {
+        outputs: { type: "directory" },
+        "outputs/index.html": {
+          bytes: tamperedExpectedBytes.byteLength,
+          digest: tamperedExpectedDigest,
+          path: "uploads/tampered",
+        },
+      },
+      freeze: {},
+      name: "Tampered External",
+      type: "text/html",
+    });
+    const tamperedDir = join(root, "tampered-projection");
+    await expect(
+      stageProjection(
+        {
+          artifacts,
+          contentId: required(tampered.contentId),
+          include: (path: string) =>
+            path === "outputs" || path.startsWith("outputs/"),
+        },
+        tamperedDir
+      ),
+      "materializing tampered external blob fails closed"
+    ).rejects.toThrow("Blob digest mismatch");
+    await expect(
+      lstat(join(tamperedDir, "outputs", "index.html")),
+      "tampered file never placed on disk"
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
 

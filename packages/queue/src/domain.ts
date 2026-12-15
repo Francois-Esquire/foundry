@@ -329,8 +329,11 @@ export class StoreError extends Data.TaggedError("StoreError")<{
   readonly cause: unknown;
 }> {}
 
+export type WriteConflictReason = "idempotency" | "pool_capacity" | "revision";
+
 export class WriteConflictError extends Data.TaggedError("WriteConflictError")<{
   readonly id: string;
+  readonly reason?: WriteConflictReason;
 }> {}
 
 export type QueueError =
