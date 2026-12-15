@@ -547,6 +547,10 @@ export class Launcher {
     }
   }
 
+  detach(): void {
+    this.#queue = undefined;
+  }
+
   close(reason: Error, options?: { readonly externalOnly?: boolean }): void {
     this.#closedExternal ??= reason;
     if (!options?.externalOnly) {
@@ -630,7 +634,9 @@ export class Launcher {
 
   #requireQueue(): RunQueue {
     if (this.#queue === undefined) {
-      throw new Error("the engine has not started");
+      throw this.#closedAll === undefined
+        ? new Error("the engine has not started")
+        : new Error(this.#closedAll.message, { cause: this.#closedAll });
     }
     return this.#queue;
   }

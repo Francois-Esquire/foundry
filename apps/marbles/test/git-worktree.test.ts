@@ -1,7 +1,17 @@
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { git, run, step, workflow, worktree } from "@foundry.sh/marbles";
+import { createContainers } from "@foundry/sandbox/node";
+import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import { createFakeDriver } from "@foundry/sandbox/testing";
+import {
+  git,
+  run,
+  sandbox,
+  step,
+  workflow,
+  worktree,
+} from "@foundry.sh/marbles";
 import { afterEach, describe, expect, it } from "vitest";
 import { localWorkspaces } from "~/host/workspaces";
 import type { Engine } from "~/lib/engine";
@@ -255,5 +265,111 @@ describe("top-level git and worktree resources", () => {
     expect(seen.gitHead.length, "git.head returned SHA").toBeGreaterThanOrEqual(
       40
     );
+  });
+
+  it("guards disposal of borrowed worktrees and rejects WorktreeHandle.exec after remove or with an explicit unmounted sandbox", async () => {
+    const root = await seedRepository();
+    dirs.push(root);
+
+    const driver = createFakeDriver();
+    const containers = createContainers({
+      driver,
+      instanceLabel: "worktree-exec-guard",
+      store: new MemoryContainerStore(),
+    });
+    const extraBox = sandbox({ image: "img:unmounted" });
+
+    let externalWorktreeRoot = "";
+    const inspect = step("worktree-safety").do(async () => {
+      const external = await worktree.create();
+      externalWorktreeRoot = external.root;
+
+      const listed = await worktree.list();
+      const listedEntry = listed.find((e) => e.root === external.root);
+      expect(listedEntry, "external worktree appears in list").toBeDefined();
+      if (listedEntry !== undefined) {
+        await using _borrowed = listedEntry;
+        expect(_borrowed.root).toBe(external.root);
+        await expect(
+          listedEntry.remove(),
+          "worktree.list() entry rejects direct remove()"
+        ).rejects.toThrow("cannot remove borrowed worktree");
+      }
+      expect(
+        existsSync(external.root),
+        "disposing worktree.list() entry does not remove unmanaged worktree"
+      ).toBe(true);
+
+      const gitListed = await git.listWorktrees();
+      const gitEntry = gitListed.find((e) => e.root === external.root);
+      if (gitEntry !== undefined) {
+        await using _borrowedGit = gitEntry;
+        expect(_borrowedGit.root).toBe(external.root);
+      }
+      expect(
+        existsSync(external.root),
+        "disposing git.listWorktrees() entry does not remove unmanaged worktree"
+      ).toBe(true);
+
+      const active = worktree.current;
+      expect(active, "workflow worktree active").not.toBeNull();
+      expect(
+        active === run.worktree && active === workflow.worktree,
+        "worktree.current, run.worktree, and workflow.worktree stay referentially equal"
+      ).toBe(true);
+      if (active !== null) {
+        await using _borrowedCurrent = active;
+        expect(_borrowedCurrent.root).toBe(active.root);
+        await expect(
+          active.remove(),
+          "worktree.current rejects direct remove()"
+        ).rejects.toThrow("cannot remove borrowed worktree");
+      }
+      await expect(
+        (external.git as { remove?: () => Promise<void> }).remove?.(),
+        "WorktreeHandle.git rejects direct remove() so removal state cannot be bypassed"
+      ).rejects.toThrow("cannot remove borrowed worktree");
+      expect(
+        active !== null && existsSync(active.root),
+        "disposing worktree.current does not remove workflow worktree"
+      ).toBe(true);
+
+      await expect(
+        external.exec(["pwd"], { sandbox: extraBox }),
+        "exec rejects explicit SandboxInstance"
+      ).rejects.toThrow("not mounted in that sandbox");
+
+      const handle = await sandbox.start({ image: "img:explicit-handle" });
+      await expect(
+        external.exec(["pwd"], { sandbox: handle }),
+        "exec rejects explicit SandboxHandle"
+      ).rejects.toThrow("not mounted in that sandbox");
+
+      await external.remove();
+      expect(existsSync(external.root), "explicit remove still removes").toBe(
+        false
+      );
+      await expect(
+        external.exec(["pwd"]),
+        "exec after remove rejects"
+      ).rejects.toThrow("has been removed");
+      return "ok";
+    });
+
+    const wf = workflow("worktree-safety-wf")
+      .config({ sandbox: false, worktree: true })
+      .build(() => inspect());
+
+    const engine = await startEngine({
+      collect: [extraBox, inspect, wf],
+      containers,
+      git: {},
+      print: () => undefined,
+      root,
+    });
+    engines.push(engine);
+
+    await expect(engine.run("worktree-safety-wf", {})).resolves.toBe("ok");
+    expect(existsSync(externalWorktreeRoot)).toBe(false);
   });
 });

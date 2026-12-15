@@ -54,7 +54,7 @@ import { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedPublisher } from "~/lib/feed";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { FeedReader } from "~/lib/feed/read";
 import { feedReader } from "~/lib/feed/read";
 import type { AgentsDeps, AgentsManager } from "~/lib/managers/agents";
@@ -80,12 +80,15 @@ import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import type { DefinitionLaunch, Launched, LaunchOptions } from "~/lib/runs";
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
-import type { ExecutionDefaults } from "~/lib/runs/environment";
+import type {
+  EnvironmentOutcome,
+  ExecutionDefaults,
+} from "~/lib/runs/environment";
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { Factory, RunQueueOptions } from "~/lib/runs/queue";
 import { QueuedWorkflows } from "~/lib/runs/queued";
 import type { RunRecord } from "~/lib/runs/records";
-import type { ReadonlyRunScopes } from "~/lib/runs/scope";
+import type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 import { RunScopes } from "~/lib/runs/scope";
 import type { StepInput } from "~/lib/runs/step-work";
 import {
@@ -245,7 +248,7 @@ export class Engine {
   #starting: Promise<this> | undefined;
   #stopping: Promise<void> | undefined;
   #escalateStop: ((cancel: boolean, graceMs?: number) => void) | undefined;
-  #retiring = false;
+  #retiring = false as boolean;
   #disposing: Promise<void> | undefined;
   readonly #unwatch: () => void;
   readonly #unwatchRecords: () => void;
@@ -303,7 +306,9 @@ export class Engine {
     this.root = root;
     const { automations, executions, runs, triggers, usage } =
       storesOf(options);
-    this.#scopes = new RunScopes(storedScopes(runs));
+    this.#scopes = new RunScopes(storedScopes(runs), (runId, error) =>
+      print(`[run] ${runId} cleanup failed: ${String(error)}`)
+    );
     this.scopes = this.#scopes;
     this.#definitions = new EngineDefinitions({
       bindings: () => this.bindings,
@@ -638,6 +643,7 @@ export class Engine {
         pools: this.#executions.initialPools(),
         print,
         registered: (name) => this.#definitions.registered(name),
+        retiring: () => this.#retiring,
         scopes: this.#scopes,
         state,
         store,
@@ -683,7 +689,7 @@ export class Engine {
         this.#running = undefined;
         for (const scope of this.#scopes) {
           scope.abort(error);
-          await this.#scopes.settle(scope.id, "cancelled");
+          await this.#scopes.settle(scope.id, this.#shutdownOutcome(scope));
         }
       }
       throw error;
@@ -691,9 +697,19 @@ export class Engine {
     return this;
   }
 
+  #shutdownOutcome(scope: RunScope): EnvironmentOutcome {
+    return (this.#retiring || this.#runs.durable) && scope.suspended
+      ? "suspended"
+      : "cancelled";
+  }
+
   #live(): QueuedWorkflows {
     if (!this.#running) {
-      throw new Error("the engine has not started");
+      throw new Error(
+        this.#phase === "stopping"
+          ? "engine is stopping"
+          : "the engine has not started"
+      );
     }
     return this.#running;
   }
@@ -706,11 +722,15 @@ export class Engine {
     return scope;
   }
 
-  async answer(entryId: string, answer: FeedAnswer): Promise<void> {
-    if (await this.interactions.answer(entryId, answer)) {
+  async answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void> {
+    if (await this.interactions.answer(entryId, answer, options)) {
       return;
     }
-    return this.#live().answer(entryId, answer);
+    return this.#live().answer(entryId, answer, options);
   }
 
   cancel(runId: string): Promise<void> {
@@ -867,11 +887,13 @@ export class Engine {
     } catch (error) {
       this.#print(`[engine] the run queue did not retire: ${String(error)}`);
     }
-    await this.#delivery.stop({ grace: 0 }).catch((error: unknown) => {
-      this.#print(
-        `[engine] the delivery claim was not given up as this engine retires: ${String(error)}`
-      );
-    });
+    await this.#delivery
+      .stop({ grace: RETIRE_DELIVERY_GRACE_MS })
+      .catch((error: unknown) => {
+        this.#print(
+          `[engine] the delivery claim was not given up as this engine retires: ${String(error)}`
+        );
+      });
     return { ended: this.#launcher.idle() };
   }
 
@@ -898,20 +920,27 @@ export class Engine {
         ) ?? Promise.resolve()
       );
     }
+    const cancel = options?.cancel ?? false;
+    if (this.#stopping !== undefined) {
+      this.#phase = "stopping";
+      this.#launcher.close(
+        new Error("engine is stopping"),
+        cancel ? undefined : { externalOnly: true }
+      );
+      if (cancel || options?.graceMs !== undefined) {
+        this.#escalateStop?.(cancel, options?.graceMs);
+      }
+      return this.#stopping;
+    }
     if (!this.#running) {
       return Promise.resolve();
     }
     this.#phase = "stopping";
-    const cancel = options?.cancel ?? false;
     this.#launcher.close(
       new Error("engine is stopping"),
       cancel ? undefined : { externalOnly: true }
     );
-    if (this.#stopping === undefined) {
-      this.#stopping = this.#stop(this.#running, cancel, options?.graceMs);
-    } else if (cancel || options?.graceMs !== undefined) {
-      this.#escalateStop?.(cancel, options?.graceMs);
-    }
+    this.#stopping = this.#stop(this.#running, cancel, options?.graceMs);
     return this.#stopping;
   }
 
@@ -955,6 +984,8 @@ export class Engine {
     this.#launcher.close(new Error("engine is stopping"));
     this.#executions.detach();
     await run(() => running.stop());
+    this.#running = undefined;
+    this.#launcher.detach();
     await run(() => this.#executions.flush());
     if (errors.length === 1) {
       throw errors[0];
@@ -1039,6 +1070,8 @@ export class Engine {
           stopError = error;
           hasStopError = true;
         }
+      } finally {
+        this.#stopping = undefined;
       }
     }
     if (hasStopError) {
@@ -1091,8 +1124,11 @@ export class Engine {
     await close(() => this.stop({ cancel: true }));
     await close(() => this.#delivery.stop());
     for (const scope of this.#scopes) {
-      await close(() => this.#scopes.settle(scope.id, "cancelled"));
+      await close(() =>
+        this.#scopes.settle(scope.id, this.#shutdownOutcome(scope))
+      );
     }
+    await close(() => this.#scopes.flushPendingCleanup());
     this.#unwatchRecords();
     await close(() => this.#records.close());
     await close(() => this.#runs.close());
@@ -1153,6 +1189,7 @@ class StopDeadline {
   }
 }
 
+const RETIRE_DELIVERY_GRACE_MS = 1000;
 const TRAILING_SEPARATORS = /[\\/]+$/;
 
 function joinPath(base: string, segment: string): string {

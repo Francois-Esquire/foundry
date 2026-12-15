@@ -628,7 +628,9 @@ async function drillSessionOptions(
   }
   return {
     ...options,
-    ...(env.profile === undefined ? {} : { profile: env.profile }),
+    ...(options.profile === undefined && env.profile !== undefined
+      ? { profile: env.profile }
+      : {}),
     sandbox: box,
   } as SessionOptions;
 }

@@ -9,7 +9,9 @@ import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 import {
   activeRunSandboxConfigured,
   activeRunWorktree,
+  borrowedWorktree,
   execInRun,
+  isInActiveRun,
 } from "~/lib/definitions/context";
 import type { LoadedWorkspace, WorkspaceHandle } from "~/lib/definitions/types";
 import {
@@ -120,6 +122,21 @@ function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
     argv: readonly string[],
     options?: ExecOptions
   ): Promise<CommandResult> => {
+    if (!isInActiveRun()) {
+      return execInRun(argv, options, "worktree.exec()");
+    }
+    if (removal !== undefined) {
+      return Promise.reject(
+        new Error(`worktree at ${created.root} has been removed`)
+      );
+    }
+    if (options?.sandbox !== undefined && options.sandbox !== false) {
+      return Promise.reject(
+        new Error(
+          `worktree.exec() cannot run inside an explicit sandbox because worktree "${created.root}" is not mounted in that sandbox. Pass { sandbox: false } to run on the host, or configure a declarative workflow worktree so the sandbox mounts it.`
+        )
+      );
+    }
     if (options?.sandbox === undefined && activeRunSandboxConfigured()) {
       return Promise.reject(
         new Error(
@@ -137,7 +154,7 @@ function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
   const target: Record<string | symbol, unknown> = {
     branch: created.branch,
     exec,
-    git: created,
+    git: borrowedWorktree(created),
     remove,
     repository: created.repository,
     root: created.root,
@@ -160,7 +177,7 @@ export const git: GitResource = Object.freeze({
     return await workspace.current.git.isDirty();
   },
   async listWorktrees(): Promise<readonly WorkspaceWorktree[]> {
-    return await workspace.current.git.worktrees();
+    return (await workspace.current.git.worktrees()).map(borrowedWorktree);
   },
   get root(): string {
     return workspace.current.git.root;
@@ -179,6 +196,6 @@ export const worktree: WorktreeResource = Object.freeze({
     return activeRunWorktree();
   },
   async list(): Promise<readonly WorkspaceWorktree[]> {
-    return await workspace.current.git.worktrees();
+    return (await workspace.current.git.worktrees()).map(borrowedWorktree);
   },
 });

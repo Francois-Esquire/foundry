@@ -132,6 +132,7 @@ export class RunScope {
   #ended: Promise<void> | undefined;
   #outcome?: EnvironmentOutcome;
   #root: Step | undefined;
+  #suspended = false as boolean;
 
   constructor(
     id: string,
@@ -391,6 +392,16 @@ export class RunScope {
     }
   }
 
+  worktreeRoots(): readonly string[] {
+    const roots: string[] = [];
+    for (const environment of this.#environments) {
+      if (environment.worktree !== null) {
+        roots.push(environment.worktree.root);
+      }
+    }
+    return roots;
+  }
+
   async retain<T extends Closable>(
     frame: Frame,
     handle: T,
@@ -405,19 +416,46 @@ export class RunScope {
     return handle;
   }
 
+  get suspended(): boolean {
+    return this.#suspended || this.#outcome === "suspended";
+  }
+
+  markSuspended(): void {
+    this.#suspended = true;
+  }
+
   end(): Promise<void> {
+    if (this.#outcome === undefined) {
+      this.#outcome = "suspended";
+    }
     this.#ended ??= (async () => {
       this.abort(new Error(`run ${this.id}'s attempt ended`));
       await Promise.allSettled(
         [...this.frames.values()].flatMap((frame) => frame.detached)
       );
-      await this.settle("suspended");
+      await this.#disposeResources("suspended");
     })();
     return this.#ended;
   }
 
   async settle(outcome: EnvironmentOutcome = "complete"): Promise<void> {
-    this.#outcome = outcome;
+    if (
+      outcome === "suspended" &&
+      this.#outcome !== undefined &&
+      this.#outcome !== "suspended"
+    ) {
+      return;
+    }
+    if (outcome !== "suspended" || this.#outcome === undefined) {
+      this.#outcome = outcome;
+    }
+    if (this.#ended !== undefined) {
+      await this.#ended.catch(() => undefined);
+    }
+    await this.#disposeResources(outcome);
+  }
+
+  async #disposeResources(outcome: EnvironmentOutcome): Promise<void> {
     for (const frame of [...this.frames.values()].reverse()) {
       for (const handle of [...frame.opened].reverse()) {
         await Promise.resolve()
@@ -426,9 +464,26 @@ export class RunScope {
       }
       frame.opened.clear();
     }
-    const environments = this.#environments.splice(0).reverse();
+    const environments = [...this.#environments].reverse();
+    const errors: unknown[] = [];
     for (const environment of environments) {
-      await environment.dispose(outcome).catch(() => undefined);
+      try {
+        await environment.dispose(outcome);
+        if (outcome !== "suspended") {
+          const index = this.#environments.indexOf(environment);
+          if (index !== -1) {
+            this.#environments.splice(index, 1);
+          }
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Failed to dispose run environments");
     }
   }
 }
@@ -439,12 +494,23 @@ export interface ReadonlyRunScopes extends Iterable<RunScope> {
   readonly size: number;
 }
 
+export type ScopeCleanupError = (runId: string, error: unknown) => void;
+
 export class RunScopes implements ReadonlyRunScopes {
   readonly #live = new Map<string, RunScope>();
+  readonly #onError: ScopeCleanupError | undefined;
+  readonly #pendingCleanup = new Map<
+    string,
+    { readonly outcome: EnvironmentOutcome; readonly scope: RunScope }
+  >();
   readonly #stored: StoredScopes;
 
-  constructor(stored: StoredScopes = () => Promise.resolve(undefined)) {
+  constructor(
+    stored: StoredScopes = () => Promise.resolve(undefined),
+    onError?: ScopeCleanupError
+  ) {
     this.#stored = stored;
+    this.#onError = onError;
   }
 
   async open(
@@ -462,7 +528,10 @@ export class RunScopes implements ReadonlyRunScopes {
     try {
       root = await build(scope);
     } catch (error) {
-      await scope.settle("failed");
+      await scope.settle("failed").catch((cleanupError: unknown) => {
+        this.#pendingCleanup.set(id, { outcome: "failed", scope });
+        this.#onError?.(id, cleanupError);
+      });
       throw error;
     }
     scope.attach(root);
@@ -486,8 +555,42 @@ export class RunScopes implements ReadonlyRunScopes {
     runId: string,
     outcome: EnvironmentOutcome = "complete"
   ): Promise<void> {
-    await this.#live.get(runId)?.settle(outcome);
-    this.#live.delete(runId);
+    const scope = this.#live.get(runId);
+    if (scope === undefined) {
+      return;
+    }
+    try {
+      await scope.settle(outcome);
+      this.#pendingCleanup.delete(runId);
+    } catch (error) {
+      this.#pendingCleanup.set(runId, { outcome, scope });
+      this.#onError?.(runId, error);
+    } finally {
+      if (this.#live.get(runId) === scope) {
+        this.#live.delete(runId);
+      }
+    }
+  }
+
+  async flushPendingCleanup(): Promise<void> {
+    const errors: unknown[] = [];
+    for (const [runId, entry] of [...this.#pendingCleanup]) {
+      try {
+        await entry.scope.settle(entry.outcome);
+        this.#pendingCleanup.delete(runId);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(
+        errors,
+        "Failed to clean up retained run environments"
+      );
+    }
   }
 
   [Symbol.iterator](): IterableIterator<RunScope> {

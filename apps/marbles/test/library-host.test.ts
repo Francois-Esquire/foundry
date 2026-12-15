@@ -19,7 +19,7 @@ import { WorkspaceRegistry } from "~/database/workspaces";
 import { stateDatabase } from "~/layout";
 import { type Daemon, startDaemon } from "~/process/daemon";
 import { recordSpawned } from "~/process/spawned";
-import { DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
+import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
 import { insideState, workspaceState } from "~/state/workspace";
 import { testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
@@ -315,5 +315,35 @@ await recordWorkspace(state, workspaceState(state, ${JSON.stringify(workspace)})
       workspace.id
     );
     expect(lockHolder(processLock(machine.state))).toBe(process.pid);
+  });
+
+  it("never bypasses locks/db-init within the same process and serializes concurrent opens per root", async () => {
+    const state = join(scratch(), "state");
+    const held = acquireLock(state, DB_INIT_LOCK);
+    if (!("release" in held)) {
+      throw new Error("expected locks/db-init to be free");
+    }
+    try {
+      await expect(
+        openHostDatabase(state, { wait: 150 })
+      ).rejects.toBeInstanceOf(IncompatibleDatabaseError);
+    } finally {
+      held.release();
+    }
+
+    const opened = await Promise.all([
+      openHostDatabase(state),
+      openHostDatabase(state),
+      openHostDatabase(state),
+    ]);
+    try {
+      expect(opened).toHaveLength(3);
+      expect(await applied(state)).toBe(journalLength(MIGRATIONS));
+      expect(lockHolder(dbInitLock(state))).toBeUndefined();
+    } finally {
+      for (const db of opened) {
+        db.close();
+      }
+    }
   });
 });

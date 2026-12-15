@@ -23,6 +23,7 @@ import type {
 import { isLockedNode } from "~/lib/definitions";
 import {
   activeRunArtifact,
+  borrowedWorktree,
   captureRunExec,
   sessionCollectionOf,
 } from "~/lib/definitions/context";
@@ -843,8 +844,11 @@ Object.defineProperties(createWorkflow, {
   },
   worktree: {
     enumerable: true,
-    get: (): WorkspaceWorktree | null =>
-      ambient.currentWorkflow.get()?.environment?.worktree ?? null,
+    get: (): WorkspaceWorktree | null => {
+      const worktree =
+        ambient.currentWorkflow.get()?.environment?.worktree ?? null;
+      return worktree === null ? null : borrowedWorktree(worktree);
+    },
   },
 });
 

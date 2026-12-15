@@ -1,6 +1,6 @@
 import { act, useState } from "react";
 import { afterEach, describe, expect, test } from "vitest";
-import type { FeedAnswer } from "../src/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "../src/lib/feed/entry";
 import type { FeedEntrySnapshot } from "../src/lib/feed/read";
 import type { DashboardSnapshot } from "../src/tui/state/dashboard-model";
 import { feedKey } from "../src/tui/state/feed-model";
@@ -258,7 +258,11 @@ function FeedHost({
   onAnswer,
 }: {
   readonly feed: readonly FeedEntry[];
-  readonly onAnswer: (id: string, value: FeedAnswer) => Promise<void>;
+  readonly onAnswer: (
+    id: string,
+    value: FeedAnswer,
+    options?: FeedAnswerOptions
+  ) => Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot>({
     ...dashboardSnapshot,
@@ -275,9 +279,13 @@ function FeedHost({
 }
 
 function recordAnswers() {
-  const answers: [string, FeedAnswer][] = [];
-  const onAnswer = (id: string, value: FeedAnswer) => {
-    answers.push([id, value]);
+  const answers: [string, FeedAnswer, FeedAnswerOptions?][] = [];
+  const onAnswer = (
+    id: string,
+    value: FeedAnswer,
+    options?: FeedAnswerOptions
+  ) => {
+    answers.push(options === undefined ? [id, value] : [id, value, options]);
     return Promise.resolve();
   };
   return { answers, onAnswer };
@@ -304,7 +312,9 @@ test("an approval choice stays with its question when a newer question arrives",
   const approval = {
     choices: ["approve", "reject"],
     mode: "approval" as const,
+    revision: 0,
     status: "open" as const,
+    suspensionId: "susp-first",
   };
   const first = openQuestion("feed-first", "Release v2?", approval);
   const ui = await mount(<FeedHost feed={[first]} onAnswer={onAnswer} />);
@@ -312,12 +322,23 @@ test("an approval choice stays with its question when a newer question arrives",
   await act(async () => ui.mockInput.pressKey("1"));
   await flush(ui);
   await act(async () =>
-    post?.(openQuestion("feed-later", "Release v3?", approval))
+    post?.(
+      openQuestion("feed-later", "Release v3?", {
+        ...approval,
+        suspensionId: "susp-later",
+      })
+    )
   );
   await flush(ui);
   await act(async () => ui.mockInput.pressEnter());
   await flush(ui);
-  expect(answers).toEqual([["feed-first", { choice: "approve" }]]);
+  expect(answers).toEqual([
+    [
+      "feed-first",
+      { choice: "approve" },
+      { expectedRevision: 0, suspensionId: "susp-first" },
+    ],
+  ]);
 });
 
 test("choosing another entry while typing drops the draft instead of sending it there", async () => {

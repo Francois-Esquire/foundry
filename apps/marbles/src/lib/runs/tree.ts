@@ -88,7 +88,6 @@ async function driveSeries(
 
 async function driveParallel(
   children: readonly Step[],
-  scope: RunScope,
   frame: Frame
 ): Promise<Record<string, unknown>> {
   const pending = children.map((child) => child.run());
@@ -106,7 +105,7 @@ async function driveParallel(
     if (isSuspendSignal(error)) {
       throw error;
     }
-    scope.abort(error);
+    frame.controller.abort(error);
     await Promise.allSettled(pending);
     frame.detached = [];
     throw error;
@@ -138,6 +137,7 @@ async function resolveStepEnvironment(
   }
   const env = bindings.environment({
     config,
+    kind: "step",
     name: step.name ?? key,
     ...(baseEnv === undefined ? {} : { parent: baseEnv }),
     path: frame.path,
@@ -151,7 +151,6 @@ async function resolveStepEnvironment(
 async function driveChildren(
   node: LockedNode,
   ctx: StepContext,
-  scope: RunScope,
   frame: Frame,
   stageSlot?: { value?: unknown }
 ): Promise<Record<string, unknown>> {
@@ -162,13 +161,13 @@ async function driveChildren(
     if (stageSlot !== undefined) {
       stageSlot.value = firstResult;
     }
-    const parallelResults = await driveParallel(rest, scope, frame);
+    const parallelResults = await driveParallel(rest, frame);
     return first
       ? { [first.name]: firstResult, ...parallelResults }
       : parallelResults;
   }
   return node.mode === "parallel"
-    ? await driveParallel(declared, scope, frame)
+    ? await driveParallel(declared, frame)
     : await driveSeries(declared);
 }
 
@@ -188,7 +187,7 @@ async function runBody(
   const frame = scope.frame(ctx.path);
   await scope.enter(frame);
   scope.offerResumePrompt(frame);
-  const results = await driveChildren(node, ctx, scope, frame, stageSlot);
+  const results = await driveChildren(node, ctx, frame, stageSlot);
   const merged: Input = node.mapInput
     ? await node.mapInput(results, node.literal, stageInput?.())
     : { ...results, ...node.literal };
@@ -373,7 +372,9 @@ async function runNested(
     bindings,
     ctx.path,
     parentWorkflow,
-    inheritedEnv
+    inheritedEnv,
+    [...ctx.path, NESTED],
+    ctx.path
   );
   return await ctx
     .fork(
@@ -636,6 +637,7 @@ async function openRun(
           ...(definition.config === undefined
             ? {}
             : { config: definition.config }),
+          kind: "step",
           name: definition.name ?? name,
           path: [name],
           scope,
@@ -705,7 +707,9 @@ async function setupTree(
   bindings: Bindings,
   path: readonly string[],
   parentWorkflow?: WorkflowScope,
-  inheritedEnv?: RunEnvironment
+  inheritedEnv?: RunEnvironment,
+  envPath: readonly string[] = path,
+  legacyEnvPath?: readonly string[]
 ): Promise<{
   readonly tree: LockedNode;
   readonly workflowScope: WorkflowScope;
@@ -714,9 +718,11 @@ async function setupTree(
     inheritedEnv ?? parentWorkflow?.environment ?? scope.environment;
   const environment = bindings.environment?.({
     ...(definition.config === undefined ? {} : { config: definition.config }),
+    kind: "workflow",
+    ...(legacyEnvPath === undefined ? {} : { legacyPath: legacyEnvPath }),
     name: definition.name ?? name,
     ...(parentEnv === undefined ? {} : { parent: parentEnv }),
-    path,
+    path: envPath,
     scope,
   });
   if (environment !== undefined) {

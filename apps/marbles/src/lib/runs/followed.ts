@@ -51,11 +51,13 @@ export interface TrackedRun {
 }
 
 export interface FollowedRunsOptions {
+  readonly durable?: boolean;
   readonly executions: Pick<Executions, "progress">;
   readonly liveness?: OwnerLiveness;
   readonly outputSink?: RunOutputSink;
   readonly print: (line: string) => void;
   readonly queue: RunQueue;
+  readonly retiring?: () => boolean;
   readonly router: FeedRouter;
   readonly scopes: RunScopes;
   readonly state: string | undefined;
@@ -73,6 +75,7 @@ export class FollowedRuns {
         followed.idle = true;
         followed.last = undefined;
       }
+      options.scopes.get(runId)?.markSuspended();
     });
   }
 
@@ -241,7 +244,13 @@ export class FollowedRuns {
       return await this.#valueOf(followed, settled.value);
     } finally {
       try {
-        await scopes.settle(runId, followed.ended?.status ?? "failed");
+        const fallbackOutcome =
+          followed.idle &&
+          (this.#options.durable === true ||
+            this.#options.retiring?.() === true)
+            ? "suspended"
+            : "failed";
+        await scopes.settle(runId, followed.ended?.status ?? fallbackOutcome);
       } finally {
         if (this.#followed.get(runId) === followed) {
           this.#followed.delete(runId);
