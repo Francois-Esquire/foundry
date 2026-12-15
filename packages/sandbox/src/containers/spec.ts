@@ -59,7 +59,7 @@ export function isAbsoluteGuestPath(path: string): boolean {
   }
   if (path.startsWith("/")) {
     return (
-      !path.includes("//") &&
+      !(path.includes("\\") || path.includes("//")) &&
       path.split("/").every((segment) => segment !== "." && segment !== "..")
     );
   }
@@ -73,6 +73,11 @@ export function isAbsoluteGuestPath(path: string): boolean {
     );
   }
   return false;
+}
+
+function normalizeMountTargetKey(target: string): string {
+  const normalized = target.replaceAll("\\", "/").replace(TRAILING_SLASHES, "");
+  return normalized === "" ? "/" : normalized;
 }
 
 const publicEnvironmentSchema = z
@@ -216,7 +221,10 @@ export const containerSpecSchema = z
         message: "mount ids must be unique",
       });
     }
-    if (new Set(mounts.map((mount) => mount.target)).size !== mounts.length) {
+    if (
+      new Set(mounts.map((mount) => normalizeMountTargetKey(mount.target)))
+        .size !== mounts.length
+    ) {
       context.addIssue({
         code: "custom",
         message: "mount targets must be unique",
@@ -272,10 +280,10 @@ export function resolveContainerSpec(options: {
     expose: Object.freeze(expose),
     image: input.image ?? defaults.image ?? DEFAULT_CONTAINER_IMAGE,
     labels: Object.freeze({
-      [CONTAINER_SANDBOX_BASE_LABEL]: "1",
       ...defaults.labels,
       ...input.labels,
       ...options.labels,
+      [CONTAINER_SANDBOX_BASE_LABEL]: "1",
       [CONTAINER_ENVIRONMENT_ID_LABEL]: name,
     }),
     ...(lifetime === undefined ? {} : { lifetime }),
