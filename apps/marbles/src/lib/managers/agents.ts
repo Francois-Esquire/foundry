@@ -699,7 +699,8 @@ function interactionOptions(
         interactions.question(
           source,
           request,
-          profileModeOf(options.profile) === "attended"
+          options.profile !== undefined &&
+            profileModeOf(options.profile) === "attended"
         )),
   };
 }
