@@ -805,15 +805,36 @@ describe("Codex history", () => {
       "aborted"
     ).rejects.toThrow("stop");
 
-    const { childEnv } = await import("../providers/machine");
-    const { dateFrom } = await import("../providers/payload");
+    let spawnedEnv: NodeJS.ProcessEnv | undefined;
+    const sanitized = createOpenAI({
+      env: { KEEP: "1", openai_api_key: "secret" },
+      home,
+      spawn: (_cmd, _args, options) => {
+        spawnedEnv = options.env;
+        return new FakeCodex({
+          "account/rateLimits/read": {
+            rateLimits: {
+              primary: { resetsAt: 1e20, usedPercent: 10 },
+            },
+          },
+          "account/read": CODEX_PRO.account,
+        });
+      },
+    })();
+    const sanitizedLimits = await sanitized.limits();
     expect(
-      childEnv({ api_key: "secret", KEEP: "1" }, ["API_KEY"]),
-      "case-insensitive env strip"
-    ).toEqual({ KEEP: "1" });
+      spawnedEnv,
+      "case-insensitive env strip removes openai_api_key before spawning codex"
+    ).not.toHaveProperty("openai_api_key");
+    expect(spawnedEnv?.KEEP, "non-secret env var preserved").toBe("1");
     expect(
-      dateFrom(1e20),
+      sanitizedLimits.limits[0],
       "out-of-range numeric timestamp discarded instead of Invalid Date"
-    ).toBeUndefined();
+    ).toEqual({
+      duration: 18_000_000,
+      kind: "window",
+      span: "hourly",
+      usedPercent: 10,
+    });
   });
 });

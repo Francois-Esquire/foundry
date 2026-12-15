@@ -539,6 +539,7 @@ export function compileTools(
             })
         : undefined;
     return await acquireCheckpoint(checkpointSettings, {
+      allowInputRewrite: registration.tool.execute !== undefined,
       capability: call.capability,
       input: call.input,
       ...(needsApproval === undefined ? {} : { needsApproval }),

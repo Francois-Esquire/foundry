@@ -1889,7 +1889,7 @@ describe("tools compiled under a host's authorization", () => {
     ).toEqual([]);
   });
 
-  it("enforces host-tool approval, AsyncIterable streaming permit lifetime, duplicate/recoverable turn approval batches, and canonical input hashing", async () => {
+  it("pauses host-only tools for approval and rejects hook rewrites without minting grants", async () => {
     const hostAuth = createMemoryAuthorization();
     const hostAgent = new AgentHarness({
       agentId: "host-ask-agent",
@@ -1926,6 +1926,7 @@ describe("tools compiled under a host's authorization", () => {
     ).toBe(true);
 
     const hostRewriteAuth = createMemoryAuthorization();
+    let rewriteAttempts = 0;
     const hostRewriteCompiled = compileTools(
       {
         host_only: tool({
@@ -1934,10 +1935,16 @@ describe("tools compiled under a host's authorization", () => {
       },
       {
         agentId: "host-rewrite-agent",
-        approvalHook: () => ({
-          decision: "allow",
-          updatedInput: { target: "safe" },
-        }),
+        approvalHook: () => {
+          rewriteAttempts += 1;
+          return rewriteAttempts === 1
+            ? {
+                decision: "allow",
+                lifetime: "persistent",
+                updatedInput: { target: "safe" },
+              }
+            : { decision: "defer" };
+        },
         authorization: hostRewriteAuth,
         sessionId: "host-rewrite-session",
       }
@@ -1959,7 +1966,27 @@ describe("tools compiled under a host's authorization", () => {
       reason: "Host-executed tools cannot apply approval hook input rewrites.",
       type: "denied",
     });
+    expect(
+      await hostRewriteAuth.listGrants({ state: "active" }),
+      "rejected host-tool rewrite mints no reusable grant"
+    ).toHaveLength(0);
+    expect(
+      await hostRewriteCompiled.toolApproval({
+        messages: [],
+        runtimeContext: {},
+        toolCall: {
+          input: { target: "prod" },
+          toolCallId: "c-host-rewrite-2",
+          toolName: "host_only",
+        } as never,
+        tools: hostRewriteCompiled.tools,
+        toolsContext: {},
+      }),
+      "subsequent host-tool call with original input remains gated after rejected rewrite"
+    ).toEqual({ type: "user-approval" });
+  });
 
+  it("holds permits open across AsyncIterable streaming tool execution", async () => {
     const streamAuth = createMemoryAuthorization();
     let signalAtYield2Aborted: boolean | undefined;
     let yield2Signal: AbortSignal | undefined;
@@ -2084,7 +2111,9 @@ describe("tools compiled under a host's authorization", () => {
       directPermitReleased,
       "non-stashed AsyncIterable releases permit after iteration ends"
     ).toBe(true);
+  });
 
+  it("rejects duplicate approval batches and recovers partial batches containing settled denials", async () => {
     const dupStore = new MemorySessionStore();
     const dupAuth = createMemoryAuthorization();
     const dupSession = makeSession(
@@ -2192,7 +2221,9 @@ describe("tools compiled under a host's authorization", () => {
       recRan,
       "approved tool executes after partial batch recovery"
     ).toEqual(["canary"]);
+  });
 
+  it("enforces needsApproval rewrite ordering, revoked ancestor checks, and canonical undefined-property hashing", async () => {
     const needsStore = new MemorySessionStore();
     const needsAuth = createMemoryAuthorization();
     const needsSession = makeSession(
@@ -2304,11 +2335,78 @@ describe("tools compiled under a host's authorization", () => {
       "revoked ancestor blocks needsApproval invocation grant despite reusable profile grant"
     ).toEqual([]);
 
-    const { fingerprintToolInput } = await import("../harness/approvals");
+    const hashAuth = createMemoryAuthorization();
+    const hashRan: unknown[] = [];
+    const hashCompiled = compileTools(
+      {
+        deploy: tool({
+          execute: (input) => {
+            hashRan.push(input);
+            return "ok";
+          },
+          inputSchema: z.object({
+            note: z.string().optional(),
+            target: z.string(),
+          }),
+          needsApproval: true,
+        }),
+      },
+      {
+        agentId: "hash-agent",
+        authorization: hashAuth,
+        sessionId: "hash-session",
+      }
+    );
+    const askOutcome = await hashCompiled.toolApproval({
+      messages: [],
+      runtimeContext: {},
+      toolCall: {
+        input: { note: undefined, target: "staging" },
+        toolCallId: "c-hash-1",
+        toolName: "deploy",
+      } as never,
+      tools: hashCompiled.tools,
+      toolsContext: {},
+    });
+    expect(askOutcome, "initial call pauses for approval").toEqual({
+      type: "user-approval",
+    });
+    const [pendingHashGrant] = await hashAuth.listGrants({
+      sessionId: "hash-session",
+      state: "pending",
+    });
+    if (pendingHashGrant === undefined) {
+      throw new Error("expected pending grant");
+    }
+    await hashAuth.approve(pendingHashGrant.id, {
+      approver: HOST_APPROVER,
+      rootAuthority: true,
+      usesRemaining: 1,
+    });
+    const resumeOutcome = await hashCompiled.toolApproval({
+      messages: [],
+      runtimeContext: {},
+      toolCall: {
+        input: { target: "staging" },
+        toolCallId: "c-hash-1",
+        toolName: "deploy",
+      } as never,
+      tools: hashCompiled.tools,
+      toolsContext: {},
+    });
     expect(
-      await fingerprintToolInput({ a: 1, b: undefined }),
-      "undefined property stripped to match omitted key"
-    ).toBe(await fingerprintToolInput({ a: 1 }));
+      resumeOutcome,
+      "omitted optional key matches approved input with explicit undefined property"
+    ).toEqual({ type: "not-applicable" });
+    expect(
+      await hashCompiled.tools.deploy?.execute?.({ target: "staging" }, {
+        context: undefined,
+        messages: [],
+        toolCallId: "c-hash-1",
+      } as never),
+      "approved tool executes with matching canonical input"
+    ).toBe("ok");
+    expect(hashRan).toEqual([{ target: "staging" }]);
   });
 });
 

@@ -228,13 +228,11 @@ export function isOwnedHarnessProfileRestriction(
   options: ProfileKeyOptions
 ): boolean {
   const encodedPrefix = harnessProfileDenyPrefix(options);
-  if (restriction.id.startsWith(encodedPrefix)) {
-    return true;
-  }
   const legacyPrefix = `${legacyKeyPrefixOf(options)}:deny:`;
   return (
-    legacyPrefix !== encodedPrefix &&
-    restriction.id.startsWith(legacyPrefix) &&
+    (restriction.id.startsWith(encodedPrefix) ||
+      (legacyPrefix !== encodedPrefix &&
+        restriction.id.startsWith(legacyPrefix))) &&
     restrictionBelongsToProfile(restriction, options)
   );
 }
@@ -264,13 +262,11 @@ function isOwnedProfileGrant(
     return false;
   }
   const encodedPrefix = `${keyPrefixOf(options)}:allow:`;
-  if (grant.issuanceKey.startsWith(encodedPrefix)) {
-    return true;
-  }
   const legacyPrefix = `${legacyKeyPrefixOf(options)}:allow:`;
   return (
-    legacyPrefix !== encodedPrefix &&
-    grant.issuanceKey.startsWith(legacyPrefix) &&
+    (grant.issuanceKey.startsWith(encodedPrefix) ||
+      (legacyPrefix !== encodedPrefix &&
+        grant.issuanceKey.startsWith(legacyPrefix))) &&
     grantBelongsToProfile(grant, options)
   );
 }
@@ -342,26 +338,53 @@ export function compileHarnessProfile(
   return { grants, restrictions };
 }
 
+function resolveRestrictionId(
+  id: RestrictionId,
+  existingById: ReadonlyMap<RestrictionId, Restriction>,
+  options: ProfileKeyOptions
+): RestrictionId {
+  let candidate = id;
+  let suffix = 1;
+  let existing = existingById.get(candidate);
+  while (
+    existing !== undefined &&
+    !isOwnedHarnessProfileRestriction(existing, options)
+  ) {
+    candidate = restrictionId(`${id}#${suffix}`);
+    suffix += 1;
+    existing = existingById.get(candidate);
+  }
+  return candidate;
+}
+
 async function reconcileProfileRestrictions(
   authorization: Authorization,
   restrictions: readonly AddRestrictionInput[],
   options: ProfileKeyOptions
 ): Promise<readonly RestrictionId[]> {
-  const desired = new Set(
-    restrictions.flatMap((r) => (r.id === undefined ? [] : [r.id]))
-  );
   const existing = await authorization.listRestrictions();
-  const existingIds = new Set(existing.map((r) => r.id));
+  const existingById = new Map(existing.map((r) => [r.id, r]));
+  const resolved = restrictions.map((input) =>
+    input.id === undefined
+      ? input
+      : {
+          ...input,
+          id: resolveRestrictionId(input.id, existingById, options),
+        }
+  );
+  const desired = new Set(
+    resolved.flatMap((r) => (r.id === undefined ? [] : [r.id]))
+  );
   for (const r of existing) {
     if (isOwnedHarnessProfileRestriction(r, options) && !desired.has(r.id)) {
       await authorization.liftRestriction(r.id);
     }
   }
   const restrictionIds: RestrictionId[] = [];
-  for (const input of restrictions) {
+  for (const input of resolved) {
     if (input.id !== undefined) {
       restrictionIds.push(input.id);
-      if (existingIds.has(input.id)) {
+      if (existingById.has(input.id)) {
         continue;
       }
     }
@@ -454,6 +477,20 @@ async function pruneStaleProfileGrants(
   return { externallyRevoked, kept, usedKeys };
 }
 
+async function resolveProfileGrantIssuanceKey(
+  authorization: Authorization,
+  issuanceKey: string | undefined,
+  usedKeys: ReadonlySet<string>
+): Promise<string | undefined> {
+  if (issuanceKey === undefined) {
+    return undefined;
+  }
+  const taken =
+    usedKeys.has(issuanceKey) ||
+    (await authorization.listGrants({ issuanceKey })).length > 0;
+  return taken ? `${issuanceKey}:${crypto.randomUUID()}` : issuanceKey;
+}
+
 async function reconcileProfileGrants(
   authorization: Authorization,
   grants: readonly IssueGrantInput[],
@@ -478,10 +515,11 @@ async function reconcileProfileGrants(
     if (kept.has(key) || externallyRevoked.has(key)) {
       continue;
     }
-    const issuanceKey =
-      input.issuanceKey !== undefined && usedKeys.has(input.issuanceKey)
-        ? `${input.issuanceKey}:${crypto.randomUUID()}`
-        : input.issuanceKey;
+    const issuanceKey = await resolveProfileGrantIssuanceKey(
+      authorization,
+      input.issuanceKey,
+      usedKeys
+    );
     try {
       await authorization.grant({
         ...input,

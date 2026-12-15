@@ -41,6 +41,7 @@ export type HarnessPermissionSettings = Omit<
 };
 
 export interface CheckpointCall extends HarnessPermissionRequest {
+  readonly allowInputRewrite?: boolean;
   readonly needsApproval?: (input: unknown) => boolean | Promise<boolean>;
   readonly pauseOnAsk?: boolean;
 }
@@ -580,6 +581,21 @@ async function settleAllowedHook(
   hookResult: Extract<ApprovalHookResult, { decision: "allow" }>
 ): Promise<CheckpointOutcome> {
   const hasUpdatedInput = hookResult.updatedInput !== undefined;
+  if (hasUpdatedInput && call.allowInputRewrite === false) {
+    const reason =
+      "Host-executed tools cannot apply approval hook input rewrites.";
+    await settleApprovalGrant(settings, {
+      approvalId: pendingGrant.id,
+      grant: pendingGrant,
+      resolution: {
+        approved: false,
+        approver: hookResult.approver,
+        reason,
+      },
+      sessionId: call.sessionId,
+    });
+    return { kind: "deny", reason };
+  }
   let accessRequest = baseAccessRequest;
   let capability = baseCapability;
   let { input } = call;

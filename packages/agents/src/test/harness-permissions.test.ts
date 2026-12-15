@@ -1988,7 +1988,7 @@ describe("harness activity persistence and ordering", () => {
     ).toMatchObject({ actions: [], lifetime: "sandbox", status: "waiting" });
   });
 
-  it("hardens MCP profile rules, rule syntax, colon key prefixes, hook validation, needsApproval ordering, session binding, and ancestor checks", async () => {
+  it("rejects wildcard bash rules and isolates colon/percent-encoded profile keys across sessions", async () => {
     for (const bad of ["Bash(*)", "Bash(:*)", "Bash(  :*)", "Bash(git*:*)"]) {
       expect(() => compileHarnessRule(bad), `rejects ${bad}`).toThrow();
     }
@@ -2038,6 +2038,20 @@ describe("harness activity persistence and ordering", () => {
       reason: "Denied by harness profile.",
       scope: { action: "tool.call", target: { kind: "exact", value: "bash" } },
     });
+    await upgradeAuth.restrict({
+      holder: {
+        attributes: {
+          agentId: { op: "eq", value: "c" },
+          sessionId: { op: "eq", value: "a%3Ab" },
+        },
+        kind: "match",
+        principalKind: "agent",
+      },
+      id: "harness-profile:a%3Ab:c::deny:0:Write" as never,
+      kind: "deny",
+      reason: "Denied by harness profile.",
+      scope: { action: "tool.call", target: { kind: "exact", value: "write" } },
+    });
     await upgradeAuth.grant({
       canDelegate: true,
       holder: { kind: "exact", principal: { id: "c", kind: "agent" } },
@@ -2054,24 +2068,64 @@ describe("harness activity persistence and ordering", () => {
       scope: { action: "tool.call", target: { kind: "exact", value: "grep" } },
       sessionId: "a",
     });
+    await upgradeAuth.grant({
+      canDelegate: true,
+      holder: { kind: "exact", principal: { id: "c", kind: "agent" } },
+      issuanceKey: "harness-profile:a%3Ab:c::allow:0:Read",
+      requestedBy: { id: "c", kind: "agent" },
+      scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
+      sessionId: "a%3Ab",
+    });
     await applyHarnessProfile(
       upgradeAuth,
       profile({ allowedTools: [], disallowedTools: [] }),
       { agentId: "c", sessionId: "a:b" }
     );
     expect(
-      (await upgradeAuth.listRestrictions()).map((r) => r.id),
-      "legacy unencoded restriction for own colon session is lifted while colliding session stays untouched"
-    ).toEqual(["harness-profile:a:b:c::deny:0:Bash"]);
+      (await upgradeAuth.listRestrictions()).map((r) => r.id).sort(),
+      "empty profile for a:b lifts only its own legacy restriction and keeps both a/b:c and a%3Ab untouched"
+    ).toEqual([
+      "harness-profile:a%3Ab:c::deny:0:Write",
+      "harness-profile:a:b:c::deny:0:Bash",
+    ]);
     expect(
       await upgradeAuth.listGrants({ sessionId: "a:b", state: "active" }),
       "legacy unencoded grant for own colon session is revoked on profile update"
     ).toHaveLength(0);
     expect(
       await upgradeAuth.listGrants({ sessionId: "a", state: "active" }),
-      "colliding session legacy grant remains untouched"
+      "colliding colon session legacy grant remains untouched"
+    ).toHaveLength(1);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a%3Ab", state: "active" }),
+      "percent-encoded session legacy grant remains untouched"
     ).toHaveLength(1);
 
+    const applied = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      applied.restrictionIds,
+      "occupied legacy restriction ID for a%3Ab is disambiguated instead of skipped"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    const appliedAgain = await applyHarnessProfile(
+      upgradeAuth,
+      profile({ allowedTools: ["Read"], disallowedTools: ["Write"] }),
+      { agentId: "c", sessionId: "a:b" }
+    );
+    expect(
+      appliedAgain.restrictionIds,
+      "reapplying profile reuses disambiguated restriction ID idempotently"
+    ).toEqual(["harness-profile:a%3Ab:c::deny:0:Write#1"]);
+    expect(
+      await upgradeAuth.listGrants({ sessionId: "a:b", state: "active" }),
+      "occupied legacy issuanceKey for a%3Ab does not block a:b grant issuance"
+    ).toHaveLength(1);
+  });
+
+  it("enforces MCP profile rules including server IDs containing double underscores", async () => {
     const mcpAuth = await authority("attended", {
       profile: profile({
         allowedTools: ["gh__list"],
@@ -2112,7 +2166,9 @@ describe("harness activity persistence and ordering", () => {
       ),
       "allowedTools permits matching MCP tool"
     ).toMatchObject({ behavior: "allow" });
+  });
 
+  it("fails closed on undefined approval hook results and binds requests to the configured session", async () => {
     const undefAuth = await authority("attended", {
       approvalHook: (() => undefined) as never,
     });
