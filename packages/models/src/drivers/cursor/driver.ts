@@ -149,6 +149,7 @@ export function createCursorDriver(
     liveEvents: ReturnType<typeof createCursorEvents>,
     run: DriverRun,
     signal: AbortSignal,
+    expectedToken: number,
     params: Record<string, unknown>,
     id: JsonRpcId
   ) => {
@@ -159,6 +160,7 @@ export function createCursorDriver(
       !(
         running &&
         acceptingEvents &&
+        activeTurnToken === expectedToken &&
         workerSessionId !== undefined &&
         activeSendId !== undefined
       )
@@ -192,17 +194,30 @@ export function createCursorDriver(
     seenHostToolCallIds.add(callId);
     const toolName = nonEmpty(params.toolName) ?? "unknown";
     const args = record(params.args);
+    const isCurrentTurn = (): boolean =>
+      running && activeTurnToken === expectedToken;
     let response: CursorWorkerToolCallResult;
     try {
       const result = await executeAuthorizedTool({
         agentId: options.agentId,
         input: args,
         onDeferredInterrupt: () => {
+          if (!isCurrentTurn()) {
+            return;
+          }
           deferredInterrupt = true;
           cancelActiveSend();
         },
-        recordStep: liveEvents.recordStep,
-        report: liveEvents.report,
+        recordStep: (call) =>
+          isCurrentTurn()
+            ? liveEvents.recordStep(call)
+            : Promise.resolve(false),
+        report: async (event) => {
+          if (!isCurrentTurn()) {
+            return;
+          }
+          await liveEvents.report(event);
+        },
         run,
         signal,
         streamingUnsupportedMessage:
@@ -261,10 +276,19 @@ export function createCursorDriver(
           .catch(() => undefined);
         return;
       }
+      const expectedToken = activeTurnToken;
       const signal = turnAbort
         ? AbortSignal.any([run.signal, baseSignal, turnAbort.signal])
         : AbortSignal.any([run.signal, baseSignal]);
-      await handleHostToolCall(livePeer, liveEvents, run, signal, params, id);
+      await handleHostToolCall(
+        livePeer,
+        liveEvents,
+        run,
+        signal,
+        expectedToken,
+        params,
+        id
+      );
       return;
     }
     await livePeer

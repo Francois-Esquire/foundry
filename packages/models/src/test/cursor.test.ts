@@ -1574,5 +1574,75 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     } finally {
       vi.useRealTimers();
     }
+
+    // 6. Stale host tool settling after turn 2 starts must not leak into turn 2's onToolEvent
+    const workerForStale = new FakeCursorWorker();
+    const staleDriver = createCursorDriver({
+      agentId: "agent-cursor-stale-tool",
+      cwd: "/workspace",
+      executable: "fake-worker",
+      modelId: "composer-1",
+      spawn: async () => workerForStale,
+    });
+    const staleEntered = Promise.withResolvers<void>();
+    const releaseStaleTool = Promise.withResolvers<void>();
+    const turn1Events: HarnessToolEvent[] = [];
+    const turn2Events: HarnessToolEvent[] = [];
+
+    const turn1Stream = await staleDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          turn1Events.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+        tools: {
+          lingering_tool: tool({
+            execute: async () => {
+              staleEntered.resolve();
+              await releaseStaleTool.promise;
+              return "late-result";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const turn1Parts = collect(turn1Stream);
+    const staleReply = workerForStale.callHostTool({
+      args: {},
+      callId: "stale-call-1",
+      toolName: "lingering_tool",
+    });
+    await staleEntered.promise;
+    const interruptTurn1 = staleDriver.interrupt?.();
+    workerForStale.emitRunDone({ id: "run-stale-1", status: "cancelled" });
+    await interruptTurn1;
+    await turn1Parts;
+
+    const turn2Stream = await staleDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          turn2Events.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    releaseStaleTool.resolve();
+    await staleReply;
+    workerForStale.emitRunDone({ id: "run-stale-2", status: "finished" });
+    await turn2Parts;
+    await staleDriver.close?.();
+
+    expect(
+      turn1Events.map((event) => event.outcome),
+      "turn 1 recorded started before turn ended"
+    ).toEqual(["started"]);
+    expect(
+      turn2Events,
+      "turn 1 late host tool completion does not leak into turn 2 onToolEvent"
+    ).toEqual([]);
   });
 });

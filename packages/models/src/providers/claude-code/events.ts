@@ -93,6 +93,7 @@ export function claudeActivityHooks(
 }
 
 export interface ConsumeClaudeQueryOptions {
+  readonly cancel?: () => void;
   readonly closePrompt: () => void;
   readonly finish: () => Promise<void>;
   readonly freshTurn: boolean;
@@ -135,6 +136,11 @@ export function consume(
   query: Query,
   options: ConsumeClaudeQueryOptions
 ): AsyncIterable<StreamPart> {
+  const cancel = (): void => {
+    options.cancel?.();
+    options.closePrompt();
+    safeClose(query);
+  };
   const cleanup = (): Promise<void> => {
     options.closePrompt();
     safeClose(query);
@@ -146,6 +152,7 @@ export function consume(
       return {
         next: () => generator.next(),
         async return(value) {
+          cancel();
           try {
             return await generator.return(value);
           } finally {
@@ -153,6 +160,7 @@ export function consume(
           }
         },
         async throw(error) {
+          cancel();
           try {
             return await generator.throw(error);
           } finally {

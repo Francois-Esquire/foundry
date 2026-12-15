@@ -192,13 +192,21 @@ export function describeTurnDriverContract(
       await fixture.driver.close?.();
     });
 
-    it("cleans up and frees the driver when iterator return() is called before the first next()", async () => {
+    it("cleans up and frees the driver when iterator return() is called before the first next() or during a pending next()", async () => {
       const fixture = createFixture();
       const first = await fixture.driver.run(
         runOptions({ profile: fixture.profile })
       );
       const iterator = first[Symbol.asyncIterator]();
       await iterator.return?.();
+
+      const silent = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const silentIterator = silent[Symbol.asyncIterator]();
+      const pendingNext = silentIterator.next();
+      const pendingReturn = silentIterator.return?.();
+      await Promise.all([pendingNext, pendingReturn]);
 
       const second = await fixture.driver.run(
         runOptions({ profile: fixture.profile })
@@ -207,7 +215,7 @@ export function describeTurnDriverContract(
       fixture.emitTextAndFinish("after-early-return");
       expect(
         await secondPartsPromise,
-        "driver accepts a subsequent turn after return() before first next()"
+        "driver accepts a subsequent turn after early return() before or during next()"
       ).toContainEqual(
         expect.objectContaining({
           text: "after-early-return",

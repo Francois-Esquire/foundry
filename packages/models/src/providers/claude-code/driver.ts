@@ -552,6 +552,11 @@ export function createClaudeCodeDriver(
           finish().catch(() => undefined);
         }
         return consume(liveQuery, {
+          cancel: () => {
+            if (active === abort) {
+              abort.abort(new Error("Claude Code turn canceled."));
+            }
+          },
           closePrompt: () => queue.close(),
           finish,
           freshTurn,

@@ -362,6 +362,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
               }
             },
             async return(value) {
+              await cleanupTurn();
               try {
                 return (await inner.return?.(value)) ?? { done: true, value };
               } finally {
@@ -369,6 +370,7 @@ export function createPiDriver(options: PiDriverOptions): HarnessTurnDriver {
               }
             },
             async throw(error) {
+              await cleanupTurn();
               try {
                 return (
                   (await inner.throw?.(error)) ?? {

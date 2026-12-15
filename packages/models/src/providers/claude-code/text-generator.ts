@@ -16,6 +16,32 @@ import { record } from "../harness/payload";
 
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 const CLAUDE_SETTINGS_JSON = '{"disableAllHooks":true}';
+const CLAUDE_CODE_EXTRA_ENV_KEYS = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_FOUNDRY_RESOURCE",
+  "ANTHROPIC_VERTEX_PROJECT_ID",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AWS_CONFIG_FILE",
+  "AWS_DEFAULT_REGION",
+  "AWS_PROFILE",
+  "AWS_REGION",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CONFIG_DIR",
+  "CLOUD_ML_REGION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
 
 export type ClaudeCodeEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -136,16 +162,7 @@ export function createClaudeCodeTextGenerator(
         ? await mkdtemp(join(tmpdir(), "foundry-claude-text-"))
         : undefined;
     const cwd = config.cwd ?? ephemeralCwd ?? tmpdir();
-    const env = resolveSafeProcessEnv(config.env, [
-      "ANTHROPIC_API_KEY",
-      "ANTHROPIC_AUTH_TOKEN",
-      "ANTHROPIC_BASE_URL",
-      "CLAUDE_CODE_OAUTH_TOKEN",
-      "CLAUDE_CONFIG_DIR",
-      "CLAUDE_CODE_USE_BEDROCK",
-      "CLAUDE_CODE_USE_VERTEX",
-      "CLAUDE_CODE_USE_FOUNDRY",
-    ]);
+    const env = resolveSafeProcessEnv(config.env, CLAUDE_CODE_EXTRA_ENV_KEYS);
     const modelId = request.modelId ?? config.modelId;
 
     try {

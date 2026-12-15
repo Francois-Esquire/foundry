@@ -2266,6 +2266,11 @@ process.stdin.on("data", (chunk) => {
     //    and Claude/Codex text generators strip ambient NODE_OPTIONS/secrets when env is omitted
     vi.stubEnv("FOUNDRY_AMBIENT_SECRET", "must-not-leak");
     vi.stubEnv("NODE_OPTIONS", "--require=/nonexistent/preload.js");
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIA-TEST");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-proj");
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/gcp.json");
+    vi.stubEnv("ANTHROPIC_FOUNDRY_API_KEY", "foundry-key");
     try {
       const capturedAccountEnv: Record<string, string>[] = [];
       await codexModels({
@@ -2294,8 +2299,13 @@ process.stdin.on("data", (chunk) => {
         script: `
 process.stdout.write(JSON.stringify({
   result: JSON.stringify({
+    awsKey: process.env.AWS_ACCESS_KEY_ID ?? null,
+    awsRegion: process.env.AWS_REGION ?? null,
+    foundryKey: process.env.ANTHROPIC_FOUNDRY_API_KEY ?? null,
+    gcpCreds: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null,
     hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"),
     hasSecret: Object.hasOwn(process.env, "FOUNDRY_AMBIENT_SECRET"),
+    vertexProject: process.env.ANTHROPIC_VERTEX_PROJECT_ID ?? null,
   }),
   type: "result",
 }));
@@ -2324,8 +2334,16 @@ else process.stdout.write(payload);
         );
         expect(
           claudeOut,
-          "Claude text generator omits ambient NODE_OPTIONS and secrets"
-        ).toEqual({ hasNodeOptions: false, hasSecret: false });
+          "Claude text generator preserves cloud credentials while omitting NODE_OPTIONS and unrelated secrets"
+        ).toEqual({
+          awsKey: "AKIA-TEST",
+          awsRegion: "us-east-1",
+          foundryKey: "foundry-key",
+          gcpCreds: "/tmp/gcp.json",
+          hasNodeOptions: false,
+          hasSecret: false,
+          vertexProject: "vertex-proj",
+        });
 
         const codexOut = JSON.parse(
           (

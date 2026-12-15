@@ -1207,6 +1207,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                 true
               );
             }
+            liveQueue.close();
             if (session !== liveSession || liveSession.closed) {
               turnBridge?.suspend?.();
               await liveSession.settled.catch(() => undefined);
@@ -1233,6 +1234,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                 }
               },
               async return(value) {
+                await teardownStream();
                 try {
                   return (await inner.return?.(value)) ?? { done: true, value };
                 } finally {
@@ -1240,6 +1242,7 @@ export function createAcpDriver(options: AcpDriverOptions): HarnessTurnDriver {
                 }
               },
               async throw(error) {
+                await teardownStream();
                 try {
                   return (
                     (await inner.throw?.(error)) ?? {
