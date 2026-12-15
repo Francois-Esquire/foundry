@@ -99,6 +99,7 @@ export function createCursorDriver(
   let peer: JsonRpcPeer | undefined;
   let events: ReturnType<typeof createCursorEvents> | undefined;
   let processAbort: AbortController | undefined;
+  let turnAbort: AbortController | undefined;
   let currentRun: DriverRun | undefined;
   let queue: ReturnType<typeof eventStream<StreamPart>> | undefined;
   let workerSessionId: string | undefined;
@@ -126,6 +127,8 @@ export function createCursorDriver(
     activeSendId = undefined;
     currentRun = undefined;
     seenHostToolCallIds.clear();
+    turnAbort?.abort();
+    turnAbort = undefined;
     removeTurnAbort?.();
     removeTurnAbort = undefined;
     turnSettled?.resolve();
@@ -189,26 +192,43 @@ export function createCursorDriver(
     seenHostToolCallIds.add(callId);
     const toolName = nonEmpty(params.toolName) ?? "unknown";
     const args = record(params.args);
-    const result = await executeAuthorizedTool({
-      agentId: options.agentId,
-      input: args,
-      onDeferredInterrupt: () => {
-        deferredInterrupt = true;
-        cancelActiveSend();
-      },
-      recordStep: liveEvents.recordStep,
-      report: liveEvents.report,
-      run,
-      signal,
-      streamingUnsupportedMessage:
-        "Streaming host tools are not supported by Cursor.",
-      toolCallId: callId,
-      toolName,
-    });
-    const response: CursorWorkerToolCallResult = {
-      isError: !result.success,
-      text: result.text,
-    };
+    let response: CursorWorkerToolCallResult;
+    try {
+      const result = await executeAuthorizedTool({
+        agentId: options.agentId,
+        input: args,
+        onDeferredInterrupt: () => {
+          deferredInterrupt = true;
+          cancelActiveSend();
+        },
+        recordStep: liveEvents.recordStep,
+        report: liveEvents.report,
+        run,
+        signal,
+        streamingUnsupportedMessage:
+          "Streaming host tools are not supported by Cursor.",
+        toolCallId: callId,
+        toolName,
+      });
+      response = {
+        isError: !result.success,
+        text: result.text,
+      };
+    } catch {
+      if (!signal.aborted) {
+        await livePeer
+          .respondError(id, {
+            code: WORKER_SERVER_ERROR_CODE,
+            message: "Cursor host tool call failed.",
+          })
+          .catch(() => undefined);
+        return;
+      }
+      response = {
+        isError: true,
+        text: "Cursor host tool call canceled.",
+      };
+    }
     await livePeer.respond(id, response).catch(() => undefined);
   };
 
@@ -241,7 +261,9 @@ export function createCursorDriver(
           .catch(() => undefined);
         return;
       }
-      const signal = AbortSignal.any([run.signal, baseSignal]);
+      const signal = turnAbort
+        ? AbortSignal.any([run.signal, baseSignal, turnAbort.signal])
+        : AbortSignal.any([run.signal, baseSignal]);
       await handleHostToolCall(livePeer, liveEvents, run, signal, params, id);
       return;
     }
@@ -302,11 +324,18 @@ export function createCursorDriver(
         signal: processAbort.signal,
       }
     );
-    if (interruptRequested) {
-      await Promise.resolve(child.kill()).catch(() => undefined);
+    if (interruptRequested || initAbort.signal.aborted || run.signal.aborted) {
+      await awaitWithTimeout(
+        Promise.resolve()
+          .then(() => child.kill())
+          .catch(() => undefined),
+        WORKER_CLOSE_TIMEOUT_MS
+      );
       return;
     }
-    events = createCursorEvents({
+    let createdPeer: JsonRpcPeer | undefined;
+    let closedDuringConstruction = false;
+    const liveEvents = createCursorEvents({
       agentId: options.agentId,
       isAccepting: () => acceptingEvents,
       isDeferredInterrupt: () => deferredInterrupt,
@@ -317,31 +346,44 @@ export function createCursorDriver(
       },
       run,
       stop: (error) => {
-        peer?.close(error);
+        createdPeer?.close(error);
       },
     });
-    peer = new JsonRpcPeer(child, {
+    createdPeer = new JsonRpcPeer(child, {
       codec: createCursorWorkerCodec(),
       invalidLineMessage: "Cursor worker emitted invalid JSON-RPC 2.0 frame.",
       label: "Cursor worker",
       onClose: (error) => {
-        processAbort?.abort(error);
-        peer = undefined;
-        events = undefined;
-        workerSessionId = undefined;
-        nativeAgentId = undefined;
-        lastPostureKey = undefined;
-        if (running) {
-          queue?.push(
-            interruptRequested ? { type: "abort" } : { error, type: "error" }
-          );
+        if (createdPeer === undefined) {
+          closedDuringConstruction = true;
         }
-        finishTurn();
+        if (processAbort === initAbort) {
+          initAbort.abort(error);
+        }
+        if (createdPeer === undefined || peer === createdPeer) {
+          peer = undefined;
+          events = undefined;
+          workerSessionId = undefined;
+          nativeAgentId = undefined;
+          lastPostureKey = undefined;
+          if (running) {
+            queue?.push(
+              interruptRequested ? { type: "abort" } : { error, type: "error" }
+            );
+          }
+          finishTurn();
+        }
       },
       onMessage: receive,
       receiveErrorMessage: "Cursor worker host request failed.",
-      signal: processAbort.signal,
+      signal: initAbort.signal,
     });
+    if (closedDuringConstruction || createdPeer.closed) {
+      await createdPeer.settled.catch(() => undefined);
+      return;
+    }
+    peer = createdPeer;
+    events = liveEvents;
   };
 
   const buildOpenPayload = (
@@ -547,6 +589,7 @@ export function createCursorDriver(
     acceptingEvents = false;
     deferredInterrupt = false;
     interruptRequested = false;
+    turnAbort = new AbortController();
     seenHostToolCallIds.clear();
     turnSettled = Promise.withResolvers<void>();
     const turnQueue = eventStream<StreamPart>();
@@ -573,9 +616,69 @@ export function createCursorDriver(
     if (rpcTouched) {
       peer?.close();
     }
+    if (peer?.closed) {
+      peer = undefined;
+      events = undefined;
+    }
     finishTurn();
     throw error;
   };
+
+  const interruptTurnByToken = async (
+    token: number,
+    reason: string,
+    finishIfNoPeer = false
+  ): Promise<void> => {
+    if (!running || activeTurnToken !== token || token === 0) {
+      return;
+    }
+    interruptRequested = true;
+    interruptedTurnToken = token;
+    turnAbort?.abort(new Error(reason));
+    const livePeer = peer;
+    const sendId = activeSendId;
+    if (livePeer && sendId) {
+      await cancelSentTurn(livePeer, sendId, token);
+      return;
+    }
+    if (livePeer && peer === livePeer && activeTurnToken === token) {
+      livePeer.close(new Error(reason));
+    } else if (finishIfNoPeer && activeTurnToken === token) {
+      finishTurn();
+    }
+  };
+
+  const wrapTurnStream = (
+    turnQueue: ReturnType<typeof eventStream<StreamPart>>,
+    token: number
+  ): AsyncIterable<StreamPart> => ({
+    [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+      const inner = turnQueue.stream[Symbol.asyncIterator]();
+      const cancelIfActive = () =>
+        interruptTurnByToken(token, "Cursor turn canceled.", true);
+      return {
+        next: () => inner.next(),
+        async return(value) {
+          try {
+            await cancelIfActive();
+            return (await inner.return?.(value)) ?? { done: true, value };
+          } finally {
+            await cancelIfActive();
+          }
+        },
+        async throw(error) {
+          try {
+            await cancelIfActive();
+            return (
+              (await inner.throw?.(error)) ?? { done: true, value: undefined }
+            );
+          } finally {
+            await cancelIfActive();
+          }
+        },
+      };
+    },
+  });
 
   return {
     assertPolicyEnforceable: assertCursorPolicyEnforceable,
@@ -596,21 +699,7 @@ export function createCursorDriver(
     },
     id: "cursor",
     async interrupt() {
-      const token = activeTurnToken;
-      if (!running || token === 0) {
-        return;
-      }
-      interruptRequested = true;
-      interruptedTurnToken = token;
-      const livePeer = peer;
-      const sendId = activeSendId;
-      if (livePeer && sendId) {
-        await cancelSentTurn(livePeer, sendId, token);
-        return;
-      }
-      if (livePeer && peer === livePeer && activeTurnToken === token) {
-        livePeer.close(new Error("Cursor turn interrupted."));
-      }
+      await interruptTurnByToken(activeTurnToken, "Cursor turn interrupted.");
     },
     async run(run) {
       if (running) {
@@ -646,7 +735,7 @@ export function createCursorDriver(
           return turnQueue.stream;
         }
         await dispatchTurn(livePeer, run, posture, text, customTools, token);
-        return turnQueue.stream;
+        return wrapTurnStream(turnQueue, token);
       } catch (error) {
         return handleRunError(error, token, rpcTouched, turnQueue);
       }

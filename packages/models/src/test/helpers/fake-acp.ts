@@ -521,6 +521,14 @@ export function acpContractFixture(
         spawner.peer().finishPrompt("end_turn");
       });
     },
+    emitTextFinishAndExit: (text) => {
+      emitChain = emitChain.then(async () => {
+        await spawner.peer().waitForPrompt();
+        spawner.peer().emitText(text);
+        spawner.peer().finishPrompt("end_turn");
+        spawner.peer().emitExit(0);
+      });
+    },
     failProcess: () => spawner.peer().emitExit(1),
     finishDeferredTurn: () => spawner.peer().finishPrompt("cancelled"),
     async invokeHostTool(call) {

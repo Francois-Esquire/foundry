@@ -192,6 +192,31 @@ export function describeTurnDriverContract(
       await fixture.driver.close?.();
     });
 
+    it("cleans up and frees the driver when iterator return() is called before the first next()", async () => {
+      const fixture = createFixture();
+      const first = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const iterator = first[Symbol.asyncIterator]();
+      await iterator.return?.();
+
+      const second = await fixture.driver.run(
+        runOptions({ profile: fixture.profile })
+      );
+      const secondPartsPromise = collect(second);
+      fixture.emitTextAndFinish("after-early-return");
+      expect(
+        await secondPartsPromise,
+        "driver accepts a subsequent turn after return() before first next()"
+      ).toContainEqual(
+        expect.objectContaining({
+          text: "after-early-return",
+          type: "text-delta",
+        })
+      );
+      await fixture.driver.close?.();
+    });
+
     it("closes idempotently and terminates the child process", async () => {
       const fixture = createFixture();
       await fixture.driver.close?.();

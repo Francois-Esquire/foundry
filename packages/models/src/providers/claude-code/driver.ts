@@ -168,6 +168,15 @@ function resolveClaudeEnv(options: {
   };
 }
 
+function hasConfiguredMcpServers(
+  settings: Partial<Options> | undefined
+): boolean {
+  return (
+    settings?.mcpServers !== undefined &&
+    Object.keys(settings.mcpServers).length > 0
+  );
+}
+
 function resumesNothing(settings: Partial<Options> | undefined): boolean {
   if (!settings) {
     return true;
@@ -345,6 +354,7 @@ function buildClaudeSdkOptions(params: {
     ...(mcpServer
       ? {
           mcpServers: {
+            ...options.settings?.mcpServers,
             foundry: {
               instance: mcpServer as unknown as McpServer,
               name: "foundry",
@@ -365,6 +375,7 @@ export function createClaudeCodeDriver(
   let activeQuery: Query | undefined;
   let promptQueue: PromptQueue | undefined;
   let active: AbortController | undefined;
+  let activeFinish: (() => Promise<void>) | undefined;
   let activities: ClaudeActivities | undefined;
   let activitiesSessionId: string | undefined;
   let started = false;
@@ -382,12 +393,14 @@ export function createClaudeCodeDriver(
       supportedRuntimeModes: CLAUDE_CODE_SUPPORTED_RUNTIME_MODES,
     },
     async close() {
+      const liveFinish = activeFinish;
       promptQueue?.close();
       active?.abort();
       if (activeQuery) {
         safeClose(activeQuery);
       }
       try {
+        await liveFinish?.();
         await activities?.close();
       } finally {
         await recordedSpawner.stopAll();
@@ -432,28 +445,48 @@ export function createClaudeCodeDriver(
         signal: abort.signal,
       });
       let mcpServer: ReturnType<typeof createMcpToolServer> | undefined;
+      let turnQueue: PromptQueue | undefined;
+      let turnQuery: Query | undefined;
+      let finishTask: Promise<void> | undefined;
+      let streamReturned = false;
       const stderrCapture = createResumedStderrCapture({
         resumed: run.nativeSessionId !== undefined,
         spawn: recordedSpawner.spawn,
         upstreamStderr: options.settings?.stderr,
       });
-      const finish = async () => {
-        promptQueue?.close();
-        if (activeQuery) {
-          safeClose(activeQuery);
-        }
-        tools.cleanup();
-        try {
-          await mcpServer?.close().catch(() => undefined);
-          await runActivities.endTurn();
-        } finally {
-          await recordedSpawner.stopAll();
-          run.signal.removeEventListener("abort", forwardAbort);
-          active = undefined;
-          activeQuery = undefined;
-          promptQueue = undefined;
-        }
+      const finish = (): Promise<void> => {
+        finishTask ??= (async () => {
+          turnQueue?.close();
+          if (turnQuery) {
+            safeClose(turnQuery);
+          }
+          tools.cleanup();
+          try {
+            await mcpServer?.close().catch(() => undefined);
+            await runActivities.endTurn();
+          } finally {
+            await recordedSpawner.stopAll();
+            run.signal.removeEventListener("abort", forwardAbort);
+            if (active === abort) {
+              active = undefined;
+              activeQuery = undefined;
+              activeFinish = undefined;
+              promptQueue = undefined;
+            }
+          }
+        })();
+        return finishTask;
       };
+      activeFinish = finish;
+      abort.signal.addEventListener(
+        "abort",
+        () => {
+          if (streamReturned) {
+            finish().catch(() => undefined);
+          }
+        },
+        { once: true }
+      );
       try {
         abort.signal.throwIfAborted();
         const text = inputText(run.input);
@@ -474,15 +507,13 @@ export function createClaudeCodeDriver(
             })
           : undefined;
         const queue = createPromptQueue(text, run.nativeSessionId ?? "");
+        turnQueue = queue;
         promptQueue = queue;
-        const hasConfiguredMcpServers =
-          options.settings?.mcpServers !== undefined &&
-          Object.keys(options.settings.mcpServers).length > 0;
         const resolvedEnv = resolveClaudeEnv({
           baseEnv: options.settings?.env,
           blockMcpConnect:
             mcpServer !== undefined ||
-            hasConfiguredMcpServers ||
+            hasConfiguredMcpServers(options.settings) ||
             run.nativeSessionId !== undefined,
           promptCacheTtl: options.promptCacheTtl,
         });
@@ -510,11 +541,16 @@ export function createClaudeCodeDriver(
           options: sdkOptions,
           prompt: queue.iterable,
         });
+        turnQuery = liveQuery;
         activeQuery = liveQuery;
         const onMessage = claudeMessages(run, runActivities, tools.report, {
           isDeferredToolCall: tools.isDeferredToolCall,
           normalizeToolName: tools.normalizeToolName,
         });
+        streamReturned = true;
+        if (abort.signal.aborted) {
+          finish().catch(() => undefined);
+        }
         return consume(liveQuery, {
           closePrompt: () => queue.close(),
           finish,

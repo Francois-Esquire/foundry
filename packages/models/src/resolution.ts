@@ -10,7 +10,7 @@ import type {
   ModelKind,
   ProviderModelDefinition,
 } from "./model-definition";
-import type { Provider, TurnLimit } from "./provider";
+import { type Provider, rawTextGenerator, type TurnLimit } from "./provider";
 import type { Route } from "./selection";
 import type { TextGenerator } from "./text-generator";
 
@@ -97,13 +97,21 @@ export function resolution<K extends ModelKind>(
           generate: (request) => {
             const generator = provider.textGenerator as TextGenerator;
             return withCallLease(() =>
-              generator.generate(withDefaultModel(request))
+              request.modelId === undefined
+                ? rawTextGenerator(generator).generate(
+                    withDefaultModel(request)
+                  )
+                : generator.generate(request)
             );
           },
           generateObject: (request) => {
             const generator = provider.textGenerator as TextGenerator;
             return withCallLease(() =>
-              generator.generateObject(withDefaultModel(request))
+              request.modelId === undefined
+                ? rawTextGenerator(generator).generateObject(
+                    withDefaultModel(request)
+                  )
+                : generator.generateObject(request)
             );
           },
         }

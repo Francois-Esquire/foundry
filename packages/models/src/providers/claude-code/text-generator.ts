@@ -11,6 +11,7 @@ import {
   type TextGenerator,
 } from "../../text-generator";
 import { runCliOneShot } from "../harness/cli-one-shot";
+import { resolveSafeProcessEnv } from "../harness/node-cli-process";
 import { record } from "../harness/payload";
 
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
@@ -135,7 +136,16 @@ export function createClaudeCodeTextGenerator(
         ? await mkdtemp(join(tmpdir(), "foundry-claude-text-"))
         : undefined;
     const cwd = config.cwd ?? ephemeralCwd ?? tmpdir();
-    const env = config.env ?? process.env;
+    const env = resolveSafeProcessEnv(config.env, [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "CLAUDE_CONFIG_DIR",
+      "CLAUDE_CODE_USE_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+    ]);
     const modelId = request.modelId ?? config.modelId;
 
     try {

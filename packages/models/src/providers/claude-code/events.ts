@@ -131,9 +131,43 @@ function* flushPendingOnDone(tracker: StreamTracker): Generator<StreamPart> {
   }
 }
 
-export async function* consume(
+export function consume(
   query: Query,
   options: ConsumeClaudeQueryOptions
+): AsyncIterable<StreamPart> {
+  const cleanup = (): Promise<void> => {
+    options.closePrompt();
+    safeClose(query);
+    return options.finish();
+  };
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<StreamPart> {
+      const generator = consumeStream(query, options, cleanup);
+      return {
+        next: () => generator.next(),
+        async return(value) {
+          try {
+            return await generator.return(value);
+          } finally {
+            await cleanup();
+          }
+        },
+        async throw(error) {
+          try {
+            return await generator.throw(error);
+          } finally {
+            await cleanup();
+          }
+        },
+      };
+    },
+  };
+}
+
+async function* consumeStream(
+  query: Query,
+  options: ConsumeClaudeQueryOptions,
+  cleanup: () => Promise<void>
 ): AsyncGenerator<StreamPart> {
   const iterator = query[Symbol.asyncIterator]();
   const tracker: StreamTracker = {
@@ -197,9 +231,7 @@ export async function* consume(
       }
     }
   } finally {
-    options.closePrompt();
-    safeClose(query);
-    await options.finish();
+    await cleanup();
   }
 }
 
