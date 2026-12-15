@@ -209,14 +209,16 @@ const read = async (
   const { signal } = callOptions;
   signal?.throwIfAborted();
   const at = clock();
-  const reading = Promise.resolve().then(() => account.limits(callOptions));
+  const reading = new Promise<Reading>((resolveReading) => {
+    resolveReading(account.limits(callOptions));
+  });
   let historyPromise: Promise<Consumption | undefined>;
   if (!includeHistory) {
     historyPromise = Promise.resolve(undefined);
   } else if (since) {
-    historyPromise = Promise.resolve().then(() =>
-      account.history(since, callOptions)
-    );
+    historyPromise = new Promise<Consumption | undefined>((resolveHistory) => {
+      resolveHistory(account.history(since, callOptions));
+    });
   } else {
     historyPromise = reading
       .catch(() => undefined)

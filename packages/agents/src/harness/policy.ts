@@ -132,6 +132,13 @@ export async function assertDriverEnforceable(
     );
   }
   const nativeTools = capabilities?.nativeTools;
+  const nativeToolSet =
+    nativeTools === undefined
+      ? undefined
+      : new Set(nativeTools.map((tool) => tool.toLowerCase()));
+  const attachedHostToolSet = new Set(
+    (options.attachedHostTools ?? []).map((tool) => tool.toLowerCase())
+  );
   const toolScopes: HarnessPolicyScope[] =
     nativeTools !== undefined && nativeTools.length > 0
       ? nativeTools.map((tool) => ({
@@ -140,13 +147,25 @@ export async function assertDriverEnforceable(
           target: { kind: "exact", value: tool.toLowerCase() },
         }))
       : [{ action: "tool.call", source: "harness", target: { kind: "any" } }];
-  const [blocked] = await restrictionsAffecting([
+  const matching = await restrictionsAffecting([
     ...toolScopes,
     ...NATIVE_CAPABILITY_ACTIONS.map((action) => ({
       action,
       target: { kind: "any" as const },
     })),
   ]);
+  const blocked = matching.find((restriction) => {
+    if (
+      restriction.scope.action === "tool.call" &&
+      restriction.scope.target.kind === "exact"
+    ) {
+      const target = restriction.scope.target.value.toLowerCase();
+      if (attachedHostToolSet.has(target) && !nativeToolSet?.has(target)) {
+        return false;
+      }
+    }
+    return true;
+  });
   if (blocked !== undefined) {
     throw new Error(
       `${driver.id} cannot enforce Authorization ${blocked.kind} restriction (${blocked.reason}) on built-in coding tools. Remove this restriction or use Claude Code.`
