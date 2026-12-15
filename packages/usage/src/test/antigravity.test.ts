@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  rm,
   symlink,
   utimes,
   writeFile,
@@ -21,7 +22,7 @@ import {
   decodeAntigravityUsageOutput,
   detectAntigravityEnvBilling,
 } from "@foundry/usage/providers/antigravity";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { tempHome } from "./helpers/home";
 
@@ -448,6 +449,7 @@ describe("Antigravity usage provider", () => {
     await symlink(target, join(acpDir, "antigravity-oauth-token"));
 
     const staleDir = await mkdtemp(join(tmpdir(), "foundry-agy-usage-stale-"));
+    onTestFinished(() => rm(staleDir, { force: true, recursive: true }));
     const oldTime = new Date(Date.now() - 60 * 60 * 1000);
     await utimes(staleDir, oldTime, oldTime);
 

@@ -206,6 +206,39 @@ async function isValidInvocationApprovalGrant(
   );
 }
 
+async function validateImmediatePermit(
+  settings: HarnessPermissionSettings,
+  call: CheckpointCall,
+  capability: Capability,
+  invocationId: string,
+  permit: Permit,
+  expectedInputHash: string | undefined
+): Promise<CheckpointOutcome> {
+  let validApproval: boolean;
+  try {
+    validApproval = await isValidInvocationApprovalGrant(
+      settings,
+      permit.receipt.grantId,
+      call,
+      invocationId,
+      expectedInputHash ?? (await fingerprintToolInput(call.input))
+    );
+  } catch (error) {
+    permit.release();
+    throw error;
+  }
+  if (!validApproval) {
+    permit.release();
+    return {
+      kind: "ask",
+      pendingGrant: (
+        await openForCall(settings, call, capability, invocationId)
+      ).grant,
+    };
+  }
+  return { hasUpdatedInput: false, kind: "allow", permit };
+}
+
 export async function acquireCheckpoint(
   settings: HarnessPermissionSettings,
   call: CheckpointCall
@@ -268,29 +301,20 @@ export async function acquireCheckpoint(
       }
     );
     if (immediate.kind === "allow") {
-      if (
-        requiresInvocationApproval &&
-        !(await isValidInvocationApprovalGrant(
-          settings,
-          immediate.permit.receipt.grantId,
-          call,
-          invocationId,
-          expectedInputHash ?? (await fingerprintToolInput(call.input))
-        ))
-      ) {
-        immediate.permit.release();
-        return {
-          kind: "ask",
-          pendingGrant: (
-            await openForCall(settings, call, capability, invocationId)
-          ).grant,
-        };
-      }
-      return {
-        hasUpdatedInput: false,
-        kind: "allow",
-        permit: immediate.permit,
-      };
+      return requiresInvocationApproval
+        ? await validateImmediatePermit(
+            settings,
+            call,
+            capability,
+            invocationId,
+            immediate.permit,
+            expectedInputHash
+          )
+        : {
+            hasUpdatedInput: false,
+            kind: "allow",
+            permit: immediate.permit,
+          };
     }
     if (immediate.kind === "deny") {
       return immediate;

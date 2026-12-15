@@ -2129,7 +2129,11 @@ describe("harness activity persistence and ordering", () => {
     const mcpAuth = await authority("attended", {
       profile: profile({
         allowedTools: ["gh__list"],
-        disallowedTools: ["gh__search", "team__github__search"],
+        disallowedTools: [
+          "gh__search",
+          "team__github__search",
+          "team___search",
+        ],
       }),
     });
     const mcpPerm = createHarnessPermission(mcpAuth.config);
@@ -2154,6 +2158,19 @@ describe("harness activity persistence and ordering", () => {
         })
       ),
       "disallowedTools denies MCP tool when serverId contains __"
+    ).toEqual({ behavior: "deny", message: "Denied by harness profile." });
+    expect(
+      await mcpPerm(
+        toolReq("team___search", "mcp-deny-3", {
+          capability: {
+            kind: "mcp.tool",
+            serverId: "team_",
+            tool: "search",
+          },
+          source: "mcp",
+        })
+      ),
+      "disallowedTools denies MCP tool when serverId ends in _"
     ).toEqual({ behavior: "deny", message: "Denied by harness profile." });
     expect(
       releasePermit(

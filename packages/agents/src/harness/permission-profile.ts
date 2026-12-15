@@ -157,7 +157,7 @@ function appendMcpSplitScopes(
         });
       }
     }
-    sep = candidate.indexOf("__", sep + 2);
+    sep = candidate.indexOf("__", sep + 1);
   }
 }
 

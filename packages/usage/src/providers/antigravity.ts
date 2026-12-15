@@ -125,6 +125,34 @@ const OPEN_READ_NOFOLLOW_FLAGS =
   // biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags require bitwise OR.
   constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 
+const MAX_CREDENTIAL_FILE_BYTES = 1024 * 1024;
+const CREDENTIAL_READ_CHUNK_BYTES = 64 * 1024;
+
+const readHandleBounded = async (
+  handle: Awaited<ReturnType<typeof open>>,
+  source: string
+): Promise<Buffer> => {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let reading = true;
+  while (reading) {
+    const chunk = Buffer.allocUnsafe(CREDENTIAL_READ_CHUNK_BYTES);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, null);
+    if (bytesRead === 0) {
+      reading = false;
+    } else {
+      total += bytesRead;
+      if (total > MAX_CREDENTIAL_FILE_BYTES) {
+        throw new Error(
+          `Antigravity credential file exceeds size limit: ${source}`
+        );
+      }
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+  }
+  return Buffer.concat(chunks, total);
+};
+
 const copyPrivateFile = async (
   source: string,
   destination: string
@@ -148,7 +176,12 @@ const copyPrivateFile = async (
         `Refusing to copy non-regular Antigravity credential file: ${source}`
       );
     }
-    const content = await handle.readFile();
+    if (info.size > MAX_CREDENTIAL_FILE_BYTES) {
+      throw new Error(
+        `Antigravity credential file exceeds size limit: ${source}`
+      );
+    }
+    const content = await readHandleBounded(handle, source);
     await writeFileAtomic(destination, content, { mode: 0o600 });
   } finally {
     await handle.close();
