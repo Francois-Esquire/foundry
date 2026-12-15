@@ -43,11 +43,12 @@ export class EngineDefinitions {
       this.#claim(name, { definitions: false, label: "define" });
     }
     this.registry.define(definition, registration);
+    const resolvedPool = pool ?? definition.config?.pool;
     if (name !== undefined) {
-      if (pool === undefined) {
+      if (resolvedPool === undefined) {
         this.#pools.delete(name);
       } else {
-        this.#pools.set(name, pool);
+        this.#pools.set(name, resolvedPool);
       }
       this.#registerOnQueue(name);
       const previous = this.#declaredNames.get(definition);
@@ -97,7 +98,7 @@ export class EngineDefinitions {
   }
 
   poolOf(name: string): string | undefined {
-    return this.#pools.get(name);
+    return this.#pools.get(name) ?? this.#direct.get(name)?.config?.pool;
   }
 
   declaredName(definition: AnyDefinition): string | undefined {

@@ -535,6 +535,8 @@ export async function openLoadSession(
     files: new Set<string>(),
     ...(options.read === undefined ? {} : { read: options.read }),
   };
+  const cleared = new Set<string>();
+  const loadedDeps = new Set<string>();
   activeSessions.set(loadId, state);
   return {
     dispose(): void {
@@ -554,10 +556,18 @@ export async function openLoadSession(
         });
         const req = nodeModule.createRequire(import.meta.url);
         for (const dep of deps) {
-          delete req.cache[dep];
+          if (!cleared.has(dep)) {
+            cleared.add(dep);
+            delete req.cache[dep];
+          }
+          if (dep !== real) {
+            loadedDeps.add(dep);
+          }
         }
         const url = pathToFileURL(real);
-        url.searchParams.set(LOAD_PARAM, String(loadId));
+        if (adapter === "node" || !loadedDeps.has(real)) {
+          url.searchParams.set(LOAD_PARAM, String(loadId));
+        }
         return (await import(url.href)) as Readonly<Record<string, unknown>>;
       };
       return adapter === "bun"

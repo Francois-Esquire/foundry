@@ -1,5 +1,6 @@
 import { defineSkill, type SkillSource } from "@foundry/agents/skills";
 import { canonicalizeJson } from "@foundry/lib/json";
+import type { Prompt } from "@foundry/prompts";
 import type { Output } from "ai";
 import type { AgentDeclaration, DefineAgent } from "~/authoring/instances";
 import {
@@ -116,6 +117,12 @@ function agentFromFunction<OUTPUT extends OutputSpec, INPUT>(
   return created;
 }
 
+/**
+ * Declares an agent configuration.
+ *
+ * `prompt` sets the agent's system instructions (not a user turn) and is
+ * optional; when omitted it defaults to `""`.
+ */
 export interface AgentResource extends Agents {
   <OUTPUT extends OutputSpec = never>(
     spec: AgentDeclaration<OUTPUT>
@@ -127,6 +134,88 @@ export interface AgentResource extends Agents {
     name: string,
     define: DefineAgent<OUTPUT, INPUT>
   ): DeferredAgent<ResolvedOutput<OUTPUT>, INPUT>;
+}
+
+function safeJsonValue(value: unknown, seen: Set<object> = new Set()): unknown {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== "object") {
+    return null;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  const standard = (
+    value as {
+      readonly "~standard"?: {
+        readonly jsonSchema?: {
+          readonly input?: (opts: { readonly target: string }) => unknown;
+        };
+      };
+    }
+  )["~standard"];
+  if (typeof standard?.jsonSchema?.input === "function") {
+    try {
+      return safeJsonValue(
+        standard.jsonSchema.input({ target: "draft-2020-12" }),
+        seen
+      );
+    } catch {
+      // fall through to generic object traversal
+    }
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => safeJsonValue(item, seen));
+    }
+    return Object.fromEntries(
+      Object.entries(value).map(([key, member]) => [
+        key,
+        safeJsonValue(member, seen),
+      ])
+    );
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function agentDigestInput(
+  prompt: string | Prompt | undefined,
+  config: {
+    readonly mcp?: AgentDeclaration["mcp"];
+    readonly model?: string;
+    readonly provider?: string;
+    readonly settings?: unknown;
+    readonly skills?: SkillSet;
+  }
+): unknown {
+  if (
+    prompt !== undefined &&
+    (typeof prompt !== "string" || prompt.trim() !== "")
+  ) {
+    return typeof prompt === "string"
+      ? [prompt]
+      : ["prompt", prompt.fingerprint];
+  }
+  return [
+    "agent-config",
+    {
+      mcp: config.mcp === undefined ? null : safeJsonValue(config.mcp),
+      model: config.model ?? null,
+      provider: config.provider ?? null,
+      settings:
+        config.settings === undefined ? null : safeJsonValue(config.settings),
+      skills: config.skills === undefined ? null : jsonData(config.skills.ops),
+    },
+  ];
 }
 
 function createAgent<OUTPUT extends OutputSpec = never, INPUT = undefined>(
@@ -143,15 +232,16 @@ function createAgent<OUTPUT extends OutputSpec = never, INPUT = undefined>(
   }
   const { name: given, prompt, settings, skills: givenSkills, ...rest } = spec;
   const fields = promptFields(prompt);
-  if (!fields.prompt.trim()) {
-    throw new Error("agent(): a prompt is required");
-  }
   const normalizedSettings = normalizeSettings(settings);
   const normalizedSkills = normalizeSkills(givenSkills);
   const name = checkedName(given);
   const digest = sha256HexSync(
     canonicalizeJson(
-      typeof prompt === "string" ? [prompt] : ["prompt", prompt.fingerprint]
+      agentDigestInput(prompt, {
+        ...rest,
+        settings,
+        ...(normalizedSkills === undefined ? {} : { skills: normalizedSkills }),
+      })
     )
   );
   const id = name ?? `agent-${digest.slice(0, 16)}`;

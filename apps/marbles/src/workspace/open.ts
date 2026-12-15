@@ -208,7 +208,9 @@ async function loadSource(
       return loaded;
     });
     catalog.collect(modules);
-    catalog.validate();
+    for (const warning of catalog.validate()) {
+      print(`[source] warning: ${warning}`);
+    }
     warnUnexported(configPath, catalog, created, locked, print);
   } catch (error) {
     catalog.reset();

@@ -672,9 +672,13 @@ describe("failures", () => {
     ).rejects.toThrow("usage could not be read");
   });
 
-  it("rejects a definition the function returns without a prompt, or with a name", async () => {
-    const empty = agent(() => ({ prompt: " " }));
-    await expect(buildDefinition(empty)).rejects.toThrow("returned no prompt");
+  it("defaults omitted prompt to empty string and rejects a non-string prompt or a name from the function", async () => {
+    const empty = agent(() => ({}));
+    expect((await buildDefinition(empty)).prompt).toBe("");
+    const badPrompt = agent(() => ({ prompt: 42 }) as never);
+    await expect(buildDefinition(badPrompt)).rejects.toThrow(
+      "prompt must be a string or a Prompt"
+    );
     const named = agent(
       () => ({ name: "renamed", prompt: "Review." }) as never
     );

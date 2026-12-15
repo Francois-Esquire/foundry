@@ -287,7 +287,11 @@ export function agentInstance<OUTPUT extends Output.Output>(
 
 interface AgentFields<OUTPUT extends OutputSpec> extends AgentRoute {
   readonly mcp?: AgentDefinition["mcp"];
-  readonly prompt: string | Prompt;
+  /**
+   * Optional system instructions for the agent (not a user turn).
+   * Defaults to `""` when omitted.
+   */
+  readonly prompt?: string | Prompt;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: SkillsInput;
 }
@@ -319,8 +323,11 @@ export interface AgentRecipe {
 }
 
 export function promptFields(
-  authored: string | Prompt
+  authored?: string | Prompt
 ): Pick<AgentDefinition, "prompt" | typeof AGENT_PROMPT> {
+  if (authored === undefined) {
+    return { prompt: "" };
+  }
   return typeof authored === "string"
     ? { prompt: authored }
     : {
@@ -339,13 +346,8 @@ function checkedSpec(id: string, value: unknown): AgentSpec<OutputSpec> {
     );
   }
   const { prompt } = value;
-  if (
-    !(
-      (typeof prompt === "string" || isPrompt(prompt)) &&
-      promptFields(prompt).prompt.trim()
-    )
-  ) {
-    throw new Error(`agent "${id}": its function returned no prompt`);
+  if (prompt !== undefined && typeof prompt !== "string" && !isPrompt(prompt)) {
+    throw new Error(`agent "${id}": prompt must be a string or a Prompt`);
   }
   return value as unknown as AgentSpec<OutputSpec>;
 }
