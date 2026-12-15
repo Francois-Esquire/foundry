@@ -76,7 +76,12 @@ async function runUntilStopped(ctx: CliContext, hosted: Hosted): Promise<void> {
       }
       let reconnected: Awaited<ReturnType<typeof reconnectProcess>>;
       try {
-        reconnected = await reconnectProcess(source, root, signal);
+        reconnected = await reconnectProcess(
+          source,
+          root,
+          signal,
+          ctx.flags.sourceExplicit ? { exactSource: true } : {}
+        );
       } catch (error) {
         if (error instanceof ProcessMismatchError) {
           ctx.io.print(`[process] ${error.message}`);

@@ -181,6 +181,7 @@ async function onboardingFor(args: GlobalFlags, local: LocalState) {
       }
     },
     configPath,
+    exactSource: args.sourceExplicit === true,
     hasSource: config !== null,
     providers: reviewFirstSetup ? providers : undefined,
     root: workspace.root,
@@ -197,7 +198,14 @@ async function runRemote(
   local: LocalState,
   onboarding: Awaited<ReturnType<typeof onboardingFor>>
 ): Promise<void> {
-  const { configPath, root, providers, hasSource, workspaceSetup } = onboarding;
+  const {
+    configPath,
+    exactSource,
+    root,
+    providers,
+    hasSource,
+    workspaceSetup,
+  } = onboarding;
   if (
     providers &&
     !(await terminal.reviewProviders(
@@ -228,7 +236,11 @@ async function runRemote(
     if (controller.signal.aborted) {
       return;
     }
-    const attached = await client.attach(configPath, { root, setup });
+    const attached = await client.attach(configPath, {
+      ...(exactSource ? { exactSource: true } : {}),
+      root,
+      setup,
+    });
     if (controller.signal.aborted) {
       return;
     }
@@ -257,7 +269,8 @@ async function runRemote(
       const reconnected = await reconnectProcess(
         configPath,
         root,
-        controller.signal
+        controller.signal,
+        exactSource ? { exactSource: true } : {}
       );
       if (reconnected === undefined) {
         return;

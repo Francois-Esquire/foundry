@@ -9,6 +9,7 @@ a `SKILL.md` at its root.
 | [`foundry`](./foundry/SKILL.md) | Find setup guides for Marbles, portable prompts, Works, and Spyglass. |
 | [`marbles`](./marbles/SKILL.md) | Author, structure, and debug TypeScript workspace automations in `.foundry/marbles/` using `@foundry.sh/marbles`. |
 | [`test-discipline`](./test-discipline/SKILL.md) | Write tests as an interface-level guide using a few large real-usage suites, with clear folder layout, helpers, and harnesses. |
+| [`vibe-check`](./vibe-check/SKILL.md) | Pause to state intent, progress, pending work, next steps, and assumptions before or during long work. |
 | [`requirements`](./requirements/SKILL.md) | Capture and resolve natural-language requirements into `requirements.md`. |
 | [`modeling`](./modeling/SKILL.md) | Build a technology-neutral domain ontology and behavioral model in `model.md`. |
 | [`architecture`](./architecture/SKILL.md) | Choose technical ownership, modules, seams, and data shapes in `architecture.md` and `structures.md`. |

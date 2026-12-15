@@ -143,21 +143,16 @@ export function spawnGenerationProcess(options: {
   const token = crypto.randomUUID();
   const child = spawn(
     runtime(),
-    [
-      ...RUNTIME_FLAGS,
-      options.script,
-      "--socket",
-      options.socket,
-      "--token",
-      token,
-    ],
+    [...RUNTIME_FLAGS, options.script, "--socket", options.socket],
     {
       cwd: options.cwd,
       detached: true,
       env: { ...process.env, FOUNDRY_ROOT: options.home },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     }
   );
+  child.stdin.on("error", () => undefined);
+  child.stdin.end(`${token}\n`);
   const gen: GenerationProcess = {
     child,
     exited: Promise.resolve(),

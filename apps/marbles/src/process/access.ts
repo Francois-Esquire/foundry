@@ -20,14 +20,20 @@ export type Hosted =
     };
 
 export async function attachToProcess(
-  args: HostOptions & { readonly directory: string },
+  args: HostOptions & {
+    readonly directory: string;
+    readonly sourceExplicit?: boolean;
+  },
   run: (hosted: Hosted) => Promise<void>
 ): Promise<void> {
   const client = await connect({ layout: layout() });
   try {
     const summary = await client.attach(
       resolveSource(args.config, args.directory),
-      { root: args.directory }
+      {
+        ...(args.sourceExplicit ? { exactSource: true } : {}),
+        root: args.directory,
+      }
     );
     await run({
       client,
@@ -46,7 +52,8 @@ const RECONNECT_MAX_MS = 2000;
 export async function reconnectProcess(
   source: string,
   root: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options: { readonly exactSource?: boolean } = {}
 ): Promise<
   | { readonly attached: WorkspaceSummary; readonly client: MarblesClient }
   | undefined
@@ -66,9 +73,14 @@ export async function reconnectProcess(
       }
       const abort = () => next?.close();
       signal.addEventListener("abort", abort, { once: true });
-      const attached = await next.attach(source, { root }).finally(() => {
-        signal.removeEventListener("abort", abort);
-      });
+      const attached = await next
+        .attach(source, {
+          ...(options.exactSource ? { exactSource: true } : {}),
+          root,
+        })
+        .finally(() => {
+          signal.removeEventListener("abort", abort);
+        });
       if (signal.aborted) {
         next.close();
         return;

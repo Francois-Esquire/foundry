@@ -16,7 +16,8 @@ interface WorkspaceLifecycleCommandDeps {
   attach(
     source: string,
     setup?: SetupDraftParams,
-    root?: string
+    root?: string,
+    exactSource?: boolean
   ): Promise<WorkspaceSummary>;
   detach(id: string): Promise<void>;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
@@ -90,8 +91,8 @@ export function workspaceLifecycleCommands(
   deps: WorkspaceLifecycleCommandDeps
 ): WorkspaceLifecycleCommandHandlers {
   return {
-    async "workspaces.attach"({ root, setup, source }) {
-      return await deps.attach(source, setup, root);
+    async "workspaces.attach"({ exactSource, root, setup, source }) {
+      return await deps.attach(source, setup, root, exactSource);
     },
     async "workspaces.detach"({ id }) {
       if (!deps.hosted.has(id)) {

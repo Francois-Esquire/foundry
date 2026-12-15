@@ -220,7 +220,11 @@ function detectWorktree(dir: string): Worktree | undefined {
 export function canonicalWorkspacePlacement(
   source: string,
   root: string | undefined,
-  options?: { readonly homeDir?: string; readonly stateRoot?: string }
+  options?: {
+    readonly exactSource?: boolean;
+    readonly homeDir?: string;
+    readonly stateRoot?: string;
+  }
 ): {
   readonly config: string | null;
   readonly configPath: string;
@@ -239,6 +243,9 @@ export function canonicalWorkspacePlacement(
   const derived = canon(
     config === null ? (root ?? sourceRoot(configPath)) : sourceRoot(configPath)
   );
+  if (options?.exactSource) {
+    return { config, configPath, root: derived };
+  }
   const wt = detectWorktree(derived);
   if (!wt) {
     return { config, configPath, root: derived };
@@ -344,7 +351,11 @@ function resolveSelectorPath(
     return undefined;
   }
   const c = canon(raw);
-  if (!(ctx.indexed.some((i) => i.root === c) || existsSync(c))) {
+  const exact = ctx.indexed.find((i) => i.root === c);
+  if (exact) {
+    return ok(rec(exact.entry, "path"));
+  }
+  if (!existsSync(c)) {
     return undefined;
   }
   const resolved = resolveDir(c, "path", ctx);
@@ -495,7 +506,10 @@ export function resolveWorkspace(
         "Pass an absolute source path or provide cwd."
       );
     }
-    const placed = canonicalWorkspacePlacement(input.source, input.cwd, ctx);
+    const placed = canonicalWorkspacePlacement(input.source, input.cwd, {
+      ...ctx,
+      exactSource: true,
+    });
     const existing = ctx.indexed.find((i) => i.root === placed.root);
     return ok(
       existing
