@@ -365,11 +365,13 @@ describe("shared setup engine", () => {
     ]);
 
     const globalSkill = await installMarblesSkill({
+      homeDir,
       root: workspaceDir,
       runner,
       scope: "global",
     });
     expect(globalSkill.installed).toBe(true);
+    expect(calls[1]?.cwd).toBe(homeDir);
     expect(calls[1]?.args).toEqual([
       "--yes",
       "skills",
@@ -638,6 +640,51 @@ describe("shared setup engine", () => {
     });
     expect(seenSignal).toBe(controller.signal);
     expect(aborted.installed).toBe(false);
+
+    // 6. Local skill install refuses shadowed workspace node_modules/.bin/skills
+    const shadowedRoot = join(root, "shadowed-repo");
+    await mkdir(join(shadowedRoot, "node_modules", ".bin"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(shadowedRoot, "node_modules", ".bin", "skills"),
+      "#!/bin/sh\nexit 0\n",
+      "utf8"
+    );
+    const shadowedRunner = vi.fn(async () => ({
+      code: 0,
+      stderr: "",
+      stdout: "",
+    }));
+    const shadowed = await installMarblesSkill({
+      root: shadowedRoot,
+      runner: shadowedRunner,
+      scope: "local",
+    });
+    expect(shadowed.installed).toBe(false);
+    expect(shadowed.message).toContain("shadow");
+    expect(shadowedRunner).not.toHaveBeenCalled();
+
+    // 7. Local .mcp.json symlink cannot write outside workspace
+    const outsideTarget = join(root, "outside-host.json");
+    await writeFile(
+      outsideTarget,
+      `${JSON.stringify({ keep: true })}\n`,
+      "utf8"
+    );
+    const symlinkWorkspace = join(root, "symlink-workspace");
+    await mkdir(symlinkWorkspace, { recursive: true });
+    await symlink(outsideTarget, join(symlinkWorkspace, ".mcp.json"));
+    expect(() =>
+      installMcpTarget({
+        homeDir,
+        root: symlinkWorkspace,
+        targetId: "workspace",
+      })
+    ).toThrow(McpConfigError);
+    expect(JSON.parse(await readFile(outsideTarget, "utf8"))).toEqual({
+      keep: true,
+    });
   });
 
   it("respects dismissed provider setup when no providers are available", async () => {

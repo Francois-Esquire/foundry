@@ -83,6 +83,11 @@ function resolveWriteDestination(
       target: path,
     };
   }
+  if (linkStat.isSymbolicLink() && scope === "local") {
+    throw new McpConfigError(
+      `Refusing to modify symlinked workspace MCP config at ${path}.`
+    );
+  }
   const target = linkStat.isSymbolicLink() ? realpathSync(path) : path;
   const targetStat = statSync(target);
   return {

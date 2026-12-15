@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import type {
   SetupCommandResult,
   SetupCommandRunner,
@@ -131,19 +131,55 @@ export function inspectSkillsSetup(
 }
 
 export interface InstallMarblesSkillOptions {
+  readonly homeDir?: string;
   readonly root: string;
   readonly runner?: SetupCommandRunner;
   readonly scope: SetupScope;
   readonly signal?: AbortSignal;
 }
 
+function findSkillsBinInAncestors(startDir: string): string | undefined {
+  let current = resolvePath(startDir);
+  for (;;) {
+    const binDir = join(current, "node_modules", ".bin");
+    for (const candidate of ["skills", "skills.cmd", "skills.ps1"]) {
+      const fullPath = join(binDir, candidate);
+      if (existsSync(fullPath)) {
+        return fullPath;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
 export async function installMarblesSkill(
   options: InstallMarblesSkillOptions
 ): Promise<SkillInstallResult> {
   const args = skillInstallArgs(options.scope);
+  const cwd =
+    options.scope === "global"
+      ? (options.homeDir ?? process.env.HOME ?? homedir())
+      : options.root;
+  const shadowedBin = findSkillsBinInAncestors(cwd);
+  if (shadowedBin !== undefined) {
+    const message = `Refusing to run npx skills in ${cwd} because ${shadowedBin} would shadow the npm package.`;
+    return {
+      args,
+      command: SKILLS_COMMAND,
+      installed: false,
+      message,
+      scope: options.scope,
+      stderr: message,
+      stdout: "",
+    };
+  }
   const runner = options.runner ?? defaultCommandRunner;
   const result = await runner(SKILLS_COMMAND, args, {
-    cwd: options.root,
+    cwd,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   const installed = result.code === 0;
