@@ -294,19 +294,20 @@ export function requestedRuntimeModeOf(
 }
 
 export function profileModeOf(
-  profile: PermissionProfile | undefined
+  profile: PermissionProfile | undefined,
+  fallback: "scheduled" | "attended" = "attended"
 ): "scheduled" | "attended" {
   if (profile === undefined) {
-    return "attended";
+    return fallback;
   }
   if (typeof profile === "string") {
-    return PRESET_SPECS[profile].mode ?? "attended";
+    return PRESET_SPECS[profile].mode ?? fallback;
   }
   return (
     profile.mode ??
     (profile.preset === undefined
-      ? "attended"
-      : (PRESET_SPECS[profile.preset].mode ?? "attended"))
+      ? fallback
+      : (PRESET_SPECS[profile.preset].mode ?? fallback))
   );
 }
 
