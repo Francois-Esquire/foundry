@@ -149,59 +149,77 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   structured.catch(() => undefined);
 
   const { handlers } = options;
-  const emit = async (event: SessionEvent): Promise<void> => {
-    switch (event.type) {
-      case "text-delta":
-        handlers?.onText?.(event.delta);
-        break;
-      case "harness-activity":
-        handlers?.onHarnessActivity?.(event.event);
-        break;
-      case "harness-tool":
-        handlers?.onHarnessTool?.(event.event);
-        break;
-      case "reasoning-delta":
-        handlers?.onReasoning?.(event.delta);
-        break;
-      case "tool-call":
-        handlers?.onToolCall?.({
-          input: event.input,
-          name: event.name,
-          provenance: event.provenance,
-          toolCallId: event.toolCallId,
-        });
-        break;
-      case "tool-result":
-        handlers?.onToolResult?.({
-          ...(event.isError === undefined ? {} : { isError: event.isError }),
-          output: event.output,
-          ...(event.preliminary === undefined
-            ? {}
-            : { preliminary: event.preliminary }),
-          ...(event.reason === undefined ? {} : { reason: event.reason }),
-          ...(event.status === undefined ? {} : { status: event.status }),
-          toolCallId: event.toolCallId,
-        });
-        break;
-      case "tool-approval-request": {
-        const { type: _type, ...request } = event;
-        handlers?.onApprovalRequest?.(request);
-        break;
+  const invokeHandler = (event: SessionEvent, isolate: boolean): boolean => {
+    const dispatch = () => {
+      switch (event.type) {
+        case "text-delta":
+          handlers?.onText?.(event.delta);
+          break;
+        case "harness-activity":
+          handlers?.onHarnessActivity?.(event.event);
+          break;
+        case "harness-tool":
+          handlers?.onHarnessTool?.(event.event);
+          break;
+        case "reasoning-delta":
+          handlers?.onReasoning?.(event.delta);
+          break;
+        case "tool-call":
+          handlers?.onToolCall?.({
+            input: event.input,
+            name: event.name,
+            provenance: event.provenance,
+            toolCallId: event.toolCallId,
+          });
+          break;
+        case "tool-result":
+          handlers?.onToolResult?.({
+            ...(event.isError === undefined ? {} : { isError: event.isError }),
+            output: event.output,
+            ...(event.preliminary === undefined
+              ? {}
+              : { preliminary: event.preliminary }),
+            ...(event.reason === undefined ? {} : { reason: event.reason }),
+            ...(event.status === undefined ? {} : { status: event.status }),
+            toolCallId: event.toolCallId,
+          });
+          break;
+        case "tool-approval-request": {
+          const { type: _type, ...request } = event;
+          handlers?.onApprovalRequest?.(request);
+          break;
+        }
+        case "harness-question-request": {
+          const { type: _type, ...request } = event;
+          handlers?.onQuestionRequest?.(request);
+          break;
+        }
+        case "error":
+          handlers?.onError?.(event.error);
+          break;
+        case "finish":
+          handlers?.onFinish?.({ message: event.message, usage: event.usage });
+          break;
+        default:
+          break;
       }
-      case "harness-question-request": {
-        const { type: _type, ...request } = event;
-        handlers?.onQuestionRequest?.(request);
-        break;
-      }
-      case "error":
-        handlers?.onError?.(event.error);
-        break;
-      case "finish":
-        handlers?.onFinish?.({ message: event.message, usage: event.usage });
-        break;
-      default:
-        break;
+    };
+    if (!isolate) {
+      dispatch();
+      return true;
     }
+    try {
+      dispatch();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const emit = async (
+    event: SessionEvent,
+    isolateHandler = false
+  ): Promise<void> => {
+    invokeHandler(event, isolateHandler);
     if (options.discardEvents === true) {
       return;
     }
@@ -270,10 +288,44 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       }
     };
 
+    let terminalSettled = false;
+    const appendTerminalError = async (error: Error): Promise<void> => {
+      const part: Extract<SessionPart, { type: "error" }> = {
+        message: error.message,
+        type: "error",
+      };
+      try {
+        parts.push(await applyPartPolicy(part, sessionId, options.partPolicy));
+      } catch {
+        if (options.partPolicy?.maxPartBytes !== undefined) {
+          try {
+            parts.push(
+              await applyPartPolicy(part, sessionId, {
+                maxPartBytes: options.partPolicy.maxPartBytes,
+              })
+            );
+            return;
+          } catch {
+            parts.push({
+              message: "Turn error (redacted).",
+              type: "error",
+            });
+            return;
+          }
+        }
+        parts.push({
+          message: "Turn error (redacted).",
+          type: "error",
+        });
+      }
+    };
     const finalize = async (
       status: MessageStatus,
       error?: Error
-    ): Promise<SessionMessage> => {
+    ): Promise<SessionMessage | undefined> => {
+      if (terminalSettled) {
+        return undefined;
+      }
       await flushOpen(status === "error");
       const metadata = buildMetadata(
         options.model,
@@ -292,7 +344,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       );
       const completed = await parser.complete(
         status === "complete" &&
-          outputContext(assembled.id, options.model, finish),
+          outputContext(assembled.id, options.model, finish, clock),
         error
       );
       const output = options.output
@@ -302,6 +354,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const committed = kept.message;
       const parsed: Parsed =
         options.output && kept.error ? { error: kept.error } : output;
+      terminalSettled = true;
       resolveText(textBuf);
       resolveUsage(usageAcc);
       resolveMessage(committed);
@@ -314,7 +367,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         })
       );
       for (const event of terminalEvents(kept, status, error, usageAcc)) {
-        await emit(event);
+        await emit(event, true);
       }
       return committed;
     };
@@ -744,7 +797,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         await pumpStream();
         if (cancelled) {
           const error = new Error("Stream cancelled by consumer.");
-          parts.push({ message: error.message, type: "error" });
+          await appendTerminalError(error);
           await finalize("error", error);
         } else {
           if (unkept) {
@@ -753,16 +806,18 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           await finalize("complete");
         }
       } catch (err) {
-        const error = toError(err);
-        parts.push({ message: error.message, type: "error" });
-        await finalize("error", error);
+        if (!terminalSettled) {
+          const error = toError(err);
+          await appendTerminalError(error);
+          await finalize("error", error);
+        }
       }
     } finally {
       queue.close();
     }
   };
 
-  drive();
+  drive().catch(() => undefined);
 
   return {
     [Symbol.asyncIterator]: () => queue.iterator(),
@@ -826,9 +881,14 @@ function createOutputParser(output: Output.Output | undefined): OutputParser {
   };
 
   async function parsePartial(spec: Output.Output, text: string) {
-    const result = await spec
-      .parsePartialOutput({ text })
-      .catch(() => undefined);
+    let result:
+      | Awaited<ReturnType<Output.Output["parsePartialOutput"]>>
+      | undefined;
+    try {
+      result = await spec.parsePartialOutput({ text });
+    } catch {
+      return;
+    }
     if (result && !isDeepEqualData(result.partial, last)) {
       last = result.partial;
       await partials.enqueue(result.partial);
@@ -839,11 +899,16 @@ function createOutputParser(output: Output.Output | undefined): OutputParser {
 function outputContext(
   id: string,
   model: ModelRoute | undefined,
-  finish: Extract<SdkStreamPart, { type: "finish" }> | undefined
+  finish: Extract<SdkStreamPart, { type: "finish" }> | undefined,
+  clock: () => number
 ): OutputContext {
   return {
     finishReason: finish?.finishReason ?? "other",
-    response: { id, modelId: model?.id ?? "unknown", timestamp: new Date() },
+    response: {
+      id,
+      modelId: model?.id ?? "unknown",
+      timestamp: new Date(clock()),
+    },
     usage: finish?.totalUsage ?? emptyModelUsage(),
   };
 }

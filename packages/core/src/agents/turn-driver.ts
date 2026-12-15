@@ -48,6 +48,7 @@ export interface HarnessPolicyScope {
   readonly action: string;
   readonly source?: ToolSource;
   readonly target: HarnessPolicyTarget;
+  readonly tool?: string;
 }
 
 export interface HarnessPolicyRestriction {

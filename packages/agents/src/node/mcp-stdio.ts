@@ -34,17 +34,18 @@ const INHERITED_ENV =
 const CLOSE_GRACE_MS = 2000;
 
 function childEnv(custom: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = {
-    ...spawnRecordEnvironment(),
-    ...custom,
-  };
+  const env: Record<string, string> = {};
   for (const key of INHERITED_ENV) {
     const value = process.env[key];
     if (value !== undefined && !value.startsWith("()")) {
       env[key] = value;
     }
   }
-  return env;
+  return {
+    ...env,
+    ...spawnRecordEnvironment(),
+    ...custom,
+  };
 }
 
 export const spawnStdioTransport: SpawnStdio = (config, hooks) => {

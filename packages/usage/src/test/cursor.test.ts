@@ -286,5 +286,39 @@ describe("Cursor usage provider", () => {
       ).rejects.toThrow();
       expect(bodyCancelled, `${label}: reader cancelled`).toBe(true);
     }
+
+    const badSecret = "tok-secret\r\nX-Evil: 1";
+    const badErr = await readCursorLimits({
+      authToken: badSecret,
+      fetch: async () => {
+        throw new Error("must not call fetch");
+      },
+    }).catch((error: unknown) => error);
+    expect(String(badErr), "invalid bearer rejected").toContain(
+      "missing or invalid"
+    );
+    expect(String(badErr), "secret not echoed").not.toContain("tok-secret");
+
+    let redirectCancelled = false;
+    const redirResponse = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          redirectCancelled = true;
+        },
+        start(c) {
+          c.enqueue(new Uint8Array([1, 2, 3]));
+        },
+      }),
+      { status: 200 }
+    );
+    Object.defineProperty(redirResponse, "redirected", { value: true });
+    await expect(
+      readCursorLimits({
+        authToken: "tok-ok",
+        fetch: async () => redirResponse,
+      }),
+      "redirected Cursor response refused"
+    ).rejects.toThrow("redirect");
+    expect(redirectCancelled, "redirected body cancelled").toBe(true);
   });
 });
