@@ -7,6 +7,7 @@ import type {
 } from "@foundry/agents/harness";
 import {
   composeApprovalHooks,
+  redactHarnessSummary,
   resolveHarnessApproval,
 } from "@foundry/agents/harness";
 import type { AgentApprovalRequest } from "@foundry/agents/session";
@@ -22,15 +23,26 @@ import type { SandboxAuthority } from "~/lib/sandbox";
 import {
   approvalPrompt,
   deferredPrompt,
+  operationSummary,
   type Prompt,
   type PromptAnswer,
   questionPrompt,
 } from "./interaction-prompts";
 
+const MAX_APPROVAL_INPUT_SUMMARY = 200;
+
 export interface InteractionSource {
   readonly definition: string;
   readonly path: readonly string[];
   readonly runId: string;
+}
+
+export interface PendingApprovalSummary {
+  readonly agentId?: string;
+  readonly inputSummary?: string;
+  readonly requestId: string;
+  readonly sessionId: string;
+  readonly toolName: string;
 }
 
 type DeferredNotice = AgentApprovalRequest & {
@@ -42,6 +54,7 @@ type DeferredNotice = AgentApprovalRequest & {
 interface PendingInput {
   active(): boolean;
   answer(answer: PromptAnswer): Promise<void>;
+  readonly approval?: PendingApprovalSummary;
   busy: boolean;
   readonly durable: boolean;
   question: FeedQuestionPayload;
@@ -151,6 +164,35 @@ export class HarnessInteractions {
     this.#options = options;
   }
 
+  get askable(): boolean {
+    return this.#options.askable;
+  }
+
+  pendingApprovalFor(match: {
+    readonly runId?: string;
+    readonly sessionId?: string;
+  }): PendingApprovalSummary | undefined {
+    for (const pending of this.#pending.values()) {
+      if (pending.approval === undefined || !pending.active()) {
+        continue;
+      }
+      if (
+        match.sessionId !== undefined &&
+        pending.approval.sessionId === match.sessionId
+      ) {
+        return pending.approval;
+      }
+      if (
+        match.runId !== undefined &&
+        pending.source.runId !== "direct" &&
+        pending.source.runId === match.runId
+      ) {
+        return pending.approval;
+      }
+    }
+    return undefined;
+  }
+
   async restore(): Promise<void> {
     const pendingGrants = await this.#options.authorization.listGrants({
       state: "pending",
@@ -188,8 +230,18 @@ export class HarnessInteractions {
         return { decision: "defer" };
       }
       await context.publishLive();
+      const inputSummary =
+        operationSummary(context.input, MAX_APPROVAL_INPUT_SUMMARY) ||
+        redactHarnessSummary(context.inputSummary, MAX_APPROVAL_INPUT_SUMMARY);
+      const summary: PendingApprovalSummary = {
+        ...(context.agentId ? { agentId: context.agentId } : {}),
+        ...(inputSummary ? { inputSummary } : {}),
+        requestId: context.approvalId,
+        sessionId: context.sessionId,
+        toolName: context.toolName,
+      };
       const wait = () =>
-        this.#wait(source, approvalPrompt(context), context.signal);
+        this.#wait(source, approvalPrompt(context), context.signal, summary);
       return wrapWait ? await wrapWait(wait) : await wait();
     };
   }
@@ -355,6 +407,20 @@ export class HarnessInteractions {
     const id = await this.#options.feed.publishInput(question, source, {
       status: "open",
     });
+    const rawInput =
+      typeof request.input === "string"
+        ? request.input
+        : operationSummary(request.input, MAX_APPROVAL_INPUT_SUMMARY);
+    const inputSummary = rawInput
+      ? redactHarnessSummary(rawInput, MAX_APPROVAL_INPUT_SUMMARY)
+      : "";
+    const approval: PendingApprovalSummary = {
+      agentId,
+      ...(inputSummary ? { inputSummary } : {}),
+      requestId: request.approvalId,
+      sessionId: request.sessionId,
+      toolName: request.toolName,
+    };
     this.#pending.set(id, {
       active: () => !this.#shutdown.signal.aborted,
       answer: async (answer) => {
@@ -382,6 +448,7 @@ export class HarnessInteractions {
           status: "answered",
         });
       },
+      approval,
       busy: false,
       durable,
       question,
@@ -392,7 +459,8 @@ export class HarnessInteractions {
   #wait<T>(
     source: InteractionSource,
     prompt: Prompt<T>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    approval?: PendingApprovalSummary
   ): Promise<T> {
     if (this.#shutdown.signal.aborted) {
       return Promise.reject(
@@ -402,7 +470,8 @@ export class HarnessInteractions {
     const pending = this.#open(
       source,
       prompt,
-      AbortSignal.any([signal, this.#shutdown.signal])
+      AbortSignal.any([signal, this.#shutdown.signal]),
+      approval
     );
     this.#waits.add(pending);
     pending.finally(() => this.#waits.delete(pending)).catch(() => undefined);
@@ -412,7 +481,8 @@ export class HarnessInteractions {
   async #open<T>(
     source: InteractionSource,
     { parse, question, writeIn }: Prompt<T>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    approval?: PendingApprovalSummary
   ): Promise<T> {
     signal.throwIfAborted();
     const id = await this.#options.feed.publishInput(question, source, {
@@ -437,6 +507,7 @@ export class HarnessInteractions {
           signal.throwIfAborted();
           resolve(value);
         },
+        ...(approval === undefined ? {} : { approval }),
         busy: false,
         durable: false,
         question,

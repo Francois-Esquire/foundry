@@ -1,4 +1,3 @@
-import type { HarnessPermissionProfile } from "@foundry/agents/harness";
 import { z } from "zod";
 import {
   AGENT_DEFINITION,
@@ -13,7 +12,12 @@ import {
   SANDBOX_PERSISTENT,
   SCHEDULE_META,
 } from "~/lib/definitions/handles";
-import type { SandboxPolicy, WorktreePolicy } from "~/lib/definitions/types";
+import type {
+  PermissionProfile,
+  SandboxPolicy,
+  WorktreePolicy,
+} from "~/lib/definitions/types";
+import { isPermissionProfile } from "~/lib/managers/permission-profiles";
 import type {
   ConfiguredProvider,
   ProviderPlugin,
@@ -29,7 +33,7 @@ export interface MarblesConfig {
   readonly include?: readonly string[];
   readonly pool?: string;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
-  readonly profile?: HarnessPermissionProfile;
+  readonly profile?: PermissionProfile;
   readonly providers?: readonly (ProviderPlugin | ConfiguredProvider)[];
   readonly sandbox?: SandboxPolicy;
   readonly worktree?: boolean | WorktreePolicy;
@@ -86,9 +90,9 @@ const worktreePolicySchema = z.union([
     ifNotGit: z.enum(["skip", "error"]).optional(),
   }),
 ]);
-const profileSchema = z.custom<HarnessPermissionProfile>(
-  (value) => typeof value === "object" && value !== null,
-  "profile must be a harness permission profile"
+const profileSchema = z.custom<PermissionProfile>(
+  (value) => isPermissionProfile(value),
+  "profile must be a permission preset or profile object"
 );
 const budgetSchema = z.custom<BudgetDeclaration>(
   (value) => isBudgetDeclaration(value),

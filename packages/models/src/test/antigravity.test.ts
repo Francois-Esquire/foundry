@@ -975,4 +975,27 @@ describe("the Antigravity ACP driver and provider", () => {
     expect(provider.turnLimit).toBe("unsupported");
     expect(provider.models).toHaveLength(3);
   });
+
+  it("passes --include-default-customizations=false when includeDefaultCustomizations is false", () => {
+    expect(
+      antigravityAcpArgv("/tmp/agy-gemini-home", {
+        includeDefaultCustomizations: false,
+      })
+    ).toEqual([
+      "acp",
+      "--gemini-dir",
+      "/tmp/agy-gemini-home",
+      "--app-data-dir",
+      "antigravity-acp",
+      "--include-default-customizations=false",
+    ]);
+    expect(
+      antigravityAcpArgv(undefined, { includeDefaultCustomizations: false })
+    ).toEqual([
+      "acp",
+      "--app-data-dir",
+      "antigravity-acp",
+      "--include-default-customizations=false",
+    ]);
+  });
 });

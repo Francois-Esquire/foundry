@@ -17,6 +17,7 @@ import type {
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions/record";
 import { buildDefinition } from "~/lib/managers/agents";
+import { withUnresolvedDeny } from "~/lib/managers/permission-profiles";
 import type { RunView } from "~/lib/managers/runs";
 import { idempotencyKeyOf } from "~/lib/runs";
 import {
@@ -269,6 +270,10 @@ export class BackgroundRuns {
   }
 
   async #sessionOptions(options: DispatchOptions): Promise<SessionOptions> {
+    const defaultProfile = this.#catalog.executionDefaults().profile;
+    const profile = this.#engine.interactions.askable
+      ? defaultProfile
+      : withUnresolvedDeny(defaultProfile);
     return {
       ...(options.compaction === undefined
         ? {}
@@ -277,6 +282,7 @@ export class BackgroundRuns {
         ? {}
         : { cwd: await this.#workingDirectory(options.cwd) }),
       ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
+      ...(profile === undefined ? {} : { profile }),
       ...(options.session === undefined ? {} : { session: options.session }),
     };
   }
@@ -410,10 +416,21 @@ export class BackgroundRuns {
     if (TERMINAL_RUN_STATUSES.has(status)) {
       await completion;
     }
+    const normalized = normalizeRunStatus(status);
+    const pendingApproval =
+      normalized === "running" || normalized === "suspended"
+        ? this.#engine.interactions.pendingApprovalFor({
+            runId,
+            ...(record.session === undefined
+              ? {}
+              : { sessionId: record.session.id }),
+          })
+        : undefined;
     return {
       ...record,
       ...times,
-      status: normalizeRunStatus(status),
+      ...(pendingApproval === undefined ? {} : { pendingApproval }),
+      status: pendingApproval === undefined ? normalized : "awaiting_approval",
     };
   }
 
@@ -445,7 +462,16 @@ export class BackgroundRuns {
         view.input,
         this.#engine.executions.get(view.id)?.correlation
       );
-    const status = normalizeRunStatus(view.status);
+    const normalized = normalizeRunStatus(view.status);
+    const pendingApproval =
+      normalized === "running" || normalized === "suspended"
+        ? this.#engine.interactions.pendingApprovalFor({
+            runId: view.id,
+            ...(session === undefined ? {} : { sessionId: session.id }),
+          })
+        : undefined;
+    const status =
+      pendingApproval === undefined ? normalized : "awaiting_approval";
     const terminal =
       status === "completed" || status === "failed" || status === "cancelled";
     return {
@@ -456,6 +482,7 @@ export class BackgroundRuns {
       id: view.id,
       kind,
       name,
+      ...(pendingApproval === undefined ? {} : { pendingApproval }),
       queuedAt: view.queuedAt,
       ...(session === undefined ? {} : { session }),
       ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }),

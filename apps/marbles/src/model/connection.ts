@@ -5,6 +5,8 @@ import type { SessionRef } from "~/lib/definitions/types";
 import type { FeedAnswer } from "~/lib/feed/entry";
 import type { TerminalStatus } from "~/lib/runs/output";
 import type { StepInput } from "~/lib/runs/step-work";
+import type { PendingApprovalSummary } from "~/lib/sandbox/interactions";
+
 import type { MonitorSpec } from "~/lib/schedule/monitor";
 import type { MonitorFailure } from "~/lib/schedule/store";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
@@ -96,7 +98,12 @@ export interface DispatchOptions {
   readonly timeoutMs?: number;
 }
 
-type RunInfoStatus = TerminalStatus | "queued" | "running" | "suspended";
+type RunInfoStatus =
+  | TerminalStatus
+  | "awaiting_approval"
+  | "queued"
+  | "running"
+  | "suspended";
 
 export interface RunInfo {
   endedAt?: string;
@@ -104,6 +111,7 @@ export interface RunInfo {
   readonly kind: "agent" | "workflow";
   readonly name: string;
   output?: unknown;
+  pendingApproval?: PendingApprovalSummary;
   queuedAt?: string;
   readonly runId: string;
   readonly session?: SessionRef;
@@ -118,6 +126,7 @@ export interface RunSummary {
   readonly id: string;
   readonly kind: "agent" | "workflow";
   readonly name: string;
+  readonly pendingApproval?: PendingApprovalSummary;
   readonly queuedAt: string;
   readonly session?: SessionRef;
   readonly startedAt?: string;
