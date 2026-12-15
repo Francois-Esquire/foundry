@@ -1477,6 +1477,45 @@ describe("the Module Gateway serving a Program", () => {
       expect((error as Error).message, name).toContain(message);
     }
   });
+
+  it("rejects a stale runtimeInstanceId when the installation is active", async () => {
+    const host = await runningInstallation(
+      [{ alias: "echo", capability: "platform.echo" }],
+      { runtimeInstanceId: "runtime-live" }
+    );
+    await host.store.settleInstallation({
+      expectedGeneration: host.runtime.generation,
+      holder: "host",
+      installationId: host.runtime.installationId,
+      leaseExpiresAt: null,
+      now: START + 120_000,
+      runtimeInstanceId: host.runtime.runtimeInstanceId,
+      to: "active",
+    });
+    const dispatcher = createModuleGatewayRuntimeDispatcher({
+      providers: [
+        unaryProvider("platform.echo", (input) => Promise.resolve(input)),
+      ],
+      store: host.store,
+    });
+    const gateway = createModuleGateway({
+      runtimeDispatcher: dispatcher,
+      store: host.store,
+    });
+    const transport = new RecordingTransport();
+    transport.push(READY);
+    await expect(
+      gateway.connect({
+        capabilities: host.capabilities,
+        runtime: {
+          ...host.runtime,
+          runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-stale"),
+        },
+        transport,
+      }),
+      "mismatched runtimeInstanceId rejected on active installation"
+    ).rejects.toMatchObject({ code: "stale-runtime" });
+  });
 });
 
 async function typecheck(generated: string): Promise<string[]> {

@@ -9,6 +9,7 @@ import {
 import { toIsoString } from "@foundry/lib/time";
 import {
   type Task,
+  TaskConflictError,
   type TaskEvent,
   type TaskId,
   Tasks,
@@ -26,6 +27,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, test } from "vitest";
 import { steppingClock } from "./helpers/clock";
 import { ids } from "./helpers/ids";
+import { fixturePath } from "./helpers/paths";
 import { libsqlDatabases } from "./helpers/sqlite";
 
 const LOCKED = /locked|busy/i;
@@ -49,7 +51,7 @@ const UNSTORABLE: [string, (plain: string) => string][] = [
 ];
 
 function taskRecord(name: string, overrides: Partial<Task> = {}): Task {
-  const path = overrides.path ?? "000001";
+  const path = overrides.path ?? fixturePath(name);
   return {
     createdAt: BASE_TIME,
     depth: overrides.depth ?? path.length / 6 - 1,
@@ -629,7 +631,7 @@ describe("large plans", () => {
       title: `Leaf ${i}`,
     }));
     await tasks.create(leaves);
-    expect(committed, "commit hook").toEqual([1, 40]);
+    expect(committed, "commit hook").toEqual([1, 41]);
 
     expect(
       (await tasks.children("root")).length,
@@ -928,5 +930,20 @@ describe("large plans", () => {
       ids((await listTaskPage(guarded, { metadata: wide }, "ro")).items),
       "wide metadata query on read-only connection"
     ).toEqual(["ro-match"]);
+  });
+});
+
+describe("constraint classification", () => {
+  test("does not misclassify non-UNIQUE SQLite constraint errors as TaskConflictError", async () => {
+    const store = new SqliteTaskStore({
+      database: await memory.open(),
+      scope: "s",
+    });
+    const bad = taskRecord("null-title", {
+      title: null as unknown as string,
+    });
+    const error = await store.commit({ putTasks: [bad] }).catch((err) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TaskConflictError);
   });
 });

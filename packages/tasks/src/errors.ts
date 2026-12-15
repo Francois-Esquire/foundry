@@ -41,9 +41,34 @@ export class TaskNotFoundError extends TaskError {
   }
 }
 
+export type TaskConflictKind = "dependency" | "id" | "id_exhausted" | "path";
+
+export interface TaskConflictErrorOptions extends DomainErrorOptions {
+  readonly conflict?: TaskConflictKind;
+  readonly taskId?: string;
+}
+
 export class TaskConflictError extends TaskError {
-  constructor(message: string, options?: DomainErrorOptions) {
-    super("conflict", message, options);
+  readonly conflict: TaskConflictKind | undefined;
+  readonly taskId: string | undefined;
+
+  constructor(message: string, options?: TaskConflictErrorOptions) {
+    const details =
+      options?.conflict === undefined && options?.taskId === undefined
+        ? options?.details
+        : {
+            ...options.details,
+            ...(options.conflict === undefined
+              ? {}
+              : { conflict: options.conflict }),
+            ...(options.taskId === undefined ? {} : { taskId: options.taskId }),
+          };
+    super("conflict", message, {
+      ...options,
+      ...(details === undefined ? {} : { details }),
+    });
+    this.conflict = options?.conflict;
+    this.taskId = options?.taskId;
   }
 }
 

@@ -103,25 +103,45 @@ export const settings: ModuleActivationInput["settings"] = {
 
 function faultable<T extends object>(target: T) {
   const overrides = new Map<PropertyKey, unknown>();
-  const value = new Proxy(target, {
-    get(object, property) {
-      const member: unknown = Reflect.get(object, property, object);
-      if (typeof member !== "function") {
-        return member;
-      }
-      return (...args: unknown[]) => {
-        const override = overrides.get(property);
-        overrides.delete(property);
-        const call = (override ?? member) as (...input: unknown[]) => unknown;
-        return call.apply(object, args);
-      };
-    },
-  });
+  const wrap = <U extends object>(inner: U): U =>
+    new Proxy(inner, {
+      get(object, property) {
+        const member: unknown = Reflect.get(object, property, object);
+        if (typeof member !== "function") {
+          return member;
+        }
+        return (...args: unknown[]) => {
+          const override = overrides.get(property);
+          overrides.delete(property);
+          if (override !== undefined) {
+            return (override as (...input: unknown[]) => unknown).apply(
+              object,
+              args
+            );
+          }
+          if (property === "transaction" && typeof args[0] === "function") {
+            const work = args[0] as (
+              bound: object,
+              ...rest: unknown[]
+            ) => unknown;
+            return (member as (...input: unknown[]) => unknown).call(
+              object,
+              (bound: object, ...rest: unknown[]) => work(wrap(bound), ...rest),
+              ...args.slice(1)
+            );
+          }
+          return (member as (...input: unknown[]) => unknown).apply(
+            object,
+            args
+          );
+        };
+      },
+    });
   return {
     once<K extends keyof T>(key: K, override: T[K]) {
       overrides.set(key, override);
     },
-    value,
+    value: wrap(target),
   };
 }
 

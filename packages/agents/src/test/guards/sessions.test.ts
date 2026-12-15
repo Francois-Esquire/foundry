@@ -1096,4 +1096,75 @@ describe("a turn's values the session keeps", () => {
       type: "tool_call",
     });
   });
+
+  it("reads session revision before message snapshot on transactionless updateMessage and counts trailing tokens after latest measured usage in maybeCompact", async () => {
+    const inner = new MemorySessionStore();
+    let raced = false;
+    const transactionless: SessionStore = {
+      commit: (write) => inner.commit(write),
+      getMessage: async (id) => {
+        const msg = await inner.getMessage(id);
+        if (!raced && msg !== null) {
+          raced = true;
+          await new Sessions({ store: inner }).updateMessage(id, {
+            parts: [{ text: "concurrent-write", type: "text" }],
+          });
+        }
+        return msg;
+      },
+      getSession: (id) => inner.getSession(id),
+      listMessages: (id) => inner.listMessages(id),
+    };
+    const sessions = new Sessions({ store: inner });
+    await sessions.createSession({ id: "s-race" });
+    const msg = await sessions.appendMessage({
+      parts: [{ text: "initial", type: "text" }],
+      role: "assistant",
+      sessionId: "s-race",
+    });
+    const txlessSessions = new Sessions({ store: transactionless });
+    const updated = await txlessSessions.updateMessage(msg.id, {
+      status: "complete",
+    });
+    expect(updated.parts, "concurrent edit preserved").toEqual([
+      { text: "concurrent-write", type: "text" },
+    ]);
+
+    const compactStore = new MemorySessionStore();
+    const compactSessions = new Sessions({ store: compactStore });
+    await compactSessions.createSession({ id: "s-tail" });
+    await compactSessions.appendMessage({
+      parts: [{ text: "turn 1", type: "text" }],
+      role: "user",
+      sessionId: "s-tail",
+    });
+    await compactSessions.appendMessage({
+      metadata: {
+        usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+      },
+      parts: [{ text: "reply 1", type: "text" }],
+      role: "assistant",
+      sessionId: "s-tail",
+    });
+    await compactSessions.appendMessage({
+      parts: [{ text: "a".repeat(200), type: "text" }],
+      role: "user",
+      sessionId: "s-tail",
+    });
+    const { maybeCompact } = await import("@foundry/agents/session");
+    const result = await maybeCompact(
+      compactStore,
+      { summarize: () => Promise.resolve("summary") },
+      "s-tail",
+      {
+        counter: { count: (m) => JSON.stringify(m.parts).length },
+        keepTokens: 50,
+        limit: 100,
+      }
+    );
+    expect(
+      result,
+      "trailing user message pushes context over limit despite small measured usage"
+    ).not.toBeNull();
+  });
 });

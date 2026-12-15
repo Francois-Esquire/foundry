@@ -34,6 +34,7 @@ import type {
   WriteOutcome,
 } from "./source-adapter";
 import type { EntryPageQuery } from "./store";
+import { isReservedWorkspacePath } from "./traverse";
 
 export interface WorkspaceContext {
   readonly catalog: WorkspaceCatalog;
@@ -234,7 +235,7 @@ export class Workspace {
   ): Promise<Uint8Array | null> {
     options?.signal?.throwIfAborted();
     await this.#require();
-    if (!isStoragePath(path)) {
+    if (!isStoragePath(path) || isReservedWorkspacePath(path)) {
       throw new InvalidWorkspaceInputError(
         `Invalid relative workspace path: ${path}`
       );
@@ -254,7 +255,7 @@ export class Workspace {
   ): Promise<string | null> {
     options?.signal?.throwIfAborted();
     await this.#require();
-    if (!isStoragePath(path)) {
+    if (!isStoragePath(path) || isReservedWorkspacePath(path)) {
       throw new InvalidWorkspaceInputError(
         `Invalid relative workspace path: ${path}`
       );
@@ -300,7 +301,7 @@ export class Workspace {
     return this.#serialize(async () => {
       options?.signal?.throwIfAborted();
       const workspace = await this.#require();
-      if (!isStoragePath(path)) {
+      if (!isStoragePath(path) || isReservedWorkspacePath(path)) {
         throw new InvalidWorkspaceInputError(
           `Invalid relative workspace path: ${path}`
         );
@@ -373,6 +374,12 @@ export class Workspace {
       const workspace = await this.#require();
       if (!isStoragePath(command.path)) {
         return { kind: "failed", reason: "Invalid relative storage path" };
+      }
+      if (isReservedWorkspacePath(command.path)) {
+        return {
+          kind: "failed",
+          reason: `Refusing access to reserved workspace metadata path: ${command.path}`,
+        };
       }
       if (!this.#adapter.insertFile) {
         throw new WorkspaceSourceUnsupportedError(

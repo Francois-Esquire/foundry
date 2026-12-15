@@ -769,5 +769,94 @@ describe("Hermes ACP turn driver and model discovery", () => {
     ).toBeUndefined();
     expect(hermesProvider().available).toBe(false);
     expect(hermesProvider().textGenerator).toBeUndefined();
+
+    const policyDriver = createPortableHermesDriver({
+      agentId: "hermes-policy",
+      cwd: "/workspace",
+      spawn: async () => new FakeAcpPeer(HERMES_PEER_DEFAULTS),
+    });
+    expect(policyDriver.assertPolicyEnforceable).toBeTypeOf("function");
+    await expect(
+      policyDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["ping"],
+        hasCallerApprovalHook: true,
+        profile: ACP_TEST_PROFILE,
+        restrictionsAffecting: async () => [],
+      }),
+      "Hermes policy preflight rejects caller approvalHook"
+    ).rejects.toThrow("cannot enforce a caller approvalHook");
+    await expect(
+      policyDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["ping"],
+        hasCallerApprovalHook: false,
+        profile: { ...ACP_TEST_PROFILE, disallowedTools: ["write_file"] },
+        restrictionsAffecting: async () => [],
+      }),
+      "Hermes policy preflight rejects disallowed native tool"
+    ).rejects.toThrow('disallowed native tool "write_file"');
+    await expect(
+      policyDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["ping"],
+        hasCallerApprovalHook: false,
+        profile: ACP_TEST_PROFILE,
+        restrictionsAffecting: async () => [
+          {
+            kind: "deny",
+            reason: "block web",
+            scope: { action: "web.fetch", target: { kind: "any" } },
+          },
+        ],
+      }),
+      "Hermes policy preflight rejects non-host Authorization restrictions"
+    ).rejects.toThrow("block web");
+    await expect(
+      policyDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["ping", "gh__search"],
+        hasCallerApprovalHook: false,
+        profile: {
+          ...ACP_TEST_PROFILE,
+          disallowedTools: ["PING", "gh__search"],
+        },
+        restrictionsAffecting: async () => [
+          {
+            kind: "deny",
+            reason: "block ping",
+            scope: {
+              action: "tool.call",
+              target: { kind: "exact", value: "ping" },
+            },
+          },
+          {
+            kind: "deny",
+            reason: "Denied by harness profile.",
+            scope: {
+              action: "mcp.tool",
+              target: { kind: "exact", value: "gh" },
+              tool: "search",
+            },
+          },
+        ],
+      }),
+      "Hermes policy preflight allows tool.call and mcp.tool restrictions on attached host tools"
+    ).resolves.toBeUndefined();
+    await expect(
+      policyDriver.assertPolicyEnforceable?.({
+        attachedHostTools: ["gh__search"],
+        hasCallerApprovalHook: false,
+        profile: ACP_TEST_PROFILE,
+        restrictionsAffecting: async () => [
+          {
+            kind: "deny",
+            reason: "block unattached mcp tool",
+            scope: {
+              action: "mcp.tool",
+              target: { kind: "exact", value: "gh" },
+              tool: "delete",
+            },
+          },
+        ],
+      }),
+      "Hermes policy preflight rejects unattached mcp.tool restrictions"
+    ).rejects.toThrow("block unattached mcp tool");
   });
 });

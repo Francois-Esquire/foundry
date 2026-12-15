@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
@@ -750,6 +751,54 @@ describe("MicroSandbox guest storage", () => {
       storage?.realpath?.("absent"),
       "a failing guest command"
     ).rejects.toThrow();
+    await containers.shutdown();
+  });
+
+  it("handles piped stdout backpressure without accumulating stream listeners", async () => {
+    const { container, containers } = await booted();
+    const proc = await container.processes?.spawn?.([
+      process.execPath,
+      "-e",
+      "const chunk = Buffer.alloc(32768, 65); for (let i = 0; i < 30; i += 1) process.stdout.write(chunk);",
+    ]);
+    if (proc === undefined) {
+      throw new Error("expected spawned process");
+    }
+    const stdout = proc.stdout as unknown as EventEmitter;
+    let maxDrainListeners = 0;
+    let maxCloseListeners = 0;
+    let maxErrorListeners = 0;
+    let totalRead = 0;
+    for await (const chunk of proc.stdout) {
+      maxDrainListeners = Math.max(
+        maxDrainListeners,
+        stdout.listenerCount("drain")
+      );
+      maxCloseListeners = Math.max(
+        maxCloseListeners,
+        stdout.listenerCount("close")
+      );
+      maxErrorListeners = Math.max(
+        maxErrorListeners,
+        stdout.listenerCount("error")
+      );
+      totalRead += (chunk as Uint8Array).byteLength;
+      await new Promise((resolveTick) => setTimeout(resolveTick, 1));
+    }
+    expect(totalRead, "all 30 chunks delivered").toBe(30 * 32 * 1024);
+    expect((await proc.exited).exitCode, "piped process exited 0").toBe(0);
+    expect(
+      maxDrainListeners,
+      "drain listeners do not accumulate under backpressure"
+    ).toBeLessThanOrEqual(1);
+    expect(
+      maxCloseListeners,
+      "close listeners do not accumulate under backpressure"
+    ).toBeLessThanOrEqual(4);
+    expect(
+      maxErrorListeners,
+      "error listeners do not accumulate under backpressure"
+    ).toBeLessThanOrEqual(4);
     await containers.shutdown();
   });
 });

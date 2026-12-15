@@ -1,6 +1,6 @@
 import { type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
-import { fetchJson } from "../http";
+import { bearer, fetchJson } from "../http";
 import { dateFrom, finite, record, text } from "../payload";
 import {
   type AnthropicDetails,
@@ -16,7 +16,6 @@ import {
 const OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const DEFAULT_TIMEOUT_MS = 10_000;
-const TOKEN_PATTERN = /^[\x21-\x7e]+$/;
 const USER_AGENT_PATTERN = /^[\x20-\x7e]+$/;
 const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
 const COMPLETE_TIMESTAMP =
@@ -323,10 +322,10 @@ export const decodeAnthropicOAuthUsage = (
 const buildOAuthHeaders = (
   options: Pick<AnthropicOAuthUsageOptions, "accessToken" | "userAgent">
 ): Record<string, string> => {
-  const token = options.accessToken.trim();
-  if (!(token && TOKEN_PATTERN.test(token))) {
-    throw new Error("Anthropic OAuth access token is missing or invalid.");
-  }
+  const authorization = bearer(
+    options.accessToken,
+    "Anthropic OAuth access token"
+  );
   const userAgent = options.userAgent?.trim();
   if (userAgent && !USER_AGENT_PATTERN.test(userAgent)) {
     throw new Error("Anthropic OAuth user-agent header is invalid.");
@@ -334,20 +333,12 @@ const buildOAuthHeaders = (
   return {
     accept: "application/json",
     "anthropic-beta": OAUTH_BETA_HEADER,
-    authorization: `Bearer ${token}`,
+    authorization,
     ...(userAgent ? { "user-agent": userAgent } : {}),
   };
 };
 
 const assertOAuthResponse = (response: Response): void => {
-  if (
-    response.redirected ||
-    (response.status >= 300 && response.status < 400)
-  ) {
-    throw new Error(
-      "Anthropic OAuth usage refused an HTTP redirect to protect credentials."
-    );
-  }
   if (response.status === 401 || response.status === 403) {
     throw new Error(
       "Anthropic OAuth usage request was rejected as unauthorized."
@@ -382,6 +373,8 @@ export const readAnthropicOAuthUsage = async (
     onResponse: assertOAuthResponse,
     oversizedMessage:
       "Anthropic OAuth usage response exceeded maximum allowed size.",
+    redirectMessage:
+      "Anthropic OAuth usage refused an HTTP redirect to protect credentials.",
     signal: options.signal,
     timeoutMessage: `Anthropic OAuth usage did not respond within ${timeoutMs} ms.`,
     timeoutMs,

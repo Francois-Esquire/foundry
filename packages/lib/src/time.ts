@@ -4,11 +4,14 @@ export type Clock = () => Timestamp;
 
 export const systemClock: Clock = () => Date.now();
 
+const MAX_TIMESTAMP = 8_640_000_000_000_000;
+
 export function isTimestamp(value: unknown): value is Timestamp {
   return (
     typeof value === "number" &&
     Number.isSafeInteger(value) &&
     value >= 0 &&
+    value <= MAX_TIMESTAMP &&
     !Object.is(value, -0)
   );
 }

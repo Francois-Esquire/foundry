@@ -3,6 +3,55 @@ import { Readable, Writable } from "node:stream";
 import { recordManagedProcess } from "@foundry/lib/node/spawn-record";
 import type { CliProcess, CliSpawn } from "./cli-process";
 
+const SAFE_INHERITED_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "TERM",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+] as const;
+
+export function resolveSafeProcessEnv(
+  configured: Readonly<Record<string, string>> | undefined,
+  extraKeys: readonly string[] = []
+): Record<string, string> {
+  if (configured !== undefined) {
+    return { ...configured };
+  }
+  const allowed =
+    extraKeys.length === 0
+      ? SAFE_INHERITED_ENV_KEYS
+      : [...SAFE_INHERITED_ENV_KEYS, ...extraKeys];
+  return Object.fromEntries(
+    allowed.flatMap((key) => {
+      const value = process.env[key];
+      return value === undefined ? [] : [[key, value]];
+    })
+  );
+}
+
 interface NodeCliSpawnOptions {
   readonly baseEnv?: Readonly<Record<string, string>>;
   readonly label?: string;

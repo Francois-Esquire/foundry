@@ -19,6 +19,19 @@ it("canonicalizes and digests a document so equal content always hashes the same
   expect(canonicalizeJson([shared, shared]), "shared twice").toBe(
     '[{"s":1},{"s":1}]'
   );
+  const sparse = new Array<number>(3);
+  sparse[0] = 1;
+  sparse[2] = 3;
+  expect(canonicalizeJson(sparse), "sparse array matches JSON.stringify").toBe(
+    JSON.stringify(sparse)
+  );
+  expect(canonicalizeJson(new Array(2)), "empty holes serialize as null").toBe(
+    "[null,null]"
+  );
+  expect(
+    canonicalizeJson([1, undefined, 3]),
+    "undefined array elements serialize as null"
+  ).toBe("[1,null,3]");
   expect(await digestJson(one), "digest").toBe(await digestJson(other));
   expect(await digestJson(one), "digest of canonical text").toBe(
     await sha256Hex(canonicalizeJson(one))
