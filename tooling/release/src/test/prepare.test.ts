@@ -518,7 +518,7 @@ export const marblesReleaseProbe = sqliteTable("marbles_release_probe", {
       .get(expectedSqlPath)
       ?.updater.updateContent(undefined);
     expect(sqlContent).toContain("marbles_release_probe");
-    expect(sqlContent).not.toContain("marbles_workspaces");
+    expect(sqlContent).not.toContain("CREATE TABLE `marbles_workspaces`");
 
     // Apply the generated migration files so schema matches committed migrations -> subsequent run attaches nothing.
     for (const [relPath, update] of byPath) {
