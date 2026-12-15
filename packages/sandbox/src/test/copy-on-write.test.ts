@@ -428,4 +428,87 @@ describe("copy-on-write staging", () => {
       )
     ).toBe("skip\n");
   });
+
+  it("hardens .gitignore reading, preserves .git under exclude+gitignore, applies gitignore in diff, and rejects group-writable stagingRoot", async () => {
+    const root = await makeTempDir("cow-isolation-");
+    const outsideSecret = join(root, "outside-secret.txt");
+    await writeFile(outsideSecret, "secret-pattern\n");
+
+    const symlinkRepo = join(root, "symlink-gitignore-repo");
+    await mkdir(symlinkRepo, { recursive: true });
+    await symlink(outsideSecret, join(symlinkRepo, ".gitignore"));
+    await expect(
+      stageCopyOnWrite(symlinkRepo, { stagingRoot: join(root, "stg-sym") }),
+      "symlinked .gitignore is rejected"
+    ).rejects.toMatchObject({ code: "invalid_contract" });
+
+    const repo = join(root, "repo");
+    await mkdir(join(repo, ".git", "info"), { recursive: true });
+    await mkdir(join(repo, ".git", "logs"), { recursive: true });
+    await mkdir(join(repo, ".git", "objects", "pack"), { recursive: true });
+    await mkdir(join(repo, "target"), { recursive: true });
+    await writeFile(join(repo, ".gitignore"), "*.log\npack*\ntarget/\n");
+    await writeFile(join(repo, ".git", "info", "exclude"), "*.local\n");
+    await writeFile(join(repo, ".git", "logs", "HEAD.log"), "git-log-data\n");
+    await writeFile(
+      join(repo, ".git", "objects", "pack", "pack-abc.idx"),
+      "pack-data\n"
+    );
+    await writeFile(join(repo, "app.ts"), "export const a = 1;\n");
+    await writeFile(join(repo, "notes.local"), "ignored by info/exclude\n");
+    await writeFile(join(repo, "scratch.tmp"), "excluded\n");
+
+    const staged = await stageCopyOnWrite(repo, {
+      exclude: ["*.tmp"],
+      stagingRoot: join(root, "stg-git"),
+    });
+    onTestFinished(() => staged.dispose());
+
+    expect(
+      await readFile(join(staged.path, ".git", "logs", "HEAD.log"), "utf8"),
+      ".git/logs preserved even when exclude + .gitignore are both active"
+    ).toBe("git-log-data\n");
+    expect(
+      await readFile(
+        join(staged.path, ".git", "objects", "pack", "pack-abc.idx"),
+        "utf8"
+      ),
+      ".git/objects/pack preserved even when .gitignore matches pack*"
+    ).toBe("pack-data\n");
+    await expect(
+      lstat(join(staged.path, "notes.local")),
+      ".git/info/exclude honored during staging"
+    ).rejects.toThrow();
+
+    await mkdir(join(staged.path, "target"), { recursive: true });
+    await writeFile(join(staged.path, "target", "build.bin"), "ignored-out");
+    await writeFile(join(staged.path, "later.local"), "ignored-local");
+    await writeFile(join(staged.path, "app.ts"), "export const a = 2;\n");
+
+    const diff = await staged.diff();
+    expect(
+      { added: diff.added, deleted: diff.deleted, modified: diff.modified },
+      "diff applies staged .gitignore and .git/info/exclude rules"
+    ).toEqual({
+      added: [],
+      deleted: [],
+      modified: ["app.ts"],
+    });
+
+    if (process.platform !== "win32") {
+      const groupWritable = join(root, "group-writable");
+      await mkdir(groupWritable, { recursive: true });
+      await chmod(groupWritable, 0o770);
+      await expect(
+        stageCopyOnWrite(repo, { stagingRoot: groupWritable }),
+        "group-writable stagingRoot rejected"
+      ).rejects.toMatchObject({ code: "invalid_contract" });
+    }
+
+    await Promise.all([staged.dispose(), staged.dispose()]);
+    await expect(
+      lstat(staged.path),
+      "concurrent dispose completes removal"
+    ).rejects.toThrow();
+  });
 });

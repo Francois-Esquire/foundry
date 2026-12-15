@@ -17,40 +17,26 @@ import type {
   CreateContainersOptions,
 } from "./contracts";
 import {
-  CONTAINER_ID_LABEL,
   CONTAINER_INSTANCE_LABEL,
   CONTAINER_MANAGED_BY_LABEL,
   CONTAINER_MANAGED_BY_VALUE,
-  CONTAINER_STORE_LABEL,
 } from "./defaults";
-import type { ContainerSpec } from "./driver";
 import { enteredEvent, sandboxEvent } from "./events";
-import { type AttachedContainer, attachContainer } from "./facets";
+import { createInventory, nextNativeName } from "./inventory";
 import {
-  createInventory,
-  isForeignNativeName,
-  nextNativeName,
-} from "./inventory";
+  ACTIVE_STATUSES,
+  assertOwnNativeName,
+  createContainerHandle,
+  createContainerLifecycle,
+  filterContainerRows,
+  isNoOpPatch,
+  isSupersededRow,
+  type Live,
+  type PendingBringUp,
+  type RowPatch,
+} from "./lifecycle";
 import { ContainerReleases, canRetryRelease } from "./releases";
-import {
-  assertDriverSupports,
-  type ContainerSpecInput,
-  parseContainerSpecInput,
-  resolveContainerSpec,
-} from "./spec";
-
-type RowPatch = Partial<Pick<ContainerRow, "nativeId" | "spec" | "status">>;
-
-interface Live {
-  handles: number;
-  labels: Readonly<Record<string, string>>;
-  nativeId: string;
-  release?: () => Promise<void>;
-  row: ContainerRow;
-  spec: ContainerSpec;
-  turn: Promise<void>;
-  vm: AttachedContainer;
-}
+import { type ContainerSpecInput, parseContainerSpecInput } from "./spec";
 
 export function createContainers(options: CreateContainersOptions): Containers {
   const { driver } = options;
@@ -59,7 +45,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
   const holder = options.holder ?? globalThis.crypto.randomUUID();
   const capabilities = Object.freeze({ ...driver.capabilities });
   const live = new Map<string, Live>();
-  const pending = new Map<string, Promise<Live>>();
+  const pending = new Map<string, PendingBringUp>();
   const removing = new Set<string>();
   let stopped = false;
   let shutdown: Promise<void> | undefined;
@@ -69,6 +55,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     [CONTAINER_MANAGED_BY_LABEL]: CONTAINER_MANAGED_BY_VALUE,
     [CONTAINER_INSTANCE_LABEL]: options.instanceLabel,
   });
+
   const serialized = <T>(
     work: (view: ContainerStore) => Promise<T>
   ): Promise<T> => {
@@ -87,7 +74,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     work: () => Promise<void>,
     nativeId?: string
   ): Promise<void> => {
-    const opening = pending.get(id);
+    const opening = pending.get(id)?.promise;
     return releases.turn(id, async () => {
       await opening?.catch(() => undefined);
       const active = live.get(id);
@@ -134,22 +121,22 @@ export function createContainers(options: CreateContainersOptions): Containers {
     const eventId = globalThis.crypto.randomUUID();
     entry.row = await serialized(async (view) => {
       const current = await rowOrThrow(entry.row.id, view);
+      assertOwnNativeName(current.id, current.nativeId);
+      if (isSupersededRow(entry.row, current)) {
+        return entry.row;
+      }
+      const applied = typeof patch === "function" ? patch(current) : patch;
+      assertOwnNativeName(current.id, applied.nativeId ?? current.nativeId);
+      if (isNoOpPatch(current, applied)) {
+        return current;
+      }
       const next: ContainerRow = Object.freeze({
         ...current,
-        ...(typeof patch === "function" ? patch(current) : patch),
+        ...applied,
         holder,
         updatedAt: clock(),
       });
       const entered = enteredEvent(current, next);
-      if (
-        next.nativeId !== undefined &&
-        isForeignNativeName(next.id, next.nativeId)
-      ) {
-        throw new SandboxError(
-          "invalid_contract",
-          `container ${next.id} records the native name ${next.nativeId}, which is not one of its own`
-        );
-      }
       await view.commit({
         ...(entered === undefined
           ? {}
@@ -188,196 +175,13 @@ export function createContainers(options: CreateContainersOptions): Containers {
     });
   };
 
-  const buildSpec = async (
-    row: ContainerRow,
-    input: ContainerSpecInput,
-    name: string
-  ): Promise<{
-    readonly labels: Readonly<Record<string, string>>;
-    readonly own: string;
-    readonly spec: ContainerSpec;
-  }> => {
-    const own = await store.identity();
-    const labels = Object.freeze({
-      ...selection,
-      [CONTAINER_ID_LABEL]: row.id,
-      [CONTAINER_STORE_LABEL]: own,
-    });
-    const spec = resolveContainerSpec({
-      ...(options.defaults === undefined ? {} : { defaults: options.defaults }),
-      input,
-      labels,
-      ...(options.mountTargetRoot === undefined
-        ? {}
-        : { mountTargetRoot: options.mountTargetRoot }),
-      name,
-    });
-    assertDriverSupports(spec, driver.capabilities);
-    return { labels: spec.labels, own, spec };
-  };
-
-  const boot = async (
-    entry: { row: ContainerRow },
-    input: ContainerSpecInput,
-    signal: AbortSignal | undefined
-  ): Promise<Pick<Live, "labels" | "nativeId" | "spec" | "vm">> => {
-    assertNotAborted(signal, "container start was cancelled");
-    const { row } = entry;
-    const requestedName = row.nativeId ?? nextNativeName(row);
-    let labels: Readonly<Record<string, string>> = {};
-    let own = "";
-    let vm: AttachedContainer | undefined;
-    let actualRef = requestedName;
-    try {
-      const built = await buildSpec(row, input, requestedName);
-      ({ labels, own } = built);
-      const { spec } = built;
-      const handle = await driver.create(
-        {
-          containerId: row.id,
-          labels,
-          name: requestedName,
-          spec,
-        },
-        signal
-      );
-      actualRef = handle.id;
-      vm = attachContainer(handle, spec, {
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-      });
-      if (actualRef !== requestedName) {
-        await update(entry, { nativeId: actualRef });
-      }
-      await handle.ensureDirectory(spec.workdir);
-      await update(entry, { nativeId: actualRef, status: "running" });
-      return { labels, nativeId: actualRef, spec, vm };
-    } catch (error: unknown) {
-      if (vm !== undefined) {
-        await inventory.discardBooted(
-          { labels, name: actualRef },
-          row.id,
-          own,
-          vm
-        );
-      }
-      await update(entry, { status: "failed" }).catch(() => undefined);
-      throw error;
-    }
-  };
-
-  const tryReconnect = async (
-    row: ContainerRow,
-    input: ContainerSpecInput,
-    signal: AbortSignal | undefined
-  ): Promise<Live | undefined> => {
-    if (
-      driver.connect === undefined ||
-      row.nativeId === undefined ||
-      (row.status !== "running" && row.status !== "paused")
-    ) {
-      return undefined;
-    }
-    assertNotAborted(signal, "container open was cancelled");
-    if (await inventory.isForeignReference(row.id, row.nativeId)) {
-      throw new SandboxError(
-        "invalid_contract",
-        `container ${row.id} records resource ${row.nativeId}, which is owned by another record`
-      );
-    }
-    const { labels, spec } = await buildSpec(row, input, row.nativeId);
-    if (row.status === "paused" && driver.resumeResource !== undefined) {
-      await driver.resumeResource(row.nativeId);
-    }
-    const handle = await driver.connect(row.nativeId, spec, signal);
-    if (handle === undefined) {
-      return undefined;
-    }
-    if (row.status === "paused" && handle.resume !== undefined) {
-      await handle.resume();
-    }
-    const vm = attachContainer(handle, spec, {
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    });
-    const eventId = globalThis.crypto.randomUUID();
-    let claimed: ContainerRow;
-    try {
-      claimed = await serialized(async (view) => {
-        const current = await view.get(row.id);
-        if (
-          current === null ||
-          current.status !== row.status ||
-          current.nativeId !== row.nativeId ||
-          current.updatedAt !== row.updatedAt
-        ) {
-          throw new SandboxError(
-            "invalid_transition",
-            `container ${row.id} changed while reconnecting`
-          );
-        }
-        assertNotClaimedElsewhere(current);
-        const next: ContainerRow = Object.freeze({
-          ...current,
-          holder,
-          nativeId: handle.id,
-          status: "running",
-          updatedAt: clock(),
-        });
-        if (isForeignNativeName(next.id, handle.id)) {
-          throw new SandboxError(
-            "invalid_contract",
-            `container ${next.id} records the native name ${handle.id}, which is not one of its own`
-          );
-        }
-        const entered = enteredEvent(current, next);
-        await view.commit({
-          ...(entered === undefined
-            ? {}
-            : {
-                events: [
-                  sandboxEvent(entered, eventId, next.id, next.updatedAt),
-                ],
-              }),
-          putContainers: [next],
-        });
-        return next;
-      });
-    } catch (error: unknown) {
-      await vm.disconnect().catch(() => undefined);
-      throw error;
-    }
-    const attached: Live = {
-      handles: 0,
-      labels,
-      nativeId: handle.id,
-      row: claimed,
-      spec,
-      turn: Promise.resolve(),
-      vm,
-    };
-    live.set(row.id, attached);
-    inventory.claimed(handle.id, row.id);
-    return attached;
-  };
-
-  const bringUp = async (
-    entry: { row: ContainerRow },
-    input: ContainerSpecInput,
-    signal: AbortSignal | undefined
+  const bringingUp = (
+    id: string,
+    kind: "open" | "resume" | "start",
+    work: () => Promise<Live>
   ): Promise<Live> => {
-    const booted = await boot(entry, input, signal);
-    const created: Live = {
-      ...booted,
-      handles: 0,
-      row: entry.row,
-      turn: Promise.resolve(),
-    };
-    live.set(entry.row.id, created);
-    return created;
-  };
-
-  const bringingUp = (id: string, work: () => Promise<Live>): Promise<Live> => {
     const inflight = work().finally(() => pending.delete(id));
-    pending.set(id, inflight);
+    pending.set(id, { kind, promise: inflight });
     return inflight;
   };
 
@@ -393,7 +197,9 @@ export function createContainers(options: CreateContainersOptions): Containers {
             return;
           }
           await inventory.removeAttached(entry.row.id, entry, "close");
-          await update(entry, { status: "stopped" });
+          await update(entry, (current) =>
+            current.nativeId === entry.row.nativeId ? { status: "stopped" } : {}
+          );
         },
         () => retryRelease(entry)
       );
@@ -439,55 +245,14 @@ export function createContainers(options: CreateContainersOptions): Containers {
     });
   };
 
-  const handleFor = (entry: Live): Container => {
-    entry.handles += 1;
-    let close: (() => Promise<void>) | undefined;
-    return Object.freeze({
-      close() {
-        if (close === undefined) {
-          entry.handles -= 1;
-          close =
-            entry.handles === 0 && live.get(entry.row.id) === entry
-              ? () => release(entry)
-              : () => Promise.resolve();
-        }
-        return close();
-      },
-      get commands() {
-        return entry.vm.facets.commands;
-      },
-      get env() {
-        return entry.vm.facets.env;
-      },
-      get files() {
-        return entry.vm.facets.files;
-      },
-      id: entry.row.id,
-      get ports() {
-        return entry.vm.facets.ports;
-      },
-      get processes() {
-        return entry.vm.facets.processes;
-      },
-      get row() {
-        return entry.row;
-      },
-      get services() {
-        return entry.vm.facets.services;
-      },
-      get shell() {
-        return entry.vm.facets.shell;
-      },
-      get storage() {
-        return entry.vm.facets.storage;
-      },
-      get volumes() {
-        return entry.vm.facets.volumes;
-      },
-      get workingDirectory() {
-        return entry.vm.facets.workingDirectory;
-      },
-    });
+  const acquireHandle = async (id: string, entry: Live): Promise<Container> => {
+    if (stopped) {
+      if (live.get(id) === entry) {
+        await release(entry);
+      }
+      throw new SandboxError("invalid_transition", "containers have shut down");
+    }
+    return createContainerHandle(entry, live, release);
   };
 
   const assertNotRemoving = (id: string): void => {
@@ -553,12 +318,21 @@ export function createContainers(options: CreateContainersOptions): Containers {
   };
 
   const removeClaimed = async (
-    row: ContainerRow
+    row: ContainerRow,
+    trackRetry: boolean
   ): Promise<{
     readonly conflicts: readonly string[];
     readonly removed: boolean;
   }> => {
     const { conflicts, stuck, unjudged } = await inventory.clearRow(row);
+    if (trackRetry) {
+      if (unjudged && row.nativeId !== undefined) {
+        inventory.retryByName(row.nativeId, row.id);
+      }
+      if (stuck.length > 0) {
+        await inventory.retryStuck(stuck, row.id);
+      }
+    }
     const removed = !unjudged && conflicts.length === 0 && stuck.length === 0;
     if (removed) {
       await deleteHeld(row.id);
@@ -570,6 +344,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
     update({ row }, (current) => {
       assertNotClaimedElsewhere(current);
       return current.nativeId === row.nativeId &&
+        current.holder === row.holder &&
         (ACTIVE_STATUSES.has(current.status) || current.status === "removing")
         ? { status: "stopped" }
         : {};
@@ -608,6 +383,23 @@ export function createContainers(options: CreateContainersOptions): Containers {
     await markStopped(row);
   };
 
+  const lifecycle = createContainerLifecycle({
+    assertNotClaimedElsewhere,
+    clock,
+    driver,
+    holder,
+    inventory,
+    isStopped: () => stopped,
+    live,
+    options,
+    release,
+    releases,
+    selection,
+    serialized,
+    store,
+    update,
+  });
+
   const containers: Containers = {
     capabilities,
 
@@ -629,7 +421,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
               details: { containerId: id },
             });
           }
-          const taken = await removeClaimed(claimed);
+          const taken = await removeClaimed(claimed, true);
           if (taken.conflicts.length > 0) {
             throw new SandboxError(
               "invalid_contract",
@@ -652,43 +444,30 @@ export function createContainers(options: CreateContainersOptions): Containers {
 
     async list(query?: ContainerQuery) {
       const rows = await store.list();
-      if (query === undefined) {
-        return rows;
-      }
-      const statuses =
-        query.status === undefined
-          ? undefined
-          : new Set(
-              Array.isArray(query.status) ? query.status : [query.status]
-            );
-      return Object.freeze(
-        rows.filter((row) => {
-          if (statuses !== undefined && !statuses.has(row.status)) {
-            return false;
-          }
-          if (query.holder !== undefined && row.holder !== query.holder) {
-            return false;
-          }
-          return true;
-        })
-      );
+      return query === undefined ? rows : filterContainerRows(rows, query);
     },
 
     async open(id, signal) {
       assertOpen();
+      assertNotAborted(signal, "container open was cancelled");
       const running = live.get(id);
       if (running !== undefined) {
-        return handleFor(running);
+        return createContainerHandle(running, live, release);
       }
-      let inflight = pending.get(id);
+      let inflight = pending.get(id)?.promise;
       if (inflight === undefined) {
         assertNotRemoving(id);
-        inflight = bringingUp(id, async () => {
+        inflight = bringingUp(id, "open", async () => {
           await releases.settled(id);
+          assertNotAborted(signal, "container open was cancelled");
           const existing = await rowOrThrow(id);
           assertNotClaimedElsewhere(existing);
           const parsed = parseContainerSpecInput(JSON.parse(existing.spec));
-          const reconnected = await tryReconnect(existing, parsed, signal);
+          const reconnected = await lifecycle.tryReconnect(
+            existing,
+            parsed,
+            signal
+          );
           if (reconnected !== undefined) {
             return reconnected;
           }
@@ -710,10 +489,10 @@ export function createContainers(options: CreateContainersOptions): Containers {
           if (previous !== undefined) {
             await inventory.removeSuperseded(previous, id);
           }
-          return bringUp({ row }, parsed, signal);
+          return lifecycle.bringUp({ row }, parsed, signal);
         });
       }
-      return handleFor(await inflight);
+      return acquireHandle(id, await inflight);
     },
 
     async pause(id) {
@@ -730,51 +509,27 @@ export function createContainers(options: CreateContainersOptions): Containers {
       }
       const entry = live.get(id);
       if (entry !== undefined) {
-        const run = async (): Promise<void> => {
-          if (live.get(id) !== entry) {
-            throw new SandboxError(
-              "invalid_transition",
-              `container ${id} was closed before it could be paused`
-            );
-          }
-          if (entry.vm.handle.pause !== undefined) {
-            await entry.vm.handle.pause();
-          } else if (driver.pauseResource === undefined) {
-            throw new SandboxError(
-              "unsupported",
-              "driver does not support pausing live containers"
-            );
-          } else {
-            await driver.pauseResource(entry.nativeId);
-          }
-          await entry.vm.disconnect();
-          if (live.get(id) !== entry) {
-            return;
-          }
-          live.delete(id);
-          await update(entry, { status: "paused" });
-        };
-        const turn = entry.turn.then(run, run);
-        entry.turn = turn.catch(() => undefined);
-        await turn;
+        await lifecycle.pauseLiveEntry(id, entry);
         return;
       }
-      const row = await rowOrThrow(id);
-      assertNotClaimedElsewhere(row);
-      if (row.status !== "running" || row.nativeId === undefined) {
-        throw new SandboxError(
-          "invalid_transition",
-          `container ${id} is ${row.status} and cannot be paused`
-        );
-      }
-      if (driver.pauseResource === undefined) {
-        throw new SandboxError(
-          "unsupported",
-          "driver does not support pausing detached containers"
-        );
-      }
-      await driver.pauseResource(row.nativeId);
-      await update({ row }, { status: "paused" });
+      await releases.turn(id, async () => {
+        const row = await rowOrThrow(id);
+        assertNotClaimedElsewhere(row);
+        if (row.status !== "running" || row.nativeId === undefined) {
+          throw new SandboxError(
+            "invalid_transition",
+            `container ${id} is ${row.status} and cannot be paused`
+          );
+        }
+        if (driver.pauseResource === undefined) {
+          throw new SandboxError(
+            "unsupported",
+            "driver does not support pausing detached containers"
+          );
+        }
+        await driver.pauseResource(row.nativeId);
+        await update({ row }, { status: "paused" });
+      });
     },
 
     async recover(left, signal) {
@@ -798,7 +553,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
           await releases.turn(id, async () => {
             const claimed = await claimForRemoval(id, row);
             if (claimed !== undefined) {
-              const taken = await removeClaimed(claimed);
+              const taken = await removeClaimed(claimed, false);
               (taken.removed ? removed : kept).push(id);
               conflicts.push(...taken.conflicts);
             }
@@ -819,6 +574,7 @@ export function createContainers(options: CreateContainersOptions): Containers {
 
     async restart(id, spec, signal) {
       assertOpen();
+      assertNotAborted(signal, "container restart was cancelled");
       const entry = live.get(id);
       if (entry === undefined) {
         assertNotRemoving(id);
@@ -842,52 +598,12 @@ export function createContainers(options: CreateContainersOptions): Containers {
       }
       const given =
         spec === undefined ? undefined : parseContainerSpecInput(spec);
-      const assertStillLive = (): void => {
-        if (live.get(id) !== entry) {
-          throw new SandboxError(
-            "invalid_transition",
-            `container ${id} was closed before its restart finished`
-          );
-        }
-      };
-      const run = async (): Promise<void> => {
-        assertStillLive();
-        const input =
-          given ?? parseContainerSpecInput(JSON.parse(entry.row.spec));
-        await update(entry, {
-          status: "restarting",
-          ...(given === undefined ? {} : { spec: JSON.stringify(given) }),
-        });
-        try {
-          await inventory.removeAttached(entry.row.id, entry, "restart");
-          assertStillLive();
-          await update(entry, (current) => ({
-            nativeId: nextNativeName(current),
-          }));
-          assertStillLive();
-          const booted = await boot(entry, input, signal);
-          entry.vm = booted.vm;
-          entry.nativeId = booted.nativeId;
-          entry.labels = booted.labels;
-          entry.spec = booted.spec;
-          assertStillLive();
-        } catch (error: unknown) {
-          if (live.get(id) === entry) {
-            live.delete(id);
-            if (entry.row.status === "restarting") {
-              await update(entry, { status: "failed" }).catch(() => undefined);
-            }
-          }
-          throw error;
-        }
-      };
-      const turn = entry.turn.then(run, run);
-      entry.turn = turn.catch(() => undefined);
-      await turn;
+      await lifecycle.restartLiveEntry(id, entry, given, signal);
     },
 
     async resume(id, signal) {
       assertOpen();
+      assertNotAborted(signal, "container resume was cancelled");
       if (driver.connect === undefined) {
         throw new SandboxError(
           "unsupported",
@@ -901,11 +617,19 @@ export function createContainers(options: CreateContainersOptions): Containers {
           `container ${id} is running, not paused`
         );
       }
-      let inflight = pending.get(id);
+      const existingPending = pending.get(id);
+      if (existingPending !== undefined && existingPending.kind !== "resume") {
+        throw new SandboxError(
+          "invalid_transition",
+          `container ${id} is starting, not paused`
+        );
+      }
+      let inflight = existingPending?.promise;
       if (inflight === undefined) {
         assertNotRemoving(id);
-        inflight = bringingUp(id, async () => {
+        inflight = bringingUp(id, "resume", async () => {
           await releases.settled(id);
+          assertNotAborted(signal, "container resume was cancelled");
           const existing = await rowOrThrow(id);
           if (existing.status !== "paused") {
             throw new SandboxError(
@@ -915,7 +639,11 @@ export function createContainers(options: CreateContainersOptions): Containers {
           }
           assertNotClaimedElsewhere(existing);
           const parsed = parseContainerSpecInput(JSON.parse(existing.spec));
-          const reconnected = await tryReconnect(existing, parsed, signal);
+          const reconnected = await lifecycle.tryReconnect(
+            existing,
+            parsed,
+            signal
+          );
           if (reconnected === undefined) {
             throw new SandboxError(
               "provider_failed",
@@ -925,19 +653,23 @@ export function createContainers(options: CreateContainersOptions): Containers {
           return reconnected;
         });
       }
-      return handleFor(await inflight);
+      return acquireHandle(id, await inflight);
     },
 
     shutdown() {
       stopped = true;
       shutdown ??= (async () => {
-        await Promise.allSettled([...pending.values(), ...releases.turns]);
+        await Promise.allSettled([
+          ...[...pending.values()].map((entry) => entry.promise),
+          ...releases.turns,
+        ]);
         const closed = await Promise.allSettled(
           [...live.values()].map(release)
         );
+        const remainingTurns = await Promise.allSettled([...releases.turns]);
         const cleanup = await releases.drain();
         await inventory.retryAtShutdown();
-        const failed = [...cleanup, ...closed].find(
+        const failed = [...cleanup, ...closed, ...remainingTurns].find(
           (result) => result.status === "rejected"
         );
         if (failed !== undefined) {
@@ -951,13 +683,15 @@ export function createContainers(options: CreateContainersOptions): Containers {
 
     async start(spec, signal) {
       assertOpen();
+      assertNotAborted(signal, "container start was cancelled");
       const input = parseContainerSpecInput(spec);
       const id = globalThis.crypto.randomUUID();
-      const booted = await bringingUp(id, async () => {
+      const booted = await bringingUp(id, "start", async () => {
+        assertNotAborted(signal, "container start was cancelled");
         const row = await insert(id, input);
-        return await bringUp({ row }, input, signal);
+        return await lifecycle.bringUp({ row }, input, signal);
       });
-      return handleFor(booted);
+      return acquireHandle(id, booted);
     },
 
     async stop(id) {
@@ -987,10 +721,3 @@ export function createContainers(options: CreateContainersOptions): Containers {
   };
   return Object.freeze(containers);
 }
-
-const ACTIVE_STATUSES: ReadonlySet<ContainerRow["status"]> = new Set([
-  "paused",
-  "restarting",
-  "running",
-  "starting",
-]);

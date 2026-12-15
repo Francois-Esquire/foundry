@@ -15,11 +15,21 @@ export type {
 } from "../git";
 export type { GitPathStatus, GitSnapshot } from "../source-adapter";
 
-const WORKTREE_PREFIX_PATTERN = /^worktree /;
-const BRANCH_PREFIX_PATTERN = /^branch refs\/heads\//;
+const WORKTREE_PREFIX = "worktree ";
+const BRANCH_REFS_HEADS_PREFIX = "branch refs/heads/";
 const BRANCH_HEAD_PREFIX = "# branch.head ";
+const LINE_BREAK = /\r?\n/;
+const UNSUPPORTED_Z_SWITCH =
+  /unknown switch [`'"]?z|usage:\s*git worktree list/i;
 const INVALID_BRANCH_CHARS = /[ ~^:?*[\\]/;
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
+const DISABLED_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  `core.hooksPath=${DISABLED_HOOKS_PATH}`,
+];
 
 function hasControlChar(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -106,7 +116,7 @@ function execGit(cwd: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       "git",
-      [...args],
+      [...SAFE_GIT_CONFIG_ARGS, ...args],
       {
         cwd,
         encoding: "utf8",
@@ -243,6 +253,7 @@ export class Git implements WorkspaceGit {
   }
 
   async hasBranch(name: string): Promise<boolean> {
+    assertValidBranchName(name);
     try {
       await this.run(this.root, [
         "show-ref",
@@ -260,12 +271,23 @@ export class Git implements WorkspaceGit {
   }
 
   async worktrees(): Promise<readonly Worktree[]> {
-    const listing = await this.run(this.root, [
-      "worktree",
-      "list",
-      "--porcelain",
-    ]);
-    return parseWorktreeList(listing)
+    let listing: string;
+    let delimiter: string | RegExp = "\0";
+    try {
+      listing = await this.run(this.root, [
+        "worktree",
+        "list",
+        "--porcelain",
+        "-z",
+      ]);
+    } catch (error) {
+      if (!isUnsupportedZFlagError(error)) {
+        throw error;
+      }
+      delimiter = LINE_BREAK;
+      listing = await this.run(this.root, ["worktree", "list", "--porcelain"]);
+    }
+    return parseWorktreeList(listing, delimiter)
       .slice(1)
       .map(
         (entry) =>
@@ -314,10 +336,18 @@ export class Git implements WorkspaceGit {
     body: (worktree: Worktree) => Promise<T>
   ): Promise<T> {
     const worktree = await this.worktree(options);
+    let bodyFailed = false;
     try {
       return await body(worktree);
+    } catch (error) {
+      bodyFailed = true;
+      throw error;
     } finally {
-      await worktree.remove();
+      if (bodyFailed) {
+        await worktree.remove().catch(() => undefined);
+      } else {
+        await worktree.remove();
+      }
     }
   }
 }
@@ -357,13 +387,15 @@ export class Worktree extends Git implements WorkspaceWorktree {
   }
 
   async #removeOnce(): Promise<void> {
+    const managed = cut.has(this);
     await this.run(this.repository, [
       "worktree",
       "remove",
-      "--force",
+      ...(managed ? ["--force"] : []),
+      "--",
       this.root,
     ]);
-    if (cut.has(this)) {
+    if (managed) {
       await rm(this.root, { force: true, recursive: true });
     }
   }
@@ -533,20 +565,46 @@ function parsePorcelainV2Status(output: string): ParsedPorcelainStatus {
   return { branch, detached, files };
 }
 
+function isUnsupportedZFlagError(error: unknown): boolean {
+  if (error instanceof GitExecError) {
+    return (
+      error.exitCode === 129 ||
+      UNSUPPORTED_Z_SWITCH.test(error.stderr) ||
+      UNSUPPORTED_Z_SWITCH.test(error.message)
+    );
+  }
+  return error instanceof Error && UNSUPPORTED_Z_SWITCH.test(error.message);
+}
+
 function parseWorktreeList(
-  listing: string
+  listing: string,
+  delimiter: string | RegExp = "\0"
 ): readonly { root: string; branch: string | null }[] {
-  return listing
-    .split("\n\n")
-    .map((block) => block.trim())
-    .filter((block) => block !== "")
-    .map((block) => {
-      const lines = block.split("\n");
-      const root = lines[0]?.replace(WORKTREE_PREFIX_PATTERN, "") ?? "";
-      const branchLine = lines.find((line) => line.startsWith("branch "));
-      const branch = branchLine?.replace(BRANCH_PREFIX_PATTERN, "") ?? null;
-      return { branch, root };
-    });
+  if (listing === "") {
+    return [];
+  }
+  const entries: { root: string; branch: string | null }[] = [];
+  let root: string | undefined;
+  let branch: string | null = null;
+  for (const token of listing.split(delimiter)) {
+    if (token === "") {
+      if (root !== undefined) {
+        entries.push({ branch, root });
+        root = undefined;
+        branch = null;
+      }
+      continue;
+    }
+    if (token.startsWith(WORKTREE_PREFIX)) {
+      root = token.slice(WORKTREE_PREFIX.length);
+    } else if (token.startsWith(BRANCH_REFS_HEADS_PREFIX)) {
+      branch = token.slice(BRANCH_REFS_HEADS_PREFIX.length);
+    }
+  }
+  if (root !== undefined) {
+    entries.push({ branch, root });
+  }
+  return entries;
 }
 
 function unavailable(error: unknown): GitSnapshot {

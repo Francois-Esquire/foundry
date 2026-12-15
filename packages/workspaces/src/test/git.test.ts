@@ -9,7 +9,7 @@ import type {
 } from "@foundry/workspaces";
 import { Workspace, WorkspaceCatalog, Workspaces } from "@foundry/workspaces";
 import { directory, directorySource } from "@foundry/workspaces/node";
-import { Git, git, Worktree } from "@foundry/workspaces/node/git";
+import { Git, GitExecError, git, Worktree } from "@foundry/workspaces/node/git";
 import { MemoryWorkspaceStore } from "@foundry/workspaces/store/memory";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { makeRoot, tempDirectory, writeTree } from "./helpers/disk";
@@ -297,7 +297,7 @@ describe("git extension", () => {
     expect(await carried.git?.worktrees(), "worktrees by runner").toEqual([]);
     expect(runner.calls, "runner calls").toEqual([
       `${await realpath(root)}: git rev-parse --is-inside-work-tree`,
-      `${await realpath(root)}: git worktree list --porcelain`,
+      `${await realpath(root)}: git worktree list --porcelain -z`,
     ]);
     await injected.closeAll();
   });
@@ -551,9 +551,9 @@ describe("Git worktrees", () => {
     expect(runner.calls, "runner calls").toEqual([
       `${repository}: git show-ref --verify --quiet refs/heads/b`,
       `${repository}: git worktree add -b b -- ${branched.root} main`,
-      `${repository}: git worktree remove --force ${branched.root}`,
+      `${repository}: git worktree remove --force -- ${branched.root}`,
       `${repository}: git worktree add --detach -- ${seen} HEAD`,
-      `${repository}: git worktree remove --force ${seen}`,
+      `${repository}: git worktree remove --force -- ${seen}`,
     ]);
     expect(seen.startsWith(home), "cut under home").toBe(true);
     expect(await readdir(home), "pretended cut removed").toEqual([]);
@@ -568,7 +568,7 @@ describe("Git worktrees", () => {
       "existing.txt",
     ]);
     expect(runner.calls.at(-1), "existing checkout removal").toBe(
-      `${repository}: git worktree remove --force ${existing}`
+      `${repository}: git worktree remove -- ${existing}`
     );
 
     let removeAttempts = 0;
@@ -592,5 +592,125 @@ describe("Git worktrees", () => {
       "cached after success"
     ).resolves.toBeUndefined();
     expect(removeAttempts, "only two remove attempts total").toBe(2);
+  });
+
+  it("hardens hasBranch, disables repo fsmonitor, protects dirty unmanaged worktrees, and preserves primary body error in withWorktree", async () => {
+    const repository = await makeRepository({ "README.md": "hello" });
+    const repo = Git.at(repository);
+
+    await expect(
+      repo.hasBranch("-D"),
+      "hasBranch rejects option-like name"
+    ).rejects.toThrow('Invalid branch name "-D"');
+    await expect(
+      repo.hasBranch("bad..name"),
+      "hasBranch rejects double-dot name"
+    ).rejects.toThrow('Invalid branch name "bad..name"');
+
+    const marker = join(repository, "fsmonitor-ran.txt");
+    await runGit(
+      repository,
+      "config",
+      "core.fsmonitor",
+      `touch ${JSON.stringify(marker)}`
+    );
+    await repo.status();
+    await expect(
+      readdir(repository).then((names) => names.includes("fsmonitor-ran.txt")),
+      "core.fsmonitor is disabled in execGit"
+    ).resolves.toBe(false);
+
+    const unmanagedDir = await tempDirectory("unmanaged-wt");
+    const unmanagedRoot = join(unmanagedDir, "dirty-wt");
+    await runGit(
+      repository,
+      "worktree",
+      "add",
+      "--detach",
+      "--",
+      unmanagedRoot,
+      "HEAD"
+    );
+    await writeFile(join(unmanagedRoot, "unsaved.txt"), "important work");
+
+    const resolvedUnmanaged = await realpath(unmanagedRoot);
+    const listed = await repo.worktrees();
+    expect(
+      listed.map((wt) => wt.root),
+      "worktrees() still lists unmanaged worktrees"
+    ).toContain(resolvedUnmanaged);
+    const listedUnmanaged = listed.find((wt) => wt.root === resolvedUnmanaged);
+    expect(listedUnmanaged, "unmanaged worktree present").toBeDefined();
+    await expect(
+      listedUnmanaged?.remove(),
+      "unmanaged dirty worktree is not force-deleted"
+    ).rejects.toThrow();
+    expect(
+      await readdir(unmanagedRoot),
+      "unmanaged dirty file preserved"
+    ).toContain("unsaved.txt");
+
+    await runGit(
+      repository,
+      "worktree",
+      "remove",
+      "--force",
+      "--",
+      unmanagedRoot
+    );
+
+    const runner = recordingRunner();
+    const failRemoveRepo = Git.at(repository, {
+      run: (cwd, args) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+          return Promise.reject(new Error("remove failed"));
+        }
+        return runner.run(cwd, args);
+      },
+    });
+    const home = await tempDirectory("with-wt-err");
+    await expect(
+      failRemoveRepo.withWorktree({ home }, () =>
+        Promise.reject(new Error("primary body error"))
+      ),
+      "withWorktree preserves primary body error when remove also fails"
+    ).rejects.toThrow("primary body error");
+
+    const oldGitCalls: string[][] = [];
+    const oldGitRepo = Git.at("/repo", {
+      run: (_cwd, args) => {
+        oldGitCalls.push([...args]);
+        if (args.includes("-z")) {
+          return Promise.reject(
+            new GitExecError("error: unknown switch `z'", {
+              cause: new Error("exit 129"),
+              exitCode: 129,
+              stderr: "error: unknown switch `z'\nusage: git worktree list",
+            })
+          );
+        }
+        return Promise.resolve(
+          [
+            "worktree /repo",
+            "HEAD 1111111",
+            "branch refs/heads/main",
+            "",
+            "worktree /repo-wt",
+            "HEAD 2222222",
+            "branch refs/heads/feature",
+            "",
+          ].join("\n")
+        );
+      },
+    });
+    const fallbackWorktrees = await oldGitRepo.worktrees();
+    expect(
+      fallbackWorktrees.map((wt) => ({ branch: wt.branch, root: wt.root })),
+      "falls back to newline-delimited porcelain on Git < 2.36"
+    ).toEqual([{ branch: "feature", root: "/repo-wt" }]);
+    expect(oldGitCalls, "tried -z then fell back").toEqual([
+      ["worktree", "list", "--porcelain", "-z"],
+      ["worktree", "list", "--porcelain"],
+    ]);
   });
 });
