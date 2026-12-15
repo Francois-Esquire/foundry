@@ -31,6 +31,7 @@ import {
   type JobId,
   type Run,
   type RunFilter,
+  type RunId,
   StoreError,
   type Suspension,
   WriteConflictError,
@@ -217,9 +218,28 @@ const raiseWatermark = (transaction: QueueTransaction, scope: string) =>
       target: queueWatermarks.scope,
     });
 
+const runsIn = async (
+  transaction: QueueTransaction,
+  scope: string,
+  ids: readonly RunId[],
+  maxParameters: number
+) => {
+  const found = new Map<string, Run>();
+  for (const batch of rowBatches(ids, 1, maxParameters, 1)) {
+    const rows = await transaction
+      .select({ body: queueRuns.body, id: queueRuns.id })
+      .from(queueRuns)
+      .where(and(eq(queueRuns.scope, scope), inArray(queueRuns.id, batch)));
+    for (const row of rows) {
+      found.set(row.id, row.body);
+    }
+  }
+  return found;
+};
+
 const revisionsIn = async (
   transaction: QueueTransaction,
-  table: typeof queueRuns | typeof queueSuspensions,
+  table: typeof queueSuspensions,
   scope: string,
   ids: readonly string[],
   maxParameters: number
@@ -236,6 +256,64 @@ const revisionsIn = async (
     }
   }
   return found;
+};
+
+const toConcurrencyPool = (
+  row: typeof queuePools.$inferSelect
+): ConcurrencyPool => ({
+  limit: row.limit ?? Number.POSITIVE_INFINITY,
+  name: row.name,
+  state: row.state,
+});
+
+const poolsIn = async (
+  transaction: QueueTransaction,
+  scope: string,
+  names: readonly string[],
+  maxParameters: number
+) => {
+  const found = new Map<string, ConcurrencyPool>();
+  for (const batch of rowBatches(names, 1, maxParameters, 1)) {
+    const rows = await transaction
+      .select()
+      .from(queuePools)
+      .where(and(eq(queuePools.scope, scope), inArray(queuePools.name, batch)));
+    for (const row of rows) {
+      found.set(row.name, toConcurrencyPool(row));
+    }
+  }
+  return found;
+};
+
+const runningCountsIn = async (
+  transaction: QueueTransaction,
+  scope: string,
+  names: readonly string[],
+  maxParameters: number
+) => {
+  const counts = new Map<string, number>();
+  for (const batch of rowBatches(names, 1, maxParameters, 2)) {
+    const rows = await transaction
+      .select({
+        count: sql<number>`count(*)`,
+        pool: queueRuns.pool,
+      })
+      .from(queueRuns)
+      .where(
+        and(
+          eq(queueRuns.scope, scope),
+          eq(queueRuns.state, "running"),
+          inArray(queueRuns.pool, batch)
+        )
+      )
+      .groupBy(queueRuns.pool);
+    for (const row of rows) {
+      if (row.pool !== null) {
+        counts.set(row.pool, Number(row.count));
+      }
+    }
+  }
+  return counts;
 };
 
 const holdersIn = async (
@@ -270,11 +348,22 @@ const storedRevisions = async (
   write: QueueWrite,
   maxParameters: number
 ): Promise<StoredRevisions> => {
-  const runs = await revisionsIn(
+  const poolChecks = write.expected?.poolCapacity ?? [];
+  const runIdsToLoad = new Set<RunId>(
+    (write.expected?.runs ?? []).map(({ id }) => id)
+  );
+  if (poolChecks.length > 0) {
+    for (const run of write.runs ?? []) {
+      runIdsToLoad.add(run.id);
+    }
+    for (const id of write.deleteRuns ?? []) {
+      runIdsToLoad.add(id);
+    }
+  }
+  const runs = await runsIn(
     transaction,
-    queueRuns,
     scope,
-    (write.expected?.runs ?? []).map(({ id }) => id),
+    [...runIdsToLoad],
     maxParameters
   );
   const suspensions = await revisionsIn(
@@ -292,12 +381,87 @@ const storedRevisions = async (
     ),
     maxParameters
   );
+  const poolNames = [
+    ...new Set([
+      ...poolChecks.map(({ pool }) => pool),
+      ...(write.expected?.poolsAbsent ?? []),
+    ]),
+  ];
+  const pools =
+    poolNames.length > 0
+      ? await poolsIn(transaction, scope, poolNames, maxParameters)
+      : new Map<string, ConcurrencyPool>();
+  const runningCounts =
+    poolChecks.length > 0
+      ? await runningCountsIn(
+          transaction,
+          scope,
+          [...new Set(poolChecks.map(({ pool }) => pool))],
+          maxParameters
+        )
+      : new Map<string, number>();
   return {
     holderOf: (key) => holders.get(key),
-    runRevision: (id) => runs.get(id),
+    poolOf: (name) => pools.get(name),
+    runningInPool: (name) => runningCounts.get(name) ?? 0,
+    runOf: (id) => runs.get(id),
+    runRevision: (id) => runs.get(id)?.revision,
     suspensionRevision: (id) => suspensions.get(id),
   };
 };
+
+const UNIQUE_CONSTRAINT_CODES = new Set([
+  "SQLITE_CONSTRAINT_PRIMARYKEY",
+  "SQLITE_CONSTRAINT_UNIQUE",
+]);
+
+const hasUniqueConstraintSignal = (error: object): boolean => {
+  const extendedCode =
+    "extendedCode" in error && typeof error.extendedCode === "string"
+      ? error.extendedCode
+      : undefined;
+  if (extendedCode !== undefined) {
+    return UNIQUE_CONSTRAINT_CODES.has(extendedCode);
+  }
+  const code =
+    "code" in error && typeof error.code === "string" ? error.code : undefined;
+  if (code !== undefined && UNIQUE_CONSTRAINT_CODES.has(code)) {
+    return true;
+  }
+  const message =
+    "message" in error && typeof error.message === "string"
+      ? error.message
+      : undefined;
+  return (
+    message !== undefined &&
+    (message.includes("UNIQUE constraint failed") ||
+      message.includes("PRIMARY KEY constraint failed"))
+  );
+};
+
+const isUniqueConstraintError = (cause: unknown): boolean => {
+  const seen = new Set<unknown>();
+  let current: unknown = cause;
+  while (
+    current !== null &&
+    current !== undefined &&
+    typeof current === "object" &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (hasUniqueConstraintSignal(current)) {
+      return true;
+    }
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+};
+
+const uniqueConflictId = (write: QueueWrite): string =>
+  write.jobs?.find((job) => job.policy.idempotencyKey !== undefined)?.id ??
+  write.jobs?.[0]?.id ??
+  write.runs?.[0]?.id ??
+  "unique-constraint";
 
 const matching = (
   ...conditions: readonly [SQLiteColumn, string | undefined][]
@@ -341,29 +505,43 @@ export const makeSqliteQueueStore = (
   return {
     capabilities: { watermark: watermarkEnabled },
     commit: (write) =>
-      Effect.tryPromise({
-        catch: (cause) =>
-          cause instanceof WriteConflictError
-            ? cause
-            : new StoreError({ cause }),
-        try: () =>
-          turns.run(() =>
-            database.transaction(async (transaction) => {
-              const conflict = conflictOf(
-                write,
-                await storedRevisions(transaction, scope, write, maxParameters)
-              );
-              if (conflict !== undefined) {
-                throw new WriteConflictError({ id: conflict });
-              }
-              await writeRecords(transaction, scope, write, maxParameters);
-              await deleteRecords(transaction, scope, write, maxParameters);
-              if (options.watermark ?? true) {
-                await raiseWatermark(transaction, scope);
-              }
-              await options.onCommit?.(transaction, write);
-            })
-          ),
+      Effect.suspend(() => {
+        let writing = false;
+        const applyCommit = async (transaction: QueueTransaction) => {
+          const conflict = conflictOf(
+            write,
+            await storedRevisions(transaction, scope, write, maxParameters)
+          );
+          if (conflict !== undefined) {
+            throw new WriteConflictError(conflict);
+          }
+          writing = true;
+          await writeRecords(transaction, scope, write, maxParameters);
+          writing = false;
+          await deleteRecords(transaction, scope, write, maxParameters);
+          if (watermarkEnabled) {
+            await raiseWatermark(transaction, scope);
+          }
+          await options.onCommit?.(transaction, write);
+        };
+        return Effect.tryPromise({
+          catch: (cause) => {
+            if (cause instanceof WriteConflictError) {
+              return cause;
+            }
+            if (writing && isUniqueConstraintError(cause)) {
+              return new WriteConflictError({
+                id: uniqueConflictId(write),
+                reason: "idempotency",
+              });
+            }
+            return new StoreError({ cause });
+          },
+          try: () =>
+            turns.run(() =>
+              database.transaction(applyCommit, { behavior: "immediate" })
+            ),
+        });
       }),
     getJob: (id) => first(bodies<Job>(queueJobs, eq(queueJobs.id, id))),
     getRun: (id) => first(bodies<Run>(queueRuns, eq(queueRuns.id, id))),
@@ -382,13 +560,7 @@ export const makeSqliteQueueStore = (
         .select()
         .from(queuePools)
         .where(eq(queuePools.scope, scope));
-      return rows.map(
-        (row): ConcurrencyPool => ({
-          limit: row.limit ?? Number.POSITIVE_INFINITY,
-          name: row.name,
-          state: row.state,
-        })
-      );
+      return rows.map(toConcurrencyPool);
     }),
     listRuns: (filter = {}) =>
       run(async () => {

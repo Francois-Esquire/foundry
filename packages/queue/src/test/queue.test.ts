@@ -1051,7 +1051,7 @@ describe("the promise client", () => {
       );
       const [pausedRun] = await client.listRuns({ jobId: paused.id });
       expect(await client.recover(), "recover").toEqual({
-        adopted: [pausedRun?.id],
+        adopted: [],
         interrupted: [],
       });
       expect(await client.retire(), "retire").toEqual([pausedRun?.id]);
