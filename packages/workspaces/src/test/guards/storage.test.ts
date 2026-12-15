@@ -1125,8 +1125,6 @@ describe("the node file system", () => {
       ".Git/hooks/pre-commit",
       ".git./config",
       ".git/hooks/pre-commit",
-      ".foundry/state.json",
-      ".FOUNDRY/state.json",
     ]) {
       await expect(
         workspace.readBytes(forbidden),

@@ -109,7 +109,9 @@ describe("Governed agentic capabilities", () => {
       contentId: version.contentId,
       generation: gw.installation.generation,
       installationId,
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-once-1"),
+      runtimeInstanceId:
+        gw.installation.runtimeInstanceId ??
+        runtimeInstanceIdSchema.parse("runtime-once-1"),
     };
 
     const runCapEntry = capabilities.find(
@@ -286,11 +288,35 @@ describe("Governed agentic capabilities", () => {
       contentId: version.contentId,
       generation: gw.installation.generation,
       installationId,
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-cancel-a"),
+      runtimeInstanceId:
+        gw.installation.runtimeInstanceId ??
+        runtimeInstanceIdSchema.parse("runtime-cancel-a"),
     };
+    const otherCreated = await host.library.create("Other Cancel App");
+    const otherVersion = await host.release(otherCreated.id, "0.1.0", {
+      capabilities: [...manifestCapabilities],
+    });
+    await host.access.approve(otherCreated.id, AGENT_CAPABILITIES.run);
+    await host.access.approve(otherCreated.id, AGENT_CAPABILITIES.stream);
+    await host.access.approve(otherCreated.id, AGENT_CAPABILITIES.cancel);
+    const otherOpen = host.sessions.watch(
+      otherCreated.id,
+      otherVersion.contentId
+    );
+    onTestFinished(async () => {
+      await otherOpen.return();
+    });
+    await otherOpen.next();
+    const otherInstallationId = moduleInstallationId(otherCreated.id);
+    const otherGw = await host.modules.getGatewayContext(otherInstallationId);
+    if (!otherGw?.installation.runtimeInstanceId) {
+      throw new Error("Expected gateway context for other runtime");
+    }
     const runtimeB: ModuleRuntimeIdentity = {
-      ...runtimeA,
-      runtimeInstanceId: runtimeInstanceIdSchema.parse("runtime-cancel-b"),
+      contentId: otherVersion.contentId,
+      generation: otherGw.installation.generation,
+      installationId: otherInstallationId,
+      runtimeInstanceId: otherGw.installation.runtimeInstanceId,
     };
 
     let reqSeq = 0;

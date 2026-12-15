@@ -305,7 +305,11 @@ export function createContainerLifecycle(ctx: ContainerLifecycleContext) {
           vm
         );
       }
-      await update(entry, { status: "failed" }).catch(() => undefined);
+      const cancelled =
+        error instanceof SandboxError && error.code === "cancelled";
+      await update(entry, {
+        status: cancelled ? "stopped" : "failed",
+      }).catch(() => undefined);
       throw error;
     }
   };
@@ -490,6 +494,20 @@ export function createContainerLifecycle(ctx: ContainerLifecycleContext) {
         );
       }
     };
+    const settleRestartFailure = async (error: unknown): Promise<void> => {
+      if (live.get(id) !== entry) {
+        return;
+      }
+      live.delete(id);
+      if (entry.row.status !== "restarting") {
+        return;
+      }
+      const cancelled =
+        error instanceof SandboxError && error.code === "cancelled";
+      await update(entry, {
+        status: cancelled ? "stopped" : "failed",
+      }).catch(() => undefined);
+    };
     const run = async (): Promise<void> => {
       assertNotAborted(signal, "container restart was cancelled");
       assertStillLive();
@@ -513,12 +531,7 @@ export function createContainerLifecycle(ctx: ContainerLifecycleContext) {
         entry.spec = booted.spec;
         assertStillLive();
       } catch (error: unknown) {
-        if (live.get(id) === entry) {
-          live.delete(id);
-          if (entry.row.status === "restarting") {
-            await update(entry, { status: "failed" }).catch(() => undefined);
-          }
-        }
+        await settleRestartFailure(error);
         throw error;
       }
     };

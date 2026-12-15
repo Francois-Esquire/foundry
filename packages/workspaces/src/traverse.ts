@@ -19,6 +19,8 @@ const HARD_IGNORED_SEGMENTS: ReadonlySet<string> = new Set([
   ".foundry",
 ]);
 
+const RESERVED_WORKSPACE_SEGMENTS: ReadonlySet<string> = new Set([".git"]);
+
 const BASELINE_IGNORE_PATTERNS: readonly string[] = [
   ".git/",
   ".foundry/",
@@ -30,11 +32,21 @@ const BASELINE_IGNORE_PATTERNS: readonly string[] = [
 
 const TRAILING_DOTS_AND_SPACES = /[. ]+$/u;
 
-export function isReservedWorkspacePath(relativePath: string): boolean {
+function isHardIgnoredPath(relativePath: string): boolean {
   return relativePath
     .split("/")
     .some((segment) =>
       HARD_IGNORED_SEGMENTS.has(
+        segment.replace(TRAILING_DOTS_AND_SPACES, "").toLowerCase()
+      )
+    );
+}
+
+export function isReservedWorkspacePath(relativePath: string): boolean {
+  return relativePath
+    .split("/")
+    .some((segment) =>
+      RESERVED_WORKSPACE_SEGMENTS.has(
         segment.replace(TRAILING_DOTS_AND_SPACES, "").toLowerCase()
       )
     );
@@ -81,7 +93,7 @@ function isIgnored(
   relativePath: string,
   isDirectory: boolean
 ): boolean {
-  if (isReservedWorkspacePath(relativePath)) {
+  if (isHardIgnoredPath(relativePath)) {
     return true;
   }
   let verdict = false;
