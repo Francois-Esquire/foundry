@@ -68,9 +68,12 @@ async function teardownWorkerProcess(
   }
   peer?.close(new Error("Cursor text generation completed."));
   if (child) {
-    await Promise.resolve(child.kill()).catch(() => undefined);
+    const killTask = Promise.resolve()
+      .then(() => child.kill())
+      .catch(() => undefined);
     await awaitWithDeadline(
       Promise.all([
+        killTask,
         peer?.settled.catch(() => undefined),
         child.exited.catch(() => undefined),
       ]),
@@ -141,10 +144,11 @@ export function createCursorTextGenerator(
       timeoutMs,
       "Cursor text generation timed out."
     );
-    const spawnEnv =
-      backendUrl === undefined
-        ? (config.env ?? {})
-        : { ...(config.env ?? {}), CURSOR_BACKEND_URL: backendUrl };
+    const spawnEnv: Record<string, string> = {
+      ...(executable === process.execPath ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+      ...(config.env ?? {}),
+      ...(backendUrl === undefined ? {} : { CURSOR_BACKEND_URL: backendUrl }),
+    };
     let tempCwd: string | undefined;
     let tempStateRoot: string | undefined;
     let child: CliProcess | undefined;

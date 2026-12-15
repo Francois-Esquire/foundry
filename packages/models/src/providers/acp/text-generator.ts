@@ -6,6 +6,7 @@ import {
   type TextGenerator,
 } from "../../text-generator";
 import type { CliSpawn } from "../harness/cli-process";
+import { resolveSafeProcessEnv } from "../harness/node-cli-process";
 import { nonEmpty, record } from "../harness/payload";
 import { runEphemeralAcp } from "./ephemeral";
 import {
@@ -24,37 +25,6 @@ import type {
   AcpConfigOptionValue,
   AcpDriverOptions,
 } from "./types";
-
-const SAFE_INHERITED_ENV_KEYS = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TMPDIR",
-  "TEMP",
-  "TMP",
-  "TERM",
-  "SYSTEMROOT",
-  "COMSPEC",
-  "PATHEXT",
-] as const;
-
-function resolveGeneratorEnv(
-  configured: Readonly<Record<string, string>> | undefined
-): Record<string, string> {
-  if (configured !== undefined) {
-    return { ...configured };
-  }
-  return Object.fromEntries(
-    SAFE_INHERITED_ENV_KEYS.flatMap((key) => {
-      const value = process.env[key];
-      return value === undefined ? [] : [[key, value]];
-    })
-  );
-}
 
 export interface AcpTextGeneratorOptions {
   readonly acceptedProtocolVersions?: readonly number[];
@@ -118,7 +88,7 @@ export function createAcpTextGenerator(
       authMethodId: config.authMethodId,
       clientInfo: config.clientInfo,
       configOptions: config.configOptions,
-      env: resolveGeneratorEnv(config.env),
+      env: resolveSafeProcessEnv(config.env),
       initializeTimeoutMs,
       instructions: request.system,
       label,

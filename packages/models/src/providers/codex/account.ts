@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { environmentOverlay } from "../environment-overlay";
 import type { CliSpawn } from "../harness/cli-process";
 import {
   awaitWithDeadline,
@@ -73,21 +72,21 @@ export async function openCodexAppServer({
 
   try {
     abortController.signal.throwIfAborted();
-    const childEnv: Record<string, string> = {
-      ...environmentOverlay(env, ""),
-      ...env,
-    };
+    let childEnv: Record<string, string> = { ...env };
     if (home) {
       writeFileSync(
         join(home, "config.toml"),
         'cli_auth_credentials_store = "ephemeral"\n',
         { mode: 0o600 }
       );
-      Object.assign(childEnv, {
-        CODEX_API_KEY: "",
+      childEnv = {
+        ...Object.fromEntries(
+          Object.entries(env).filter(
+            ([key]) => key !== "CODEX_API_KEY" && key !== "OPENAI_API_KEY"
+          )
+        ),
         CODEX_HOME: home,
-        OPENAI_API_KEY: "",
-      });
+      };
     }
     const spawnFn = spawnCli ?? nodeCliSpawn({ label: "Codex app-server" });
     const rawChild = await spawnFn([binPath, "app-server"], {

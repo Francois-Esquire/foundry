@@ -92,6 +92,19 @@ async function resolveToolPermission(
 const formatToolOutput = (output: unknown): string =>
   typeof output === "string" ? output : (JSON.stringify(output) ?? "null");
 
+function assertPermissionStillActive(
+  permission: HarnessPermissionResult,
+  signal: AbortSignal
+): void {
+  if (!signal.aborted) {
+    return;
+  }
+  if (permission.behavior === "allow") {
+    permission.release?.();
+  }
+  signal.throwIfAborted();
+}
+
 export async function executeAuthorizedTool(
   options: ExecuteAuthorizedToolOptions
 ): Promise<ExecuteAuthorizedToolResult> {
@@ -148,6 +161,7 @@ export async function executeAuthorizedTool(
     }
 
     const permission = await resolveToolPermission(options, tool);
+    assertPermissionStillActive(permission, callerSignal);
     if (permission.behavior === "deny") {
       if (permission.deferred === true && permission.interrupt === true) {
         await onDeferredInterrupt?.(permission.message);
@@ -196,11 +210,12 @@ export async function executeAuthorizedTool(
         streamingUnsupportedMessage ?? "Streaming host tools are not supported."
       );
     }
+    const text = formatToolOutput(output);
     await report?.({ ...call, outcome: "ran" });
     return {
       outcome: "ran",
       success: true,
-      text: formatToolOutput(output),
+      text,
     };
   } catch (error) {
     await report?.({

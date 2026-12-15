@@ -19,6 +19,7 @@ import {
 import {
   createCursorTextGenerator,
   createCursorWorkerServer,
+  createNodeCursorDriver,
   cursorApiKey,
   cursorModels,
   cursorProvider,
@@ -29,7 +30,7 @@ import {
   validateCursorBackendUrl,
 } from "@foundry/models/providers/cursor";
 import { tool } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { collect, FakeCliProcess, runOptions } from "./helpers/fake-app-server";
 import { describeTurnDriverContract } from "./helpers/turn-driver-contract";
@@ -1423,5 +1424,280 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       "pre-aborted textGenerate never spawns"
     ).rejects.toThrow();
     expect(spawnedOnAbort).toBe(false);
+  });
+
+  it("survives abort during pending spawn, aborts active host tools on interrupt without crashing worker, sets ELECTRON_RUN_AS_NODE, and bounds text-gen kill teardown", async () => {
+    // 1. Abort during pending spawn must not leave a dead peer for the next turn
+    const spawnGate = Promise.withResolvers<FakeCursorWorker>();
+    const spawnStarted = Promise.withResolvers<void>();
+    let spawnCount = 0;
+    const workers: FakeCursorWorker[] = [];
+    const driver = createCursorDriver({
+      agentId: "agent-cursor-lifecycle",
+      cwd: "/workspace",
+      executable: "fake-worker",
+      modelId: "composer-1",
+      spawn: async () => {
+        spawnCount += 1;
+        if (spawnCount === 1) {
+          spawnStarted.resolve();
+          return await spawnGate.promise;
+        }
+        const worker = new FakeCursorWorker();
+        workers.push(worker);
+        return worker;
+      },
+    });
+
+    const spawnAbort = new AbortController();
+    const abortedRun = driver.run(
+      runOptions({ profile: AUTO_PROFILE, signal: spawnAbort.signal })
+    );
+    await spawnStarted.promise;
+    spawnAbort.abort(new Error("aborted while spawning"));
+    const deadWorker = new FakeCursorWorker();
+    spawnGate.resolve(deadWorker);
+    await expect(
+      abortedRun,
+      "turn aborted during pending spawn rejects cleanly"
+    ).rejects.toThrow();
+    expect(deadWorker.killed, "aborted pending child is killed").toBe(true);
+
+    // 2. Subsequent turn spawns a fresh worker; interrupt() aborts in-flight host tool without crashing worker
+    const enteredTool = Promise.withResolvers<void>();
+    let toolAborted = false;
+    const secondStream = await driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+        tools: {
+          slow_tool: tool({
+            execute: async (_input, { abortSignal }) => {
+              enteredTool.resolve();
+              await new Promise<void>((_resolve, reject) => {
+                if (abortSignal?.aborted) {
+                  toolAborted = true;
+                  reject(new Error("aborted"));
+                  return;
+                }
+                abortSignal?.addEventListener(
+                  "abort",
+                  () => {
+                    toolAborted = true;
+                    reject(new Error("aborted"));
+                  },
+                  { once: true }
+                );
+              });
+              return "unreachable";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const secondParts = collect(secondStream);
+    const liveWorker = workers[0] as FakeCursorWorker;
+    const toolCallReply = liveWorker.callHostTool({
+      args: {},
+      callId: "cursor-call-interrupt",
+      toolName: "slow_tool",
+    });
+    await enteredTool.promise;
+
+    const interruptPromise = driver.interrupt?.();
+    const reply = await toolCallReply;
+    expect(toolAborted, "interrupt() aborts active host tool signal").toBe(
+      true
+    );
+    expect(
+      reply,
+      "aborted host tool returns clean error result instead of crashing worker"
+    ).toEqual({
+      isError: true,
+      text: "Cursor host tool call canceled.",
+    });
+    liveWorker.emitRunDone({ id: "run-1", status: "cancelled" });
+    await interruptPromise;
+    await secondParts;
+    expect(
+      liveWorker.killed,
+      "worker stays alive after graceful interrupt with active host tool"
+    ).toBe(false);
+
+    // 3. Same live worker handles the next turn; early iterator return() cancels turn and aborts active tool
+    const thirdEntered = Promise.withResolvers<void>();
+    let thirdToolAborted = false;
+    const thirdStream = await driver.run(
+      runOptions({
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+        tools: {
+          slow_tool: tool({
+            execute: async (_input, { abortSignal }) => {
+              thirdEntered.resolve();
+              await new Promise<void>((_resolve, reject) => {
+                abortSignal?.addEventListener(
+                  "abort",
+                  () => {
+                    thirdToolAborted = true;
+                    reject(new Error("aborted"));
+                  },
+                  { once: true }
+                );
+              });
+              return "unreachable";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const thirdIter = thirdStream[Symbol.asyncIterator]();
+    const thirdReply = liveWorker.callHostTool({
+      args: {},
+      callId: "cursor-call-early-return",
+      toolName: "slow_tool",
+    });
+    await thirdEntered.promise;
+    const returnPromise = thirdIter.return?.();
+    await thirdReply;
+    liveWorker.emitRunDone({ id: "run-2", status: "cancelled" });
+    await returnPromise;
+    expect(
+      thirdToolAborted,
+      "early iterator return() aborts active host tool"
+    ).toBe(true);
+    expect(spawnCount, "same worker reused across turns").toBe(2);
+    await driver.close?.();
+
+    // 4. ELECTRON_RUN_AS_NODE=1 when spawning process.execPath
+    const nodeDriverEnvs: Record<string, string>[] = [];
+    const nodeDriver = createNodeCursorDriver({
+      agentId: "agent-electron-env",
+      argv: ["worker.js"],
+      cwd: "/workspace",
+      executable: process.execPath,
+      modelId: "composer-1",
+      spawn: async (_argv, opts) => {
+        nodeDriverEnvs.push({ ...opts.env });
+        return new FakeCursorWorker();
+      },
+    });
+    const nodeStream = await nodeDriver.run(
+      runOptions({ profile: AUTO_PROFILE })
+    );
+    await nodeStream[Symbol.asyncIterator]().return?.();
+    await nodeDriver.close?.();
+    expect(
+      nodeDriverEnvs[0]?.ELECTRON_RUN_AS_NODE,
+      "createNodeCursorDriver sets ELECTRON_RUN_AS_NODE=1 for process.execPath"
+    ).toBe("1");
+
+    // 5. Text generator sets ELECTRON_RUN_AS_NODE=1 and bounds hanging child.kill()
+    const textGenEnvs: Record<string, string>[] = [];
+    const killCalled = Promise.withResolvers<void>();
+    vi.useFakeTimers();
+    try {
+      const textGen = createCursorTextGenerator({
+        apiKey: "key-teardown",
+        argv: ["worker.js"],
+        executable: process.execPath,
+        modelId: "composer-1",
+        spawn: async (_argv, opts) => {
+          textGenEnvs.push({ ...opts.env });
+          const worker = new FakeCursorWorker();
+          worker.kill = () => {
+            killCalled.resolve();
+            return new Promise<void>(() => undefined);
+          };
+          return worker;
+        },
+      });
+      const resultPromise = textGen.generate({ prompt: "hello" });
+      await killCalled.promise;
+      await vi.advanceTimersByTimeAsync(2500);
+      const generated = await resultPromise;
+      expect(
+        generated.text,
+        "text generation settles despite hanging kill()"
+      ).toBe("generated text");
+      expect(
+        textGenEnvs[0]?.ELECTRON_RUN_AS_NODE,
+        "createCursorTextGenerator sets ELECTRON_RUN_AS_NODE=1 for process.execPath"
+      ).toBe("1");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 6. Stale host tool settling after turn 2 starts must not leak into turn 2's onToolEvent
+    const workerForStale = new FakeCursorWorker();
+    const staleDriver = createCursorDriver({
+      agentId: "agent-cursor-stale-tool",
+      cwd: "/workspace",
+      executable: "fake-worker",
+      modelId: "composer-1",
+      spawn: async () => workerForStale,
+    });
+    const staleEntered = Promise.withResolvers<void>();
+    const releaseStaleTool = Promise.withResolvers<void>();
+    const turn1Events: HarnessToolEvent[] = [];
+    const turn2Events: HarnessToolEvent[] = [];
+
+    const turn1Stream = await staleDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          turn1Events.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+        tools: {
+          lingering_tool: tool({
+            execute: async () => {
+              staleEntered.resolve();
+              await releaseStaleTool.promise;
+              return "late-result";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      })
+    );
+    const turn1Parts = collect(turn1Stream);
+    const staleReply = workerForStale.callHostTool({
+      args: {},
+      callId: "stale-call-1",
+      toolName: "lingering_tool",
+    });
+    await staleEntered.promise;
+    const interruptTurn1 = staleDriver.interrupt?.();
+    workerForStale.emitRunDone({ id: "run-stale-1", status: "cancelled" });
+    await interruptTurn1;
+    await turn1Parts;
+
+    const turn2Stream = await staleDriver.run(
+      runOptions({
+        onToolEvent: async (event) => {
+          turn2Events.push(event);
+        },
+        permission: async () => ({ behavior: "allow" }),
+        profile: AUTO_PROFILE,
+      })
+    );
+    const turn2Parts = collect(turn2Stream);
+    releaseStaleTool.resolve();
+    await staleReply;
+    workerForStale.emitRunDone({ id: "run-stale-2", status: "finished" });
+    await turn2Parts;
+    await staleDriver.close?.();
+
+    expect(
+      turn1Events.map((event) => event.outcome),
+      "turn 1 recorded started before turn ended"
+    ).toEqual(["started"]);
+    expect(
+      turn2Events,
+      "turn 1 late host tool completion does not leak into turn 2 onToolEvent"
+    ).toEqual([]);
   });
 });
