@@ -1,6 +1,7 @@
 import type { ModelMessage, Tool, ToolSet } from "ai";
 import type { Capability, ToolSource } from "./capability";
 import type { HarnessPermissionRequest } from "./permission";
+import { isReferenceable, REFERENCE } from "./reference";
 import type { ToolEffectLocation } from "./session-part";
 
 export interface AgentIdentity {
@@ -28,7 +29,21 @@ export const metaOf = (tool: Tool): ToolMeta =>
   (tool as TaggedTool)[TOOL_META] ?? {};
 
 export function tagTool(tool: Tool, meta: ToolMeta): Tool {
-  return { ...tool, [TOOL_META]: { ...metaOf(tool), ...meta } } as TaggedTool;
+  const tagged: TaggedTool = {
+    ...tool,
+    [TOOL_META]: { ...metaOf(tool), ...meta },
+  };
+  const reference = Object.getOwnPropertyDescriptor(tool, REFERENCE);
+  if (reference !== undefined) {
+    Object.defineProperty(tagged, REFERENCE, reference);
+  } else if (isReferenceable(tool)) {
+    Object.defineProperty(tagged, REFERENCE, {
+      configurable: true,
+      enumerable: false,
+      value: tool[REFERENCE].bind(tool),
+    });
+  }
+  return tagged;
 }
 
 export function tagTools(tools: ToolSet, source: ToolSource): ToolSet {
