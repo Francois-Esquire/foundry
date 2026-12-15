@@ -15,6 +15,7 @@ import type { Authorization, Grant } from "@foundry/authorization";
 import type { FeedPublisher } from "~/lib/feed";
 import {
   type FeedAnswer,
+  type FeedAnswerOptions,
   type FeedQuestionPayload,
   readAnswer,
 } from "~/lib/feed/entry";
@@ -286,7 +287,17 @@ export class HarnessInteractions {
     return { answers, outcome: "answered" };
   }
 
-  async answer(entryId: string, value: FeedAnswer): Promise<boolean> {
+  async answer(
+    entryId: string,
+    value: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<boolean> {
+    if (
+      options?.suspensionId !== undefined ||
+      options?.expectedRevision !== undefined
+    ) {
+      return false;
+    }
     const pending = this.#pending.get(entryId);
     if (!pending) {
       return false;

@@ -54,7 +54,7 @@ import { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedPublisher } from "~/lib/feed";
-import type { FeedAnswer } from "~/lib/feed/entry";
+import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
 import type { FeedReader } from "~/lib/feed/read";
 import { feedReader } from "~/lib/feed/read";
 import type { AgentsDeps, AgentsManager } from "~/lib/managers/agents";
@@ -706,11 +706,15 @@ export class Engine {
     return scope;
   }
 
-  async answer(entryId: string, answer: FeedAnswer): Promise<void> {
-    if (await this.interactions.answer(entryId, answer)) {
+  async answer(
+    entryId: string,
+    answer: FeedAnswer,
+    options?: FeedAnswerOptions
+  ): Promise<void> {
+    if (await this.interactions.answer(entryId, answer, options)) {
       return;
     }
-    return this.#live().answer(entryId, answer);
+    return this.#live().answer(entryId, answer, options);
   }
 
   cancel(runId: string): Promise<void> {

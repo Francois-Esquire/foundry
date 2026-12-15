@@ -14,6 +14,7 @@ import { Engine as PortableEngine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { Engine as LibEntryEngine } from "~/lib/index";
 import { claimProcess, readProcess } from "~/process/instance";
+import { saveSettings, settingsPath } from "~/state/settings";
 import { workspaceState } from "~/state/workspace";
 import { testInstances } from "./helpers/engine";
 
@@ -239,6 +240,44 @@ describe("the published Engine", () => {
       expect(seenSignals[0]?.aborted).toBe(true);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it("gates default providerUsage fail-closed against settings for both state-backed and stateless engines", async () => {
+    const foundryHome = join(scratch(), "foundry-home");
+    const machineState = join(foundryHome, "marbles");
+    mkdirSync(machineState, { recursive: true });
+    saveSettings(settingsPath(machineState), { usageAccess: false });
+
+    const stateRoot = join(scratch(), "ws-state-root");
+    mkdirSync(stateRoot, { recursive: true });
+    saveSettings(settingsPath(stateRoot), { usageAccess: false });
+    const ws = workspaceState(stateRoot, scratch());
+    mkdirSync(ws.dir, { recursive: true });
+
+    const limitsSpy = vi.fn(async () => ({ limits: [] }));
+    const historySpy = vi.fn(async () => undefined);
+    const probeAccount = {
+      history: historySpy,
+      limits: limitsSpy,
+      name: "probe",
+    };
+
+    const withState = published(ws.dir, ws.id, { root: ws.root });
+    const stateless = published(undefined, "stateless", {
+      environment: { FOUNDRY_ROOT: foundryHome },
+    });
+    try {
+      for (const engine of [withState, stateless]) {
+        engine.providerUsage.add(probeAccount);
+        const snapshot = await engine.providerUsage.query("probe");
+        expect(snapshot.unsupported).toContain("disabled");
+      }
+      expect(limitsSpy).not.toHaveBeenCalled();
+      expect(historySpy).not.toHaveBeenCalled();
+    } finally {
+      await withState.dispose();
+      await stateless.dispose();
     }
   });
 });

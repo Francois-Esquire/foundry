@@ -160,7 +160,7 @@ export type {
   UsageTokens,
 } from "~/lib/usage";
 export * from "./embedded";
-export type { FeedAnswer } from "./feed/entry";
+export type { FeedAnswer, FeedAnswerOptions } from "./feed/entry";
 export type {
   FeedEntrySnapshot,
   FeedMediaSnapshot,
