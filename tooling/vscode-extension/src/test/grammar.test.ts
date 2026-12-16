@@ -11,8 +11,12 @@ import {
   promptGrammar,
   typescriptInjection,
 } from "@foundry/prompts/grammar";
+import { antigravity } from "@foundry/prompts/providers/antigravity";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
+import { grok } from "@foundry/prompts/providers/grok";
+import { hermes } from "@foundry/prompts/providers/hermes";
+import { opencode } from "@foundry/prompts/providers/opencode";
 import { pi } from "@foundry/prompts/providers/pi";
 import { describe, expect, it } from "vitest";
 import { grammars } from "../grammar";
@@ -48,6 +52,16 @@ function tokenScopes(value: unknown): string[] {
 
 const DIALECTS = [
   {
+    dialect: antigravity,
+    samples: [
+      "/planning refactor auth",
+      "Check @src/auth.ts and @src/index.ts.",
+      "!git status",
+      "say /planning or /unknown mid-message",
+    ],
+    tag: "antigravity",
+  },
+  {
     dialect: claudeCode,
     samples: [
       '/code-review on @src/auth, then ask @"reviewer (agent)".',
@@ -57,6 +71,7 @@ const DIALECTS = [
       "a/b, user@host, US$5, and https://example.com/x are plain text",
       "Files: @src/a.ts, @docs/. and (@lib/b.ts)",
       "$ARGUMENTS, $ARGUMENTS[1], $0, and $name, but not $ARGUMENTSX or $Upper",
+      "!git status",
       "Review @${file} with /review",
       "${skill} /review after a hole",
       "First line\n/review mid-message\n  then $1",
@@ -88,13 +103,44 @@ const DIALECTS = [
     tag: "prompt",
   },
   {
+    dialect: grok,
+    samples: [
+      "/plan the migration",
+      "/code-review @src/auth.ts",
+      "read @src/a.ts and say /code-review mid-message",
+    ],
+    tag: "grok",
+  },
+  {
+    dialect: hermes,
+    samples: [
+      "/compress",
+      "/code-review focus on auth",
+      "use /code-review on @src/auth.ts mid-message",
+    ],
+    tag: "hermes",
+  },
+  {
+    dialect: opencode,
+    samples: [
+      "/compact",
+      "/review src/auth.ts",
+      "Ask @explore and @general to check @src/auth.ts",
+      "Run $1 with $ARGUMENTS",
+      "!git diff",
+      "say /review mid-message",
+    ],
+    tag: "opencode",
+  },
+  {
     dialect: pi,
     samples: [
       "/skill:review the diff",
       "/clear",
       "/draft a template",
-      "$1 and $@ but not $ARGUMENTS",
+      "$1, $@, and $ARGUMENTS",
       "!git status",
+      "!!git status",
       "read @README.md",
     ],
     tag: "pi",
@@ -136,19 +182,30 @@ describe("tagged templates in TypeScript", () => {
     const source = [
       'prompts.codex("use $review");',
       "prompts.claude('/clear');",
+      'prompt("Use $tdd on @src/auth.ts");',
+      'prompts.antigravity("Check `@src/index.ts`.");',
+      'prompts.opencode("Ask @explore about @src/auth.ts");',
     ].join("\n");
     expect(await highlight("typescript", source)).toEqual([
       { kind: "skill", text: "$review" },
       { kind: "command", text: "/clear" },
+      { kind: "skill", text: "$tdd" },
+      { kind: "file", text: "@src/auth.ts" },
+      { kind: "file", text: "@src/index.ts" },
+      { kind: "agent", text: "@explore" },
+      { kind: "file", text: "@src/auth.ts" },
     ]);
   });
 
   it("highlights template-only notation written with its source escapes", async () => {
-    const source =
-      "prompts.claude`Read \\${CLAUDE_SKILL_DIR}/x, run !\\`git status\\``;";
+    const source = [
+      "prompts.claude`Read \\${CLAUDE_SKILL_DIR}/x, run !\\`git status\\``;",
+      "prompts.opencode`Diff: !\\`git diff\\``;",
+    ].join("\n");
     expect(await highlight("typescript", source)).toEqual([
       { kind: "variable", text: "\\${CLAUDE_SKILL_DIR}" },
       { kind: "shell", text: "!\\`git status\\`" },
+      { kind: "shell", text: "!\\`git diff\\`" },
     ]);
   });
 

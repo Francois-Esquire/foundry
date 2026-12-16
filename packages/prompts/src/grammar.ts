@@ -1,5 +1,7 @@
-import { COMMANDS } from "./commands";
+import { type Dialect, foundry } from "./dialect";
+import { STOCK_DIALECTS } from "./dialects";
 import { HIGHLIGHT_SCOPES as SCOPE } from "./highlight";
+import type { Notation, PlaceholderForm } from "./notation";
 
 type Rule = Record<string, unknown>;
 
@@ -13,54 +15,197 @@ const QUALIFIER = "((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)";
 const SCHEMA =
   "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json";
 
+const PLACEHOLDER_ORDER: readonly PlaceholderForm[] = [
+  "all",
+  "indexed",
+  "rest",
+  "positional",
+  "named-upper",
+  "named",
+];
+
+const PLACEHOLDER_TM: Readonly<Record<PlaceholderForm, string>> = {
+  all: "ARGUMENTS(?![\\w\\[])",
+  indexed: "ARGUMENTS\\[\\d+\\]",
+  named: "[a-z][\\w-]*(?![\\w-])",
+  "named-upper": "[A-Z][A-Z0-9_]*(?![\\w-])",
+  positional: "\\d+(?!\\w)",
+  rest: "@",
+};
+
+const escapeRegex = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const listed = (names: readonly string[]): string =>
-  `(?:${names.join("|")})${NAME_END}`;
+  `(?:${names.map(escapeRegex).join("|")})${NAME_END}`;
 
 const opening = (pattern: string, scope: string): Rule => ({
   captures: { 1: { name: scope } },
   match: `${OPENING}(${pattern})`,
 });
 
-const shellLine = (closing: string): Rule =>
-  opening(`!(?!\`)(?:(?!\\$\\{)(?:[^${closing}\\\\]|\\\\.))+`, SCOPE.shell);
+function shellLine(closing: string): Rule {
+  const char = `(?:(?!\\$\\{)(?:[^${closing}\\\\]|\\\\.))`;
+  const nonBlankTail = `(?=${char}*(?!\\$\\{)[^\\s${closing}])`;
+  return opening(`!(?!\\\\?\`)${nonBlankTail}${char}+`, SCOPE.shell);
+}
 
-export const promptGrammar = {
-  $schema: SCHEMA,
-  name: "Prompt",
-  patterns: [{ include: "#claude-code-template" }],
-  repository: {
+function knownNames(
+  dialect: Dialect,
+  kind: "agent" | "command" | "skill" | "template"
+): readonly string[] {
+  const source = dialect.known[kind];
+  if (source === undefined || typeof source === "function") {
+    return [];
+  }
+  return [...source];
+}
+
+function placeholderRule(forms: readonly PlaceholderForm[]): Rule {
+  const parts = PLACEHOLDER_ORDER.filter((form) => forms.includes(form)).map(
+    (form) => PLACEHOLDER_TM[form]
+  );
+  return {
+    match: `${BOUNDARY}\\$(?:${parts.join("|")})`,
+    name: SCOPE.argument,
+  };
+}
+
+function escapeRule(sequence: string): Rule {
+  const escaped = escapeRegex(sequence);
+  return {
+    match: sequence === "$$" ? `${escaped}(?!\\{)` : escaped,
+    name: SCOPE.escape,
+  };
+}
+
+function agentRuleFor(dialect: Dialect, item: Notation): Rule | null {
+  if (item.form === "quoted") {
+    return { include: "#agent-mention" };
+  }
+  if (item.form !== "bare") {
+    return null;
+  }
+  const names = knownNames(dialect, "agent");
+  return names.length > 0
+    ? { match: `${BOUNDARY}@${listed(names)}`, name: SCOPE.agent }
+    : { match: `${BOUNDARY}@${NAME}(?!/)`, name: SCOPE.agent };
+}
+
+function invocationRuleFor(
+  dialect: Dialect,
+  item: Notation,
+  kind: "command" | "skill" | "template"
+): Rule | null {
+  if (item.sigil === undefined) {
+    return null;
+  }
+  if (kind === "skill" && item.sigil === "/" && !item.known) {
+    return { include: "#slash-skill" };
+  }
+  const sigil = escapeRegex(item.sigil);
+  const body = item.known ? listed(knownNames(dialect, kind)) : `${NAME}(?!/)`;
+  return { match: `${BOUNDARY}${sigil}${body}`, name: SCOPE[kind] };
+}
+
+function messageRuleFor(dialect: Dialect, item: Notation): Rule | null {
+  if (item.position === "start") {
+    return null;
+  }
+  switch (item.kind) {
+    case "escape":
+      return item.sequence === undefined ? null : escapeRule(item.sequence);
+    case "file":
+      return { include: "#file-mention" };
+    case "agent":
+      return agentRuleFor(dialect, item);
+    case "argument":
+      return item.forms && item.forms.length > 0
+        ? placeholderRule(item.forms)
+        : null;
+    case "command":
+    case "skill":
+    case "template":
+      return invocationRuleFor(dialect, item, item.kind);
+    default:
+      return null;
+  }
+}
+
+function openingRulesFor(dialect: Dialect, closing: string): Rule[] {
+  const rules: Rule[] = [];
+  let hasShellLine = false;
+  for (const item of dialect.notations) {
+    if (item.position !== "start") {
+      continue;
+    }
+    if (item.kind === "shell" && item.consumes) {
+      if (!hasShellLine) {
+        hasShellLine = true;
+        rules.push(shellLine(closing));
+      }
+      continue;
+    }
+    if (
+      (item.kind === "command" ||
+        item.kind === "skill" ||
+        item.kind === "template") &&
+      item.sigil !== undefined
+    ) {
+      const sigil = escapeRegex(item.sigil);
+      const body = item.known
+        ? listed(knownNames(dialect, item.kind))
+        : `${NAME}(?!/)`;
+      rules.push(opening(`${sigil}${body}`, SCOPE[item.kind]));
+    }
+  }
+  return rules;
+}
+
+function templateRulesFor(dialect: Dialect): {
+  readonly literal: Rule[];
+  readonly quoted: Rule[];
+  readonly standalone: Rule[];
+} {
+  const literal: Rule[] = [];
+  const quoted: Rule[] = [];
+  const standalone: Rule[] = [];
+  for (const item of dialect.notations) {
+    if (item.surface !== "template") {
+      continue;
+    }
+    if (item.kind === "variable") {
+      literal.push({ include: "text.prompt#escaped-variable" });
+      quoted.push({ include: "text.prompt#variable" });
+      standalone.push({ include: "#variable" });
+    } else if (item.kind === "shell") {
+      literal.push({ include: "text.prompt#escaped-inline-shell" });
+      quoted.push({ include: "text.prompt#inline-shell" });
+      standalone.push({ include: "#inline-shell" });
+    }
+  }
+  return { literal, quoted, standalone };
+}
+
+interface GrammarEntry {
+  readonly bareTemplate?: boolean;
+  readonly dialect: Dialect;
+  readonly member: string;
+}
+
+const GRAMMAR_ENTRIES: readonly GrammarEntry[] = [
+  ...Object.entries(STOCK_DIALECTS).map(([member, dialect]) => ({
+    dialect,
+    member,
+  })),
+  { bareTemplate: true, dialect: foundry, member: "prompt" },
+].sort((a, b) => a.dialect.id.localeCompare(b.dialect.id));
+
+function buildPromptGrammar() {
+  const repository: Record<string, Rule> = {
     "agent-mention": {
       match: `${BOUNDARY}@"[^"]+? \\(agent\\)"`,
       name: SCOPE.agent,
-    },
-    "claude-code-message": {
-      patterns: [
-        { include: "#slash-skill" },
-        { include: "#agent-mention" },
-        { include: "#file-mention" },
-        {
-          match: `${BOUNDARY}\\$(?:ARGUMENTS(?![\\w\\[])|ARGUMENTS\\[\\d+\\]|\\d+(?!\\w)|[a-z][\\w-]*(?![\\w-]))`,
-          name: SCOPE.argument,
-        },
-      ],
-    },
-    "claude-code-template": {
-      patterns: [
-        { include: "#claude-code-message" },
-        { include: "#variable" },
-        { include: "#inline-shell" },
-      ],
-    },
-    "codex-message": {
-      patterns: [
-        { match: "\\$\\$(?!\\{)", name: SCOPE.escape },
-        { include: "#file-mention" },
-        {
-          match: `${BOUNDARY}\\$(?:ARGUMENTS(?![\\w\\[])|ARGUMENTS\\[\\d+\\]|\\d+(?!\\w)|[A-Z][A-Z0-9_]*(?![\\w-]))`,
-          name: SCOPE.argument,
-        },
-        { match: `${BOUNDARY}\\$${NAME}(?!/)`, name: SCOPE.skill },
-      ],
     },
     "escaped-inline-shell": {
       match: `${BOUNDARY}!\\\\\`(?:(?!\\s*+(?:\\\\\\\\)*+\\\\\`)[^\`]*+(?<=\\\\)\`|[^\`]*+(?<!\\\\)\`(?:[^\`\\\\]|\\\\[^\`])*+\\\\\`)`,
@@ -74,98 +219,49 @@ export const promptGrammar = {
       match: `${BOUNDARY}@(?:(?!\\$\\{)[^\\s\`"'])*?(?:(?!\\$\\{)[^\\s\`"'${TRAILING}])(?=[${TRAILING}]*(?:[\\s\`"']|\\$\\{|$))`,
       name: SCOPE.file,
     },
-    "foundry-message": {
-      patterns: [
-        { match: "\\$\\$(?!\\{)", name: SCOPE.escape },
-        { include: "#agent-mention" },
-        { include: "#file-mention" },
-        {
-          match: `${BOUNDARY}\\$(?:ARGUMENTS(?![\\w\\[])|ARGUMENTS\\[\\d+\\]|\\d+(?!\\w)|[A-Z][A-Z0-9_]*(?![\\w-]))`,
-          name: SCOPE.argument,
-        },
-        { match: `${BOUNDARY}\\$${NAME}(?!/)`, name: SCOPE.skill },
-      ],
-    },
     "inline-shell": {
       match: `${BOUNDARY}!\`\\s*+[^\\s\`][^\`]*+\``,
       name: SCOPE.shell,
-    },
-    "pi-message": {
-      patterns: [
-        { include: "#file-mention" },
-        { match: `${BOUNDARY}\\$(?:@|\\d+(?!\\w))`, name: SCOPE.argument },
-      ],
     },
     "slash-skill": {
       match: `${BOUNDARY}/${NAME}(?!/)`,
       name: SCOPE.skill,
     },
     variable: { match: "\\$\\{[A-Za-z_]\\w*\\}", name: SCOPE.variable },
-  },
-  scopeName: "text.prompt",
-};
+  };
 
-interface DialectRules {
-  readonly bareTemplate?: boolean;
-  readonly member: string;
-  opening(closing: string): Rule[];
-  readonly template: { readonly literal: Rule[]; readonly quoted: Rule[] };
+  for (const { dialect } of GRAMMAR_ENTRIES) {
+    const messagePatterns = dialect.notations
+      .map((item) => messageRuleFor(dialect, item))
+      .filter((rule): rule is Rule => rule !== null);
+    if (messagePatterns.length > 0) {
+      repository[`${dialect.id}-message`] = { patterns: messagePatterns };
+    }
+    const { standalone } = templateRulesFor(dialect);
+    if (standalone.length > 0) {
+      repository[`${dialect.id}-template`] = {
+        patterns: [
+          ...(messagePatterns.length > 0
+            ? [{ include: `#${dialect.id}-message` }]
+            : []),
+          ...standalone,
+        ],
+      };
+    }
+  }
+
+  return {
+    $schema: SCHEMA,
+    name: "Prompt",
+    patterns: [{ include: "#claude-code-template" }],
+    repository,
+    scopeName: "text.prompt",
+  };
 }
 
-const DIALECTS: Record<string, DialectRules> = {
-  "claude-code": {
-    member: "claude",
-    opening: () => [
-      opening(`/${listed(COMMANDS["claude-code"])}`, SCOPE.command),
-    ],
-    template: {
-      literal: [
-        { include: "text.prompt#escaped-variable" },
-        { include: "text.prompt#escaped-inline-shell" },
-      ],
-      quoted: [
-        { include: "text.prompt#variable" },
-        { include: "text.prompt#inline-shell" },
-      ],
-    },
-  },
-  codex: {
-    member: "codex",
-    opening: (closing) => [
-      opening(`/prompts:${NAME}(?!/)`, SCOPE.template),
-      opening(`/${NAME}(?!/)`, SCOPE.command),
-      shellLine(closing),
-    ],
-    template: { literal: [], quoted: [] },
-  },
-  foundry: {
-    bareTemplate: true,
-    member: "prompt",
-    opening: () => [opening(`/${NAME}(?!/)`, SCOPE.command)],
-    template: {
-      literal: [
-        { include: "text.prompt#escaped-variable" },
-        { include: "text.prompt#escaped-inline-shell" },
-      ],
-      quoted: [
-        { include: "text.prompt#variable" },
-        { include: "text.prompt#inline-shell" },
-      ],
-    },
-  },
-  pi: {
-    member: "pi",
-    opening: (closing) => [
-      opening(`/skill:${NAME}(?!/)`, SCOPE.skill),
-      opening(`/${listed(COMMANDS.pi)}`, SCOPE.command),
-      opening(`/${NAME}(?!/)`, SCOPE.template),
-      shellLine(closing),
-    ],
-    template: { literal: [], quoted: [] },
-  },
-};
+export const promptGrammar = buildPromptGrammar();
 
-function typescript() {
+function buildTypescriptInjection() {
   const repository: Record<string, Rule> = {
     escape: {
       match: "\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|u[0-9A-Fa-f]{4}|.)",
@@ -173,12 +269,16 @@ function typescript() {
     },
   };
   const patterns: Rule[] = [];
-  for (const [id, dialect] of Object.entries(DIALECTS)) {
-    const templatePrefix = dialect.bareTemplate
-      ? `(?:\\b${QUALIFIER}|\\b)`
-      : `\\b${QUALIFIER}`;
+  for (const { bareTemplate, dialect, member } of GRAMMAR_ENTRIES) {
+    const { id } = dialect;
+    const prefix = bareTemplate ? `(?:\\b${QUALIFIER}|\\b)` : `\\b${QUALIFIER}`;
+    const hasMessage = `${id}-message` in promptGrammar.repository;
+    const messageRules = hasMessage
+      ? [{ include: `text.prompt#${id}-message` }]
+      : [];
+    const template = templateRulesFor(dialect);
     repository[`${id}-template`] = {
-      begin: `${templatePrefix}(${dialect.member})\\s*(\`)`,
+      begin: `${prefix}(${member})\\s*(\`)`,
       beginCaptures: {
         1: { name: "variable.other.object.ts" },
         2: { name: "entity.name.function.tagged-template.ts" },
@@ -194,15 +294,15 @@ function typescript() {
         },
       },
       patterns: [
-        ...dialect.opening("`"),
-        ...dialect.template.literal,
+        ...openingRulesFor(dialect, "`"),
+        ...template.literal,
         { include: "#escape" },
         { include: "source.ts#template-substitution-element" },
-        { include: `text.prompt#${id}-message` },
+        ...messageRules,
       ],
     };
     repository[`${id}-call`] = {
-      begin: `\\b${QUALIFIER}(${dialect.member})\\s*(\\()\\s*(["'])`,
+      begin: `${prefix}(${member})\\s*(\\()\\s*(["'])`,
       beginCaptures: {
         1: { name: "variable.other.object.ts" },
         2: { name: "entity.name.function.ts" },
@@ -215,10 +315,10 @@ function typescript() {
         0: { name: "string.quoted.ts punctuation.definition.string.end.ts" },
       },
       patterns: [
-        ...dialect.opening("\"'"),
-        ...dialect.template.quoted,
+        ...openingRulesFor(dialect, "\"'"),
+        ...template.quoted,
         { include: "#escape" },
-        { include: `text.prompt#${id}-message` },
+        ...messageRules,
       ],
     };
     patterns.push({ include: `#${id}-template` }, { include: `#${id}-call` });
@@ -234,7 +334,7 @@ function typescript() {
   };
 }
 
-export const typescriptInjection = typescript();
+export const typescriptInjection = buildTypescriptInjection();
 
 export const markdownInjection = {
   $schema: SCHEMA,

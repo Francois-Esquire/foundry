@@ -2,27 +2,34 @@ import {
   check,
   type Diagnostic,
   type Dialect,
+  layered,
+  namesSource,
+  Parser,
   type PromptNames,
+  type Token,
 } from "@foundry/prompts";
-import { claudeCode } from "@foundry/prompts/providers/claude-code";
-import { codex } from "@foundry/prompts/providers/codex";
-import { pi } from "@foundry/prompts/providers/pi";
+import {
+  STOCK_DIALECT_LIST,
+  templateDialectForPath,
+} from "@foundry/prompts/providers";
 
-const STOCK_DIALECTS: readonly Dialect[] = [claudeCode, codex, pi];
 const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
-const CODEX_TEMPLATE = /\/\.codex\/prompts\/[^/]+\.md$/;
-const PI_TEMPLATE = /\/\.pi\/prompts\/[^/]+\.md$/;
-const CLAUDE_CODE_TEMPLATE =
-  /(?:\/SKILL\.md|\/\.claude\/(?:.+\/)?[^/]+\.md|\/\.agents\/agents\/[^/]+\.md|\.prompt\.md)$/;
+const FENCED_CODE =
+  /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n\2\3[ \t]*(?=\r?\n|$)|$)/g;
+const INLINE_CODE = /(?<!!)(`+)([^\r\n`]+?)\1/g;
+
+function blankNonNewlines(match: string): string {
+  return match.replace(/[^\r\n]/g, " ");
+}
+
+function maskMarkdownCode(body: string): string {
+  return body
+    .replace(FENCED_CODE, blankNonNewlines)
+    .replace(INLINE_CODE, blankNonNewlines);
+}
 
 export function templateDialect(path: string): Dialect | undefined {
-  if (CODEX_TEMPLATE.test(path)) {
-    return codex;
-  }
-  if (PI_TEMPLATE.test(path)) {
-    return pi;
-  }
-  return CLAUDE_CODE_TEMPLATE.test(path) ? claudeCode : undefined;
+  return templateDialectForPath(path);
 }
 
 export function checkTemplate(
@@ -32,7 +39,7 @@ export function checkTemplate(
 ): Diagnostic[] {
   const bodyStart = FRONTMATTER.exec(text)?.[0].length ?? 0;
   return check(dialect, [text.slice(bodyStart)], {
-    siblings: STOCK_DIALECTS,
+    siblings: STOCK_DIALECT_LIST,
     sources,
     surface: "template",
   }).map((found) => ({
@@ -42,4 +49,27 @@ export function checkTemplate(
       start: found.span.start + bodyStart,
     },
   }));
+}
+
+export function tokenizeTemplate(
+  dialect: Dialect,
+  text: string,
+  sources: PromptNames | undefined
+): Token[] {
+  const bodyStart = FRONTMATTER.exec(text)?.[0].length ?? 0;
+  const masked = maskMarkdownCode(text.slice(bodyStart));
+  const combined =
+    sources === undefined
+      ? dialect.builtins
+      : layered([dialect.builtins, namesSource(sources)]);
+  return new Parser(dialect, combined)
+    .tokenize(masked)
+    .filter((token) => token.kind !== "text" && token.kind !== "hole")
+    .map((token) => ({
+      ...token,
+      span: {
+        end: token.span.end + bodyStart,
+        start: token.span.start + bodyStart,
+      },
+    }));
 }

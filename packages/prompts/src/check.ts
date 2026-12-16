@@ -12,23 +12,39 @@ export interface CheckOptions {
   readonly surface?: Surface;
 }
 
+function toPromptSource(
+  input: PromptSource | PromptNames | undefined
+): PromptSource | undefined {
+  if (input === undefined) {
+    return undefined;
+  }
+  return isSource(input) ? input : namesSource(input);
+}
+
 export function check(
   dialect: Dialect,
   chunks: readonly string[],
   options: CheckOptions = {}
 ): Diagnostic[] {
-  const layers = [dialect.builtins];
-  if (options.sources !== undefined) {
-    layers.push(
-      isSource(options.sources) ? options.sources : namesSource(options.sources)
-    );
-  }
-  const sources = layered(layers);
+  const hostSource = toPromptSource(options.sources);
+  const sources = layered(
+    hostSource === undefined
+      ? [dialect.builtins]
+      : [dialect.builtins, hostSource]
+  );
   const tokens = new Parser(dialect, sources).tokenizeTemplate(chunks);
   const siblings = new Map(
     (options.siblings ?? [])
       .filter((item) => item !== dialect)
-      .map((sibling) => [sibling, new Parser(sibling).tokenizeTemplate(chunks)])
+      .map((sibling) => [
+        sibling,
+        new Parser(
+          sibling,
+          hostSource === undefined
+            ? sibling.builtins
+            : layered([sibling.builtins, hostSource])
+        ).tokenizeTemplate(chunks),
+      ])
   );
   const found = diagnose(tokens, {
     dialect,

@@ -6,6 +6,7 @@ import {
   type PromptNames,
   type PromptSource,
 } from "@foundry/prompts";
+import { STOCK_DIALECT_LIST } from "@foundry/prompts/providers";
 import type { PromptSourcesResolver } from "~/lib/managers/agents";
 import { discoverSkillNames } from "./skills";
 
@@ -13,12 +14,29 @@ interface PromptSourceRoots {
   readonly home: string;
 }
 
-const HOME_AGENT_DIRS = [".agents/agents", ".claude/agents"];
-const WORKSPACE_AGENT_DIRS = [".agents/agents", ".claude/agents"];
-const HOME_COMMAND_DIRS = [".claude/commands"];
-const WORKSPACE_COMMAND_DIRS = [".claude/commands"];
-const HOME_TEMPLATE_DIRS = [".codex/prompts", ".pi/agent/prompts"];
-const WORKSPACE_TEMPLATE_DIRS = [".codex/prompts", ".pi/prompts"];
+function collectDirs(
+  kind: "agents" | "commands" | "templates",
+  scope: "home" | "workspace",
+  defaults: readonly string[]
+): readonly string[] {
+  return [
+    ...new Set([
+      ...defaults,
+      ...STOCK_DIALECT_LIST.flatMap(
+        (dialect) => dialect.locations[kind]?.[scope] ?? []
+      ),
+    ]),
+  ];
+}
+
+const HOME_AGENT_DIRS = collectDirs("agents", "home", [".agents/agents"]);
+const WORKSPACE_AGENT_DIRS = collectDirs("agents", "workspace", [
+  ".agents/agents",
+]);
+const HOME_COMMAND_DIRS = collectDirs("commands", "home", []);
+const WORKSPACE_COMMAND_DIRS = collectDirs("commands", "workspace", []);
+const HOME_TEMPLATE_DIRS = collectDirs("templates", "home", []);
+const WORKSPACE_TEMPLATE_DIRS = collectDirs("templates", "workspace", []);
 const MARKDOWN_EXT = /\.md$/i;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const NAME_FIELD = /^name\s*:\s*(.+?)\s*$/m;

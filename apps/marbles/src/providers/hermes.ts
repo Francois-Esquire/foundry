@@ -11,6 +11,7 @@ import {
   resolveHermesUpstreamEnvKey,
   resolveHermesUpstreamProvider,
 } from "@foundry/models/providers/hermes";
+import { hermes as hermesDialect } from "@foundry/prompts/providers/hermes";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import {
@@ -235,6 +236,7 @@ export const hermes = configurableProvider<HermesSettings>(
         ...(defaults ? { defaults } : {}),
       });
       return {
+        dialect: hermesDialect,
         execution: {
           ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
           ...(path === null ? {} : { bin: path }),

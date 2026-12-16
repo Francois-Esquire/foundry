@@ -6,11 +6,11 @@ import type {
 } from "./reference";
 import { invoked } from "./reference";
 
-const BOUNDARY_BEFORE = /[\s([{<"',;]/;
+const BOUNDARY_BEFORE = /[\s([{<"',;`]/;
 const NAME_SEGMENT = "[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?";
 const NAME = new RegExp(`${NAME_SEGMENT}(?::${NAME_SEGMENT})*`, "y");
 const PATH = /\S+/y;
-const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set(".,;:!?)]}>\"'");
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set(".,;:!?)]}>\"'`");
 const QUOTED_AGENT = /"([^"\n]+?) \(agent\)"/y;
 const VARIABLE_NAME = /[A-Za-z_][\w]*/y;
 const SHELL_COMMAND = /[^\n]+/y;
@@ -65,6 +65,7 @@ function invocation(spec: InvocationSpec): Notation {
     consumes: spec.kind === "command",
     id: spec.id,
     kind: spec.kind,
+    known: spec.known ?? false,
     match(text, at, context) {
       if (!(text.startsWith(sigil, at) && atBoundary(text, at))) {
         return null;
@@ -85,6 +86,7 @@ function invocation(spec: InvocationSpec): Notation {
       return { end, reference: invoked(spec.kind, name, args) };
     },
     position: spec.position ?? "anywhere",
+    sigil,
     surface: "message",
     write(reference) {
       if (reference.kind !== spec.kind) {
@@ -137,9 +139,15 @@ export interface AgentMentionSpec {
   readonly id: string;
 }
 
+export interface BareAgentMentionSpec {
+  readonly id: string;
+  readonly known?: boolean;
+}
+
 function agentMention(spec: AgentMentionSpec): Notation {
   return {
     consumes: false,
+    form: "quoted",
     id: spec.id,
     kind: "agent",
     match(text, at) {
@@ -157,9 +165,47 @@ function agentMention(spec: AgentMentionSpec): Notation {
       };
     },
     position: "anywhere",
+    sigil: "@",
     surface: "message",
     write(reference) {
       return reference.kind === "agent" ? `@"${reference.name} (agent)"` : null;
+    },
+  };
+}
+
+function bareAgentMention(spec: BareAgentMentionSpec): Notation {
+  return {
+    consumes: false,
+    form: "bare",
+    id: spec.id,
+    kind: "agent",
+    known: spec.known ?? false,
+    match(text, at, context) {
+      if (!(text.charAt(at) === "@" && atBoundary(text, at))) {
+        return null;
+      }
+      const matched = execAt(NAME, text, at + 1);
+      if (matched === null) {
+        return null;
+      }
+      const [name] = matched;
+      const end = matched.index + name.length;
+      if (text.charAt(end) === "/") {
+        return null;
+      }
+      if (spec.known && !context.knows("agent", name)) {
+        return null;
+      }
+      return {
+        end,
+        reference: { kind: "agent", name },
+      };
+    },
+    position: "anywhere",
+    sigil: "@",
+    surface: "message",
+    write(reference) {
+      return reference.kind === "agent" ? `@${reference.name}` : null;
     },
   };
 }
@@ -220,21 +266,27 @@ function named(name: string | undefined): ArgumentSelector | null {
 
 function renderSelector(
   selector: ArgumentSelector,
-  forms: ReadonlySet<PlaceholderForm>
+  forms: readonly PlaceholderForm[]
 ): string | null {
   switch (selector.by) {
-    case "all":
-      if (forms.has("all")) {
-        return "$ARGUMENTS";
+    case "all": {
+      for (const form of forms) {
+        if (form === "all") {
+          return "$ARGUMENTS";
+        }
+        if (form === "rest") {
+          return "$@";
+        }
       }
-      return forms.has("rest") ? "$@" : null;
+      return null;
+    }
     case "position":
-      if (forms.has("positional")) {
+      if (forms.includes("positional")) {
         return `$${selector.index}`;
       }
-      return forms.has("indexed") ? `$ARGUMENTS[${selector.index}]` : null;
+      return forms.includes("indexed") ? `$ARGUMENTS[${selector.index}]` : null;
     case "name":
-      return forms.has("named") || forms.has("named-upper")
+      return forms.includes("named") || forms.includes("named-upper")
         ? `$${selector.name}`
         : null;
     default:
@@ -243,10 +295,11 @@ function renderSelector(
 }
 
 function placeholder(spec: PlaceholderSpec): Notation {
-  const forms = new Set(spec.forms);
-  const rules = PLACEHOLDER_RULES.filter((rule) => forms.has(rule.form));
+  const forms = [...spec.forms];
+  const rules = PLACEHOLDER_RULES.filter((rule) => forms.includes(rule.form));
   return {
     consumes: false,
+    forms,
     id: spec.id,
     kind: "argument",
     match(text, at) {
@@ -339,6 +392,7 @@ function inlineShell(spec: ShellSpec): Notation {
       return { end: close + 1, reference: { command, kind: "shell" } };
     },
     position: "anywhere",
+    sigil: "!`",
     surface: "template",
     write(reference) {
       return reference.kind === "shell" ? `!\`${reference.command}\`` : null;
@@ -366,10 +420,36 @@ function shellLine(spec: ShellSpec): Notation {
       };
     },
     position: "start",
+    sigil: "!",
     surface: "message",
     write(reference) {
       return reference.kind === "shell" ? `!${reference.command}` : null;
     },
+  };
+}
+
+function localShellLine(spec: ShellSpec): Notation {
+  return {
+    consumes: true,
+    id: spec.id,
+    kind: "shell",
+    match(text, at) {
+      if (!text.startsWith("!!", at)) {
+        return null;
+      }
+      const matched = execAt(SHELL_COMMAND, text, at + 2);
+      const command = matched?.[0].trim() ?? "";
+      if (matched === null || command.length === 0) {
+        return null;
+      }
+      return {
+        end: at + 2 + matched[0].length,
+        reference: { command, kind: "shell" },
+      };
+    },
+    position: "start",
+    sigil: "!!",
+    surface: "message",
   };
 }
 
@@ -389,15 +469,18 @@ function escapeSequence(spec: EscapeSpec): Notation {
         : null;
     },
     position: "anywhere",
+    sequence: spec.sequence,
     surface: "message",
   };
 }
 
 export const notation = {
   agentMention,
+  bareAgentMention,
   escape: escapeSequence,
   inlineShell,
   invocation,
+  localShellLine,
   mention,
   placeholder,
   shellLine,
@@ -418,10 +501,15 @@ export interface NotationMatch {
 
 export interface Notation {
   readonly consumes: boolean;
+  readonly form?: "bare" | "quoted";
+  readonly forms?: readonly PlaceholderForm[];
   readonly id: string;
   readonly kind: PromptReferenceKind | "escape";
+  readonly known?: boolean;
   match(text: string, at: number, context: MatchContext): NotationMatch | null;
   readonly position: "anywhere" | "start";
+  readonly sequence?: string;
+  readonly sigil?: string;
   readonly surface: Surface;
   write?(reference: PromptReference): string | null;
 }

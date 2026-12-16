@@ -85,6 +85,20 @@ describe("Claude Code", () => {
       "inline shell on one line"
     ).toEqual(["shell:!`date`"]);
 
+    const shellLine = messages.claude("!git status");
+    expect(shellLine.references[0], "bash mode at start").toMatchObject({
+      command: "git status",
+      kind: "shell",
+    });
+    expect(
+      shellLine.diagnostics.map((item) => item.code),
+      "bash mode consumed by harness"
+    ).toEqual(["consumed-by-harness"]);
+    expect(
+      marked(messages.claude("run !git status")),
+      "bash mode ignored mid-sentence"
+    ).toEqual([]);
+
     const message = messages.claude("Log $ARGUMENTS to ${CLAUDE_SESSION_ID}");
     expect(
       message.diagnostics.map((item) => [item.code, item.severity]),

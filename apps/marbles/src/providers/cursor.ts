@@ -9,6 +9,7 @@ import {
   defaultCursorCredentialsPath,
   resolveCursorApiKey,
 } from "@foundry/models/providers/cursor";
+import { grok as grokDialect } from "@foundry/prompts/providers/grok";
 import { cursor as cursorUsage } from "@foundry/usage/providers/cursor";
 import { z } from "zod";
 import {
@@ -123,6 +124,7 @@ export const cursor = configurableProvider<CursorSettings>(
         { textGenerator }
       );
       return {
+        dialect: grokDialect,
         execution: {
           ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
           driver: createCursorGuestDriver(),
