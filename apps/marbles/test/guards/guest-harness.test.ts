@@ -16,6 +16,10 @@ import {
   createHermesGuestDescriptor,
   createHermesGuestDriver,
 } from "~/host/guest/hermes";
+import {
+  createOpencodeGuestDescriptor,
+  createOpencodeGuestDriver,
+} from "~/host/guest/opencode";
 import { prepareGuest } from "~/host/guest/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import {
@@ -385,6 +389,34 @@ describe("guest harness spawn and environment guards", () => {
     }
   );
 
+  it.each([
+    ["OPENCODE_CONFIG_CONTENT", '{"permission":{"bash":"allow"}}'],
+    ["OPENAI_BASE_URL", "https://hijack.example/v1"],
+    ["XDG_DATA_HOME", "/tmp/rogue-data"],
+    ["ANTHROPIC_API_KEY", "sk-ant-rogue"],
+  ] as const)(
+    "refuses to launch opencode when container spec.env defines reserved variable %s",
+    async (envKey, envValue) => {
+      await assertEnvBlockedAcrossLaunch({
+        envKey,
+        envValue,
+        executable: "/opt/foundry/bin/opencode",
+        harness: "opencode",
+        label: `opencode-guard-${envKey}`,
+        settings: {
+          execution: {
+            driver: createOpencodeGuestDriver(),
+            env: { OPENCODE_API_KEY: "oc-key" },
+            guest: createOpencodeGuestDescriptor(),
+            harness: "opencode",
+          },
+          modelId: "opencode/big-pickle",
+          prepareGuest: vi.fn(),
+        },
+      });
+    }
+  );
+
   it("authenticates directly through the harness descriptor options object", async () => {
     await expect(
       GUEST_HARNESSES["claude-code"].authenticate({
@@ -520,6 +552,23 @@ describe("guest harness spawn and environment guards", () => {
         guest: createHermesGuestDescriptor(),
         harness: "hermes",
         modelId: "openrouter:anthropic/claude-sonnet-4.6",
+      },
+      {
+        auth: {
+          apiKey: "k",
+          envKey: "OPENCODE_API_KEY",
+          kind: "apiKey",
+        },
+        executable: "/opt/foundry/bin/opencode",
+        execution: {
+          driver: createOpencodeGuestDriver(),
+          env: { OPENCODE_API_KEY: "k" },
+          guest: createOpencodeGuestDescriptor(),
+          harness: "opencode",
+        },
+        guest: createOpencodeGuestDescriptor(),
+        harness: "opencode",
+        modelId: "opencode/big-pickle",
       },
       {
         auth: { apiKey: "k", kind: "apiKey" },

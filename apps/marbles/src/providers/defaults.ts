@@ -4,6 +4,7 @@ import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { cursor } from "~/providers/cursor";
 import { hermes } from "~/providers/hermes";
+import { opencode } from "~/providers/opencode";
 import { pi } from "~/providers/pi";
 
 export const DEFAULT_PROVIDERS: readonly ProviderPlugin[] = [
@@ -13,6 +14,7 @@ export const DEFAULT_PROVIDERS: readonly ProviderPlugin[] = [
   antigravity,
   hermes,
   cursor,
+  opencode,
 ];
 
 export function unavailableReason(

@@ -12,9 +12,19 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          exclude: ["src/test/pi-runtime.test.ts"],
+          exclude: [
+            "src/test/pi-runtime.test.ts",
+            "src/test/**/*.integration.test.ts",
+          ],
           include: ["src/test/**/*.test.ts"],
           name: "unit",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          include: ["src/test/**/*.integration.test.ts"],
+          name: "integration",
         },
       },
       {

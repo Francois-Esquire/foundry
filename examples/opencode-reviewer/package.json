@@ -1,0 +1,19 @@
+{
+  "name": "@foundry/opencode-reviewer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Minimal executable example showing OpenCode as a first-class Marbles agent harness",
+  "type": "module",
+  "scripts": {
+    "start": "bun run --no-env-file src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@foundry.sh/marbles": "workspace:*"
+  },
+  "devDependencies": {
+    "@foundry/tsconfig": "workspace:*",
+    "@types/bun": "1.4.5",
+    "typescript": "^6.0.3"
+  }
+}

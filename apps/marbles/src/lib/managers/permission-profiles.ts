@@ -112,6 +112,13 @@ const HARNESS_CAPABILITY_TOOLS: Readonly<Record<string, CapabilityToolMap>> = {
     shell: ["Bash", "shell"],
     web: ["WebFetch", "WebSearch", "webFetch", "webSearch"],
   },
+  opencode: {
+    edit: ["edit", "write", "patch"],
+    read: ["read", "list"],
+    search: ["glob", "grep"],
+    shell: ["shell", "execute", "bash"],
+    web: ["webfetch", "websearch"],
+  },
   pi: {
     edit: ["edit", "write"],
     read: ["read", "ls"],

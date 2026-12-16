@@ -15,6 +15,7 @@ export default defineConfig({
         "cursor",
         "gateway",
         "hermes",
+        "opencode",
         "pi",
         "vercel",
       ].map(

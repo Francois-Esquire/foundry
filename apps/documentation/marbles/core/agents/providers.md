@@ -13,6 +13,7 @@ OpenAI-compatible gateway without rewriting prompts or workflows.
 | --- | --- | --- | --- |
 | Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `@anthropic-ai/claude-agent-sdk` |
 | Codex (`codex`) | `@foundry.sh/marbles/providers/codex` | Yes | `codex` on `PATH` |
+| OpenCode (`opencode`) | `@foundry.sh/marbles/providers/opencode` | Yes | `opencode` on `PATH` |
 | Pi (`pi`) | `@foundry.sh/marbles/providers/pi` | Yes | `pi` on `PATH` |
 | Vercel AI Gateway (`vercel`) | `@foundry.sh/marbles/providers/vercel` | Opt-in | `AI_GATEWAY_API_KEY` in environment |
 | OpenAI-compatible gateway (`gateway`) | `@foundry.sh/marbles/providers/gateway` | Opt-in | Configured `baseURL` and optional API key env var |
@@ -82,6 +83,7 @@ environment variables. A missing named credential makes that account unavailable
 | --- | --- | --- |
 | Claude Code | `auth: "subscription"` uses the host Claude login or its setup token. Set `oauthToken` to the variable holding a particular account’s setup token. | Set `apiKey` to the key variable. For a custom Messages endpoint, set `baseURL` on that same instance. |
 | Codex | `auth: "subscription"` uses the current Codex login. For multiple logins, set `codexHome` to each account’s absolute Codex home. Sandbox sessions need a file-backed login in that home. | Set `apiKey` to the key variable. The local app-server signs in to a private, ephemeral credential store. |
+| OpenCode | Uses your host OpenCode login (`opencode auth login`) and config by default, or set both absolute `configDir` (`XDG_CONFIG_HOME`) and `dataDir` (`XDG_DATA_HOME`) together for an isolated profile. | Set `apiKey` to the key variable (defaults to `OPENCODE_API_KEY`, or set `upstreamProvider` for an upstream key). Marbles isolates XDG state directories and disables project config per account. |
 | Pi | Set `agentDir` to the absolute Pi directory containing that model vendor’s saved credential. | Set `apiKey` to the key variable. |
 | Gateway and Vercel | These providers use HTTP API credentials. | Set `apiKey` to the key variable for each instance. |
 

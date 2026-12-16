@@ -110,3 +110,39 @@ export async function terminateProcess(
     }
   });
 }
+
+export const collectStream = (
+  stream: Readable | null,
+  maxBytes: number
+): Promise<string> =>
+  new Promise((resolve) => {
+    if (stream === null) {
+      resolve("");
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let done = false;
+    const finish = () => {
+      if (done) {
+        return;
+      }
+      done = true;
+      resolve(Buffer.concat(chunks, bytes).toString("utf8"));
+    };
+    stream.on("data", (chunk: Buffer | string) => {
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      const remaining = maxBytes - bytes;
+      if (remaining > 0) {
+        const slice =
+          buffer.byteLength <= remaining
+            ? buffer
+            : buffer.subarray(0, remaining);
+        chunks.push(slice);
+        bytes += slice.byteLength;
+      }
+    });
+    stream.on("error", finish);
+    stream.on("end", finish);
+    stream.on("close", finish);
+  });
