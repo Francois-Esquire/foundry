@@ -35,10 +35,10 @@ export function serialClient(
   let unset = settings.length > 0;
   let closed = false;
   const turn = () => queue.next(wait);
-  async function prepared(patience = wait): Promise<Client> {
+  async function prepared(): Promise<Client> {
     if (unset) {
       for (const setting of settings) {
-        await untilFree(() => current.execute(setting), patience);
+        await untilFree(() => current.execute(setting), wait);
       }
       unset = false;
     }
@@ -53,7 +53,6 @@ export function serialClient(
     unset = settings.length > 0;
     closeFailed(failed);
     collect();
-    await prepared(0).catch(() => undefined);
   }
   async function inTurn<T>(work: (client: Client) => Promise<T>): Promise<T> {
     const release = await turn();
