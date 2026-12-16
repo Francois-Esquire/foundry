@@ -135,6 +135,11 @@ describe("marbles providers CLI", () => {
           label: "Grok Build",
           reason: "CURSOR_API_KEY not set and no Grok Build login found",
         },
+        {
+          id: "opencode",
+          label: "OpenCode",
+          reason: "opencode CLI not on PATH",
+        },
       ],
     });
 
@@ -222,6 +227,11 @@ describe("marbles providers CLI", () => {
           id: "cursor",
           label: "Grok Build",
           reason: "CURSOR_API_KEY not set and no Grok Build login found",
+        },
+        {
+          id: "opencode",
+          label: "OpenCode",
+          reason: "opencode CLI not on PATH",
         },
       ],
     });
@@ -347,7 +357,7 @@ describe("marbles providers CLI", () => {
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
-    ).toEqual(["pi", "antigravity", "hermes", "cursor"]);
+    ).toEqual(["pi", "antigravity", "hermes", "cursor", "opencode"]);
 
     // 2. Concurrent initialize between discovery and save reports configured: true
     const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));
