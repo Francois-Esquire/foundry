@@ -224,11 +224,7 @@ export class BackgroundRuns {
         });
   }
 
-  async #inWorktree(path: string): Promise<boolean> {
-    const home = await realpath(this.#engine.worktrees).catch(() => undefined);
-    if (home === undefined || !inside(home, path)) {
-      return false;
-    }
+  async #inWorktree(path: string, workspaceTop: string): Promise<boolean> {
     let listed: readonly { readonly root: string }[];
     try {
       listed = await this.#engine.workspaces.current.git.worktrees();
@@ -237,7 +233,13 @@ export class BackgroundRuns {
     }
     for (const worktree of listed) {
       const top = await realpath(worktree.root).catch(() => undefined);
-      if (top !== undefined && inside(home, top) && inside(top, path)) {
+      if (top === undefined) {
+        continue;
+      }
+      if (inside(top, workspaceTop) && top !== workspaceTop) {
+        continue;
+      }
+      if (inside(top, path)) {
         return true;
       }
     }
@@ -249,7 +251,7 @@ export class BackgroundRuns {
     const asked = resolve(root, cwd);
     const refuse = (reason: string): Error =>
       new Error(
-        `cwd "${asked}" ${reason}; dispatch_agent starts only in a directory inside the workspace root ${root} or one of its Marbles worktrees`
+        `cwd "${asked}" ${reason}; dispatch_agent starts only in a directory inside the workspace root ${root} or one of its Git worktrees`
       );
     const real = await realpath(asked).catch(() => undefined);
     if (real === undefined) {
@@ -259,7 +261,7 @@ export class BackgroundRuns {
       throw refuse("is not a directory");
     }
     const top = await realpath(root).catch(() => resolve(root));
-    if (inside(top, real) || (await this.#inWorktree(real))) {
+    if (inside(top, real) || (await this.#inWorktree(real, top))) {
       return real;
     }
     throw refuse(

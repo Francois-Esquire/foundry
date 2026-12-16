@@ -84,9 +84,11 @@ export type {
   ArtifactVersion,
   ArtifactWriteOptions,
   Ask,
+  ConnectedWorktreePolicy,
   CopyOnWriteDiff,
   CopyOnWriteDiffOptions,
   CopyOnWriteExtractOptions,
+  CutWorktreePolicy,
   DeferredAgent,
   ExecutionConfig,
   Feed,
@@ -96,6 +98,7 @@ export type {
   ImageSandbox,
   LatestArtifact,
   LoadedWorkspace,
+  OpenWorktreeOptions,
   OutputSpec,
   PermissionCapability,
   PermissionPreset,
@@ -113,10 +116,12 @@ export type {
   Sandboxes,
   SandboxHandle,
   SandboxInstance,
+  SandboxMount,
   SandboxMountAccess,
   SandboxPolicy,
   SandboxResources,
   SandboxSpec,
+  SandboxStartOptions,
   ScopedArtifacts,
   ScopedWorkspaces,
   Session,
@@ -142,6 +147,8 @@ export type {
   WorkspaceWorktree,
   WorktreeBranchContext,
   WorktreeCleanup,
+  WorktreeConnectContext,
+  WorktreeConnectTarget,
   WorktreeOptions,
   WorktreePolicy,
 } from "~/lib/definitions/types";
@@ -151,6 +158,7 @@ export type {
   DomainEvent,
   MarblesEvent,
   MarblesEventData,
+  WorktreeEvent,
 } from "~/lib/events/source";
 export type { RunQuery, RunView } from "~/lib/managers/runs";
 export type {
@@ -185,6 +193,7 @@ export { defineConfig } from "./config";
 export { feed } from "./feed";
 export type {
   GitResource,
+  WorktreeConnectOptions,
   WorktreeHandle,
   WorktreeResource,
 } from "./git";

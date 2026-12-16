@@ -1,4 +1,4 @@
-import { readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -709,5 +709,138 @@ describe("Git worktrees", () => {
       ["worktree", "list", "--porcelain", "-z"],
       ["worktree", "list", "--porcelain"],
     ]);
+  });
+
+  it("opens and verifies existing worktrees (linked, subdirectory, primary, detached, unborn) and enforces repository boundaries", async () => {
+    const repository = await makeRepository({ "README.md": "seed\n" });
+    const canonicalRepo = await realpath(repository);
+    const repo = Git.at(repository);
+    const head = await repo.head();
+
+    const wtParent = await tempDirectory("open-wt-linked");
+    const linkedPath = join(wtParent, "feature-wt");
+    await runGit(
+      repository,
+      "worktree",
+      "add",
+      "-b",
+      "feat/connected",
+      "--",
+      linkedPath,
+      "HEAD"
+    );
+    const nestedDir = join(linkedPath, "nested", "sub");
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(join(linkedPath, "unsaved.txt"), "keep me\n");
+    const canonicalLinked = await realpath(linkedPath);
+
+    const openedLinked = await repo.openWorktree(linkedPath);
+    expect(openedLinked.root, "canonical linked root").toBe(canonicalLinked);
+    expect(openedLinked.repository, "primary repository root").toBe(
+      canonicalRepo
+    );
+    expect(openedLinked.branch, "linked branch").toBe("feat/connected");
+    expect(await openedLinked.head(), "linked head matches").toBe(head);
+    const listedFromLinked = await openedLinked.worktrees();
+    expect(
+      listedFromLinked.find((entry) => entry.root === canonicalLinked)
+        ?.repository,
+      "worktrees() called from a linked worktree still reports canonical primary repository"
+    ).toBe(canonicalRepo);
+
+    const openedFromSubdir = await repo.openWorktree(nestedDir);
+    expect(
+      openedFromSubdir.root,
+      "subdirectory resolves to worktree root"
+    ).toBe(canonicalLinked);
+    expect(openedFromSubdir.branch, "subdirectory keeps branch").toBe(
+      "feat/connected"
+    );
+
+    await expect(
+      openedLinked.remove(),
+      "non-owned opened worktree refuses implicit force removal when dirty"
+    ).rejects.toThrow();
+    expect(
+      await readdir(linkedPath),
+      "dirty file preserved after failed non-owned remove"
+    ).toContain("unsaved.txt");
+
+    const detachedPath = join(wtParent, "detached-wt");
+    await runGit(
+      repository,
+      "worktree",
+      "add",
+      "--detach",
+      "--",
+      detachedPath,
+      "HEAD"
+    );
+    const openedDetached = await repo.openWorktree(detachedPath);
+    expect(
+      openedDetached.branch,
+      "detached worktree has null branch"
+    ).toBeNull();
+    expect(openedDetached.root, "detached worktree root").toBe(
+      await realpath(detachedPath)
+    );
+
+    const openedPrimary = await repo.openWorktree(".");
+    expect(openedPrimary.root, "primary worktree opens via relative path").toBe(
+      canonicalRepo
+    );
+    expect(openedPrimary.repository, "primary repository is itself").toBe(
+      canonicalRepo
+    );
+    expect(openedPrimary.branch, "primary branch").toBe("main");
+
+    const otherRepo = await makeRepository({ "README.md": "other\n" });
+    const canonicalOther = await realpath(otherRepo);
+    await expect(
+      repo.openWorktree(otherRepo),
+      "cross-repository worktree rejected by default"
+    ).rejects.toThrow("belongs to a different git repository");
+
+    const openedOther = await repo.openWorktree(otherRepo, {
+      sameRepository: false,
+    });
+    expect(openedOther.root, "sameRepository: false opens other repo").toBe(
+      canonicalOther
+    );
+    expect(openedOther.repository, "other repo is its own repository").toBe(
+      canonicalOther
+    );
+
+    const unbornRepo = await tempDirectory("open-wt-unborn");
+    await runGit(unbornRepo, "init", "-b", "unborn-main");
+    const openedUnborn = await Git.at(unbornRepo).openWorktree(".");
+    expect(openedUnborn.branch, "unborn branch resolved via symbolic-ref").toBe(
+      "unborn-main"
+    );
+
+    const plainDir = await tempDirectory("open-wt-plain");
+    await expect(
+      repo.openWorktree(""),
+      "empty worktree path rejected"
+    ).rejects.toThrow("cannot be blank");
+    await expect(
+      repo.openWorktree("   "),
+      "whitespace-only worktree path rejected"
+    ).rejects.toThrow("cannot be blank");
+    await expect(
+      repo.openWorktree(plainDir),
+      "plain non-git directory rejected"
+    ).rejects.toThrow("not inside a git worktree");
+
+    await expect(
+      repo.openWorktree(join(plainDir, "missing")),
+      "missing directory rejected"
+    ).rejects.toThrow("does not exist");
+
+    const filePath = join(linkedPath, "unsaved.txt");
+    await expect(
+      repo.openWorktree(filePath),
+      "file path rejected"
+    ).rejects.toThrow("not a directory");
   });
 });

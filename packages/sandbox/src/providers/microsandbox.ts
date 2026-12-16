@@ -35,7 +35,7 @@ import { pipedProcess } from "./microsandbox/piped-process";
 import { guestStorage } from "./microsandbox/storage";
 
 export interface MicrosandboxDriverOptions {
-  readonly allowedMountRoots?: readonly string[];
+  readonly allowedMountRoots?: readonly string[] | (() => readonly string[]);
 }
 
 export function microsandboxRemovalHint(name: string): string {
@@ -89,12 +89,16 @@ export function createMicrosandboxDriver(
   options: MicrosandboxDriverOptions = {}
 ): Driver<MicroSandbox> {
   const allowedMountRoots = options.allowedMountRoots ?? [];
+  const resolveAllowedMountRoots = (): readonly string[] =>
+    typeof allowedMountRoots === "function"
+      ? allowedMountRoots()
+      : allowedMountRoots;
   return {
     capabilities: MICROSANDBOX_CAPABILITIES,
     async create({ spec }) {
       const mounts = await resolveHostMountSpecs(
         spec.mounts,
-        allowedMountRoots
+        resolveAllowedMountRoots()
       );
       const ports = await reserveLoopbackPorts(
         spec.expose.map((entry) => entry.port)
@@ -182,7 +186,7 @@ export function createMicrosandboxDriver(
       }
     },
     async validateMounts(mounts) {
-      await resolveHostMountSpecs(mounts, allowedMountRoots);
+      await resolveHostMountSpecs(mounts, resolveAllowedMountRoots());
     },
   };
 }

@@ -673,6 +673,34 @@ describe("the MicroSandbox driver", () => {
     ).toBe("stopped");
     await containers.shutdown();
   });
+
+  it("evaluates dynamic allowedMountRoots callbacks at mount validation and container start time", async () => {
+    const initialRoot = await scratch();
+    const laterRoot = await scratch();
+    const roots = [initialRoot];
+    const driver = createMicrosandboxDriver({
+      allowedMountRoots: () => [...roots],
+    });
+    const mount = [
+      {
+        access: "read-write" as const,
+        executable: false,
+        id: "workspace",
+        source: { kind: "host-directory" as const, path: laterRoot },
+        target: "/workspace",
+      },
+    ];
+    await expect(
+      driver.validateMounts?.(mount),
+      "unregistered root rejected before dynamic addition"
+    ).rejects.toThrow("trusted host roots");
+
+    roots.push(laterRoot);
+    await expect(
+      driver.validateMounts?.(mount),
+      "newly added root accepted dynamically"
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe("MicroSandbox guest storage", () => {

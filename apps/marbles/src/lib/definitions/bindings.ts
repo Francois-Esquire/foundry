@@ -6,6 +6,7 @@ import type {
   ScopedArtifacts,
   ScopedWorkspaces,
 } from "~/lib/definitions/types";
+import type { WorktreeEvent } from "~/lib/events/source";
 import type { AgentTurns } from "~/lib/managers/agents";
 import type { Runs } from "~/lib/managers/runs";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
@@ -17,6 +18,7 @@ import type { Log } from "~/lib/shared/log";
 
 interface EnvironmentRequest {
   readonly config?: ExecutionConfig;
+  readonly input?: Readonly<Record<string, unknown>>;
   readonly kind?: "step" | "workflow";
   readonly legacyPath?: readonly string[];
   readonly name: string;
@@ -40,6 +42,7 @@ export interface Bindings {
   readonly agents: (args: ManagerArgs) => Agents;
   readonly artifacts: (args: ManagerArgs) => ScopedArtifacts;
   readonly context?: ExecutionContext;
+  readonly emitWorktreeEvent?: (event: WorktreeEvent) => Promise<void>;
   readonly environment?: (request: EnvironmentRequest) => RunEnvironment;
   readonly exec?: (args: ManagerArgs) => Exec;
   readonly host?: HostBindings;

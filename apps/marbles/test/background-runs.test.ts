@@ -159,7 +159,7 @@ it("refuses a dispatch cwd outside the workspace and its Marbles worktrees", asy
   }
 });
 
-it("starts a dispatch in the workspace or one of its Marbles worktrees", async () => {
+it("starts a dispatch in the workspace or one of its Git worktrees, and refuses enclosing ancestors of a subdir workspace", async () => {
   const { base, engine, finish, root } = await contained();
   try {
     expect(await finish("inner")).toContain(`cwd=${join(root, "inner")}`);
@@ -168,6 +168,42 @@ it("starts a dispatch in the workspace or one of its Marbles worktrees", async (
       base: "HEAD",
     });
     expect(await finish(tree.root)).toContain(`cwd=${tree.root}`);
+
+    const externalPath = join(base, "external-wt");
+    execFileSync(
+      "git",
+      [
+        "-C",
+        root,
+        "worktree",
+        "add",
+        "-b",
+        "feat/external-dispatch",
+        "--",
+        externalPath,
+        "HEAD",
+      ],
+      { stdio: "pipe" }
+    );
+    const externalReal = realpathSync(externalPath);
+    expect(await finish(externalReal)).toContain(`cwd=${externalReal}`);
+
+    const subWorkspace = join(externalReal, "packages", "app");
+    const siblingSecret = join(externalReal, "packages", "secret");
+    await mkdir(subWorkspace, { recursive: true });
+    await mkdir(siblingSecret, { recursive: true });
+    const subEngine = testEngine({
+      git: {},
+      reply: ({ cwd }) => `cwd=${cwd}`,
+      root: subWorkspace,
+    });
+    engines.push(subEngine);
+    await subEngine.start();
+    const subJobs = new BackgroundRuns(subEngine, new Catalog());
+    await expect(
+      subJobs.start({ cwd: siblingSecret, prompt: "Escape" }),
+      "subdir workspace inside linked worktree refuses sibling outside workspace root"
+    ).rejects.toThrow("outside the workspace root");
   } finally {
     await rm(base, { force: true, recursive: true });
   }

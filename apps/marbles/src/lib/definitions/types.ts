@@ -179,11 +179,21 @@ interface SandboxOptions
 
 export type SandboxMountAccess = "read-write" | "read-only" | "copy-on-write";
 
+export type SandboxMount =
+  | "none"
+  | "."
+  | WorkspaceDefinition
+  | { readonly root: string };
+
+export interface SandboxStartOptions {
+  readonly mount?: SandboxMount;
+}
+
 export interface ImageSandbox extends SandboxOptions {
   readonly access?: SandboxMountAccess;
   readonly executable?: boolean;
   readonly image?: string;
-  readonly mount?: "none" | "." | WorkspaceDefinition;
+  readonly mount?: SandboxMount;
   readonly target?: string;
 }
 
@@ -220,17 +230,41 @@ export type SandboxPolicy =
 
 export type WorktreeCleanup = "always" | "on-success" | "never";
 
+export type WorktreeConnectTarget = string | { readonly root: string };
+
 export interface WorktreeBranchContext {
+  readonly input: Readonly<Record<string, unknown>>;
   readonly name: string;
   readonly runId: string;
 }
 
-export interface WorktreePolicy {
+export interface WorktreeConnectContext {
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly name: string;
+  readonly runId: string;
+}
+
+export interface CutWorktreePolicy {
   readonly base?: string;
   readonly branch?: string | ((context: WorktreeBranchContext) => string);
   readonly cleanup?: WorktreeCleanup;
+  readonly connect?: never;
   readonly ifNotGit?: "skip" | "error";
+  readonly sameRepository?: never;
 }
+
+export interface ConnectedWorktreePolicy {
+  readonly base?: never;
+  readonly branch?: never;
+  readonly cleanup?: never;
+  readonly connect:
+    | WorktreeConnectTarget
+    | ((context: WorktreeConnectContext) => WorktreeConnectTarget);
+  readonly ifNotGit?: never;
+  readonly sameRepository?: boolean;
+}
+
+export type WorktreePolicy = CutWorktreePolicy | ConnectedWorktreePolicy;
 
 export interface ExecutionConfig {
   readonly pool?: string;
@@ -408,6 +442,7 @@ export interface Agents {
 }
 
 export type {
+  OpenWorktreeOptions,
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
@@ -460,7 +495,10 @@ export type SandboxHandle = Omit<Container, "row"> & {
 
 export interface Sandboxes {
   open(id: string): Promise<SandboxHandle>;
-  start(sandbox: SandboxDefinition | SandboxSpec): Promise<SandboxHandle>;
+  start(
+    sandbox: SandboxDefinition | SandboxSpec,
+    options?: SandboxStartOptions
+  ): Promise<SandboxHandle>;
 }
 
 export type ArtifactFileContent = string | Uint8Array | FileInput;

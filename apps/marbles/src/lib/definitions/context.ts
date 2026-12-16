@@ -1,3 +1,4 @@
+import { isSuspendSignal } from "@foundry/workflows/executable";
 import type { StepContext } from "@foundry/workflows/step";
 import { z } from "zod";
 import { ambient } from "~/lib/async-context";
@@ -10,6 +11,7 @@ import type {
   ArtifactVersion,
   FeedArtifactInput,
   FeedPostInput,
+  OpenWorktreeOptions,
   Question,
   RunArtifact,
   RunArtifactLink,
@@ -17,8 +19,11 @@ import type {
   SessionRef,
   WorkspaceHandle,
   WorkspaceWorktree,
+  WorktreeConnectTarget,
 } from "~/lib/definitions/types";
+import { withinDurableContext } from "~/lib/durable";
 import { executionArgs, executionContext } from "~/lib/durable/execution";
+import type { WorktreeEvent } from "~/lib/events/source";
 import {
   artifactMediaRef,
   FEED_INPUT_KIND,
@@ -33,7 +38,12 @@ import {
 } from "~/lib/runs/artifact";
 import { callingRun } from "~/lib/runs/calling";
 import type { RunEnvironment } from "~/lib/runs/environment";
-import type { Current, Frame, RunScope } from "~/lib/runs/scope";
+import {
+  type Current,
+  current as currentRunScope,
+  type Frame,
+  type RunScope,
+} from "~/lib/runs/scope";
 import {
   emptyRunStats,
   type RunStats,
@@ -224,6 +234,118 @@ export function borrowedWorktree(target: WorkspaceWorktree): WorkspaceWorktree {
 export function activeRunWorktree(): WorkspaceWorktree | null {
   const worktree = activeRunEnvironment()?.worktree ?? null;
   return worktree === null ? null : borrowedWorktree(worktree);
+}
+
+export function activeWorktreeEventEmitter():
+  | ((event: WorktreeEvent) => Promise<void>)
+  | undefined {
+  return ambient.currentRun.get()?.bindings.emitWorktreeEvent;
+}
+
+export async function emitActiveWorktreeEvent(
+  event: WorktreeEvent
+): Promise<boolean> {
+  const emit = activeWorktreeEventEmitter();
+  if (emit === undefined) {
+    return false;
+  }
+  await emit(event);
+  return true;
+}
+
+export async function connectActiveRunWorktree(
+  target: WorktreeConnectTarget,
+  options?: OpenWorktreeOptions
+): Promise<WorkspaceWorktree> {
+  requireExecution("worktree.connect()");
+  const env = activeRunEnvironment();
+  if (env === undefined) {
+    throw new Error(
+      "worktree.connect() requires an active run environment; call it inside a step or workflow"
+    );
+  }
+  const connected = await env.connectWorktree(target, options);
+  return borrowedWorktree(connected);
+}
+
+export async function withConnectedWorktree<T>(
+  target: WorktreeConnectTarget,
+  options: OpenWorktreeOptions | undefined,
+  body: (worktree: WorkspaceWorktree) => Promise<T> | T
+): Promise<T> {
+  requireExecution("worktree.connect()");
+  const store = ambient.currentRun.get();
+  if (store === undefined) {
+    throw new Error(
+      "worktree.connect() requires an active run; call it inside a step, schedule, monitor, or durable() block"
+    );
+  }
+  const createEnvironment = store.bindings.environment;
+  if (createEnvironment === undefined) {
+    throw new Error(
+      "worktree.connect() requires a configured run environment on the engine"
+    );
+  }
+  const { occurrence } = store.scope.claim(store.frame, "worktree.connect");
+  const parentEnv =
+    store.environment ??
+    ambient.currentWorkflow.get()?.environment ??
+    store.scope.environment;
+  const parentSandbox = parentEnv?.sandboxSpec ?? null;
+  const childEnv = createEnvironment({
+    config: {
+      ...(parentEnv === undefined ? {} : { sandbox: parentSandbox ?? false }),
+      worktree: {
+        connect: target,
+        ...(options?.sameRepository === undefined
+          ? {}
+          : { sameRepository: options.sameRepository }),
+      },
+    },
+    kind: "step",
+    name: "worktree.connect",
+    ...(parentEnv === undefined ? {} : { parent: parentEnv }),
+    path: [...store.frame.path, `$connect-${occurrence}`],
+    scope: store.scope,
+  });
+  await childEnv.prepare();
+  const connected = childEnv.worktree;
+  if (connected === null) {
+    await childEnv.dispose("failed").catch(() => undefined);
+    const label = typeof target === "string" ? target : target.root;
+    throw new Error(`worktree.connect() failed to connect to "${label}"`);
+  }
+  store.scope.registerEnvironment(childEnv);
+  const childStore: Current = {
+    ...store,
+    get cwd() {
+      return childEnv.cwd;
+    },
+    environment: childEnv,
+  };
+  const borrowed = borrowedWorktree(connected);
+  let outcome: "complete" | "failed" | "suspended" = "complete";
+  try {
+    return await currentRunScope.run(childStore, () =>
+      withinDurableContext(
+        [
+          "worktree.connect",
+          ...store.scope.durablePath(store.frame.path),
+          String(occurrence),
+        ],
+        () => Promise.resolve(body(borrowed))
+      )
+    );
+  } catch (error) {
+    outcome = isSuspendSignal(error) ? "suspended" : "failed";
+    throw error;
+  } finally {
+    if (outcome === "complete") {
+      await childEnv.dispose("complete");
+    } else {
+      await childEnv.dispose(outcome).catch(() => undefined);
+    }
+  }
 }
 
 export function activeRunSandboxConfigured(): boolean {
