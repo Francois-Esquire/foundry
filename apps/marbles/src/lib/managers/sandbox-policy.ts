@@ -6,7 +6,6 @@ import type {
   ImageSandbox,
   PersistentSandboxMeta,
   SandboxDefinition,
-  SandboxMount,
   SandboxSpec,
 } from "~/lib/definitions/types";
 import { current } from "~/lib/runs/scope";
@@ -88,13 +87,6 @@ export function isStrictAncestorPath(
   }
   const prefix = normalizedCandidate === "/" ? "/" : `${normalizedCandidate}/`;
   return normalizedDescendant.startsWith(prefix);
-}
-
-export function normalizeSandboxMount(mount: SandboxMount): SandboxMount {
-  if (typeof mount === "object" && "root" in mount) {
-    return { root: mount.root };
-  }
-  return mount;
 }
 
 function resolveMountPath(root: string, target: string): string {

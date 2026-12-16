@@ -10,6 +10,7 @@ import type {
 import { SandboxError } from "@foundry/sandbox";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import { SANDBOX_PERSISTENT } from "~/lib/definitions/handles";
+import { normalizeSandboxMount } from "~/lib/definitions/sandbox-mount";
 import type {
   SandboxDefinition,
   Sandboxes,
@@ -25,7 +26,6 @@ import {
   MOUNT_ACCESS_LABEL,
   type MountDirs,
   mountSource,
-  normalizeSandboxMount,
   PERSISTENT_ACCESS_LABEL,
   PERSISTENT_KEY_LABEL,
   PERSISTENT_MOUNT_LABEL,

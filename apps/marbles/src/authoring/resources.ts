@@ -24,6 +24,7 @@ import {
   requireRunArtifact,
 } from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
+import { normalizeSandboxMount } from "~/lib/definitions/sandbox-mount";
 import { normalizeSkills, skillSet } from "~/lib/definitions/skills";
 import type {
   Agent,
@@ -63,7 +64,6 @@ import {
   SESSIONS,
   WORKSPACES,
 } from "~/lib/events/source";
-import { normalizeSandboxMount } from "~/lib/managers/sandbox-policy";
 import { WORKSPACE_METHODS } from "~/lib/managers/workspace-methods";
 import {
   AMBIENT_ARTIFACT_RESOURCE,

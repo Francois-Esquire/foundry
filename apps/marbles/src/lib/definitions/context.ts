@@ -1,4 +1,3 @@
-import { isSuspendSignal } from "@foundry/workflows/executable";
 import type { StepContext } from "@foundry/workflows/step";
 import { z } from "zod";
 import { ambient } from "~/lib/async-context";
@@ -38,12 +37,7 @@ import {
 } from "~/lib/runs/artifact";
 import { callingRun } from "~/lib/runs/calling";
 import type { RunEnvironment } from "~/lib/runs/environment";
-import {
-  type Current,
-  current as currentRunScope,
-  type Frame,
-  type RunScope,
-} from "~/lib/runs/scope";
+import type { Current, Frame, RunScope } from "~/lib/runs/scope";
 import {
   emptyRunStats,
   type RunStats,
@@ -268,6 +262,15 @@ export async function connectActiveRunWorktree(
   return borrowedWorktree(connected);
 }
 
+function isSuspendError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "SuspendSignal" &&
+    "suspension" in error &&
+    "key" in error
+  );
+}
+
 export async function withConnectedWorktree<T>(
   target: WorktreeConnectTarget,
   options: OpenWorktreeOptions | undefined,
@@ -326,7 +329,7 @@ export async function withConnectedWorktree<T>(
   const borrowed = borrowedWorktree(connected);
   let outcome: "complete" | "failed" | "suspended" = "complete";
   try {
-    return await currentRunScope.run(childStore, () =>
+    return await ambient.currentRun.run(childStore, () =>
       withinDurableContext(
         [
           "worktree.connect",
@@ -337,7 +340,7 @@ export async function withConnectedWorktree<T>(
       )
     );
   } catch (error) {
-    outcome = isSuspendSignal(error) ? "suspended" : "failed";
+    outcome = isSuspendError(error) ? "suspended" : "failed";
     throw error;
   } finally {
     if (outcome === "complete") {
