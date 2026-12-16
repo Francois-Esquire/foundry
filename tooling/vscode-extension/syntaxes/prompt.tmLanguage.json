@@ -11,6 +11,37 @@
       "match": "(?<![^\\s(\\[{<\"',;`])@\"[^\"]+? \\(agent\\)\"",
       "name": "entity.name.tag.agent.prompt"
     },
+    "escaped-inline-shell": {
+      "match": "(?<![^\\s(\\[{<\"',;`])!\\\\`(?:(?!\\s*+(?:\\\\\\\\)*+\\\\`)[^`]*+(?<=\\\\)`|[^`]*+(?<!\\\\)`(?:[^`\\\\]|\\\\[^`])*+\\\\`)",
+      "name": "keyword.other.shell.prompt"
+    },
+    "escaped-variable": {
+      "match": "\\\\\\$\\{[A-Za-z_]\\w*\\}",
+      "name": "variable.other.constant.environment.prompt"
+    },
+    "file-mention": {
+      "match": "(?<![^\\s(\\[{<\"',;`])@(?:(?!\\$\\{)[^\\s`\"'])*?(?:(?!\\$\\{)[^\\s`\"'.,;:!?)\\]}>])(?=[.,;:!?)\\]}>]*(?:[\\s`\"']|\\$\\{|$))",
+      "name": "support.type.path.prompt"
+    },
+    "inline-shell": {
+      "match": "(?<![^\\s(\\[{<\"',;`])!`\\s*+[^\\s`][^`]*+`",
+      "name": "keyword.other.shell.prompt"
+    },
+    "slash-skill": {
+      "match": "(?<![^\\s(\\[{<\"',;`])/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/)",
+      "name": "entity.name.function.skill.prompt"
+    },
+    "variable": {
+      "match": "\\$\\{[A-Za-z_]\\w*\\}",
+      "name": "variable.other.constant.environment.prompt"
+    },
+    "antigravity-message": {
+      "patterns": [
+        {
+          "include": "#file-mention"
+        }
+      ]
+    },
     "claude-code-message": {
       "patterns": [
         {
@@ -60,18 +91,6 @@
         }
       ]
     },
-    "escaped-inline-shell": {
-      "match": "(?<![^\\s(\\[{<\"',;`])!\\\\`(?:(?!\\s*+(?:\\\\\\\\)*+\\\\`)[^`]*+(?<=\\\\)`|[^`]*+(?<!\\\\)`(?:[^`\\\\]|\\\\[^`])*+\\\\`)",
-      "name": "keyword.other.shell.prompt"
-    },
-    "escaped-variable": {
-      "match": "\\\\\\$\\{[A-Za-z_]\\w*\\}",
-      "name": "variable.other.constant.environment.prompt"
-    },
-    "file-mention": {
-      "match": "(?<![^\\s(\\[{<\"',;`])@(?:(?!\\$\\{)[^\\s`\"'])*?(?:(?!\\$\\{)[^\\s`\"'.,;:!?)\\]}>])(?=[.,;:!?)\\]}>]*(?:[\\s`\"']|\\$\\{|$))",
-      "name": "support.type.path.prompt"
-    },
     "foundry-message": {
       "patterns": [
         {
@@ -94,9 +113,50 @@
         }
       ]
     },
-    "inline-shell": {
-      "match": "(?<![^\\s(\\[{<\"',;`])!`\\s*+[^\\s`][^`]*+`",
-      "name": "keyword.other.shell.prompt"
+    "foundry-template": {
+      "patterns": [
+        {
+          "include": "#foundry-message"
+        },
+        {
+          "include": "#variable"
+        },
+        {
+          "include": "#inline-shell"
+        }
+      ]
+    },
+    "grok-message": {
+      "patterns": [
+        {
+          "include": "#file-mention"
+        }
+      ]
+    },
+    "opencode-message": {
+      "patterns": [
+        {
+          "match": "(?<![^\\s(\\[{<\"',;`])@(?:explore|general)(?=[.,;:!?)\\]}>\"'`]*(?:\\s|\\$\\{|$))",
+          "name": "entity.name.tag.agent.prompt"
+        },
+        {
+          "include": "#file-mention"
+        },
+        {
+          "match": "(?<![^\\s(\\[{<\"',;`])\\$(?:ARGUMENTS(?![\\w\\[])|\\d+(?!\\w))",
+          "name": "variable.parameter.argument.prompt"
+        }
+      ]
+    },
+    "opencode-template": {
+      "patterns": [
+        {
+          "include": "#opencode-message"
+        },
+        {
+          "include": "#inline-shell"
+        }
+      ]
     },
     "pi-message": {
       "patterns": [
@@ -104,18 +164,10 @@
           "include": "#file-mention"
         },
         {
-          "match": "(?<![^\\s(\\[{<\"',;`])\\$(?:@|\\d+(?!\\w))",
+          "match": "(?<![^\\s(\\[{<\"',;`])\\$(?:ARGUMENTS(?![\\w\\[])|@|\\d+(?!\\w))",
           "name": "variable.parameter.argument.prompt"
         }
       ]
-    },
-    "slash-skill": {
-      "match": "(?<![^\\s(\\[{<\"',;`])/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/)",
-      "name": "entity.name.function.skill.prompt"
-    },
-    "variable": {
-      "match": "\\$\\{[A-Za-z_]\\w*\\}",
-      "name": "variable.other.constant.environment.prompt"
     }
   },
   "scopeName": "text.prompt"

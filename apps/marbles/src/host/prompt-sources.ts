@@ -2,10 +2,12 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import {
+  type Dialect,
   namesSource,
   type PromptNames,
   type PromptSource,
 } from "@foundry/prompts";
+import { STOCK_DIALECT_LIST } from "@foundry/prompts/providers";
 import type { PromptSourcesResolver } from "~/lib/managers/agents";
 import { discoverSkillNames } from "./skills";
 
@@ -13,12 +15,29 @@ interface PromptSourceRoots {
   readonly home: string;
 }
 
-const HOME_AGENT_DIRS = [".agents/agents", ".claude/agents"];
-const WORKSPACE_AGENT_DIRS = [".agents/agents", ".claude/agents"];
-const HOME_COMMAND_DIRS = [".claude/commands"];
-const WORKSPACE_COMMAND_DIRS = [".claude/commands"];
-const HOME_TEMPLATE_DIRS = [".codex/prompts", ".pi/agent/prompts"];
-const WORKSPACE_TEMPLATE_DIRS = [".codex/prompts", ".pi/prompts"];
+function collectDirs(
+  kind: "agents" | "commands" | "templates",
+  scope: "home" | "workspace",
+  defaults: readonly string[]
+): readonly string[] {
+  return [
+    ...new Set([
+      ...defaults,
+      ...STOCK_DIALECT_LIST.flatMap(
+        (dialect) => dialect.locations[kind]?.[scope] ?? []
+      ),
+    ]),
+  ];
+}
+
+const HOME_AGENT_DIRS = collectDirs("agents", "home", [".agents/agents"]);
+const WORKSPACE_AGENT_DIRS = collectDirs("agents", "workspace", [
+  ".agents/agents",
+]);
+const HOME_COMMAND_DIRS = collectDirs("commands", "home", []);
+const WORKSPACE_COMMAND_DIRS = collectDirs("commands", "workspace", []);
+const HOME_TEMPLATE_DIRS = collectDirs("templates", "home", []);
+const WORKSPACE_TEMPLATE_DIRS = collectDirs("templates", "workspace", []);
 const MARKDOWN_EXT = /\.md$/i;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const NAME_FIELD = /^name\s*:\s*(.+?)\s*$/m;
@@ -107,11 +126,20 @@ async function walkCommands(
 
 async function discoverCommandNames(
   home: string,
-  workspace: string
+  workspace: string,
+  dialect?: Dialect
 ): Promise<ReadonlySet<string>> {
+  const homeDirs =
+    dialect === undefined
+      ? HOME_COMMAND_DIRS
+      : (dialect.locations.commands?.home ?? []);
+  const workspaceDirs =
+    dialect === undefined
+      ? WORKSPACE_COMMAND_DIRS
+      : (dialect.locations.commands?.workspace ?? []);
   const dirs = [
-    ...HOME_COMMAND_DIRS.map((dir) => resolve(home, dir)),
-    ...WORKSPACE_COMMAND_DIRS.map((dir) => resolve(workspace, dir)),
+    ...homeDirs.map((dir) => resolve(home, dir)),
+    ...workspaceDirs.map((dir) => resolve(workspace, dir)),
   ];
   const names = new Set<string>();
   for (const dir of dirs) {
@@ -192,11 +220,11 @@ function fileExists(cwd: string, target: string): boolean {
 export function workspacePromptSources(
   roots: PromptSourceRoots
 ): PromptSourcesResolver {
-  return async ({ cwd, sandbox }): Promise<PromptSource> => {
+  return async ({ cwd, dialect, sandbox }): Promise<PromptSource> => {
     const [skills, agents, commands, templates, mcp] = await Promise.all([
       discoverSkillNames({ home: roots.home, workspace: cwd }),
       discoverAgentNames(roots.home, cwd),
-      discoverCommandNames(roots.home, cwd),
+      discoverCommandNames(roots.home, cwd, dialect),
       discoverTemplateNames(roots.home, cwd),
       discoverMcpNames(cwd),
     ]);

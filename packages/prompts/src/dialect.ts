@@ -17,6 +17,19 @@ export type FallbackRenderer = (
   context: WriteContext
 ) => string;
 
+export interface ScopedLocations {
+  readonly home?: readonly string[];
+  readonly workspace?: readonly string[];
+}
+
+export interface DialectLocations {
+  readonly agents?: ScopedLocations;
+  readonly commands?: ScopedLocations;
+  readonly skills?: ScopedLocations;
+  readonly templateFiles?: readonly RegExp[];
+  readonly templates?: ScopedLocations;
+}
+
 export interface DialectSpec {
   readonly fallback?:
     | FallbackRenderer
@@ -24,6 +37,7 @@ export interface DialectSpec {
   readonly id: string;
   readonly known?: PromptNames;
   readonly label: string;
+  readonly locations?: DialectLocations;
   readonly notations: readonly Notation[];
   readonly prose?: boolean;
 }
@@ -77,6 +91,7 @@ export class Dialect {
   readonly id: string;
   readonly known: PromptNames;
   readonly label: string;
+  readonly locations: DialectLocations;
   readonly notations: readonly Notation[];
   readonly prose: boolean;
   private readonly byId: ReadonlyMap<string, Notation>;
@@ -85,6 +100,7 @@ export class Dialect {
   constructor(spec: DialectSpec) {
     this.id = spec.id;
     this.label = spec.label;
+    this.locations = spec.locations ?? {};
     this.notations = spec.notations;
     this.known = spec.known ?? {};
     this.builtins = namesSource(this.known);

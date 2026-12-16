@@ -33,6 +33,7 @@ interface RenderedPromptFields {
   readonly authoring?: readonly Diagnostic[];
   readonly dialect: Dialect;
   readonly fallbacks?: readonly Interpolated[];
+  readonly hostSources?: PromptSource;
   readonly siblings?: readonly Dialect[];
   readonly sources: PromptSource;
   readonly surface: Surface;
@@ -49,6 +50,7 @@ export class RenderedPrompt {
   readonly tokens: readonly Token[];
   private readonly authoring: readonly Diagnostic[];
   private readonly fallbacks: readonly Interpolated[];
+  private readonly hostSources: PromptSource | undefined;
   private readonly siblings: readonly Dialect[];
   private readonly sources: PromptSource;
   private readings: ReadonlyMap<Dialect, readonly Token[]> | undefined;
@@ -57,6 +59,7 @@ export class RenderedPrompt {
     const symbols = fields.symbols ?? [];
     this.dialect = fields.dialect;
     this.fallbacks = fields.fallbacks ?? [];
+    this.hostSources = fields.hostSources;
     this.siblings = fields.siblings ?? [];
     this.sources = fields.sources;
     this.surface = fields.surface;
@@ -92,6 +95,18 @@ export class RenderedPrompt {
   }
 
   private siblingReadings(): ReadonlyMap<Dialect, readonly Token[]> {
+    if (this.hostSources !== undefined) {
+      const { hostSources } = this;
+      return new Map(
+        this.siblings.map((sibling) => [
+          sibling,
+          new Parser(
+            sibling,
+            layered([sibling.builtins, hostSources])
+          ).tokenize(this.text),
+        ])
+      );
+    }
     this.readings ??= new Map(
       this.siblings.map((sibling) => [
         sibling,
@@ -226,15 +241,17 @@ export class Prompt {
     options: RenderOptions = {}
   ): RenderedPrompt {
     const surface = options.surface ?? "message";
-    const layers: PromptSource[] = [dialect.builtins];
+    let hostSources: PromptSource | undefined;
     if (options.sources !== undefined) {
-      layers.push(
-        isSource(options.sources)
-          ? options.sources
-          : namesSource(options.sources)
-      );
+      hostSources = isSource(options.sources)
+        ? options.sources
+        : namesSource(options.sources);
     }
-    const sources = layered(layers);
+    const sources = layered(
+      hostSources === undefined
+        ? [dialect.builtins]
+        : [dialect.builtins, hostSources]
+    );
     const { diagnostics, fallbacks, symbols, text } = renderSegments(
       dialect,
       this.segments
@@ -246,6 +263,7 @@ export class Prompt {
       authoring: diagnostics,
       dialect,
       fallbacks,
+      ...(hostSources === undefined ? {} : { hostSources }),
       siblings,
       sources,
       surface,

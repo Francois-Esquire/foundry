@@ -58,6 +58,7 @@ function foreignNotation(
 ): Diagnostic[] {
   const found: Diagnostic[] = [];
   let read: Readings | undefined;
+  let builtinSpans: SpanSet | undefined;
   for (const [sibling, tokens] of context.siblings) {
     for (const token of tokens) {
       if (!("reference" in token)) {
@@ -73,7 +74,11 @@ function foreignNotation(
         continue;
       }
       read ??= ownReadings(own);
-      if (readsTheSame(read, token.span, reference)) {
+      builtinSpans ??= ownBuiltinSpans(own, context.dialect);
+      if (
+        readsTheSame(read, token.span, reference) ||
+        builtinSpans.overlaps(token.span)
+      ) {
         continue;
       }
       const right = context.dialect.write({
@@ -131,6 +136,23 @@ function readsTheSame(
   return (
     read.get(reference.kind)?.get(nameOf(reference))?.overlaps(span) ?? false
   );
+}
+
+function ownBuiltinSpans(own: readonly Token[], dialect: Dialect): SpanSet {
+  const spans: Span[] = [];
+  for (const token of own) {
+    if (!("reference" in token)) {
+      continue;
+    }
+    const name = nameOf(token.reference);
+    if (
+      name !== undefined &&
+      dialect.builtins.has(token.reference.kind, name)
+    ) {
+      spans.push(token.span);
+    }
+  }
+  return new SpanSet(spans);
 }
 
 function dedupe(diagnostics: readonly Diagnostic[]): Diagnostic[] {

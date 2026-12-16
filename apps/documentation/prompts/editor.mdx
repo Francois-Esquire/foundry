@@ -1,6 +1,6 @@
 ---
 title: Editor support
-description: Highlight skills, agents, files, commands, and variables referenced in Claude Code, Codex, and Pi prompts inside VS Code with Foundry Prompts.
+description: Highlight skills, agents, files, commands, and variables referenced across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, and OpenCode prompts inside VS Code with Foundry Prompts.
 ---
 
 The Foundry Prompts extension for VS Code colours each thing a prompt
@@ -105,20 +105,22 @@ markdown, such as a README, is not highlighted at all.
 
 ## What each harness reads
 
-| Reference | Claude Code | Codex | Pi |
-| --- | --- | --- | --- |
-| Skill | `/code-review` | `$code-review` | `/skill:code-review`, opening the message |
-| Built-in command | `/clear`, opening the message | `/review`, opening the message | `/compact`, opening the message |
-| Prompt template | | `/prompts:draft`, opening the message | `/draft`, opening the message |
-| File | `@src/auth` | `@src/auth` | `@src/auth` |
-| Agent | `@"security (agent)"` | | |
-| Argument | `$ARGUMENTS`, `$ARGUMENTS[0]`, `$0`, `$name` | `$ARGUMENTS`, `$1`, `$FILE` | `$1`, `$@` |
-| Harness variable | `${CLAUDE_SKILL_DIR}` | | |
-| Shell | `` !`git status` `` | `!git status`, as the whole message | `!git status`, as the whole message |
+| Reference | Claude Code | Codex | Pi | Antigravity | Grok | Hermes | OpenCode |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Skill | `/code-review` | `$code-review` | `/skill:code-review`, opening | | `/code-review`, opening | `/code-review`, opening | |
+| Built-in command | `/clear`, opening | `/review`, opening | `/compact`, opening | `/planning`, opening | `/plan`, opening | `/compress`, opening | `/compact`, opening |
+| Prompt template | | `/prompts:draft`, opening | `/draft`, opening | | | | `/draft`, opening |
+| File | `@src/auth` | `@src/auth` | `@src/auth` | `@src/auth` | `@src/auth` | | `@src/auth` |
+| Agent | `@"security (agent)"` | | | | | | `@explore`, `@general`, known `@agent` |
+| Argument | `$ARGUMENTS`, `$ARGUMENTS[0]`, `$0`, `$name` | `$ARGUMENTS`, `$1`, `$FILE` | `$1`, `$@`, `$ARGUMENTS` | | | | `$ARGUMENTS`, `$1` |
+| Harness variable | `${CLAUDE_SKILL_DIR}` | | | | | | |
+| Shell | `` !`git status` `` (template); `!git status`, opening | `!git status`, opening | `!git status`, `!!git status`, opening | `!git status`, opening | | | `` !`git diff` `` (template); `!git diff`, opening |
 
 A command only counts when it opens the message. Later in the text,
-`/review` is a skill in Claude Code and plain text in Codex. Codex escapes a
-literal dollar sign as `$$`.
+`/review` is a skill in Claude Code and plain text in Codex, Antigravity,
+Grok, Hermes, OpenCode, and Pi. Codex escapes a literal dollar sign as `$$`.
+Where a harness has no native notation for a reference, rendering falls back
+to semantic prose (such as `skill "code-review"` or `` `src/auth` ``).
 
 ## Colours
 

@@ -1,8 +1,6 @@
 ---
 import { type Prompt, prompt } from "@foundry/prompts";
-import { claudeCode } from "@foundry/prompts/providers/claude-code";
-import { codex } from "@foundry/prompts/providers/codex";
-import { pi } from "@foundry/prompts/providers/pi";
+import { STOCK_DIALECTS } from "@foundry/prompts/providers";
 import { promptInk } from "./prompt-ink";
 
 interface Props {
@@ -14,9 +12,17 @@ const request =
   (Astro.props.withAgent
     ? prompt`$review-checklist @src/cart.ts and ask @"reviewer (agent)".`
     : prompt`$review-checklist @src/cart.ts`);
-const versions = [claudeCode, codex, pi].map((dialect) => ({
+const versions = [
+  STOCK_DIALECTS.claude,
+  STOCK_DIALECTS.codex,
+  STOCK_DIALECTS.pi,
+  STOCK_DIALECTS.antigravity,
+  STOCK_DIALECTS.grok,
+  STOCK_DIALECTS.hermes,
+  STOCK_DIALECTS.opencode,
+].map((dialect) => ({
   label: dialect.label,
-  tokens: request.render(dialect).tokens,
+  tokens: request.render(dialect, { sources: { agent: ["reviewer"] } }).tokens,
 }));
 ---
 <fieldset class="dialects">
@@ -35,21 +41,23 @@ const versions = [claudeCode, codex, pi].map((dialect) => ({
 <style>
 .dialects {
   display:grid;
-  grid-template-columns:auto auto auto 1fr;
-  column-gap:clamp(16px,2vw,30px);
+  grid-template-columns:repeat(7,auto) 1fr;
+  column-gap:clamp(14px,1.8vw,26px);
   min-width:0;
   padding:0;
   margin:18px 0;
   border:none;
+  overflow-x:auto;
 }
 legend,input {position:absolute;clip-path:inset(50%);width:1px;height:1px;}
 label {display:contents;}
 label > span {
   grid-row:1;
   padding-block:12px;
-  font: italic clamp(20px,1.7vw,27px) / 1.15 var(--book);
+  font: italic clamp(18px,1.5vw,24px) / 1.15 var(--book);
   color:var(--muted);
   cursor:pointer;
+  white-space:nowrap;
 }
 input:checked + span, label > span:hover {color:var(--ink);text-decoration:underline;text-underline-offset:6px;text-decoration-thickness:1px;}
 input:focus-visible + span {outline:2px solid;outline-offset:3px;}

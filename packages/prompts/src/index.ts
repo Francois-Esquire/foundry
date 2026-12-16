@@ -13,12 +13,19 @@ export type {
   DiagnosticCode,
   DiagnosticSeverity,
 } from "./diagnose";
-export type { DialectSpec, FallbackRenderer, WriteContext } from "./dialect";
+export type {
+  DialectLocations,
+  DialectSpec,
+  FallbackRenderer,
+  ScopedLocations,
+  WriteContext,
+} from "./dialect";
 export { Dialect, direct, foundry, proseFallback } from "./dialect";
 export { HIGHLIGHT_SCOPES } from "./highlight";
 export type { Interpolation, PromptSegment } from "./interpolate";
 export type {
   AgentMentionSpec,
+  BareAgentMentionSpec,
   EscapeSpec,
   InvocationSpec,
   MatchContext,

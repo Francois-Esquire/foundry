@@ -5,6 +5,7 @@ import {
   antigravityProvider,
   isAntigravityOAuthMethod,
 } from "@foundry/models/providers/antigravity";
+import { antigravity as antigravityDialect } from "@foundry/prompts/providers/antigravity";
 import { antigravity as antigravityUsage } from "@foundry/usage/providers/antigravity";
 import { z } from "zod";
 import {
@@ -103,6 +104,7 @@ export const antigravity = configurableProvider<AntigravitySettings>(
         { textGenerator }
       );
       return {
+        dialect: antigravityDialect,
         execution: {
           ...(settings.apiKey !== undefined && account.apiKey !== undefined
             ? { apiKey: account.apiKey }

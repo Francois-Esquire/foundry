@@ -3,14 +3,19 @@
   "displayName": "Foundry Prompts",
   "version": "0.0.1",
   "private": true,
-  "description": "Highlights what a prompt references (skills, agents, files, arguments, commands) inside prompts tags and Claude skill files.",
+  "description": "Highlights what a prompt references (skills, agents, files, arguments, commands, shell) across Foundry's prompt dialects and skill files.",
   "categories": [
     "Programming Languages"
   ],
   "keywords": [
     "prompts",
+    "antigravity",
     "claude",
     "codex",
+    "grok",
+    "hermes",
+    "opencode",
+    "pi",
     "syntax highlighting"
   ],
   "homepage": "https://francois-esquire.github.io/foundry/prompts/editor",
@@ -87,6 +92,84 @@
         "injectTo": [
           "text.html.markdown.prompt"
         ]
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "scopes": {
+          "promptAgent": [
+            "entity.name.tag.agent.prompt"
+          ],
+          "promptArgument": [
+            "variable.parameter.argument.prompt"
+          ],
+          "promptCommand": [
+            "keyword.control.command.prompt"
+          ],
+          "promptEscape": [
+            "constant.character.escape.prompt"
+          ],
+          "promptFile": [
+            "support.type.path.prompt"
+          ],
+          "promptMcp": [
+            "entity.name.tag.mcp.prompt"
+          ],
+          "promptShell": [
+            "keyword.other.shell.prompt"
+          ],
+          "promptSkill": [
+            "entity.name.function.skill.prompt"
+          ],
+          "promptTemplate": [
+            "entity.name.function.template.prompt"
+          ],
+          "promptVariable": [
+            "variable.other.constant.environment.prompt"
+          ]
+        }
+      }
+    ],
+    "semanticTokenTypes": [
+      {
+        "id": "promptAgent",
+        "description": "Prompt agent reference"
+      },
+      {
+        "id": "promptArgument",
+        "description": "Prompt argument placeholder"
+      },
+      {
+        "id": "promptCommand",
+        "description": "Prompt harness command"
+      },
+      {
+        "id": "promptEscape",
+        "description": "Prompt escape sequence"
+      },
+      {
+        "id": "promptFile",
+        "description": "Prompt file reference"
+      },
+      {
+        "id": "promptMcp",
+        "description": "Prompt MCP server reference"
+      },
+      {
+        "id": "promptShell",
+        "description": "Prompt shell expression"
+      },
+      {
+        "id": "promptSkill",
+        "description": "Prompt skill reference"
+      },
+      {
+        "id": "promptTemplate",
+        "description": "Prompt template reference"
+      },
+      {
+        "id": "promptVariable",
+        "description": "Prompt harness variable"
       }
     ]
   },

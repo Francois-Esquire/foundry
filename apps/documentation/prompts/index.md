@@ -1,6 +1,6 @@
 ---
 title: Prompts
-description: Author portable prompts with @foundry.sh/marbles and the prompt tag, or render and check Claude Code, Codex, and Pi dialects via @foundry/prompts.
+description: Author portable prompts with @foundry.sh/marbles and the prompt tag, or render and check dialects for Claude Code, Codex, Pi, Antigravity, Grok, Hermes, and OpenCode via @foundry/prompts.
 sidebar:
   label: Introduction
 ---
@@ -8,10 +8,13 @@ sidebar:
 Use the `prompt` tag in `@foundry.sh/marbles` to write one prompt that can refer to skills, files, and other agents across providers.
 
 Each harness uses its own notation: Claude Code invokes a skill as `/name`,
-Codex mentions one as `$name`, Pi loads one as `/skill:name`, and direct API
-models read semantic prose (`skill "name"`, `` `src/auth` ``). All three CLI
-harnesses mention a file as `@path`, and Claude Code mentions an agent as
-`@"name (agent)"`.
+Codex mentions one as `$name`, Pi loads one as `/skill:name`, Grok and Hermes
+open a message with `/name`, and harnesses without an inline skill sigil
+(Antigravity, OpenCode, and direct API models) read semantic prose
+(`skill "name"`). File references render as `@path` across file-aware harnesses
+and as backticked prose (`` `src/auth` ``) on Hermes and direct API models.
+Agents render as `@"name (agent)"` in Claude Code, `@name` in OpenCode, and
+semantic prose (`agent "name"`) elsewhere.
 
 ## Portable prompts in Marbles
 
@@ -44,7 +47,8 @@ export const reviewer = agent({
 ```
 
 When a Marbles session opens and resolves its provider, Marbles renders the
-`Prompt` automatically for Claude Code, Codex, Pi, or direct API models. Nested
+`Prompt` automatically for Claude Code, Codex, Pi, Antigravity, Grok, Hermes,
+OpenCode, or direct API models. Nested
 prompts (`prompt\`${header}\\n${body}\``) compose without flattening inner
 references. See [Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills)
 for skill discovery and agent session integration.
@@ -54,8 +58,10 @@ for skill discovery and agent session integration.
 Marbles bundles `@foundry/prompts`, a private workspace package in the Foundry repository. Its
 Web-standard root entry exports `prompt`, `direct`, `assemble`, `ref`, `Parser`,
 `HIGHLIGHT_SCOPES`, and `check`, while stock harness dialects live at opt-in
-provider subpaths (`@foundry/prompts/providers/claude-code`,
-`@foundry/prompts/providers/codex`, and `@foundry/prompts/providers/pi`).
+provider subpaths (`@foundry/prompts/providers/antigravity`,
+`@foundry/prompts/providers/claude-code`, `@foundry/prompts/providers/codex`,
+`@foundry/prompts/providers/grok`, `@foundry/prompts/providers/hermes`,
+`@foundry/prompts/providers/opencode`, and `@foundry/prompts/providers/pi`).
 
 Render an immutable `Prompt` against any dialect or inspect its parsed
 references directly:
