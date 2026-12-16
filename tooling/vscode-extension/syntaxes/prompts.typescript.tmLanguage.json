@@ -3,6 +3,12 @@
   "injectionSelector": "L:source -comment -(string -meta.embedded)",
   "patterns": [
     {
+      "include": "#antigravity-template"
+    },
+    {
+      "include": "#antigravity-call"
+    },
+    {
       "include": "#claude-code-template"
     },
     {
@@ -21,6 +27,24 @@
       "include": "#foundry-call"
     },
     {
+      "include": "#grok-template"
+    },
+    {
+      "include": "#grok-call"
+    },
+    {
+      "include": "#hermes-template"
+    },
+    {
+      "include": "#hermes-call"
+    },
+    {
+      "include": "#opencode-template"
+    },
+    {
+      "include": "#opencode-call"
+    },
+    {
       "include": "#pi-template"
     },
     {
@@ -31,6 +55,102 @@
     "escape": {
       "match": "\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|u[0-9A-Fa-f]{4}|.)",
       "name": "constant.character.escape.ts"
+    },
+    "antigravity-template": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(antigravity)\\s*(`)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.tagged-template.ts"
+        },
+        "3": {
+          "name": "string.template.ts punctuation.definition.string.template.begin.ts"
+        }
+      },
+      "contentName": "string.template.ts meta.prompt.antigravity",
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "string.template.ts punctuation.definition.string.template.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:agents|btw|clear|codesearch|compact|config|exit|fast|goal|grill-me|help|hooks|learn|mcp|model|plan|planning|quit|rewind|schedule|settings|skills|swarm|tasks|teamwork-preview|undo)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))*(?!\\$\\{)[^\\s`])(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "source.ts#template-substitution-element"
+        },
+        {
+          "include": "text.prompt#antigravity-message"
+        }
+      ]
+    },
+    "antigravity-call": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(antigravity)\\s*(\\()\\s*([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.ts"
+        },
+        "3": {
+          "name": "meta.brace.round.ts"
+        },
+        "4": {
+          "name": "string.quoted.ts punctuation.definition.string.begin.ts"
+        }
+      },
+      "contentName": "string.quoted.ts meta.prompt.antigravity",
+      "end": "\\4",
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.ts punctuation.definition.string.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:agents|btw|clear|codesearch|compact|config|exit|fast|goal|grill-me|help|hooks|learn|mcp|model|plan|planning|quit|rewind|schedule|settings|skills|swarm|tasks|teamwork-preview|undo)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))*(?!\\$\\{)[^\\s\"'])(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "text.prompt#antigravity-message"
+        }
+      ]
     },
     "claude-code-template": {
       "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(claude)\\s*(`)",
@@ -60,6 +180,14 @@
             }
           },
           "match": "\\G\\s*(/(?:add-dir|agents|clear|compact|config|context|cost|doctor|exit|export|fast|help|hooks|init|login|logout|mcp|memory|model|permissions|plugin|pr-comments|resume|review|rewind|status|terminal-setup|usage|vim)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))*(?!\\$\\{)[^\\s`])(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
         },
         {
           "include": "text.prompt#escaped-variable"
@@ -109,6 +237,14 @@
             }
           },
           "match": "\\G\\s*(/(?:add-dir|agents|clear|compact|config|context|cost|doctor|exit|export|fast|help|hooks|init|login|logout|mcp|memory|model|permissions|plugin|pr-comments|resume|review|rewind|status|terminal-setup|usage|vim)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))*(?!\\$\\{)[^\\s\"'])(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
         },
         {
           "include": "text.prompt#variable"
@@ -167,7 +303,7 @@
               "name": "keyword.other.shell.prompt"
             }
           },
-          "match": "\\G\\s*(!(?!`)(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))*(?!\\$\\{)[^\\s`])(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
         },
         {
           "include": "#escape"
@@ -226,7 +362,7 @@
               "name": "keyword.other.shell.prompt"
             }
           },
-          "match": "\\G\\s*(!(?!`)(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))*(?!\\$\\{)[^\\s\"'])(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
         },
         {
           "include": "#escape"
@@ -283,7 +419,7 @@
       ]
     },
     "foundry-call": {
-      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(prompt)\\s*(\\()\\s*([\"'])",
+      "begin": "(?:\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)|\\b)(prompt)\\s*(\\()\\s*([\"'])",
       "beginCaptures": {
         "1": {
           "name": "variable.other.object.ts"
@@ -325,6 +461,310 @@
         },
         {
           "include": "text.prompt#foundry-message"
+        }
+      ]
+    },
+    "grok-template": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(grok)\\s*(`)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.tagged-template.ts"
+        },
+        "3": {
+          "name": "string.template.ts punctuation.definition.string.template.begin.ts"
+        }
+      },
+      "contentName": "string.template.ts meta.prompt.grok",
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "string.template.ts punctuation.definition.string.template.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:ask|automate|clear|compact|context|create-rule|create-skill|create-subagent|help|mcp|migrate-to-skills|model|new|plan|rules|skills|summarize)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.skill.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "source.ts#template-substitution-element"
+        },
+        {
+          "include": "text.prompt#grok-message"
+        }
+      ]
+    },
+    "grok-call": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(grok)\\s*(\\()\\s*([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.ts"
+        },
+        "3": {
+          "name": "meta.brace.round.ts"
+        },
+        "4": {
+          "name": "string.quoted.ts punctuation.definition.string.begin.ts"
+        }
+      },
+      "contentName": "string.quoted.ts meta.prompt.grok",
+      "end": "\\4",
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.ts punctuation.definition.string.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:ask|automate|clear|compact|context|create-rule|create-skill|create-subagent|help|mcp|migrate-to-skills|model|new|plan|rules|skills|summarize)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.skill.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "text.prompt#grok-message"
+        }
+      ]
+    },
+    "hermes-template": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(hermes)\\s*(`)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.tagged-template.ts"
+        },
+        "3": {
+          "name": "string.template.ts punctuation.definition.string.template.begin.ts"
+        }
+      },
+      "contentName": "string.template.ts meta.prompt.hermes",
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "string.template.ts punctuation.definition.string.template.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:clear|commands|compress|help|learn|memory|model|new|skills|stop)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.skill.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "source.ts#template-substitution-element"
+        }
+      ]
+    },
+    "hermes-call": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(hermes)\\s*(\\()\\s*([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.ts"
+        },
+        "3": {
+          "name": "meta.brace.round.ts"
+        },
+        "4": {
+          "name": "string.quoted.ts punctuation.definition.string.begin.ts"
+        }
+      },
+      "contentName": "string.quoted.ts meta.prompt.hermes",
+      "end": "\\4",
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.ts punctuation.definition.string.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:clear|commands|compress|help|learn|memory|model|new|skills|stop)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.skill.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "include": "#escape"
+        }
+      ]
+    },
+    "opencode-template": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(opencode)\\s*(`)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.tagged-template.ts"
+        },
+        "3": {
+          "name": "string.template.ts punctuation.definition.string.template.begin.ts"
+        }
+      },
+      "contentName": "string.template.ts meta.prompt.opencode",
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "string.template.ts punctuation.definition.string.template.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:compact|connect|details|editor|exit|export|help|init|models|new|redo|sessions|share|status|themes|thinking|undo)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.template.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))*(?!\\$\\{)[^\\s`])(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
+        },
+        {
+          "include": "text.prompt#escaped-inline-shell"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "source.ts#template-substitution-element"
+        },
+        {
+          "include": "text.prompt#opencode-message"
+        }
+      ]
+    },
+    "opencode-call": {
+      "begin": "\\b((?:[$_A-Za-z][$\\w]*\\s*\\??\\.\\s*)+)(opencode)\\s*(\\()\\s*([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.object.ts"
+        },
+        "2": {
+          "name": "entity.name.function.ts"
+        },
+        "3": {
+          "name": "meta.brace.round.ts"
+        },
+        "4": {
+          "name": "string.quoted.ts punctuation.definition.string.begin.ts"
+        }
+      },
+      "contentName": "string.quoted.ts meta.prompt.opencode",
+      "end": "\\4",
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.ts punctuation.definition.string.end.ts"
+        }
+      },
+      "patterns": [
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.control.command.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?:compact|connect|details|editor|exit|export|help|init|models|new|redo|sessions|share|status|themes|thinking|undo)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "entity.name.function.template.prompt"
+            }
+          },
+          "match": "\\G\\s*(/(?>[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?(?::[A-Za-z0-9](?:[\\w-]*[A-Za-z0-9])?)*)(?!/))"
+        },
+        {
+          "captures": {
+            "1": {
+              "name": "keyword.other.shell.prompt"
+            }
+          },
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))*(?!\\$\\{)[^\\s\"'])(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
+        },
+        {
+          "include": "text.prompt#inline-shell"
+        },
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "text.prompt#opencode-message"
         }
       ]
     },
@@ -379,7 +819,7 @@
               "name": "keyword.other.shell.prompt"
             }
           },
-          "match": "\\G\\s*(!(?!`)(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))*(?!\\$\\{)[^\\s`])(?:(?!\\$\\{)(?:[^`\\\\]|\\\\.))+)"
         },
         {
           "include": "#escape"
@@ -446,7 +886,7 @@
               "name": "keyword.other.shell.prompt"
             }
           },
-          "match": "\\G\\s*(!(?!`)(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
+          "match": "\\G\\s*(!(?!\\\\?`)(?=(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))*(?!\\$\\{)[^\\s\"'])(?:(?!\\$\\{)(?:[^\"'\\\\]|\\\\.))+)"
         },
         {
           "include": "#escape"

@@ -129,6 +129,7 @@ import {
 
 interface WorkspacePromptContext {
   readonly cwd: string;
+  readonly dialect?: Dialect;
   readonly sandbox?: boolean;
 }
 
@@ -1082,9 +1083,10 @@ async function openBuilt<OUTPUT extends Output.Output>(
       ? undefined
       : resolveTurnLimit(options.maxTurns, turnLimitMode(resolution));
   const cwd = sessionCwd(site, options);
+  const dialect = dialectFor(deps, resolution.provider);
   const [resolvedSkills, workspaceSources] = await Promise.all([
     deps.skills(definition.skills, cwd),
-    deps.promptSources?.({ cwd, sandbox: Boolean(options.sandbox) }),
+    deps.promptSources?.({ cwd, dialect, sandbox: Boolean(options.sandbox) }),
   ]);
   const compile = promptCompiler(deps, resolution.provider, {
     explicitSkills: definition.skills !== undefined,

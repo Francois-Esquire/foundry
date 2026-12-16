@@ -16,6 +16,16 @@
       "import": "./src/grammar.ts",
       "default": "./src/grammar.ts"
     },
+    "./providers": {
+      "types": "./src/providers/index.ts",
+      "import": "./src/providers/index.ts",
+      "default": "./src/providers/index.ts"
+    },
+    "./providers/antigravity": {
+      "types": "./src/providers/antigravity.ts",
+      "import": "./src/providers/antigravity.ts",
+      "default": "./src/providers/antigravity.ts"
+    },
     "./providers/claude-code": {
       "types": "./src/providers/claude-code.ts",
       "import": "./src/providers/claude-code.ts",
@@ -25,6 +35,21 @@
       "types": "./src/providers/codex.ts",
       "import": "./src/providers/codex.ts",
       "default": "./src/providers/codex.ts"
+    },
+    "./providers/grok": {
+      "types": "./src/providers/grok.ts",
+      "import": "./src/providers/grok.ts",
+      "default": "./src/providers/grok.ts"
+    },
+    "./providers/hermes": {
+      "types": "./src/providers/hermes.ts",
+      "import": "./src/providers/hermes.ts",
+      "default": "./src/providers/hermes.ts"
+    },
+    "./providers/opencode": {
+      "types": "./src/providers/opencode.ts",
+      "import": "./src/providers/opencode.ts",
+      "default": "./src/providers/opencode.ts"
     },
     "./providers/pi": {
       "types": "./src/providers/pi.ts",

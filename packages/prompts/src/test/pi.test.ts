@@ -34,10 +34,10 @@ describe("Pi", () => {
 
     expect(
       prompts
-        .pi("Create $1 with features: $@")
+        .pi("Create $1 with features: $@ and $ARGUMENTS")
         .references.map((item) => item.kind === "argument" && item.selector),
       "placeholders"
-    ).toEqual([{ by: "position", index: 1 }, { by: "all" }]);
+    ).toEqual([{ by: "position", index: 1 }, { by: "all" }, { by: "all" }]);
     expect(
       prompts.pi("@README.md summarize").references[0],
       "file"
@@ -46,6 +46,18 @@ describe("Pi", () => {
       command: "npm run lint",
       kind: "shell",
     });
+    const localShell = prompts.pi("!!git status");
+    expect(localShell.references[0], "local-only shell").toMatchObject({
+      command: "git status",
+      kind: "shell",
+    });
+    expect(
+      localShell.diagnostics.map((item) => item.code),
+      "local-only shell consumed by harness"
+    ).toEqual(["consumed-by-harness"]);
+    expect(pi.write(ref.shell("git status"), { atStart: true })).toBe(
+      "!git status"
+    );
 
     expect(pi.write(ref.argument()), "all arguments").toBe("$@");
     expect(

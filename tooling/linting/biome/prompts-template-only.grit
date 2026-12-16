@@ -3,30 +3,39 @@ language js
 
 or {
   JsTemplateExpression(tag = `$obj.claude`) as $t where {
-    $t <: r"(?s).*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:\[\d+\])?|\d+|[a-z][\w-]*)(?:[^\w\[-].*)?|.*\\\$\{[A-Za-z_]\w*\}.*|.*!\\`[^`]*\S[^`]*\\`.*)",
+    $t <: r"(?s).*(?:.*\\\$\{[A-Za-z_]\w*\}.*|[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|ARGUMENTS\[\d+\].*|\d+(?:[^\w].*)?|[a-z][\w-]*(?:[^\w-].*)?)|.*!\\`[^`]*\S[^`]*\\`.*)",
     register_diagnostic(span = $t, message = "Claude Code substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   },
   js"$obj.claude($s)" where {
     $s <: r"(?s)(?:'.*'|\".*\"|`.*`)",
-    $s <: r"(?s)(?:`.*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:\[\d+\])?|\d+|[a-z][\w-]*)(?:[^\w\[-].*)?|.*\\\$\{[A-Za-z_]\w*\}.*|.*!\\`[^`]*\S[^`]*\\`.*)|[\"'].*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:\[\d+\])?|\d+|[a-z][\w-]*)(?:[^\w\[-].*)?|.*\$\{[A-Za-z_]\w*\}.*|.*!`[^`]*\S[^`]*`.*))",
+    $s <: r"(?s)(?:`.*(?:.*\\\$\{[A-Za-z_]\w*\}.*|[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|ARGUMENTS\[\d+\].*|\d+(?:[^\w].*)?|[a-z][\w-]*(?:[^\w-].*)?)|.*!\\`[^`]*\S[^`]*\\`.*)|[\"'].*(?:.*\$\{[A-Za-z_]\w*\}.*|[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|ARGUMENTS\[\d+\].*|\d+(?:[^\w].*)?|[a-z][\w-]*(?:[^\w-].*)?)|.*!`[^`]*\S[^`]*`.*))",
     register_diagnostic(span = $s, message = "Claude Code substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   },
   JsTemplateExpression(tag = `$obj.codex`) as $t where {
-    $t <: r"(?s).*[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:\[\d+\])?|\d+|[A-Z][A-Z0-9_]*)(?:[^\w\[-].*)?",
+    $t <: r"(?s).*[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|ARGUMENTS\[\d+\].*|\d+(?:[^\w].*)?|[A-Z][A-Z0-9_]*(?:[^\w-].*)?)",
     register_diagnostic(span = $t, message = "Codex substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   },
   js"$obj.codex($s)" where {
     $s <: r"(?s)(?:'.*'|\".*\"|`.*`)",
-    $s <: r"(?s).*[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:\[\d+\])?|\d+|[A-Z][A-Z0-9_]*)(?:[^\w\[-].*)?",
+    $s <: r"(?s).*[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|ARGUMENTS\[\d+\].*|\d+(?:[^\w].*)?|[A-Z][A-Z0-9_]*(?:[^\w-].*)?)",
     register_diagnostic(span = $s, message = "Codex substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   },
+  JsTemplateExpression(tag = `$obj.opencode`) as $t where {
+    $t <: r"(?s).*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|\d+(?:[^\w].*)?)|.*!\\`[^`]*\S[^`]*\\`.*)",
+    register_diagnostic(span = $t, message = "OpenCode substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
+  },
+  js"$obj.opencode($s)" where {
+    $s <: r"(?s)(?:'.*'|\".*\"|`.*`)",
+    $s <: r"(?s)(?:`.*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|\d+(?:[^\w].*)?)|.*!\\`[^`]*\S[^`]*\\`.*)|[\"'].*(?:[\s(\[{<\"',;`}]\$(?:ARGUMENTS(?:[^\w\[].*)?|\d+(?:[^\w].*)?)|.*!`[^`]*\S[^`]*`.*))",
+    register_diagnostic(span = $s, message = "OpenCode substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
+  },
   JsTemplateExpression(tag = `$obj.pi`) as $t where {
-    $t <: r"(?s).*[\s(\[{<\"',;`}]\$(?:@.*|\d+(?:[^\w].*)?)",
+    $t <: r"(?s).*[\s(\[{<\"',;`}]\$(?:\d+(?:[^\w].*)?|@.*|ARGUMENTS(?:[^\w\[].*)?)",
     register_diagnostic(span = $t, message = "Pi substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   },
   js"$obj.pi($s)" where {
     $s <: r"(?s)(?:'.*'|\".*\"|`.*`)",
-    $s <: r"(?s).*[\s(\[{<\"',;`}]\$(?:@.*|\d+(?:[^\w].*)?)",
+    $s <: r"(?s).*[\s(\[{<\"',;`}]\$(?:\d+(?:[^\w].*)?|@.*|ARGUMENTS(?:[^\w\[].*)?)",
     register_diagnostic(span = $s, message = "Pi substitutes this notation only inside a skill or template file; in a message it is sent as literal text. (foundry/prompts/template-only)", severity = "warn")
   }
 }

@@ -1,5 +1,6 @@
 import { basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { TokenKind } from "@foundry/prompts";
 import {
   type Connection,
   DiagnosticSeverity,
@@ -7,6 +8,8 @@ import {
   DidChangeWatchedFilesNotification,
   type Disposable,
   type FileSystemWatcher,
+  SemanticTokensBuilder,
+  type SemanticTokensLegend,
   TextDocumentSyncKind,
   TextDocuments,
   WatchKind,
@@ -18,7 +21,7 @@ import {
   sourceDirectories,
   sourceSettings,
 } from "./sources";
-import { checkTemplate, templateDialect } from "./template";
+import { checkTemplate, templateDialect, tokenizeTemplate } from "./template";
 
 const SEVERITY = {
   error: DiagnosticSeverity.Error,
@@ -27,6 +30,37 @@ const SEVERITY = {
 } as const;
 
 const SECTION = "foundry.prompts";
+
+export const SEMANTIC_TOKEN_TYPES = [
+  "promptAgent",
+  "promptArgument",
+  "promptCommand",
+  "promptEscape",
+  "promptFile",
+  "promptMcp",
+  "promptShell",
+  "promptSkill",
+  "promptTemplate",
+  "promptVariable",
+] as const;
+
+const TOKEN_KIND_INDEX: Readonly<Partial<Record<TokenKind, number>>> = {
+  agent: 0,
+  argument: 1,
+  command: 2,
+  escape: 3,
+  file: 4,
+  mcp: 5,
+  shell: 6,
+  skill: 7,
+  template: 8,
+  variable: 9,
+};
+
+const SEMANTIC_TOKENS_LEGEND: SemanticTokensLegend = {
+  tokenModifiers: [],
+  tokenTypes: [...SEMANTIC_TOKEN_TYPES],
+};
 
 function watchersOf(directory: string): FileSystemWatcher[] {
   const baseUri = pathToFileURL(dirname(directory)).href;
@@ -45,6 +79,7 @@ export function serve(connection: Connection): void {
   let configurable = false;
   let watchable = false;
   let tracksFolders = false;
+  let canRefreshTokens = false;
 
   async function load(): Promise<void> {
     const found = new Map<string, SourceSettings>();
@@ -111,6 +146,14 @@ export function serve(connection: Connection): void {
     return nearest;
   }
 
+  function sourcesFor(uri: string) {
+    const root = rootOf(uri);
+    const settings = root === undefined ? undefined : roots.get(root);
+    return root === undefined || settings === undefined
+      ? undefined
+      : promptNames(settings, fileURLToPath(root));
+  }
+
   async function publish(uri: string): Promise<void> {
     const dialect = templateDialect(decodeURIComponent(new URL(uri).pathname));
     if (dialect === undefined) {
@@ -121,12 +164,7 @@ export function serve(connection: Connection): void {
     if (document === undefined) {
       return;
     }
-    const root = rootOf(uri);
-    const settings = root === undefined ? undefined : roots.get(root);
-    const sources =
-      root === undefined || settings === undefined
-        ? undefined
-        : promptNames(settings, fileURLToPath(root));
+    const sources = sourcesFor(uri);
     connection.sendDiagnostics({
       diagnostics: checkTemplate(dialect, document.getText(), sources).map(
         (found) => ({
@@ -148,12 +186,52 @@ export function serve(connection: Connection): void {
     for (const document of documents.all()) {
       publish(document.uri);
     }
+    if (canRefreshTokens) {
+      connection.languages.semanticTokens.refresh();
+    }
   }
 
   function reload(): void {
     loaded = loaded.then(load);
     publishAll();
   }
+
+  connection.languages.semanticTokens.on(async (params) => {
+    const { uri } = params.textDocument;
+    const dialect = templateDialect(decodeURIComponent(new URL(uri).pathname));
+    if (dialect === undefined) {
+      return { data: [] };
+    }
+    await loaded;
+    const document = documents.get(uri);
+    if (document === undefined) {
+      return { data: [] };
+    }
+    const builder = new SemanticTokensBuilder();
+    const tokens = tokenizeTemplate(
+      dialect,
+      document.getText(),
+      sourcesFor(uri)
+    );
+    for (const token of tokens) {
+      const typeIndex = TOKEN_KIND_INDEX[token.kind];
+      if (typeIndex === undefined) {
+        continue;
+      }
+      const start = document.positionAt(token.span.start);
+      const end = document.positionAt(token.span.end);
+      if (start.line === end.line) {
+        builder.push(
+          start.line,
+          start.character,
+          end.character - start.character,
+          typeIndex,
+          0
+        );
+      }
+    }
+    return builder.build();
+  });
 
   connection.onInitialize((params) => {
     const { workspace } = params.capabilities;
@@ -162,9 +240,14 @@ export function serve(connection: Connection): void {
     watchable =
       workspace?.didChangeWatchedFiles?.dynamicRegistration === true &&
       workspace.didChangeWatchedFiles.relativePatternSupport === true;
+    canRefreshTokens = workspace?.semanticTokens?.refreshSupport === true;
     folders = (params.workspaceFolders ?? []).map((folder) => folder.uri);
     return {
       capabilities: {
+        semanticTokensProvider: {
+          full: true,
+          legend: SEMANTIC_TOKENS_LEGEND,
+        },
         textDocumentSync: TextDocumentSyncKind.Incremental,
         workspace: {
           workspaceFolders: { changeNotifications: true, supported: true },
